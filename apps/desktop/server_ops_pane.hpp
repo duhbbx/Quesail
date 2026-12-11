@@ -1,0 +1,130 @@
+#pragma once
+
+#include "quesail/server_tools.hpp"
+#include "quesail/ssh_session.hpp"
+#include "quesail/types.hpp"
+#include "workspace_pane.hpp"
+
+#include <QVector>
+#include <functional>
+#include <memory>
+#include <optional>
+
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPlainTextEdit;
+class QStandardItemModel;
+class QTabWidget;
+class QTableView;
+class QToolButton;
+
+class ServerOpsPane final : public WorkspacePane {
+    Q_OBJECT
+public:
+    using TrustHostKey = std::function<bool(const QString &, const QString &)>;
+    using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
+
+    ServerOpsPane(QVector<quesail::ConnectionProfile> profiles,
+                  ResolveProfile resolveProfile,
+                  TrustHostKey trustHostKey,
+                  QWidget *parent = nullptr);
+    ~ServerOpsPane() override;
+
+    QJsonObject sessionState() const override;
+    void setSshProfiles(QVector<quesail::ConnectionProfile> profiles, const QString &preferredId = {});
+
+private:
+    using ExecDone = std::function<void(std::optional<quesail::SshExecResult>, QString)>;
+
+    void runRemoteCommand(const QString &profileId, const QString &command, ExecDone done);
+    void readRemoteFile(const QString &profileId, const QString &path,
+                        std::function<void(std::optional<quesail::SftpFileSnapshot>, QString)> done);
+    void writeRemoteFile(const QString &profileId, const QString &path, const QByteArray &content,
+                         std::function<void(bool, QString)> done);
+    void cancelOperations();
+    QString selectedServerId() const;
+    std::optional<quesail::ConnectionProfile> prepareProfile(const QString &profileId, QString *errorOut);
+
+    QWidget *buildProcessesAndSystemdTab();
+    QWidget *buildNginxAndFrpTab();
+    QWidget *buildDockerTab();
+    QWidget *buildNetworkPythonTab();
+    QWidget *buildFileSearchTab();
+    QWidget *buildClusterTab();
+
+    void refreshProcesses();
+    void refreshSystemdUnits();
+    void runSystemdAction(const QString &action);
+    void loadSelectedSystemdUnitFile();
+
+    void validateNginxLocal();
+    void validateFrpLocal();
+
+    void refreshDockerContainers();
+    void runDockerAction(const QString &action);
+
+    void refreshSystemPanels();
+    void runFileSearch();
+    void runClusterCommand();
+
+    QVector<quesail::ConnectionProfile> sshProfiles_;
+    ResolveProfile resolveProfile_;
+    TrustHostKey trustHostKey_;
+    std::shared_ptr<std::atomic_bool> cancel_;
+
+    QComboBox *serverSelect_ = nullptr;
+    QToolButton *stopBtn_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+    QTabWidget *tabs_ = nullptr;
+
+    // Processes & Systemd
+    QLineEdit *procFilterEdit_ = nullptr;
+    QTableView *procGrid_ = nullptr;
+    QStandardItemModel *procModel_ = nullptr;
+    QVector<quesail::ServerProcessInfo> processes_;
+
+    QLineEdit *unitFilterEdit_ = nullptr;
+    QTableView *unitGrid_ = nullptr;
+    QStandardItemModel *unitModel_ = nullptr;
+    QVector<quesail::SystemdUnitInfo> units_;
+    QPlainTextEdit *systemdEditor_ = nullptr;
+    QLabel *systemdDiagLabel_ = nullptr;
+
+    // Nginx & FRP
+    QLineEdit *nginxPathEdit_ = nullptr;
+    QPlainTextEdit *nginxEditor_ = nullptr;
+    QLabel *nginxDiagLabel_ = nullptr;
+    QLineEdit *frpPathEdit_ = nullptr;
+    QPlainTextEdit *frpEditor_ = nullptr;
+    QLabel *frpDiagLabel_ = nullptr;
+
+    // Docker
+    QTableView *dockerGrid_ = nullptr;
+    QStandardItemModel *dockerModel_ = nullptr;
+    QVector<quesail::DockerContainerInfo> containers_;
+    QPlainTextEdit *dockerLogView_ = nullptr;
+
+    // Network / Firewall / DNS / Python / Updates
+    QPlainTextEdit *dnsView_ = nullptr;
+    QPlainTextEdit *firewallView_ = nullptr;
+    QPlainTextEdit *pythonView_ = nullptr;
+    QPlainTextEdit *updatesView_ = nullptr;
+    QLineEdit *dnsLookupEdit_ = nullptr;
+
+    // File Search
+    QLineEdit *searchRootEdit_ = nullptr;
+    QLineEdit *searchGlobEdit_ = nullptr;
+    QLineEdit *searchTextEdit_ = nullptr;
+    QListWidget *searchResultsList_ = nullptr;
+    QPlainTextEdit *searchPreviewEdit_ = nullptr;
+
+    // Cluster
+    QListWidget *clusterHostList_ = nullptr;
+    QLineEdit *clusterCommandEdit_ = nullptr;
+    QTableView *clusterResultGrid_ = nullptr;
+    QStandardItemModel *clusterResultModel_ = nullptr;
+    QPlainTextEdit *clusterOutputView_ = nullptr;
+};

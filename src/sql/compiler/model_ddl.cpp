@@ -837,6 +837,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.characterSet = in.characterSet;
   out.collation = in.collation;
   out.tablespace = in.tablespace;
+  out.postgresAccessMethod = in.postgresAccessMethod;
   out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;

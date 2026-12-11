@@ -166,6 +166,7 @@ private:
   bool functionNameToken() const override;
   ExprId postfix(ExprId) override;
   DdlGrammar ddlGrammar() const override;
+  void materializedViewOptions(DdlSyntax &) override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;

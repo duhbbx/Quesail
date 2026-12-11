@@ -1126,6 +1126,7 @@ void MainWindow::openMysqlEventList(const QString &id, const quesail::CatalogNod
     case DatabaseKind::PolarDbXStandard:
     case DatabaseKind::GreatSql:
     case DatabaseKind::Dolt:
+    case DatabaseKind::GoldenDb:
     case DatabaseKind::OceanBase:
         sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
               "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
@@ -1138,6 +1139,9 @@ void MainWindow::openMysqlEventList(const QString &id, const quesail::CatalogNod
         break;
     case DatabaseKind::OpenGauss:
     case DatabaseKind::GaussDb:
+    case DatabaseKind::MogDb:
+    case DatabaseKind::Vastbase:
+    case DatabaseKind::GBase8c:
         if (context.database.isEmpty()) { status_->setText("请先选择 B 兼容模式数据库"); return; }
         sql = context.schema.isEmpty() ? QString("SHOW EVENTS")
             : "SHOW EVENTS IN " + quesail::quoteIdentifier(context.schema, profile->driver);

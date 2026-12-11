@@ -1,5 +1,6 @@
 #include "result_grid.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -161,15 +162,32 @@ void copySelection(QTableView* grid,bool headers){
 void inspectCell(QTableView* grid,const QModelIndex& index){
     if(!index.isValid())return;
     const auto value=index.data(Qt::UserRole);const auto name=grid->model()->headerData(index.column(),Qt::Horizontal,Qt::UserRole).toString();
-    Dialog dialog(grid);dialog.setObjectName("resultCellDialog");dialog.setWindowTitle(name+QString(" · 第 %1 行").arg(index.row()+1));dialog.resize(760,530);
-    auto* layout=new QVBoxLayout(&dialog);auto* info=new QLabel;info->setTextFormat(Qt::PlainText);
+    Dialog dialog(grid);dialog.setObjectName("resultCellDialog");
+    const auto title = name + QString(" · 第 %1 行").arg(index.row()+1);
+    dialog.setWindowTitle(title);dialog.resize(760,540);
     const bool binary=value.userType()==QMetaType::QByteArray,isNull=!value.isValid() || value.isNull();
-    info->setText(isNull?"NULL":binary?QString("二进制 · %1 字节").arg(value.toByteArray().size()):QString("文本 · %1 字符").arg(value.toString().size()));layout->addWidget(info);
-    auto* tabs=new QTabWidget;layout->addWidget(tabs,1);
-    auto add=[&](QString title,QString text,QString object){auto* editor=new QPlainTextEdit;editor->setObjectName(object);editor->setReadOnly(true);editor->setLineWrapMode(QPlainTextEdit::NoWrap);editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));editor->setPlainText(text);tabs->addTab(editor,title);};
+    const auto summary = isNull?QString("NULL"):binary?QString("二进制 · %1 字节").arg(value.toByteArray().size()):QString("文本 · %1 字符").arg(value.toString().size());
+    auto* layout = databaseActionForm::layout(dialog, title, summary, "database");
+    auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
+    auto* tabs=new QTabWidget;panel->addWidget(tabs,1);
+    auto add=[&](QString tabTitle,QString text,QString object){auto* editor=new QPlainTextEdit;editor->setObjectName(object);editor->setReadOnly(true);editor->setLineWrapMode(QPlainTextEdit::NoWrap);editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));editor->setStyleSheet("QPlainTextEdit { background:#fcfdff; border:1px solid #d5e0ec; border-radius:6px; padding:8px 10px; }");editor->setPlainText(text);tabs->addTab(editor,tabTitle);};
     add(binary?"十六进制":"文本",binary?QString::fromLatin1(value.toByteArray().toHex(' ')):valueText(value),"resultCellText");
     if(!isNull && !binary){QJsonParseError error;const auto json=QJsonDocument::fromJson(value.toString().toUtf8(),&error);if(error.error==QJsonParseError::NoError && !json.isNull())add("JSON",QString::fromUtf8(json.toJson(QJsonDocument::Indented)),"resultCellJson");}
-    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto* copy=buttons->addButton("复制原值",QDialogButtonBox::ActionRole);QObject::connect(copy,&QPushButton::clicked,&dialog,[value]{QApplication::clipboard()->setText(valueText(value));});QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
+    auto* footer = databaseActionForm::footerBar(layout);
+    auto* copy = new PushButton("复制原值", &dialog);
+    copy->setAutoDefault(false);
+    auto* copied = databaseActionForm::message("已复制");
+    copied->hide();
+    auto* close = new PushButton("关闭", &dialog);
+    close->setProperty("primary", true);
+    close->setDefault(true);
+    footer->addWidget(copy);
+    footer->addWidget(copied);
+    footer->addStretch();
+    footer->addWidget(close);
+    QObject::connect(copy,&QPushButton::clicked,&dialog,[value, copied]{QApplication::clipboard()->setText(valueText(value)); copied->show();});
+    QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
+    dialog.exec();
 }
 }
 

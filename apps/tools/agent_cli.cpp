@@ -6,6 +6,7 @@
 #include "quesail/ai_agent.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/version.hpp"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
@@ -157,7 +158,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");
-    app.setApplicationVersion(QUESAIL_VERSION);
+    app.setApplicationVersion(quesail::versionString());
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Quesail database tools for AI agents. Successful commands print JSON.");
@@ -186,7 +187,13 @@ int main(int argc, char **argv) {
     parser.addOption({"object", "Exact object name for describe.", "name"});
     parser.addOption({"limit", "Maximum number of objects or query rows.", "count"});
     parser.addOption({"skills-dir", "Parent directory for the Quesail Skill.", "path"});
-    parser.addPositionalArgument("command", "connections, schemas, objects, describe, sample, select, query, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
+    parser.addOption({"kind", "Object or DDL kind for catalog, ddl, dependencies, or objects.", "kind"});
+    parser.addOption({"text", "Search text for search.", "text"});
+    parser.addOption({"scope", "Search scope (objects, definitions, comments, data, all).", "scope"});
+    parser.addOption({"transactional", "Wrap execute SQL statements in a transaction."});
+    parser.addOption({"node-kind", "Catalog node kind for catalog.", "kind"});
+    parser.addOption({"node-name", "Catalog node name for catalog.", "name"});
+    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
     parser.process(app);
 
     const auto words = parser.positionalArguments();
@@ -223,7 +230,7 @@ int main(int argc, char **argv) {
             writeAgentJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
             return 0;
         }
-        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "schemas", "objects", "describe", "sample", "select", "query", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
+        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "server-info", "catalog", "schemas", "objects", "describe", "ddl", "dependencies", "search", "explain", "sample", "select", "query", "execute", "command-read", "command-execute", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
         const AgentScope scope{parser.value("connection"), parser.value("database"), parser.value("schema")};
         const bool readOnly = parser.isSet("read-only");
@@ -240,7 +247,7 @@ int main(int argc, char **argv) {
             const auto connections = runAgentTool(workspace, "quesail_connections", {});
             if (!connections)
                 return fail(connections.code, connections.message);
-            QJsonObject info{{"version", QUESAIL_VERSION}, {"workspaceExists", QFileInfo(workspace).isFile()},
+            QJsonObject info{{"version", quesail::versionString()}, {"workspaceExists", QFileInfo(workspace).isFile()},
                              {"authorizedConnections", connections.data.value("connections").toArray().size()},
                              {"codexAvailable", !aiCliExecutable(AiCliKind::Codex).isEmpty()},
                              {"claudeCodeAvailable", !aiCliExecutable(AiCliKind::ClaudeCode).isEmpty()}};
@@ -275,9 +282,12 @@ int main(int argc, char **argv) {
             return result ? 0 : 1;
         }
         QJsonObject arguments;
-        for (const auto &option : {QString("connection"), QString("database"), QString("schema"), QString("object"), QString("filter")})
+        for (const auto &option : {QString("connection"), QString("database"), QString("schema"), QString("object"), QString("filter"), QString("kind"), QString("text"), QString("scope")})
             if (parser.isSet(option))
                 arguments.insert(option, parser.value(option));
+        if (parser.isSet("node-kind")) arguments.insert("nodeKind", parser.value("node-kind"));
+        if (parser.isSet("node-name")) arguments.insert("nodeName", parser.value("node-name"));
+        if (parser.isSet("transactional")) arguments.insert("transactional", true);
         if (parser.isSet("columns"))
             arguments.insert("columns", QJsonArray::fromStringList(parser.values("columns")));
         if (parser.isSet("limit")) {
@@ -287,8 +297,10 @@ int main(int argc, char **argv) {
                 return fail("INVALID_LIMIT", "--limit must be an integer.");
             arguments.insert("limit", limit);
         }
-        if (command == "query")
+        if (command == "query" || command == "explain" || command == "execute")
             arguments.insert("sql", readInput(parser.value("file")));
+        if (command == "command-read" || command == "command-execute")
+            arguments.insert("command", readInput(parser.value("file")));
         if (command == "select") {
             const auto request = QJsonDocument::fromJson(readInput(parser.value("file")).toUtf8());
             if (!request.isObject())
@@ -306,7 +318,9 @@ int main(int argc, char **argv) {
             writeAgentJson(result ? stdout : stderr, result.json());
             return result ? 0 : 1;
         }
-        const auto result = runAgentTool(workspace, "quesail_" + command, arguments);
+        auto toolName = command;
+        toolName.replace('-', '_');
+        const auto result = runAgentTool(workspace, "quesail_" + toolName, arguments);
         if (result && parser.value("format") == "csv") {
             if (!writeCsv(result.data))
                 return fail("CSV_UNAVAILABLE", "CSV output requires a row-producing tool.");

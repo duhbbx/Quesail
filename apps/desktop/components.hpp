@@ -740,9 +740,10 @@ public:
 class MultiLineInput : public QPlainTextEdit {
 public:
     explicit MultiLineInput(QWidget *parent = nullptr) : QPlainTextEdit(parent) {
-        setStyleSheet("QPlainTextEdit { background:#fff; border:1px solid #b7c6d5; "
+        setProperty("multiLineInput", true);
+        setStyleSheet("QPlainTextEdit[multiLineInput=\"true\"] { background:#fff; border:1px solid #b7c6d5; "
                       "border-radius:4px; padding:5px 7px; } "
-                      "QPlainTextEdit:focus { border-color:#2473aa; }");
+                      "QPlainTextEdit[multiLineInput=\"true\"]:focus { border-color:#2473aa; }");
     }
 };
 class Select : public QComboBox {
@@ -839,35 +840,148 @@ public:
 };
 class DatabaseErrorDialog final : public Dialog {
     QPlainTextEdit *details_;
+    QLabel *titleLabel_, *copiedHint_;
+
+    static QPixmap errorIcon() {
+        QPixmap tile(76, 76);
+        tile.setDevicePixelRatio(2);
+        tile.fill(Qt::transparent);
+        QPainter painter(&tile);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#fdecec"));
+        painter.drawRoundedRect(QRectF(0, 0, 38, 38), 9, 9);
+        painter.setPen(QPen(QColor("#b93832"), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        QPainterPath outline;
+        outline.moveTo(17, 10.5);
+        outline.quadTo(19, 7, 21, 10.5);
+        outline.lineTo(29.5, 25);
+        outline.quadTo(31.2, 28, 27.5, 28);
+        outline.lineTo(10.5, 28);
+        outline.quadTo(6.8, 28, 8.5, 25);
+        outline.closeSubpath();
+        painter.drawPath(outline);
+        painter.drawLine(QPointF(19, 15.5), QPointF(19, 20.5));
+        painter.drawPoint(QPointF(19, 24));
+        return tile;
+    }
 
 public:
     explicit DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
         setObjectName("databaseErrorDialog");
         setWindowModality(Qt::NonModal);
-        resize(650, 290);
+        setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        resize(620, 320);
+        setMinimumSize(490, 250);
+        setStyleSheet(R"(
+            QDialog#databaseErrorDialog { color:#20384f; background:#ffffff; }
+            QWidget#databaseErrorHeader, QWidget#databaseErrorBody { background:#ffffff; }
+            QLabel#databaseErrorTitle { font-size:16px; font-weight:600; color:#20384f; background:transparent; border:0; }
+            QLabel#databaseErrorSubtitle { font-size:12px; color:#5b7085; background:transparent; border:0; }
+            QLabel#databaseErrorCopied { font-size:12px; color:#245f96; background:transparent; border:0; }
+            QPlainTextEdit#databaseErrorDetails {
+                background:#f6f9fc; border:1px solid #d5e0ec; border-radius:7px;
+                padding:10px 12px; color:#1f3347;
+                selection-background-color:#9ec5fe; selection-color:#102136;
+            }
+            QWidget#databaseErrorFooter { background:#f2f6fa; border-top:1px solid #d9e4ef; }
+            QDialog#databaseErrorDialog QPushButton {
+                background:#ffffff; border:1px solid #c7d6e5; border-radius:6px;
+                min-height:20px; min-width:64px; padding:5px 14px; color:#23435f;
+            }
+            QDialog#databaseErrorDialog QPushButton:hover { background:#e8f1f9; border-color:#abc4dc; }
+            QDialog#databaseErrorDialog QPushButton:pressed { background:#dceaf7; }
+            QDialog#databaseErrorDialog QPushButton:focus { border:2px solid #6e9dca; padding:4px 13px; }
+            QDialog#databaseErrorDialog QPushButton[primary="true"] {
+                background:#245f96; border-color:#245f96; color:#ffffff;
+            }
+            QDialog#databaseErrorDialog QPushButton[primary="true"]:hover {
+                background:#1c4e7e; border-color:#1c4e7e;
+            }
+        )");
 
         auto *layout = new QVBoxLayout(this);
-        details_ = new QPlainTextEdit(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto *header = new QWidget(this);
+        header->setObjectName("databaseErrorHeader");
+        auto *heading = new QHBoxLayout(header);
+        heading->setContentsMargins(20, 16, 20, 12);
+        heading->setSpacing(12);
+        auto *artwork = new QLabel(header);
+        artwork->setPixmap(errorIcon());
+        heading->addWidget(artwork, 0, Qt::AlignTop);
+
+        auto *titleColumn = new QVBoxLayout;
+        titleColumn->setSpacing(2);
+        titleLabel_ = new QLabel(header);
+        titleLabel_->setObjectName("databaseErrorTitle");
+        titleLabel_->setTextFormat(Qt::PlainText);
+        titleLabel_->setWordWrap(true);
+        auto *subtitle = new QLabel("操作未能完成，可查看下方详细信息或复制完整错误。", header);
+        subtitle->setObjectName("databaseErrorSubtitle");
+        subtitle->setTextFormat(Qt::PlainText);
+        subtitle->setWordWrap(true);
+        titleColumn->addWidget(titleLabel_);
+        titleColumn->addWidget(subtitle);
+        heading->addLayout(titleColumn, 1);
+        layout->addWidget(header);
+
+        auto *body = new QWidget(this);
+        body->setObjectName("databaseErrorBody");
+        auto *bodyLayout = new QVBoxLayout(body);
+        bodyLayout->setContentsMargins(20, 0, 20, 16);
+        details_ = new QPlainTextEdit(body);
         details_->setObjectName("databaseErrorDetails");
         details_->setAccessibleName("错误详情");
         details_->setReadOnly(true);
         details_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-        layout->addWidget(details_, 1);
+        details_->setMinimumHeight(110);
+        bodyLayout->addWidget(details_, 1);
+        layout->addWidget(body, 1);
 
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, this);
-        buttons->button(QDialogButtonBox::Ok)->setText("确定");
-        auto *copy = new PushButton("复制完整错误", this);
+        auto *footer = new QWidget(this);
+        footer->setObjectName("databaseErrorFooter");
+        footer->setAttribute(Qt::WA_StyledBackground);
+        auto *actions = new QHBoxLayout(footer);
+        actions->setContentsMargins(16, 11, 16, 11);
+        actions->setSpacing(10);
+        auto *copy = new PushButton("复制完整错误", footer);
         copy->setObjectName("copyDatabaseError");
-        buttons->addButton(copy, QDialogButtonBox::ActionRole);
-        layout->addWidget(buttons);
+        copy->setAutoDefault(false);
+        copiedHint_ = new QLabel("已复制", footer);
+        copiedHint_->setObjectName("databaseErrorCopied");
+        copiedHint_->setTextFormat(Qt::PlainText);
+        copiedHint_->hide();
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, footer);
+        if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
+            ok->setText("确定");
+            ok->setProperty("primary", true);
+            ok->setDefault(true);
+        }
+        actions->addWidget(copy);
+        actions->addWidget(copiedHint_);
+        actions->addStretch();
+        actions->addWidget(buttons);
+        layout->addWidget(footer);
+
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-        connect(this, &QDialog::finished, details_, &QPlainTextEdit::clear);
-        connect(copy, &QPushButton::clicked, this,
-                [this] { QApplication::clipboard()->setText(details_->toPlainText()); });
+        connect(this, &QDialog::finished, this, [this] {
+            details_->clear();
+            copiedHint_->hide();
+        });
+        connect(copy, &QPushButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(details_->toPlainText());
+            copiedHint_->show();
+        });
     }
 
     void setError(const QString &title, const QString &detail) {
         setWindowTitle(title);
+        titleLabel_->setText(title);
+        copiedHint_->hide();
         details_->setPlainText(detail);
         details_->moveCursor(QTextCursor::Start);
     }
@@ -1161,10 +1275,48 @@ inline void applyTheme(QWidget *widget) {
         /* 查询 Pane 的运行按钮覆盖紧凑样式，左右内边距为 7px。 */
         QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
         QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
-        QToolButton[primary="true"] { background:#295f9b; color:white; }
+        QToolButton[primary="true"] { background:#245f96; color:white; }
         QToolButton[primary="true"]:disabled { background:#aebdca; }
-        QPushButton[primary="true"] { background:#295f9b; color:white; }
-        QPushButton[primary="true"]:hover { background:#214e80; }
+        QDialog QPushButton, QDialogButtonBox QPushButton {
+            background:#ffffff; border:1px solid #c7d6e5; border-radius:6px;
+            min-height:20px; padding:5px 14px; color:#23435f;
+        }
+        QDialog QPushButton:hover, QDialogButtonBox QPushButton:hover { background:#e8f1f9; border-color:#abc4dc; }
+        QDialog QPushButton:pressed, QDialogButtonBox QPushButton:pressed { background:#dceaf7; }
+        QDialog QPushButton:focus, QDialogButtonBox QPushButton:focus { border-color:#4c83b8; }
+        QDialog QPushButton:disabled, QDialogButtonBox QPushButton:disabled {
+            background:#edf2f7; border-color:#d8e2ec; color:#8fa0b2;
+        }
+        QPushButton[primary="true"], QDialog QPushButton[primary="true"] {
+            background:#245f96; border-color:#245f96; color:white;
+        }
+        QPushButton[primary="true"]:hover, QDialog QPushButton[primary="true"]:hover {
+            background:#1c4e7e; border-color:#1c4e7e;
+        }
+        QPushButton[primary="true"]:disabled, QDialog QPushButton[primary="true"]:disabled {
+            background:#9eb7cf; border-color:#9eb7cf; color:#eef4fa;
+        }
+        QDialog QPushButton[destructive="true"], QPushButton[destructive="true"] {
+            background:#aa3834; border-color:#aa3834; color:#ffffff;
+        }
+        QDialog QPushButton[destructive="true"]:hover, QPushButton[destructive="true"]:hover {
+            background:#912c29; border-color:#912c29;
+        }
+        QDialog QPushButton[destructive="true"]:disabled, QPushButton[destructive="true"]:disabled {
+            background:#e7edf3; border-color:#d4dfe8; color:#60758a;
+        }
+        QDialog QListWidget, QDialog QListView, QDialog QTreeWidget, QDialog QTableView {
+            background:#ffffff; border:1px solid #d5e0ec; border-radius:6px; outline:0;
+        }
+        QDialog QListWidget::item, QDialog QListView::item, QDialog QTreeWidget::item {
+            padding:4px 6px; border-radius:4px;
+        }
+        QDialog QListWidget::item:selected, QDialog QListView::item:selected, QDialog QTreeWidget::item:selected {
+            background:#dce8f5; color:#1b436c;
+        }
+        QDialog QTabWidget::pane {
+            border:1px solid #d5e0ec; border-radius:6px; background:#ffffff;
+        }
         QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:#edf2f7; color:#8795a5; }
         QMenu { %1 padding:5px; font-size:13px; }
         QMenu::item { padding:3px 24px 3px 10px; margin:0px 1px; border-radius:3px; color:#252525; }
@@ -1181,9 +1333,12 @@ inline void applyTheme(QWidget *widget) {
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab:selected { padding-top:1px; }
         QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:3px 5px; }
-        QPlainTextEdit { background:white; border:0; selection-background-color:#dceafa; padding:10px 4px; }
-        QPlainTextEdit[sqlTextViewport="true"] { padding:0; margin:0; }
-        QTableView { background:white; alternate-background-color:#f8fafc; border:0; gridline-color:#e5ebf1; selection-background-color:#dceafa; selection-color:#253548; }
+        QPlainTextEdit { background:white; border:0; selection-background-color:#9ec5fe; selection-color:#102136; padding:10px 4px; }
+        QDialog QPlainTextEdit { background:#f8fafc; border:1px solid #d5e0ec; border-radius:6px; padding:8px 10px; }
+        QPlainTextEdit[sqlTextViewport="true"], QDialog QPlainTextEdit[sqlTextViewport="true"] {
+            background:white; border:0; padding:0; margin:0;
+        }
+        QTableView { background:white; alternate-background-color:#f8fafc; border:0; gridline-color:#e5ebf1; selection-background-color:#cfe2ff; selection-color:#102136; }
         QHeaderView::section { background:#edf2f7; color:#52677d; border:0; border-right:1px solid #dce4ec; border-bottom:1px solid #d5dfe9; padding:4px 7px; }
         QSplitter::handle { background:#dce4ed; height:4px; width:1px; }
         QStatusBar { background:#eaf0f6; border-top:1px solid #d5dfe9; }

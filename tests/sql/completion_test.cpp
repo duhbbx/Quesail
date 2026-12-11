@@ -7228,6 +7228,96 @@ int main() {
       expect(at("CREATE TABLE source_table(id INTEGER); CREATE TABLE report AS source_t|"),
              "source_table", CompletionKind::Table);
     }
+    {
+      MemoryCatalog rankCatalog;
+      TableDefinition t1{"app", "public", "axxxbxxxc",
+          {{"account_badge_code", ValueType::String}, {"category_id", ValueType::Integer}}, true, true};
+      t1.columns[0].comment = "account comment";
+      t1.columns[1].comment = "cat col";
+      t1.comment = "custom table comment";
+      rankCatalog.tables.push_back(std::move(t1));
+      TableDefinition t2{"app", "public", "cart_items", {{"cart_id", ValueType::Integer}}, true, true};
+      t2.comment = "cart comment";
+      rankCatalog.tables.push_back(std::move(t2));
+      RoutineDefinition r1{"app", "public", "agg_batch_count", 0, 0, false, false};
+      r1.comment = "routine comment";
+      rankCatalog.routines.push_back(std::move(r1));
+      CatalogObjectDefinition s1{CatalogObjectKind::Sequence, "app", "public", "seq_ax_bx_cx", {}, "sequence"};
+      s1.comment = "seq comment";
+      rankCatalog.objects.push_back(std::move(s1));
+      const auto fuzzyTable = complete(pg, "SELECT * FROM abc|", &rankCatalog, "public");
+      const auto *matchedTable = find(fuzzyTable, "axxxbxxxc", CompletionKind::Table);
+      check(matchedTable && matchedTable->comment == "custom table comment",
+            "fuzzy abc did not match axxxbxxxc with comment");
+      const auto fuzzyCol = complete(pg, "SELECT abc| FROM axxxbxxxc", &rankCatalog, "public");
+      const auto *matchedCol = find(fuzzyCol, "account_badge_code", CompletionKind::Column);
+      check(matchedCol && matchedCol->comment == "account comment",
+            "fuzzy abc did not match account_badge_code column with comment");
+      const auto fuzzyRoutine = complete(pg, "SELECT abc|() FROM axxxbxxxc", &rankCatalog, "public");
+      const auto *matchedRoutine = find(fuzzyRoutine, "agg_batch_count", CompletionKind::Function);
+      check(matchedRoutine && matchedRoutine->comment == "routine comment",
+            "fuzzy abc did not match agg_batch_count function with comment");
+      const auto fuzzySeq = complete(pg, "DROP SEQUENCE abc|", &rankCatalog, "public");
+      const auto *matchedSeq = find(fuzzySeq, "seq_ax_bx_cx", CompletionKind::Sequence);
+      check(matchedSeq && matchedSeq->comment == "seq comment",
+            "fuzzy abc did not match seq_ax_bx_cx sequence");
+      const auto ordered = complete(pg, "SELECT c| FROM cart_items", &rankCatalog, "public");
+      std::size_t colPos = std::size_t(-1), kwPos = std::size_t(-1), fnPos = std::size_t(-1);
+      for (std::size_t i = 0; i < ordered.items.size(); ++i) {
+        const auto &item = ordered.items[i];
+        if (colPos == std::size_t(-1) && item.label == "cart_id" && item.kind == CompletionKind::Column) colPos = i;
+        if (kwPos == std::size_t(-1) && item.label == "CASE" && item.kind == CompletionKind::Keyword) kwPos = i;
+        if (fnPos == std::size_t(-1) && (item.label == "COALESCE" || item.label == "COUNT") && item.kind == CompletionKind::Function) fnPos = i;
+      }
+      check(colPos != std::size_t(-1) && kwPos != std::size_t(-1) && fnPos != std::size_t(-1) &&
+            colPos < kwPos && kwPos < fnPos,
+            "columns must rank before keywords, which rank before built-in functions");
+      const auto orderedFrom = complete(pg, "SELECT * FROM c|", &rankCatalog, "public");
+      std::size_t tblPos = std::size_t(-1), fromKwPos = std::size_t(-1);
+      for (std::size_t i = 0; i < orderedFrom.items.size(); ++i) {
+        const auto &item = orderedFrom.items[i];
+        if (tblPos == std::size_t(-1) && item.label == "cart_items" && item.kind == CompletionKind::Table) tblPos = i;
+        if (fromKwPos == std::size_t(-1) && item.kind == CompletionKind::Keyword) fromKwPos = i;
+      }
+      check(tblPos != std::size_t(-1) && (fromKwPos == std::size_t(-1) || tblPos < fromKwPos),
+            "tables must rank before keywords in FROM clause");
+    }
+    {
+      MemoryCatalog tsqlCatalog;
+      tsqlCatalog.tables.push_back({"app", "hr", "departments",
+                                    {{"budget", ValueType::Decimal},
+                                     {"cost_center", ValueType::String},
+                                     {"department_id", ValueType::Integer},
+                                     {"name", ValueType::String}}});
+      const auto whereCols = complete(Dialect::SQLServer, "SELECT * FROM hr.departments WHERE |", &tsqlCatalog, "dbo");
+      check(!find(whereCols, "WITH", CompletionKind::Keyword),
+            "SQL Server offered WITH table hint after WHERE");
+      std::size_t maxColPos = 0;
+      int foundCols = 0;
+      std::size_t firstFuncPos = std::size_t(-1);
+      for (std::size_t i = 0; i < whereCols.items.size(); ++i) {
+        const auto &item = whereCols.items[i];
+        if (item.kind == CompletionKind::Column) {
+          ++foundCols;
+          maxColPos = std::max(maxColPos, i);
+        } else if (firstFuncPos == std::size_t(-1) && item.kind == CompletionKind::Function) {
+          firstFuncPos = i;
+        }
+      }
+      check(foundCols == 4 && (firstFuncPos == std::size_t(-1) || maxColPos < firstFuncPos),
+            "columns must rank before CONTAINS/FREETEXT/APPROX_PERCENTILE functions in SQL Server WHERE");
+      const auto fromTables = complete(Dialect::SQLServer, "SELECT * FROM |", &tsqlCatalog, "dbo");
+      std::size_t deptPos = std::size_t(-1), rowFnPos = std::size_t(-1);
+      for (std::size_t i = 0; i < fromTables.items.size(); ++i) {
+        const auto &item = fromTables.items[i];
+        if (deptPos == std::size_t(-1) && item.label == "hr.departments" && item.kind == CompletionKind::Table)
+          deptPos = i;
+        if (rowFnPos == std::size_t(-1) && item.kind == CompletionKind::Function)
+          rowFnPos = i;
+      }
+      check(deptPos != std::size_t(-1) && (rowFnPos == std::size_t(-1) || deptPos < rowFnPos),
+            "catalog tables must rank before built-in row-source functions in SQL Server FROM");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

@@ -5,33 +5,54 @@
 #include "database_action_form.hpp"
 #include <QSet>
 #include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QStandardItemModel>
 #include <QTabWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QUuid>
 
 namespace quesail::ui {
+using Icon = QuickActionIcon;
+namespace {
+QString dependencyObjectKey(const CatalogDependencyObject& object) {
+    return object.kind.toCaseFolded() + QChar(0x1f) + object.database.toCaseFolded() +
+           QChar(0x1f) + object.schema.toCaseFolded() + QChar(0x1f) +
+           object.object.toCaseFolded() + QChar(0x1f) + object.container.toCaseFolded();
+}
+QString objectTypeLabel(const CatalogDependencyObject& object) {
+    return catalogObjectTypeName(object.kind);
+}
+} // namespace
+
 ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const CatalogNode& node,
-                                         QWidget* parent)
+                                         QWidget* parent, const QString& initialSection)
     : Dialog(parent), namespaceDetails_(node.kind == "schema" || node.kind == "database"),
       objectName_(node.name.isEmpty() ? node.object : node.name) {
     const auto& name = objectName_;
+    initialSection_ = initialSection;
+    focus_.kind = node.kind;
+    focus_.database = node.database;
+    focus_.schema = node.schema;
+    focus_.object = node.object.isEmpty() ? node.name : node.object;
+    if (node.kind == "trigger") focus_.container = node.key;
     setObjectName("objectPropertiesDialog");
     setWindowTitle(name + " · 属性");
     setAttribute(Qt::WA_DeleteOnClose);
-    resize(namespaceDetails_ ? QSize(670, 398) : QSize(760, 475));
+    resize(namespaceDetails_ ? QSize(670, 410) : QSize(820, 560));
 
     QVBoxLayout* layout;
-    QTabWidget* sections = nullptr;
     if (namespaceDetails_) {
-        setProperty("databaseAction", true);
         layout = databaseActionForm::layout(*this, node.kind == "database" ? "数据库属性" : "Schema 属性", name);
     } else {
-        layout = new QVBoxLayout(this);
-        sections = new QTabWidget(this);
-        layout->addWidget(sections, 1);
+        layout = databaseActionForm::layout(*this, name, catalogObjectTypeName(node.kind), "database");
+        sections_ = new QTabWidget(this);
+        sections_->setObjectName("objectPropertiesTabs");
+        layout->addWidget(sections_, 1);
     }
-    auto* grid = new ObjectGrid(sections ? static_cast<QWidget*>(sections) : this);
+    auto* grid = new ObjectGrid(sections_ ? static_cast<QWidget*>(sections_) : this);
     grid->setObjectName("objectPropertiesGrid");
     properties_ = new QStandardItemModel(grid);
     properties_->setHorizontalHeaderLabels({"属性", "值"});
@@ -40,10 +61,14 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     grid->horizontalHeader()->setStretchLastSection(true);
     grid->verticalHeader()->hide();
+    grid->setAlternatingRowColors(true);
+    grid->setShowGrid(false);
+    grid->verticalHeader()->setMinimumSectionSize(30);
     if (!namespaceDetails_) properties_->appendRow({new QStandardItem("名称"), new QStandardItem(name)});
     properties_->appendRow({new QStandardItem("对象类型"), new QStandardItem(catalogObjectTypeName(node.kind))});
-    if (sections) {
-        sections->addTab(grid, "属性");
+    if (sections_) {
+        propertiesPage_ = grid;
+        sections_->addTab(grid, "属性");
     } else {
         grid->horizontalHeader()->setMinimumSectionSize(156);
         grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
@@ -52,8 +77,6 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
         grid->verticalHeader()->setMinimumSectionSize(32);
         grid->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         grid->setWordWrap(true);
-        grid->setAlternatingRowColors(true);
-        grid->setShowGrid(false);
         databaseActionForm::panel(layout, "databaseActionPanel", 1)->addWidget(grid, 1);
     }
 
@@ -69,23 +92,32 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
         auto* panel = sql_->withActions();
         if (auto* format = panel->findChild<QToolButton*>("formatSqlPreview")) format->hide();
         if (auto* copy = panel->findChild<QToolButton*>("copySqlPreview")) copy->setText("复制 JSON");
-        sections->addTab(panel, "目录 JSON");
+        definitionPage_ = panel;
+        sections_->addTab(panel, "目录 JSON");
     } else {
-        sections->addTab(sql_->withActions(), "SQL 定义");
+        definitionPage_ = sql_->withActions();
+        sections_->addTab(definitionPage_, "SQL 定义");
     }
 
-    status_ = new QLabel("正在读取服务器目录…", this);
+    if (!namespaceDetails_ && supportsObjectDependencies(profile.driver, node.kind))
+        buildDependencyTabs();
+
+    status_ = databaseActionForm::message("正在读取服务器目录…");
     status_->setObjectName("objectPropertiesStatus");
-    status_->setTextFormat(Qt::PlainText);
-    status_->setWordWrap(true);
-    status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     status_->setMaximumHeight(90);
     layout->addWidget(status_);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    buttons->button(QDialogButtonBox::Close)->setText("关闭");
+    if (auto* close = buttons->button(QDialogButtonBox::Close)) {
+        close->setText("关闭");
+        close->setProperty("primary", true);
+        close->setDefault(true);
+    }
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+    if (sections_)
+        connect(sections_, &QTabWidget::currentChanged, this, [this] { ensureDependencyTab(); });
+    if (!initialSection_.isEmpty()) showSection(initialSection_);
 }
 
 void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
@@ -121,6 +153,375 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
     status_->setText(notice.left(1200));
     status_->setToolTip(notice);
     status_->setVisible(!notice.isEmpty());
+    detailsLoaded_ = true;
+    ensureDependencyTab();
+}
+
+void ObjectDetailsDialog::buildDependencyTabs() {
+    const auto makeListPage = [this](const QString& hintText, const QString& listName,
+                                     const QString& refreshName, const QString& fullName,
+                                     bool dependents, QTreeWidget*& list, QLabel*& status,
+                                     Button*& refresh, Button*& full) {
+        auto* page = new QWidget(sections_);
+        auto* layout = new QVBoxLayout(page);
+        auto* hint = new QLabel(hintText, page);
+        hint->setObjectName("objectDependenciesHint");
+        hint->setTextFormat(Qt::PlainText);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+        auto* actions = new QHBoxLayout;
+        actions->setContentsMargins(0, 0, 0, 0);
+        refresh = new Button("刷新", refreshName, Icon::Refresh, page);
+        full = new Button("加载完整依赖图", fullName, Icon::Network, page);
+        actions->addWidget(refresh);
+        actions->addWidget(full);
+        actions->addStretch(1);
+        layout->addLayout(actions);
+        list = new QTreeWidget(page);
+        list->setObjectName(listName);
+        list->setHeaderLabels({"对象", "类型", "位置"});
+        list->setRootIsDecorated(false);
+        list->setAlternatingRowColors(true);
+        list->setUniformRowHeights(true);
+        list->setSelectionMode(QAbstractItemView::SingleSelection);
+        list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        list->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        list->header()->setStretchLastSection(true);
+        layout->addWidget(list, 1);
+        status = new QLabel(QStringLiteral("打开此标签页后读取依赖关系。"), page);
+        status->setObjectName(dependents ? "objectDependentsStatus" : "objectDependenciesStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        status->setMaximumHeight(72);
+        layout->addWidget(status);
+        connect(refresh, &QToolButton::clicked, this, [this] { startDependencyRequest(false); });
+        connect(full, &QToolButton::clicked, this, [this] { startDependencyRequest(true); });
+        connect(list, &QTreeWidget::itemDoubleClicked, this,
+                [this, list](QTreeWidgetItem*, int) { openSelectedDependency(list); });
+        return page;
+    };
+    dependenciesPage_ = makeListPage(
+        QStringLiteral("箭头从当前对象指向它引用的对象。双击依赖对象可打开其属性。"),
+        "objectDependenciesList", "dependenciesRefresh", "dependenciesFullGraph", false,
+        dependenciesList_, dependenciesStatus_, dependenciesRefresh_, dependenciesFullGraph_);
+    sections_->addTab(dependenciesPage_, "依赖关系");
+    dependentsPage_ = makeListPage(
+        QStringLiteral("这些对象引用了当前对象。双击对象可打开其属性。"),
+        "objectDependentsList", "dependentsRefresh", "dependentsFullGraph", true,
+        dependentsList_, dependentsStatus_, dependentsRefresh_, dependentsFullGraph_);
+    sections_->addTab(dependentsPage_, "被依赖关系");
+
+    graphPage_ = new QWidget(sections_);
+    auto* graphLayout = new QVBoxLayout(graphPage_);
+    auto* graphHint = new QLabel(QStringLiteral(
+        "有向图：箭头指向被依赖的对象。滚轮缩放，拖动平移，双击对象打开属性。"), graphPage_);
+    graphHint->setTextFormat(Qt::PlainText);
+    graphHint->setWordWrap(true);
+    graphLayout->addWidget(graphHint);
+    auto* graphActions = new QHBoxLayout;
+    graphActions->setContentsMargins(0, 0, 0, 0);
+    graphLocal_ = new Button("局部图", "dependencyGraphLocal", Icon::Link, graphPage_);
+    graphFull_ = new Button("加载完整依赖图", "dependencyGraphFull", Icon::Network, graphPage_);
+    graphFit_ = new Button("适应窗口", "dependencyGraphFit", Icon::Search, graphPage_);
+    graphActions->addWidget(graphLocal_);
+    graphActions->addWidget(graphFull_);
+    graphActions->addWidget(graphFit_);
+    graphActions->addStretch(1);
+    graphLayout->addLayout(graphActions);
+    graph_ = new DependencyGraphView(graphPage_);
+    graph_->setEmptyText(QStringLiteral("加载依赖关系后在此显示有向图"));
+    graph_->activated = [this](const CatalogDependencyObject& object) {
+        if (openDependency) openDependency(object);
+    };
+    graphLayout->addWidget(graph_, 1);
+    graphStatus_ = new QLabel(QStringLiteral("局部图只显示当前对象的一层依赖关系。"), graphPage_);
+    graphStatus_->setObjectName("dependencyGraphStatus");
+    graphStatus_->setTextFormat(Qt::PlainText);
+    graphStatus_->setWordWrap(true);
+    graphStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    graphStatus_->setMaximumHeight(72);
+    graphLayout->addWidget(graphStatus_);
+    sections_->addTab(graphPage_, "依赖图");
+    connect(graphLocal_, &QToolButton::clicked, this, [this] {
+        if (!localLoaded_) {
+            startDependencyRequest(false);
+            return;
+        }
+        showLocalGraph();
+        graphStatus_->setText(QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。"));
+    });
+    connect(graphFull_, &QToolButton::clicked, this, [this] { startDependencyRequest(true); });
+    connect(graphFit_, &QToolButton::clicked, this, [this] { if (graph_) graph_->fit(); });
+}
+
+void ObjectDetailsDialog::showSection(const QString& section) {
+    if (!sections_) return;
+    QWidget* target = nullptr;
+    if (section == "properties") target = propertiesPage_;
+    else if (section == "definition") target = definitionPage_;
+    else if (section == "dependencies") target = dependenciesPage_;
+    else if (section == "dependents") target = dependentsPage_;
+    else if (section == "graph") target = graphPage_;
+    if (target) sections_->setCurrentWidget(target);
+    ensureDependencyTab();
+}
+
+void ObjectDetailsDialog::ensureDependencyTab() {
+    if (!sections_ || !detailsLoaded_) return;
+    const auto* current = sections_->currentWidget();
+    if (current != dependenciesPage_ && current != dependentsPage_ && current != graphPage_) return;
+    if (!localLoaded_) {
+        if (pendingDependencyRequest_.isEmpty()) startDependencyRequest(false);
+        return;
+    }
+    if (current == graphPage_ && !fullLoaded_ && graph_->nodeCount() == 0) showLocalGraph();
+}
+
+void ObjectDetailsDialog::setDependencyBusy(bool busy, bool completeGraph) {
+    for (auto* button : {dependenciesRefresh_, dependentsRefresh_, dependenciesFullGraph_,
+                         dependentsFullGraph_, graphLocal_, graphFull_, graphFit_})
+        if (button) button->setEnabled(!busy);
+    if (!busy) return;
+    const auto message = completeGraph ? QStringLiteral("正在读取完整依赖图…") :
+                                        QStringLiteral("正在读取依赖关系…");
+    if (completeGraph && graphStatus_) graphStatus_->setText(message);
+    else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+}
+
+void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
+    if (!pendingDependencyRequest_.isEmpty()) return;
+    if (!requestDependencies) {
+        const auto message = QStringLiteral("当前连接不支持读取依赖关系。");
+        if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        if (dependentsStatus_) dependentsStatus_->setText(message);
+        if (graphStatus_) graphStatus_->setText(message);
+        return;
+    }
+    const auto request = QUuid::createUuid().toString(QUuid::Id128);
+    pendingDependencyRequest_ = request;
+    pendingCompleteGraph_ = completeGraph;
+    setDependencyBusy(true, completeGraph);
+    if (!requestDependencies(completeGraph, request)) {
+        pendingDependencyRequest_.clear();
+        pendingCompleteGraph_ = false;
+        setDependencyBusy(false, completeGraph);
+        const auto message = QStringLiteral("当前有数据库操作正在进行，请稍后重试。");
+        if (completeGraph && graphStatus_) graphStatus_->setText(message);
+        else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        return;
+    }
+}
+
+QString ObjectDetailsDialog::dependencyNotice(const CatalogDependencyResult& result) const {
+    QStringList parts;
+    if (result.metadata) parts << QStringLiteral("来自数据库元数据");
+    else if (!result.edges.isEmpty()) parts << QStringLiteral("由对象定义解析");
+    if (result.truncated) parts << QStringLiteral("结果已截断");
+    if (!result.warning.isEmpty()) parts << result.warning;
+    return parts.join(QStringLiteral(" · "));
+}
+
+void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result) {
+    if (pendingDependencyRequest_.isEmpty()) return;
+    const bool completeGraph = pendingCompleteGraph_;
+    pendingDependencyRequest_.clear();
+    pendingCompleteGraph_ = false;
+    setDependencyBusy(false, completeGraph);
+    if (result.cancelled) {
+        const auto message = QStringLiteral("依赖关系读取已取消。");
+        if (completeGraph && graphStatus_) graphStatus_->setText(message);
+        else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        return;
+    }
+    if (!result.error.isEmpty()) {
+        const auto message = result.error.left(1200);
+        if (completeGraph && graphStatus_) {
+            graphStatus_->setText(message);
+            graphStatus_->setToolTip(result.error);
+        } else {
+            if (dependenciesStatus_) {
+                dependenciesStatus_->setText(message);
+                dependenciesStatus_->setToolTip(result.error);
+            }
+            if (dependentsStatus_) {
+                dependentsStatus_->setText(message);
+                dependentsStatus_->setToolTip(result.error);
+            }
+            if (graphStatus_) {
+                graphStatus_->setText(message);
+                graphStatus_->setToolTip(result.error);
+            }
+        }
+        return;
+    }
+    const auto notice = dependencyNotice(result);
+    if (completeGraph) {
+        fullEdges_ = result.edges;
+        fullLoaded_ = true;
+        showFullGraph();
+        if (sections_ && graphPage_) sections_->setCurrentWidget(graphPage_);
+        if (graphStatus_) {
+            auto text = QStringLiteral("完整依赖图：%1 个对象，%2 条关系。")
+                            .arg(graph_->nodeCount()).arg(graph_->edgeCount());
+            if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
+            graphStatus_->setText(text);
+            graphStatus_->setToolTip(text);
+        }
+        return;
+    }
+    localEdges_ = result.edges;
+    localLoaded_ = true;
+    fillDependencyList(dependenciesList_, localEdges_, false);
+    fillDependencyList(dependentsList_, localEdges_, true);
+    const auto dependencyCount = dependenciesList_ ? dependenciesList_->topLevelItemCount() : 0;
+    const auto dependentCount = dependentsList_ ? dependentsList_->topLevelItemCount() : 0;
+    if (dependenciesStatus_) {
+        auto text = dependencyCount
+            ? QStringLiteral("当前对象依赖 %1 个对象。").arg(dependencyCount)
+            : QStringLiteral("未发现当前对象依赖其他对象。");
+        if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
+        dependenciesStatus_->setText(text);
+        dependenciesStatus_->setToolTip(notice);
+    }
+    if (dependentsStatus_) {
+        auto text = dependentCount
+            ? QStringLiteral("%1 个对象依赖当前对象。").arg(dependentCount)
+            : QStringLiteral("未发现依赖当前对象的其他对象。");
+        if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
+        dependentsStatus_->setText(text);
+        dependentsStatus_->setToolTip(notice);
+    }
+    if (sections_->currentWidget() == graphPage_ || !fullLoaded_) showLocalGraph();
+    if (graphStatus_ && graphLocalShown_) {
+        auto text = QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。");
+        if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
+        graphStatus_->setText(text);
+        graphStatus_->setToolTip(notice);
+    }
+}
+
+void ObjectDetailsDialog::fillDependencyList(QTreeWidget* list,
+                                             const QVector<CatalogDependencyEdge>& edges,
+                                             bool dependents) {
+    if (!list) return;
+    list->clear();
+    QVector<CatalogDependencyObject> objects;
+    QSet<QString> seen;
+    for (const auto& edge : edges) {
+        const auto& anchor = dependents ? edge.referenced : edge.dependent;
+        if (!catalogDependencyMatches(anchor, focus_)) continue;
+        const auto& object = dependents ? edge.dependent : edge.referenced;
+        const auto key = dependencyObjectKey(object);
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        objects << object;
+    }
+    std::sort(objects.begin(), objects.end(), [](const auto& left, const auto& right) {
+        return QString::localeAwareCompare(catalogDependencyObjectLabel(left),
+                                           catalogDependencyObjectLabel(right)) < 0;
+    });
+    for (const auto& object : objects) {
+        auto* item = new QTreeWidgetItem(list);
+        item->setText(0, catalogDependencyObjectLabel(object));
+        item->setText(1, objectTypeLabel(object));
+        item->setText(2, catalogDependencyLocation(object));
+        item->setData(0, Qt::UserRole, QVariant::fromValue(object));
+        auto tip = catalogDependencyObjectLabel(object);
+        const auto location = catalogDependencyLocation(object);
+        if (!location.isEmpty()) tip += QStringLiteral("\n") + location;
+        if (!object.detail.isEmpty()) tip += QStringLiteral("\n") + object.detail;
+        item->setToolTip(0, tip);
+        item->setToolTip(1, tip);
+        item->setToolTip(2, tip);
+    }
+    list->resizeColumnToContents(0);
+    list->resizeColumnToContents(1);
+}
+
+void ObjectDetailsDialog::openSelectedDependency(QTreeWidget* list) {
+    if (!list || !openDependency) return;
+    const auto* item = list->currentItem();
+    if (!item) return;
+    const auto object = item->data(0, Qt::UserRole).value<CatalogDependencyObject>();
+    if (!object.object.isEmpty()) openDependency(object);
+}
+
+void ObjectDetailsDialog::showLocalGraph() {
+    if (!graph_) return;
+    QVector<CatalogDependencyObject> nodes;
+    QSet<QString> seen;
+    const auto add = [&](const CatalogDependencyObject& object) {
+        const auto key = dependencyObjectKey(object);
+        if (seen.contains(key)) return;
+        seen.insert(key);
+        nodes << object;
+    };
+    add(focus_);
+    for (const auto& edge : localEdges_) {
+        add(edge.dependent);
+        add(edge.referenced);
+    }
+    graph_->setEmptyText(QStringLiteral("此对象没有可显示的依赖关系。"));
+    graph_->setGraph(nodes, localEdges_, {focus_});
+    graph_->fit();
+    graphLocalShown_ = true;
+}
+
+void ObjectDetailsDialog::showFullGraph() {
+    if (!graph_) return;
+    QHash<QString, CatalogDependencyObject> all;
+    QHash<QString, QSet<QString>> adjacent;
+    const auto add = [&](const CatalogDependencyObject& object) {
+        all.insert(dependencyObjectKey(object), object);
+    };
+    add(focus_);
+    for (const auto& edge : fullEdges_) {
+        add(edge.dependent);
+        add(edge.referenced);
+        const auto left = dependencyObjectKey(edge.dependent);
+        const auto right = dependencyObjectKey(edge.referenced);
+        adjacent[left].insert(right);
+        adjacent[right].insert(left);
+    }
+    QSet<QString> visible;
+    constexpr int limit = 400;
+    if (all.size() <= limit) {
+        for (auto it = all.cbegin(); it != all.cend(); ++it) visible.insert(it.key());
+    } else {
+        QVector<QString> queue;
+        const auto start = dependencyObjectKey(focus_);
+        if (all.contains(start)) {
+            queue << start;
+            visible.insert(start);
+        } else {
+            for (auto it = all.cbegin(); it != all.cend() && queue.size() < limit; ++it) {
+                queue << it.key();
+                visible.insert(it.key());
+            }
+        }
+        for (int head = 0; head < queue.size() && visible.size() < limit; ++head) {
+            for (const auto& next : adjacent.value(queue[head])) {
+                if (visible.size() >= limit) break;
+                if (visible.contains(next)) continue;
+                visible.insert(next);
+                queue << next;
+            }
+        }
+    }
+    QVector<CatalogDependencyObject> nodes;
+    for (auto it = all.cbegin(); it != all.cend(); ++it)
+        if (visible.contains(it.key())) nodes << it.value();
+    QVector<CatalogDependencyEdge> edges;
+    for (const auto& edge : fullEdges_)
+        if (visible.contains(dependencyObjectKey(edge.dependent)) &&
+            visible.contains(dependencyObjectKey(edge.referenced)))
+            edges << edge;
+    graph_->setEmptyText(QStringLiteral("当前数据库没有可读取的依赖关系。"));
+    graph_->setGraph(nodes, edges, {focus_});
+    graph_->fit();
+    graphLocalShown_ = false;
 }
 
 bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node,
@@ -140,8 +541,8 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     const auto type = isCqlFamily(profile.driver) && node.kind == "view"
         ? QString("物化视图") : catalogObjectTypeName(node.kind);
     dialog.setWindowTitle(action + type);
-    dialog.resize(690, 275);
-    auto* layout = new QVBoxLayout(&dialog);
+    dialog.resize(690, 420);
+    auto* layout = databaseActionForm::layout(dialog, action + type, profile.name + " · " + node.object, "database");
     auto message = QString("将%1 %2“%3”。").arg(action, type, node.object);
     if (isCqlFamily(profile.driver) && node.kind == "table")
         message += "表及其数据将永久删除，数据库会检查物化视图依赖。";
@@ -150,31 +551,27 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     if (cascade) message += profile.driver == DatabaseKind::Oracle ?
         "数据库会同时删除引用该对象的外键约束。" :
         "这也可能删除其他 Schema 中的依赖对象。";
-    auto* summary = new QLabel(message, &dialog);
-    summary->setTextFormat(Qt::PlainText);
-    summary->setWordWrap(true);
-    layout->addWidget(summary);
+    auto* warningPanel = databaseActionForm::panel(layout, "databaseActionWarning");
+    auto* summary = databaseActionForm::message(message, "databaseActionWarningText");
+    warningPanel->addWidget(summary);
 
-    auto* preview = new SqlReadOnlyView;
-    preview->setObjectName("dropObjectSqlPreview");
-    preview->setDatabaseKind(profile.driver);
+    auto* preview = databaseActionForm::sqlPreview(layout, profile.driver, "dropObjectSqlPreview");
     preview->setSourceSql(sql + ";");
-    layout->addWidget(preview->withActions(), 1);
 
+    auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
     auto* confirmation = new TextInput(&dialog);
     confirmation->setObjectName("confirmObjectDrop");
+    confirmation->setProperty("databaseActionInput", true);
     confirmation->setPlaceholderText("输入对象完整名称");
-    layout->addWidget(confirmation);
+    confirmSection->addRow("对象名称", confirmation);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
     auto* remove = buttons->addButton(action, QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeObjectDrop");
+    remove->setProperty("destructive", true);
     remove->setEnabled(false);
     auto* cancel = buttons->button(QDialogButtonBox::Cancel);
     cancel->setText("取消");
-    auto* status = new QLabel(&dialog);
-    status->setTextFormat(Qt::PlainText);
-    status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    status->setWordWrap(true);
+    auto* status = databaseActionForm::message({});
     layout->addWidget(status);
     QObject::connect(confirmation, &QLineEdit::textChanged, remove, [remove, &node](const QString& value) {
         remove->setEnabled(value == node.object);
@@ -210,34 +607,41 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node) {
     Dialog dialog(parent);
     dialog.setObjectName("objectRenameDialog");
-    dialog.setWindowTitle("重命名" + catalogObjectTypeName(node.kind));
-    dialog.resize(695, 285);
-    auto* layout = new QVBoxLayout(&dialog);
+    const auto title = "重命名" + catalogObjectTypeName(node.kind);
+    const auto currentName = node.name.isEmpty() ? node.object : node.name;
+    dialog.setWindowTitle(title);
+    dialog.resize(695, 390);
+    auto* layout = databaseActionForm::layout(dialog, title, currentName, "sliders-horizontal");
+    auto* form = connectionForm::section(layout, "名称设置", "sliders-horizontal");
+    auto* original = new TextInput(&dialog);
+    original->setObjectName("objectOriginalName");
+    original->setProperty("databaseActionInput", true);
+    original->setReadOnly(true);
+    original->setText(currentName);
+    form->addRow("原名", original);
     auto* input = new TextInput(&dialog);
     input->setObjectName("objectNewName");
-    input->setText(node.name);
+    input->setProperty("databaseActionInput", true);
+    input->setText(currentName);
     input->setPlaceholderText("新名称");
-    layout->addWidget(input);
+    input->setClearButtonEnabled(true);
+    form->addRow("新名称", input);
     const bool sqlServerView = profile.driver == DatabaseKind::SQLServer && node.kind == "view";
     SqlReadOnlyView* preview = nullptr;
     if (!sqlServerView) {
-        preview = new SqlReadOnlyView;
-        preview->setObjectName("objectRenameSql");
-        preview->setDatabaseKind(profile.driver);
-        layout->addWidget(preview->withActions(), 1);
+        preview = databaseActionForm::sqlPreview(layout, profile.driver, "objectRenameSql");
     }
-    auto* notice = new QLabel(&dialog);
-    notice->setTextFormat(Qt::PlainText);
-    notice->setWordWrap(true);
+    auto* notice = databaseActionForm::message({});
     if (sqlServerView) layout->addWidget(notice);
-    auto* note = new QLabel(sqlServerView
+    auto* note = databaseActionForm::message(sqlServerView
         ? "会在同一事务中更新视图名称和定义，并检查当前数据库中的对象引用。脚本和其他数据库的引用需要另行检查。"
-        : "依赖对象或脚本中的名称引用可能需要随之更新。", &dialog);
-    note->setWordWrap(true);
+        : "依赖对象或脚本中的名称引用可能需要随之更新。");
     layout->addWidget(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
     auto* rename = buttons->addButton("重命名", QDialogButtonBox::AcceptRole);
     rename->setObjectName("executeObjectRename");
+    rename->setProperty("primary", true);
     layout->addWidget(buttons);
     const auto update = [&] {
         try {
@@ -274,30 +678,30 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     dialog.setObjectName("batchObjectDropDialog");
     const auto action = cascade ? QString("批量级联删除") : QString("批量删除");
     dialog.setWindowTitle(action);
-    dialog.resize(760,380);
-    auto* layout = new QVBoxLayout(&dialog);
+    dialog.resize(760, 470);
+    auto* layout = databaseActionForm::layout(dialog, action, QString("%1 个对象").arg(count), "database");
     auto info = QString("将%1 %2 个对象。").arg(action).arg(count);
     if(std::any_of(sql.cbegin(),sql.cend(),[](const auto& statement){return statement.startsWith("DROP PACKAGE ") && !statement.startsWith("DROP PACKAGE BODY ");}))info+="每个包的包体和所有包内子程序也会一起删除。";
     if (cascade) info += driver==DatabaseKind::Oracle ? "引用约束将按服务器规则删除。" :
         "依赖对象也可能被删除，范围可能跨 Schema。";
     if (driver==DatabaseKind::Oracle || isMySqlFamily(driver) || usesJdbcCatalog(driver))
         info += "数据库可能逐条提交，失败时会报告已经删除的对象。";
-    auto* message = new QLabel(info, &dialog);
-    message->setWordWrap(true);
-    layout->addWidget(message);
-    auto* preview = new SqlReadOnlyView;
-    preview->setObjectName("batchDropSqlPreview");
-    preview->setDatabaseKind(driver);
+    databaseActionForm::panel(layout, "databaseActionWarning")->addWidget(
+        databaseActionForm::message(info, "databaseActionWarningText"));
+    auto* preview = databaseActionForm::sqlPreview(layout, driver, "batchDropSqlPreview");
     preview->setSourceSql(sql.join(";\n") + ";");
-    layout->addWidget(preview->withActions(),1);
+    auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
     auto* input = new TextInput(&dialog);
     input->setObjectName("confirmBatchObjectDrop");
+    input->setProperty("databaseActionInput", true);
     const auto phrase = QString("删除 %1").arg(count);
     input->setPlaceholderText("输入「"+phrase+"」确认");
-    layout->addWidget(input);
+    confirmSection->addRow("确认短语", input);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
     auto* remove = buttons->addButton(action,QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeBatchObjectDrop");
+    remove->setProperty("destructive", true);
     remove->setEnabled(false);
     QObject::connect(input,&QLineEdit::textChanged,remove,[remove,phrase](const QString& text) {
         remove->setEnabled(text==phrase);

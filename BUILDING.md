@@ -39,6 +39,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 PATH="/path/to/Qt/macos/bin:$PATH" ./scripts/package-macos.sh
 ```
 
+打包和界面验收的 `.app` 暂存目录放在 `~/Library/Caches/quesail-builds/`，并放置 `.metadata_never_index`（Spotlight 不索引该目录）。验收完成后删除暂存 bundle，运行 `scripts/prune-app-copies.sh --apply` 清理临时目录与废纸篓中的旧副本并注销 LaunchServices，避免系统搜索把每份暂存副本都列成一个 Quesail 应用。
+
 ## Windows 7 / 8
 
 将 `QUESAIL_QT_ROOT` 设置为 Qt 5.15.2 的 `mingw81_64`，`QUESAIL_MINGW_ROOT` 设置为 Qt MinGW 8.1 工具根目录，`QUESAIL_SQLITE_SOURCE` 设置为 SQLite amalgamation 解压目录。

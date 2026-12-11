@@ -67,6 +67,29 @@ QString oracleBlock(const QStringList &statements) {
     return "BEGIN\n  " + statements.join(";\n  ") + ";\nEND;";
 }
 
+bool isOpenGaussJobFamily(Kind kind) {
+    return kind == Kind::OpenGauss || kind == Kind::MogDb || kind == Kind::GaussDb ||
+           kind == Kind::Vastbase || kind == Kind::GBase8c;
+}
+
+QStringList openGaussJobSave(const ScheduledJob &old, const ScheduledJob &job) {
+    bounded(job.body, 32768, "SQL 内容", true);
+    bounded(job.schedule, 1024, "重复间隔表达式");
+    const auto what = quoted(job.body, true);
+    const auto interval = optional(job.schedule.trimmed(), true);
+    const auto nextDate = job.startAt.trimmed().isEmpty()
+        ? QString("CURRENT_TIMESTAMP")
+        : quoted(job.startAt.trimmed(), true) + "::timestamp";
+    if (old.key.isEmpty()) {
+        return {"SELECT pkg_service.job_submit(NULL, " + what + ", " + nextDate + ", " + interval + ")"};
+    }
+    bool ok = false;
+    const auto jobId = old.key.toLongLong(&ok);
+    if (!ok || jobId <= 0)
+        fail("无效的 openGauss / GaussDB 作业编号。");
+    return {"SELECT pkg_service.job_update(" + QString::number(jobId) + ", " + nextDate + ", " + interval + ", " + what + ")"};
+}
+
 QStringList oceanBaseOracleSave(const ScheduledJob &old, const ScheduledJob &job) {
     const bool creating = old.key.isEmpty();
     bounded(job.body, 4000, "PL/SQL 内容", true);
@@ -242,7 +265,22 @@ QString listSql(Kind kind, const ScheduledJob &old, bool details) {
             "FROM ALL_SCHEDULER_JOBS j WHERE OWNER = " + quoted(old.owner) + " AND JOB_NAME = " + quoted(old.name);
         return "SELECT OWNER, JOB_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
                "FROM ALL_SCHEDULER_JOBS ORDER BY OWNER, JOB_NAME";
-    default: return {};
+    default:
+        if (isOpenGaussJobFamily(kind)) {
+            if (details) {
+                bool ok = false;
+                const auto jobId = old.key.toLongLong(&ok);
+                if (!ok || jobId <= 0) fail("无效的 openGauss / GaussDB 作业编号。");
+                return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, "
+                       "j.start_date, j.end_date, p.what "
+                       "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
+                       "WHERE j.job_id = " + QString::number(jobId);
+            }
+            return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, p.what "
+                   "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
+                   "ORDER BY j.job_id";
+        }
+        return {};
     }
 }
 
@@ -282,23 +320,38 @@ void damengDetails(Database &db, ScheduledJob &job, const QString &id, const Can
 } // namespace
 
 bool hasVendorAdapter(DatabaseKind kind) {
-    return kind == Kind::Dameng || kind == Kind::Kingbase || kind == Kind::Db2 || kind == Kind::OceanBaseOracle;
+    return kind == Kind::Dameng || kind == Kind::Kingbase || kind == Kind::Db2 ||
+           kind == Kind::OceanBaseOracle || isOpenGaussJobFamily(kind);
 }
 
 QStringList vendorJobStatements(DatabaseKind kind, const ScheduledJobRequest &request) {
     const auto &old = request.selected;
     const auto &job = request.draft;
     if (request.action == Action::Save) {
-        nameOf(job.name);
-        if (!old.key.isEmpty() && (!old.editable || old.name != job.name))
+        if (!isOpenGaussJobFamily(kind))
+            nameOf(job.name);
+        if (!old.key.isEmpty() && (!old.editable || (!isOpenGaussJobFamily(kind) && old.name != job.name)))
             fail("此任务的定义或名称无法在表单中修改。");
         switch (kind) {
         case Kind::Dameng: return damengSave(old, job);
         case Kind::Kingbase: return kingbaseSave(job);
         case Kind::Db2: return db2Save(old, job);
         case Kind::OceanBaseOracle: return oceanBaseOracleSave(old, job);
-        default: return {};
+        default:
+            if (isOpenGaussJobFamily(kind)) return openGaussJobSave(old, job);
+            return {};
         }
+    }
+
+    if (isOpenGaussJobFamily(kind)) {
+        bool ok = false;
+        const auto jobId = old.key.toLongLong(&ok);
+        if (!ok || jobId <= 0)
+            fail("无效的 openGauss / GaussDB 作业编号。");
+        if (request.action == Action::Remove)
+            return {"SELECT pkg_service.job_cancel(" + QString::number(jobId) + ")"};
+        return {"SELECT pkg_service.job_finish(" + QString::number(jobId) + ", " +
+                flag(request.action != Action::Enable) + ", NULL)"};
     }
 
     nameOf(old.name);
@@ -340,6 +393,8 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
         fail("无法读取 SYSJOB 作业表，请确认达梦作业环境已初始化且当前账户具备访问权限。\n" + rows.error);
     if (kind == Kind::Kingbase && undefinedView(rows.error))
         fail("当前数据库未提供 KingbaseES Scheduler 视图，请确认已安装并加载 kdb_schedule。\n" + rows.error);
+    if (isOpenGaussJobFamily(kind) && undefinedView(rows.error))
+        fail("无法读取 pg_catalog.pg_job 作业视图，请确认连接库权限与作业调度支持。\n" + rows.error);
     rows = checked(std::move(rows));
     if (details && (rows.rows.size() != 1 || rows.truncated || rows.cellTruncated))
         fail("找不到任务，权限不足，或任务定义超出读取范围。");
@@ -374,6 +429,19 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
             job.comment = get("REMARKS");
             job.revision = get("UPDATE_TIME");
             job.editable = get("OPTIONS").isEmpty();
+        } else if (isOpenGaussJobFamily(kind)) {
+            job.key = get("job_id");
+            job.name = "JOB_" + job.key;
+            job.owner = get("log_user");
+            const auto st = get("job_status").toLower();
+            job.state = st.isEmpty() ? QString("就绪") : st;
+            job.enabled = st != "d" && st != "broken";
+            job.nextRun = seconds(get("next_run_date"));
+            job.schedule = get("interval");
+            job.startAt = seconds(get("start_date"));
+            job.endAt = seconds(get("end_date"));
+            job.body = get("what");
+            job.editable = !job.key.isEmpty();
         } else {
             job.name = get("JOB_NAME");
             job.key = job.name;
@@ -391,7 +459,20 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
                 job.startAt = seconds(get("START_DATE"));
                 job.endAt = seconds(get("END_DATE"));
                 job.editable = false;
-            } else {
+            } else if (isOpenGaussJobFamily(kind)) {
+            job.key = get("job_id");
+            job.name = "JOB_" + job.key;
+            job.owner = get("log_user");
+            const auto st = get("job_status").toLower();
+            job.state = st.isEmpty() ? QString("就绪") : st;
+            job.enabled = st != "d" && st != "broken";
+            job.nextRun = seconds(get("next_run_date"));
+            job.schedule = get("interval");
+            job.startAt = seconds(get("start_date"));
+            job.endAt = seconds(get("end_date"));
+            job.body = get("what");
+            job.editable = !job.key.isEmpty();
+        } else {
                 job.startAt = get("QUESAIL_START");
                 job.endAt = get("QUESAIL_END");
                 job.preserve = !isTrue(get("AUTO_DROP"));

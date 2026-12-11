@@ -364,6 +364,53 @@ QHash<QString, QString> oceanBaseMaterializedContainers(Database& db, const QStr
     return containers;
 }
 
+QStringList oceanBaseMaterializedDependents(Database& db, const QString& database, const QString& table,
+                                            const Cancellation& cancel) {
+    QStringList dependents;
+    if (database.isEmpty() || table.isEmpty()) return dependents;
+    try {
+        const auto result = db.executeBound(
+            "SELECT DISTINCT m.MVIEW_NAME FROM information_schema.VIEW_TABLE_USAGE u "
+            "JOIN oceanbase.DBA_MVIEWS m ON m.OWNER=u.VIEW_SCHEMA AND m.MVIEW_NAME=u.VIEW_NAME "
+            "WHERE BINARY u.TABLE_SCHEMA=BINARY ? AND BINARY u.TABLE_NAME=BINARY ? "
+            "AND BINARY u.VIEW_SCHEMA=BINARY ? ORDER BY m.MVIEW_NAME",
+            {database, table, database}, {128, 1024*1024, 1024}, cancel);
+        if (result.error.isEmpty() && !result.cancelled && !result.truncated && !result.cellTruncated)
+            for (const auto& row : result.rows) {
+                const auto name = row.value(0).toString();
+                if (!name.isEmpty() && !dependents.contains(name)) dependents << name;
+            }
+    } catch (const std::exception&) {
+        // Optional catalog access. Execution re-checks dependencies separately.
+    }
+    return dependents;
+}
+
+QHash<QString, QStringList> oceanBaseMaterializedDependents(Database& db, const QString& database,
+                                                            const Cancellation& cancel) {
+    QHash<QString, QStringList> dependents;
+    if (database.isEmpty()) return dependents;
+    try {
+        const auto result = db.executeBound(
+            "SELECT u.TABLE_NAME,m.MVIEW_NAME FROM information_schema.VIEW_TABLE_USAGE u "
+            "JOIN oceanbase.DBA_MVIEWS m ON m.OWNER=u.VIEW_SCHEMA AND m.MVIEW_NAME=u.VIEW_NAME "
+            "WHERE BINARY u.TABLE_SCHEMA=BINARY ? AND BINARY u.VIEW_SCHEMA=BINARY ? "
+            "ORDER BY u.TABLE_NAME,m.MVIEW_NAME",
+            {database, database}, {50000, 8*1024*1024, 4096}, cancel);
+        if (result.error.isEmpty() && !result.cancelled && !result.truncated && !result.cellTruncated)
+            for (const auto& row : result.rows) {
+                const auto table = row.value(0).toString();
+                const auto view = row.value(1).toString();
+                if (table.isEmpty() || view.isEmpty()) continue;
+                auto& views = dependents[table];
+                if (!views.contains(view)) views << view;
+            }
+    } catch (const std::exception&) {
+        // Optional catalog access on versions and tenants without materialized views.
+    }
+    return dependents;
+}
+
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (isGenericJdbc(p.driver)) {
         auto table=readGenericJdbcTable(db,node,cancel,details);

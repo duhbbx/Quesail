@@ -1,5 +1,17 @@
 #include "quesail/materialize.hpp"
 #include "quesail/intersystems.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/comm_tools.hpp"
+#include "quesail/database.hpp"
+#include "quesail/object_storage.hpp"
+#include "quesail/server_tools.hpp"
+#include "quesail/extended_objects.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/mysql_event_design.hpp"
+#include "quesail/scheduled_jobs.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/routine_design.hpp"
 #include "quesail/firebird_schema_export.hpp"
 #include "quesail/kwdb.hpp"
 #include "quesail/http_documents.hpp"
@@ -8048,6 +8060,388 @@ private slots:
             "\"Note Text\" LIKE '_!_%' ESCAPE '!'", cancel), (QVector<int>{4}));
         QVERIFY_EXCEPTION_THROWN(filterCachedResult(result, DatabaseKind::Oracle,
             "EXISTS (SELECT 1 FROM outside_cache)", cancel), std::runtime_error);
+    }
+    void damengTablespaceOptionsHighGoPackagesAndNodeSqlActions() {
+        QVERIFY(!usesOraclePackages(DatabaseKind::HighGo));
+        QVERIFY(supportsPackages(DatabaseKind::HighGo));
+        QVERIFY(supportsPackageCompile(DatabaseKind::HighGo));
+
+        QTemporaryDir dmJarDir;
+        QFile dmJar(dmJarDir.filePath("DmJdbcDriver18.jar"));
+        QVERIFY(dmJar.open(QIODevice::WriteOnly));
+        dmJar.write("jar");
+        dmJar.close();
+        ConnectionProfile dm;
+        dm.driver = DatabaseKind::Dameng;
+        dm.name = "DM";
+        dm.host = "127.0.0.1";
+        dm.port = 5236;
+        dm.user = "SYSDBA";
+        dm.password = "pw";
+        dm.jdbcDriverJar = dmJar.fileName();
+        dm.tls = false;
+        dm.readOnly = true;
+        validateConnectionOptions(dm);
+
+        for (const auto& schema : {"SYS", "SYSDBA", "SYSAUDITOR", "SYSSSO", "SYSDBO", "CTISYS", "SYSGEO", "SYSJOB"}) {
+            CatalogNode node{"schema", schema, {}, schema, schema, {}, {}, true};
+            QVERIFY2(isSystemCatalogNode(DatabaseKind::Dameng, node), schema);
+        }
+        QVERIFY(isSystemCatalogNode(DatabaseKind::Dameng, CatalogNode{"materializedView", "MTAB$_TEST", {}, "APP", "MTAB$_TEST", {}, {}, false}));
+        QVERIFY(isSystemCatalogNode(DatabaseKind::Dameng, CatalogNode{"table", "MLOG$_TEST", {}, "APP", "MLOG$_TEST", {}, {}, false}));
+        QVERIFY(!isSystemCatalogNode(DatabaseKind::Dameng, CatalogNode{"table", "ORDERS", {}, "APP", "ORDERS", {}, {}, false}));
+
+        CatalogNode tsFolder{"tablespaces", "表空间", {}, {}, {}, {}, {}, true};
+        dm.readOnly = false;
+        TablespaceRequest createReq;
+        createReq.action = TablespaceAction::Create;
+        createReq.name = "APP_DATA";
+        createReq.location = "/dm/data/app01.dbf";
+        createReq.sizeMiB = 128;
+        createReq.growthExplicit = true;
+        createReq.autoExtend = true;
+        createReq.growthStepKiB = 4096;
+        createReq.growthUnlimited = true;
+        createReq.damengCache = "KEEP";
+        QCOMPARE(tablespaceSql(dm, tsFolder, createReq),
+                 QString("CREATE TABLESPACE \"APP_DATA\" DATAFILE '/dm/data/app01.dbf' SIZE 128 AUTOEXTEND ON NEXT 4 MAXSIZE UNLIMITED CACHE = KEEP"));
+
+        CatalogNode tsNode{"tablespace", "APP_DATA", {}, {}, "APP_DATA", "10", "PERMANENT", true};
+        tsNode.tableProperties = {{"status", "ONLINE"}, {"files", 1}, {"fileLimit", 64}};
+        TablespaceRequest addReq;
+        addReq.action = TablespaceAction::AddFile;
+        addReq.location = "/dm/data/app02.dbf";
+        addReq.sizeMiB = 64;
+        addReq.growthExplicit = true;
+        addReq.autoExtend = false;
+        QCOMPARE(tablespaceSql(dm, tsNode, addReq),
+                 QString("ALTER TABLESPACE \"APP_DATA\" ADD DATAFILE '/dm/data/app02.dbf' SIZE 64 AUTOEXTEND OFF"));
+
+        for (const auto& kind : {"view", "materializedView", "sequence", "trigger", "function", "procedure", "package"})
+            QVERIFY2(nodeActions(kind, true, DatabaseKind::Oracle).contains(NodeAction::GenerateSql), kind);
+        QVERIFY(nodeActions("packages", true, DatabaseKind::Oracle).contains(NodeAction::EditPackageSplit));
+    }
+
+    void viewConnectionActionAndSearchIndexRefreshMetadata() {
+        using namespace quesail;
+        const auto pgActions = nodeActions("connection", false, DatabaseKind::PostgreSQL);
+        QVERIFY(pgActions.contains(NodeAction::ViewConnection));
+        QVERIFY(pgActions.indexOf(NodeAction::ViewConnection) < pgActions.indexOf(NodeAction::EditConnection));
+
+        const auto sshActions = nodeActions("connection", false, DatabaseKind::Ssh);
+        QVERIFY(sshActions.contains(NodeAction::ViewConnection));
+        QVERIFY(sshActions.indexOf(NodeAction::ViewConnection) < sshActions.indexOf(NodeAction::EditConnection));
+
+        QVERIFY(supportsSearchIndexManagement(DatabaseKind::Elasticsearch));
+        QVERIFY(isSearchIndexChange(QStringLiteral("createIndex")));
+        QVERIFY(isSearchIndexChange(QStringLiteral("deleteIndex")));
+    }
+
+    void databaseVariantsLineageTiDbAndExtraOptions() {
+        using namespace quesail;
+        const auto registry = driverRegistry();
+        QHash<DatabaseKind, DriverInfo> byKind;
+        for (const auto& info : registry)
+            byKind.insert(info.id, info);
+
+        struct ExpectedVariant { DatabaseKind kind; const char* lineageHint; };
+        const QList<ExpectedVariant> variants{
+            {DatabaseKind::PolarDbMySql, "MySQL"},
+            {DatabaseKind::PolarDbX, "MySQL"},
+            {DatabaseKind::PolarDbXStandard, "MySQL"},
+            {DatabaseKind::GreatSql, "MySQL"},
+            {DatabaseKind::Dolt, "MySQL"},
+            {DatabaseKind::TdSql, "MySQL"},
+            {DatabaseKind::GoldenDb, "MySQL"},
+            {DatabaseKind::CustomMySql, "MySQL"},
+            {DatabaseKind::SQLServer, "ODBC"},
+            {DatabaseKind::MariaDB, "MySQL"},
+            {DatabaseKind::TiDB, "MySQL"},
+            {DatabaseKind::YashanDb, "Oracle"},
+            {DatabaseKind::PostgreSQL, "libpq"},
+            {DatabaseKind::TimescaleDb, "PostgreSQL"},
+            {DatabaseKind::CockroachDb, "PostgreSQL"},
+            {DatabaseKind::YugabyteDb, "PostgreSQL"},
+            {DatabaseKind::PolarDbPostgres, "PostgreSQL"},
+            {DatabaseKind::IvorySql, "PostgreSQL"},
+            {DatabaseKind::OpenGauss, "PostgreSQL"},
+            {DatabaseKind::MogDb, "openGauss"},
+            {DatabaseKind::GaussDb, "openGauss"},
+            {DatabaseKind::Kingbase, "PostgreSQL"},
+            {DatabaseKind::UxDb, "PostgreSQL"},
+            {DatabaseKind::HighGo, "PostgreSQL"},
+            {DatabaseKind::Vastbase, "openGauss"},
+            {DatabaseKind::OpenTenBase, "PostgreSQL"},
+            {DatabaseKind::Cloudberry, "PostgreSQL"},
+            {DatabaseKind::GBase8c, "openGauss"},
+            {DatabaseKind::Doltgres, "PostgreSQL"},
+            {DatabaseKind::CustomPostgres, "PostgreSQL"},
+        };
+        for (const auto& variant : variants) {
+            QVERIFY2(byKind.contains(variant.kind), qPrintable(databaseKindKey(variant.kind)));
+            const auto& info = byKind.value(variant.kind);
+            QVERIFY2(info.provider.contains(QString::fromUtf8(variant.lineageHint), Qt::CaseInsensitive),
+                     qPrintable(databaseKindKey(variant.kind) + ": " + info.provider));
+            QVERIFY(!nodeActions("connection", true, variant.kind).isEmpty());
+            QVERIFY(nodeActions("table", true, variant.kind).contains(NodeAction::Preview));
+            QVERIFY(nodeActions("view", true, variant.kind).contains(NodeAction::Definition));
+        }
+
+        ConnectionProfile tidb;
+        tidb.driver = DatabaseKind::TiDB;
+        QCOMPARE(definitionSql(tidb, CatalogNode{"placementPolicy", "p_region", {}, {}, "p_region", {}, {}, false}),
+                 QString("SHOW CREATE PLACEMENT POLICY `p_region`"));
+        QCOMPARE(definitionSql(tidb, CatalogNode{"resourceGroup", "rg_batch", {}, {}, "rg_batch", {}, {}, false}),
+                 QString("SHOW CREATE RESOURCE GROUP `rg_batch`"));
+        QVERIFY(nodeActions("placementPolicies", true, DatabaseKind::TiDB).contains(NodeAction::Refresh));
+        QVERIFY(nodeActions("placementPolicy", true, DatabaseKind::TiDB).contains(NodeAction::Definition));
+        QVERIFY(nodeActions("resourceGroups", true, DatabaseKind::TiDB).contains(NodeAction::Refresh));
+        QVERIFY(nodeActions("resourceGroup", true, DatabaseKind::TiDB).contains(NodeAction::Definition));
+
+        const auto parsed = parseConnectionExtraOptions(QStringLiteral(
+            "# comment\n\nstatement_timeout = 30000\napplication.tag=team-a=1\n"));
+        QCOMPARE(parsed.size(), 2);
+        QCOMPARE(parsed[0].first, QString("statement_timeout"));
+        QCOMPARE(parsed[0].second, QString("30000"));
+        QCOMPARE(parsed[1].second, QString("team-a=1"));
+
+        bool rejectedSecret = false;
+        try {
+            (void)parseConnectionExtraOptions(QStringLiteral("password=secret"));
+        } catch (const std::exception&) {
+            rejectedSecret = true;
+        }
+        QVERIFY(rejectedSecret);
+
+        bool rejectedInvalid = false;
+        try {
+            (void)parseConnectionExtraOptions(QStringLiteral("bad key line"));
+        } catch (const std::exception&) {
+            rejectedInvalid = true;
+        }
+        QVERIFY(rejectedInvalid);
+
+        ConnectionProfile pg;
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.advanced.extraOptions = QStringLiteral("statement_timeout=5000");
+        const auto json = connectionOptionsJson(pg);
+        ConnectionProfile restored;
+        restored.driver = DatabaseKind::PostgreSQL;
+        readConnectionOptions(restored, json);
+        QCOMPARE(restored.advanced.extraOptions, pg.advanced.extraOptions);
+        validateConnectionOptions(restored);
+    }
+
+    void objectStorageCommAndServerOpsParsers() {
+        using namespace quesail;
+        ObjectStorageProfile s3;
+        s3.id = "minio-1";
+        s3.name = "Local MinIO";
+        s3.provider = ObjectStorageProvider::MinIo;
+        s3.endpoint = "127.0.0.1:9000";
+        s3.region = "us-east-1";
+        s3.accessKeyId = "AKIAEXAMPLE";
+        s3.secretAccessKey = "SUPER_SECRET_KEY";
+        s3.pathStyle = true;
+        s3.useTls = false;
+
+        const auto savedS3 = objectStorageProfileJson(s3);
+        QVERIFY(!savedS3.contains(QStringLiteral("secretAccessKey")));
+        QVERIFY(!QJsonDocument(savedS3).toJson().contains("SUPER_SECRET_KEY"));
+
+        const auto signedReq = signS3Request(
+            s3, "GET", "logs", "2026/app.json",
+            {{"list-type", "2"}, {"prefix", "2026/"}},
+            {}, {}, QDateTime::fromString(QStringLiteral("2026-12-12T04:00:00Z"), Qt::ISODate));
+        QVERIFY(signedReq.url.toString().startsWith("http://127.0.0.1:9000/logs/2026/app.json?"));
+        QVERIFY(signedReq.headers.value("authorization").startsWith("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261212/us-east-1/s3/aws4_request"));
+        QVERIFY(!signedReq.headers.value("x-amz-date").isEmpty());
+        QVERIFY(!signedReq.headers.value("x-amz-content-sha256").isEmpty());
+
+        const auto buckets = parseS3BucketsXml("<ListAllMyBucketsResult><Buckets><Bucket><Name>alpha</Name><CreationDate>2026-01-01T00:00:00Z</CreationDate></Bucket></Buckets></ListAllMyBucketsResult>");
+        QCOMPARE(buckets.size(), 1);
+        QCOMPARE(buckets[0].name, QString("alpha"));
+
+        const auto listing = parseS3ListObjectsV2Xml(
+            "<ListBucketResult><IsTruncated>false</IsTruncated>"
+            "<CommonPrefixes><Prefix>logs/app/</Prefix></CommonPrefixes>"
+            "<Contents><Key>logs/info.txt</Key><Size>42</Size><ETag>\"abc\"</ETag></Contents></ListBucketResult>",
+            "logs/");
+        QCOMPARE(listing.entries.size(), 2);
+        QVERIFY(listing.entries[0].folder);
+        QCOMPARE(listing.entries[0].displayName, QString("app"));
+        QCOMPARE(listing.entries[1].displayName, QString("info.txt"));
+        QCOMPARE(listing.entries[1].size, 42);
+        QCOMPARE(listing.entries[1].etag, QString("abc"));
+
+        const auto parsedHex = parseHexPayload(QStringLiteral("48 65 6C 6C 6F"));
+        QVERIFY(parsedHex.has_value());
+        QCOMPARE(*parsedHex, QByteArray("Hello"));
+        QCOMPARE(formatHexPayload(*parsedHex), QString("48 65 6C 6C 6F"));
+        QCOMPARE(applyLineEnding(QByteArray("PING"), LineEnding::CrLf), QByteArray("PING\r\n"));
+
+        QByteArray iacReply;
+        const QByteArray rawTelnet = QByteArray("\xFF\xFD\x01\xFF\xFB\x03\xFF\xFA\x18\x00\xFF\xF0Hello\xFF\xFF!", 20);
+        const QByteArray cleanTelnet = processTelnetStream(rawTelnet, iacReply);
+        QCOMPARE(cleanTelnet, QByteArray("Hello\xFF!", 7));
+        QCOMPARE(iacReply, QByteArray("\xFF\xFC\x01\xFF\xFE\x03", 6));
+
+        const auto ngOk = parseNginxConfig("upstream app { server 127.0.0.1:8080; }\nserver { listen 80; server_name api.local; }");
+        QVERIFY(ngOk.diagnostics.isEmpty());
+        QCOMPARE(ngOk.upstreams, QStringList{"app"});
+        QCOMPARE(ngOk.servers, QStringList{"api.local"});
+        const auto ngBad = parseNginxConfig("server { listen 80; ");
+        QVERIFY(!ngBad.diagnostics.isEmpty());
+
+        const auto sysOk = parseSystemdUnit("[Unit]\nDescription=API\n[Service]\nExecStart=/usr/bin/api\n[Install]\nWantedBy=multi-user.target\n");
+        QVERIFY(sysOk.diagnostics.isEmpty());
+        QCOMPARE(sysOk.execStart, QString("/usr/bin/api"));
+        const auto sysBad = parseSystemdUnit("InvalidKey=1\n[Broken");
+        QVERIFY(!sysBad.diagnostics.isEmpty());
+
+        const auto frpToml = parseFrpConfig("serverAddr = \"1.2.3.4\"\nserverPort = 7000\n[[proxies]]\nname = \"ssh\"\n");
+        QCOMPARE(frpToml.format, QString("toml"));
+        QCOMPARE(frpToml.serverAddr, QString("1.2.3.4"));
+        QCOMPARE(frpToml.bindOrServerPort, 7000);
+        QVERIFY(frpToml.proxies.contains("ssh"));
+        QVERIFY(frpToml.diagnostics.isEmpty());
+
+        const auto procs = parsePsAuxOutput("USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND\nroot 101 0.5 1.2 100 50 ? Ss 00:00 0:01 /usr/sbin/nginx\n");
+        QCOMPARE(procs.size(), 1);
+        QCOMPARE(procs[0].pid, QString("101"));
+        const auto units = parseSystemdUnitsOutput("nginx.service loaded active running A high performance web server\n");
+        QCOMPARE(units.size(), 1);
+        QCOMPARE(units[0].unit, QString("nginx.service"));
+        const auto containers = parseDockerPsOutput("abc123\tmssql\tmcr.microsoft.com/mssql/server:2022\tUp 5 hours\t1433/tcp\n");
+        QCOMPARE(containers.size(), 1);
+        QCOMPARE(containers[0].name, QString("mssql"));
+        QVERIFY(serverFileSearchCommand("/etc/nginx", "*.conf", "proxy_pass").contains("find '/etc/nginx'"));
+    }
+
+    void p0P1P2DatabaseObjectCompleteness() {
+        using namespace quesail;
+        using K = DatabaseKind;
+
+        // P0: Sequences, Dolt functions, Events, and pg_cron / openGauss scheduled jobs
+        QVERIFY(supportsSequences(K::MogDb));
+        QVERIFY(supportsSequences(K::IvorySql));
+        QVERIFY(supportsRoutineDesign(K::Dolt, "function"));
+        QVERIFY(supportsMysqlEvents(K::GoldenDb));
+        QVERIFY(supportsMysqlEvents(K::MogDb));
+        QVERIFY(supportsMysqlEvents(K::Vastbase));
+        QVERIFY(supportsMysqlEvents(K::GBase8c));
+        for (const auto k : {K::PostgreSQL, K::CustomPostgres, K::TimescaleDb, K::PolarDbPostgres,
+                             K::YugabyteDb, K::IvorySql, K::HighGo, K::Cloudberry}) {
+            QVERIFY2(supportsPgCron(k), qPrintable(databaseKindName(k)));
+            QVERIFY(supportsScheduledJobs(k));
+        }
+        for (const auto k : {K::OpenGauss, K::MogDb, K::GaussDb, K::Vastbase, K::GBase8c}) {
+            QVERIFY(supportsScheduledJobs(k));
+            QCOMPARE(scheduledJobsName(k), QString("openGauss / GaussDB 作业"));
+            ScheduledJobRequest req;
+            req.action = ScheduledJobAction::Save;
+            req.draft.body = "CALL refresh_metrics();";
+            req.draft.schedule = "SYSDATE + 1";
+            QVERIFY(scheduledJobSql(k, req).contains("pkg_service.job_submit"));
+            req.action = ScheduledJobAction::Remove;
+            req.selected.key = "42";
+            QVERIFY(scheduledJobSql(k, req).contains("pkg_service.job_cancel(42)"));
+        }
+
+        const auto folderKindsFor = [](K kind, const QString &parentKind) {
+            ConnectionProfile p;
+            p.driver = kind;
+            p.database = "app";
+            CatalogNode parent;
+            parent.kind = parentKind;
+            parent.database = "app";
+            parent.schema = parentKind == "schema" || parentKind == "table" ? "public" : "";
+            parent.object = parentKind == "table" ? "orders" : "";
+            QStringList out;
+            for (const auto &n : extendedObjectFolders(p, parent))
+                out << n.kind;
+            return out;
+        };
+
+        // MySQL family P0/P1/P2 folders
+        QVERIFY(folderKindsFor(K::MySQL, "database").contains("events"));
+        QVERIFY(folderKindsFor(K::GoldenDb, "database").contains("events"));
+        QVERIFY(folderKindsFor(K::GoldenDb, "database").contains("synonyms"));
+        QVERIFY(folderKindsFor(K::PolarDbX, "database").contains("tableGroups"));
+        QVERIFY(folderKindsFor(K::PolarDbX, "database").contains("ttlJobs"));
+        QVERIFY(folderKindsFor(K::Dolt, "database").contains("doltBranches"));
+        QVERIFY(folderKindsFor(K::Dolt, "database").contains("doltTags"));
+        QVERIFY(folderKindsFor(K::Dolt, "database").contains("doltRemotes"));
+        QVERIFY(folderKindsFor(K::TiDB, "connection").contains("placementPolicies"));
+        QVERIFY(folderKindsFor(K::TiDB, "connection").contains("resourceGroups"));
+
+        // SQL Server P1 folders
+        const auto mssqlConn = folderKindsFor(K::SQLServer, "connection");
+        QVERIFY(mssqlConn.contains("scheduledJobs"));
+        const auto mssqlDb = folderKindsFor(K::SQLServer, "database");
+        for (const auto &expected : {QString("filegroups"), QString("ddlTriggers"),
+                                    QString("partitionFunctions"), QString("partitionSchemes"),
+                                    QString("fullTextCatalogs")})
+            QVERIFY2(mssqlDb.contains(expected), qPrintable(expected));
+        const auto mssqlSchema = folderKindsFor(K::SQLServer, "schema");
+        QVERIFY(mssqlSchema.contains("synonyms"));
+        QVERIFY(mssqlSchema.contains("types"));
+
+        // PostgreSQL 18-engine P1/P2 coverage
+        const std::initializer_list<K> allPg{
+            K::PostgreSQL, K::CustomPostgres, K::TimescaleDb, K::CockroachDb, K::YugabyteDb,
+            K::PolarDbPostgres, K::IvorySql, K::OpenGauss, K::MogDb, K::GaussDb,
+            K::Kingbase, K::UxDb, K::HighGo, K::Vastbase, K::OpenTenBase, K::Cloudberry,
+            K::GBase8c, K::Doltgres};
+        for (const auto k : allPg) {
+            const auto sch = folderKindsFor(k, "schema");
+            QVERIFY2(sch.contains("types"), qPrintable(databaseKindName(k)));
+            QVERIFY2(sch.contains("domains"), qPrintable(databaseKindName(k)));
+            QVERIFY2(sch.contains("collations"), qPrintable(databaseKindName(k)));
+            if (k != K::CockroachDb && k != K::Doltgres)
+                QVERIFY2(sch.contains("foreignTables"), qPrintable(databaseKindName(k)));
+            if (k != K::Doltgres) {
+                const auto dbF = folderKindsFor(k, "database");
+                QVERIFY(dbF.contains("extensions"));
+                QVERIFY(dbF.contains("publications"));
+                QVERIFY(dbF.contains("subscriptions"));
+                if (k != K::CockroachDb)
+                    QVERIFY(dbF.contains("eventTriggers"));
+                const auto tblF = folderKindsFor(k, "table");
+                if (k != K::CockroachDb)
+                    QVERIFY(tblF.contains("rules"));
+            }
+        }
+        QVERIFY(folderKindsFor(K::TimescaleDb, "database").contains("timescaleJobs"));
+        QVERIFY(folderKindsFor(K::Cloudberry, "schema").contains("dynamicTables"));
+        QVERIFY(folderKindsFor(K::Cloudberry, "connection").contains("resourceGroups"));
+        QVERIFY(folderKindsFor(K::CockroachDb, "connection").contains("crdbSchedules"));
+        QVERIFY(folderKindsFor(K::CockroachDb, "connection").contains("zoneConfigs"));
+
+        // DDL templates, definition SQL, drop SQL, cascade, and actions
+        for (const auto k : {K::PostgreSQL, K::SQLServer, K::TiDB, K::GoldenDb, K::Dolt, K::Cloudberry}) {
+            ConnectionProfile p;
+            p.driver = k;
+            p.database = "app";
+            for (const auto &folder : extendedObjectFolders(p, {"database", "app", "app"})) {
+                QVERIFY2(!extendedObjectCreateTemplate(p, folder).isEmpty(), qPrintable(folder.kind));
+                const auto acts = baseNodeActions(folder.kind, true, k);
+                QVERIFY2(acts.contains(NodeAction::NewSource), qPrintable(folder.kind));
+            }
+        }
+        ConnectionProfile pg;
+        pg.driver = K::PostgreSQL;
+        pg.database = "app";
+        CatalogNode ft{"foreignTable", "ext_users", "app", "public", "ext_users"};
+        QVERIFY(extendedObjectDefinitionSql(pg, ft).contains("pg_foreign_table"));
+        QVERIFY(extendedObjectDropSql(pg, ft, true).contains("DROP FOREIGN TABLE \"public\".\"ext_users\" CASCADE"));
+        CatalogNode et{"eventTrigger", "audit_ddl", "app", "", "audit_ddl"};
+        QVERIFY(extendedObjectToggleSql(pg, et, false).contains("DISABLE"));
+        ConnectionProfile mssql;
+        mssql.driver = K::SQLServer;
+        mssql.database = "app";
+        CatalogNode dt{"ddlTrigger", "trg_audit", "app", "", "trg_audit"};
+        QVERIFY(extendedObjectToggleSql(mssql, dt, true).contains("ENABLE TRIGGER [trg_audit] ON DATABASE"));
     }
 };
 

@@ -109,8 +109,8 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     connection->setStyleSheet("QLabel { color:#536e8a; }");
     header->addWidget(connection);
     header->addStretch();
-    refresh_ = new Button("刷新", "mysqlAccountsRefresh");
-    create_ = new Button("新建用户", "mysqlAccountCreate");
+    refresh_ = new Button("刷新", "mysqlAccountsRefresh", QuickActionIcon::Refresh);
+    create_ = new Button("新建用户", "mysqlAccountCreate", QuickActionIcon::Add);
     create_->setProperty("primary", true);
     header->addWidget(refresh_);
     header->addWidget(create_);
@@ -165,19 +165,19 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     auto *tools = new OverflowStrip;
     tools->setMinimumHeight(33);
     QList<QToolButton *> actions;
-    auto add = [&](MySqlAccountAction action, const QString &name) {
-        auto *button = new Button(actionLabel(action), name);
+    auto add = [&](MySqlAccountAction action, const QString &name, QuickActionIcon icon) {
+        auto *button = new Button(actionLabel(action), name, icon);
         tools->row()->addWidget(button);
         actions << button;
         connect(button, &QToolButton::clicked, this,
                 [this, action] { editAccount(action); });
         return button;
     };
-    rename_ = add(MySqlAccountAction::RenameHost, "mysqlAccountRename");
-    password_ = add(MySqlAccountAction::SetPassword, "mysqlAccountPassword");
-    lock_ = add(MySqlAccountAction::Lock, "mysqlAccountLock");
-    unlock_ = add(MySqlAccountAction::Unlock, "mysqlAccountUnlock");
-    drop_ = add(MySqlAccountAction::Drop, "mysqlAccountDrop");
+    rename_ = add(MySqlAccountAction::RenameHost, "mysqlAccountRename", QuickActionIcon::Edit);
+    password_ = add(MySqlAccountAction::SetPassword, "mysqlAccountPassword", QuickActionIcon::Key);
+    lock_ = add(MySqlAccountAction::Lock, "mysqlAccountLock", QuickActionIcon::Disable);
+    unlock_ = add(MySqlAccountAction::Unlock, "mysqlAccountUnlock", QuickActionIcon::Check);
+    drop_ = add(MySqlAccountAction::Drop, "mysqlAccountDrop", QuickActionIcon::Remove);
     drop_->setStyleSheet("QToolButton:enabled { color:#a33241; }");
     tools->row()->addStretch();
     tools->complete(actions);
@@ -246,8 +246,8 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     grantOption_->setToolTip("仅在授权时生效。");
     footer->addWidget(grantOption_);
     footer->addStretch();
-    revoke_ = new Button("撤权", "mysqlPrivilegeRevoke");
-    grant_ = new Button("授权", "mysqlPrivilegeGrant");
+    revoke_ = new Button("撤权", "mysqlPrivilegeRevoke", QuickActionIcon::Remove);
+    grant_ = new Button("授权", "mysqlPrivilegeGrant", QuickActionIcon::Protection);
     grant_->setProperty("primary", true);
     footer->addWidget(revoke_);
     footer->addWidget(grant_);
@@ -426,6 +426,8 @@ void MySqlAccountsPane::rebuildAccounts(const MySqlAccountKey &preferred,
                 (state == 3 && account.locked != MySqlAccountState::Unknown))
                 continue;
             auto *name = item(identity);
+            name->setIcon(quickActionIcon(account.locked == MySqlAccountState::Yes
+                ? QuickActionIcon::Disable : QuickActionIcon::Users, false));
             name->setData(i, Qt::UserRole);
             name->setToolTip(account.plugin);
             auto *flag = item(::state(account.locked, "已锁定", "已解锁"));

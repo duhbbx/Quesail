@@ -166,10 +166,10 @@ bool SourcePane::sqlToolsAvailable()const{
 quesail::CatalogNode SourcePane::desiredNode()const{
     if(baseline.exists)return baseline.node;
     // Body names are bound to their package, including spaces in quoted names.
-    if(node.kind=="packageBody")return node;
+    if(node.kind=="packageBody" && !packageBodyNameEditable_)return node;
     auto n=node;n.object=n.name=name->text().trimmed();return n;
 }
-void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || d.node.kind=="packageBody");}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(false);emit draftChanged();}
+void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;if(d.exists)packageBodyNameEditable_=false;if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(false);emit draftChanged();}
 void SourcePane::recoverPackageDraft(const quesail::SourceDefinition& d,bool keepEditor){
     const auto local=editor->toPlainText();
     auto draft=d;draft.exists=false;draft.creationContext["packageRecovery"]=true;
@@ -268,7 +268,7 @@ void SourcePane::restoreState(const QJsonObject& state) {
         const auto n=readNode(value.toObject());baseline.parameters<<n;
         parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});
     }
-    {QSignalBlocker block(name);name->setText(node.object);name->setReadOnly(baseline.exists || node.kind=="packageBody");}
+    {QSignalBlocker block(name);name->setText(node.object);name->setReadOnly(baseline.exists || (node.kind=="packageBody" && !packageBodyNameEditable_));}
     {QSignalBlocker block(editor);editor->setPlainText(state["sql"].toString());}
     editorArea_->setOutlineOpen(state["outlineOpen"].toBool(true));
     loaded = state["loaded"].toBool(true);
@@ -323,6 +323,11 @@ void SourcePane::setPackageSplitMode(bool split, bool restored) {
     }
     splitToolRow_->setVisible(split);
     splitButton_->setVisible(!split);
+}
+
+void SourcePane::setPackageBodyNameEditable(bool editable) {
+    packageBodyNameEditable_ = editable;
+    name->setReadOnly(baseline.exists || (node.kind == "packageBody" && !packageBodyNameEditable_));
 }
 
 PackageSplitPane::PackageSplitPane(SourcePane *packageSpec, SourcePane *packageBody, bool restored)

@@ -1599,3 +1599,16 @@ void DataPane::restoreState(const QJsonObject& state) {
     pending = page.request;
     summary->setText("点击刷新恢复此数据页");
 }
+
+qint64 DataPane::cachedDataBytes() const {
+    if (page.result.cachedBytes > 0)
+        return page.result.cachedBytes;
+    qint64 bytes = 0;
+    for (const auto &row : model->rows) {
+        bytes += sizeof(row);
+        for (const auto &v : row.values)
+            bytes += sizeof(v) + (v.userType() == QMetaType::QByteArray
+                ? v.toByteArray().size() : v.toString().size() * 2);
+    }
+    return bytes;
+}

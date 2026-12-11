@@ -54,7 +54,7 @@ def portable(build_dir, package_dir, label):
             if plugin.is_file():
                 shutil.copy2(plugin, app / "plugins/platforms")
                 libraries.update(linked_libraries(plugin))
-        for category in ("imageformats", "tls", "xcbglintegrations", "wayland-graphics-integration-client"):
+        for category in ("imageformats", "tls", "xcbglintegrations", "wayland-graphics-integration-client", "platforminputcontexts"):
             directory = qt_plugins / category
             if directory.is_dir():
                 (app / "plugins" / category).mkdir()
@@ -74,6 +74,11 @@ def portable(build_dir, package_dir, label):
                 '#!/bin/sh\n'
                 'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
                 'export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                'qt_plugins="$root/plugins"\n'
+                'for sys_plugins in /usr/lib/x86_64-linux-gnu/qt6/plugins /usr/lib/aarch64-linux-gnu/qt6/plugins /usr/lib64/qt6/plugins /usr/lib/qt6/plugins; do\n'
+                '    [ -d "$sys_plugins" ] && qt_plugins="$qt_plugins:$sys_plugins"\n'
+                'done\n'
+                'export QT_PLUGIN_PATH="$qt_plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"\n'
                 f'exec "$root/bin/{binary}" "$@"\n'
             )
             launcher.chmod(0o755)

@@ -149,8 +149,11 @@ void QuerySessionController::analyzeEditor(QueryPane &pane) {
 void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mode, int documentStart,
                                     quesail::TransactionAction action) {
     if (pane.editingResultRows()) {
-        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
-        return;
+        if (pane.hasResultEdits() || pane.committingResultEdits()) {
+            emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+            return;
+        }
+        pane.closeCleanResultEditor();
     }
     if (pane.executing || safetyReviews_.contains(&pane) || pane.property("bindingQueryParameters").toBool()) {
         emit statusChanged("此标签正在准备或执行查询");
@@ -257,8 +260,11 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         return;
     }
     if (pane.editingResultRows()) {
-        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
-        return;
+        if (pane.hasResultEdits() || pane.committingResultEdits()) {
+            emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+            return;
+        }
+        pane.closeCleanResultEditor();
     }
     if (pane.executing) {
         emit statusChanged("此标签正在执行，请等待完成或点击停止");

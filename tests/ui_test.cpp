@@ -1,4 +1,5 @@
 #include "sqlite_fixture.hpp"
+#include "editor_completion_popup.hpp"
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
@@ -16,6 +17,8 @@
 #include <QInputDialog>
 #include "components.hpp"
 #include "java_launch_dialog.hpp"
+#include "memory_monitor_dialog.hpp"
+#include <QTableWidget>
 #include <QSettings>
 #include <QStandardItemModel>
 #include "debug_pane.hpp"
@@ -99,6 +102,10 @@
 #include "source_pane.hpp"
 #include "quesail/sequence_design.hpp"
 #include "sequence_dialog.hpp"
+#include "sqlserver_indexed_view_dialog.hpp"
+#include "cql_index_dialog.hpp"
+#include "cql_view_dialog.hpp"
+#include "object_design_pane.hpp"
 #include "quesail/trigger_design.hpp"
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
@@ -2375,7 +2382,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 QVERIFY(detail && detail->isVisible());
                 const auto closeDetail = qScopeGuard([&] { detail->accept(); });
                 const auto switches = detail->findChildren<QCheckBox *>("mcpIndividualTool");
-                QCOMPARE(switches.size(), 3);
+                QCOMPARE(switches.size(), 5);
                 for (auto *tool : switches) {
                     QVERIFY(tool->isChecked());
                     if (tool->property("toolId").toString() == "quesail_query") tool->click();
@@ -2416,17 +2423,17 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                     }
                     return keys;
                 };
-                for (const auto &driver : {QString("sqlite"), QString("oceanbase")}) {
-                    filter->setText(driver);
-                    QCOMPARE(driverKeys(), QStringList{driver});
-                }
+                filter->setText("sqlite");
+                QCOMPARE(driverKeys(), QStringList{"sqlite"});
+                filter->setText("oceanbase");
+                QVERIFY(driverKeys().contains("oceanbase") && driverKeys().contains("oceanbase-oracle"));
                 filter->clear();
                 toolFilter->setCurrentIndex(toolFilter->findData("quesail_query"));
                 QVERIFY(driverKeys().contains("sqlite") && driverKeys().contains("highgo"));
                 savedOnly->setChecked(true);
                 const auto savedKeys = driverKeys();
-                QVERIFY(savedKeys.contains("sqlite") && savedKeys.contains("oceanbase"));
-                QVERIFY(!savedKeys.contains("highgo") && !savedKeys.contains("oceanbase-oracle"));
+                QVERIFY(savedKeys.contains("sqlite") && savedKeys.contains("oceanbase") && savedKeys.contains("oceanbase-oracle"));
+                QVERIFY(!savedKeys.contains("highgo"));
                 savedOnly->setChecked(false);
                 toolFilter->setCurrentIndex(0);
                 if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
@@ -2435,7 +2442,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 }
             });
             sqlCard->findChild<QPushButton *>("mcpCapabilityDetails")->click();
-            QVERIFY(sqlCard->findChild<QLabel *>("mcpCapabilityCount")->text().contains("2 / 3"));
+            QVERIFY(sqlCard->findChild<QLabel *>("mcpCapabilityCount")->text().contains("4 / 5"));
             QVERIFY(!loadAgentPreferences(workspace).disabledTools.contains("quesail_query"));
             QTimer::singleShot(0, dialog, [&] {
                 auto *detail = dialog->findChild<QDialog *>("mcpToolSetDetails");
@@ -2503,9 +2510,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                     defaultScope->setCurrentIndex(defaultScope->findData(true));
                 }
                 if (select->accessibleName().startsWith(oracle.name)) {
-                    QCOMPARE(select->findData(int(AgentPermission::FullAccess)), -1);
-                    QVERIFY(effective->text().contains("全局继承「数据读写」 · 生效「仅结构」"));
-                    QVERIFY(effective->text().contains("当前驱动的 MCP 仅支持读取结构"));
+                    QVERIFY(select->findData(int(AgentPermission::FullAccess)) >= 0);
+                    QVERIFY(effective->text().contains("全局继承「数据读写」 · 生效「数据读写」"));
                 }
             }
             auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
@@ -3378,23 +3384,31 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.database="owned";p.name="Owned PostgreSQL";
         CatalogNode n;n.kind="sequence";n.database="owned";n.schema="public";n.object=n.name="owned_sequence";
-        SequenceDialog dialog(p,n,false);dialog.show();
-        auto* start=dialog.findChild<QLineEdit*>("sequenceParameter_start");QVERIFY(start);
-        auto* max=dialog.findChild<QLineEdit*>("sequenceParameter_max");QVERIFY(max);
-        auto* execute=dialog.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(execute);
-        auto* preview=dialog.findChild<SqlReadOnlyView*>("sequenceParameterSql");QVERIFY(preview);QVERIFY(preview->isReadOnly());
-        QSignalSpy requested(&dialog,&SequenceDialog::executeRequested),cancelled(&dialog,&SequenceDialog::cancelRequested);
+        SequencePane pane(p,n,false);pane.show();
+        QVERIFY(!pane.hasDraftChanges());
+        auto* start=pane.findChild<QLineEdit*>("sequenceParameter_start");QVERIFY(start);
+        auto* max=pane.findChild<QLineEdit*>("sequenceParameter_max");QVERIFY(max);
+        auto* execute=pane.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(execute);
+        auto* preview=pane.findChild<SqlReadOnlyView*>("sequenceParameterSql");QVERIFY(preview);QVERIFY(preview->isReadOnly());
+        QSignalSpy requested(&pane,&SequencePane::executeRequested),cancelled(&pane,&SequencePane::cancelRequested);
         start->setText("9007199254740993");max->setText("999999999999999999");
+        QVERIFY(pane.hasDraftChanges());
         QVERIFY(execute->isEnabled());QCOMPARE(requested.count(),0);
         QVERIFY(preview->toPlainText().contains("START WITH 9007199254740993"));
-        QCOMPARE(preview->toPlainText(),dialog.previewSql());
-        const auto sql=dialog.previewSql();
-        dialog.findChild<QPushButton*>("sequenceParameterCopy")->click();QCOMPARE(QApplication::clipboard()->text(),sql);
-        connect(&dialog,&SequenceDialog::executeRequested,&dialog,[&]{dialog.setBusy(true);});
+        QCOMPARE(preview->toPlainText(),pane.previewSql());
+        const auto sql=pane.previewSql();
+        pane.findChild<QPushButton*>("sequenceParameterCopy")->click();QCOMPARE(QApplication::clipboard()->text(),sql);
+        connect(&pane,&SequencePane::executeRequested,&pane,[&]{pane.setOperationBusy(true);});
         execute->click();QCOMPARE(requested.count(),1);QVERIFY(!execute->isEnabled());QVERIFY(!start->isEnabled());
-        dialog.reject();QCOMPARE(cancelled.count(),1);QVERIFY(dialog.isVisible());
-        SourceDesignResult stopped;stopped.cancelled=true;stopped.partial=true;dialog.showResult(stopped);
-        QVERIFY(!execute->isEnabled());QCOMPARE(dialog.previewSql(),sql);QVERIFY(dialog.findChild<QPushButton*>("sequenceParameterReload")->isEnabled());
+        QVERIFY(pane.isOperationInProgress());
+        pane.cancelOrClose();QCOMPARE(cancelled.count(),1);QVERIFY(pane.isVisible());
+        SourceDesignResult stopped;stopped.cancelled=true;stopped.partial=true;pane.showResult(stopped);
+        QVERIFY(!execute->isEnabled());QCOMPARE(pane.previewSql(),sql);QVERIFY(pane.findChild<QPushButton*>("sequenceParameterReload")->isEnabled());
+        const auto savedState = pane.sessionState();
+        SequencePane restored(p, n, false);
+        restored.restoreState(savedState);
+        QCOMPARE(restored.findChild<QLineEdit*>("sequenceParameter_start")->text(), QString("9007199254740993"));
+        QCOMPARE(restored.previewSql(), sql);
     }
     void sequenceParameterFormEditsOnlyChangedValuesAndHonorsReadonly() {
         using namespace quesail;
@@ -3402,39 +3416,41 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         CatalogNode n;n.kind="sequence";n.schema="APP";n.object=n.name="OWNED_SEQUENCE";
         SourceDefinition d;d.exists=true;d.node=n;d.sql="CREATE SEQUENCE APP.OWNED_SEQUENCE START WITH 1;";
         d.creationContext={{"parameters",QJsonObject{{"increment","1"},{"min","1"},{"max","9999999999999999999999999999"},{"cache","20"},{"cycle","false"},{"order","false"}}},{"alterSupported",true}};
-        SequenceDialog dialog(p,n,true);dialog.acceptDefinition(d);dialog.show();
-        auto* execute=dialog.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(!execute->isEnabled());
-        QVERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_start"));QVERIFY(dialog.findChild<QLineEdit*>("sequenceParameterName")->isReadOnly());
-        auto* inc=dialog.findChild<QLineEdit*>("sequenceParameter_increment");QVERIFY(inc);inc->setText("7");
-        QVERIFY(execute->isEnabled());QVERIFY(dialog.previewSql().contains("INCREMENT BY 7"));
-        QVERIFY(!dialog.previewSql().contains("START"));QVERIFY(!dialog.previewSql().contains("MINVALUE"));QVERIFY(!dialog.previewSql().contains("CACHE"));
-        inc->setText("0");QVERIFY(!execute->isEnabled());QVERIFY(dialog.previewSql().isEmpty());
-        p.readOnly=true;SequenceDialog readonly(p,n,true);readonly.acceptDefinition(d);
+        SequencePane pane(p,n,true);pane.acceptDefinition(d);pane.show();
+        QVERIFY(!pane.hasDraftChanges());
+        auto* execute=pane.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(!execute->isEnabled());
+        QVERIFY(!pane.findChild<QLineEdit*>("sequenceParameter_start"));QVERIFY(pane.findChild<QLineEdit*>("sequenceParameterName")->isReadOnly());
+        auto* inc=pane.findChild<QLineEdit*>("sequenceParameter_increment");QVERIFY(inc);inc->setText("7");
+        QVERIFY(pane.hasDraftChanges());
+        QVERIFY(execute->isEnabled());QVERIFY(pane.previewSql().contains("INCREMENT BY 7"));
+        QVERIFY(!pane.previewSql().contains("START"));QVERIFY(!pane.previewSql().contains("MINVALUE"));QVERIFY(!pane.previewSql().contains("CACHE"));
+        inc->setText("0");QVERIFY(!execute->isEnabled());QVERIFY(pane.previewSql().isEmpty());
+        p.readOnly=true;SequencePane readonly(p,n,true);readonly.acceptDefinition(d);
         QCOMPARE(readonly.previewSql(),d.sql);QVERIFY(!readonly.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
-        p.readOnly=false;p.driver=DatabaseKind::DuckDb;SequenceDialog noAlter(p,n,true);noAlter.acceptDefinition(d);
+        p.readOnly=false;p.driver=DatabaseKind::DuckDb;SequencePane noAlter(p,n,true);noAlter.acceptDefinition(d);
         QCOMPARE(noAlter.previewSql(),d.sql);QVERIFY(!noAlter.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
         const auto path=qEnvironmentVariable("QUESAIL_SEQUENCE_FORM_SCREENSHOT");
-        if(!path.isEmpty()){inc->setText("7");QApplication::processEvents();QVERIFY(dialog.grab().save(path));}
+        if(!path.isEmpty()){inc->setText("7");QApplication::processEvents();QVERIFY(pane.grab().save(path));}
     }
     void sequenceParameterFormAdaptsTypedSequenceFields() {
         using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::PolarDbX;p.database="owned";
         CatalogNode n;n.kind="sequence";n.database="owned";n.name=n.object="owned_sequence";
-        SequenceDialog dialog(p,n,false);dialog.show();
-        auto* type=dialog.findChild<QComboBox*>("sequenceParameter_sequenceType");QVERIFY(type);
+        SequencePane pane(p,n,false);pane.show();
+        auto* type=pane.findChild<QComboBox*>("sequenceParameter_sequenceType");QVERIFY(type);
         type->setCurrentIndex(type->findData("GROUP"));
-        QTRY_VERIFY(dialog.findChild<QLineEdit*>("sequenceParameter_unit_count"));
-        QVERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_increment"));
-        dialog.findChild<QLineEdit*>("sequenceParameter_unit_count")->setText("3");
-        dialog.findChild<QLineEdit*>("sequenceParameter_unit_index")->setText("1");
-        QVERIFY(dialog.previewSql().contains("UNIT COUNT 3 INDEX 1"));
-        type=dialog.findChild<QComboBox*>("sequenceParameter_sequenceType");type->setCurrentIndex(type->findData("TIME"));
-        QTRY_VERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_unit_count"));
-        QVERIFY(dialog.previewSql().startsWith("CREATE TIME SEQUENCE"));
-        QVERIFY(dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+        QTRY_VERIFY(pane.findChild<QLineEdit*>("sequenceParameter_unit_count"));
+        QVERIFY(!pane.findChild<QLineEdit*>("sequenceParameter_increment"));
+        pane.findChild<QLineEdit*>("sequenceParameter_unit_count")->setText("3");
+        pane.findChild<QLineEdit*>("sequenceParameter_unit_index")->setText("1");
+        QVERIFY(pane.previewSql().contains("UNIT COUNT 3 INDEX 1"));
+        type=pane.findChild<QComboBox*>("sequenceParameter_sequenceType");type->setCurrentIndex(type->findData("TIME"));
+        QTRY_VERIFY(!pane.findChild<QLineEdit*>("sequenceParameter_unit_count"));
+        QVERIFY(pane.previewSql().startsWith("CREATE TIME SEQUENCE"));
+        QVERIFY(pane.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
         SourceDefinition d;d.exists=true;d.node=n;d.sql="CREATE TIME SEQUENCE owned_sequence;";
         d.creationContext={{"parameters",QJsonObject{{"sequenceType","TIME"}}},{"alterSupported",false}};
-        dialog.acceptDefinition(d);QCOMPARE(dialog.previewSql(),d.sql);QVERIFY(!dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+        pane.acceptDefinition(d);QCOMPARE(pane.previewSql(),d.sql);QVERIFY(!pane.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
     }
 
     void innoDbTablespaceDialogUsesLiveStateAndRequiresConfirmation() {
@@ -3732,11 +3748,320 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         drop->trigger();
         QVERIFY(dropPreview);
 
+        node.kind = "indexes";
+        node.schema = "owned_keyspace";
+        node.object = "items";
+        node.name = "索引";
+        node.key.clear();
+        setNode(item, cql, node);
+        QMenu newIndexMenu;
+        nav->populateContextMenu(&newIndexMenu, &item);
+        auto* createIndex = newIndexMenu.findChild<QAction*>("contextNewCqlIndex");
+        QVERIFY(createIndex && createIndex->isEnabled());
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(tabs);
+        const int beforeTabs = tabs->count();
+        createIndex->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        QCOMPARE(tabs->count(), beforeTabs + 1);
+        auto* cqlIndexPane = qobject_cast<CqlIndexPane*>(tabs->currentWidget());
+        QVERIFY(cqlIndexPane);
+        QVERIFY(!cqlIndexPane->hasDraftChanges());
+        cqlIndexPane->findChild<QLineEdit*>("cqlIndexName")->setText("idx_items_note");
+        QVERIFY(cqlIndexPane->hasDraftChanges());
+        window.requestCloseWorkspaceTab(cqlIndexPane);
+        QTRY_COMPARE(tabs->count(), beforeTabs);
+
         node.schema = "system_schema";
         setNode(item, cql, node);
         QMenu systemMenu;
         nav->populateContextMenu(&systemMenu, &item);
         QVERIFY(!systemMenu.findChild<QAction*>("contextDropCqlIndex"));
+    }
+
+    void objectCreationOpensPaneTabsInsteadOfDialogs() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile pg;
+        pg.id = "owned-pg-pane";
+        pg.name = "Owned PostgreSQL";
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = "127.0.0.1";
+        pg.port = 1;
+        pg.database = "owned";
+        pg.credentialSource = CredentialSource::Passwordless;
+
+        auto mssql = pg;
+        mssql.id = "owned-mssql-pane";
+        mssql.name = "Owned SQL Server";
+        mssql.driver = DatabaseKind::SQLServer;
+
+        auto cql = pg;
+        cql.id = "owned-cql-pane";
+        cql.name = "Owned Cassandra";
+        cql.driver = DatabaseKind::Cassandra;
+
+        ProfileStore(localStorePath(directory.path())).save({pg, mssql, cql});
+        MainWindow window(withSqliteFixture(directory.path()));
+        window.show();
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(nav && tabs);
+
+        const auto setNode = [](QTreeWidgetItem& item, const ConnectionProfile& profile, const CatalogNode& node) {
+            item.setData(0, Qt::UserRole, profile.id);
+            item.setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+        };
+
+        // 1. Sequence creation opens a SequencePane tab instead of a dialog
+        QTreeWidgetItem item;
+        CatalogNode seqFolder;
+        seqFolder.kind = "sequences";
+        seqFolder.database = "owned";
+        seqFolder.schema = "public";
+        seqFolder.name = "序列";
+        setNode(item, pg, seqFolder);
+        QMenu seqMenu;
+        nav->populateContextMenu(&seqMenu, &item);
+        auto* newSeq = seqMenu.findChild<QAction*>("contextNewSequence");
+        QVERIFY(newSeq && newSeq->isEnabled());
+        newSeq->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* seqPane = qobject_cast<SequencePane*>(tabs->currentWidget());
+        QVERIFY(seqPane);
+        QVERIFY(!seqPane->hasDraftChanges());
+        seqPane->findChild<QLineEdit*>("sequenceParameterName")->setText("orders_seq");
+        QVERIFY(seqPane->hasDraftChanges());
+        QVERIFY(tabs->tabText(tabs->indexOf(seqPane)).contains("orders_seq"));
+        const auto seqState = seqPane->sessionState();
+        QVERIFY(window.restoreObjectDesignWorkspace(seqState));
+        auto* restoredSeq = qobject_cast<SequencePane*>(tabs->currentWidget());
+        QVERIFY(restoredSeq && restoredSeq != seqPane);
+        QCOMPARE(restoredSeq->findChild<QLineEdit*>("sequenceParameterName")->text(), QString("orders_seq"));
+        restoredSeq->findChild<QLineEdit*>("sequenceParameterName")->setText("new_sequence");
+        window.requestCloseWorkspaceTab(restoredSeq);
+
+        // 2. SQL Server indexed view creation & unique clustered index build open SqlServerIndexedViewPane tabs
+        CatalogNode viewFolder;
+        viewFolder.kind = "views";
+        viewFolder.database = "owned";
+        viewFolder.schema = "dbo";
+        viewFolder.name = "视图";
+        setNode(item, mssql, viewFolder);
+        QMenu viewFolderMenu;
+        nav->populateContextMenu(&viewFolderMenu, &item);
+        auto* newIdxView = viewFolderMenu.findChild<QAction*>("contextNewSqlServerIndexedView");
+        QVERIFY(newIdxView && newIdxView->isEnabled());
+        newIdxView->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* idxViewPane = qobject_cast<SqlServerIndexedViewPane*>(tabs->currentWidget());
+        QVERIFY(idxViewPane);
+        QVERIFY(!idxViewPane->hasDraftChanges());
+        idxViewPane->findChild<QLineEdit*>("sqlServerIndexedViewName")->setText("v_sales_summary");
+        idxViewPane->findChild<QLineEdit*>("sqlServerIndexedViewIndex")->setText("IX_v_sales_summary");
+        QVERIFY(idxViewPane->hasDraftChanges());
+        const auto idxViewState = idxViewPane->sessionState();
+        QVERIFY(window.restoreObjectDesignWorkspace(idxViewState));
+        auto* restoredIdxView = qobject_cast<SqlServerIndexedViewPane*>(tabs->currentWidget());
+        QVERIFY(restoredIdxView && restoredIdxView != idxViewPane);
+        QCOMPARE(restoredIdxView->findChild<QLineEdit*>("sqlServerIndexedViewName")->text(), QString("v_sales_summary"));
+
+        CatalogNode existingView;
+        existingView.kind = "view";
+        existingView.database = "owned";
+        existingView.schema = "dbo";
+        existingView.object = existingView.name = "v_existing_sb";
+        existingView.tableProperties["sqlServerSchemaBound"] = true;
+        existingView.tableProperties["sqlServerIndexed"] = false;
+        setNode(item, mssql, existingView);
+        QMenu existingViewMenu;
+        nav->populateContextMenu(&existingViewMenu, &item);
+        auto* buildClustered = existingViewMenu.findChild<QAction*>("contextBuildSqlServerIndexedView");
+        QVERIFY(buildClustered && buildClustered->isEnabled());
+        buildClustered->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* buildPane = qobject_cast<SqlServerIndexedViewPane*>(tabs->currentWidget());
+        QVERIFY(buildPane && buildPane != idxViewPane);
+        QCOMPARE(buildPane->findChild<QLineEdit*>("sqlServerIndexedViewIndex")->text(), QString("IX_v_existing_sb"));
+        window.service_.cancel();
+        QTRY_VERIFY(!window.service_.busy());
+
+        // 3. CQL materialized view creation & editing open CqlViewPane tabs
+        CatalogNode cqlViewsFolder;
+        cqlViewsFolder.kind = "views";
+        cqlViewsFolder.schema = "owned_keyspace";
+        cqlViewsFolder.name = "物化视图";
+        setNode(item, cql, cqlViewsFolder);
+        QMenu cqlViewFolderMenu;
+        nav->populateContextMenu(&cqlViewFolderMenu, &item);
+        auto* newCqlView = cqlViewFolderMenu.findChild<QAction*>("contextNewCqlView");
+        QVERIFY(newCqlView && newCqlView->isEnabled());
+        newCqlView->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* cqlViewCreatePane = qobject_cast<CqlViewPane*>(tabs->currentWidget());
+        QVERIFY(cqlViewCreatePane);
+        window.service_.cancel();
+        QTRY_VERIFY(!window.service_.busy());
+        cqlViewCreatePane->findChild<QLineEdit*>("cqlViewName")->setText("mv_items");
+        QVERIFY(cqlViewCreatePane->hasDraftChanges());
+        const auto cqlViewState = cqlViewCreatePane->sessionState();
+        QVERIFY(window.restoreObjectDesignWorkspace(cqlViewState));
+        auto* restoredCqlView = qobject_cast<CqlViewPane*>(tabs->currentWidget());
+        QVERIFY(restoredCqlView && restoredCqlView != cqlViewCreatePane);
+        QCOMPARE(restoredCqlView->findChild<QLineEdit*>("cqlViewName")->text(), QString("mv_items"));
+
+        // Closing a dirty ObjectDesignPane prompts confirmation instead of silently dropping changes.
+        bool promptedDirtyClose = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                QCOMPARE(box->objectName(), QString("workspaceDiscardChanges"));
+                promptedDirtyClose = true;
+                box->button(QMessageBox::Discard)->click();
+            }
+        });
+        const int beforeDirtyClose = tabs->count();
+        window.requestCloseWorkspaceTab(restoredCqlView);
+        QVERIFY(promptedDirtyClose);
+        QTRY_COMPARE(tabs->count(), beforeDirtyClose - 1);
+
+        CatalogNode cqlExistingView;
+        cqlExistingView.kind = "view";
+        cqlExistingView.schema = "owned_keyspace";
+        cqlExistingView.object = cqlExistingView.name = "mv_items";
+        cqlExistingView.key = "mv_id";
+        setNode(item, cql, cqlExistingView);
+        QMenu cqlViewEditMenu;
+        nav->populateContextMenu(&cqlViewEditMenu, &item);
+        auto* editCqlView = cqlViewEditMenu.findChild<QAction*>("contextEditCqlView");
+        QVERIFY(editCqlView && editCqlView->isEnabled());
+        editCqlView->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* cqlViewEditPane = qobject_cast<CqlViewPane*>(tabs->currentWidget());
+        QVERIFY(cqlViewEditPane && cqlViewEditPane != cqlViewCreatePane);
+
+        window.service_.cancel();
+        QTRY_VERIFY(!window.service_.busy());
+
+        const auto shotDir = qEnvironmentVariable("QUESAIL_UI_SCREENSHOT_DIR");
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            window.resize(1180, 740);
+            const auto snap = [&](QWidget* pane, const QString& fileName) {
+                tabs->setCurrentWidget(pane);
+                QApplication::processEvents();
+                QVERIFY(window.grab().save(shotDir + "/" + fileName));
+            };
+            snap(seqPane, "pane_sequence.png");
+            snap(idxViewPane, "pane_sqlserver_indexed_view.png");
+            snap(cqlViewCreatePane, "pane_cql_view.png");
+            CatalogNode tblNode;
+            tblNode.kind = "table";
+            tblNode.schema = "owned_keyspace";
+            tblNode.object = tblNode.name = "items";
+            setNode(item, cql, tblNode);
+            auto* cqlIdx = window.openCqlIndexPane(cql.id, tblNode);
+            QVERIFY(cqlIdx);
+            window.service_.cancel();
+            QTRY_VERIFY(!window.service_.busy());
+            snap(cqlIdx, "pane_cql_index.png");
+        }
+    }
+
+    void databaseErrorDialogDisplaysStyledHeaderAndCopiesError() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window(withSqliteFixture(directory.path()));
+        window.show();
+        const QString title = "对象加载失败";
+        const QString detail = "connection to server at \"127.0.0.1\", port 5966 failed: Connection refused\n"
+                               "\tIs the server running on that host and accepting TCP/IP connections?";
+        window.showError(title, detail);
+        auto* dialog = window.findChild<QDialog*>("databaseErrorDialog");
+        QVERIFY(dialog && dialog->isVisible());
+        auto* titleLabel = dialog->findChild<QLabel*>("databaseErrorTitle");
+        auto* details = dialog->findChild<QPlainTextEdit*>("databaseErrorDetails");
+        auto* copy = dialog->findChild<QPushButton*>("copyDatabaseError");
+        auto* copied = dialog->findChild<QLabel*>("databaseErrorCopied");
+        auto* ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        QVERIFY(titleLabel && details && copy && copied && ok);
+        QCOMPARE(titleLabel->text(), title);
+        QCOMPARE(details->toPlainText(), detail);
+        QVERIFY(ok->property("primary").toBool());
+        QVERIFY(!copied->isVisible());
+        const auto shotDir = qEnvironmentVariable("QUESAIL_UI_SCREENSHOT_DIR");
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            QApplication::processEvents();
+            QVERIFY(dialog->grab().save(shotDir + "/database_error_dialog.png"));
+        }
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(), detail);
+        QVERIFY(copied->isVisible());
+        ok->click();
+        QVERIFY(!dialog->isVisible());
+    }
+
+    void dependencyTabsAndGraphShowDirectedRelations() {
+        using namespace quesail;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = "/tmp/owned-dependency-ui.db";
+        CatalogNode node;
+        node.kind = "view";
+        node.schema = "main";
+        node.object = node.name = "order_view";
+        ui::ObjectDetailsDialog dialog(profile, node, nullptr, "dependencies");
+        QString requestId;
+        bool requested = false, complete = false;
+        dialog.requestDependencies = [&](bool fullGraph, const QString& request) {
+            requested = true;
+            complete = fullGraph;
+            requestId = request;
+            return true;
+        };
+        dialog.show();
+        auto* tabs = dialog.findChild<QTabWidget*>("objectPropertiesTabs");
+        QVERIFY(tabs);
+        QCOMPARE(tabs->tabText(2), QString("依赖关系"));
+        QCOMPARE(tabs->tabText(3), QString("被依赖关系"));
+        QCOMPARE(tabs->tabText(4), QString("依赖图"));
+        CatalogObjectDetails details;
+        details.sql = "CREATE VIEW order_view AS SELECT * FROM orders";
+        dialog.showDetails(details);
+        QVERIFY(requested);
+        QVERIFY(!complete);
+        QVERIFY(!requestId.isEmpty());
+        CatalogDependencyObject view{"view", {}, "main", "order_view", {}, {}};
+        CatalogDependencyObject orders{"table", {}, "main", "orders", {}, {}};
+        CatalogDependencyObject customers{"table", {}, "main", "customers", {}, {}};
+        CatalogDependencyResult result;
+        result.metadata = true;
+        result.edges = {{view, orders}, {view, customers}, {orders, customers}};
+        dialog.showDependencies(result);
+        auto* dependencies = dialog.findChild<QTreeWidget*>("objectDependenciesList");
+        auto* dependents = dialog.findChild<QTreeWidget*>("objectDependentsList");
+        auto* graphWidget = dialog.findChild<QWidget*>("dependencyGraphView");
+        auto* graph = dynamic_cast<ui::DependencyGraphView*>(graphWidget);
+        QVERIFY(dependencies && dependents && graph);
+        QCOMPARE(dependencies->topLevelItemCount(), 2);
+        QCOMPARE(dependents->topLevelItemCount(), 0);
+        QCOMPARE(graph->nodeCount(), 3);
+        QCOMPARE(graph->edgeCount(), 3);
+        auto* full = dialog.findChild<QToolButton*>("dependenciesFullGraph");
+        QVERIFY(full);
+        full->click();
+        QVERIFY(complete);
+        CatalogDependencyResult fullResult = result;
+        dialog.showDependencies(fullResult);
+        QCOMPARE(tabs->currentIndex(), 4);
+        QCOMPARE(graph->nodeCount(), 3);
+        QCOMPARE(graph->edgeCount(), 3);
+        const auto edge = result.edges.at(0);
+        QVERIFY(catalogDependencyMatches(edge.dependent, view));
+        QVERIFY(!catalogDependencyMatches(edge.referenced, view));
+        QVERIFY(supportsObjectDependencies(profile.driver, node.kind));
     }
 
     void mongoObjectPropertiesKeepOrderedJson() {
@@ -3790,25 +4115,19 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto* source=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(source);QTRY_VERIFY_WITH_TIMEOUT(source->loaded,10000);
         const QString draft="ALTER SEQUENCE PUBLIC.OWNED_SEQUENCE INCREMENT BY 3;";
         source->editor->setPlainText(draft);QVERIFY(source->dirty());
-        bool submitted=false;QString displayed;
-        QElapsedTimer elapsed;elapsed.start();
-        QTimer act;
-        connect(&act,&QTimer::timeout,&act,[&]{
-            if(auto* dialog=qobject_cast<SequenceDialog*>(QApplication::activeModalWidget())) {
-                if(elapsed.elapsed()>15000){dialog->reject();return;}
-                if(submitted)return;
-                auto* inc=dialog->findChild<QLineEdit*>("sequenceParameter_increment");
-                if(!inc || !inc->isEnabled())return;
-                inc->setText("7");displayed=dialog->previewSql();
-                auto* run=dialog->findChild<QPushButton*>("executeSequenceParameters");
-                if(!run->isEnabled())return;
-                submitted=true;run->click();
-            }
-        });act.start(10);
         QMenu formMenu;nav->populateContextMenu(&formMenu,item);QAction* visual=nullptr;
         for(auto* a:formMenu.actions())if(a->objectName()=="contextEditSequence")visual=a;
-        QVERIFY(visual);visual->trigger();act.stop();
-        QVERIFY(submitted);QVERIFY(displayed.contains("INCREMENT BY 7"));QVERIFY(!displayed.contains("START"));
+        QVERIFY(visual);visual->trigger();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* seqPane=qobject_cast<SequencePane*>(tabs->currentWidget());QVERIFY(seqPane);
+        QTRY_VERIFY_WITH_TIMEOUT(!seqPane->isOperationInProgress() && seqPane->findChild<QLineEdit*>("sequenceParameter_increment") && seqPane->findChild<QLineEdit*>("sequenceParameter_increment")->isEnabled(),10000);
+        auto* inc=seqPane->findChild<QLineEdit*>("sequenceParameter_increment");QVERIFY(inc);
+        inc->setText("7");
+        const QString displayed=seqPane->previewSql();
+        QVERIFY(displayed.contains("INCREMENT BY 7"));QVERIFY(!displayed.contains("START"));
+        auto* run=seqPane->findChild<QPushButton*>("executeSequenceParameters");QVERIFY(run && run->isEnabled());
+        run->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!seqPane->isOperationInProgress() && seqPane->changedServer(),15000);
         QCOMPARE(source->editor->toPlainText(),draft);QVERIFY(source->dirty());QVERIFY(source->needsReload);QVERIFY(!source->save->isEnabled());
         {
             auto db=connectDatabase(p);const auto after=readSequenceDefinition(*db,p,n,cancellation());
@@ -8230,6 +8549,167 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(argumentChoices.contains("id") && argumentChoices.contains("name"));
         editor.setDiagnosticContext(DatabaseKind::MySQL,"different",{});editor.setPlainText("SELECT * FROM own");cursor=editor.textCursor();cursor.movePosition(QTextCursor::End);editor.setTextCursor(cursor);QTest::keyClick(&editor,Qt::Key_Space,Qt::ControlModifier);QTest::qWait(300);QVERIFY(!popup->isVisible());
     }
+    void completionPopupStylingAndDirectTriggers() {
+        using namespace quesail;
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::PostgreSQL, "owned", "public");
+        auto metadata = std::make_shared<MetadataSnapshot>();
+        metadata->driver = DatabaseKind::PostgreSQL;
+        metadata->database = "owned";
+        metadata->schema = "public";
+        metadata->verified = true;
+        metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        metadata->tablesComplete = metadata->columnsComplete = true;
+        metadata->searchPath = {"public"};
+        MetadataObject object;
+        object.kind = "table";
+        object.database = "owned";
+        object.schema = "public";
+        object.name = "owned_users";
+        object.columns = {{"name", "text", {}, 0, true, false, false},
+                          {"id", "integer", {}, 1, true, false, false}};
+        metadata->objects.push_back(object);
+        editor.setMetadataSnapshot(metadata);
+        editor.resize(900, 520);
+        editor.show();
+        editor.activateWindow();
+        editor.setFocus();
+        QTRY_VERIFY(editor.hasFocus());
+
+        auto *popup = qobject_cast<SqlCompletionPopup *>(editor.findChild<QTreeView *>("sqlCompletionPopup"));
+        QVERIFY(popup);
+        QVERIFY(popup->isColumnHidden(1));
+
+        auto *controller = editor.findChild<SqlCompletionController *>();
+        QVERIFY(controller);
+        QSignalSpy ready(controller, &SqlCompletionController::ready);
+
+        const QString base = QStringLiteral("SELECT u. FROM owned_users u;");
+        auto resetAtDot = [&] {
+            editor.setPlainText(base);
+            auto cursor = editor.textCursor();
+            cursor.setPosition(9);
+            editor.setTextCursor(cursor);
+            editor.setFocus();
+            ready.clear();
+        };
+
+        // Direct trigger: Alt+/
+        resetAtDot();
+        QTest::keyClick(&editor, Qt::Key_Slash, Qt::AltModifier);
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(editor.toPlainText(), base);
+        QVERIFY(popup->width() >= 420 && popup->width() <= 680);
+        QVERIFY(popup->showFooter());
+        QVERIFY(popup->viewport()->geometry().top() >= 5);
+        QVERIFY(popup->viewport()->geometry().bottom() <= popup->height() - 26);
+        QVERIFY(!popup->model()->index(0, 0).data(CompletionKindRole).toString().isEmpty());
+        QVERIFY(!popup->model()->index(0, 0).data(CompletionKindLabelRole).toString().isEmpty());
+        const QPixmap rendered = popup->grab();
+        QVERIFY(!rendered.isNull());
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QVERIFY(!popup->isVisible());
+
+        // Direct trigger: Option+/ reporting Qt::Key_division on macOS US layout
+        resetAtDot();
+        QTest::keyClick(&editor, Qt::Key_division, Qt::AltModifier);
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(editor.toPlainText(), base);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QVERIFY(!popup->isVisible());
+
+        // Direct trigger: Alt+Escape (while plain Escape dismisses)
+        resetAtDot();
+        QTest::keyClick(&editor, Qt::Key_Escape, Qt::AltModifier);
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QVERIFY(!popup->isVisible());
+
+#ifdef Q_OS_MACOS
+        // Direct trigger: Option+Space on macOS without inserting NBSP
+        resetAtDot();
+        QTest::keyClick(&editor, Qt::Key_Space, Qt::AltModifier);
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(editor.toPlainText(), base);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QVERIFY(!popup->isVisible());
+#endif
+
+        // Direct trigger: editor context menu action ("补全 SQL", no ellipsis)
+        resetAtDot();
+        QString menuFailure;
+        bool triggeredMenuAction = false;
+        QTimer poll;
+        poll.setInterval(10);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                auto *action = menu->findChild<QAction *>("editorCompleteSql");
+                if (!action) {
+                    menuFailure = QStringLiteral("missing editorCompleteSql action");
+                    menu->close();
+                    return;
+                }
+                if (action->text() != QStringLiteral("补全 SQL") || action->text().contains(QStringLiteral("…"))) {
+                    menuFailure = QStringLiteral("unexpected menu text: ") + action->text();
+                    menu->close();
+                    return;
+                }
+                triggeredMenuAction = true;
+                action->trigger();
+                menu->close();
+                editor.activateWindow();
+                editor.setFocus();
+            }
+        });
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, this, [&] {
+            menuFailure = QStringLiteral("context menu timed out");
+            if (auto *w = QApplication::activePopupWidget()) w->close();
+        });
+        deadline.start(3000);
+        poll.start();
+        QContextMenuEvent menuEvent(QContextMenuEvent::Keyboard, QPoint(20, 20), editor.mapToGlobal(QPoint(20, 20)));
+        QCoreApplication::sendEvent(&editor, &menuEvent);
+        QTRY_VERIFY_WITH_TIMEOUT(triggeredMenuAction || !menuFailure.isEmpty(), 3000);
+        poll.stop();
+        deadline.stop();
+        QVERIFY2(menuFailure.isEmpty(), qPrintable(menuFailure));
+        QTRY_VERIFY2(popup->isVisible(),
+                     qPrintable(QString("ready=%1 focus=%2 active=%3 rows=%4 status=%5")
+                                    .arg(ready.count())
+                                    .arg(editor.hasFocus())
+                                    .arg(editor.isActiveWindow())
+                                    .arg(popup->model()->rowCount())
+                                    .arg(editor.property("sqlCompletionStatus").toString())));
+
+        // Backspace keeps refreshing completion while popup is open
+        QTest::keyClicks(&editor, "nam");
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(popup->model()->index(0, 0).data(CompletionMatchPrefixRole).toString(), QStringLiteral("nam"));
+        ready.clear();
+        QTest::keyClick(&editor, Qt::Key_Backspace);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT u.na FROM owned_users u;"));
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(popup->model()->index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("name"));
+        QCOMPARE(popup->model()->index(0, 0).data(CompletionMatchPrefixRole).toString(), QStringLiteral("na"));
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT u.name FROM owned_users u;"));
+        QVERIFY(!popup->isVisible());
+
+        // Backspace when popup is closed should not open completion unexpectedly
+        editor.setPlainText(QStringLiteral("SELECT 1"));
+        editor.moveCursor(QTextCursor::End);
+        ready.clear();
+        QTest::keyClick(&editor, Qt::Key_Backspace);
+        QTest::qWait(150);
+        QVERIFY(!popup->isVisible());
+    }
     void conversionDoesNotRequireTablesInAFreshDirectorySnapshot() {
         using namespace quesail;using namespace quesail::sql::compiler;
         auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
@@ -12427,6 +12907,12 @@ a
             values.front()->setText("invalid");
             run->click();
             validated = dialog->isVisible() && !dialog->findChild<QLabel*>("queryParameterInputError")->text().isEmpty();
+            const auto shotDir = qEnvironmentVariable("QUESAIL_UI_SCREENSHOT_DIR");
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                QApplication::processEvents();
+                QVERIFY(dialog->grab().save(shotDir + "/dialog_query_parameters.png"));
+            }
             values.front()->setText("42");
             run->click();
         });
@@ -12774,7 +13260,7 @@ a
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
-        inspect(root,{"打开连接","---","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
+        inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(withSqliteFixture(directory.path()));pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
@@ -14871,22 +15357,25 @@ a
         const auto run = [&](const QString& sql) { pane->editor->setPlainText(sql); pane->run->click(); };
         run("SELECT * FROM main.inline_rows;");
         QTRY_COMPARE(queried.size(), 1);
-        QCOMPARE(source->text(), QString("编辑结果"));
-        pane->model->setSortColumn(0, Qt::DescendingOrder);
-        pane->model->setFilter(ResultModel::Filter{0, ResultModel::FilterOperator::Equals, "2"});
+        QTRY_VERIFY(pane->editingResultRows());
         const auto tabCount = tabs->count();
         auto* grid = pane->table;
-        source->click();
         QCOMPARE(tabs->count(), tabCount);
         QCOMPARE(pane->resultTabs->currentWidget(), grid);
         QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(source->isHidden());
         auto* edit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(edit && edit->isVisible());
+        QVERIFY(pane->run->isEnabled());
+        pane->model->setSortColumn(0, Qt::DescendingOrder);
+        pane->model->setFilter(ResultModel::Filter{0, ResultModel::FilterOperator::Equals, "2"});
+        QTRY_COMPARE(qobject_cast<DataGridModel*>(grid->model())->rowCount(), 1);
+        edit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
         QVERIFY(edit && edit->isVisible());
         auto* model = qobject_cast<DataGridModel*>(grid->model());
         QVERIFY(model);
         QCOMPARE(model->rowCount(), 1);
         QCOMPARE(model->index(0, 0).data(Qt::UserRole).toInt(), 2);
-        QVERIFY(!pane->run->isEnabled());
 
         const auto cell = model->index(0, 1);
         grid->setCurrentIndex(cell);
@@ -14899,8 +15388,10 @@ a
         field->setText("discard me");
         QTest::keyClick(field, Qt::Key_Return);
         QTRY_COMPARE(model->index(0, 1).data(Qt::EditRole).toString(), QString("discard me"));
+        QVERIFY(!pane->run->isEnabled());
         edit->findChild<QToolButton*>("discardCachedQueryRows")->click();
         QCOMPARE(model->index(0, 1).data(Qt::EditRole).toString(), QString("second"));
+        QVERIFY(pane->run->isEnabled());
         QVERIFY(model->setData(model->index(0, 1), "changed"));
         auto* add = edit->findChild<QToolButton*>("insertCachedQueryRow");
         auto* commit = edit->findChild<QToolButton*>("commitCachedQueryRows");
@@ -14928,13 +15419,18 @@ a
         run("SELECT * FROM main.inline_rows WHERE id = 100;");
         QTRY_COMPARE(queried.size(), 2);
         QCOMPARE(pane->model->rowCount(), 0);
+        QTRY_VERIFY(pane->editingResultRows());
+        auto* emptyEdit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(emptyEdit && emptyEdit->findChild<QToolButton*>("insertCachedQueryRow")->isEnabled());
+        emptyEdit->findChild<QToolButton*>("closeCachedQueryRows")->click();
+        QVERIFY(!pane->editingResultRows());
+        QVERIFY(source->isVisible());
         QCOMPARE(source->text(), QString("编辑结果"));
         source->click();
         QVERIFY(pane->editingResultRows());
-        auto* emptyEdit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
-        QVERIFY(emptyEdit->findChild<QToolButton*>("insertCachedQueryRow")->isEnabled());
-        emptyEdit->findChild<QToolButton*>("closeCachedQueryRows")->click();
-        QVERIFY(!pane->editingResultRows());
+        run("SELECT * FROM main.inline_rows;");
+        QTRY_COMPARE(queried.size(), 3);
+        QTRY_VERIFY(pane->editingResultRows());
     }
 
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
@@ -15427,13 +15923,15 @@ a
         QCOMPARE(spanner->toolTip(), longName);
         search->clear();
         QCOMPARE(typeCount->text(), totalLabel);
-        search->setText("postgres");
+        search->setText("duckdb");
         QTRY_COMPARE(scrollbar->maximum(), 0);
         QVERIFY(!scrollbar->isEnabled());
         if (!scrollbar->style()->styleHint(QStyle::SH_ScrollBar_Transient, nullptr, scrollbar))
             QVERIFY(scrollbar->isVisible());
         QCOMPARE(cardScroll->viewport()->size(), viewportSize);
+        search->setText("postgres");
         auto* pg=dialog.findChild<QToolButton*>("choose_postgres");QVERIFY(pg->isVisible());QVERIFY(!dialog.findChild<QToolButton*>("choose_mysql")->isVisible());
+        QVERIFY(dialog.findChild<QToolButton*>("choose_kingbase")->isVisible());
         pg->setChecked(true);
         QVERIFY(next->isEnabled());
         QVERIFY(selectionIcon->isVisible());
@@ -16015,6 +16513,467 @@ a
     void existingConnectionsCanBeEditedWithoutSavingPassword() {
         QTemporaryDir dir;quesail::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=quesail::test::sqliteFixture(dir.path());quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
         QTimer::singleShot(30,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* name=dialog->findChild<QLineEdit*>("connectionName");auto* password=dialog->findChild<QLineEdit*>("connectionPassword");if(!name || !password){dialog->reject();return;}QCOMPARE(name->text(),QString("Before"));name->setText("After");password->setText("never-save-test-password");filled=true;dialog->findChild<QPushButton*>("saveConnection")->click();});edit->trigger();QVERIFY(filled);auto saved=store.load();QCOMPARE(saved.size(),2);auto it=std::find_if(saved.begin(),saved.end(),[](auto x){return x.id=="edit-owned";});QVERIFY(it!=saved.end());QCOMPARE(it->name,QString("After"));QVERIFY(it->password.isEmpty());
+    }
+    void objectRenameDialogShowsOriginalNameAndEditableTarget() {
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::MySQL;
+        quesail::CatalogNode node;
+        node.kind = "view";
+        node.database = "owned";
+        node.object = node.name = "old_view";
+        bool inspected = false;
+        QTimer::singleShot(0, qApp, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* original = dialog->findChild<QLineEdit*>("objectOriginalName");
+            auto* input = dialog->findChild<QLineEdit*>("objectNewName");
+            auto* execute = dialog->findChild<QPushButton*>("executeObjectRename");
+            if (!original || !input || !execute) { dialog->reject(); return; }
+            QCOMPARE(original->text(), QString("old_view"));
+            QVERIFY(original->isReadOnly());
+            QCOMPARE(input->text(), QString("old_view"));
+            QVERIFY(!input->isReadOnly());
+            input->setText("new_view");
+            QVERIFY(execute->isEnabled());
+            const auto shotDir = qEnvironmentVariable("QUESAIL_UI_SCREENSHOT_DIR");
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                QApplication::processEvents();
+                QVERIFY(dialog->grab().save(shotDir + "/dialog_object_rename.png"));
+            }
+            inspected = true;
+            dialog->accept();
+        });
+        const auto chosen = quesail::ui::chooseObjectName(nullptr, profile, node);
+        QVERIFY(inspected);
+        QVERIFY(chosen.has_value());
+        QCOMPARE(*chosen, QString("new_view"));
+    }
+
+    void triggerCreationFocusesNameAndSplitPackagesValidateMatchingNames() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        const auto dataDir = withSqliteFixture(directory.path());
+        {
+            auto db = connectDatabase(ConnectionProfile{.database = test::sqliteFixture(directory.path())});
+            QVERIFY(db->execute("CREATE TABLE folder_sql_demo(id INTEGER PRIMARY KEY, label TEXT)", {}, cancellation()).error.isEmpty());
+        }
+        ProfileStore store(localStorePath(dataDir));
+        auto workspace = store.loadWorkspace();
+        ConnectionProfile oracle;
+        oracle.id = "oracle-pkg-split";
+        oracle.name = "Oracle Pkg";
+        oracle.driver = DatabaseKind::Oracle;
+        oracle.host = "127.0.0.1";
+        oracle.port = 1521;
+        oracle.user = "APP";
+        oracle.database = "FREEPDB1";
+        workspace.connections.append(oracle);
+        store.saveWorkspace(workspace);
+
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.activateWindow();
+
+        CatalogNode triggerFolder;
+        triggerFolder.kind = "triggers";
+        triggerFolder.database = "main";
+        triggerFolder.object = "folder_sql_demo";
+        QTreeWidgetItem dummy;
+        dummy.setData(0, Qt::UserRole, QString("sqlite-fixture"));
+        dummy.setData(0, Qt::UserRole + 2, QVariant::fromValue(triggerFolder));
+        window.openSource(&dummy, false);
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* triggerPane = qobject_cast<SourcePane*>(tabs->currentWidget());
+        QVERIFY(triggerPane);
+        QCOMPARE(triggerPane->node.kind, QString("trigger"));
+        QVERIFY(triggerPane->name->hasFocus());
+
+        CatalogNode packagesFolder;
+        packagesFolder.kind = "packages";
+        packagesFolder.schema = "APP";
+        packagesFolder.database = "FREEPDB1";
+        window.openNewPackageSplit(oracle.id, packagesFolder);
+        auto* split = dynamic_cast<PackageSplitPane*>(tabs->currentWidget());
+        QVERIFY(split);
+        QVERIFY(!split->spec->name->isReadOnly());
+        QVERIFY(!split->body->name->isReadOnly());
+        split->spec->name->setText("PKG_ALPHA");
+        split->body->name->setText("PKG_BETA");
+
+        window.saveSource(split->spec);
+        auto* error = window.findChild<QDialog*>("databaseErrorDialog");
+        QVERIFY(error && error->isVisible());
+        QVERIFY(error->findChild<QPlainTextEdit*>("databaseErrorDetails")->toPlainText().contains("包头名称与包体名称必须一致"));
+        error->accept();
+
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* navigation = window.findChild<NavigationPane*>();
+        auto* connItem = navigation->connectionItem("sqlite-fixture");
+        QVERIFY(tree && connItem);
+        connItem->setExpanded(true);
+        QTRY_COMPARE(connItem->childCount(), 1);
+        connItem->child(0)->setExpanded(true);
+        const auto tablesFolder = [&] {
+            return navigation->findCatalogItem("sqlite-fixture", [](const CatalogNode& node) {
+                return node.kind == "tables";
+            });
+        };
+        QTRY_VERIFY(tablesFolder());
+        QStringList labels;
+        QTimer::singleShot(30, &window, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            if (auto* genMenu = menu->findChild<QMenu*>("contextFolderGenerateBatchSql")) {
+                for (auto* a : genMenu->actions()) {
+                    labels << a->text();
+                    if (a->text() == "SELECT") a->trigger();
+                }
+            }
+            menu->close();
+        });
+        auto* folder = tablesFolder();
+        tree->scrollToItem(folder);
+        QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, tree->visualItemRect(folder).center()));
+        QVERIFY(labels.contains("CREATE"));
+        QVERIFY(labels.contains("SELECT"));
+        QVERIFY(labels.contains("INSERT"));
+        QVERIFY(labels.contains("UPDATE"));
+        QVERIFY(labels.contains("DELETE"));
+        QTRY_VERIFY(qobject_cast<QueryPane*>(tabs->currentWidget()) &&
+            qobject_cast<QueryPane*>(tabs->currentWidget())->editor->toPlainText().contains("folder_sql_demo"));
+    }
+
+    void redisCliTableTabStaysClickableAndSearchPaneKeepsHeaders() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        const auto dataDir = withSqliteFixture(directory.path());
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* service = window.findChild<QueryService*>();
+        QVERIFY(service);
+
+        ConnectionProfile redis;
+        redis.id = "redis-tab-check";
+        redis.name = "Redis Local";
+        redis.driver = DatabaseKind::Redis;
+        redis.host = "127.0.0.1";
+        redis.port = 6379;
+        redis.database = "0";
+        RedisWorkspaceTools tools(nullptr, redis, *service, {}, {}, &window);
+        auto* outputTabs = tools.findChild<QTabWidget*>("redisConsoleOutputTabs");
+        auto* clearButton = tools.findChild<QToolButton*>("redisClearConsole");
+        QVERIFY(outputTabs && clearButton);
+        QCOMPARE(outputTabs->count(), 2);
+        QVERIFY(outputTabs->isTabEnabled(1));
+        outputTabs->setCurrentIndex(1);
+        QCOMPARE(outputTabs->currentIndex(), 1);
+        clearButton->click();
+        QVERIFY(outputTabs->isTabEnabled(1));
+
+        window.openDatabaseSearch("sqlite-fixture", CatalogNode{});
+        auto* searchGrid = window.findChild<QTableView*>("databaseSearchResults");
+        auto* searchTerm = window.findChild<QLineEdit*>("databaseSearchTerm");
+        auto* runSearch = window.findChild<QToolButton*>("runDatabaseSearch");
+        auto* stopSearch = window.findChild<QToolButton*>("stopDatabaseSearch");
+        QVERIFY(searchGrid && searchTerm && runSearch && stopSearch && searchGrid->model());
+        QCOMPARE(searchGrid->model()->columnCount(), 7);
+        QCOMPARE(searchGrid->model()->headerData(0, Qt::Horizontal).toString(), QString("名称"));
+        searchTerm->setText("fixture");
+        runSearch->click();
+        QTRY_VERIFY(!stopSearch->isEnabled() && runSearch->isEnabled());
+        QCOMPARE(searchGrid->model()->columnCount(), 7);
+        QCOMPARE(searchGrid->model()->headerData(0, Qt::Horizontal).toString(), QString("名称"));
+        runSearch->click();
+        QTRY_VERIFY(!stopSearch->isEnabled() && runSearch->isEnabled());
+        QCOMPARE(searchGrid->model()->columnCount(), 7);
+        QCOMPARE(searchGrid->model()->headerData(0, Qt::Horizontal).toString(), QString("名称"));
+    }
+
+    void elasticsearchQueryModeAndConnectionReadOnlyView() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        const auto dataDir = withSqliteFixture(directory.path());
+        ProfileStore store(localStorePath(dataDir));
+        auto workspace = store.loadWorkspace();
+
+        ConnectionProfile es;
+        es.id = "es-ux-test";
+        es.name = "ES Test";
+        es.driver = DatabaseKind::Elasticsearch;
+        es.host = "127.0.0.1";
+        es.port = 9200;
+        es.credentialSource = CredentialSource::Passwordless;
+        workspace.connections.append(es);
+
+        ConnectionProfile pg;
+        pg.id = "pg-ro-ts-test";
+        pg.name = "PG Test";
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = "pg.example.internal";
+        pg.port = 5432;
+        pg.user = "postgres";
+        pg.database = "postgres";
+        pg.tls = true;
+        pg.credentialSource = CredentialSource::Passwordless;
+        workspace.connections.append(pg);
+        store.saveWorkspace(workspace);
+
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* service = window.findChild<QueryService*>();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(service && tabs);
+
+        window.newQuery({}, es.id, {});
+        auto* esPane = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(esPane);
+        QVERIFY(esPane->editor->toPlainText().contains("\"operation\""));
+        QVERIFY(esPane->editor->toPlainText().contains("\"indices\""));
+        QVERIFY(!esPane->editor->toPlainText().contains("SELECT 1"));
+        QVERIFY(!esPane->findChild<QWidget*>("queryTransactionToolbar")->isVisibleTo(esPane));
+        QVERIFY(!esPane->parseAst->isVisibleTo(esPane));
+        QVERIFY(!esPane->conversion->isVisibleTo(esPane));
+        QVERIFY(!esPane->optimize->isVisibleTo(esPane));
+        QVERIFY(!esPane->explain->isVisibleTo(esPane));
+        QVERIFY(!esPane->runStatement->isVisibleTo(esPane));
+        QCOMPARE(esPane->format->text(), QString("格式化 JSON"));
+        QVERIFY(esPane->format->isEnabled());
+        esPane->editor->setPlainText(R"({"operation":"search","index":"logs","size":10,"match":true})");
+        esPane->format->click();
+        QVERIFY(esPane->editor->toPlainText().contains("\n"));
+        QVERIFY(esPane->editor->toPlainText().contains("\"index\": \"logs\""));
+
+        ConnectionDialog viewDialog(pg, true, {}, *service, &window, false, true);
+        QCOMPARE(viewDialog.windowTitle(), QString("查看连接"));
+        auto* saveBtn = viewDialog.findChild<QPushButton*>("saveConnection");
+        auto* testBtn = viewDialog.findChild<QPushButton*>("testConnection");
+        auto* cancelBtn = viewDialog.findChild<QPushButton*>("cancelConnection");
+        auto* hostEdit = viewDialog.findChild<QLineEdit*>("connectionHost");
+        auto* tlsCheck = viewDialog.findChild<QCheckBox*>("connectionTls");
+        auto* connTabs = viewDialog.findChild<QTabWidget*>("connectionSettingsTabs");
+        QVERIFY(saveBtn && testBtn && cancelBtn && hostEdit && tlsCheck && connTabs);
+        QVERIFY(!saveBtn->isVisibleTo(&viewDialog) && !saveBtn->isEnabled());
+        QVERIFY(!testBtn->isVisibleTo(&viewDialog) && !testBtn->isEnabled());
+        QCOMPARE(cancelBtn->text(), QString("关闭"));
+        QVERIFY(hostEdit->isReadOnly());
+        QCOMPARE(hostEdit->text(), QString("pg.example.internal"));
+        QVERIFY(!tlsCheck->isEnabled());
+        QVERIFY(connTabs->tabBar()->isEnabled());
+        for (int i = 0; i < connTabs->count(); ++i)
+            for (auto* combo : connTabs->widget(i)->findChildren<QComboBox*>())
+                QVERIFY(!combo->isEnabled());
+
+        bool pgOwnerEditable = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = window.findChild<QDialog*>("tablespaceDialog");
+            if (!dialog) return;
+            const auto close = qScopeGuard([&] { dialog->reject(); });
+            auto* ownerCombo = dialog->findChild<QComboBox*>("tablespaceOwner");
+            auto* name = dialog->findChild<QLineEdit*>("tablespaceName");
+            auto* path = dialog->findChild<QLineEdit*>("tablespaceLocation");
+            auto* sql = dialog->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
+            QVERIFY(ownerCombo && name && path && sql);
+            QVERIFY(ownerCombo->isEditable() && ownerCombo->lineEdit() && !ownerCombo->lineEdit()->isReadOnly());
+            name->setText("ts_with_owner");
+            path->setText("/pg/ts_with_owner");
+            ownerCombo->setEditText("custom_role");
+            QVERIFY(sql->toPlainText().contains("OWNER \"custom_role\""));
+            pgOwnerEditable = true;
+        });
+        CatalogNode tsFolder{"tablespaces", "表空间", {}, {}, {}, {}, {}, true};
+        window.tablespaceDialog(pg.id, tsFolder, TablespaceAction::Create);
+        QVERIFY(pgOwnerEditable);
+
+        ConnectionDialog picker({}, false, {}, *service, &window, true);
+        auto* typeSearch = picker.findChild<QLineEdit*>("connectionTypeSearch");
+        auto* pbxCard = picker.findChild<QToolButton*>("choose_polardbx-standard");
+        auto* mysqlCard = picker.findChild<QToolButton*>("choose_mysql");
+        auto* nextBtn = picker.findChild<QPushButton*>("connectionNext");
+        QVERIFY(typeSearch && pbxCard && mysqlCard && nextBtn);
+        typeSearch->setText("PolarDB");
+        QVERIFY(pbxCard->isVisibleTo(&picker));
+        QVERIFY(!mysqlCard->isVisibleTo(&picker));
+        pbxCard->click();
+        QVERIFY(nextBtn->isEnabled());
+        nextBtn->click();
+        auto* extraOpts = picker.findChild<QPlainTextEdit*>("connection_extraOptions");
+        QVERIFY(extraOpts);
+        extraOpts->setPlainText("sql_mode=STRICT_TRANS_TABLES");
+        QCOMPARE(picker.profile().advanced.extraOptions, QString("sql_mode=STRICT_TRANS_TABLES"));
+
+        ConnectionDialog roWithOpts(picker.profile(), true, {}, *service, &window, false, true);
+        auto* roExtraOpts = roWithOpts.findChild<QPlainTextEdit*>("connection_extraOptions");
+        QVERIFY(roExtraOpts && roExtraOpts->isReadOnly());
+    }
+
+    void objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        const auto dataDir = withSqliteFixture(directory.path());
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(tabs);
+
+        auto* objAct = window.findChild<QAction*>("menuObjectStorage");
+        auto* srvAct = window.findChild<QAction*>("menuServerOps");
+        auto* commAct = window.findChild<QAction*>("menuCommTools");
+        QVERIFY(objAct && srvAct && commAct);
+
+        objAct->trigger();
+        auto* storagePane = window.findChild<QWidget*>("objectStoragePane");
+        QVERIFY(storagePane && tabs->currentWidget() == storagePane);
+
+        commAct->trigger();
+        auto* commPane = window.findChild<QWidget*>("commToolsPane");
+        QVERIFY(commPane && tabs->currentWidget() == commPane);
+
+        srvAct->trigger();
+        auto* srvPane = window.findChild<QWidget*>("serverOpsPane");
+        QVERIFY(srvPane && tabs->currentWidget() == srvPane);
+
+        auto* nginxEd = srvPane->findChild<QPlainTextEdit*>("serverOpsNginxEditor");
+        auto* nginxValidate = srvPane->findChild<QToolButton*>("serverOpsNginxValidate");
+        auto* nginxDiag = srvPane->findChild<QLabel*>("serverOpsNginxDiag");
+        QVERIFY(nginxEd && nginxValidate && nginxDiag);
+        nginxEd->setPlainText("server { listen 8088; server_name demo.local; }");
+        nginxValidate->click();
+        QVERIFY(nginxDiag->text().contains("demo.local"));
+
+        auto* systemdEd = srvPane->findChild<QPlainTextEdit*>("serverOpsSystemdEditor");
+        auto* systemdValidate = srvPane->findChild<QToolButton*>("serverOpsValidateSystemd");
+        auto* systemdDiag = srvPane->findChild<QLabel*>("serverOpsSystemdDiag");
+        QVERIFY(systemdEd && systemdValidate && systemdDiag);
+        systemdValidate->click();
+        QVERIFY(systemdDiag->text().contains("Systemd 语法有效"));
+
+        auto* frpEd = srvPane->findChild<QPlainTextEdit*>("serverOpsFrpEditor");
+        auto* frpValidate = srvPane->findChild<QToolButton*>("serverOpsFrpValidate");
+        auto* frpDiag = srvPane->findChild<QLabel*>("serverOpsFrpDiag");
+        QVERIFY(frpEd && frpValidate && frpDiag);
+        frpValidate->click();
+        QVERIFY(frpDiag->text().contains("7000"));
+    }
+
+    void memoryMonitorActionOpensDialogAndShowsBreakdown() {
+        QTemporaryDir directory;
+        const auto dataDir = withSqliteFixture(directory.path());
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto* newInstanceAction = window.findChild<QAction*>("menuNewInstance");
+        auto* memoryAction = window.findChild<QAction*>("menuMemoryMonitor");
+        QVERIFY(newInstanceAction);
+        QVERIFY(memoryAction);
+        QVERIFY(!newInstanceAction->text().contains(QStringLiteral("…")) &&
+                !newInstanceAction->text().contains("..."));
+        QVERIFY(!memoryAction->text().contains(QStringLiteral("…")) &&
+                !memoryAction->text().contains("..."));
+
+        memoryAction->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<MemoryMonitorDialog*>("memoryMonitorDialog") != nullptr, 3000);
+        auto* dialog = window.findChild<MemoryMonitorDialog*>("memoryMonitorDialog");
+        QVERIFY(dialog && dialog->isVisible());
+
+        auto* processLabel = dialog->findChild<QLabel*>("quesailProcessMemoryLabel");
+        auto* table = dialog->findChild<QTableWidget*>("memoryBreakdownTable");
+        auto* tabs = dialog->findChild<QTabWidget*>("memoryMonitorTabs");
+        QVERIFY(processLabel && table && tabs);
+        QTRY_VERIFY_WITH_TIMEOUT(processLabel->text().contains("PID"), 3000);
+        QVERIFY(table->rowCount() >= 5);
+        QCOMPARE(tabs->count(), 3);
+        tabs->setCurrentIndex(1);
+        QVERIFY(dialog->findChild<QWidget*>("flameGraphWidget") != nullptr);
+        tabs->setCurrentIndex(2);
+        QVERIFY(dialog->findChild<QPlainTextEdit*>("diagnosticsGuideText") != nullptr);
+
+        for (auto* button : dialog->findChildren<QAbstractButton*>()) {
+            QVERIFY2(!button->text().contains(QStringLiteral("…")) && !button->text().contains("..."),
+                     qPrintable(button->text()));
+        }
+        for (auto* action : dialog->findChildren<QAction*>()) {
+            QVERIFY2(!action->text().contains(QStringLiteral("…")) && !action->text().contains("..."),
+                     qPrintable(action->text()));
+        }
+        dialog->close();
+    }
+
+    void p0P1P2ExtendedObjectMenusAndIcons() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ProfileStore store(localStorePath(directory.path()));
+        WorkspaceProfiles workspace;
+        ConnectionProfile pg;
+        pg.id = "pg-ext";
+        pg.name = "PG Extended";
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = "app";
+        pg.user = "postgres";
+        ConnectionProfile mssql;
+        mssql.id = "mssql-ext";
+        mssql.name = "SQL Server Extended";
+        mssql.driver = DatabaseKind::SQLServer;
+        mssql.database = "app";
+        mssql.user = "sa";
+        workspace.connections = {pg, mssql};
+        store.saveWorkspace(workspace);
+
+        MainWindow window(directory.path());
+        window.show();
+        auto* navigation = window.findChild<NavigationPane*>();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* tabs = window.findChild<QTabWidget*>("workspaceTabs");
+        QVERIFY(navigation && tree && tabs);
+
+        const auto checkMenu = [&](const QString& profileId, const CatalogNode& node, const QString& expectedNewLabel) {
+            auto* item = new QTreeWidgetItem(QStringList{node.name});
+            item->setData(0, Qt::UserRole, profileId);
+            item->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+            tree->topLevelItem(0)->addChild(item);
+            QMenu menu;
+            emit navigation->populateContextMenu(&menu, item);
+            bool sawExpected = false;
+            QAction* newAction = nullptr;
+            for (auto* action : menu.actions()) {
+                QVERIFY2(!action->text().contains(QStringLiteral("…")) && !action->text().contains("..."),
+                         qPrintable(action->text()));
+                if (action->text() == expectedNewLabel) {
+                    sawExpected = true;
+                    newAction = action;
+                }
+            }
+            QVERIFY2(sawExpected, qPrintable(expectedNewLabel + " missing for " + node.kind));
+            if (newAction) {
+                const int beforeTabs = tabs->count();
+                newAction->trigger();
+                if (tabs->count() > beforeTabs) {
+                    if (auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget()))
+                        QVERIFY(!pane->editor->toPlainText().trimmed().isEmpty());
+                }
+            }
+        };
+
+        checkMenu(pg.id, {"scheduledJobs", "计划任务", "app", {}, {}}, "计划任务");
+        checkMenu(pg.id, {"types", "类型", "app", "public", {}}, "新建类型");
+        checkMenu(pg.id, {"extensions", "扩展", "app", {}, {}}, "新建扩展");
+        checkMenu(pg.id, {"foreignTables", "外部表", "app", "public", {}}, "新建外部表");
+        checkMenu(pg.id, {"domains", "域", "app", "public", {}}, "新建域");
+        checkMenu(mssql.id, {"filegroups", "文件组", "app", {}, {}}, "新建文件组");
+        checkMenu(mssql.id, {"ddlTriggers", "DDL 触发器", "app", {}, {}}, "新建DDL 触发器");
+        checkMenu(mssql.id, {"synonyms", "同义词", "app", "dbo", {}}, "新建同义词");
     }
 };
 QTEST_MAIN(UiTest)

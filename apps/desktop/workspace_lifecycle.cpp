@@ -13,6 +13,8 @@
 #include "redis_workspace_tools.hpp"
 #include "er_pane.hpp"
 #include "event_workspace.hpp"
+#include "object_design_pane.hpp"
+#include "database_action_form.hpp"
 #include <QAbstractButton>
 #include <QApplication>
 #include "message_dialog.hpp"
@@ -47,6 +49,17 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         if (editor->hasDraftChanges()) {
             tabs_->setCurrentWidget(pane);
             return discardChanges(this, "关闭事件设计", QString("放弃“%1”尚未保存的事件修改？").arg(title));
+        }
+    }
+    if (auto *designer = dynamic_cast<ObjectDesignPane *>(pane)) {
+        if (designer->isOperationInProgress()) {
+            status_->setText("请等待对象操作完成后再关闭标签");
+            return false;
+        }
+        if (designer->hasDraftChanges()) {
+            tabs_->setCurrentWidget(pane);
+            return discardChanges(this, designer->closeConfirmTitle(),
+                                  designer->closeConfirmMessage(title));
         }
     }
     if (!transactionConfirmed && databaseConsoleHasTransaction(pane)) {
@@ -152,7 +165,9 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
         const auto* table=dynamic_cast<TablePane*>(ptr.data());
         const bool tableOperation=table && table->designInProgress();
         const bool sourceWrite = sourcePane_ && sourceWorkspace(sourcePane_) == ptr && sourcePane_->saving;
-        if(service_.busy() && (tableOperation || dataWrite || sourceWrite)) {
+        const auto *designer = dynamic_cast<ObjectDesignPane *>(ptr.data());
+        const bool designerOperation = designer && designer->isOperationInProgress();
+        if(service_.busy() && (tableOperation || dataWrite || sourceWrite || designerOperation)) {
             tabs_->setCurrentWidget(ptr);
             quesail::ui::MessageDialog::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;
         }
@@ -222,17 +237,17 @@ bool MainWindow::confirmConnectionTabClosure(const QString& id) {
     quesail::ui::Dialog dialog(this);
     dialog.setObjectName("connectionCloseTabsPrompt");
     dialog.setWindowTitle("编辑连接前关闭标签");
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* notice = new QLabel(summary);
-    notice->setWordWrap(true);
-    layout->addWidget(notice);
+    dialog.resize(620, 390);
+    auto* layout = quesail::ui::databaseActionForm::layout(dialog, "编辑连接前关闭标签", summary, "database");
+    auto* panel = quesail::ui::databaseActionForm::panel(layout, "databaseActionPanel", 1);
     list->setObjectName("connectionCloseTabsList");
     list->setSelectionMode(QAbstractItemView::NoSelection);
-    list->setMinimumHeight(100);
-    layout->addWidget(list);
+    list->setMinimumHeight(120);
+    panel->addWidget(list, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* close = buttons->addButton("关闭相关标签并编辑", QDialogButtonBox::AcceptRole);
     close->setObjectName("closeConnectionTabsAndEdit");
+    close->setProperty("primary", true);
     auto* cancel = buttons->button(QDialogButtonBox::Cancel);
     cancel->setText("取消");
     cancel->setDefault(true);

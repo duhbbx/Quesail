@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
+#include "database_job.hpp"
 #include "data_pane.hpp"
 #include "message_dialog.hpp"
 #include "navigation_pane.hpp"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 
+#include <QCompleter>
 #include <QDialogButtonBox>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -174,9 +176,28 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         ? input(create || byName || oceanBaseDefault ? "表空间名称" : "新名称", "tablespaceName",
                 byName || oceanBaseDefault ? QString{} : node.object) : nullptr;
     if (oceanBaseDefault) name->setPlaceholderText("留空继承租户默认表空间");
-    auto* owner = (create && family == Family::PostgreSql) || action == Action::SetOwner
+    const bool postgresOwner = family == Family::PostgreSql && (create || action == Action::SetOwner);
+    auto* ownerEdit = !postgresOwner && action == Action::SetOwner
         ? input("所有者", "tablespaceOwner", node.tableProperties.value("owner").toString()) : nullptr;
-    if (owner && create) owner->setPlaceholderText("当前角色");
+    auto* ownerSelect = postgresOwner ? new ui::Select(form) : nullptr;
+    QLineEdit* ownerLine = ownerEdit ? static_cast<QLineEdit*>(ownerEdit) : nullptr;
+    if (ownerSelect) {
+        ownerSelect->setObjectName("tablespaceOwner");
+        ownerSelect->setEditable(true);
+        ownerSelect->setInsertPolicy(QComboBox::NoInsert);
+        if (auto* completer = ownerSelect->completer()) {
+            completer->setFilterMode(Qt::MatchContains);
+            completer->setCaseSensitivity(Qt::CaseInsensitive);
+        }
+        const auto currentOwner = node.tableProperties.value("owner").toString();
+        if (!currentOwner.isEmpty()) ownerSelect->addItem(currentOwner);
+        ownerSelect->setEditText(currentOwner);
+        if (auto* line = ownerSelect->lineEdit()) {
+            line->setPlaceholderText(create ? "当前角色" : "选择或输入角色");
+            ownerLine = line;
+        }
+        fields->addRow("所有者", ownerSelect);
+    }
 
     auto* type = create && (family == Family::Oracle || family == Family::Db2 || family == Family::YashanDb) ? new ui::Select(form) : nullptr;
     if (type) {
@@ -260,10 +281,15 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         destination->setEnabled(false);
         fields->addRow("目标表空间", destination);
     }
+    const bool damengGrowth = family == Family::Dameng && (create || action == Action::AddFile);
+    const bool hasGrowth = configureGrowth || damengGrowth;
     auto* file = selectFile ? new ui::Select(form) : nullptr;
-    auto* autoExtend = configureGrowth ? new ui::CheckBox("启用自动扩展", form) : nullptr;
-    auto* step = configureGrowth ? new QSpinBox(form) : nullptr;
-    auto* limit = configureGrowth ? new QSpinBox(form) : nullptr;
+    auto* autoExtend = hasGrowth ? new ui::CheckBox("启用自动扩展", form) : nullptr;
+    auto* step = hasGrowth ? new QSpinBox(form) : nullptr;
+    auto* growthUnlimited = hasGrowth && family == Family::Dameng
+        ? new ui::CheckBox("不限最大文件大小", form) : nullptr;
+    auto* limit = hasGrowth ? new QSpinBox(form) : nullptr;
+    auto* damengCache = create && family == Family::Dameng ? new ui::Select(form) : nullptr;
     const int stepUnitKiB = family == Family::Dameng ? 1024 : 1;
     if (file) {
         file->setObjectName("tablespaceDataFile");
@@ -274,17 +300,32 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         file->setEnabled(false);
         fields->addRow(node.detail == "TEMPORARY" ? "临时文件" : "数据文件", file);
     }
-    if (configureGrowth) {
+    if (hasGrowth) {
         autoExtend->setObjectName("tablespaceAutoExtend");
-        fields->addRow({}, autoExtend);
+        if (damengGrowth) autoExtend->setChecked(true);
+        fields->addRow(damengGrowth ? "自动扩展" : QString{}, autoExtend);
         step->setObjectName("tablespaceGrowthStep");
         step->setRange(1, 2048 * 1024 / stepUnitKiB);
         step->setSuffix(stepUnitKiB == 1024 ? " MiB" : " KiB");
+        step->setValue(damengGrowth ? 1 : 1024 / stepUnitKiB);
         fields->addRow("扩展步长", step);
+        if (growthUnlimited) {
+            growthUnlimited->setObjectName("tablespaceGrowthUnlimited");
+            if (damengGrowth) growthUnlimited->setChecked(true);
+            fields->addRow({}, growthUnlimited);
+        }
         limit->setObjectName("tablespaceGrowthLimit");
         limit->setRange(1, 67108864);
         limit->setSuffix(" MiB");
+        limit->setValue(256);
         fields->addRow("最大文件大小", limit);
+    }
+    if (damengCache) {
+        damengCache->setObjectName("tablespaceDamengCache");
+        damengCache->addItem("使用服务器默认", QString{});
+        damengCache->addItem("NORMAL（普通缓冲）", "NORMAL");
+        damengCache->addItem("KEEP（常驻内存）", "KEEP");
+        fields->addRow("缓冲策略", damengCache);
     }
     const auto oldLogging = action == Action::SetLogging ? node.tableProperties.value("logging").toString() == "LOGGING"
                                                              : node.tableProperties.value("forceLogging").toString() == "YES";
@@ -388,7 +429,7 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         request.segmentLocations = segmentLocations ? segmentLocations->toPlainText() : QString{};
         request.newFilePath = newFilePath ? newFilePath->text().trimmed() : QString{};
         request.fileLimit = fileLimit ? fileLimit->value() : 0;
-        request.owner = owner ? owner->text().trimmed() : QString{};
+        request.owner = ownerLine ? ownerLine->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
         request.plannerOption = planner ? planner->currentText() : QString{};
         request.plannerValue = plannerValue ? plannerValue->text() : QString{};
@@ -428,26 +469,39 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         }
         request.bigfile = bigfile && bigfile->isChecked();
         request.relative = relative && relative->isChecked();
+        request.damengCache = damengCache ? damengCache->currentData().toString() : QString{};
         const auto fileInfo = file ? file->currentData().toMap() : QVariantMap{};
         bool growthChanged = true;
+        if (hasGrowth) {
+            request.growthExplicit = true;
+            request.autoExtend = autoExtend->isChecked();
+            request.growthUnlimited = growthUnlimited && growthUnlimited->isChecked();
+            request.growthStepKiB = step->value() * stepUnitKiB;
+            request.growthLimitMiB = limit->value();
+        }
         if (file) {
             request.location = fileInfo.value("path").toString();
             request.fileIdentity = fileInfo.value("identity").toString();
             const bool selected = !request.fileIdentity.isEmpty();
             if (configureGrowth) {
-                request.autoExtend = autoExtend->isChecked();
-                request.growthStepKiB = step->value() * stepUnitKiB;
-                request.growthLimitMiB = limit->value();
                 autoExtend->setEnabled(selected);
                 step->setEnabled(selected && request.autoExtend);
-                limit->setEnabled(selected && request.autoExtend);
+                if (growthUnlimited) growthUnlimited->setEnabled(selected && request.autoExtend);
+                limit->setEnabled(selected && request.autoExtend && !request.growthUnlimited);
+                const bool wasUnlimited = family == Family::Dameng &&
+                    fileInfo.value("autoExtend").toBool() && fileInfo.value("limitBytes").toLongLong() <= 0;
                 growthChanged = request.autoExtend != fileInfo.value("autoExtend").toBool() ||
                     (request.autoExtend && (request.growthStepKiB != fileInfo.value("stepKiB").toInt() ||
-                        qint64(request.growthLimitMiB) * 1048576 != fileInfo.value("limitBytes").toLongLong()));
+                        request.growthUnlimited != wasUnlimited ||
+                        (!request.growthUnlimited && qint64(request.growthLimitMiB) * 1048576 != fileInfo.value("limitBytes").toLongLong())));
             } else if (resizeFile) {
                 size->setEnabled(selected);
                 growthChanged = qint64(request.sizeMiB) * 1048576 != fileInfo.value("sizeBytes").toLongLong();
             }
+        } else if (damengGrowth) {
+            step->setEnabled(request.autoExtend);
+            if (growthUnlimited) growthUnlimited->setEnabled(request.autoExtend);
+            limit->setEnabled(request.autoExtend && !request.growthUnlimited);
         }
         hint->setText(yugabyteDefault ? QString("为后续 YSQL 会话设置默认放置，已有对象保留当前放置。") :
             family==Family::Yugabyte && (placement || readPlacement || moveIndex) ?
@@ -470,9 +524,10 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue, maxSize, db2Increase}) {
+    for (auto* control : std::initializer_list<QLineEdit*>{name, ownerLine, location, newFilePath, confirmation, plannerValue, maxSize, db2Increase}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
+    if (ownerSelect) connect(ownerSelect, &QComboBox::currentTextChanged, &dialog, rebuild);
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (planner) connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
     if (db2GrowthEnabled) connect(db2GrowthEnabled,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
@@ -487,6 +542,13 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
     if (type) connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (bigfile) connect(bigfile, &QCheckBox::toggled, &dialog, rebuild);
     if (logging) connect(logging, &QCheckBox::toggled, &dialog, rebuild);
+    if (damengCache) connect(damengCache, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
+    if (hasGrowth) {
+        connect(autoExtend, &QCheckBox::toggled, &dialog, rebuild);
+        if (growthUnlimited) connect(growthUnlimited, &QCheckBox::toggled, &dialog, rebuild);
+        connect(step, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+        connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+    }
     connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     const auto requestId = QUuid::createUuid().toString(QUuid::Id128);
     connect(apply, &QPushButton::clicked, &dialog, [&] {
@@ -555,6 +617,10 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
                 limit->setMinimum(int(std::clamp<qint64>(sizeMiB, 1, limit->maximum())));
                 limit->setValue(int(std::clamp<qint64>(currentLimit > 0 ? currentLimit : sizeMiB + 64,
                     limit->minimum(), limit->maximum())));
+                if (growthUnlimited) {
+                    const QSignalBlocker unlimitedSignal(growthUnlimited);
+                    growthUnlimited->setChecked(info.value("autoExtend").toBool() && info.value("limitBytes").toLongLong() <= 0);
+                }
                 autoExtend->setChecked(info.value("autoExtend").toBool());
             } else if (resizeFile) {
                 const QSignalBlocker sizeSignal(size);
@@ -568,11 +634,6 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
         };
         if (file) {
             connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFile);
-        }
-        if (configureGrowth) {
-            connect(autoExtend, &QCheckBox::toggled, &dialog, rebuild);
-            connect(step, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
-            connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
         }
         const auto detailsId = QUuid::createUuid().toString(QUuid::Id128);
         connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
@@ -639,6 +700,33 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
             feedback->setText("请等待当前数据库操作完成后重试。");
             feedback->show();
         }
+    }
+    if (ownerSelect && !target->http.enabled) {
+        const auto roleCancel = quesail::cancellation();
+        QObject::connect(&dialog, &QObject::destroyed, [roleCancel] { roleCancel->store(true); });
+        runDatabaseJob(&dialog, [profile = *target, roleCancel]() -> QStringList {
+            auto db = quesail::connectDatabase(profile);
+            const auto res = db->execute(
+                QStringLiteral("SELECT rolname FROM pg_catalog.pg_roles ORDER BY rolname"),
+                {2000, 1024 * 1024, 65536}, roleCancel);
+            if (!res.error.isEmpty()) return {};
+            QStringList roles;
+            roles.reserve(res.rows.size());
+            for (const auto& row : res.rows) {
+                const auto roleName = row.value(0).toString();
+                if (!roleName.isEmpty() && !roles.contains(roleName))
+                    roles.append(roleName);
+            }
+            return roles;
+        }, [ownerSelect](std::optional<QStringList> roles, const QString&) {
+            if (!roles || roles->isEmpty()) return;
+            const QSignalBlocker block(ownerSelect);
+            const auto typed = ownerSelect->currentText();
+            for (const auto& r : *roles)
+                if (ownerSelect->findText(r) < 0)
+                    ownerSelect->addItem(r);
+            ownerSelect->setEditText(typed);
+        });
     }
     if (name) name->selectAll();
     dialog.exec();

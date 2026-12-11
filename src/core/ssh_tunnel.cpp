@@ -732,6 +732,65 @@ public:
         return true;
     }
 
+    SshExecResult execCommand(const QString &command, const Cancellation &cancel, qint64 maxBytes) override {
+        if (command.contains(QChar::Null)) fail("远程命令包含非法空字符");
+        checkCancelled(cancel);
+        libssh2_session_set_blocking(session_, 1);
+        LIBSSH2_CHANNEL *chan = libssh2_channel_open_session(session_);
+        if (!chan) fail("无法打开 SSH 命令通道：" + lastError(session_));
+        struct ChannelGuard {
+            LIBSSH2_SESSION *s;
+            LIBSSH2_CHANNEL *c;
+            ~ChannelGuard() {
+                libssh2_session_set_blocking(s, 1);
+                libssh2_channel_close(c);
+                libssh2_channel_wait_closed(c);
+                libssh2_channel_free(c);
+            }
+        } guard{session_, chan};
+        const QByteArray cmdBytes = command.toUtf8();
+        checked(libssh2_channel_exec(chan, cmdBytes.constData()), "执行远程命令失败");
+        libssh2_session_set_blocking(session_, 0);
+        SshExecResult result;
+        QByteArray outBytes, errBytes;
+        char buffer[16384];
+        for (;;) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                break;
+            }
+            bool progressed = false;
+            const auto nOut = libssh2_channel_read(chan, buffer, sizeof(buffer));
+            if (nOut > 0) {
+                progressed = true;
+                if (outBytes.size() + nOut <= maxBytes) outBytes.append(buffer, int(nOut));
+                else result.truncated = true;
+            } else if (nOut < 0 && nOut != LIBSSH2_ERROR_EAGAIN) {
+                checked(int(nOut), "读取命令输出失败");
+            }
+            const auto nErr = libssh2_channel_read_stderr(chan, buffer, sizeof(buffer));
+            if (nErr > 0) {
+                progressed = true;
+                if (errBytes.size() + nErr <= maxBytes) errBytes.append(buffer, int(nErr));
+                else result.truncated = true;
+            } else if (nErr < 0 && nErr != LIBSSH2_ERROR_EAGAIN) {
+                checked(int(nErr), "读取命令错误输出失败");
+            }
+            if (libssh2_channel_eof(chan)) {
+                const auto waitRc = libssh2_channel_wait_closed(chan);
+                if (waitRc != LIBSSH2_ERROR_EAGAIN) {
+                    result.exitStatus = libssh2_channel_get_exit_status(chan);
+                    break;
+                }
+            }
+            if (!progressed)
+                std::this_thread::sleep_for(std::chrono::milliseconds(12));
+        }
+        result.stdoutText = QString::fromUtf8(outBytes);
+        result.stderrText = QString::fromUtf8(errBytes);
+        return result;
+    }
+
     void transferFile(bool uploading, const QString &local, const QString &remote, bool overwrite,
                       const QString &checkpointDirectory, bool restart,
                       const Cancellation &cancel, const SftpProgress &progress) override {

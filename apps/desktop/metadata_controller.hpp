@@ -28,6 +28,14 @@ public:
   bool requestAssistantObjects(const quesail::ConnectionProfile &, const QString &database, const QString &schema);
   void removeProfile(const QString &id);
   void invalidate(const QString &id, const QString &database);
+  struct MemoryStats {
+    int snapshotCount = 0;
+    int objectCount = 0;
+    int columnCount = 0;
+    qint64 estimatedBytes = 0;
+  };
+  MemoryStats memoryStats() const;
+  int clearMemoryCache();
 
 private:
   struct Context {

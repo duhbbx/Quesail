@@ -344,13 +344,12 @@ private slots:
             QVERIFY(nodeActions("functions",true,k).contains(NodeAction::NewSource));
         }
         QVERIFY(!supportsSourceDesign(DatabaseKind::TiDB,"function"));
-        QVERIFY(!supportsSourceDesign(DatabaseKind::Dolt,"function"));
+        QVERIFY(supportsSourceDesign(DatabaseKind::Dolt,"function"));
         QVERIFY(supportsSourceDesign(DatabaseKind::Dolt,"procedure"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::TdSql,"procedure"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::TdSql,"trigger"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::PolarDbX,"trigger"));
-        QVERIFY_EXCEPTION_THROWN(sourceTemplate(profile(DatabaseKind::Dolt),node()),std::runtime_error);
-        QVERIFY(!applySourceChanges(profile(DatabaseKind::Dolt),{},node(),"CREATE FUNCTION f() RETURNS INT RETURN 1",false,cancellation()).error.isEmpty());
+        QVERIFY(sourceTemplate(profile(DatabaseKind::Dolt),node()).contains("CREATE FUNCTION"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::TiDB,"procedure"));
         QVERIFY(supportsSourceDesign(DatabaseKind::H2,"procedure"));
         auto h2Procedure=node();
@@ -1248,6 +1247,95 @@ private slots:
                 QVERIFY(std::none_of(after.nodes.cbegin(),after.nodes.cend(),[&](const auto& entry){return entry.object==n.object && entry.key==n.key;}));
             }
         }catch(const std::exception& e){QFAIL(e.what());}
+    }
+    void disposableRenameRecreatesMySqlObjects() {
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        const auto p=disposableProfile();
+        if(!isMySqlFamily(p.driver))QSKIP("MySQL-compatible fixture only");
+        const auto c=cancellation();
+        auto db=connectDatabase(p);
+        const auto suffix=QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const auto tableName="rename_base_"+suffix;
+        const auto createTable=db->execute("CREATE TABLE "+quoteIdentifier(tableName,p.driver)+"(id INT PRIMARY KEY, v INT)",{},c);
+        QVERIFY2(createTable.error.isEmpty(),qPrintable(createTable.error));
+        const auto cleanupTable=qScopeGuard([&] {
+            auto local=connectDatabase(p);
+            local->execute("DROP TABLE IF EXISTS "+quoteIdentifier(tableName,p.driver),{},cancellation());
+        });
+        for(const auto kind:{QString("function"),QString("procedure")}) {
+            CatalogNode n;n.kind=kind;n.database=p.database;n.name=n.object="rename_"+kind+"_"+suffix;
+            const auto created=applySourceChanges(p,{},n,sourceTemplate(p,n),false,c);
+            QVERIFY2(created.applied,qPrintable(kind+" create: "+created.error));
+            const auto renamed=changeCatalogObject(p,created.definition.node,CatalogObjectChange::Rename,c,
+                                                   "rename_"+kind+"_new_"+suffix);
+            QVERIFY2(renamed.applied,qPrintable(kind+" rename: "+renamed.error+"\n"+renamed.diagnostics));
+            QVERIFY(renamed.diagnostics.contains("重建"));
+            auto folder=created.definition.node;folder.kind=kind+"s";folder.object.clear();folder.key.clear();
+            const auto list=loadCatalog(*db,p,folder,c);
+            QVERIFY2(list.error.isEmpty(),qPrintable(list.error));
+            QVERIFY(std::none_of(list.nodes.cbegin(),list.nodes.cend(),[&](const auto& entry){
+                return entry.object=="rename_"+kind+"_"+suffix;}));
+            QVERIFY(std::any_of(list.nodes.cbegin(),list.nodes.cend(),[&](const auto& entry){
+                return entry.object=="rename_"+kind+"_new_"+suffix;}));
+        }
+        CatalogNode trigger;trigger.kind="trigger";trigger.database=p.database;
+        trigger.name=trigger.object="rename_trigger_"+suffix;trigger.key=tableName;
+        const auto createdTrigger=applySourceChanges(p,{},trigger,sourceTemplate(p,trigger),false,c);
+        QVERIFY2(createdTrigger.applied,qPrintable("trigger create: "+createdTrigger.error));
+        const auto renamedTrigger=changeCatalogObject(p,createdTrigger.definition.node,
+                                                      CatalogObjectChange::Rename,c,"rename_trigger_new_"+suffix);
+        QVERIFY2(renamedTrigger.applied,qPrintable("trigger rename: "+renamedTrigger.error+"\n"+renamedTrigger.diagnostics));
+        auto triggerFolder=trigger;triggerFolder.kind="triggers";triggerFolder.object.clear();triggerFolder.key.clear();
+        const auto triggers=loadCatalog(*db,p,triggerFolder,c);
+        QVERIFY2(triggers.error.isEmpty(),qPrintable(triggers.error));
+        QVERIFY(std::any_of(triggers.nodes.cbegin(),triggers.nodes.cend(),[&](const auto& entry){
+            return entry.object=="rename_trigger_new_"+suffix;}));
+        if(supportsSequences(p)) {
+            CatalogNode sequence;sequence.kind="sequence";sequence.database=p.database;sequence.name=sequence.object="rename_seq_"+suffix;
+            const auto created=db->execute(sequenceTemplate(p,sequence),{},c);
+            QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
+            const auto renamed=changeCatalogObject(p,sequence,CatalogObjectChange::Rename,c,"rename_seq_new_"+suffix);
+            QVERIFY2(renamed.applied,qPrintable("sequence rename: "+renamed.error+"\n"+renamed.diagnostics));
+            QVERIFY(renamed.diagnostics.contains("重建"));
+            auto folder=sequence;folder.kind="sequences";folder.object.clear();
+            const auto list=loadCatalog(*db,p,folder,c);
+            QVERIFY2(list.error.isEmpty(),qPrintable(list.error));
+            QVERIFY(std::any_of(list.nodes.cbegin(),list.nodes.cend(),[&](const auto& entry){
+                return entry.object=="rename_seq_new_"+suffix;}));
+            QVERIFY(std::none_of(list.nodes.cbegin(),list.nodes.cend(),[&](const auto& entry){
+                return entry.object=="rename_seq_"+suffix;}));
+        }
+        if(p.driver==DatabaseKind::OceanBase) {
+            const auto materialized="rename_mv_"+suffix;
+            auto createView=db->execute("CREATE MATERIALIZED VIEW "+quoteIdentifier(materialized,p.driver)+
+                " AS SELECT id FROM "+quoteIdentifier(tableName,p.driver),{},c);
+            QVERIFY2(createView.error.isEmpty(),qPrintable(createView.error));
+            auto viewNode=CatalogNode{};
+            viewNode.kind="materializedView";viewNode.database=p.database;
+            viewNode.name=viewNode.object=materialized;
+            auto cleanupView=qScopeGuard([&] {
+                auto local=connectDatabase(p);
+                local->execute("DROP MATERIALIZED VIEW IF EXISTS "+quoteIdentifier(materialized+"_x",p.driver),{},cancellation());
+                local->execute("DROP MATERIALIZED VIEW IF EXISTS "+quoteIdentifier(materialized,p.driver),{},cancellation());
+            });
+            const auto renamedView=changeCatalogObject(p,viewNode,CatalogObjectChange::Rename,c,materialized+"_x");
+            QVERIFY2(renamedView.applied,qPrintable("materialized view rename: "+renamedView.error+"\n"+renamedView.diagnostics));
+            auto viewFolder=viewNode;viewFolder.kind="materializedViews";viewFolder.object.clear();
+            const auto views=loadCatalog(*db,p,viewFolder,c);
+            QVERIFY2(views.error.isEmpty(),qPrintable(views.error));
+            QVERIFY(std::any_of(views.nodes.cbegin(),views.nodes.cend(),[&](const auto& entry){
+                return entry.object==materialized+"_x";}));
+            QVERIFY(std::none_of(views.nodes.cbegin(),views.nodes.cend(),[&](const auto& entry){
+                return entry.object==materialized;}));
+            CatalogNode table;table.kind="table";table.database=p.database;table.name=table.object=tableName;
+            const auto blocked=changeCatalogObject(p,table,CatalogObjectChange::Drop,c);
+            QVERIFY(!blocked.applied);
+            QVERIFY2(blocked.error.contains(materialized+"_x"),qPrintable(blocked.error));
+            const auto dropView=db->execute("DROP MATERIALIZED VIEW "+quoteIdentifier(materialized+"_x",p.driver),{},c);
+            QVERIFY2(dropView.error.isEmpty(),qPrintable(dropView.error));
+            const auto dropped=changeCatalogObject(p,table,CatalogObjectChange::Drop,c);
+            QVERIFY2(dropped.applied,qPrintable(dropped.error));
+        }
     }
     void disposableFirebirdServicePreservesTransactionsAndReleasesIdleAttachments() {
         if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");

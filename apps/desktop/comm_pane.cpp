@@ -1,0 +1,588 @@
+#include "comm_pane.hpp"
+#include "components.hpp"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDateTime>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMetaObject>
+#include <QPlainTextEdit>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QThread>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+namespace {
+quesail::LineEnding selectedLineEnding(const QComboBox *combo) {
+    return static_cast<quesail::LineEnding>(combo ? combo->currentData().toInt() : 0);
+}
+
+QComboBox *lineEndingCombo() {
+    auto *combo = new quesail::ui::Select;
+    combo->addItem("无换行", int(quesail::LineEnding::None));
+    combo->addItem("LF (\\n)", int(quesail::LineEnding::Lf));
+    combo->addItem("CRLF (\\r\\n)", int(quesail::LineEnding::CrLf));
+    return combo;
+}
+
+QPlainTextEdit *createCommLog(const char *objectName) {
+    auto *log = new quesail::ui::MultiLineInput;
+    log->setObjectName(QString::fromLatin1(objectName));
+    log->setReadOnly(true);
+    log->setMaximumBlockCount(2000);
+    return log;
+}
+
+class SerialWorker final : public QObject {
+    Q_OBJECT
+public:
+    explicit SerialWorker(std::shared_ptr<std::atomic_bool> stopFlag) : stop_(std::move(stopFlag)) {}
+
+public slots:
+    void startLoop(const quesail::SerialPortConfig &config) {
+        QString err;
+        if (!handle_.open(config, &err)) {
+            emit failed(err);
+            emit stopped();
+            return;
+        }
+        emit opened(config.devicePath);
+        while (!stop_->load()) {
+            QString readErr;
+            const QByteArray chunk = handle_.readAvailable(45, &readErr);
+            if (!chunk.isEmpty())
+                emit bytesReceived(chunk);
+            if (!readErr.isEmpty()) {
+                emit failed(readErr);
+                break;
+            }
+        }
+        handle_.close();
+        emit stopped();
+    }
+
+    void writeBytes(const QByteArray &bytes) {
+        QString err;
+        const qint64 n = handle_.write(bytes, &err);
+        if (n < 0 && !err.isEmpty())
+            emit failed(err);
+        else if (n >= 0)
+            emit bytesSent(bytes);
+    }
+
+signals:
+    void opened(const QString &path);
+    void bytesReceived(const QByteArray &data);
+    void bytesSent(const QByteArray &data);
+    void failed(const QString &error);
+    void stopped();
+
+private:
+    std::shared_ptr<std::atomic_bool> stop_;
+    quesail::SerialPortHandle handle_;
+};
+} // namespace
+
+CommPane::CommPane(QWidget *parent) : WorkspacePane(parent) {
+    kind = quesail::WorkspaceTabKind::Definition;
+    setObjectName("commToolsPane");
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(10, 8, 10, 8);
+    root->setSpacing(6);
+
+    auto *title = new QLabel("通信调试（TCP / Telnet / 串口通信）");
+    title->setObjectName("sectionTitle");
+    root->addWidget(title);
+
+    tabs_ = new QTabWidget;
+    tabs_->setObjectName("commToolsTabs");
+    tabs_->addTab(buildTcpTab(), "TCP 通信");
+    tabs_->addTab(buildTelnetTab(), "Telnet 终端");
+    tabs_->addTab(buildSerialTab(), "串口通信");
+    root->addWidget(tabs_, 1);
+}
+
+CommPane::~CommPane() {
+    stopTcp();
+    if (telnetSocket_) {
+        telnetSocket_->abort();
+        telnetSocket_->deleteLater();
+        telnetSocket_ = nullptr;
+    }
+    stopSerialWorker();
+}
+
+QJsonObject CommPane::sessionState() const {
+    return {{QStringLiteral("kind"), QStringLiteral("commTools")}};
+}
+
+QWidget *CommPane::buildTcpTab() {
+    using namespace quesail::ui;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *connRow = new QHBoxLayout;
+    compactToolbarRow(connRow, 0, 0, 0);
+    tcpModeCombo_ = new Select;
+    tcpModeCombo_->setObjectName("commTcpMode");
+    tcpModeCombo_->addItems({"TCP 客户端", "TCP 服务端"});
+    tcpHostEdit_ = new TextInput;
+    tcpHostEdit_->setObjectName("commTcpHost");
+    tcpHostEdit_->setText("127.0.0.1");
+    tcpHostEdit_->setPlaceholderText("主机地址或监听地址");
+    tcpPortSpin_ = new NumberInput;
+    tcpPortSpin_->setObjectName("commTcpPort");
+    tcpPortSpin_->setRange(1, 65535);
+    tcpPortSpin_->setValue(8080);
+    tcpToggleBtn_ = new Button("连接", "commTcpToggle", QuickActionIcon::Plug);
+    tcpToggleBtn_->setProperty("primary", true);
+    tcpPeerCombo_ = new Select;
+    tcpPeerCombo_->setObjectName("commTcpPeers");
+    tcpPeerCombo_->setVisible(false);
+    tcpPeerCombo_->setMinimumWidth(170);
+
+    connRow->addWidget(new QLabel("模式"));
+    connRow->addWidget(tcpModeCombo_);
+    connRow->addWidget(new QLabel("地址"));
+    connRow->addWidget(tcpHostEdit_, 1);
+    connRow->addWidget(new QLabel("端口"));
+    connRow->addWidget(tcpPortSpin_);
+    connRow->addWidget(tcpPeerCombo_);
+    connRow->addWidget(tcpToggleBtn_);
+    layout->addLayout(connRow);
+
+    tcpLog_ = createCommLog("commTcpLog");
+    layout->addWidget(tcpLog_, 1);
+
+    auto *sendRow = new QHBoxLayout;
+    compactToolbarRow(sendRow, 0, 0, 0);
+    tcpSendEdit_ = new TextInput;
+    tcpSendEdit_->setObjectName("commTcpPayload");
+    tcpSendEdit_->setPlaceholderText("输入要发送的数据（开启 Hex 时按字节序列解析，例如 48 65 6C 6C 6F）");
+    tcpLineEndingCombo_ = lineEndingCombo();
+    tcpLineEndingCombo_->setObjectName("commTcpLineEnding");
+    tcpHexCheck_ = new CheckBox("Hex 收发");
+    tcpHexCheck_->setObjectName("commTcpHex");
+    auto *sendBtn = new Button("发送", "commTcpSend", QuickActionIcon::Run);
+    auto *clearBtn = new Button("清屏", "commTcpClear", QuickActionIcon::Erase);
+    sendRow->addWidget(tcpSendEdit_, 1);
+    sendRow->addWidget(tcpLineEndingCombo_);
+    sendRow->addWidget(tcpHexCheck_);
+    sendRow->addWidget(sendBtn);
+    sendRow->addWidget(clearBtn);
+    layout->addLayout(sendRow);
+
+    tcpStatus_ = new QLabel("未连接");
+    tcpStatus_->setObjectName("commTcpStatus");
+    layout->addWidget(tcpStatus_);
+
+    connect(tcpModeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        stopTcp();
+        const bool server = idx == 1;
+        tcpPeerCombo_->setVisible(server);
+        tcpToggleBtn_->setText(server ? "开始监听" : "连接");
+    });
+    connect(tcpToggleBtn_, &QToolButton::clicked, this, &CommPane::toggleTcp);
+    connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendTcpPayload);
+    connect(tcpSendEdit_, &QLineEdit::returnPressed, this, &CommPane::sendTcpPayload);
+    connect(clearBtn, &QToolButton::clicked, tcpLog_, &QPlainTextEdit::clear);
+    return page;
+}
+
+void CommPane::stopTcp() {
+    if (tcpClient_) {
+        tcpClient_->abort();
+        tcpClient_->deleteLater();
+        tcpClient_ = nullptr;
+    }
+    for (auto *peer : tcpServerPeers_) {
+        if (peer) {
+            peer->abort();
+            peer->deleteLater();
+        }
+    }
+    tcpServerPeers_.clear();
+    tcpPeerCombo_->clear();
+    if (tcpServer_) {
+        tcpServer_->close();
+        tcpServer_->deleteLater();
+        tcpServer_ = nullptr;
+    }
+    tcpToggleBtn_->setText(tcpModeCombo_->currentIndex() == 1 ? "开始监听" : "连接");
+}
+
+void CommPane::toggleTcp() {
+    const bool serverMode = tcpModeCombo_->currentIndex() == 1;
+    if (tcpClient_ || tcpServer_) {
+        stopTcp();
+        tcpStatus_->setText("已断开 TCP 会话");
+        return;
+    }
+    const QString host = tcpHostEdit_->text().trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : tcpHostEdit_->text().trimmed();
+    const quint16 port = static_cast<quint16>(tcpPortSpin_->value());
+
+    if (!serverMode) {
+        tcpClient_ = new QTcpSocket(this);
+        connect(tcpClient_, &QTcpSocket::connected, this, [this, host, port] {
+            tcpToggleBtn_->setText("断开");
+            tcpStatus_->setText(QString("已连接 %1:%2").arg(host).arg(port));
+        });
+        connect(tcpClient_, &QTcpSocket::readyRead, this, [this] {
+            if (!tcpClient_) return;
+            appendTrafficLog(tcpLog_, "RX", tcpClient_->readAll(), tcpHexCheck_->isChecked());
+        });
+        connect(tcpClient_, &QTcpSocket::disconnected, this, [this] {
+            tcpStatus_->setText("对端已关闭连接");
+            stopTcp();
+        });
+        connect(tcpClient_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+            if (tcpClient_) tcpStatus_->setText("TCP 错误：" + tcpClient_->errorString());
+        });
+        tcpStatus_->setText(QString("正在连接 %1:%2…").arg(host).arg(port));
+        tcpToggleBtn_->setText("停止");
+        tcpClient_->connectToHost(host, port);
+    } else {
+        tcpServer_ = new QTcpServer(this);
+        QHostAddress addr(host);
+        if (addr.isNull()) addr = QHostAddress::LocalHost;
+        if (!tcpServer_->listen(addr, port)) {
+            tcpStatus_->setText("监听失败：" + tcpServer_->errorString());
+            stopTcp();
+            return;
+        }
+        tcpToggleBtn_->setText("停止监听");
+        tcpStatus_->setText(QString("正在监听 %1:%2").arg(addr.toString()).arg(port));
+        connect(tcpServer_, &QTcpServer::newConnection, this, [this] {
+            while (tcpServer_ && tcpServer_->hasPendingConnections()) {
+                auto *peer = tcpServer_->nextPendingConnection();
+                const QString label = QString("%1:%2").arg(peer->peerAddress().toString()).arg(peer->peerPort());
+                tcpServerPeers_.append(peer);
+                tcpPeerCombo_->addItem(label, qint64(reinterpret_cast<quintptr>(peer)));
+                tcpLog_->appendPlainText(QString("[%1] 客户端已接入：%2").arg(QTime::currentTime().toString("HH:mm:ss"), label));
+                connect(peer, &QTcpSocket::readyRead, this, [this, peer, label] {
+                    appendTrafficLog(tcpLog_, "RX(" + label + ")", peer->readAll(), tcpHexCheck_->isChecked());
+                });
+                connect(peer, &QTcpSocket::disconnected, this, [this, peer, label] {
+                    tcpServerPeers_.removeAll(peer);
+                    for (int i = 0; i < tcpPeerCombo_->count(); ++i) {
+                        if (tcpPeerCombo_->itemText(i) == label) {
+                            tcpPeerCombo_->removeItem(i);
+                            break;
+                        }
+                    }
+                    peer->deleteLater();
+                });
+            }
+        });
+    }
+}
+
+void CommPane::sendTcpPayload() {
+    QByteArray data;
+    if (tcpHexCheck_->isChecked()) {
+        QString err;
+        auto parsed = quesail::parseHexPayload(tcpSendEdit_->text(), &err);
+        if (!parsed) {
+            tcpStatus_->setText(err);
+            return;
+        }
+        data = std::move(*parsed);
+    } else {
+        data = quesail::applyLineEnding(tcpSendEdit_->text().toUtf8(), selectedLineEnding(tcpLineEndingCombo_));
+    }
+    if (tcpClient_ && tcpClient_->state() == QAbstractSocket::ConnectedState) {
+        tcpClient_->write(data);
+        appendTrafficLog(tcpLog_, "TX", data, tcpHexCheck_->isChecked());
+        return;
+    }
+    const int idx = tcpPeerCombo_->currentIndex();
+    if (tcpServer_ && idx >= 0 && idx < tcpServerPeers_.size() && tcpServerPeers_.at(idx)) {
+        tcpServerPeers_.at(idx)->write(data);
+        appendTrafficLog(tcpLog_, "TX(" + tcpPeerCombo_->currentText() + ")", data, tcpHexCheck_->isChecked());
+        return;
+    }
+    tcpStatus_->setText("请先建立 TCP 连接或等待客户端接入");
+}
+
+QWidget *CommPane::buildTelnetTab() {
+    using namespace quesail::ui;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *connRow = new QHBoxLayout;
+    compactToolbarRow(connRow, 0, 0, 0);
+    telnetHostEdit_ = new TextInput;
+    telnetHostEdit_->setObjectName("commTelnetHost");
+    telnetHostEdit_->setText("127.0.0.1");
+    telnetPortSpin_ = new NumberInput;
+    telnetPortSpin_->setObjectName("commTelnetPort");
+    telnetPortSpin_->setRange(1, 65535);
+    telnetPortSpin_->setValue(23);
+    telnetToggleBtn_ = new Button("连接 Telnet", "commTelnetToggle", QuickActionIcon::Plug);
+    telnetToggleBtn_->setProperty("primary", true);
+    connRow->addWidget(new QLabel("主机"));
+    connRow->addWidget(telnetHostEdit_, 1);
+    connRow->addWidget(new QLabel("端口"));
+    connRow->addWidget(telnetPortSpin_);
+    connRow->addWidget(telnetToggleBtn_);
+    layout->addLayout(connRow);
+
+    telnetLog_ = createCommLog("commTelnetLog");
+    layout->addWidget(telnetLog_, 1);
+
+    auto *sendRow = new QHBoxLayout;
+    compactToolbarRow(sendRow, 0, 0, 0);
+    telnetCommandEdit_ = new TextInput;
+    telnetCommandEdit_->setObjectName("commTelnetCommand");
+    telnetCommandEdit_->setPlaceholderText("输入命令按回车发送（自动附加 CRLF 并协商 Telnet IAC）");
+    telnetHexCheck_ = new CheckBox("Hex 显示");
+    auto *sendBtn = new Button("发送命令", "commTelnetSend", QuickActionIcon::Run);
+    auto *clearBtn = new Button("清屏", "commTelnetClear", QuickActionIcon::Erase);
+    sendRow->addWidget(telnetCommandEdit_, 1);
+    sendRow->addWidget(telnetHexCheck_);
+    sendRow->addWidget(sendBtn);
+    sendRow->addWidget(clearBtn);
+    layout->addLayout(sendRow);
+
+    telnetStatus_ = new QLabel("未连接");
+    telnetStatus_->setObjectName("commTelnetStatus");
+    layout->addWidget(telnetStatus_);
+
+    connect(telnetToggleBtn_, &QToolButton::clicked, this, &CommPane::toggleTelnet);
+    connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendTelnetCommand);
+    connect(telnetCommandEdit_, &QLineEdit::returnPressed, this, &CommPane::sendTelnetCommand);
+    connect(clearBtn, &QToolButton::clicked, telnetLog_, &QPlainTextEdit::clear);
+    return page;
+}
+
+void CommPane::toggleTelnet() {
+    if (telnetSocket_) {
+        telnetSocket_->abort();
+        telnetSocket_->deleteLater();
+        telnetSocket_ = nullptr;
+        telnetToggleBtn_->setText("连接 Telnet");
+        telnetStatus_->setText("已断开");
+        return;
+    }
+    const QString host = telnetHostEdit_->text().trimmed();
+    const quint16 port = static_cast<quint16>(telnetPortSpin_->value());
+    if (host.isEmpty()) {
+        telnetStatus_->setText("请填写 Telnet 主机");
+        return;
+    }
+    telnetSocket_ = new QTcpSocket(this);
+    connect(telnetSocket_, &QTcpSocket::connected, this, [this, host, port] {
+        telnetToggleBtn_->setText("断开");
+        telnetStatus_->setText(QString("已连接 Telnet %1:%2").arg(host).arg(port));
+    });
+    connect(telnetSocket_, &QTcpSocket::readyRead, this, [this] {
+        if (!telnetSocket_) return;
+        QByteArray iacReplies;
+        const QByteArray textBytes = quesail::processTelnetStream(telnetSocket_->readAll(), iacReplies);
+        if (!iacReplies.isEmpty())
+            telnetSocket_->write(iacReplies);
+        if (!textBytes.isEmpty())
+            appendTrafficLog(telnetLog_, "RX", textBytes, telnetHexCheck_->isChecked());
+    });
+    connect(telnetSocket_, &QTcpSocket::disconnected, this, [this] {
+        telnetStatus_->setText("Telnet 会话已关闭");
+        if (telnetSocket_) {
+            telnetSocket_->deleteLater();
+            telnetSocket_ = nullptr;
+        }
+        telnetToggleBtn_->setText("连接 Telnet");
+    });
+    connect(telnetSocket_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        if (telnetSocket_) telnetStatus_->setText("Telnet 错误：" + telnetSocket_->errorString());
+    });
+    telnetToggleBtn_->setText("停止");
+    telnetStatus_->setText(QString("正在连接 %1:%2…").arg(host).arg(port));
+    telnetSocket_->connectToHost(host, port);
+}
+
+void CommPane::sendTelnetCommand() {
+    if (!telnetSocket_ || telnetSocket_->state() != QAbstractSocket::ConnectedState) {
+        telnetStatus_->setText("请先连接 Telnet");
+        return;
+    }
+    const QByteArray payload = quesail::applyLineEnding(telnetCommandEdit_->text().toUtf8(), quesail::LineEnding::CrLf);
+    telnetSocket_->write(payload);
+    appendTrafficLog(telnetLog_, "TX", payload, telnetHexCheck_->isChecked());
+    telnetCommandEdit_->clear();
+}
+
+QWidget *CommPane::buildSerialTab() {
+    using namespace quesail::ui;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *connRow = new QHBoxLayout;
+    compactToolbarRow(connRow, 0, 0, 0);
+    serialPortCombo_ = new Select;
+    serialPortCombo_->setObjectName("commSerialPort");
+    serialPortCombo_->setEditable(true);
+    serialPortCombo_->setMinimumWidth(180);
+    auto *refreshBtn = new Button("刷新串口", "commSerialRefresh", QuickActionIcon::Refresh);
+    serialBaudCombo_ = new Select;
+    for (const char *rate : {"9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"})
+        serialBaudCombo_->addItem(QString::fromLatin1(rate), QString::fromLatin1(rate).toInt());
+    serialBaudCombo_->setCurrentText("115200");
+    serialDataBitsCombo_ = new Select;
+    for (int bits : {8, 7, 6, 5}) serialDataBitsCombo_->addItem(QString::number(bits), bits);
+    serialParityCombo_ = new Select;
+    serialParityCombo_->addItem("无校验 (N)", QChar('N'));
+    serialParityCombo_->addItem("偶校验 (E)", QChar('E'));
+    serialParityCombo_->addItem("奇校验 (O)", QChar('O'));
+    serialStopBitsCombo_ = new Select;
+    serialStopBitsCombo_->addItem("1", 1);
+    serialStopBitsCombo_->addItem("2", 2);
+    serialToggleBtn_ = new Button("打开串口", "commSerialToggle", QuickActionIcon::Plug);
+    serialToggleBtn_->setProperty("primary", true);
+
+    connRow->addWidget(new QLabel("串口"));
+    connRow->addWidget(serialPortCombo_, 1);
+    connRow->addWidget(refreshBtn);
+    connRow->addWidget(new QLabel("波特率"));
+    connRow->addWidget(serialBaudCombo_);
+    connRow->addWidget(new QLabel("数据位"));
+    connRow->addWidget(serialDataBitsCombo_);
+    connRow->addWidget(new QLabel("校验"));
+    connRow->addWidget(serialParityCombo_);
+    connRow->addWidget(new QLabel("停止位"));
+    connRow->addWidget(serialStopBitsCombo_);
+    connRow->addWidget(serialToggleBtn_);
+    layout->addLayout(connRow);
+
+    serialLog_ = createCommLog("commSerialLog");
+    layout->addWidget(serialLog_, 1);
+
+    auto *sendRow = new QHBoxLayout;
+    compactToolbarRow(sendRow, 0, 0, 0);
+    serialSendEdit_ = new TextInput;
+    serialSendEdit_->setObjectName("commSerialPayload");
+    serialSendEdit_->setPlaceholderText("输入要发送到串口的数据");
+    serialLineEndingCombo_ = lineEndingCombo();
+    serialHexCheck_ = new CheckBox("Hex 收发");
+    auto *sendBtn = new Button("发送", "commSerialSend", QuickActionIcon::Run);
+    auto *clearBtn = new Button("清屏", "commSerialClear", QuickActionIcon::Erase);
+    sendRow->addWidget(serialSendEdit_, 1);
+    sendRow->addWidget(serialLineEndingCombo_);
+    sendRow->addWidget(serialHexCheck_);
+    sendRow->addWidget(sendBtn);
+    sendRow->addWidget(clearBtn);
+    layout->addLayout(sendRow);
+
+    serialStatus_ = new QLabel("串口未打开");
+    serialStatus_->setObjectName("commSerialStatus");
+    layout->addWidget(serialStatus_);
+
+    connect(refreshBtn, &QToolButton::clicked, this, &CommPane::refreshSerialList);
+    connect(serialToggleBtn_, &QToolButton::clicked, this, &CommPane::toggleSerial);
+    connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendSerialPayload);
+    connect(serialSendEdit_, &QLineEdit::returnPressed, this, &CommPane::sendSerialPayload);
+    connect(clearBtn, &QToolButton::clicked, serialLog_, &QPlainTextEdit::clear);
+    refreshSerialList();
+    return page;
+}
+
+void CommPane::refreshSerialList() {
+    const QString prev = serialPortCombo_->currentText();
+    serialPortCombo_->clear();
+    const auto ports = quesail::listSerialPorts();
+    for (const auto &p : ports)
+        serialPortCombo_->addItem(p.devicePath, p.devicePath);
+    if (!prev.isEmpty())
+        serialPortCombo_->setEditText(prev);
+    serialStatus_->setText(ports.isEmpty() ? QStringLiteral("未发现串口设备（可手动输入设备路径）")
+                                           : QString("已发现 %1 个串口设备").arg(ports.size()));
+}
+
+void CommPane::stopSerialWorker() {
+    if (serialStopFlag_)
+        serialStopFlag_->store(true);
+    if (serialThread_) {
+        serialThread_->quit();
+        serialThread_->wait(1000);
+        serialThread_->deleteLater();
+        serialThread_ = nullptr;
+    }
+    if (serialWorker_) {
+        serialWorker_->deleteLater();
+        serialWorker_ = nullptr;
+    }
+    serialStopFlag_.reset();
+    if (serialToggleBtn_) serialToggleBtn_->setText("打开串口");
+}
+
+void CommPane::toggleSerial() {
+    if (serialThread_) {
+        stopSerialWorker();
+        serialStatus_->setText("已关闭串口");
+        return;
+    }
+    quesail::SerialPortConfig cfg;
+    cfg.devicePath = serialPortCombo_->currentText().trimmed();
+    cfg.baudRate = serialBaudCombo_->currentData().toInt();
+    cfg.dataBits = serialDataBitsCombo_->currentData().toInt();
+    cfg.parity = serialParityCombo_->currentData().toChar().toLatin1();
+    cfg.stopBits = serialStopBitsCombo_->currentData().toInt();
+
+    serialStopFlag_ = std::make_shared<std::atomic_bool>(false);
+    serialThread_ = new QThread(this);
+    auto *worker = new SerialWorker(serialStopFlag_);
+    serialWorker_ = worker;
+    worker->moveToThread(serialThread_);
+    connect(serialThread_, &QThread::started, worker, [worker, cfg] { worker->startLoop(cfg); });
+    connect(worker, &SerialWorker::opened, this, [this](const QString &path) {
+        serialToggleBtn_->setText("关闭串口");
+        serialStatus_->setText("串口已打开：" + path);
+    });
+    connect(worker, &SerialWorker::bytesReceived, this, [this](const QByteArray &bytes) {
+        appendTrafficLog(serialLog_, "RX", bytes, serialHexCheck_->isChecked());
+    });
+    connect(worker, &SerialWorker::bytesSent, this, [this](const QByteArray &bytes) {
+        appendTrafficLog(serialLog_, "TX", bytes, serialHexCheck_->isChecked());
+    });
+    connect(worker, &SerialWorker::failed, this, [this](const QString &err) {
+        serialStatus_->setText(err);
+    });
+    connect(worker, &SerialWorker::stopped, this, [this] { stopSerialWorker(); });
+    serialThread_->start();
+}
+
+void CommPane::sendSerialPayload() {
+    if (!serialWorker_) {
+        serialStatus_->setText("请先打开串口");
+        return;
+    }
+    QByteArray data;
+    if (serialHexCheck_->isChecked()) {
+        QString err;
+        auto parsed = quesail::parseHexPayload(serialSendEdit_->text(), &err);
+        if (!parsed) {
+            serialStatus_->setText(err);
+            return;
+        }
+        data = std::move(*parsed);
+    } else {
+        data = quesail::applyLineEnding(serialSendEdit_->text().toUtf8(), selectedLineEnding(serialLineEndingCombo_));
+    }
+    QMetaObject::invokeMethod(serialWorker_, "writeBytes", Qt::QueuedConnection, Q_ARG(QByteArray, data));
+}
+
+void CommPane::appendTrafficLog(QPlainTextEdit *log, const QString &direction,
+                                const QByteArray &bytes, bool hexMode) {
+    if (!log) return;
+    const QString ts = QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz"));
+    const QString text = hexMode ? quesail::formatHexPayload(bytes) : QString::fromUtf8(bytes);
+    log->appendPlainText(QString("[%1] %2  %3").arg(ts, direction, text));
+}
+
+#include "comm_pane.moc"

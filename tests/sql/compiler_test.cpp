@@ -13943,6 +13943,104 @@ void formattingTypeModifiers() {
   const auto query = formatSql(Dialect::MySQL, "SELECT ROUND(amount, 2) FROM t;", style);
   CHECK(query.ok() && query.sql.find("ROUND(\n") != std::string::npos);
 }
+void postgresqlRoutineBodyAndParenthesisFormatting() {
+  const std::string trigger =
+      "CREATE OR REPLACE FUNCTION test.ddl_demo_touch_ticket()\n"
+      "RETURNS trigger\nLANGUAGE plpgsql\nAS $function$\n"
+      "BEGIN NEW.updated_at := clock_timestamp();\nRETURN NEW;\nEND;\n$function$";
+  const auto formatted = formatSql(Dialect::PostgreSQL, trigger);
+  CHECK(formatted.ok());
+  CHECK(formatted.sql.find("test.ddl_demo_touch_ticket() RETURNS") != std::string::npos);
+  CHECK(formatted.sql.find("\nBEGIN\n  NEW.updated_at") != std::string::npos);
+  CHECK(formatted.sql.find("\nEND;\n$function$") != std::string::npos);
+  CHECK(formatSql(Dialect::PostgreSQL, formatted.sql).sql == formatted.sql);
+
+  // A selected PL/pgSQL body has no CREATE header; BEGIN/END must still own
+  // their block indentation.
+  const auto body = formatSql(Dialect::PostgreSQL,
+      "BEGIN NEW.updated_at := clock_timestamp();\nRETURN NEW;\nEND;");
+  CHECK(body.ok());
+  CHECK(body.sql.rfind("BEGIN\n  NEW.updated_at", 0) == 0);
+  CHECK(body.sql.find("\nEND;") != std::string::npos);
+  CHECK(formatSql(Dialect::PostgreSQL, body.sql).sql == body.sql);
+  const auto declared = formatSql(Dialect::PostgreSQL,
+      "DECLARE v_count int; BEGIN v_count := 1; RETURN; END;");
+  CHECK(declared.ok());
+  CHECK(declared.sql.rfind("DECLARE\n  v_count int;\nBEGIN\n", 0) == 0);
+
+  // Parenthesized expressions and derived tables are not function calls.
+  const auto parents = formatSql(Dialect::PostgreSQL,
+      "SELECT (1+2), a FROM (SELECT 1 AS a) s JOIN (SELECT 2 AS a) t "
+      "ON (s.a=t.a) WHERE (a>0) AND (a<3) GROUP BY (a) HAVING (count(*)>0);");
+  CHECK(parents.ok());
+  for (const auto *prefix : {"SELECT (", "FROM (", "JOIN (", "ON (", "WHERE (",
+                             "AND (", "GROUP BY (", "HAVING ("})
+    CHECK(parents.sql.find(prefix) != std::string::npos);
+  CHECK(formatSql(Dialect::PostgreSQL, parents.sql).sql == parents.sql);
+
+  // Empty calls and empty parameter lists never expand into two lines.
+  auto expanded = formatPreset("Expanded");
+  expanded.functionArguments = ListLayout::Vertical;
+  expanded.routineParameters = ListLayout::Vertical;
+  const auto empty = formatSql(Dialect::PostgreSQL,
+      "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$SELECT now()::int;$$;", expanded);
+  CHECK(empty.ok() && empty.syntaxSupported);
+  CHECK(empty.sql.find("f()") != std::string::npos);
+  CHECK(empty.sql.find("now()") != std::string::npos);
+  CHECK(empty.sql.find("(\n)") == std::string::npos);
+
+  // A routine body without a trailing semicolon still ends its statement.
+  const auto separated = formatSql(Dialect::PostgreSQL,
+      "CREATE OR REPLACE PROCEDURE p() LANGUAGE plpgsql AS $procedure$\n"
+      "BEGIN\nREFRESH MATERIALIZED VIEW mv;\nEND;\n$procedure$\n\n"
+      "CREATE MATERIALIZED VIEW mv USING heap TABLESPACE pg_default AS "
+      "SELECT 1 AS x WITH DATA;");
+  CHECK(separated.ok());
+  CHECK(separated.sql.find("$procedure$\n\nCREATE MATERIALIZED VIEW") != std::string::npos);
+  CHECK(formatSql(Dialect::PostgreSQL, separated.sql).sql == separated.sql);
+}
+void postgresqlRoutineUtilityAndMaterializedViewStorage() {
+  LanguageOptions language;
+  language.extension = SqlExtension::HighGo;
+  const std::string procedure =
+      "CREATE OR REPLACE PROCEDURE test.ddl_demo_refresh_totals()\n"
+      "LANGUAGE plpgsql\nAS $procedure$\nBEGIN\n"
+      "REFRESH MATERIALIZED VIEW test.ddl_demo_team_totals;\nEND;\n$procedure$";
+  const auto routine = compileRoutine(Dialect::PostgreSQL, procedure, language);
+  CHECK(routine.ok());
+  bool refresh = false;
+  for (const auto &node : routine.model.nodes)
+    if (node.syntax.kind == ProceduralKind::Sql &&
+        std::string_view(procedure).substr(node.syntax.expression.begin,
+                                           node.syntax.expression.end - node.syntax.expression.begin)
+                .find("REFRESH MATERIALIZED VIEW") != std::string_view::npos)
+      refresh = true;
+  CHECK(refresh);
+
+  const std::string view =
+      "CREATE MATERIALIZED VIEW test.ddl_demo_team_totals "
+      "(team_id, ticket_count) USING heap WITH (fillfactor = 70) "
+      "TABLESPACE pg_default AS SELECT team_id, count(*) AS ticket_count "
+      "FROM test.ddl_demo_ticket GROUP BY team_id WITH DATA;";
+  const auto highgo = compile(Dialect::PostgreSQL, view, language);
+  success(*highgo);
+  const auto &ddl = highgo->statements.front().ddl;
+  CHECK(ddl && ddl->object == ObjectKind::MaterializedView);
+  CHECK(ddl->postgresAccessMethod == "heap");
+  CHECK(ddl->tablespace == "pg_default");
+  CHECK(ddl->postgresIndexStorage.size() == 1);
+  CHECK(!ddl->withNoData);
+
+  const auto native = compile(Dialect::PostgreSQL, view);
+  success(*native);
+  const auto generated = generateSql(native->model, Dialect::PostgreSQL);
+  CHECK(generated.ok());
+  CHECK(generated.sql.find("USING \"heap\"") != std::string::npos);
+  CHECK(generated.sql.find("WITH (\"fillfactor\" = 70)") != std::string::npos);
+  CHECK(generated.sql.find("TABLESPACE \"pg_default\"") != std::string::npos);
+  CHECK(generated.sql.find(" WITH DATA") == std::string::npos);
+  success(*compile(Dialect::PostgreSQL, generated.sql));
+}
 } // namespace
 void mysqlVersionedRowLocks() {
   const auto dialect = Dialect::MySQL;
@@ -14334,6 +14432,8 @@ int main() {
       {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
       {"Spanner views retain binding-based dependencies across catalog layers", spannerViewDependencyModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
+      {"PostgreSQL routine bodies and parenthesized expressions format without losing block structure", postgresqlRoutineBodyAndParenthesisFormatting},
+      {"PostgreSQL routine utility statements and materialized-view storage options parse", postgresqlRoutineUtilityAndMaterializedViewStorage},
       {"Redshift SUPER row sources retain correlation and typed outputs", redshiftSuperRowSourceModel},
       {"Redshift SUPER settings preserve attribute spelling and transaction scope", redshiftSuperSessionSettings},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},

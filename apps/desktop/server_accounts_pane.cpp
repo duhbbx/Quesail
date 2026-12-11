@@ -142,10 +142,10 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
             setRealm(index==1 ? AccountRealm::Instance : AccountRealm::Database,true);
         });
     }
-    refresh_=new Button("刷新","serverAccountsRefresh");
-    newUser_=new Button("新建用户","serverAccountNewUser");
-    newRole_=new Button("新建角色","serverAccountNewRole");
-    external_=new Button(engine_==E::Ignite2 ? "输入账号" : "选择外部用户","serverAccountExternalUser");
+    refresh_=new Button("刷新","serverAccountsRefresh",QuickActionIcon::Refresh);
+    newUser_=new Button("新建用户","serverAccountNewUser",QuickActionIcon::Add);
+    newRole_=new Button("新建角色","serverAccountNewRole",QuickActionIcon::Protection);
+    external_=new Button(engine_==E::Ignite2 ? "输入账号" : "选择外部用户","serverAccountExternalUser",QuickActionIcon::Settings);
     external_->setVisible(engine_==E::Db2 || engine_==E::Ignite2);
     heading->addWidget(refresh_);
     heading->addWidget(newUser_);
@@ -192,15 +192,15 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     summary_->setWordWrap(true);
     rightLayout->addWidget(summary_);
     auto *lifecycle=new OverflowStrip;
-    rename_=new Button("重命名","serverAccountRename");
-    password_=new Button("修改密码","serverAccountPassword");
-    enable_=new Button(title(A::Enable),"serverAccountEnable");
-    disable_=new Button(title(A::Disable),"serverAccountDisable");
+    rename_=new Button("重命名","serverAccountRename",QuickActionIcon::Edit);
+    password_=new Button("修改密码","serverAccountPassword",QuickActionIcon::Key);
+    enable_=new Button(title(A::Enable),"serverAccountEnable",QuickActionIcon::Check);
+    disable_=new Button(title(A::Disable),"serverAccountDisable",QuickActionIcon::Disable);
     if (engine_==E::Oracle) {
         enable_->setText("解锁");
         disable_->setText("锁定");
     }
-    drop_=new Button("删除","serverAccountDrop");
+    drop_=new Button("删除","serverAccountDrop",QuickActionIcon::Remove);
     drop_->setProperty("danger",true);
     for (auto *button:{rename_,password_,enable_,disable_,drop_})
         lifecycle->row()->addWidget(button);
@@ -242,9 +242,9 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     compactToolbarRow(tools, 0, 0, 0);
     tools->addWidget(option_);
     tools->addStretch();
-    deny_=new Button("拒绝","serverAccountDeny");
-    revoke_=new Button("撤权","serverAccountRevoke");
-    grant_=new Button("授权","serverAccountGrant");
+    deny_=new Button("拒绝","serverAccountDeny",QuickActionIcon::Disable);
+    revoke_=new Button("撤权","serverAccountRevoke",QuickActionIcon::Remove);
+    grant_=new Button("授权","serverAccountGrant",QuickActionIcon::Protection);
     tools->addWidget(deny_);
     tools->addWidget(revoke_);
     tools->addWidget(grant_);
@@ -497,10 +497,12 @@ void ServerAccountsPane::rebuild(const QString &preferred) {
         const auto name=principalLabel(p);
         if (!name.contains(filter_->text(),Qt::CaseInsensitive)) continue;
         if (type_->currentIndex()!=0 && (type_->currentIndex()==2)!=(p.kind==P::Role)) continue;
-        auto *item=new QStandardItem(name);
+        auto *item=new QStandardItem(quickActionIcon(p.kind==P::Role ? QuickActionIcon::Protection : QuickActionIcon::Users,false),name);
         item->setData(i,Qt::UserRole);
-        model_->appendRow({item,new QStandardItem(p.kind==P::Role ? "角色" :
-            realm_==AccountRealm::Instance ? "登录" : "用户")});
+        auto *kindItem=new QStandardItem(p.kind==P::Role ? "角色" :
+            realm_==AccountRealm::Instance ? "登录" : "用户");
+        if (p.kind==P::Role) kindItem->setForeground(QColor("#365f91"));
+        model_->appendRow({item,kindItem});
         if (principalKey(p)==current) select=model_->rowCount()-1;
     }
     if (model_->rowCount()) view_->setCurrentIndex(model_->index(qMax(0,select),0));

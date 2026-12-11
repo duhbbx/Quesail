@@ -167,10 +167,10 @@ protected:
 };
 }
 
-ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bool editing,const QVector<quesail::ConnectionGroup>& groups,quesail::QueryService& service,QWidget* parent,bool chooseTypeFirst)
-    :Dialog(parent),original_(original),groups_(groups),service_(service),editing_(editing) {
+ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bool editing,const QVector<quesail::ConnectionGroup>& groups,quesail::QueryService& service,QWidget* parent,bool chooseTypeFirst,bool readOnlyView)
+    :Dialog(parent),original_(original),groups_(groups),service_(service),editing_(editing),readOnlyView_(readOnlyView) {
     setObjectName("connectionDialog");
-    setWindowTitle(editing ? "编辑连接" : "新建连接");
+    setWindowTitle(readOnlyView_ ? "查看连接" : editing ? "编辑连接" : "新建连接");
     resize(900, 714);
     setMinimumSize(850, 570);
     setStyleSheet(R"(
@@ -278,9 +278,9 @@ ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bo
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     pages_=new QStackedWidget;pages_->setObjectName("connectionWizardPages");layout->addWidget(pages_);
-    if (!editing_ || original_.driver == K::Unknown)
+    if (!readOnlyView_ && (!editing_ || original_.driver == K::Unknown))
         buildPicker();
-    if (picker_ && ((!editing_ && chooseTypeFirst) || original_.driver == K::Unknown)) {
+    if (!readOnlyView_ && picker_ && ((!editing_ && chooseTypeFirst) || original_.driver == K::Unknown)) {
         showPicker();
         return;
     }
@@ -420,18 +420,29 @@ void ConnectionDialog::buildPicker() {
     connect(cancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
     connect(next_, &QPushButton::clicked, this, &ConnectionDialog::showSettings);
 
+    static const auto providers = [] {
+        QHash<K, QString> map;
+        for (const auto& info : quesail::driverRegistry())
+            map.insert(info.id, info.provider);
+        return map;
+    }();
     QVector<ConnectionTypeCard*> cards;
     for (int i = 0; i < kinds.size(); ++i) {
         const auto kind = kinds[i];
+        const auto provider = providers.value(kind);
         auto* card = new ConnectionTypeCard(kind, [this] { showSettings(); });
+        if (!provider.isEmpty())
+            card->setAccessibleDescription(provider);
         grid->addWidget(card, i / columns, i % columns);
         cards << card;
-        connect(card, &QToolButton::toggled, this, [this, card, kind, selectionIcon, selection](bool checked) {
+        connect(card, &QToolButton::toggled, this, [this, card, kind, provider, selectionIcon, selection](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
                 selectionIcon->setPixmap(card->icon().pixmap(selectionIcon->size()));
                 selectionIcon->show();
-                selection->setText(QString("已选择 %1").arg(card->text()));
+                selection->setText(provider.isEmpty()
+                    ? QString("已选择 %1").arg(card->text())
+                    : QString("已选择 %1  ·  %2").arg(card->text(), provider));
                 next_->setEnabled(true);
             } else if (pendingKind_ == kind) {
                 pendingKind_ = K::Unknown;
@@ -453,10 +464,12 @@ void ConnectionDialog::buildPicker() {
         int count = 0;
         for (int i = 0; i < cards.size(); ++i) {
             auto* card = cards[i];
+            const auto provider = providers.value(kinds[i]);
             grid->removeWidget(card);
             const bool show = (category == ConnectionCategory::All ||
                                category == connectionCategory(kinds[i])) &&
-                              card->text().contains(text, Qt::CaseInsensitive);
+                              (card->text().contains(text, Qt::CaseInsensitive) ||
+                               provider.contains(text, Qt::CaseInsensitive));
             if (!show && card->isChecked()) {
                 card->setAutoExclusive(false);
                 card->setChecked(false);
@@ -805,8 +818,9 @@ void ConnectionDialog::buildSettings() {
     buttonIcon(drivers_, "settings-2");
     footer->addWidget(drivers_);
     footer->addStretch();
-    auto* settingsCancel = new PushButton("取消", actions);
+    auto* settingsCancel = new PushButton(readOnlyView_ ? "关闭" : "取消", actions);
     settingsCancel->setObjectName("cancelConnection");
+    cancel_ = settingsCancel;
     footer->addWidget(settingsCancel);
     connect(settingsCancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
     test_ = new PushButton("测试连接", actions);
@@ -831,7 +845,7 @@ void ConnectionDialog::buildSettings() {
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && quesail::localSecretStoreAvailable());});
     connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
     connect(save_, &QPushButton::clicked, this, [this] {
-        if (validate()) accept();
+        if (!readOnlyView_ && validate()) accept();
     });
     connect(test_, &QPushButton::clicked, this, [this] {
         if (testing_ || !validate(false)) return;
@@ -1026,7 +1040,7 @@ void ConnectionDialog::updateDriver() {
     general_->labelForField(h2Mode_)->setVisible(h2);
     user_->setPlaceholderText(quesail::isOceanBase(kind_)?"用户@租户 或 用户@租户#集群":QString{});
     badge_->setPixmap(quesail::ui::databaseIcon(kind_).pixmap(QSize(31, 31)));
-    title_->setText(QString(editing_?"编辑连接（%1）":"新建连接（%1）").arg(quesail::databaseKindName(kind_)));
+    title_->setText(QString(readOnlyView_ ? "查看连接（%1）" : editing_ ? "编辑连接（%1）" : "新建连接（%1）").arg(quesail::databaseKindName(kind_)));
     while (tabs_->count()) tabs_->removeTab(0);
     if (standaloneSsh) {
         for (auto* page : {generalPage_, advancedPage_, sslPage_, databasePage_, extra_->httpPage})
@@ -1080,7 +1094,8 @@ void ConnectionDialog::updateDriver() {
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
     showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":quesail::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || quesail::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":quesail::isSpanner(kind_)?"数据库资源：":quesail::isInterSystems(kind_)?"Namespace：":quesail::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":quesail::isEtcd(kind_)?"起始键前缀：":quesail::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(kind_==K::Nacos?"可选，填写有权限的命名空间 ID":kind_==K::Consul?"留空浏览全部键，或输入前缀":kind_==K::ChromaDb?"留空使用默认租户和数据库，或输入租户/数据库":kind_==K::VictoriaMetrics?"单节点留空，集群输入 accountID[:projectID]":kind_==K::InfluxDb3?"查询使用的默认数据库":kind_==K::InfluxDb?"默认组织（2.x）或数据库名称（1.x）":h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":quesail::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":quesail::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":quesail::isInterSystems(kind_)?"例如 USER 或 %SYS":quesail::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":quesail::isEtcd(kind_)?"留空浏览根，或输入前缀":quesail::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":quesail::isHiveThrift(kind_)?"默认 default":quesail::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
-    readOnly_->setEnabled(kind_==K::Mqtt || kind_==K::PubSub || kind_==K::ServiceBus || kind_==K::Sqs || kind_==K::Artemis || kind_==K::Nats || kind_==K::RabbitMq || kind_==K::RocketMq || kind_==K::Kafka || kind_==K::Pulsar || kind_==K::ZooKeeper || kind_==K::Nacos || kind_==K::Consul || quesail::isEtcd(kind_) || quesail::supportsVectorService(kind_) || kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || kind_==K::InfluxDb3 || (kind_ != K::Dolt && !quesail::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (quesail::isRedisFamily(kind_) || quesail::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!quesail::isManualJdbc(kind_) && (!quesail::nativeWireProfile(kind_) || quesail::isMySqlFamily(kind_) || quesail::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !quesail::isTrinoFamily(kind_) && !quesail::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !quesail::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    readOnly_->setToolTip(kind_==K::Dameng ? "以只读会话模式连接达梦；建议同时配合数据库只读账号" : QString{});
+    readOnly_->setEnabled(kind_==K::Mqtt || kind_==K::PubSub || kind_==K::ServiceBus || kind_==K::Sqs || kind_==K::Artemis || kind_==K::Nats || kind_==K::RabbitMq || kind_==K::RocketMq || kind_==K::Kafka || kind_==K::Pulsar || kind_==K::ZooKeeper || kind_==K::Nacos || kind_==K::Consul || quesail::isEtcd(kind_) || quesail::supportsVectorService(kind_) || kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || kind_==K::InfluxDb3 || kind_==K::Dameng || (kind_ != K::Dolt && !quesail::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (quesail::isRedisFamily(kind_) || quesail::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!quesail::isManualJdbc(kind_) && (!quesail::nativeWireProfile(kind_) || quesail::isMySqlFamily(kind_) || quesail::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !quesail::isTrinoFamily(kind_) && !quesail::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !quesail::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     const bool oracle = kind_ == K::Oracle;
     showRow(general_, extra_->oracleAddress, oracle);
     showRow(general_, oracleIdentity_, oracle);
@@ -1098,6 +1113,33 @@ void ConnectionDialog::updateDriver() {
     back_->setEnabled(!testing_);
     test_->setEnabled(!testing_ && driverReady_);
     if (!testing_) setResult({});
+    if (readOnlyView_) applyReadOnlyView();
+}
+void ConnectionDialog::applyReadOnlyView() {
+    setWindowTitle("查看连接");
+    if (back_) back_->hide();
+    if (drivers_) drivers_->hide();
+    if (test_) { test_->hide(); test_->setEnabled(false); }
+    if (save_) { save_->hide(); save_->setEnabled(false); save_->setAutoDefault(false); save_->setDefault(false); }
+    if (cancel_) { cancel_->setText("关闭"); cancel_->setAutoDefault(true); cancel_->setDefault(true); }
+    if (browse_) browse_->hide();
+    if (redisUri_) redisUri_->hide();
+    if (generalDatabases_) generalDatabases_->hide();
+    if (initialDatabases_) initialDatabases_->hide();
+    if (tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* page = tabs_->widget(i);
+            if (!page) continue;
+            for (auto* edit : page->findChildren<QLineEdit*>()) edit->setReadOnly(true);
+            for (auto* edit : page->findChildren<QPlainTextEdit*>()) edit->setReadOnly(true);
+            for (auto* spin : page->findChildren<QAbstractSpinBox*>()) {
+                spin->setReadOnly(true);
+                spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            }
+            for (auto* combo : page->findChildren<QComboBox*>()) combo->setEnabled(false);
+            for (auto* button : page->findChildren<QAbstractButton*>()) button->setEnabled(false);
+        }
+    }
 }
 void ConnectionDialog::showSettings() {
     if (picker_ && pages_->currentWidget() == picker_) {
@@ -1111,8 +1153,13 @@ void ConnectionDialog::showSettings() {
         next_->setDefault(false);
     }
     pages_->setCurrentWidget(settings_);
-    name_->setFocus();
-    save_->setDefault(true);
+    if (readOnlyView_) {
+        applyReadOnlyView();
+        if (cancel_) cancel_->setFocus();
+    } else {
+        name_->setFocus();
+        save_->setDefault(true);
+    }
 }
 
 void ConnectionDialog::showPicker() {

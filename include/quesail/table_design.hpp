@@ -45,6 +45,12 @@ struct EditableQuerySnapshot {
 };
 QHash<QString, QString> oceanBaseMaterializedContainers(Database&, const QString& database, const Cancellation&,
                                                         const QString& table = {});
+// Base table -> materialized views whose queries depend on it. OceanBase
+// accepts DROP TABLE for such tables and only breaks the views later.
+QHash<QString, QStringList> oceanBaseMaterializedDependents(Database&, const QString& database,
+                                                            const Cancellation&);
+QStringList oceanBaseMaterializedDependents(Database&, const QString& database, const QString& table,
+                                            const Cancellation&);
 bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);
 QStringList tableObjectDrops(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);

@@ -16,7 +16,7 @@ public:
     enum { ManageDrivers = 2 };
     quesail::DatabaseKind driverKind() const { return kind_; }
     void resumeAfterDriverManagement(const QString& jar);
-    ConnectionDialog(const quesail::ConnectionProfile&,bool editing,const QVector<quesail::ConnectionGroup>&,quesail::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false);
+    ConnectionDialog(const quesail::ConnectionProfile&,bool editing,const QVector<quesail::ConnectionGroup>&,quesail::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false,bool readOnlyView=false);
     quesail::ConnectionProfile profile() const;
     void setSshDefaults(const quesail::SshSessionOptions &);
     void configureSshRoutes(const QVector<quesail::ConnectionProfile> &, const QString &id,
@@ -30,7 +30,7 @@ private:
     quesail::QueryService& service_;
     QString testId_, databaseListId_;
     std::optional<quesail::ConnectionProfile> testedProfile_, databaseListProfile_;
-    bool testing_=false,editing_=false,driverReady_=false;
+    bool testing_=false,editing_=false,driverReady_=false,readOnlyView_=false;
     quesail::DatabaseKind kind_=quesail::DatabaseKind::Unknown;
     quesail::DatabaseKind pendingKind_=quesail::DatabaseKind::Unknown;
     QMap<int,quesail::ConnectionProfile> drafts_;
@@ -42,7 +42,7 @@ private:
     quesail::ui::Select *redisMode_;
     quesail::ui::TextInput *redisMaster_, *redisSeeds_, *redisSentinelUser_, *redisSentinelPassword_;
     quesail::ui::CheckBox *redisSentinelAuth_;
-    quesail::ui::PushButton *browse_,*test_,*back_,*save_,*drivers_,*next_=nullptr;
+    quesail::ui::PushButton *browse_,*test_,*back_,*save_,*cancel_=nullptr,*drivers_,*next_=nullptr;
     QLabel *badge_,*title_,*driverNote_,*databaseLabel_;
     ConnectionStatusLabel* result_;
     QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_,*endpoint_;
@@ -69,6 +69,7 @@ private:
     void showPicker();
     bool validate(bool requireName=true);
     void loadInitialDatabases();
+    void applyReadOnlyView();
     void setTesting(bool);
     void setResult(const QString&, const QString& color = {});
 };

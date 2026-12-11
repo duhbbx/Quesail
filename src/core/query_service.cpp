@@ -685,7 +685,7 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<Db2TableMoveState>();
     qRegisterMetaType<Db2TableMoveResult>();
     qRegisterMetaType<SqlServerIndexedViewState>();
-    qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
+    qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();qRegisterMetaType<CatalogDependencyResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     thread_.setObjectName("quesail-catalog-worker");
@@ -1033,6 +1033,35 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         QMetaObject::invokeMethod(this, [this, id, result = std::move(result)] {
             busy_ = false;
             emit objectDetailsCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::objectDependencies(const ConnectionProfile& profile, const CatalogNode& node,
+                                     bool completeGraph, QString id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, completeGraph, id, token] {
+        const OperationTimer timing(TimedOperation::ReadSourceDefinition);
+        CatalogDependencyResult result;
+        try {
+            auto connection = profile.driver == DatabaseKind::Kylin
+                ? scopeKylinProject(profile, node.database) : profile;
+            if (isInterSystems(profile.driver)) {
+                connection = scopeDatabase(profile, node);
+                connection.advanced.initialSql.clear();
+            }
+            auto db = connectDatabase(connection);
+            result = readCatalogDependencies(*db, connection, node, completeGraph, token);
+        } catch (const std::exception& error) {
+            result.error = QString::fromUtf8(error.what());
+        }
+        result.cancelled = token->load();
+        QMetaObject::invokeMethod(this, [this, id, result = std::move(result)] {
+            busy_ = false;
+            emit objectDependenciesCompleted(id, result);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;

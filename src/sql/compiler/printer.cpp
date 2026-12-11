@@ -10191,6 +10191,24 @@ void Printer::ddl(const ModelStatement &q) {
         separated(d.columns, [&](const auto &n) { identifier(n); });
         put(")");
       }
+      if (d.object == ObjectKind::MaterializedView &&
+          (!d.postgresAccessMethod.empty() || !d.postgresIndexStorage.empty() ||
+           !d.tablespace.empty())) {
+        if (!pg() || !usesCoreSqlGrammar(program.sourceExtension))
+          fail("materialized-view storage options require native PostgreSQL");
+        if (!d.postgresAccessMethod.empty()) {
+          put(" USING ");
+          identifier(d.postgresAccessMethod);
+        }
+        if (!d.postgresIndexStorage.empty()) {
+          put(" WITH");
+          postgresIndexOptions(d.postgresIndexStorage, true);
+        }
+        if (!d.tablespace.empty()) {
+          put(" TABLESPACE ");
+          identifier(d.tablespace);
+        }
+      }
       if (!d.sqlServerViewAttributes.empty()) {
         put(" WITH ");
         separated(d.sqlServerViewAttributes, [&](auto attribute) { put(sqlServerViewAttributeName(attribute)); });

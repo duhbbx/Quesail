@@ -928,6 +928,22 @@ Parser::DdlGrammar PostgreSQLParser::ddlGrammar() const {
   g.postgres = true;
   return g;
 }
+void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
+  // CREATE MATERIALIZED VIEW places its storage clauses between the column
+  // list and AS: [ USING method ] [ WITH (storage_parameter) ] [ TABLESPACE name ].
+  if (!usesCoreSqlGrammar(context_.options.extension)) return;
+  if (eat("USING")) {
+    auto method = namePart();
+    ddl.postgresAccessMethod = canonicalIdentifier(
+        context_.dialect, context_.ast.identifier(method.identifier), method.quoted);
+  }
+  if (eat("WITH")) ddl.postgresIndexStorage = postgresIndexOptions(true);
+  if (eat("TABLESPACE")) {
+    auto tablespace = namePart();
+    ddl.tablespace = canonicalIdentifier(
+        context_.dialect, context_.ast.identifier(tablespace.identifier), tablespace.quoted);
+  }
+}
 Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
   DmlGrammar g;
   g.updateFrom = true;

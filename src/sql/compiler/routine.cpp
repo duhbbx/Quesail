@@ -4140,6 +4140,8 @@ class RoutineParser {
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
+                 (is("REFRESH") && is("MATERIALIZED", 1) && is("VIEW", 2) &&
+                  !is(":=", 3) && !is("=", 3)) ||
                  (is("ALTER") && is("SYSTEM", 1) && usesCoreSqlGrammar(lexed.options.extension)) ||
                  ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&

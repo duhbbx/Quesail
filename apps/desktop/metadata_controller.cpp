@@ -393,3 +393,32 @@ void MetadataController::refreshCurrent() {
   if (!service_.busy() && request(context, true))
     context.editor->setMetadataSyncState("正在后台校验对象");
 }
+
+MetadataController::MemoryStats MetadataController::memoryStats() const {
+  MemoryStats stats;
+  for (auto it = cache_.cbegin(); it != cache_.cend(); ++it) {
+    if (!it->snapshot)
+      continue;
+    ++stats.snapshotCount;
+    stats.objectCount += int(it->snapshot->objects.size());
+    for (const auto &obj : it->snapshot->objects)
+      stats.columnCount += int(obj.columns.size() + obj.resultColumns.size());
+    stats.estimatedBytes += snapshotBytes(*it->snapshot);
+  }
+  return stats;
+}
+
+int MetadataController::clearMemoryCache() {
+  const int count = int(cache_.size());
+  cache_.clear();
+  snapshotOrder_.clear();
+  for (int i = 0; i < tabs_.count(); ++i) {
+    if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i))) {
+      if (auto *editor = contextFor(*pane).editor) {
+        editor->setMetadataSnapshot({});
+        editor->setMetadataSyncState({});
+      }
+    }
+  }
+  return count;
+}

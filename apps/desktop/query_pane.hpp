@@ -100,7 +100,9 @@ public:
     void invalidateResultEditing();
     void editResultRows(quesail::QueryService&, const quesail::ConnectionProfile&,
                         const quesail::EditableQuerySnapshot&,
-                        std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile);
+                        std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile,
+                        bool focusGrid = true);
+    void closeCleanResultEditor();
     bool editingResultRows() const { return resultEditor_ != nullptr; }
     bool hasResultEdits() const;
     bool committingResultEdits() const;
@@ -161,6 +163,9 @@ public:
     QSplitter* resultSplitter;
     QWidget* resultArea;
     QToolButton *focusEditor, *resultsBelow, *resultsBeside;
+    QWidget *transactionTools_ = nullptr;
+    QToolButton *outlineToggle_ = nullptr;
+    QLabel *checkStatus_ = nullptr;
     QCheckBox* autoCommit;
     QToolButton *beginTransaction,*commitTransaction,*rollbackTransaction,*runStatement;
     QLabel* transactionStatus;
@@ -179,6 +184,7 @@ public:
         auto* openScript=button("打开 SQL","openSqlFile", quesail::ui::QuickActionIcon::Open);auto* saveScript=button("保存 SQL","saveSqlFile", quesail::ui::QuickActionIcon::Save);auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", quesail::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
         format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
         auto *outlineToggle = button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
+        outlineToggle_ = outlineToggle;
         views->addWidget(outlineToggle);
         explain=button("解释","explainQuery", quesail::ui::QuickActionIcon::Bi);
         explain->setToolTip("连接当前数据库并发送 EXPLAIN / SHOWPLAN，读取服务端估计计划，不执行原语句。使用独立会话，无法查看本页的临时表或未提交结构。");
@@ -232,7 +238,7 @@ public:
         cap->setVisible(query);
         limit->setVisible(query);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
-        auto* transactionTools=new QWidget;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);layout->addWidget(transactionTools);
+        auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);layout->addWidget(transactionTools);
         scriptPolicy_ = new QLabel;
         scriptPolicy_->setObjectName("sqlScriptPolicy");
         scriptPolicy_->setTextFormat(Qt::PlainText);
@@ -243,7 +249,7 @@ public:
         layout->addWidget(scriptPolicy_);
         auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);
         editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
-        auto* checkStatus=new QLabel("等待检查…");checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
+        auto* checkStatus=new QLabel("等待检查…");checkStatus_=checkStatus;checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
         checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
@@ -336,6 +342,7 @@ signals:
     void formatRequested();
     void exportRequested();
     void editSourceTableRequested(const quesail::QueryDataSource &);
+    void autoEditResultRequested(const quesail::QueryDataSource &);
     void resultEditActivityChanged();
     void editResultRecordRequested(const quesail::CatalogNode&, const QString& operation);
     void openNacosHistoryVersionRequested(const quesail::CatalogNode&, const QString& version);

@@ -52,7 +52,7 @@ QString WorkspaceSessionStore::sqlDraftPath(const QString &id) const {
 }
 
 void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
-                                  bool sidebarVisible) const {
+                                  bool sidebarVisible, bool pruneOrphanDrafts) const {
     QJsonArray saved;
     QHash<QString, QString> newDrafts;
     QSet<QString> retained;
@@ -105,7 +105,7 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
             }
             quesail::LocalStore store(path_);
             store.putDocument(sessionKey, QJsonDocument(document).toJson(QJsonDocument::Compact));
-            if (previous && previous->tabs)
+            if (pruneOrphanDrafts && previous && previous->tabs)
                 for (const auto &tab : *previous->tabs) {
                     const auto id = tab.toObject()["draft"].toString();
                     if (!id.isEmpty() && !retained.contains(id))

@@ -2385,6 +2385,12 @@ private slots:
         QCOMPARE(catalogObjectChangeSql(profile, node, Change::Rename, "New Report"),
             QString("RENAME \"Report\" TO \"New Report\""));
         QVERIFY(!supportsObjectCascade(profile.driver, "sequence"));
+        auto trigger = node;
+        trigger.kind = "trigger";
+        trigger.key = "Report";
+        QVERIFY(nodeActions(trigger, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile, trigger, Change::Rename, "New Report"),
+            QString("ALTER TRIGGER \"Owner\".\"Report\" RENAME TO \"New Report\""));
         node.kind = "table";
         QCOMPARE(catalogObjectChangeSql(profile, node, Change::DropCascade),
             QString("DROP TABLE \"Owner\".\"Report\" CASCADE CONSTRAINTS"));
@@ -2436,6 +2442,63 @@ private slots:
                  QString("RENAME TABLE `sample`.`mv1` TO `sample`.`mv2`"));
         db.version = "5.7.25-OceanBase_CE-v4.2.5.0";
         QVERIFY(!oceanBaseMySqlMaterializedViewsAvailable(db,cancel));
+    }
+    void oceanBaseRenameUsesNativeStatementsOrVerifiedRebuild() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.database = "app";
+        auto table = viewNode({}, "base");
+        table.database = "app";
+        table.kind = "table";
+        table.tableProperties["oceanbaseReferencingMViews"] = QStringList{"mv1"};
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile, table, Change::Drop), std::runtime_error);
+        table.tableProperties.remove("oceanbaseReferencingMViews");
+        table.tableProperties["oceanbaseContainerView"] = "mv1";
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile, table, Change::Drop), std::runtime_error);
+        table.tableProperties.clear();
+
+        auto trigger = table;
+        trigger.kind = "trigger";
+        trigger.object = trigger.name = "trg";
+        trigger.key = "base";
+        QVERIFY(nodeActions(trigger, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile, trigger, Change::Rename, "trg2"),
+                 QString("-- 读取原对象定义，按新名称创建并在核对后删除原对象"));
+
+        auto procedure = trigger;
+        procedure.kind = "procedure";
+        procedure.key.clear();
+        QVERIFY(nodeActions(procedure, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile, procedure, Change::Rename, "proc2"),
+                 QString("-- 读取原对象定义，按新名称创建并在核对后删除原对象"));
+
+        auto sequence = table;
+        sequence.kind = "sequence";
+        sequence.object = sequence.name = "seq";
+        QVERIFY(nodeActions(sequence, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile, sequence, Change::Rename, "seq2"),
+                 QString("-- 读取原序列定义，按新名称创建并在核对后删除原序列"));
+
+        auto column = table;
+        column.kind = "column";
+        column.name = "id";
+        QVERIFY(nodeActions(column, true, profile.driver).contains(NodeAction::RenameObject));
+
+        auto mv = table;
+        mv.kind = "materializedView";
+        mv.object = mv.name = "mv";
+        QCOMPARE(catalogObjectChangeSql(profile, mv, Change::Rename, "mv2"),
+                 QString("RENAME TABLE `app`.`mv` TO `app`.`mv2`"));
+
+        ViewCatalog db;
+        db.answer = [](const QString& sql) {
+            if (sql.contains("VIEW_TABLE_USAGE")) return rows({{"mv1"}});
+            return QueryResult{};
+        };
+        const auto dependents = oceanBaseMaterializedDependents(db, "app", "base", cancellation());
+        QCOMPARE(dependents, QStringList{"mv1"});
+        QVERIFY(db.statements.last().contains("DBA_MVIEWS"));
     }
     void polarDbMySqlUsesKernelVersionAndNativeMaterializedViewStatements() {
         using Change = CatalogObjectChange;

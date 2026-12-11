@@ -37,6 +37,7 @@ public:
     bool sqlToolsAvailable()const;
     QString tabTitle() const;
     void setPackageSplitMode(bool, bool restored = false);
+    void setPackageBodyNameEditable(bool);
     quesail::CatalogNode desiredNode()const;
     void acceptDefinition(const quesail::SourceDefinition&);
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
@@ -72,6 +73,7 @@ private:
     QToolButton* materializedViewRevision_ = nullptr;
     QToolButton* deploymentDefinition_ = nullptr;
     bool outlineBeforeSplit_ = false;
+    bool packageBodyNameEditable_ = false;
     bool serviceBusy_=false, parameterMetadataLoaded_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
 };

@@ -21,7 +21,8 @@ public:
     explicit WorkspaceSessionStore(const QString &dataDirectory);
     std::optional<WorkspaceSession> load() const;
     QString sqlDraftPath(const QString &id) const;
-    void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible) const;
+    void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible,
+              bool pruneOrphanDrafts = true) const;
 
 private:
     QString path_, legacyPath_;

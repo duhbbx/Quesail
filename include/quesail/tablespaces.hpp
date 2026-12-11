@@ -27,8 +27,9 @@ struct TablespaceRequest {
     int fileLimit = 0;
     QString indexOwner, indexIdentity, indexSegment, expectedIndexTablespace, indexDefinition;
     IndexStorageKind indexStorageKind = IndexStorageKind::Index;
-    bool autoExtend = false, enableSetting = false;
+    bool autoExtend = false, enableSetting = false, growthExplicit = false, growthUnlimited = false;
     int growthStepKiB = 1024, growthLimitMiB = 128;
+    QString damengCache;
 };
 
 struct Db2TablePlacement {

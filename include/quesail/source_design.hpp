@@ -30,6 +30,10 @@ DatabaseKind genericJdbcViewDialect(const CatalogNode&);
 bool genericJdbcPostgresObject(const CatalogNode&);
 QString genericJdbcViewSaveSql(const CatalogNode&,const QString&,bool existing);
 SourceDefinition materializedViewRevisionDraft(const ConnectionProfile&, const SourceDefinition&, const QString& newName);
+// Databases without a native rename statement recreate the object under the
+// new name and remove the old one only after the new object verifies.
+SourceDesignResult renameSourceObject(const ConnectionProfile&, const CatalogNode&, const QString& newName,
+                                      const Cancellation&);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);
 QString normalizeOceanBaseTriggerDefiner(QString sql);
 QString rewriteSourceTarget(const QString&,const ConnectionProfile&,const CatalogNode&);

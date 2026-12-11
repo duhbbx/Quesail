@@ -1,0 +1,32 @@
+#pragma once
+
+#include "quesail/object_management.hpp"
+
+#include <optional>
+
+namespace quesail {
+
+bool isExtendedObjectFolderKind(const QString &kind);
+bool isExtendedObjectKind(const QString &kind);
+
+QString extendedObjectTypeName(const QString &kind);
+QString extendedObjectIconCategory(const QString &kind);
+QString extendedObjectParentFolderKind(const QString &kind);
+
+bool supportsExtendedObjectProperties(DatabaseKind driver, const QString &kind);
+bool supportsExtendedObjectCascade(DatabaseKind driver, const QString &kind);
+bool supportsExtendedObjectToggle(DatabaseKind driver, const QString &kind);
+
+QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, const CatalogNode &parent);
+std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const ConnectionProfile &profile,
+                                                       const CatalogNode &parent, const Cancellation &cancel);
+
+QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const CatalogNode &node);
+QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const CatalogNode &parentOrNode);
+QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNode &node, bool cascade = false);
+QString extendedObjectToggleSql(const ConnectionProfile &profile, const CatalogNode &node, bool enable);
+
+std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, const ConnectionProfile &profile,
+                                                              const CatalogNode &node, const Cancellation &cancel);
+
+} // namespace quesail

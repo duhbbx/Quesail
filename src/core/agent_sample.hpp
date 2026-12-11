@@ -9,11 +9,19 @@ constexpr bool agentUsesPostgresSql(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::HighGo;
 }
 
+constexpr bool agentUsesStrictServerSelect(DatabaseKind kind) {
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+           kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::HighGo ||
+           kind == DatabaseKind::OceanBase;
+}
+
 bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema);
 QString quoteAgentCatalogIdentifier(const QString &name, DatabaseKind kind);
 bool agentSupportsSample(DatabaseKind kind);
 AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
                                        const QString &filter, int limit, const Cancellation &cancel);
+AgentToolResult readAgentGenericSchemaCatalog(Database &db, const ConnectionProfile &profile, const QString &schema,
+                                              const QString &filter, int limit, const Cancellation &cancel);
 AgentToolResult sampleAgentTable(Database &database, const ConnectionProfile &profile,
                                  const QJsonObject &arguments, const Cancellation &cancel,
                                  bool inSession = false);
@@ -22,5 +30,9 @@ bool verifyAgentBaseTable(Database &database, const ConnectionProfile &profile, 
                           const QString &table, const Cancellation &cancel);
 AgentToolResult queryAgentServer(Database &database, const ConnectionProfile &profile, const QString &schema,
                                  const QString &sql, int limit, const Cancellation &cancel, bool inSession);
-QJsonObject agentResultData(const QueryResult &result);
+AgentToolResult queryGenericSqlServer(Database &database, const ConnectionProfile &profile, const QString &schema,
+                                      const QString &sql, int limit, const Cancellation &cancel, bool inSession);
+AgentToolResult executeAgentSql(Database &database, const ConnectionProfile &profile, const QString &schema,
+                                const QString &sql, int limit, bool transactional, AgentPermission permission,
+                                int statementLimit, const Cancellation &cancel);
 }

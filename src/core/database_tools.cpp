@@ -194,7 +194,7 @@ QString optionName(const QString& value) {
 
 bool isOceanBaseSystemNamespace(const QString& name) {
     static const QSet<QString> known{"oceanbase", "__recyclebin", "sys", "lbacsys",
-        "oraauditor", "sys_external_tbs", "ocs", "information_schema", "mysql", "performance_schema"};
+        "oraauditor", "sys_external_tbs", "ocs", "information_schema", "mysql", "performance_schema", "__public"};
     return known.contains(name.toCaseFolded());
 }
 
@@ -230,14 +230,17 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (usesPostgresCompatibleSql(driver)) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
-            (driver == K::CockroachDb && schema == "crdb_internal") ||
+            (driver == K::CockroachDb && (schema == "crdb_internal" || schema == "pg_extension")) ||
             (driver == K::Cloudberry && (schema=="gp_toolkit" || schema=="gp_internal" || schema.startsWith("pg_aoseg"))) ||
             (driver == K::IvorySql && schema == "sys") || (driver==K::Doltgres && schema=="dolt") ||
             (driver == K::HighGo && QStringList{"sys","hg_catalog","hg_security","hg_audit"}.contains(schema.toLower())) ||
             (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||
-                schema == "plsql_debug" || schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
-            ((hasGaussDatabaseNode(driver) || usesGaussWireCatalog(driver)) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
-                schema == "sqladvisor" || schema == "blockchain" || schema.startsWith("dbe_") ||
+                schema == "plsql_debug" || schema == "sysaudit" || schema == "sysmac" ||
+                schema == "xlog_record_read" || schema == "src_restrict" ||
+                schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
+            (usesGaussCatalog(driver) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
+                schema == "sqladvisor" || schema == "blockchain" || schema == "cstore" ||
+                schema == "pkg_service" || schema.startsWith("dbe_") ||
                 schema.startsWith("pg_") || schema.startsWith("gs_"))) ||
             (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",
                 "polar_matview","polar_matview_monitor","polar_autonest_dimv","polar_feature_utils","wmsys"}.contains(schema.toLower())) ||
@@ -247,10 +250,20 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (usesOracleSql(driver)) {
         static const QSet<QString> owners{"SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS",
             "ORDSYS", "DBSNMP", "AUDSYS", "GSMADMIN_INTERNAL", "OJVMSYS", "WMSYS", "LBACSYS",
-            "APPQOSSYS", "DVSYS", "DVF", "GGSYS", "ORDDATA", "ORDPLUGINS", "OLAPSYS", "ANONYMOUS"};
+            "APPQOSSYS", "DVSYS", "DVF", "GGSYS", "ORDDATA", "ORDPLUGINS", "OLAPSYS", "ANONYMOUS",
+            "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "SYS$UMF", "DIP", "XS$NULL", "GSMCATUSER",
+            "GSMUSER", "GSMROOTUSER", "REMOTE_SCHEDULER_AGENT", "DBSFWUSER", "SI_INFORMTN_SCHEMA",
+            "SPATIAL_CSW_ADMIN_USR", "SPATIAL_WFS_ADMIN_USR", "MDDATA", "EXFSYS", "SYSMAN",
+            "MGMT_VIEW", "TSMSYS", "OWBSYS", "OWBSYS_AUDIT", "APEX_PUBLIC_USER", "FLOWS_FILES",
+            "VECSYS", "GGSHAREDCAP", "DGPDB_INT"};
         return owners.contains(schema.toUpper());
     }
     const auto name = schema.toCaseFolded();
+    if (driver == K::Hologres)
+        return name == "information_schema" || name == "pg_catalog" || name == "pg_toast" ||
+            name.startsWith("pg_temp_") || name.startsWith("pg_toast_temp_") ||
+            name == "hologres" || name == "hologres_statistic" ||
+            name == "hologres_streaming_mv" || name == "hg_recyclebin";
     if (driver==K::Redshift) return name=="pg_catalog" || name=="information_schema" ||
         name.startsWith("pg_temp_") || name.startsWith("pg_toast");
     if (driver==K::Oscar) return QStringList{"info_schem","information_schema","sys","sys_catalog","sys_toast",
@@ -266,14 +279,23 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (driver==K::Vertica) return name=="v_catalog" || name=="v_monitor" || name=="v_internal" || name=="information_schema";
     if (driver==K::SapHana) return name=="sys" || name=="information_schema" || name.startsWith("_sys_");
     if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";
-    if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
+    if (driver == K::SQLServer)
+        return name == "sys" || name == "information_schema" || name == "guest" ||
+            name == "db_owner" || name == "db_accessadmin" || name == "db_securityadmin" ||
+            name == "db_ddladmin" || name == "db_backupoperator" || name == "db_datareader" ||
+            name == "db_datawriter" || name == "db_denydatareader" || name == "db_denydatawriter";
     if (driver==K::Snowflake || driver==K::DatabricksSql || driver==K::Hive) return name=="information_schema";
-    if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
-    if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
+    if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso" || name == "sysbackup";
+    if (driver == K::XuguDb) return name == "syssso" || name == "sysauditor";
+    if (driver == K::Dameng)
+        return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso" ||
+            name == "sysdbo" || name == "ctisys" || name == "sysgeo" || name == "sysgeo2" ||
+            name == "sysjob" || name == "sysbm" || name == "sysmail" || name == "sysresource";
     if (driver == K::Db2) {
         return name == "syscat" || name == "sysstat" || name == "sysibm" ||
             name == "sysibmadm" || name == "sysibmts" || name == "sysproc" || name == "sysfun" ||
-            name == "syspublic" || name == "systools" || name == "db2qp";
+            name == "syspublic" || name == "systools" || name == "db2qp" ||
+            name == "sysibminternal" || name == "nullid" || name == "sqlj";
     }
     if (driver == K::DuckDb) return name == "information_schema" || name == "pg_catalog";
     if (driver==K::Dremio) {
@@ -311,6 +333,12 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if ((driver == K::Dolt || driver==K::Doltgres) && node.kind != "database" &&
         node.object.startsWith("dolt_", Qt::CaseInsensitive))
         return true;
+    if (driver == K::Dameng) {
+        const auto objectName = node.object.isEmpty() ? node.name : node.object;
+        return objectName.startsWith("MTAB$_", Qt::CaseInsensitive) ||
+            objectName.startsWith("MLOG$_", Qt::CaseInsensitive) ||
+            (node.kind == "index" && node.name.startsWith("SYS_C", Qt::CaseInsensitive));
+    }
     if (driver == K::SQLite) {
         return node.object.startsWith("sqlite_", Qt::CaseInsensitive) ||
             (node.kind == "index" && node.name.startsWith("sqlite_", Qt::CaseInsensitive)) ||
@@ -341,19 +369,28 @@ bool isSystemDatabase(K driver, const QString& database) {
     if (driver==K::Impala) return name=="_impala_builtins" || name=="information_schema";
     if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
         return true;
-    if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
+    if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin" || name == "tdsqlsys")) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
     if ((driver == K::OceanBase || driver == K::OceanBaseOracle) && isOceanBaseSystemNamespace(name))
         return true;
-    if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__"))
+    if (driver == K::PolarDbMySql && name == "__recycle_bin__")
         return true;
+    if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__" || name == "__recycle_bin__"))
+        return true;
+    if (driver == K::SingleStore)
+        return name == "information_schema" || name == "memsql" || name == "cluster" || name == "performance_schema";
     if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)
         return name == "master" || name == "model" || name == "msdb" || name == "tempdb";
-    if (usesNativePostgres(driver) || usesGaussJdbc(driver))
-        return database == "template0" || database == "template1" || (driver == K::CockroachDb && database == "system");
+    if (driver == K::Hologres)
+        return name == "template0" || name == "template1";
+    if (usesNativePostgres(driver) || usesGaussJdbc(driver) || usesRenamedPostgresCatalog(driver))
+        return database == "template0" || database == "template1" ||
+            (driver == K::CockroachDb && database == "system") ||
+            (driver == K::YugabyteDb && database == "system_platform") ||
+            (driver == K::Kingbase && name == "security");
     if (driver == K::ClickHouse || driver==K::Databend) return name == "system" || name == "information_schema";
     if (isTrinoFamily(driver)) return name == "system";
     if (isMongoFamily(driver)) return name == "admin" || name == "config" || name == "local";

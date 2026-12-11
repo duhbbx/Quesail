@@ -30,6 +30,7 @@ public:
                          WorkspaceAccess, QWidget *owner);
 
     void create(const QString &groupId);
+    void view(const QString &id);
     void edit(const QString &id);
     void duplicate(const QString &id);
     void prepareDuplicate(quesail::ConnectionProfile &) const;

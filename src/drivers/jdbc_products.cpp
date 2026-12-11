@@ -1,3 +1,4 @@
+#include "quesail/connection_options.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/catalog.hpp"
@@ -70,6 +71,14 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
             p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql ||
             p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Teradata || p.driver==DatabaseKind::Vertica ||
             p.driver==DatabaseKind::Phoenix;
+        auto mergeExtra = [&] {
+            if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+                for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+                    if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                        entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                        spec.properties.insert(entry.first, entry.second);
+            }
+        };
         if (p.driver==DatabaseKind::GBase8a && !p.database.isEmpty()) {
             const QRegularExpression address(R"(^(jdbc:gbase://[^/?]+)(?:/[^?]*)?(\?.*)?$)",
                 QRegularExpression::CaseInsensitiveOption);
@@ -77,6 +86,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
             if (!match.hasMatch() || p.database.contains(QChar::Null) || p.database.size()>128)
                 throw std::runtime_error("无法在 GBase 8a JDBC 地址中安全切换数据库。");
             spec.url=match.captured(1)+"/"+QString::fromLatin1(QUrl::toPercentEncoding(p.database))+match.captured(2);
+            mergeExtra();
             auto db=connectJdbc(spec);
             const auto actual=db->execute("SELECT DATABASE()",{2,8192,2048},cancellation());
             if (!actual.error.isEmpty()) throw std::runtime_error(actual.error.toStdString());
@@ -87,6 +97,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         if (p.driver==DatabaseKind::Teradata && !p.database.isEmpty()) {
             if (p.database.size()>128 || p.database.contains(QChar::Null))
                 throw std::runtime_error("数据库名称无效。");
+            mergeExtra();
             auto db=connectJdbc(spec);
             const auto selected=db->execute("DATABASE "+quoteIdentifier(p.database,p.driver),{},cancellation());
             if (!selected.error.isEmpty()) throw std::runtime_error(selected.error.toStdString());
@@ -96,6 +107,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
             const bool databricks=p.driver==DatabaseKind::DatabricksSql;
             if (p.database.size()>255 || p.database.contains(QChar(0)))
                 throw std::runtime_error("数据库或 Catalog 名称无效。");
+            mergeExtra();
             auto db=connectJdbc(spec);
             const auto token=cancellation();
             const auto selected=db->execute(QString(databricks ? "USE CATALOG " : "USE DATABASE ")+quoteIdentifier(p.database,p.driver),{},token);
@@ -107,6 +119,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
                 throw std::runtime_error("当前会话连接到了不同的数据库或 Catalog。");
             return db;
         }
+        mergeExtra();
         return connectJdbc(spec);
     }
     const VendorDriver* vendor = nullptr;
@@ -214,6 +227,12 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
                 spec.properties.insert("sslmode", "disable");
             }
         }
+    }
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
     }
     return connectJdbc(spec);
 }

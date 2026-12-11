@@ -1131,6 +1131,24 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             fail("请填写数据库服务器上的目录或文件路径");
         return literal(value, family);
     };
+    const auto damengGrowthClause = [&] {
+        if (!request.autoExtend) return QString(" AUTOEXTEND OFF");
+        const int step = request.growthStepKiB;
+        const int limit = request.growthLimitMiB;
+        if (step <= 0 || step > 2048 * 1024 || step % 1024 != 0)
+            fail("请填写有效的扩展步长");
+        if (request.growthUnlimited)
+            return QString(" AUTOEXTEND ON NEXT ") + QString::number(step / 1024) + " MAXSIZE UNLIMITED";
+        if (limit <= 0 || limit > 67108864 || qint64(limit) * 1024 < step)
+            fail("请填写有效的扩展步长及文件上限");
+        return QString(" AUTOEXTEND ON NEXT ") + QString::number(step / 1024) + " MAXSIZE " + QString::number(limit);
+    };
+    const auto damengCacheClause = [&] {
+        const auto cache = request.damengCache.trimmed().toUpper();
+        if (cache.isEmpty()) return QString{};
+        if (cache != "NORMAL" && cache != "KEEP") fail("请选择有效的达梦缓冲策略");
+        return QString(" CACHE = ") + cache;
+    };
     if (family == Family::OceanBaseOracle && (request.action == Action::Create || request.action == Action::Encrypt)) {
         const QStringList algorithms{"AES-256", "AES-128", "AES-192", "SM4-CBC"};
         const auto encryption = request.encryption.trimmed().toUpper();
@@ -1269,7 +1287,8 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
         if (family == Family::MySql)
             return mysqlTablespaceCreate(name, location());
         if (family == Family::Dameng)
-            return "CREATE TABLESPACE " + name + " DATAFILE " + location() + fileSize();
+            return "CREATE TABLESPACE " + name + " DATAFILE " + location() + fileSize() +
+                (request.growthExplicit ? damengGrowthClause() : QString{}) + damengCacheClause();
         if (family == Family::Db2) {
             if (request.name.startsWith("SYS", Qt::CaseInsensitive))
                 fail("Db2 的表空间名称不能以 SYS 开头");
@@ -1314,7 +1333,8 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     case Action::ReadOnly: return alter + " READ ONLY";
     case Action::ReadWrite: return alter + " READ WRITE";
     case Action::AddFile:
-        return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize();
+        return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize() +
+            (family == Family::Dameng && request.growthExplicit ? damengGrowthClause() : QString{});
     case Action::SetFileLimit:
         if (request.fileLimit < std::max(64, node.tableProperties.value("files").toInt()) || request.fileLimit > 8191)
             fail("文件数量上限必须在 64 到 8191 之间，且不小于当前文件数。");
@@ -1346,15 +1366,13 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
                 return alter + " RESIZE DATAFILE " + path + " TO " + QString::number(request.sizeMiB);
             return storage + " RESIZE " + QString::number(request.sizeMiB) + "M";
         }
+        if (family == Family::Dameng) return storage + damengGrowthClause();
         if (!request.autoExtend) return storage + " AUTOEXTEND OFF";
-        const bool dm = family == Family::Dameng;
         const int step = request.growthStepKiB;
         const int limit = request.growthLimitMiB;
-        if (step <= 0 || step > 2048 * 1024 || limit <= 0 || limit > 67108864 ||
-            (dm && step % 1024 != 0) || qint64(limit) * 1024 < step)
+        if (step <= 0 || step > 2048 * 1024 || limit <= 0 || limit > 67108864 || qint64(limit) * 1024 < step)
             fail("请填写有效的扩展步长及文件上限");
-        return storage + " AUTOEXTEND ON NEXT " + QString::number(dm ? step / 1024 : step) +
-            (dm ? "" : "K") + " MAXSIZE " + QString::number(limit) + (dm ? "" : "M");
+        return storage + " AUTOEXTEND ON NEXT " + QString::number(step) + "K MAXSIZE " + QString::number(limit) + "M";
     }
     case Action::SetDatabaseDefault:
     case Action::SetDatabaseTemporaryDefault: {

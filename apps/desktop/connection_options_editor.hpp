@@ -33,7 +33,7 @@ private:
     QMap<QString,quesail::ui::NumberInput*> number_;
     QMap<QString,quesail::ui::CheckBox*> check_;
     QMap<QString,QWidget*> rows_;
-    QPlainTextEdit *notes_, *sshStartup_;
+    QPlainTextEdit *notes_, *sshStartup_, *extraOptions_;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;
     quesail::SshSessionOptions sshDefaults_;

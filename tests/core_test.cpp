@@ -26,11 +26,13 @@
 #include "quesail/document_commands.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/version.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/object_dependencies.hpp"
 #include "quesail/mysql_trigger_design.hpp"
 #include "quesail/scheduled_jobs.hpp"
 #include "quesail/trigger_design.hpp"
@@ -54,6 +56,11 @@
 #include "quesail/credentials.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/memory_diagnostics.hpp"
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 class TriggerMetadataFixture final : public quesail::Database {
 public:
@@ -72,6 +79,123 @@ class CoreTest : public QObject {
     QTemporaryDir dir_;
     quesail::ConnectionProfile profile_;
 private slots:
+    void dependencyReferencesFollowRelationsNotCtes() {
+        using namespace quesail;
+        const auto references = extractCatalogDependencyReferences(
+            "CREATE VIEW v AS WITH recent AS (SELECT * FROM app.orders o JOIN customers c "
+            "ON c.id=o.customer_id) SELECT * FROM recent UNION ALL SELECT * FROM archive.orders",
+            DatabaseKind::PostgreSQL, "public");
+        QStringList names;
+        for (const auto& reference : references)
+            names << (reference.schema.isEmpty() ? reference.object
+                                                  : reference.schema + "." + reference.object);
+        QCOMPARE(names, QStringList({"app.orders", "public.customers", "archive.orders"}));
+        const auto trigger = extractCatalogDependencyReferences(
+            "CREATE TRIGGER audit_orders AFTER INSERT ON orders FOR EACH ROW "
+            "BEGIN INSERT INTO audit_log(id) VALUES (NEW.id); END",
+            DatabaseKind::SQLite, "main");
+        names.clear();
+        for (const auto& reference : trigger)
+            names << (reference.schema.isEmpty() ? reference.object
+                                                  : reference.schema + "." + reference.object);
+        QCOMPARE(names, QStringList({"main.orders", "main.audit_log"}));
+    }
+
+    void dependencyReferencesHandleDialectQuotesAndBodies() {
+        using namespace quesail;
+        const auto namesFor = [](const QVector<CatalogDependencyReference>& references) {
+            QStringList names;
+            for (const auto& reference : references) {
+                auto name = reference.object;
+                if (!reference.schema.isEmpty()) name = reference.schema + "." + name;
+                if (!reference.database.isEmpty()) name = reference.database + "." + name;
+                names << name;
+            }
+            return names;
+        };
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE ALGORITHM=UNDEFINED VIEW `app`.`v` AS SELECT * FROM `app`.`orders` "
+                     "JOIN customers c ON c.id=orders.customer_id",
+                     DatabaseKind::MySQL, "app")),
+                 QStringList({"app.orders", "app.customers"}));
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE VIEW [dbo].[v] AS SELECT * FROM [sales].[orders] o "
+                     "JOIN dbo.customers c ON c.id=o.customer_id",
+                     DatabaseKind::SQLServer, "dbo")),
+                 QStringList({"sales.orders", "dbo.customers"}));
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE OR REPLACE TRIGGER \"APP\".\"trg\" AFTER INSERT ON \"APP\".\"ORDERS\" "
+                     "FOR EACH ROW BEGIN INSERT INTO AUDIT_LOG(id) VALUES (1); END;",
+                     DatabaseKind::Oracle, "APP")),
+                 QStringList({"APP.ORDERS", "APP.AUDIT_LOG"}));
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE FUNCTION f() RETURNS void AS $$ BEGIN PERFORM * FROM public.orders; "
+                     "INSERT INTO audit_log(id) VALUES (1); END $$ LANGUAGE plpgsql",
+                     DatabaseKind::PostgreSQL, "public")),
+                 QStringList({"public.orders", "public.audit_log"}));
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE VIEW `proj.ds.v` AS SELECT * FROM `proj.ds.orders`",
+                     DatabaseKind::BigQuery, "ds")),
+                 QStringList({"proj.ds.orders"}));
+        QCOMPARE(namesFor(extractCatalogDependencyReferences(
+                     "CREATE TABLE child(id INT REFERENCES parent(id) ON DELETE CASCADE "
+                     "ON UPDATE CASCADE)", DatabaseKind::SQLite, "main")),
+                 QStringList({"main.parent"}));
+    }
+
+    void sqliteDependencyCatalogUsesDefinitions() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = directory.filePath("dependencies.db");
+        QFile placeholder(profile.database);
+        QVERIFY(placeholder.open(QIODevice::WriteOnly));
+        placeholder.close();
+        auto database = connectDatabase(profile);
+        const auto run = [&](const char* sql) {
+            const auto result = database->execute(sql, {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        };
+        const auto definition = [&](const char* sql) {
+            const auto result = database->executeDefinition(sql, {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        };
+        run("CREATE TABLE customers(id INTEGER PRIMARY KEY)");
+        run("CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id))");
+        run("CREATE TABLE audit_log(id INTEGER)");
+        run("CREATE VIEW order_view AS SELECT o.id,c.id AS cid FROM orders o "
+            "JOIN customers c ON c.id=o.customer_id");
+        run("CREATE VIEW nested_view AS SELECT * FROM order_view");
+        definition("CREATE TRIGGER order_trigger AFTER INSERT ON orders BEGIN "
+                   "INSERT INTO audit_log(id) VALUES (NEW.id); END");
+        CatalogNode node;
+        node.kind = "table";
+        node.object = node.name = "orders";
+        const auto direct = readCatalogDependencies(*database, profile, node, false, cancellation());
+        QVERIFY2(direct.error.isEmpty(), qPrintable(direct.error));
+        const auto hasEdge = [](const CatalogDependencyResult& result, const QString& from,
+                                const QString& to) {
+            for (const auto& edge : result.edges)
+                if (edge.dependent.object == from && edge.referenced.object == to) return true;
+            return false;
+        };
+        QVERIFY(hasEdge(direct, "orders", "customers"));
+        QVERIFY(hasEdge(direct, "order_view", "orders"));
+        QVERIFY(hasEdge(direct, "order_trigger", "orders"));
+        QVERIFY(!hasEdge(direct, "nested_view", "order_view"));
+        const auto complete = readCatalogDependencies(*database, profile, node, true, cancellation());
+        QVERIFY2(complete.error.isEmpty(), qPrintable(complete.error));
+        QVERIFY(hasEdge(complete, "order_view", "customers"));
+        QVERIFY(hasEdge(complete, "nested_view", "order_view"));
+        QVERIFY(hasEdge(complete, "order_trigger", "audit_log"));
+        QVERIFY(supportsObjectDependencies(DatabaseKind::SQLite, "view"));
+        QVERIFY(supportsDependencyGraph(DatabaseKind::SQLite));
+        QVERIFY(nodeActions(node, true, DatabaseKind::SQLite).contains(NodeAction::ViewDependencies));
+        QVERIFY(nodeActions(node, true, DatabaseKind::SQLite).contains(NodeAction::ViewDependents));
+    }
+
     void customJdbcTableDesignerUsesVerifiedDialect() {
         using namespace quesail;
         for (const auto driver : {DatabaseKind::CustomJdbc,DatabaseKind::JdbcX}) {
@@ -187,6 +311,101 @@ private slots:
         custom.name = custom.database = "ocs_business";
         QVERIFY(!isSystemCatalogNode(K::OceanBase, custom));
         QVERIFY(!isSystemCatalogNode(K::MySQL, {"database", "LBACSYS", "LBACSYS"}));
+    }
+
+    void relationalSystemDatabasesAndSchemasAreFiltered() {
+        using namespace quesail;
+        using K = DatabaseKind;
+
+        const auto verifySystemDb = [](K kind, const QStringList& names) {
+            for (const auto& name : names)
+                QVERIFY2(isSystemCatalogNode(kind, {"database", name, name}),
+                         qPrintable(databaseKindKey(kind) + ":" + name));
+        };
+        const auto verifyUserDb = [](K kind, const QStringList& names) {
+            for (const auto& name : names)
+                QVERIFY2(!isSystemCatalogNode(kind, {"database", name, name}),
+                         qPrintable(databaseKindKey(kind) + ":" + name));
+        };
+        const auto verifySystemSchema = [](K kind, const QStringList& names, const QString& db = {}) {
+            for (const auto& name : names)
+                QVERIFY2(isSystemCatalogNode(kind, {"schema", name, db, name}),
+                         qPrintable(databaseKindKey(kind) + ":" + name));
+        };
+        const auto verifyUserSchema = [](K kind, const QStringList& names, const QString& db = {}) {
+            for (const auto& name : names)
+                QVERIFY2(!isSystemCatalogNode(kind, {"schema", name, db, name}),
+                         qPrintable(databaseKindKey(kind) + ":" + name));
+        };
+
+        verifySystemDb(K::OpenGauss, {"template0", "template1"});
+        verifySystemSchema(K::OpenGauss,
+            {"db4ai", "snapshot", "sys", "sqladvisor", "blockchain", "dbe_perf", "gs_package", "cstore", "pkg_service"},
+            "app_db");
+        verifyUserSchema(K::OpenGauss, {"public", "app_schema"}, "app_db");
+
+        verifySystemSchema(K::GaussDb, {"cstore", "pkg_service"}, "app_db");
+
+        verifySystemDb(K::SQLServer, {"master", "model", "msdb", "tempdb"});
+        verifySystemSchema(K::SQLServer,
+            {"sys", "INFORMATION_SCHEMA", "guest", "db_owner", "db_accessadmin", "db_securityadmin",
+             "db_ddladmin", "db_backupoperator", "db_datareader", "db_datawriter",
+             "db_denydatareader", "db_denydatawriter"},
+            "sales");
+        verifyUserDb(K::SQLServer, {"sales"});
+        verifyUserSchema(K::SQLServer, {"dbo", "sales"}, "sales");
+
+        verifySystemDb(K::SingleStore, {"information_schema", "memsql", "cluster", "performance_schema"});
+        verifyUserDb(K::SingleStore, {"app_db"});
+
+        verifySystemDb(K::Hologres, {"template0", "template1"});
+        verifyUserDb(K::Hologres, {"postgres", "app_db"});
+        verifySystemSchema(K::Hologres,
+            {"pg_catalog", "information_schema", "pg_toast", "pg_temp_1", "hologres",
+             "hologres_statistic", "hologres_streaming_mv", "hg_recyclebin"},
+            "app_db");
+        verifyUserSchema(K::Hologres, {"public", "analytics"}, "app_db");
+
+        verifySystemDb(K::YugabyteDb, {"system_platform"});
+        verifyUserDb(K::YugabyteDb, {"yugabyte"});
+
+        verifySystemDb(K::CockroachDb, {"system"});
+        verifyUserDb(K::CockroachDb, {"defaultdb"});
+        verifySystemSchema(K::CockroachDb, {"crdb_internal", "pg_extension"}, "defaultdb");
+
+        verifySystemDb(K::Kingbase, {"template0", "template1", "security"});
+        verifyUserDb(K::Kingbase, {"kingbase"});
+        verifySystemSchema(K::Kingbase,
+            {"sys_catalog", "sysaudit", "sysmac", "xlog_record_read", "src_restrict"},
+            "kingbase");
+        verifyUserSchema(K::Kingbase, {"public"}, "kingbase");
+
+        verifySystemDb(K::UxDb, {"template0", "template1"});
+
+        verifySystemDb(K::OceanBase, {"__public"});
+        verifySystemSchema(K::OceanBaseOracle, {"__public"});
+        verifySystemDb(K::PolarDbMySql, {"__recycle_bin__"});
+        verifySystemDb(K::PolarDbX, {"__recycle_bin__"});
+        verifySystemDb(K::TdSql, {"tdsqlsys"});
+
+        verifySystemSchema(K::Oracle,
+            {"SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "DBSFWUSER", "SI_INFORMTN_SCHEMA", "VECSYS"});
+        verifySystemSchema(K::YashanDb, {"SYSBACKUP"});
+        verifySystemSchema(K::Db2, {"NULLID", "SQLJ", "SYSIBMINTERNAL"});
+        verifySystemSchema(K::XuguDb, {"SYSSSO", "SYSAUDITOR"}, "SYSTEM");
+
+        verifyUserDb(K::PostgreSQL, {"postgres"});
+        verifyUserSchema(K::PostgreSQL, {"public"}, "postgres");
+        verifyUserSchema(K::H2, {"PUBLIC"});
+        verifyUserSchema(K::HsqlDb, {"PUBLIC"});
+        verifyUserDb(K::SQLite, {"main"});
+        verifyUserSchema(K::DuckDb, {"main"}, "memory");
+        verifyUserSchema(K::Derby, {"APP"});
+        verifyUserDb(K::Iris, {"USER"});
+
+        verifyUserDb(K::XuguDb, {"SYSTEM"});
+        verifyUserSchema(K::XuguDb, {"SYSDBA"}, "SYSTEM");
+        QVERIFY(!isSystemCatalogNode(K::XuguDb, {"table", "ORDERS", "SYSTEM", "SYSDBA", "ORDERS"}));
     }
 
     void dangerousSqlRecognizesAllRelationalDriversAndCommandEngines() {
@@ -1036,7 +1255,7 @@ private slots:
         QCOMPARE(jar.sha256.size(), 32);
         const auto archive = driverDownload(DriverPackage::Java);
         if (archive.asset.isEmpty()) return;
-        const auto tag = QStringLiteral("v" QUESAIL_VERSION);
+        const auto tag = QStringLiteral("v") + quesail::versionString();
         const auto url = "https://github.com/duhbbx/Quesail/releases/download/" + tag + '/' + archive.asset;
         const auto parse = [&](QString assetUrl, QString digest, qint64 bytes, bool draft = false) {
             const auto item = QJsonObject{{"name",archive.asset},{"state","uploaded"},{"size",double(bytes)},
@@ -5958,6 +6177,154 @@ private slots:
         auto outcome = qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]); QVERIFY(outcome.result.cancelled); QVERIFY(ticks > 0); QVERIFY(!service.busy());
         QVERIFY(service.run(profile_, "SELECT 9")); QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
         QCOMPARE(qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]).result.rows[0][0].toInt(), 9);
+    }
+
+    void memoryDiagnosticsProcessAndFlameGraphParsing() {
+        const auto info = quesail::readProcessMemory();
+        QVERIFY(info.valid);
+        QCOMPARE(info.pid, QCoreApplication::applicationPid());
+        QVERIFY(info.residentBytes > 0);
+        QVERIFY(info.virtualBytes > 0);
+
+        const QString sampleText = QStringLiteral(
+            "Analysis of sampling quesail (pid 12345) every 1 millisecond\n"
+            "Call graph:\n"
+            "    10 Thread_100: MainThread\n"
+            "    + 10 start  (in dyld) + 100\n"
+            "    +   10 main  (in quesail) + 20\n"
+            "    +     6 workerLoop  (in quesail) + 12\n"
+            "    +       4 expensiveLeaf  (in quesail) + 4\n"
+            "    +     4 helperCall  (in quesail) + 8\n"
+            "Total number in stack (recursive counted multiple, when >=5): 5\n");
+        const auto parsed = quesail::parseMacOsSampleOutput(sampleText, 3);
+        QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+        QCOMPARE(parsed.durationSeconds, 3);
+        QCOMPARE(parsed.totalSamples, qint64(10));
+        QVERIFY(!parsed.stacks.isEmpty());
+        QVERIFY(!parsed.hotFrames.isEmpty());
+        const QString folded = quesail::formatFoldedStacks(parsed.stacks);
+        QVERIFY(folded.contains("main;workerLoop;expensiveLeaf 4"));
+        QVERIFY(folded.contains("main;workerLoop 2"));
+        QVERIFY(folded.contains("main;helperCall 4"));
+        const QString html = quesail::buildFlameGraphHtml(parsed.stacks, "UnitTest Flame");
+        QVERIFY(html.contains("<!DOCTYPE html>", Qt::CaseInsensitive));
+        QVERIFY(html.contains("<svg"));
+        QVERIFY(html.contains("expensiveLeaf"));
+    }
+
+    void concurrentLocalStoreAndMetadataStoreWritesSucceed() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        const QString cachePath = dir.filePath("metadata-cache.db");
+        {
+            quesail::LocalStore initStore(storePath);
+            initStore.putDocument("seed", QByteArray("ok"));
+            quesail::MetadataStore initMeta(cachePath);
+            quesail::MetadataSnapshot snap;
+            snap.key = "seed-key";
+            snap.profileId = "seed-profile";
+            snap.identity = "sqlite:seed";
+            snap.database = "db";
+            snap.schema = "public";
+            snap.driver = quesail::DatabaseKind::SQLite;
+            quesail::MetadataObject obj;
+            obj.key = "tbl:seed_table";
+            obj.kind = "table";
+            obj.database = "db";
+            obj.schema = "public";
+            obj.name = "seed_table";
+            snap.objects = {obj};
+            initMeta.replace(snap);
+        }
+
+        std::atomic<int> failures{0};
+        QString firstError;
+        std::mutex errMutex;
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t] {
+                try {
+                    quesail::LocalStore store(storePath);
+                    quesail::MetadataStore meta(cachePath);
+                    for (int step = 0; step < 12; ++step) {
+                        const QString docKey = QStringLiteral("doc_%1").arg(t);
+                        const QByteArray payload = QStringLiteral("val_%1_%2").arg(t).arg(step).toUtf8();
+                        store.putDocument(docKey, payload);
+                        const auto loadedDoc = store.document(docKey);
+                        if (!loadedDoc || *loadedDoc != payload)
+                            throw std::runtime_error("LocalStore roundtrip mismatch");
+
+                        const QString profId = QStringLiteral("prof_%1").arg(t);
+                        const QString key = QStringLiteral("key_%1").arg(t);
+                        quesail::MetadataSnapshot snap;
+                        snap.key = key;
+                        snap.profileId = profId;
+                        snap.identity = "sqlite:" + profId;
+                        snap.database = "db";
+                        snap.schema = "public";
+                        snap.driver = quesail::DatabaseKind::SQLite;
+                        snap.verified = true;
+                        snap.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+                        quesail::MetadataObject obj;
+                        obj.key = QStringLiteral("tbl_%1_%2").arg(t).arg(step);
+                        obj.kind = "table";
+                        obj.database = "db";
+                        obj.schema = "public";
+                        obj.name = obj.key;
+                        snap.objects = {obj};
+                        meta.replace(snap);
+                        const auto entry = meta.load(key);
+                        if (!entry || entry->objects.isEmpty())
+                            throw std::runtime_error("MetadataStore roundtrip mismatch");
+                    }
+                } catch (const std::exception &e) {
+                    if (failures.fetch_add(1) == 0) {
+                        std::lock_guard lock(errMutex);
+                        firstError = QString::fromUtf8(e.what());
+                    }
+                }
+            });
+        }
+        for (auto &w : workers)
+            w.join();
+        QVERIFY2(failures.load() == 0, qPrintable(firstError));
+
+        quesail::LocalStore verifyStore(storePath);
+        QCOMPARE(verifyStore.document("seed"), std::optional<QByteArray>(QByteArray("ok")));
+        for (int t = 0; t < 4; ++t) {
+            QCOMPARE(verifyStore.document(QStringLiteral("doc_%1").arg(t)),
+                     std::optional<QByteArray>(QStringLiteral("val_%1_11").arg(t).toUtf8()));
+        }
+    }
+
+    void parseLinuxPerfScriptOutputProducesFoldedStacksAndHotFrames() {
+        const QString perfText = QStringLiteral(
+            "quesail 12345 100.000100:   10101010 cpu-clock:ppp:\n"
+            "\t    7f123456 leafHot+0x18 (/usr/bin/quesail)\n"
+            "\t    7f123400 midFrame+0x20 (/usr/bin/quesail)\n"
+            "\t    7f123000 main+0x10 (/usr/bin/quesail)\n"
+            "\n"
+            "quesail 12345 100.010100:   10101010 cpu-clock:ppp:\n"
+            "\t    7f123456 leafHot+0x18 (/usr/bin/quesail)\n"
+            "\t    7f123400 midFrame+0x20 (/usr/bin/quesail)\n"
+            "\t    7f123000 main+0x10 (/usr/bin/quesail)\n"
+            "\n"
+            "quesail 12345 100.020100:   10101010 cpu-clock:ppp:\n"
+            "\t    7f123999 helperFn+0x8 (in libQt6Core.so.6)\n"
+            "\t    7f123000 main+0x10 (/usr/bin/quesail)\n");
+        const auto parsed = quesail::parseLinuxPerfScriptOutput(perfText, 4);
+        QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+        QCOMPARE(parsed.durationSeconds, 4);
+        QCOMPARE(parsed.totalSamples, qint64(3));
+        QVERIFY(!parsed.stacks.isEmpty());
+        QVERIFY(!parsed.hotFrames.isEmpty());
+        const QString folded = quesail::formatFoldedStacks(parsed.stacks);
+        QVERIFY(folded.contains(QStringLiteral("main;midFrame;leafHot 2")));
+        QVERIFY(folded.contains(QStringLiteral("main;helperFn 1")));
+        const QString html = quesail::buildFlameGraphHtml(parsed.stacks, QStringLiteral("Perf Flame"));
+        QVERIFY(html.contains(QStringLiteral("leafHot")));
+        QVERIFY(html.contains(QStringLiteral("<svg")));
     }
 };
 QTEST_GUILESS_MAIN(CoreTest)

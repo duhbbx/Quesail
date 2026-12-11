@@ -41,8 +41,8 @@ std::string fold(std::string s) {
   return s;
 }
 bool fuzzyIdentifier(CompletionKind kind) {
-  return kind == CompletionKind::Column || kind == CompletionKind::Table ||
-         kind == CompletionKind::View || kind == CompletionKind::MaterializedView;
+  return kind != CompletionKind::Keyword && kind != CompletionKind::Snippet &&
+         kind != CompletionKind::Type;
 }
 int fuzzyPenalty(std::string candidate, std::string needle) {
   candidate.erase(std::remove(candidate.begin(), candidate.end(), '_'), candidate.end());
@@ -3124,8 +3124,24 @@ class Completer {
       return result;
     };
     auto name = afterName(end);
-    if (name.empty() && end && ident(before[end - 1]))
-      name = afterName(end >= 2 && hintWord(end - 2, "AS") ? end - 2 : end - 1);
+    if (name.empty() && end && ident(before[end - 1])) {
+      static const std::set<std::string> nonAliasClauseKeywords{
+          "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER",
+          "NATURAL", "STRAIGHT_JOIN", "APPLY", "ON", "USING", "GROUP", "ORDER",
+          "HAVING", "LIMIT", "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT",
+          "MINUS", "SET", "VALUES", "INTO", "RETURNING", "OUTPUT", "WINDOW",
+          "QUALIFY", "PREWHERE", "FOR", "WITH", "WHEN", "THEN", "ELSE", "END",
+          "AND", "OR", "NOT", "AS", "SELECT", "FROM", "OPTION", "TOP",
+          "DISTINCT", "PIVOT", "UNPIVOT", "TABLESAMPLE", "CONNECT", "START",
+          "PARTITION", "CLUSTER", "DISTRIBUTE", "SORT", "LATERAL", "INDEXED",
+          "USE", "FORCE", "IGNORE"};
+      const bool clauseKeyword = before[end - 1].kind == TokenKind::Word &&
+          nonAliasClauseKeywords.count(fold(before[end - 1].value));
+      if (end >= 2 && hintWord(end - 2, "AS"))
+        name = afterName(end - 2);
+      else if (!clauseKeyword)
+        name = afterName(end - 1);
+    }
     return name;
   }
   bool addTableIndexCompletions(const std::vector<std::string> &table,
@@ -9289,7 +9305,7 @@ class Completer {
       const auto label = qualified ? col.alias + "." + col.name : col.name;
       const auto insert = qualified ? spelling(col.alias) + "." + name : name;
       add(label, insert, col.alias + " · " + valueTypeName(col.type),
-          CompletionKind::Column, 120, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, col.comment);
+          CompletionKind::Column, 130, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, col.comment);
     }
     if (qualifier.empty() && !property) {
       const auto after=skipHorizontal(result.replacement.end);
@@ -9310,7 +9326,7 @@ class Completer {
               "proposed UPSERT row", CompletionKind::Alias, 145);
         else if (!relation.table.pseudo || relation.incomingRow)
           add(relation.alias, spelling(relation.alias, quotedPrefix),
-              "query alias", CompletionKind::Alias, 90);
+              "query alias", CompletionKind::Alias, 115);
       }
     }
   }
@@ -9809,18 +9825,18 @@ class Completer {
       add(label, insert, ns + (catalog->current() ? "" : " · cached"),
           table.kind == ObjectKind::Table ? CompletionKind::Table
             :table.kind==ObjectKind::MaterializedView?CompletionKind::MaterializedView:CompletionKind::View,
-          110, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, table.comment);
+          125, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, table.comment);
     }
     if (qualifier.empty())
       for (const auto &schema : schemas)
         add(schema, spelling(schema, quotedPrefix) + ".", "schema",
-            CompletionKind::Schema, 60);
+            CompletionKind::Schema, 118);
     if (qualifier.empty() && (mysql(dialect) || dialect == Dialect::SQLServer)) {
       for (const auto &database : catalog->listObjects(names, CatalogObjectKind::Database, options.maxCatalogEntries)) {
         stop();
         if (key(database.name) != key(names.database))
           add(database.name, spelling(database.name, quotedPrefix) + ".", "database",
-              CompletionKind::Database, 65);
+              CompletionKind::Database, 120);
       }
     } else if (dialect == Dialect::SQLServer && qualifier.size() == 1) {
       auto target = names;
@@ -9857,7 +9873,7 @@ class Completer {
       auto spaces=catalog->listObjects(names,mysql(dialect)?CatalogObjectKind::Database:CatalogObjectKind::Schema,options.maxCatalogEntries+1);
       result.truncated|=spaces.size()>options.maxCatalogEntries;
       for(std::size_t i=0;i<std::min(spaces.size(),options.maxCatalogEntries);++i)
-        add(spaces[i].name,spelling(spaces[i].name,quotedPrefix)+".","namespace",CompletionKind::Schema,60);
+        add(spaces[i].name,spelling(spaces[i].name,quotedPrefix)+".","namespace",CompletionKind::Schema,105);
     }
     auto emit=[&](CatalogObjectDefinition o,CompletionKind completion){
       stop();
@@ -9897,7 +9913,7 @@ class Completer {
           [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
             stop();
             return package.empty() && catalogQualifierMatches(database, schema) &&
-                   nameMatch(catalogLabel(schema, name), needle, false).has_value();
+                   nameMatch(catalogLabel(schema, name), needle, true).has_value();
           });
       result.truncated|=list.size()>options.maxCatalogEntries;
       for(std::size_t i=0;i<std::min(list.size(),options.maxCatalogEntries);++i) {
@@ -10061,13 +10077,13 @@ class Completer {
       const auto end = skipHorizontal(result.replacement.end);
       const bool opened = end < source.size() && source[end] == '(';
       add("MATCH", opened ? "MATCH" : "MATCH() AGAINST ('')", "full-text relevance",
-          CompletionKind::Function, 145, opened ? 5 : 6);
+          CompletionKind::Function, 85, opened ? 5 : 6);
     }
     if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         options.language.postgresAtLeast(17) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
       for (const auto *name : {"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"})
-        call(name, name, "PostgreSQL SQL/JSON", CompletionKind::Function, 120);
+        call(name, name, "PostgreSQL SQL/JSON", CompletionKind::Function, 85);
     if (options.language.extension == SqlExtension::DuckDb && site == Invocation::Expression &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix) {
       const auto end = skipHorizontal(result.replacement.end);
@@ -10076,12 +10092,12 @@ class Completer {
         const std::string placeholder = function == "list_reduce" ? "lambda acc, x: " : "lambda x: ";
         const auto snippet = function + "(list, " + placeholder + ")";
         add(function, opened ? function : snippet, "DuckDB higher-order list function", CompletionKind::Function,
-            116, function.size() + (opened ? 0 : 1), opened ? 0 : 4);
+            85, function.size() + (opened ? 0 : 1), opened ? 0 : 4);
       }
     }
     if (options.language.extension == SqlExtension::DuckDb && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
-      call("COLUMNS", "COLUMNS", "DuckDB column selection", CompletionKind::Function, 120);
+      call("COLUMNS", "COLUMNS", "DuckDB column selection", CompletionKind::Function, 85);
     if (options.language.extension == SqlExtension::StarRocks && site == Invocation::Expression &&
         !before.empty() && wordAt(before, before.size() - 1, "QUALIFY") &&
         qualifier.empty() && !quotedPrefix) {
@@ -10181,11 +10197,11 @@ class Completer {
       const auto detail = std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
           " args" + std::string(category) + (onDb2Path ? " · SQL path" : "");
       if (dialect == Dialect::Firebird && procedure && r.minArguments == 0)
-        add(label + r.name, name, detail, CompletionKind::Procedure, 100,
+        add(label + r.name, name, detail, CompletionKind::Procedure, 110,
             std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, r.comment);
       else
         call(label + r.name, name, detail, procedure ? CompletionKind::Procedure : CompletionKind::Function,
-             onDb2Path ? 125 : 100, r.comment);
+             onDb2Path ? 125 : 110, r.comment);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&
@@ -10240,11 +10256,11 @@ class Completer {
         const auto scope = routinePrefix(database, schema, package);
         if (!scope) return {};
         // Existing exact lookups include schema in the non-package display name.
-        if (package.empty()) return nameMatch(catalogLabel(schema, routine), wanted, false);
+        if (package.empty()) return nameMatch(catalogLabel(schema, routine), wanted, true);
         std::string label;
         for (const auto &part : *scope) label += part + ".";
-        if (const auto direct = nameMatch(label + routine, wanted, false)) return direct;
-        if (!scope->empty()) return nameMatch(label.substr(0, label.size() - 1), wanted, false);
+        if (const auto direct = nameMatch(label + routine, wanted, true)) return direct;
+        if (!scope->empty()) return nameMatch(label.substr(0, label.size() - 1), wanted, true);
         return {};
       };
       const auto lookup = qualifiedCatalogContext();
@@ -10323,7 +10339,7 @@ class Completer {
             wordAt(before, i - 1, "ON") || wordAt(before, i - 1, "WHEN") ||
             wordAt(before, i - 1, "AND") || wordAt(before, i - 1, "OR") || wordAt(before, i - 1, "NOT"));
         if (condition && site == Invocation::Expression && qualifier.empty() && !quotedPrefix)
-          call(builtin.name, builtin.name, "SQL Server full-text predicate", CompletionKind::Function, 125);
+          call(builtin.name, builtin.name, "SQL Server full-text predicate", CompletionKind::Function, 85);
         continue;
       }
       if (handlerRead && builtin.kind != RoutineKind::Scalar) continue;
@@ -10342,7 +10358,7 @@ class Completer {
         add(builtin.name,opened ? name : lead + (analytic ? ") OVER ()" : ")"),
             analytic ? "SQL Server analytic percentile" :
             dialect == Dialect::SQLServer ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
-            CompletionKind::Function,110,opened?name.size():mode?lead.size():name.size()+1,
+            CompletionKind::Function,75,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
       } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None) {
         static const std::set<std::string> valueKeywords{
@@ -10352,12 +10368,12 @@ class Completer {
         const bool bare=valueKeywords.count(builtin.name) &&
             (!mysql(dialect) || builtin.name!="SYSDATE");
         if (bare)
-          add(builtin.name,builtin.name,"SQL value keyword",CompletionKind::Function,60);
+          add(builtin.name,builtin.name,"SQL value keyword",CompletionKind::Function,15);
         else {
           const auto profile = builtin.nativeProfile == SqlExtension::None ? dialectName(dialect) :
               dialectProfileName({dialect, builtin.nativeProfile});
           call(builtin.name, builtin.name, "built-in · " + std::string(profile) + " · " + routineKindName(builtin.kind),
-               CompletionKind::Function, 60);
+               CompletionKind::Function, 15);
         }
       }
     }
@@ -10393,7 +10409,7 @@ class Completer {
       return;
     const auto &version = options.language.nativeProductVersion;
     if (dialect == Dialect::HsqlDb && expect == Expect::Expression && (!version || version->couldMeet(2, 5)))
-      add("PERIOD", "PERIOD", "HyperSQL period predicate", CompletionKind::Keyword, 125);
+      add("PERIOD", "PERIOD", "HyperSQL period predicate", CompletionKind::Keyword, 85);
     std::vector<std::string> words = {
         "SELECT",      "FROM",       "WHERE",      "JOIN",        "LEFT JOIN",
         "RIGHT JOIN",  "INNER JOIN", "CROSS JOIN", "ON",          "AS",
@@ -10745,7 +10761,7 @@ class Completer {
                                  : CompletionKind::Keyword,
           expect == Expect::Type ? 130 :
           expect == Expect::Statement || expect == Expect::QueryStart
-            ? (w=="SELECT"?180:w=="CREATE" || w=="RETURN"?140:120) : 20);
+            ? (w=="SELECT"?180:w=="CREATE" || w=="RETURN"?140:120) : 40);
   }
   bool cockroachTransactionTimestampSite() const {
     return options.language.extension == SqlExtension::CockroachDb &&

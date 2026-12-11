@@ -7,6 +7,7 @@
 #include "search_highlights.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/node_actions.hpp"
+#include "quesail/extended_objects.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
@@ -63,6 +64,7 @@ bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
+        "searchIndexes", "searchAliases", "placementPolicies", "resourceGroups",
         "tdStables", "tdChildren", "cnosStreams", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaTags", "nebulaEdges",
@@ -70,7 +72,7 @@ bool isCountableCatalogFolder(const QString &kind) {
         "rocketTopics", "rocketGroups", "vectorDatabases", "vectorCollections", "vectorFields",
         "vectorIndexes", "vectorPartitions", "vectorAliases", "vectorTenants", "vectorPropertyIndexes"
     };
-    return folders.contains(kind);
+    return folders.contains(kind) || quesail::isExtendedObjectFolderKind(kind);
 }
 
 bool isCatalogObjectCollection(const QString &kind) {
@@ -122,7 +124,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("folder", {"tablespaces"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix"});
+        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
         add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
@@ -151,7 +153,17 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
     if (kind == "tablespace") return quesail::ui::quickActionIcon(Icon::Backup, false);
     if (kind == "check" || kind == "checks") return quesail::ui::quickActionIcon(Icon::Check, false);
     const auto icon = icons.constFind(kind);
-    return icon != icons.cend() ? *icon : quesail::ui::objectIcon(kind, expandable);
+    if (icon != icons.cend()) return *icon;
+    if (kind == "scheduledJobs") return quesail::ui::quickActionIcon(Icon::Automation, false);
+    if (const auto cat = quesail::extendedObjectIconCategory(kind); !cat.isEmpty()) {
+        if (cat == "tablespaces") return quesail::ui::quickActionIcon(Icon::Backup, false);
+        if (cat == "search") return quesail::ui::quickActionIcon(Icon::Search, false);
+        if (cat == "constraint") return quesail::ui::quickActionIcon(Icon::Check, false);
+        if (cat == "settings") return quesail::ui::quickActionIcon(Icon::Settings, false);
+        const auto ext = icons.constFind(cat);
+        if (ext != icons.cend()) return *ext;
+    }
+    return quesail::ui::objectIcon(kind, expandable);
 }
 
 // Keep local snippets and connection tools below catalog rows added by a refresh.
@@ -160,7 +172,8 @@ int catalogInsertionRow(const QTreeWidgetItem *parent, const quesail::CatalogNod
     const auto priority = [connection](const QString& kind) {
         if (kind == "querySnippets" || kind == "queryLibrary") return 1;
         if (connection && kind == "serverAccounts") return 2;
-        if (connection && kind == "tablespaces") return 3;
+        if (connection && kind == "scheduledJobs") return 3;
+        if (connection && kind == "tablespaces") return 4;
         return 0;
     };
     const int rank = priority(node.kind);
@@ -843,6 +856,18 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit serverAccountsRequested(item->data(0, ProfileRole).toString());
         return;
     }
+    if (node.kind == "scheduledJobs") {
+        emit scheduledJobsRequested(item->data(0, ProfileRole).toString());
+        return;
+    }
+    if (node.kind == "event") {
+        emit eventRequested(item->data(0, ProfileRole).toString(), node);
+        return;
+    }
+    if (node.kind == "foreignTable" || node.kind == "dynamicTable") {
+        emit previewRequested(item);
+        return;
+    }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "queryLibraryFile") {
         emit queryLibraryFileRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
@@ -1071,6 +1096,7 @@ bool NavigationPane::persistConnectionLayout(
     }
     profiles_ = std::move(workspace.connections);
     groups_ = std::move(workspace.groups);
+    emit connectionLayoutSaved();
     return true;
 }
 
@@ -1831,6 +1857,7 @@ void NavigationPane::queueCatalogRefresh(const QString &profileId, bool includeS
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
+        "searchIndexes", "searchIndex", "searchAliases", "searchAlias", "placementPolicies", "resourceGroups",
         "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions",
         "vectorAliases", "vectorTenants", "vectorPropertyIndexes", "consulKeys", "consulPrefix", "consulAcl", "consulTokens", "consulRoles", "consulPolicies", "nacosNamespaces", "nacosNamespace",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "pulsarTenants", "pulsarTenant", "pulsarNamespace", "pulsarTopics", "pulsarTopic", "pulsarPartitions", "pulsarSubscriptions", "rocketTopics", "rocketTopic", "rocketGroups", "rocketOffsets", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
@@ -1842,6 +1869,8 @@ void NavigationPane::queueCatalogRefresh(const QString &profileId, bool includeS
         const auto node =
             item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (!folders.contains(node.kind) &&
+            !quesail::isExtendedObjectFolderKind(node.kind) &&
+            !quesail::isExtendedObjectKind(node.kind) &&
             !(node.kind == "connection" &&
               (includeSqliteRoot || profile->driver != quesail::DatabaseKind::SQLite)) &&
             !(node.kind == "database" && schemaList))
@@ -2888,4 +2917,11 @@ void NavigationPane::refreshSnippetNodes() {
         if (!selected.isEmpty() && node.key == selected) tree_->setCurrentItem(*it);
     }
     updateTreePresentation();
+}
+
+int NavigationPane::treeItemCount() const {
+    int count = 0;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it)
+        ++count;
+    return count;
 }

@@ -33,6 +33,14 @@ struct SshShellOutput {
     int exitStatus = 0;
 };
 
+struct SshExecResult {
+    QString stdoutText;
+    QString stderrText;
+    int exitStatus = -1;
+    bool truncated = false;
+    bool cancelled = false;
+};
+
 using SftpProgress = std::function<void(qint64)>;
 
 class SshSession {
@@ -62,6 +70,8 @@ public:
     virtual void transferFile(bool upload, const QString &local, const QString &remote, bool overwrite,
                               const QString &checkpointDirectory, bool restart,
                               const Cancellation &, const SftpProgress &) = 0;
+    virtual SshExecResult execCommand(const QString &command, const Cancellation &cancel,
+                                      qint64 maxBytes = 1024 * 1024) = 0;
 };
 
 QString sshPublicKeyFingerprint(const QByteArray &publicKey);

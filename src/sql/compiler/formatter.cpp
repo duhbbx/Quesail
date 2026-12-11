@@ -72,6 +72,7 @@ struct FToken {
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
   bool inlineTypeModifier = false;
+  bool spaceBeforeParenthesis = false;
   bool wrappedStatementStart = false;
   bool oracleForallDmlStart = false;
   std::optional<std::size_t> pgDirectiveEnd;
@@ -457,7 +458,8 @@ class Layout {
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
        statementStart = true, branch = false, beginTail = false,
-       endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false;
+       endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false,
+       proceduralBody = false;
   unsigned routineBase = 0;
   bool supported;
   void tick() {
@@ -473,6 +475,44 @@ class Layout {
   }
   bool sym(std::size_t i, std::string_view word) const {
     return i < tokens.size() && tokens[i].symbol(word);
+  }
+  bool startsStatement(std::size_t i) const {
+    static const std::unordered_set<std::string> words = {
+        "ALTER",     "ANALYZE",   "BEGIN",     "CALL",      "CHECKPOINT",
+        "CLUSTER",   "COMMENT",   "COMMIT",    "COPY",      "CREATE",
+        "DEALLOCATE", "DELETE",   "DISCARD",   "DO",        "DROP",
+        "EXECUTE",   "EXPLAIN",   "GRANT",     "INSERT",    "LISTEN",
+        "LOCK",      "MERGE",     "NOTIFY",    "PREPARE",   "REFRESH",
+        "REINDEX",   "RELEASE",   "RESET",     "REVOKE",    "ROLLBACK",
+        "SAVEPOINT", "SELECT",    "SET",       "SHOW",      "TRUNCATE",
+        "UNLISTEN",  "UPDATE",    "VACUUM"};
+    return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
+           !tokens[i].identifier && words.count(tokens[i].up) != 0;
+  }
+  std::size_t nextCodeToken(std::size_t i) const {
+    while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
+    return i;
+  }
+  // Keywords that introduce a parenthesized expression or query rather than a
+  // routine call. A function name that happens to spell one of these words must
+  // be quoted, so excluding them keeps calls adjacent to their parentheses.
+  bool expressionParenthesisPrefix(std::size_t i) const {
+    static const std::unordered_set<std::string> words = {
+        "ALL",       "AND",       "ANY",      "AS",       "BETWEEN",
+        "BY",        "CASE",      "CHECK",    "COPY",     "CURRENT",
+        "DELETE",    "DISTINCT",  "ELSE",     "EXCEPT",   "EXISTS",
+        "EXPLAIN",   "FETCH",     "FILTER",   "FOLLOWING", "FOR",
+        "FROM",      "GROUP",     "GROUPS",   "HAVING",   "ILIKE",
+        "IN",        "INTERSECT", "INTO",     "IS",       "JOIN",
+        "LATERAL",   "LIKE",      "LIMIT",    "LOCAL",    "MATERIALIZED",
+        "NOT",       "OFFSET",    "ON",       "OR",       "ORDER",
+        "OVER",      "PARTITION", "PRECEDING", "RANGE",   "RECURSIVE",
+        "RETURNING", "ROWS",      "SELECT",   "SET",      "SIMILAR",
+        "SOME",      "STRICT",    "TABLE",    "THEN",     "UNBOUNDED",
+        "UNION",     "USING",     "VACUUM",   "VALUES",   "WHEN",
+        "WHERE",     "WITH",      "WITHIN"};
+    return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
+           !tokens[i].identifier && words.count(tokens[i].up) != 0;
   }
   bool next(std::size_t i, std::string_view word) const {
     auto j = i + 1;
@@ -540,6 +580,45 @@ class Layout {
     return !parens.empty() && parens.back().multiline
                ? parens.back().base + style.continuationIndentWidth
                : blockIndent();
+  }
+  // A selected PL/pgSQL body has no CREATE header to establish its block
+  // context. Recognize the declaration or block prologue so BEGIN/END still
+  // indent; a transaction BEGIN is excluded by its trailing command word.
+  bool barePostgresProceduralBlock() const {
+    if (dialect != Dialect::PostgreSQL || nesting || routine) return false;
+    const auto codeToken = [&](std::size_t i) {
+      while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
+      return i;
+    };
+    auto first = codeToken(0);
+    if (first == tokens.size()) return false;
+    if (tokens[first].symbol("<") && first + 1 < tokens.size() &&
+        tokens[first + 1].symbol("<")) {
+      first += 2;
+      while (first + 1 < tokens.size() &&
+             !(tokens[first].symbol(">") && tokens[first + 1].symbol(">")))
+        ++first;
+      if (first + 1 >= tokens.size()) return false;
+      first = codeToken(first + 2);
+      if (first == tokens.size()) return false;
+    }
+    if (tokens[first].is("DECLARE")) {
+      for (auto i = codeToken(first + 1); i < tokens.size();
+           i = codeToken(i + 1)) {
+        if (!tokens[i].is("BEGIN")) continue;
+        const auto after = codeToken(i + 1);
+        if (after == tokens.size() || (!tokens[after].symbol(";") &&
+            !tokens[after].is("WORK") && !tokens[after].is("TRANSACTION") &&
+            !tokens[after].is("TRAN")))
+          return true;
+      }
+      return false;
+    }
+    if (!tokens[first].is("BEGIN")) return false;
+    const auto after = codeToken(first + 1);
+    return after == tokens.size() ||
+           (!tokens[after].symbol(";") && !tokens[after].is("WORK") &&
+            !tokens[after].is("TRANSACTION") && !tokens[after].is("TRAN"));
   }
   bool keywordAllowed(const FToken &token) const {
     return token.kind == TokenKind::Word && !token.identifier &&
@@ -734,6 +813,7 @@ class Layout {
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
       if (b.inlineTypeModifier) return false;
+      if (b.spaceBeforeParenthesis) return true;
       if (dialect == Dialect::Oracle && a.is("EXISTS") && i > 1 && tokens[i - 2].symbol(".")) return false;
       if (state.kind == Kind::Merge &&
           (a.is("USING") || a.is("ON") || a.is("INSERT") || a.is("SET"))) return true;
@@ -883,11 +963,16 @@ class Layout {
     } else if (i > 0 &&
                (tokens[i - 1].kind == TokenKind::Word ||
                 tokens[i - 1].kind == TokenKind::Identifier) &&
-               !tokens[i - 1].is("IN") && !tokens[i - 1].is("WHERE") &&
-               !tokens[i - 1].is("AND") && !tokens[i - 1].is("OR"))
+               (!expressionParenthesisPrefix(i - 1) ||
+                (i > 1 && tokens[i - 2].symbol("."))))
       kind = ParenKind::Arguments;
-    const bool multi = query ? style.indentSubqueries
-                             : vertical(layout, i, end + 1, out.column + 1);
+    tokens[i].spaceBeforeParenthesis =
+        kind != ParenKind::Arguments && kind != ParenKind::RoutineParameters &&
+        kind != ParenKind::TypeModifier;
+    const bool multi = end == i + 1
+                           ? false
+                           : query ? style.indentSubqueries
+                                   : vertical(layout, i, end + 1, out.column + 1);
     const auto base = indent;
     emit(i);
     Paren frame{kind, multi, base, {}};
@@ -1032,6 +1117,10 @@ public:
   }
   std::string format() {
     std::optional<unsigned> standaloneSetGroup;
+    if (barePostgresProceduralBlock()) {
+      proceduralBody = true;
+      routine = true;
+    }
     for (std::size_t i = 0; i < tokens.size(); ++i) {
       tick();
       auto &t = tokens[i];
@@ -1270,7 +1359,7 @@ public:
       }
       if (t.is("DECLARE") &&
           (dialect == Dialect::Oracle ||
-           (dialect == Dialect::PostgreSQL && nesting > 0)) &&
+           (dialect == Dialect::PostgreSQL && (nesting > 0 || proceduralBody))) &&
           blocks.empty()) {
         newLine(indent);
         emit(i);
@@ -1501,6 +1590,14 @@ public:
             out.space();
           out.indent(indent);
           out.raw(*body);
+          const auto after = nextCodeToken(i + 1);
+          if (after < tokens.size() && !tokens[after].symbol(";") &&
+              startsStatement(after)) {
+            newLine(0, style.blankLinesBetweenStatements);
+            state = {};
+            routine = routineHeader = false;
+            statementStart = true;
+          }
           continue;
         }
       }

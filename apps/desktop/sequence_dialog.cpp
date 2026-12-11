@@ -2,30 +2,33 @@
 #include "database_action_form.hpp"
 #include <QFormLayout>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <stdexcept>
 
-SequenceDialog::SequenceDialog(const quesail::ConnectionProfile &profile,
-                               const quesail::CatalogNode &node, bool existing,
-                               QWidget *parent)
-    : Dialog(parent), profile_(profile), node_(node), loaded_(!existing) {
+SequencePane::SequencePane(const quesail::ConnectionProfile &profile,
+                           const quesail::CatalogNode &node, bool existing,
+                           QWidget *parent)
+    : ObjectDesignPane(parent), profile_(profile), node_(node), loaded_(!existing) {
+    kind = quesail::WorkspaceTabKind::Definition;
+    profileId = profile_.id;
+    database = node_.database;
     baseline_.node = node;
     baseline_.exists = existing;
     values_ = quesail::sequenceParameterDefaults(profile_, baseline_);
-    setObjectName("sequenceParameterDialog");
-    setProperty("databaseAction", true);
-    setWindowTitle(existing ? "序列参数" : "新建序列");
-    resize(940, 640);
+    setObjectName("sequenceParameterPane");
     namespace appearance = quesail::ui::databaseActionForm;
+    const QString title = existing ? "序列参数" : "新建序列";
     QStringList location{profile.name, node.database, node.schema};
     location.removeAll(QString{});
     auto *layout = appearance::layout(
-        *this, windowTitle(), location.join(" · "), "sliders-horizontal");
+        *this, title, location.join(" · "), "sliders-horizontal");
     auto *split = new QSplitter;
     split->setChildrenCollapsible(false);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->viewport()->setAutoFillBackground(false);
     auto *settings = new QWidget;
     auto *settingsLayout = new QVBoxLayout(settings);
     settingsLayout->setContentsMargins(0, 0, 8, 0);
@@ -36,6 +39,7 @@ SequenceDialog::SequenceDialog(const quesail::ConnectionProfile &profile,
     name_->setProperty("databaseActionInput", true);
     name_->setMaxLength(128);
     name_->setText(node.object);
+    initialName_ = name_->text();
     identity->addRow("名称", name_);
     fields_ = quesail::ui::connectionForm::section(settingsLayout, "参数",
                                                    "sliders-horizontal");
@@ -61,14 +65,14 @@ SequenceDialog::SequenceDialog(const quesail::ConnectionProfile &profile,
     message_ = appearance::message({});
     message_->setObjectName("sequenceParameterMessage");
     layout->addWidget(message_);
-    auto *footer = new QHBoxLayout;
+    auto *footer = appearance::footerBar(layout);
     reload_ = new quesail::ui::PushButton("重新读取");
     reload_->setObjectName("sequenceParameterReload");
     copy_ = new quesail::ui::PushButton("复制 SQL");
     copy_->setObjectName("sequenceParameterCopy");
     execute_ = new quesail::ui::PushButton("执行 SQL");
     execute_->setObjectName("executeSequenceParameters");
-    close_ = new quesail::ui::PushButton("取消");
+    close_ = new quesail::ui::PushButton("关闭");
     close_->setObjectName("sequenceParameterClose");
     for (auto *button : {reload_, copy_, execute_, close_})
         button->setAutoDefault(false);
@@ -77,28 +81,46 @@ SequenceDialog::SequenceDialog(const quesail::ConnectionProfile &profile,
     footer->addStretch();
     footer->addWidget(close_);
     footer->addWidget(execute_);
-    layout->addLayout(footer);
     connect(name_, &QLineEdit::textChanged, this, [this] { updatePreview(); });
     connect(copy_, &QPushButton::clicked, this,
             [this] { QApplication::clipboard()->setText(sql_); });
-    connect(reload_, &QPushButton::clicked, this, [this] {
-        if (busy_)
-            return;
-        // Keep the current form until the replacement metadata has arrived.
-        emit reloadRequested();
-    });
-    connect(execute_, &QPushButton::clicked, this, &SequenceDialog::accept);
-    connect(close_, &QPushButton::clicked, this, &SequenceDialog::reject);
+    connect(reload_, &QPushButton::clicked, this, [this] { requestReload(); });
+    connect(execute_, &QPushButton::clicked, this, [this] { requestExecute(); });
+    connect(close_, &QPushButton::clicked, this, [this] { cancelOrClose(); });
     rebuildFields();
+    initialValues_ = values();
+    updateTitle();
 }
-quesail::CatalogNode SequenceDialog::desiredNode() const {
+
+quesail::CatalogNode SequencePane::desiredNode() const {
     if (baseline_.exists)
         return baseline_.node;
     auto node = node_;
     node.object = node.name = name_->text();
     return node;
 }
-QJsonObject SequenceDialog::values() const {
+
+bool SequencePane::matchesSequence(const QString &id,
+                                   const quesail::CatalogNode &target) const {
+    return profileId == id && baseline_.exists &&
+           baseline_.node.database == target.database &&
+           baseline_.node.schema == target.schema &&
+           baseline_.node.object == target.object;
+}
+
+void SequencePane::focusName() {
+    name_->setFocus();
+    name_->selectAll();
+}
+
+void SequencePane::requestReload() {
+    if (operationBusy_ || serviceBusy_)
+        return;
+    // Keep the current form until the replacement metadata has arrived.
+    emit reloadRequested();
+}
+
+QJsonObject SequencePane::values() const {
     QJsonObject out;
     for (auto it = inputs_.begin(); it != inputs_.end(); ++it) {
         if (auto *input = qobject_cast<QLineEdit *>(it.value()))
@@ -108,7 +130,8 @@ QJsonObject SequenceDialog::values() const {
     }
     return out;
 }
-bool SequenceDialog::editable() const {
+
+bool SequencePane::editable() const {
     if (!loaded_ || reloadRequired_ || profile_.readOnly ||
         profile_.http.enabled)
         return false;
@@ -123,7 +146,8 @@ bool SequenceDialog::editable() const {
     return profile_.driver != quesail::DatabaseKind::PolarDbX ||
            (type != "TIME" && type != "GROUP");
 }
-void SequenceDialog::rebuildFields() {
+
+void SequencePane::rebuildFields() {
     rebuilding_ = true;
     inputs_.clear();
     while (fields_->rowCount())
@@ -192,7 +216,8 @@ void SequenceDialog::rebuildFields() {
     rebuilding_ = false;
     updatePreview();
 }
-void SequenceDialog::updatePreview() {
+
+void SequencePane::updatePreview() {
     if (rebuilding_)
         return;
     sql_.clear();
@@ -237,42 +262,112 @@ void SequenceDialog::updatePreview() {
     }
     preview_->setPlainText(sql_);
     message_->setText(message);
-    execute_->setEnabled(!busy_ && editable() && !sql_.isEmpty());
+    const bool blocked = operationBusy_ || serviceBusy_;
+    execute_->setEnabled(!blocked && editable() && !sql_.isEmpty());
     copy_->setEnabled(!sql_.isEmpty());
-    name_->setReadOnly(baseline_.exists || busy_ || reloadRequired_);
-    fieldsPanel_->setEnabled(!busy_ && editable());
+    name_->setReadOnly(baseline_.exists || operationBusy_ || reloadRequired_);
+    fieldsPanel_->setEnabled(!operationBusy_ && editable());
     reload_->setVisible(baseline_.exists || reloadRequired_);
-    reload_->setEnabled(!busy_);
-    close_->setText(busy_ ? "停止" : "关闭");
+    reload_->setEnabled(!blocked);
+    close_->setText(operationBusy_ ? "停止" : "关闭");
+    updateTitle();
 }
-void SequenceDialog::acceptDefinition(
+
+void SequencePane::updateTitle() {
+    const auto current = tabTitle();
+    if (current != lastTitle_) {
+        lastTitle_ = current;
+        if (titleChanged)
+            titleChanged();
+    }
+}
+
+QString SequencePane::tabTitle() const {
+    QString base;
+    if (baseline_.exists) {
+        base = "序列 · " + baseline_.node.object;
+    } else {
+        const auto trimmed = name_->text().trimmed();
+        base = trimmed.isEmpty() || trimmed == "new_sequence"
+                   ? QString("新建序列")
+                   : QString("新建序列 · ") + trimmed;
+    }
+    return hasDraftChanges() ? base + " *" : base;
+}
+
+bool SequencePane::hasDraftChanges() const {
+    if (baseline_.exists && !loaded_)
+        return false;
+    if (!editable() && !reloadRequired_)
+        return false;
+    return name_->text() != initialName_ || values() != initialValues_;
+}
+
+bool SequencePane::canExecute() const {
+    return execute_->isEnabled();
+}
+
+void SequencePane::acceptDefinition(
     const quesail::SourceDefinition &definition) {
     baseline_ = definition;
     node_ = definition.node;
     loaded_ = true;
     reloadRequired_ = false;
-    busy_ = false;
-    name_->setText(node_.object);
+    operationBusy_ = false;
+    {
+        const QSignalBlocker blocker(name_);
+        name_->setText(node_.object);
+    }
+    initialName_ = name_->text();
     values_ = quesail::sequenceParameterDefaults(profile_, baseline_);
     rebuildFields();
+    initialValues_ = values();
+    if (auto *titleLabel = findChild<QLabel *>("databaseActionTitle"))
+        titleLabel->setText(baseline_.exists ? "序列参数" : "新建序列");
+    updateTitle();
 }
-void SequenceDialog::setBusy(bool busy) {
-    busy_ = busy;
+
+void SequencePane::setOperationBusy(bool busy) {
+    operationBusy_ = busy;
     updatePreview();
     if (busy)
         message_->setText("正在处理，请等待；停止后需核对服务器结果。");
 }
-void SequenceDialog::loadFailed(const QString &error) {
-    busy_ = false;
+
+void SequencePane::setBusy(bool busy) {
+    serviceBusy_ = busy;
+    updatePreview();
+}
+
+void SequencePane::loadFailed(const QString &error) {
+    operationBusy_ = false;
     loaded_ = false;
     updatePreview();
     message_->setText(error);
 }
-void SequenceDialog::showResult(const quesail::SourceDesignResult &result) {
-    busy_ = false;
+
+void SequencePane::showResult(const quesail::SourceDesignResult &result) {
+    operationBusy_ = false;
+    const bool wasExisting = baseline_.exists;
     changed_ |= result.applied || result.partial;
     if (result.applied && result.refreshError.isEmpty()) {
-        Dialog::accept();
+        if (result.definition.exists) {
+            acceptDefinition(result.definition);
+        } else {
+            node_ = desiredNode();
+            baseline_.node = node_;
+            baseline_.exists = true;
+            loaded_ = true;
+            reloadRequired_ = false;
+            initialName_ = name_->text();
+            rebuildFields();
+            initialValues_ = values();
+            if (auto *titleLabel = findChild<QLabel *>("databaseActionTitle"))
+                titleLabel->setText("序列参数");
+            updateTitle();
+        }
+        message_->setText(wasExisting ? "序列参数已保存。" : "序列已创建。");
+        emit applied(baseline_.node);
         return;
     }
     if (result.applied || result.partial || result.cancelled) {
@@ -287,9 +382,12 @@ void SequenceDialog::showResult(const quesail::SourceDesignResult &result) {
             ? "SQL 已执行，但读取新定义失败：" + result.refreshError
         : result.cancelled ? "操作已停止，请重新读取服务器定义核对结果。"
                            : result.error);
+    if (result.applied || result.partial)
+        emit applied(baseline_.node);
 }
-void SequenceDialog::accept() {
-    if (busy_ || !execute_->isEnabled())
+
+void SequencePane::requestExecute() {
+    if (operationBusy_ || serviceBusy_ || !execute_->isEnabled())
         return;
     updatePreview();
     if (execute_->isEnabled()) {
@@ -297,11 +395,58 @@ void SequenceDialog::accept() {
         emit executeRequested();
     }
 }
-void SequenceDialog::reject() {
-    if (busy_) {
+
+void SequencePane::cancelOrClose() {
+    if (operationBusy_) {
         emit cancelRequested();
         message_->setText("正在停止，请等待数据库返回结果。");
         return;
     }
-    Dialog::reject();
+    if (closeRequested)
+        closeRequested();
+}
+
+QJsonObject SequencePane::sessionState() const {
+    return {{"kind", "sequenceDesigner"},
+            {"profileId", profileId},
+            {"database", database},
+            {"existing", baseline_.exists},
+            {"loaded", loaded_},
+            {"node", serializeCatalogNode(node_)},
+            {"baselineNode", serializeCatalogNode(baseline_.node)},
+            {"baselineSql", baseline_.sql},
+            {"baselineContext", baseline_.creationContext},
+            {"initialName", initialName_},
+            {"initialValues", initialValues_},
+            {"draftName", name_->text()},
+            {"draftValues", values()},
+            {"reloadRequired", reloadRequired_},
+            {"submittedSql", submittedSql_}};
+}
+
+void SequencePane::restoreState(const QJsonObject &state) {
+    baseline_.exists = state["existing"].toBool(baseline_.exists);
+    const auto savedNode = deserializeCatalogNode(state["node"].toObject());
+    if (!savedNode.kind.isEmpty())
+        node_ = savedNode;
+    const auto savedBaseline = deserializeCatalogNode(state["baselineNode"].toObject());
+    if (!savedBaseline.kind.isEmpty())
+        baseline_.node = savedBaseline;
+    baseline_.sql = state["baselineSql"].toString();
+    baseline_.creationContext = state["baselineContext"].toObject();
+    loaded_ = state["loaded"].toBool(!baseline_.exists);
+    reloadRequired_ = state["reloadRequired"].toBool();
+    submittedSql_ = state["submittedSql"].toString();
+    const auto draftValues = state["draftValues"].toObject();
+    values_ = draftValues.isEmpty() ? quesail::sequenceParameterDefaults(profile_, baseline_) : draftValues;
+    {
+        const QSignalBlocker blocker(name_);
+        name_->setText(state["draftName"].toString(node_.object));
+    }
+    initialName_ = state.contains("initialName") ? state["initialName"].toString() : name_->text();
+    rebuildFields();
+    initialValues_ = state.contains("initialValues") ? state["initialValues"].toObject() : values();
+    if (auto *titleLabel = findChild<QLabel *>("databaseActionTitle"))
+        titleLabel->setText(baseline_.exists ? "序列参数" : "新建序列");
+    updatePreview();
 }

@@ -1,0 +1,772 @@
+#include "memory_monitor_dialog.hpp"
+#include "components.hpp"
+
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QFileDialog>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QMetaObject>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTableWidgetItem>
+#include <QThread>
+#include <QTimer>
+#include <QToolButton>
+#include <QToolTip>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <memory>
+
+namespace {
+
+QString formatBytes(qint64 bytes) {
+    if (bytes < 0)
+        return QStringLiteral("无限制");
+    const QLocale locale;
+    return locale.formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+}
+
+QString formatUptime(qint64 ms) {
+    if (ms < 0)
+        return QStringLiteral("-");
+    const qint64 secs = ms / 1000;
+    const qint64 mins = secs / 60;
+    const qint64 hours = mins / 60;
+    if (hours > 0)
+        return QStringLiteral("%1 小时 %2 分").arg(hours).arg(mins % 60);
+    if (mins > 0)
+        return QStringLiteral("%1 分 %2 秒").arg(mins).arg(secs % 60);
+    return QStringLiteral("%1 秒").arg(secs);
+}
+
+QColor frameColor(const QString &name, bool matched) {
+    if (matched)
+        return QColor(217, 70, 239);
+    const quint32 hash = qHash(name);
+    const int r = 205 + int(hash % 45);
+    const int g = 100 + int((hash >> 8) % 115);
+    const int b = 60 + int((hash >> 16) % 50);
+    return QColor(r, g, b);
+}
+
+} // namespace
+
+class FlameGraphWidget final : public QWidget {
+public:
+    explicit FlameGraphWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setObjectName("flameGraphWidget");
+        setMouseTracking(true);
+        setMinimumHeight(260);
+    }
+
+    void setStacks(const QVector<quesail::FoldedStackSample> &stacks) {
+        root_ = std::make_shared<Node>();
+        root_->name = QStringLiteral("all");
+        root_->depth = 0;
+        for (const auto &entry : stacks) {
+            if (entry.samples <= 0 || entry.stack.isEmpty())
+                continue;
+            root_->value += entry.samples;
+            Node *cur = root_.get();
+            const auto parts = entry.stack.split(QLatin1Char(';'));
+            for (int i = 0; i < parts.size(); ++i) {
+                const auto &part = parts.at(i);
+                Node *child = nullptr;
+                for (const auto &existing : cur->children) {
+                    if (existing->name == part) {
+                        child = existing.get();
+                        break;
+                    }
+                }
+                if (!child) {
+                    auto created = std::make_shared<Node>();
+                    created->name = part;
+                    created->depth = i + 1;
+                    child = created.get();
+                    cur->children.push_back(std::move(created));
+                }
+                child->value += entry.samples;
+                cur = child;
+            }
+        }
+        focus_ = root_.get();
+        update();
+    }
+
+    void resetZoom() {
+        focus_ = root_.get();
+        update();
+    }
+
+    void setFilter(const QString &filter) {
+        filter_ = filter.trimmed().toLower();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), palette().base());
+        rects_.clear();
+
+        if (!root_ || root_->value <= 0) {
+            painter.setPen(palette().placeholderText().color());
+            painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("点击“开始采样”采集调用栈并生成火焰图"));
+            return;
+        }
+        if (!focus_)
+            focus_ = root_.get();
+
+        const int rowHeight = 22;
+        const int availWidth = qMax(100, width() - 16);
+        const qint64 baseValue = qMax<qint64>(1, focus_->value);
+
+        std::function<void(Node *, double, double)> drawNode =
+            [&](Node *node, double x, double w) {
+                if (w < 1.0)
+                    return;
+                const int level = node->depth - focus_->depth;
+                const int y = height() - 10 - (level + 1) * rowHeight;
+                if (y + rowHeight >= 4 && y < height()) {
+                    const QRectF box(x, y, qMax(1.0, w), rowHeight - 1);
+                    const bool matched = !filter_.isEmpty() && node->name.toLower().contains(filter_);
+                    painter.fillRect(box, frameColor(node->name, matched));
+                    painter.setPen(QColor(255, 255, 255, 190));
+                    painter.drawRect(box);
+                    if (w > 34.0) {
+                        painter.setPen(QColor(20, 24, 31));
+                        const QString elided = fontMetrics().elidedText(node->name, Qt::ElideRight, int(w) - 8);
+                        painter.drawText(box.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, elided);
+                    }
+                    rects_.push_back({box, node});
+                }
+                QVector<Node *> sorted;
+                sorted.reserve(node->children.size());
+                for (const auto &c : node->children)
+                    sorted.push_back(c.get());
+                std::sort(sorted.begin(), sorted.end(), [](const Node *a, const Node *b) {
+                    return a->name < b->name;
+                });
+                double cx = x;
+                for (Node *child : sorted) {
+                    const double cw = (double(child->value) / double(baseValue)) * availWidth;
+                    drawNode(child, cx, cw);
+                    cx += cw;
+                }
+            };
+        drawNode(focus_, 8.0, double(availWidth));
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const QPointF localPos = event->position();
+#else
+            const QPointF localPos = event->localPos();
+#endif
+            for (auto it = rects_.crbegin(); it != rects_.crend(); ++it) {
+                if (it->rect.contains(localPos)) {
+                    focus_ = it->node;
+                    update();
+                    return;
+                }
+            }
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const QPointF localPos = event->position();
+        const QPoint globalPos = event->globalPosition().toPoint();
+#else
+        const QPointF localPos = event->localPos();
+        const QPoint globalPos = event->globalPos();
+#endif
+        for (auto it = rects_.crbegin(); it != rects_.crend(); ++it) {
+            if (it->rect.contains(localPos)) {
+                const double pct = root_ && root_->value > 0
+                    ? (100.0 * double(it->node->value) / double(root_->value))
+                    : 0.0;
+                QToolTip::showText(globalPos,
+                    QStringLiteral("%1\n采样: %2 (%3%)")
+                        .arg(it->node->name)
+                        .arg(it->node->value)
+                        .arg(QString::number(pct, 'f', 2)),
+                    this);
+                return;
+            }
+        }
+        QToolTip::hideText();
+        QWidget::mouseMoveEvent(event);
+    }
+
+private:
+    struct Node {
+        QString name;
+        qint64 value = 0;
+        int depth = 0;
+        QVector<std::shared_ptr<Node>> children;
+    };
+    struct HitRect {
+        QRectF rect;
+        Node *node = nullptr;
+    };
+    std::shared_ptr<Node> root_;
+    Node *focus_ = nullptr;
+    QString filter_;
+    QVector<HitRect> rects_;
+};
+
+MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
+                                         CleanupAction clearInactiveResults,
+                                         CleanupAction clearMetadataCache,
+                                         QWidget *parent)
+    : QDialog(parent),
+      collectWorkspace_(std::move(collectWorkspace)),
+      clearInactiveResults_(std::move(clearInactiveResults)),
+      clearMetadataCache_(std::move(clearMetadataCache)) {
+    setObjectName("memoryMonitorDialog");
+    setWindowTitle("内存监控与性能诊断");
+    resize(920, 660);
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(14, 12, 14, 12);
+    root->setSpacing(10);
+
+    tabs_ = new QTabWidget(this);
+    tabs_->setObjectName("memoryMonitorTabs");
+    root->addWidget(tabs_, 1);
+
+    // Tab 1: Memory overview
+    auto *overviewPage = new QWidget(tabs_);
+    auto *overviewLayout = new QVBoxLayout(overviewPage);
+    overviewLayout->setContentsMargins(10, 10, 10, 10);
+    overviewLayout->setSpacing(10);
+
+    auto *cardsRow = new QHBoxLayout;
+    cardsRow->setSpacing(10);
+    auto *processBox = new QGroupBox("Quesail 主进程", overviewPage);
+    auto *processBoxLayout = new QVBoxLayout(processBox);
+    processSummary_ = new QLabel(processBox);
+    processSummary_->setObjectName("quesailProcessMemoryLabel");
+    processSummary_->setTextFormat(Qt::PlainText);
+    processSummary_->setWordWrap(true);
+    processSummary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    processBoxLayout->addWidget(processSummary_);
+    cardsRow->addWidget(processBox, 1);
+
+    auto *jreBox = new QGroupBox("JRE / JDBC 桥接进程", overviewPage);
+    auto *jreBoxLayout = new QVBoxLayout(jreBox);
+    jreSummary_ = new QLabel(jreBox);
+    jreSummary_->setObjectName("jreProcessMemoryLabel");
+    jreSummary_->setTextFormat(Qt::PlainText);
+    jreSummary_->setWordWrap(true);
+    jreSummary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    jreBoxLayout->addWidget(jreSummary_);
+    cardsRow->addWidget(jreBox, 1);
+    overviewLayout->addLayout(cardsRow);
+
+    breakdownTable_ = new QTableWidget(0, 4, overviewPage);
+    breakdownTable_->setObjectName("memoryBreakdownTable");
+    breakdownTable_->setHorizontalHeaderLabels({"组件 / 模块", "说明", "对象 / 行数", "估算占用"});
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    breakdownTable_->verticalHeader()->setVisible(false);
+    breakdownTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    breakdownTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    breakdownTable_->setAlternatingRowColors(true);
+    overviewLayout->addWidget(breakdownTable_, 1);
+
+    auto *actionRow = new QHBoxLayout;
+    refreshButton_ = new quesail::ui::Button("刷新", "refreshMemoryMonitorButton");
+    autoRefreshCheck_ = new quesail::ui::CheckBox("自动刷新");
+    autoRefreshCheck_->setObjectName("autoRefreshMemoryCheck");
+    releaseResultsButton_ = new quesail::ui::Button("释放非活动查询结果", "releaseQueryResultsButton");
+    clearMetadataButton_ = new quesail::ui::Button("清理元数据缓存", "clearMetadataCacheButton");
+    triggerGcButton_ = new quesail::ui::Button("触发 JRE GC", "triggerJdbcGcButton");
+    releaseHeapButton_ = new quesail::ui::Button("释放闲置堆内存", "releaseHeapMemoryButton");
+    actionRow->addWidget(refreshButton_);
+    actionRow->addWidget(autoRefreshCheck_);
+    actionRow->addStretch();
+    actionRow->addWidget(releaseResultsButton_);
+    actionRow->addWidget(clearMetadataButton_);
+    actionRow->addWidget(triggerGcButton_);
+    actionRow->addWidget(releaseHeapButton_);
+    overviewLayout->addLayout(actionRow);
+
+    statusLabel_ = new QLabel(overviewPage);
+    statusLabel_->setObjectName("memoryMonitorStatusLabel");
+    statusLabel_->setTextFormat(Qt::PlainText);
+    overviewLayout->addWidget(statusLabel_);
+    tabs_->addTab(overviewPage, "内存总览");
+
+    // Tab 2: Flame graph profiling
+    auto *flamePage = new QWidget(tabs_);
+    auto *flameLayout = new QVBoxLayout(flamePage);
+    flameLayout->setContentsMargins(10, 10, 10, 10);
+    flameLayout->setSpacing(8);
+
+    auto *flameControls = new QHBoxLayout;
+    flameControls->addWidget(new QLabel("采样目标:", flamePage));
+    profileTarget_ = new quesail::ui::Select(flamePage);
+    profileTarget_->setObjectName("flameProfileTarget");
+    flameControls->addWidget(profileTarget_);
+
+    flameControls->addWidget(new QLabel("采样时长:", flamePage));
+    profileDuration_ = new quesail::ui::Select(flamePage);
+    profileDuration_->setObjectName("flameProfileDuration");
+    profileDuration_->addItem("3 秒", 3);
+    profileDuration_->addItem("5 秒", 5);
+    profileDuration_->addItem("10 秒", 10);
+    profileDuration_->setCurrentIndex(1);
+    flameControls->addWidget(profileDuration_);
+
+    startProfileButton_ = new quesail::ui::Button("开始采样", "startFlameProfileButton");
+    resetZoomButton_ = new quesail::ui::Button("重置缩放", "resetFlameZoomButton");
+    flameSearch_ = new quesail::ui::TextInput("过滤函数或模块名称", flamePage);
+    flameSearch_->setObjectName("flameSearchInput");
+    exportHtmlButton_ = new quesail::ui::Button("导出火焰图 HTML", "exportFlameHtmlButton");
+    exportFoldedButton_ = new quesail::ui::Button("导出折叠栈", "exportFoldedStacksButton");
+    exportHtmlButton_->setEnabled(false);
+    exportFoldedButton_->setEnabled(false);
+
+    flameControls->addWidget(startProfileButton_);
+    flameControls->addWidget(resetZoomButton_);
+    flameControls->addWidget(flameSearch_, 1);
+    flameControls->addWidget(exportHtmlButton_);
+    flameControls->addWidget(exportFoldedButton_);
+    flameLayout->addLayout(flameControls);
+
+    auto *flameSplitter = new QSplitter(Qt::Vertical, flamePage);
+    flameGraph_ = new FlameGraphWidget(flameSplitter);
+    flameSplitter->addWidget(flameGraph_);
+
+    hotFramesTable_ = new QTableWidget(0, 4, flameSplitter);
+    hotFramesTable_->setObjectName("flameHotFramesTable");
+    hotFramesTable_->setHorizontalHeaderLabels({"热点函数 / 栈帧", "自身采样", "总采样", "占比"});
+    hotFramesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    hotFramesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    hotFramesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    hotFramesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    hotFramesTable_->verticalHeader()->setVisible(false);
+    hotFramesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    hotFramesTable_->setAlternatingRowColors(true);
+    flameSplitter->addWidget(hotFramesTable_);
+    flameSplitter->setStretchFactor(0, 3);
+    flameSplitter->setStretchFactor(1, 2);
+    flameLayout->addWidget(flameSplitter, 1);
+
+    profileStatus_ = new QLabel("提示：点击火焰图矩形可放大对应调用子树，悬停查看采样数和百分比。", flamePage);
+    profileStatus_->setObjectName("flameProfileStatus");
+    profileStatus_->setTextFormat(Qt::PlainText);
+    flameLayout->addWidget(profileStatus_);
+    tabs_->addTab(flamePage, "火焰图采样");
+
+    // Tab 3: Developer & leak diagnostics
+    auto *devPage = new QWidget(tabs_);
+    auto *devLayout = new QVBoxLayout(devPage);
+    devLayout->setContentsMargins(10, 10, 10, 10);
+    devLayout->setSpacing(8);
+    diagnosticsGuide_ = new QPlainTextEdit(devPage);
+    diagnosticsGuide_->setObjectName("diagnosticsGuideText");
+    diagnosticsGuide_->setReadOnly(true);
+    devLayout->addWidget(diagnosticsGuide_, 1);
+
+    auto *devActions = new QHBoxLayout;
+    copyCommandsButton_ = new quesail::ui::Button("复制排查命令", "copyDiagnosticsCommandsButton");
+    devActions->addStretch();
+    devActions->addWidget(copyCommandsButton_);
+    devLayout->addLayout(devActions);
+    tabs_->addTab(devPage, "开发与泄漏排查");
+
+    auto *footer = new QHBoxLayout;
+    footer->addStretch();
+    auto *closeButton = new quesail::ui::Button("关闭", "closeMemoryMonitorButton");
+    footer->addWidget(closeButton);
+    root->addLayout(footer);
+
+    autoRefreshTimer_ = new QTimer(this);
+    autoRefreshTimer_->setInterval(2000);
+    connect(autoRefreshTimer_, &QTimer::timeout, this, &MemoryMonitorDialog::refreshOverview);
+    connect(autoRefreshCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (enabled) {
+            autoRefreshTimer_->start();
+            refreshOverview();
+        } else {
+            autoRefreshTimer_->stop();
+        }
+    });
+
+    connect(refreshButton_, &QToolButton::clicked, this, &MemoryMonitorDialog::refreshOverview);
+    connect(releaseResultsButton_, &QToolButton::clicked, this, [this] {
+        if (clearInactiveResults_)
+            statusLabel_->setText(clearInactiveResults_());
+        refreshOverview();
+    });
+    connect(clearMetadataButton_, &QToolButton::clicked, this, [this] {
+        if (clearMetadataCache_)
+            statusLabel_->setText(clearMetadataCache_());
+        refreshOverview();
+    });
+    connect(triggerGcButton_, &QToolButton::clicked, this, [this] {
+        startBackgroundJdbcInspection(true);
+    });
+    connect(releaseHeapButton_, &QToolButton::clicked, this, [this] {
+        quesail::releaseUnusedProcessMemory();
+        statusLabel_->setText(QStringLiteral("已请求系统释放闲置堆内存页"));
+        refreshOverview();
+    });
+
+    connect(startProfileButton_, &QToolButton::clicked, this, &MemoryMonitorDialog::startCpuProfiling);
+    connect(resetZoomButton_, &QToolButton::clicked, flameGraph_, &FlameGraphWidget::resetZoom);
+    connect(flameSearch_, &QLineEdit::textChanged, flameGraph_, &FlameGraphWidget::setFilter);
+    connect(exportHtmlButton_, &QToolButton::clicked, this, &MemoryMonitorDialog::exportFlameGraphHtml);
+    connect(exportFoldedButton_, &QToolButton::clicked, this, &MemoryMonitorDialog::exportFoldedStacks);
+    connect(copyCommandsButton_, &QToolButton::clicked, this, [this] {
+        QApplication::clipboard()->setText(diagnosticsGuide_->toPlainText());
+        statusLabel_->setText(QStringLiteral("已复制开发排查命令与指南到剪贴板"));
+    });
+    connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+
+    updateTargetChoices({});
+    updateDiagnosticsGuide({});
+    refreshOverview();
+}
+
+MemoryMonitorDialog::~MemoryMonitorDialog() {
+    if (autoRefreshTimer_)
+        autoRefreshTimer_->stop();
+}
+
+void MemoryMonitorDialog::refreshOverview() {
+    const auto process = quesail::readProcessMemory();
+    const auto workspace = collectWorkspace_ ? collectWorkspace_() : WorkspaceMemorySnapshot{};
+    lastWorkspace_ = workspace;
+    applyOverview(process, workspace, lastBridges_);
+    startBackgroundJdbcInspection(false);
+}
+
+void MemoryMonitorDialog::startBackgroundJdbcInspection(bool triggerGc) {
+    if (jdbcInspecting_)
+        return;
+    jdbcInspecting_ = true;
+    if (triggerGc)
+        statusLabel_->setText(QStringLiteral("正在触发 JRE GC 并刷新内存统计"));
+
+    QPointer<MemoryMonitorDialog> self(this);
+    auto *worker = QThread::create([self, triggerGc] {
+        bool gcOk = false;
+        if (triggerGc)
+            gcOk = quesail::triggerJdbcBridgeGc();
+        auto bridges = quesail::inspectJdbcBridges();
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+            [self, triggerGc, gcOk, bridges = std::move(bridges)] {
+                if (!self)
+                    return;
+                self->jdbcInspecting_ = false;
+                self->lastBridges_ = bridges;
+                const auto process = quesail::readProcessMemory();
+                const auto workspace = self->collectWorkspace_ ? self->collectWorkspace_() : self->lastWorkspace_;
+                self->lastWorkspace_ = workspace;
+                self->applyOverview(process, workspace, bridges);
+                if (triggerGc) {
+                    self->statusLabel_->setText(gcOk
+                        ? QStringLiteral("已触发 JRE Full GC 并刷新 JVM 内存占用")
+                        : QStringLiteral("当前没有运行中的 JRE / JDBC 桥接进程"));
+                }
+            }, Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+}
+
+void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &process,
+                                        const WorkspaceMemorySnapshot &workspace,
+                                        const QVector<quesail::JdbcBridgeMemorySnapshot> &bridges) {
+    const QString instanceMode = workspace.primaryInstance ? QStringLiteral("主实例") : QStringLiteral("独立副实例");
+    processSummary_->setText(QStringLiteral(
+        "PID: %1 · %2（共 %3 个运行实例）\n"
+        "物理内存占用 (Footprint): %4\n"
+        "常驻内存 (RSS): %5 · 虚拟内存: %6\n"
+        "C++ 堆使用 / 已分配: %7 / %8\n"
+        "工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务")
+        .arg(process.pid)
+        .arg(instanceMode)
+        .arg(workspace.runningInstanceCount)
+        .arg(process.valid ? formatBytes(process.physicalBytes) : QStringLiteral("不可用"))
+        .arg(process.valid ? formatBytes(process.residentBytes) : QStringLiteral("不可用"))
+        .arg(process.valid && process.virtualBytes > 0 ? formatBytes(process.virtualBytes) : QStringLiteral("-"))
+        .arg(process.heapUsedBytes > 0 ? formatBytes(process.heapUsedBytes) : QStringLiteral("-"))
+        .arg(process.heapAllocatedBytes > 0 ? formatBytes(process.heapAllocatedBytes) : QStringLiteral("-"))
+        .arg(workspace.openTabs)
+        .arg(workspace.openConnections)
+        .arg(workspace.activeSessions)
+        .arg(workspace.activeTasks));
+
+    if (bridges.isEmpty()) {
+        jreSummary_->setText(QStringLiteral(
+            "状态: 未启动（未打开 JDBC 连接时按需启动，空闲 60 秒后自动退出）\n"
+            "共享模式: %1")
+            .arg(quesail::jdbcSharedDirectory().isEmpty() ? QStringLiteral("未启用") : QStringLiteral("已启用（同工作区多实例共享一个 JVM）")));
+    } else {
+        QStringList blocks;
+        for (const auto &b : bridges) {
+            blocks << QStringLiteral(
+                "PID: %1 · %2 · Java %3 · 运行 %4\n"
+                "OS 物理 / RSS: %5 / %6 · 线程数: %7\n"
+                "JVM Heap 已用 / 已提交 / 上限: %8 / %9 / %10\n"
+                "JVM Non-Heap 已用 / 已提交: %11 / %12\n"
+                "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15")
+                .arg(b.pid)
+                .arg(b.label)
+                .arg(b.javaVersion.isEmpty() ? QStringLiteral("-") : b.javaVersion)
+                .arg(formatUptime(b.uptimeMs))
+                .arg(b.osPhysicalBytes > 0 ? formatBytes(b.osPhysicalBytes) : QStringLiteral("-"))
+                .arg(b.osResidentBytes > 0 ? formatBytes(b.osResidentBytes) : QStringLiteral("-"))
+                .arg(b.threadCount)
+                .arg(formatBytes(b.heapUsedBytes))
+                .arg(formatBytes(b.heapCommittedBytes))
+                .arg(formatBytes(b.heapMaxBytes))
+                .arg(formatBytes(b.nonHeapUsedBytes))
+                .arg(formatBytes(b.nonHeapCommittedBytes))
+                .arg(b.activeClients)
+                .arg(b.activeSessions)
+                .arg(b.loadedDrivers.isEmpty() ? QStringLiteral("尚未加载") : b.loadedDrivers.join(QStringLiteral(", ")));
+        }
+        jreSummary_->setText(blocks.join(QStringLiteral("\n---\n")));
+    }
+
+    QVector<MemoryBreakdownRow> rows = workspace.rows;
+    for (const auto &b : bridges) {
+        for (const auto &pool : b.pools) {
+            rows.push_back({
+                QStringLiteral("JRE %1 内存池（PID %2）").arg(pool.heap ? QStringLiteral("Heap") : QStringLiteral("Non-Heap")).arg(b.pid),
+                pool.name + QStringLiteral("（已提交 %1 / 上限 %2）").arg(formatBytes(pool.committedBytes), formatBytes(pool.maxBytes)),
+                pool.usedBytes,
+                0
+            });
+        }
+        for (const auto &gc : b.collectors) {
+            rows.push_back({
+                QStringLiteral("JRE GC（PID %1）").arg(b.pid),
+                QStringLiteral("%1 · 累计 %2 次 · 耗时 %3 ms").arg(gc.name).arg(gc.count).arg(gc.timeMs),
+                0,
+                gc.count
+            });
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const MemoryBreakdownRow &a, const MemoryBreakdownRow &b) {
+        if (a.bytes != b.bytes)
+            return a.bytes > b.bytes;
+        return a.itemCount > b.itemCount;
+    });
+
+    breakdownTable_->setRowCount(rows.size());
+    for (int i = 0; i < rows.size(); ++i) {
+        const auto &row = rows.at(i);
+        breakdownTable_->setItem(i, 0, new QTableWidgetItem(row.category));
+        breakdownTable_->setItem(i, 1, new QTableWidgetItem(row.detail));
+        breakdownTable_->setItem(i, 2, new QTableWidgetItem(row.itemCount > 0 ? QString::number(row.itemCount) : QStringLiteral("-")));
+        breakdownTable_->setItem(i, 3, new QTableWidgetItem(row.bytes > 0 ? formatBytes(row.bytes) : QStringLiteral("-")));
+    }
+
+    updateTargetChoices(bridges);
+    updateDiagnosticsGuide(bridges);
+    statusLabel_->setText(QStringLiteral("最近刷新: %1 · 已统计对象缓存: %2")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")),
+             formatBytes(workspace.totalTrackedBytes)));
+}
+
+void MemoryMonitorDialog::updateTargetChoices(const QVector<quesail::JdbcBridgeMemorySnapshot> &bridges) {
+    const qint64 selected = profileTarget_->currentData().toLongLong();
+    profileTarget_->clear();
+    const qint64 selfPid = QCoreApplication::applicationPid();
+    profileTarget_->addItem(QStringLiteral("Quesail 主进程 (PID %1)").arg(selfPid), selfPid);
+    for (const auto &b : bridges) {
+        if (b.pid > 0)
+            profileTarget_->addItem(QStringLiteral("%1 (PID %2)").arg(b.label).arg(b.pid), b.pid);
+    }
+    const int idx = profileTarget_->findData(selected);
+    if (idx >= 0)
+        profileTarget_->setCurrentIndex(idx);
+}
+
+void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBridgeMemorySnapshot> &bridges) {
+    const qint64 selfPid = QCoreApplication::applicationPid();
+    const qint64 jrePid = bridges.isEmpty() ? 0 : bridges.first().pid;
+    const QString dataDir = lastWorkspace_.dataDirectory.isEmpty() ? QStringLiteral("<data-dir>") : lastWorkspace_.dataDirectory;
+
+    QString text = QStringLiteral(
+        "当前运行信息\n"
+        "- Quesail PID: %1\n"
+        "- JRE / JDBC PID: %2\n"
+        "- 共享工作区目录: %3\n"
+        "- 完整跨平台指南: docs/profiling-and-memory-diagnostics.md\n\n")
+        .arg(selfPid)
+        .arg(jrePid > 0 ? QString::number(jrePid) : QStringLiteral("未启动"))
+        .arg(dataDir);
+
+#if defined(Q_OS_MACOS)
+    text += QStringLiteral(
+        "1. 开发 / 测试环境火焰图采集（macOS sample + SVG/HTML）\n"
+        "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
+        "  xcrun xctrace record --template 'Time Profiler' --attach %1 --time-limit 10s --output quesail.trace\n\n"
+        "2. 运行中进程内存分布与泄漏检查（macOS）\n"
+        "  ./scripts/check-memory-leaks.sh --pid %1\n"
+        "  footprint %1\n"
+        "  vmmap --summary %1\n"
+        "  leaks %1\n\n"
+        "3. 测试用例内存泄漏扫描（MallocStackLogging + leaks）\n"
+        "  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
+        "  QT_QPA_PLATFORM=offscreen MallocStackLogging=1 leaks --atExit -- ./build/quesail-ui-tests\n\n"
+        "4. AddressSanitizer / LeakSanitizer 构建（捕获越界与 C++ 堆泄漏）\n"
+        "  ./scripts/check-memory-leaks.sh --asan-build\n")
+        .arg(selfPid);
+#elif defined(Q_OS_LINUX)
+    text += QStringLiteral(
+        "1. 开发 / 测试环境火焰图采集（Linux perf + SVG/HTML）\n"
+        "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
+        "  perf record -F 99 -g -p %1 -- sleep 10 && perf script > quesail.perf\n\n"
+        "2. 运行中进程内存分布检查（Linux /proc）\n"
+        "  ./scripts/check-memory-leaks.sh --pid %1\n"
+        "  cat /proc/%1/smaps_rollup\n"
+        "  pmap -x %1 | tail -n 15\n\n"
+        "3. 测试用例内存泄漏扫描（Valgrind / ASan+LSan）\n"
+        "  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
+        "  valgrind --leak-check=full --show-leak-kinds=definite,possible ./build/quesail-tests\n\n"
+        "4. AddressSanitizer / LeakSanitizer 构建\n"
+        "  ./scripts/check-memory-leaks.sh --asan-build\n"
+        "  ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure\n")
+        .arg(selfPid);
+#elif defined(Q_OS_WIN)
+    text += QStringLiteral(
+        "1. Windows 进程诊断与 CPU 追踪脚本\n"
+        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1\n"
+        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1 -ProfileSeconds 10\n\n"
+        "2. Windows 原生性能与堆分析\n"
+        "  wpr -start CPU && timeout /t 10 && wpr -stop quesail.etl\n"
+        "  Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n"
+        "3. C++ 内存清理与 ASan 构建提示\n"
+        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -AsanGuide\n")
+        .arg(selfPid);
+#endif
+
+    if (jrePid > 0) {
+        text += QStringLiteral(
+            "\nJRE / JDBC 进程内存与线程排查\n"
+            "  jcmd %1 GC.heap_info\n"
+            "  jcmd %1 Thread.print\n"
+            "  jcmd %1 VM.native_memory summary\n")
+            .arg(jrePid);
+#if !defined(Q_OS_WIN)
+        text += QStringLiteral("  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n").arg(jrePid);
+#endif
+    }
+    if (diagnosticsGuide_->toPlainText() != text)
+        diagnosticsGuide_->setPlainText(text);
+}
+
+void MemoryMonitorDialog::startCpuProfiling() {
+    if (profiling_)
+        return;
+    profiling_ = true;
+    const qint64 pid = profileTarget_->currentData().toLongLong();
+    const int duration = profileDuration_->currentData().toInt();
+    startProfileButton_->setEnabled(false);
+    profileStatus_->setText(QStringLiteral("正在对 PID %1 采样 %2 秒，请稍候").arg(pid).arg(duration));
+
+    QPointer<MemoryMonitorDialog> self(this);
+    auto *worker = QThread::create([self, pid, duration] {
+        auto result = quesail::captureProcessCpuProfile(pid, duration);
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+            [self, result = std::move(result)] {
+                if (!self)
+                    return;
+                self->applyProfileResult(result);
+            }, Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+}
+
+void MemoryMonitorDialog::applyProfileResult(const quesail::StackProfileResult &result) {
+    profiling_ = false;
+    startProfileButton_->setEnabled(true);
+    lastProfile_ = result;
+    if (!result.error.isEmpty()) {
+        profileStatus_->setText(result.error);
+        return;
+    }
+    flameGraph_->setStacks(result.stacks);
+    const int count = qMin<int>(200, result.hotFrames.size());
+    hotFramesTable_->setRowCount(count);
+    const double total = qMax<double>(1.0, double(result.totalSamples));
+    for (int i = 0; i < count; ++i) {
+        const auto &item = result.hotFrames.at(i);
+        hotFramesTable_->setItem(i, 0, new QTableWidgetItem(item.frame));
+        hotFramesTable_->setItem(i, 1, new QTableWidgetItem(QString::number(item.selfSamples)));
+        hotFramesTable_->setItem(i, 2, new QTableWidgetItem(QString::number(item.totalSamples)));
+        hotFramesTable_->setItem(i, 3, new QTableWidgetItem(
+            QStringLiteral("%1%").arg(QString::number(100.0 * double(item.totalSamples) / total, 'f', 2))));
+    }
+    const bool hasStacks = !result.stacks.isEmpty();
+    exportHtmlButton_->setEnabled(hasStacks);
+    exportFoldedButton_->setEnabled(hasStacks);
+    profileStatus_->setText(QStringLiteral("采样完成：共 %1 个样本，%2 条折叠调用栈")
+        .arg(result.totalSamples)
+        .arg(result.stacks.size()));
+}
+
+void MemoryMonitorDialog::exportFlameGraphHtml() {
+    if (lastProfile_.stacks.isEmpty())
+        return;
+    const QString path = QFileDialog::getSaveFileName(this, "导出火焰图 HTML",
+        QStringLiteral("quesail-flamegraph.html"), QStringLiteral("HTML 文件 (*.html)"));
+    if (path.isEmpty())
+        return;
+    const QString html = quesail::buildFlameGraphHtml(lastProfile_.stacks, QStringLiteral("Quesail 火焰图"));
+    QSaveFile file(path);
+    const auto bytes = html.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        profileStatus_->setText(QStringLiteral("导出火焰图失败: %1").arg(file.errorString()));
+        return;
+    }
+    profileStatus_->setText(QStringLiteral("已导出火焰图 HTML: %1").arg(path));
+}
+
+void MemoryMonitorDialog::exportFoldedStacks() {
+    if (lastProfile_.stacks.isEmpty())
+        return;
+    const QString path = QFileDialog::getSaveFileName(this, "导出折叠栈",
+        QStringLiteral("quesail-stacks.folded"), QStringLiteral("Folded Stacks (*.folded *.txt)"));
+    if (path.isEmpty())
+        return;
+    const QString folded = quesail::formatFoldedStacks(lastProfile_.stacks);
+    QSaveFile file(path);
+    const auto bytes = folded.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        profileStatus_->setText(QStringLiteral("导出折叠栈失败: %1").arg(file.errorString()));
+        return;
+    }
+    profileStatus_->setText(QStringLiteral("已导出折叠栈: %1").arg(path));
+}

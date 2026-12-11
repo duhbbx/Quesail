@@ -6,7 +6,9 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/memory_diagnostics.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/version.hpp"
 #include "startup_timing.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -39,12 +41,16 @@ int main(int argc, char **argv) {
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");
     app.setApplicationDisplayName("Quesail");
-    app.setApplicationVersion(QUESAIL_VERSION);
+    app.setApplicationVersion(quesail::versionString());
 
-    // 设置应用的icon
-    const QIcon applicationIcon(QStringLiteral(":/branding/quesail.png"));
-    if (!applicationIcon.isNull())
+    // 设置多尺寸应用 icon（适配 Kylin/UKUI/X11 任务栏与窗口标题栏）
+    QIcon applicationIcon;
+    const QPixmap baseIcon(QStringLiteral(":/branding/quesail.png"));
+    if (!baseIcon.isNull()) {
+        for (const int sz : {16, 24, 32, 48, 64, 128, 256})
+            applicationIcon.addPixmap(baseIcon.scaled(sz, sz, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         app.setWindowIcon(applicationIcon);
+    }
 
 // 在 Linux 系统上，告诉窗口系统（尤其是 Wayland）你的应用程序对应的是哪个桌面入口文件（.desktop 文件），
 // 从而让任务栏、程序坞等能正确显示应用图标和关联窗口。
@@ -103,13 +109,10 @@ int main(int argc, char **argv) {
                           : quesail::defaultWorkspaceDirectory();
 
     QDir().mkpath(data);
-    QLockFile workspaceLock(QDir(data).filePath("harbor.lock"));
-    workspaceLock.setStaleLockTime(0);
-    if (!workspaceLock.tryLock()) {
-        quesail::ui::MessageDialog::information(
-            nullptr, "Quesail", "此工作区已在运行，请切换到现有窗口。");
-        return 1;
-    }
+    quesail::setJdbcSharedDirectory(data);
+    QLockFile initLock(QDir(data).filePath("workspace-init.lock"));
+    initLock.setStaleLockTime(10000);
+    initLock.tryLock(10000);
     try {
         quesail::migrateLocalWorkspace(data);
         quesail::removeRetiredDemo(data);
@@ -118,7 +121,20 @@ int main(int argc, char **argv) {
                                             QString::fromUtf8(error.what()));
         return 1;
     }
-    if (!parser.isSet("data-dir")) {
+    initLock.unlock();
+
+    QLockFile workspaceLock(QDir(data).filePath("harbor.lock"));
+    workspaceLock.setStaleLockTime(0);
+    const bool primaryInstance = workspaceLock.tryLock();
+
+    const QString instancesDir = QDir(data).filePath("instances");
+    QDir().mkpath(instancesDir);
+    QLockFile instanceLock(QDir(instancesDir).filePath(
+        QStringLiteral("instance-%1.lock").arg(QCoreApplication::applicationPid())));
+    instanceLock.setStaleLockTime(0);
+    instanceLock.tryLock();
+
+    if (primaryInstance && !parser.isSet("data-dir")) {
         QSettings settings;
         const auto migrated = QStringLiteral("branding/preferences-migrated");
         if (!settings.value(migrated, false).toBool()) {
@@ -136,51 +152,53 @@ int main(int argc, char **argv) {
     const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
     OperationMonitor operations(data);
 
-    MainWindow window(data, nullptr, &startup, autoConnectOnStartup);
+    MainWindow window(data, nullptr, &startup, autoConnectOnStartup, primaryInstance);
 
     QLocalServer agentBridge;
-    agentBridge.setSocketOptions(QLocalServer::UserAccessOption);
-    const auto agentEndpoint =
-        quesail::agentDesktopServerName(quesail::localStorePath(data));
-    if (!agentBridge.listen(agentEndpoint)) {
-        QLocalServer::removeServer(agentEndpoint);
-        agentBridge.listen(agentEndpoint);
-    }
-    QObject::connect(&agentBridge, &QLocalServer::newConnection, &window, [&] {
-        while (agentBridge.hasPendingConnections()) {
-            auto *peer = agentBridge.nextPendingConnection();
-            peer->setReadBufferSize(96 * 1024);
-            QObject::connect(peer, &QLocalSocket::disconnected, peer,
-                             &QObject::deleteLater);
-            const auto process = [peer, &window] {
-                if (peer->bytesAvailable() >= 96 * 1024) {
-                    peer->abort();
-                    return;
-                }
-                if (!peer->canReadLine())
-                    return;
-                const auto request =
-                    QJsonDocument::fromJson(peer->readLine(96 * 1024)).object();
-                const auto action = request.value("action").toString();
-                const auto result =
-                    quesail::agentConnectionToolPermission(action) !=
-                            quesail::AgentPermission::Disabled
-                        ? window.runAgentConnectionAction(
-                              action, request.value("arguments").toObject())
-                        : QJsonObject{
-                              {"opened", window.openAgentTarget(request)}};
-                peer->write(
-                    QJsonDocument(result).toJson(QJsonDocument::Compact) +
-                    '\n');
-                peer->disconnectFromServer();
-            };
-            QObject::connect(peer, &QLocalSocket::readyRead, peer, process);
-            QTimer::singleShot(5000, peer,
-                               [peer] { peer->disconnectFromServer(); });
-            if (peer->canReadLine())
-                process();
+    if (primaryInstance) {
+        agentBridge.setSocketOptions(QLocalServer::UserAccessOption);
+        const auto agentEndpoint =
+            quesail::agentDesktopServerName(quesail::localStorePath(data));
+        if (!agentBridge.listen(agentEndpoint)) {
+            QLocalServer::removeServer(agentEndpoint);
+            agentBridge.listen(agentEndpoint);
         }
-    });
+        QObject::connect(&agentBridge, &QLocalServer::newConnection, &window, [&] {
+            while (agentBridge.hasPendingConnections()) {
+                auto *peer = agentBridge.nextPendingConnection();
+                peer->setReadBufferSize(96 * 1024);
+                QObject::connect(peer, &QLocalSocket::disconnected, peer,
+                                 &QObject::deleteLater);
+                const auto process = [peer, &window] {
+                    if (peer->bytesAvailable() >= 96 * 1024) {
+                        peer->abort();
+                        return;
+                    }
+                    if (!peer->canReadLine())
+                        return;
+                    const auto request =
+                        QJsonDocument::fromJson(peer->readLine(96 * 1024)).object();
+                    const auto action = request.value("action").toString();
+                    const auto result =
+                        quesail::agentConnectionToolPermission(action) !=
+                                quesail::AgentPermission::Disabled
+                            ? window.runAgentConnectionAction(
+                                  action, request.value("arguments").toObject())
+                            : QJsonObject{
+                                  {"opened", window.openAgentTarget(request)}};
+                    peer->write(
+                        QJsonDocument(result).toJson(QJsonDocument::Compact) +
+                        '\n');
+                    peer->disconnectFromServer();
+                };
+                QObject::connect(peer, &QLocalSocket::readyRead, peer, process);
+                QTimer::singleShot(5000, peer,
+                                   [peer] { peer->disconnectFromServer(); });
+                if (peer->canReadLine())
+                    process();
+            }
+        });
+    }
     startup.mark("window_ready_to_show");
     // 这是应用 main() 函数末尾的启动编排（startup orchestration）：展示主窗口、埋点启动耗时、触发启动后的后台任务，
     // 并且支持一个无头截图模式（--screenshot）用于自动化测试/文档生成
@@ -188,19 +206,19 @@ int main(int argc, char **argv) {
     // 退出时写启动数据 + 显示窗口
     // aboutToQuit 时兜底写一次 startup.write(data)：保证无论应用怎么退出，启动耗时数据都会落盘。
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &window,
-                     [&] { startup.write(data); });
+                     [&] {
+                         if (primaryInstance)
+                             startup.write(data);
+                     });
   
+    if (!applicationIcon.isNull())
+        window.setWindowIcon(applicationIcon);
     window.show();
     startup.mark("window_show_returned");
-    // 窗口显示 1.5 秒后再写一次 startup.write(data)。意义是：此时首帧渲染、初次布局、可能的异步初始化基本都完成了，
-    // 记录下的启动耗时数据比 show() 刚返回时更完整（比如首帧上屏时间）。
-    // 这里 &window 作为 receiver：窗口若在 1.5 秒内被销毁，定时器自动取消，避免悬空引用。
-    QTimer::singleShot(1500, &window, [&] { startup.write(data); });
+    if (primaryInstance)
+        QTimer::singleShot(1500, &window, [&] { startup.write(data); });
 
-    // 只有非截图模式才：scheduleUpdateCheck()：安排检查应用更新（网络请求）；
-    // 1 秒后启动 OperationMonitor（大概率是监控后台操作/任务进度，比如文件传输、同步等）。
-    // 用 parser.isSet("screenshot") 判断：截图模式是自动化场景，不需要联网更新、不需要后台监控，避免干扰截图结果和拖慢退出。
-    if (!parser.isSet("screenshot")) {
+    if (primaryInstance && !parser.isSet("screenshot")) {
         window.scheduleUpdateCheck();
         QTimer::singleShot(1000, &operations, &OperationMonitor::start);
     }

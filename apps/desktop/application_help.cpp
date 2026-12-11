@@ -1,7 +1,9 @@
 #include "application_help.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/version.hpp"
 #include "startup_timing.hpp"
 
 #include "message_dialog.hpp"
@@ -49,7 +51,7 @@ struct DesktopInfoField {
 std::array<DesktopInfoField, 4> desktopInfo() {
     auto version = QCoreApplication::applicationVersion();
     if (version.isEmpty())
-        version = QStringLiteral(QUESAIL_VERSION);
+        version = quesail::versionString();
     if (!version.startsWith('v'))
         version.prepend('v');
 
@@ -134,15 +136,17 @@ public:
     TimingLogDialog(QWidget *owner, bool operations, const QString &directory, std::function<QString()> readReport)
         : Dialog(owner), readReport_(std::move(readReport)), columns_(operations ? 4 : 3) {
         setObjectName(operations ? "operationLogDialog" : "startupLogDialog");
-        setWindowTitle(operations ? "运行耗时日志" : "启动日志");
+        const QString title = operations ? "运行耗时日志" : "启动日志";
+        const QString subtitle = operations
+            ? QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。").arg(quesail::operationLogThresholdMs)
+            : QString("记录应用启动各阶段耗时与初始化顺序。");
+        setWindowTitle(title);
         setAttribute(Qt::WA_DeleteOnClose);
-        resize(operations ? 840 : 720, 430);
+        resize(operations ? 840 : 720, 450);
 
-        auto *layout = new QVBoxLayout(this);
-        if (operations)
-            layout->addWidget(new QLabel(QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")
-                                             .arg(quesail::operationLogThresholdMs),
-                                         this));
+        namespace appearance = quesail::ui::databaseActionForm;
+        auto *layout = appearance::layout(*this, title, subtitle, "sliders-horizontal");
+        auto *panel = appearance::panel(layout, "databaseActionPanel", 1);
         text_ = new QPlainTextEdit(this);
         text_->setObjectName(operations ? "operationLogText" : "startupLogText");
         text_->setReadOnly(true);
@@ -153,20 +157,37 @@ public:
             font.setFamily("monospace");
         // Use the resolved platform font so the app's global font rule cannot
         // override the fixed pitch needed to align the report columns.
-        text_->setStyleSheet(QStringLiteral("font-family: \"%1\"; font-size: 13px;").arg(QFontInfo(font).family()));
-        layout->addWidget(text_, 1);
+        text_->setStyleSheet(QStringLiteral(
+            "QPlainTextEdit { font-family: \"%1\"; font-size: 13px; background: #fcfdff; "
+            "border: 1px solid #d5e0ec; border-radius: 6px; padding: 8px 10px; }").arg(QFontInfo(font).family()));
+        panel->addWidget(text_, 1);
 
-        auto *buttons = new QDialogButtonBox(this);
+        auto *footer = appearance::footerBar(layout);
         if (operations) {
-            auto *refreshButton = buttons->addButton("刷新", QDialogButtonBox::ActionRole);
+            auto *refreshButton = new quesail::ui::PushButton("刷新", this);
             refreshButton->setObjectName("refreshOperationLog");
+            refreshButton->setAutoDefault(false);
+            footer->addWidget(refreshButton);
             connect(refreshButton, &QPushButton::clicked, this, &TimingLogDialog::refresh);
         }
-        auto *copy = buttons->addButton("复制日志", QDialogButtonBox::ActionRole);
-        auto *folder = buttons->addButton("打开日志目录", QDialogButtonBox::ActionRole);
-        auto *close = buttons->addButton("关闭", QDialogButtonBox::RejectRole);
-        layout->addWidget(buttons);
-        connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(report_); });
+        auto *copy = new quesail::ui::PushButton("复制日志", this);
+        auto *folder = new quesail::ui::PushButton("打开日志目录", this);
+        auto *copied = appearance::message("已复制");
+        copied->hide();
+        auto *close = new quesail::ui::PushButton("关闭", this);
+        close->setProperty("primary", true);
+        close->setDefault(true);
+        for (auto *btn : {copy, folder, close})
+            btn->setAutoDefault(btn == close);
+        footer->addWidget(copy);
+        footer->addWidget(folder);
+        footer->addWidget(copied);
+        footer->addStretch();
+        footer->addWidget(close);
+        connect(copy, &QPushButton::clicked, this, [this, copied] {
+            QApplication::clipboard()->setText(report_);
+            copied->show();
+        });
         connect(folder, &QPushButton::clicked, this,
                 [directory] { QDesktopServices::openUrl(QUrl::fromLocalFile(directory)); });
         connect(close, &QPushButton::clicked, this, &QDialog::close);

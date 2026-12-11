@@ -1,10 +1,22 @@
 cmake_minimum_required(VERSION 3.24)
-project(Quesail VERSION 0.59.29 LANGUAGES C CXX)
+project(Quesail VERSION 0.59.38 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR quesail_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR quesail_next_patch "${PROJECT_VERSION_PATCH} % 100")
     message(FATAL_ERROR
         "Quesail patch versions use 0–99. Set VERSION to ${PROJECT_VERSION_MAJOR}.${quesail_next_minor}.${quesail_next_patch}.")
+endif()
+option(QUESAIL_USE_CCACHE "Use ccache or sccache compiler launcher when available" ON)
+if(QUESAIL_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE_C_COMPILER_LAUNCHER)
+    find_program(QUESAIL_COMPILER_LAUNCHER NAMES ccache sccache)
+    if(QUESAIL_COMPILER_LAUNCHER)
+        set(CMAKE_C_COMPILER_LAUNCHER "${QUESAIL_COMPILER_LAUNCHER}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${QUESAIL_COMPILER_LAUNCHER}")
+        if(APPLE)
+            set(CMAKE_OBJCXX_COMPILER_LAUNCHER "${QUESAIL_COMPILER_LAUNCHER}")
+        endif()
+        message(STATUS "Quesail: compiler cache=${QUESAIL_COMPILER_LAUNCHER}")
+    endif()
 endif()
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
@@ -88,7 +100,7 @@ else()
 endif()
 find_package(PkgConfig QUIET)
 add_library(quesail_core
-    src/core/mysql_accounts.cpp src/core/agent_access.cpp src/core/agent_sample.cpp src/core/agent_server_query.cpp src/core/agent_management.cpp src/core/agent_review.cpp src/core/agent_desktop.cpp src/core/agent_documents.cpp
+    src/core/mysql_accounts.cpp src/core/agent_access.cpp src/core/agent_sample.cpp src/core/agent_server_query.cpp src/core/agent_management.cpp src/core/agent_review.cpp src/core/agent_desktop.cpp src/core/agent_documents.cpp src/core/agent_commands.cpp src/core/agent_ssh.cpp
     include/quesail/ai_agent.hpp src/core/ai_agent.cpp
     include/quesail/ai_local_cli.hpp src/core/ai_local_cli.cpp
     include/quesail/ai_completion.hpp src/core/ai_completion.cpp src/core/ai_protocol.cpp src/core/ai_profiles.cpp src/core/ai_skills.cpp resources/agent/quesail_agent.qrc
@@ -97,7 +109,7 @@ add_library(quesail_core
     src/core/jdbc_catalog.cpp src/core/informix.cpp src/core/sundb.cpp src/core/oscar.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
     src/core/database.cpp src/core/manticore.cpp src/core/access.cpp src/core/dynamodb.cpp src/core/http_documents.cpp src/core/vector_service.cpp src/core/milvus.cpp src/core/qdrant.cpp src/core/weaviate.cpp src/core/chroma.cpp src/core/bigquery.cpp src/core/spanner.cpp src/core/neo4j.cpp src/core/nebula_design.cpp src/core/hana.cpp src/drivers/rabbitmq.cpp src/core/rabbitmq_commands.cpp src/drivers/http_json.cpp src/drivers/http_services.cpp src/drivers/timeseries_http.cpp src/drivers/remote_sqlite.cpp src/drivers/rqlite.cpp src/drivers/turso.cpp src/drivers/cloudflare_d1.cpp src/drivers/search_index.cpp src/drivers/solr.cpp src/drivers/meilisearch.cpp src/drivers/mqtt.cpp src/core/mqtt_commands.cpp src/drivers/etcd.cpp src/core/etcd_commands.cpp src/core/zookeeper_commands.cpp src/core/kafka_commands.cpp src/core/nats_commands.cpp src/core/consul_commands.cpp src/core/consul_acl.cpp src/core/nacos_commands.cpp src/core/nacos_accounts.cpp src/drivers/databend.cpp src/drivers/cnosdb.cpp src/drivers/bigquery.cpp src/drivers/nebula.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/sql_file_task.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/view_design.cpp src/core/sqlserver_indexed_views.cpp src/core/sqlserver_view_rename.cpp src/core/sqlserver_dependency_drop.cpp src/core/sqlserver_schema_export.cpp src/core/oracle_schema_export.cpp src/core/dameng_schema_export.cpp src/core/jdbc_routine_call.cpp src/core/postgres_routine.cpp src/core/postgres_materialized_view.cpp src/core/timescale_design.cpp src/core/pgwire_export.cpp src/core/cockroach_schema_export.cpp src/core/cockroach_materialized_view.cpp src/core/duckdb_schema_export.cpp src/core/firebird_schema_export.cpp src/core/db2_schema_export.cpp src/core/innodb_tablespace_transport.cpp src/core/cql_schema_export.cpp src/core/clickhouse_database_export.cpp src/core/clickhouse_table.cpp src/core/databend_table.cpp src/core/olap_workbench.cpp src/core/questdb.cpp src/core/tdengine.cpp src/core/iotdb.cpp src/core/cnosdb.cpp src/core/kwdb.cpp src/core/analytical_jdbc.cpp src/core/olap_routines.cpp src/core/snowflake_catalog.cpp src/core/databricks_catalog.cpp src/core/hive_catalog.cpp src/core/warehouse_data_edit.cpp src/core/spark_catalog.cpp src/core/impala_catalog.cpp src/core/kyuubi_backend.cpp src/core/kylin_catalog.cpp src/core/kylin_actions.cpp src/core/transwarp_catalog.cpp src/core/db2_materialized_query.cpp src/core/routine_design.cpp src/core/routine_backends.cpp src/core/expression_routines.cpp src/core/vendor_routines.cpp src/core/standard_routines.cpp src/core/databend_routines.cpp src/core/redshift_routines.cpp src/core/redshift_catalog.cpp src/core/vertica_routines.cpp src/core/teradata_source.cpp src/core/teradata_export.cpp src/core/exasol_routines.cpp src/core/exasol_export.cpp src/core/gbase_export.cpp src/core/phoenix_export.cpp src/core/mysql_trigger_design.cpp src/core/trigger_design.cpp src/core/mysql_event_design.cpp src/core/scheduled_jobs.cpp src/core/scheduled_jobs_vendor.cpp src/core/result_export.cpp src/core/result_filter.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/manual_jdbc_profiles.cpp src/core/native_wire_profiles.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/drivers/sqlite_ssh.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/query_data_source.cpp src/core/dolt_catalog.cpp src/core/dolt_database_export.cpp src/core/oceanbase_dump.cpp src/core/tdsql_table.cpp src/core/goldendb.cpp src/core/operation_timing.cpp src/core/database_tools.cpp src/core/database_search_metadata.cpp src/core/database_search_commands.cpp
     include/quesail/background_tasks.hpp src/core/background_tasks.cpp
-    src/core/table_actions.cpp src/core/bulk_tables.cpp src/core/data_generation.cpp src/core/generation_rules.cpp src/core/generation_regex.cpp src/core/namespace_design.cpp src/core/tablespaces.cpp src/core/table_design.cpp src/core/table_objects.cpp src/core/table_metadata.cpp src/core/table_metadata_vendors.cpp src/core/sqlite_table_rebuild.cpp src/core/sqlite_view_rename.cpp src/core/data_edit.cpp src/sql/lexer.cpp src/sql/script.cpp
+    src/core/table_actions.cpp src/core/bulk_tables.cpp src/core/data_generation.cpp src/core/generation_rules.cpp src/core/generation_regex.cpp src/core/namespace_design.cpp src/core/tablespaces.cpp src/core/extended_objects.cpp src/core/table_design.cpp src/core/table_objects.cpp src/core/table_metadata.cpp src/core/table_metadata_vendors.cpp src/core/sqlite_table_rebuild.cpp src/core/sqlite_view_rename.cpp src/core/data_edit.cpp src/core/version.cpp src/sql/lexer.cpp src/sql/script.cpp
     include/quesail/query_service.hpp)
 set_property(TARGET quesail_core PROPERTY AUTORCC ON)
 if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
@@ -105,7 +117,7 @@ if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
     set_property(TARGET quesail_core PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
 endif()
 target_include_directories(quesail_core PUBLIC include)
-target_compile_definitions(quesail_core PUBLIC QUESAIL_VERSION="${PROJECT_VERSION}")
+set_source_files_properties(src/core/version.cpp PROPERTIES COMPILE_DEFINITIONS "QUESAIL_VERSION=\"${PROJECT_VERSION}\"")
 target_link_libraries(quesail_core PUBLIC ${QUESAIL_QT}::Core ${QUESAIL_QT}::Network SQLite::SQLite3 PRIVATE quesail_sql_frontend)
 target_sources(quesail_core PRIVATE src/core/pulsar_commands.cpp src/drivers/pulsar_websocket.cpp src/drivers/rabbitmq_stomp.cpp src/drivers/artemis_stomp.cpp src/core/artemis_commands.cpp src/core/sqs_commands.cpp src/core/service_bus_commands.cpp src/core/pubsub_commands.cpp src/core/salesforce_commands.cpp)
 if(NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
@@ -116,7 +128,7 @@ if(NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
     endif()
 endif()
 target_sources(quesail_core PRIVATE src/core/iris_sources.cpp src/core/intersystems_atelier.cpp src/core/dremio.cpp src/core/h2_objects.cpp src/core/hsql_objects.cpp src/core/derby_objects.cpp src/core/ignite3_objects.cpp src/core/ignite3_accounts.cpp src/core/ignite2_objects.cpp)
-target_sources(quesail_core PRIVATE src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp)
+target_sources(quesail_core PRIVATE src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp)
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)
 option(QUESAIL_WITH_NEBULA "Build the NebulaGraph client when Go is available" ON)
@@ -167,18 +179,31 @@ endif()
 if(APPLE)
     target_link_libraries(quesail_core PRIVATE "-framework Security" "-framework CoreFoundation")
 elseif(WIN32)
-    target_link_libraries(quesail_core PRIVATE Advapi32 Crypt32 bcrypt)
+    target_link_libraries(quesail_core PRIVATE Advapi32 Crypt32 bcrypt Psapi)
 else()
     find_package(OpenSSL REQUIRED)
     target_link_libraries(quesail_core PRIVATE OpenSSL::Crypto)
 endif()
-if(PkgConfig_FOUND AND NOT CMAKE_CROSSCOMPILING)
-    pkg_check_modules(LIBSSH2 QUIET IMPORTED_TARGET libssh2)
+if(NOT CMAKE_CROSSCOMPILING)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBSSH2 QUIET IMPORTED_TARGET libssh2)
+    endif()
     if(LIBSSH2_FOUND)
         target_link_libraries(quesail_core PRIVATE PkgConfig::LIBSSH2)
         target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_SSH=1)
         if(WIN32)
             target_link_libraries(quesail_core PRIVATE Ws2_32)
+        endif()
+    else()
+        find_path(QUESAIL_SSH2_INCLUDE_DIR libssh2.h)
+        find_library(QUESAIL_SSH2_LIB NAMES ssh2 libssh2)
+        if(QUESAIL_SSH2_INCLUDE_DIR AND QUESAIL_SSH2_LIB)
+            target_include_directories(quesail_core PRIVATE ${QUESAIL_SSH2_INCLUDE_DIR})
+            target_link_libraries(quesail_core PRIVATE ${QUESAIL_SSH2_LIB})
+            target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_SSH=1)
+            if(WIN32)
+                target_link_libraries(quesail_core PRIVATE Ws2_32)
+            endif()
         endif()
     endif()
 endif()
@@ -189,7 +214,7 @@ if(QUESAIL_WITH_POSTGRES)
         target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_POSTGRES=1)
     endif()
 endif()
-if(QUESAIL_WITH_MYSQL AND PkgConfig_FOUND)
+if(QUESAIL_WITH_MYSQL)
     set(quesail_saved_pkg_path "$ENV{PKG_CONFIG_PATH}")
     if(QUESAIL_MYSQL_CLIENT_ROOT)
         if(NOT EXISTS "${QUESAIL_MYSQL_CLIENT_ROOT}/lib/pkgconfig/mysqlclient.pc")
@@ -201,40 +226,84 @@ if(QUESAIL_WITH_MYSQL AND PkgConfig_FOUND)
         unset(__pkg_config_checked_MYSQL CACHE)
         unset(pkgcfg_lib_MYSQL_mysqlclient CACHE)
     endif()
-    pkg_check_modules(MYSQL QUIET IMPORTED_TARGET mysqlclient)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(MYSQL QUIET IMPORTED_TARGET mysqlclient)
+        if(NOT MYSQL_FOUND AND NOT QUESAIL_MYSQL_CLIENT_ROOT)
+            pkg_check_modules(MYSQL QUIET IMPORTED_TARGET libmariadb)
+        endif()
+    endif()
     set(ENV{PKG_CONFIG_PATH} "${quesail_saved_pkg_path}")
     set(QUESAIL_LAST_MYSQL_CLIENT_ROOT "${QUESAIL_MYSQL_CLIENT_ROOT}" CACHE INTERNAL "Selected native MySQL SDK" FORCE)
+    set(quesail_mysql_link "")
+    set(quesail_mysql_inc "")
     if(MYSQL_FOUND)
-        # Some distributions expose MariaDB Connector/C as mysqlclient. The
-        # query adapter requires the Oracle client's nonblocking API.
-        include(CheckCXXSourceCompiles)
-        include(CMakePushCheckState)
-        cmake_push_check_state(RESET)
-        set(CMAKE_REQUIRED_LIBRARIES PkgConfig::MYSQL)
-        foreach(check QUESAIL_MYSQL_ASYNC_API QUESAIL_MYSQL_HAS_SNI)
-            unset(${check} CACHE)
-        endforeach()
-        check_cxx_source_compiles([=[
-            #include <mysql.h>
-            int main() {
-                MYSQL *mysql = nullptr;
-                return mysql_next_result_nonblocking(mysql);
-            }
-        ]=] QUESAIL_MYSQL_ASYNC_API)
-        if(QUESAIL_MYSQL_ASYNC_API)
-            check_cxx_source_compiles([=[
-                #include <mysql.h>
-                int main() { return MYSQL_OPT_TLS_SNI_SERVERNAME; }
-            ]=] QUESAIL_MYSQL_HAS_SNI)
-        else()
-            set(MYSQL_FOUND FALSE)
-            message(STATUS "Quesail: skipping mysqlclient without the MySQL nonblocking API")
+        set(quesail_mysql_link PkgConfig::MYSQL)
+    elseif(NOT QUESAIL_MYSQL_CLIENT_ROOT AND NOT CMAKE_CROSSCOMPILING)
+        find_path(QUESAIL_MYSQL_INCLUDE_DIR mysql.h PATH_SUFFIXES mysql mariadb)
+        find_library(QUESAIL_MYSQL_LIBRARY NAMES mysqlclient mariadb libmysqlclient libmariadb)
+        if(QUESAIL_MYSQL_INCLUDE_DIR AND QUESAIL_MYSQL_LIBRARY)
+            set(quesail_mysql_link "${QUESAIL_MYSQL_LIBRARY}")
+            set(quesail_mysql_inc "${QUESAIL_MYSQL_INCLUDE_DIR}")
+            set(MYSQL_FOUND TRUE)
         endif()
-        cmake_pop_check_state()
     endif()
     if(MYSQL_FOUND)
-        target_link_libraries(quesail_core PRIVATE PkgConfig::MYSQL)
+        set(quesail_mysql_probe_key "${QUESAIL_MYSQL_CLIENT_ROOT}|${quesail_mysql_link}|${quesail_mysql_inc}|${CMAKE_CXX_COMPILER}")
+        if(NOT "${QUESAIL_LAST_MYSQL_PROBE_KEY}" STREQUAL "${quesail_mysql_probe_key}")
+            include(CheckCXXSourceCompiles)
+            include(CMakePushCheckState)
+            cmake_push_check_state(RESET)
+            set(CMAKE_REQUIRED_LIBRARIES ${quesail_mysql_link})
+            if(quesail_mysql_inc)
+                set(CMAKE_REQUIRED_INCLUDES ${quesail_mysql_inc})
+            endif()
+            foreach(check QUESAIL_MYSQL_ASYNC_API QUESAIL_MYSQL_HAS_SSL_MODE QUESAIL_MYSQL_HAS_SSL_SESSION_DATA QUESAIL_MYSQL_HAS_SNI)
+                unset(${check} CACHE)
+            endforeach()
+            check_cxx_source_compiles([=[
+                #include <mysql.h>
+                int main() {
+                    MYSQL *mysql = nullptr;
+                    return mysql_next_result_nonblocking(mysql);
+                }
+            ]=] QUESAIL_MYSQL_ASYNC_API)
+            check_cxx_source_compiles([=[
+                #include <mysql.h>
+                int main() { return int(MYSQL_OPT_SSL_MODE) + int(SSL_MODE_VERIFY_IDENTITY); }
+            ]=] QUESAIL_MYSQL_HAS_SSL_MODE)
+            check_cxx_source_compiles([=[
+                #include <mysql.h>
+                int main() {
+                    MYSQL *mysql = nullptr;
+                    unsigned int length = 0;
+                    void *pem = mysql_get_ssl_session_data(mysql, 0, &length);
+                    mysql_free_ssl_session_data(mysql, pem);
+                    return 0;
+                }
+            ]=] QUESAIL_MYSQL_HAS_SSL_SESSION_DATA)
+            if(QUESAIL_MYSQL_ASYNC_API)
+                check_cxx_source_compiles([=[
+                    #include <mysql.h>
+                    int main() { return MYSQL_OPT_TLS_SNI_SERVERNAME; }
+                ]=] QUESAIL_MYSQL_HAS_SNI)
+            endif()
+            cmake_pop_check_state()
+            set(QUESAIL_LAST_MYSQL_PROBE_KEY "${quesail_mysql_probe_key}" CACHE INTERNAL "Last MySQL capability probe key" FORCE)
+        endif()
+        target_link_libraries(quesail_core PRIVATE ${quesail_mysql_link})
+        if(quesail_mysql_inc)
+            target_include_directories(quesail_core PRIVATE ${quesail_mysql_inc})
+        endif()
         target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_MYSQL=1)
+        if(QUESAIL_MYSQL_ASYNC_API)
+            target_compile_definitions(quesail_core PRIVATE QUESAIL_MYSQL_HAS_NONBLOCKING=1)
+        endif()
+        if(QUESAIL_MYSQL_HAS_SSL_MODE)
+            target_compile_definitions(quesail_core PRIVATE QUESAIL_MYSQL_HAS_SSL_MODE=1)
+        endif()
+        if(QUESAIL_MYSQL_HAS_SSL_SESSION_DATA)
+            target_compile_definitions(quesail_core PRIVATE QUESAIL_MYSQL_HAS_SSL_SESSION_DATA=1)
+        endif()
         if(QUESAIL_MYSQL_HAS_SNI)
             target_compile_definitions(quesail_core PRIVATE QUESAIL_MYSQL_HAS_SNI=1)
         endif()
@@ -294,16 +363,6 @@ if(MSVC)
 else()
     target_compile_options(quesail_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-set(quesail_desktop_sources
-    apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
-    apps/desktop/main.cpp apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp
-    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
-if(QUESAIL_HARMONYOS)
-    qt_add_executable(quesail MANUAL_FINALIZATION ${quesail_desktop_sources})
-else()
-    add_executable(quesail MACOSX_BUNDLE ${quesail_desktop_sources})
-endif()
-target_link_libraries(quesail PRIVATE quesail_core ${QUESAIL_QT}::Widgets)
 include(FetchContent)
 FetchContent_Declare(quesail_vterm
     URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
@@ -318,10 +377,42 @@ add_library(quesail_vterm STATIC
 target_include_directories(quesail_vterm PUBLIC "${quesail_vterm_SOURCE_DIR}/include")
 set_target_properties(quesail_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
     AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
-target_link_libraries(quesail PRIVATE quesail_vterm)
+find_package(ZLIB QUIET)
+set(quesail_er_sources apps/desktop/er_canvas.cpp apps/desktop/er_pane.cpp
+    apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/dictionary_wizard.cpp apps/desktop/er_controller.cpp)
+set(quesail_quick_entry_sources apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/mysql_event_dialog.cpp apps/desktop/scheduled_jobs_dialog.cpp apps/desktop/quick_backup.cpp apps/desktop/object_storage_pane.cpp apps/desktop/comm_pane.cpp apps/desktop/server_ops_pane.cpp)
+set(quesail_desktop_library_sources
+    apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
+    apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/dependency_graph_view.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp
+    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp apps/desktop/memory_monitor_dialog.cpp
+    apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp
+    ${quesail_er_sources} ${quesail_quick_entry_sources})
+add_library(quesail_desktop STATIC ${quesail_desktop_library_sources})
+target_include_directories(quesail_desktop PUBLIC apps/desktop)
+target_link_libraries(quesail_desktop PUBLIC quesail_core ${QUESAIL_QT}::Widgets quesail_vterm)
 if(TARGET quesail_hiredis)
-    add_dependencies(quesail quesail_hiredis)
+    add_dependencies(quesail_desktop quesail_hiredis)
 endif()
+if(TARGET ZLIB::ZLIB)
+    set_property(SOURCE apps/desktop/redis_value_formats.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_REDIS_ZLIB)
+    target_link_libraries(quesail_desktop PRIVATE ZLIB::ZLIB)
+endif()
+if(APPLE)
+    target_sources(quesail_desktop PRIVATE apps/desktop/context_menu_mac.mm)
+    target_link_libraries(quesail_desktop PUBLIC "-framework AppKit")
+endif()
+set(quesail_icon_resources
+    resources/connection/connection_icons.qrc
+    resources/database-icons/database_icons.qrc
+    resources/navigation-icons/navigation_icons.qrc
+    resources/action-icons/action_icons.qrc)
+set(quesail_desktop_sources apps/desktop/main.cpp)
+if(QUESAIL_HARMONYOS)
+    qt_add_executable(quesail MANUAL_FINALIZATION ${quesail_desktop_sources})
+else()
+    add_executable(quesail MACOSX_BUNDLE ${quesail_desktop_sources})
+endif()
+target_link_libraries(quesail PRIVATE quesail_desktop)
 if(APPLE)
     set(quesail_mac_icon resources/branding/quesail.icns)
     set_source_files_properties(${quesail_mac_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
@@ -330,18 +421,7 @@ if(APPLE)
 endif()
 # The runtime icon must exist on macOS too; an empty QIcon replaces the native
 # application icon with the generic process icon in system UI.
-find_package(ZLIB QUIET)
-if(TARGET ZLIB::ZLIB)
-    set_property(SOURCE apps/desktop/redis_value_formats.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_REDIS_ZLIB)
-    target_link_libraries(quesail PRIVATE ZLIB::ZLIB)
-endif()
-set(quesail_icon_resources
-    resources/connection/connection_icons.qrc
-    resources/database-icons/database_icons.qrc
-    resources/navigation-icons/navigation_icons.qrc
-    resources/action-icons/action_icons.qrc)
 target_sources(quesail PRIVATE resources/branding/quesail.qrc ${quesail_icon_resources})
-target_sources(quesail PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp)
 set_property(TARGET quesail PROPERTY AUTORCC ON)
 if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
     set_property(TARGET quesail PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
@@ -359,10 +439,6 @@ if(QUESAIL_WIN7 AND MINGW)
 elseif(QUESAIL_WIN7 AND MSVC)
     target_link_options(quesail PRIVATE "/SUBSYSTEM:WINDOWS,6.0${quesail_win_minor}")
 endif()
-set(quesail_er_sources apps/desktop/er_canvas.cpp apps/desktop/er_pane.cpp
-    apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/dictionary_wizard.cpp apps/desktop/er_controller.cpp)
-set(quesail_quick_entry_sources apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/mysql_event_dialog.cpp apps/desktop/scheduled_jobs_dialog.cpp apps/desktop/quick_backup.cpp)
-target_sources(quesail PRIVATE ${quesail_er_sources} ${quesail_quick_entry_sources})
 if(QUESAIL_HARMONYOS)
     math(EXPR quesail_hap_version_code
         "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 1000 + ${PROJECT_VERSION_PATCH}")
@@ -449,19 +525,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_dependencies(quesail-tests quesail-jdbc)
     endif()
     add_test(NAME quesail-core COMMAND quesail-tests)
-    add_executable(quesail-ui-tests tests/ui_test.cpp apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
-        apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
-    target_include_directories(quesail-ui-tests PRIVATE apps/desktop)
-    target_link_libraries(quesail-ui-tests PRIVATE quesail_core ${QUESAIL_QT}::Widgets ${QUESAIL_QT}::Test)
+    add_executable(quesail-ui-tests tests/ui_test.cpp resources/branding/quesail.qrc ${quesail_icon_resources})
+    target_link_libraries(quesail-ui-tests PRIVATE quesail_desktop ${QUESAIL_QT}::Test)
     if(QUESAIL_WITH_JDBC)
         add_dependencies(quesail-ui-tests quesail-jdbc)
     endif()
-    target_link_libraries(quesail-ui-tests PRIVATE quesail_vterm)
-    if(TARGET ZLIB::ZLIB)
-        target_link_libraries(quesail-ui-tests PRIVATE ZLIB::ZLIB)
-    endif()
-    target_sources(quesail-ui-tests PRIVATE resources/branding/quesail.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp
-        ${quesail_er_sources} ${quesail_quick_entry_sources} ${quesail_icon_resources})
     set_property(TARGET quesail-ui-tests PROPERTY AUTORCC ON)
     if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
         set_property(TARGET quesail-ui-tests PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
@@ -486,14 +554,12 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_test(NAME quesail-native-drivers COMMAND quesail-native-driver-tests)
     set_tests_properties(quesail-native-drivers PROPERTIES TIMEOUT 60)
     add_test(NAME quesail-ui COMMAND quesail-ui-tests)
-    add_executable(quesail-er-tests tests/er_model_test.cpp apps/desktop/er_canvas.cpp apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/export_paths.cpp apps/desktop/task_center.cpp)
-    target_sources(quesail-er-tests PRIVATE apps/desktop/message_dialog.cpp apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp resources/action-icons/action_icons.qrc)
+    add_executable(quesail-er-tests tests/er_model_test.cpp resources/action-icons/action_icons.qrc)
     set_property(TARGET quesail-er-tests PROPERTY AUTORCC ON)
     if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
         set_property(TARGET quesail-er-tests PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
     endif()
-    target_include_directories(quesail-er-tests PRIVATE apps/desktop)
-    target_link_libraries(quesail-er-tests PRIVATE quesail_core ${QUESAIL_QT}::Widgets ${QUESAIL_QT}::Test)
+    target_link_libraries(quesail-er-tests PRIVATE quesail_desktop ${QUESAIL_QT}::Test)
     add_test(NAME quesail-er-model COMMAND quesail-er-tests)
     set_tests_properties(quesail-ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(quesail-postgres-tests tests/postgres_test.cpp)
@@ -561,16 +627,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-qpa-plugins")
     include(CPack)
 endif()
-if(APPLE)
-    foreach(target quesail quesail-ui-tests)
-        if(TARGET ${target})
-            target_sources(${target} PRIVATE apps/desktop/context_menu_mac.mm)
-            target_link_libraries(${target} PRIVATE "-framework AppKit")
-        endif()
-    endforeach()
-endif()
 if(QUESAIL_HOST_MOC AND CMAKE_CROSSCOMPILING)
-    foreach(target quesail_core quesail quesail-local-databases quesail-tests quesail-ui-tests quesail-postgres-tests quesail-debugger-tests)
+    foreach(target quesail_core quesail_desktop quesail quesail-local-databases quesail-tests quesail-ui-tests quesail-postgres-tests quesail-debugger-tests)
         if(TARGET ${target})
             set_property(TARGET ${target} PROPERTY AUTOMOC_EXECUTABLE "${QUESAIL_HOST_MOC}")
         endif()

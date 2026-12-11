@@ -42,6 +42,27 @@ void ConnectionController::create(const QString &groupId) {
     open(Mode::Create, {}, groupId);
 }
 
+void ConnectionController::view(const QString &id) {
+    if (dialog_) {
+        if (dialog_->isVisible()) dialog_->raise();
+        return;
+    }
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &profile) { return profile.id == id; });
+    if (found == profiles_.cend())
+        return;
+    auto snapshot = *found;
+    snapshot.credentialStorePath = storePath_;
+    ConnectionDialog preview(snapshot, true, workspace_.groups(), service_, owner_, false, true);
+    dialog_ = &preview;
+    preview.setSshDefaults(sshDefaults_);
+    preview.configureSshRoutes(profiles_, snapshot.id,
+        [this](auto &profile, bool credentials) { return resolveSshRoute(profile, credentials); },
+        [this](const auto &hopId, const auto &key) { return trustSshHop(hopId, key); });
+    preview.exec();
+    dialog_.clear();
+}
+
 void ConnectionController::edit(const QString &id) {
     open(Mode::Edit, id);
 }

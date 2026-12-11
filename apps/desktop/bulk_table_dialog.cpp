@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
 #include "database_job.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
@@ -33,14 +34,7 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
     dialog.setObjectName("bulkTableConfirmation");
     const auto title=titleFor(scope,p.driver,drop);
     dialog.setWindowTitle(title);
-    dialog.resize(760,560);
-    auto* layout=new QVBoxLayout(&dialog);
-    layout->setContentsMargins(20,18,20,14);
-    layout->setSpacing(12);
-
-    auto* heading=new QLabel(title,&dialog);
-    heading->setStyleSheet("font-size: 17px; font-weight: 600; color: #ad3d36;");
-    layout->addWidget(heading);
+    dialog.resize(760,620);
     auto location=scope.schema.isEmpty() ? scope.database : scope.schema;
     if (scope.kind=="table" || scope.kind=="mongoCollection" || scope.kind=="cassandraTable") location=scope.object;
     if (isRedisFamily(p.driver) && location.isEmpty()) location=p.database.isEmpty() ? "0" : p.database;
@@ -49,43 +43,35 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
     QStringList context{p.name};
     for (const auto& part:{scope.database,scope.schema,location})
         if (!part.isEmpty() && context.last()!=part) context<<part;
-    auto* impact=new QLabel(QString("%1 · %2 个目标").arg(context.join(" / ")).arg(inventory.tables.size()),&dialog);
-    impact->setTextFormat(Qt::PlainText);
-    impact->setWordWrap(true);
-    layout->addWidget(impact);
+    auto* layout=ui::databaseActionForm::layout(dialog,title,QString("%1 · %2 个目标").arg(context.join(" / ")).arg(inventory.tables.size()),"database");
 
     auto* method=new ui::Select(&dialog);
     method->setObjectName("bulkTableMethod");
     if (!isCqlFamily(p.driver)) method->addItem("DELETE（默认）",int(A::DeleteRows));
     if (supportsBulkTruncate(p.driver)) method->addItem("TRUNCATE",int(A::Truncate));
     if (!drop && !isCommandDatabase(p.driver)) {
-        auto* form=new QFormLayout;
+        auto* form=ui::connectionForm::section(layout,"操作方式","sliders-horizontal");
         form->addRow("清空方式",method);
-        layout->addLayout(form);
     } else method->hide();
 
     auto* notes=new ui::MultiLineInput(&dialog);
     notes->setObjectName("bulkTableImpact");
     notes->setReadOnly(true);
-    notes->setMaximumHeight(118);
+    notes->setMaximumHeight(110);
     layout->addWidget(notes);
-    auto* preview=new SqlReadOnlyView;
-    preview->setObjectName("bulkTableSqlPreview");
-    preview->setDatabaseKind(p.driver);
-    layout->addWidget(preview->withActions(),1);
+    auto* preview=ui::databaseActionForm::sqlPreview(layout,p.driver,"bulkTableSqlPreview");
 
+    auto* confirmForm=ui::connectionForm::section(layout,"操作确认","sliders-horizontal");
     auto* confirmation=new ui::TextInput(&dialog);
     confirmation->setObjectName("bulkTableConfirmName");
-    auto* instruction=new QLabel(QString("输入「%1」确认").arg(location),&dialog);
-    instruction->setTextFormat(Qt::PlainText);
-    instruction->setWordWrap(true);
-    instruction->setBuddy(confirmation);
-    layout->addWidget(instruction);
-    layout->addWidget(confirmation);
+    confirmation->setProperty("databaseActionInput",true);
+    confirmation->setPlaceholderText(location);
+    confirmForm->addRow(QString("输入「%1」确认").arg(location),confirmation);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
     auto* execute=buttons->addButton(title,QDialogButtonBox::DestructiveRole);
     execute->setObjectName("executeBulkTablePlan");
-    execute->setStyleSheet("QPushButton:enabled { background: #ad3d36; color: white; }");
+    execute->setProperty("destructive",true);
     layout->addWidget(buttons);
 
     BulkTablePlan selected;

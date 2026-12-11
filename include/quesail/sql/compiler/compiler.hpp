@@ -5416,6 +5416,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<bool> restartIdentity, reuseStorage;
   DropBehavior dropBehavior = DropBehavior::Default;
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
+  std::string postgresAccessMethod;
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::shared_ptr<const TimescaleContinuousAggregate> timescaleContinuousAggregate;
