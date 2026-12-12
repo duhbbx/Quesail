@@ -1415,6 +1415,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         return;
     auto *pane = new QueryPane(profiles_, kind);
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
+    pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     if (kind == quesail::WorkspaceTabKind::Query) {
         pane->editor->setProperty("aiSelectionAction", true);
         connect(pane->editor, &SqlEditor::aiSelectionRequested, this, [this] {
@@ -1448,6 +1449,22 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
+    connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
+            [this, pane](const QString &navSchema, const QString &navObject, bool openDesign) {
+                const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                            [&](const auto &cand) { return cand.id == pane->profileId; });
+                if (p == profiles_.cend() || service_.operationBusy())
+                    return;
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("table");
+                node.database = pane->database;
+                node.schema = navSchema.isEmpty() ? pane->schema : navSchema;
+                node.name = node.object = navObject;
+                if (openDesign)
+                    openTableDesigner(pane->profileId, node, true);
+                else
+                    createDataPane(*p, node)->requestRefresh();
+            });
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
@@ -3202,6 +3219,7 @@ void MainWindow::applyEditorSettings() {
         preferences_.editorFontSize, preferences_.editorIndentWidth);
     for (auto *editor : findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
+        editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
         editor->applyPreferences(
             preferences_.editorFontSize, preferences_.editorIndentWidth,
             preferences_.editorWordWrap, preferences_.editorCompletion,

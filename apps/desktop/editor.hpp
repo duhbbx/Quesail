@@ -121,6 +121,7 @@ public:
     void setRedisKeys(QVector<QByteArray>);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
+    void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
@@ -135,6 +136,8 @@ signals:
     void sourceDocumentReplaced();
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
+    void insertPairHintChanged(const QString&);
+    void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign);
     void conversionRequested();
     void saveSnippetRequested();
     void aiSelectionRequested();
@@ -188,9 +191,14 @@ private:
     QString diagnosticStatus_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
-    QString diagnosticDatabase_;
+    QString diagnosticDatabase_, diagnosticSchema_;
     quesail::MetadataSnapshotPtr compilerMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
+    bool hoverDdlPreviewEnabled_ = true;
+    bool handCursorActive_ = false;
+    QString lastInsertPairHint_;
+    std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
+    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);
