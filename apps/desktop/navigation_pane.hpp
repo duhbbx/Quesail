@@ -72,6 +72,8 @@ class NavigationPane final : public QWidget {
                                             const quesail::CatalogNode &,
                                             const QString &newName = {});
     void removeTableSettings(const QString &, const QVector<quesail::CatalogNode> &);
+    bool isFavoriteTable(const QString &id, const quesail::CatalogNode &node) const;
+    void toggleFavoriteTable(const QString &id, const quesail::CatalogNode &node);
     void rebuild();
     void setSnippetLibrary(quesail::QuerySnippetLibrary);
     void refreshQueryLibraryTree();

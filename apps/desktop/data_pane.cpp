@@ -1534,6 +1534,11 @@ void DataPane::requestRefresh() {
 }
 
 void DataPane::prepareFirstPage(){auto request=page.request;request.offset=0;request.afterKey.clear();request.cqlCursor.clear();pending=request;pendingHistory_.clear();}
+
+void DataPane::setDefaultPkSortDescending(bool descending) {
+    page.request.descending = descending;
+    pending.descending = descending;
+}
 void DataPane::invalidateTable(const QString &replacementName) {
     if (!replacementName.isEmpty())
         node.name = node.object = replacementName;

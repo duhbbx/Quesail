@@ -92,6 +92,15 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     navigation.showCounts = flag("navigationShowCounts", navigation.showCounts);
     navigation.showComments = flag("navigationShowComments", navigation.showComments);
     navigation.prefetchCounts = flag("navigationPrefetchCounts", navigation.prefetchCounts);
+    navigation.showTableRowCounts = flag("navigationShowTableRowCounts", navigation.showTableRowCounts);
+    navigation.hiddenTablePrefixes = root.value("navigationHiddenTablePrefixes").toString();
+    s.defaultTablePkSortDescending = flag("defaultTablePkSortDescending", false);
+    s.hoverDdlPreview = flag("hoverDdlPreview", true);
+    const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
+    if (damengUnit == QLatin1String("CHAR") || damengUnit == QLatin1String("BYTE"))
+        s.damengVarcharUnit = damengUnit;
+    else
+        s.damengVarcharUnit = QStringLiteral("auto");
     s.restoreWorkspace = flag("restoreWorkspace", true);
     auto &workspaceTabs = s.workspaceTabs;
     using Insertion = WorkspaceTabSettings::Insertion;
@@ -233,6 +242,11 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"navigationShowCounts", s.objectNavigation.showCounts},
                      {"navigationShowComments", s.objectNavigation.showComments},
                      {"navigationPrefetchCounts", s.objectNavigation.prefetchCounts},
+                     {"navigationShowTableRowCounts", s.objectNavigation.showTableRowCounts},
+                     {"navigationHiddenTablePrefixes", s.objectNavigation.hiddenTablePrefixes.trimmed()},
+                     {"defaultTablePkSortDescending", s.defaultTablePkSortDescending},
+                     {"hoverDdlPreview", s.hoverDdlPreview},
+                     {"damengVarcharUnit", s.damengVarcharUnit},
                      {"sshDefaults", quesail::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},

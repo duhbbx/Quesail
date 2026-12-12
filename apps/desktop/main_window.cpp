@@ -1734,6 +1734,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     auto *pane = new DataPane(p, node, service_, [this, id = p.id] {
         return connectionController_->authenticatedProfile(id);
     });
+    pane->setDefaultPkSortDescending(preferences_.defaultTablePkSortDescending);
     const auto index = addWorkspaceTab(pane, pane->tabTitle());
     tabs_->setTabToolTip(index,
                          p.name + " / " + node.database + " / " + node.schema);

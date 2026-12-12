@@ -106,6 +106,7 @@ public:
     void preventEditingAfterConnectionChange();
     void requestRefresh();
     void stopAutomaticRefresh();
+    void setDefaultPkSortDescending(bool descending);
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
     void exportData();

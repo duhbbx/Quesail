@@ -679,6 +679,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   editor->addRow(completion, "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
 #endif
   editor->addRow("自动补全的最短前缀", prefix);
+  auto *hoverDdlPreview = new PreferenceSwitch("悬停 SQL 标识符时预览对象定义");
+  hoverDdlPreview->setObjectName("settingsHoverDdlPreview");
+  hoverDdlPreview->setChecked(settings.hoverDdlPreview);
+  editor->addRow(hoverDdlPreview);
   editor->section("数据库调试");
   auto *debugKeymap = new quesail::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
@@ -718,6 +722,19 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   fileStatements->setValue(settings.sqlFileStatementLimit);
   fileStatements->setSuffix(" 条");
   query->addRow("每个 SQL 文件最多执行", fileStatements, "适用于从连接、数据库或模式执行的 SQL 文件。");
+  query->section("表数据与方言");
+  auto *defaultTablePkSortDesc = new PreferenceSwitch("打开表时默认按主键降序排序");
+  defaultTablePkSortDesc->setObjectName("settingsDefaultTablePkSortDesc");
+  defaultTablePkSortDesc->setChecked(settings.defaultTablePkSortDescending);
+  query->addRow(defaultTablePkSortDesc, "仅在未配置自定义排序时生效；仍可随时手动切换升降序。");
+  auto *damengVarcharUnit = new quesail::ui::Select;
+  damengVarcharUnit->setObjectName("settingsDamengVarcharUnit");
+  damengVarcharUnit->addItem("自动保持", QStringLiteral("auto"));
+  damengVarcharUnit->addItem("CHAR", QStringLiteral("CHAR"));
+  damengVarcharUnit->addItem("BYTE", QStringLiteral("BYTE"));
+  const int dmUnitIdx = damengVarcharUnit->findData(settings.damengVarcharUnit);
+  damengVarcharUnit->setCurrentIndex(dmUnitIdx >= 0 ? dmUnitIdx : 0);
+  query->addRow("达梦 VARCHAR 长度单位", damengVarcharUnit);
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -930,8 +947,17 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
                                          "settingsNavigationPrefetchCounts", navigationSettings.prefetchCounts);
   prefetchCounts->setEnabled(showCounts->isChecked());
   QObject::connect(showCounts, &QCheckBox::toggled, prefetchCounts, &QWidget::setEnabled);
+  auto *showTableRowCounts = navigationSwitch("显示表估算行数", "settingsNavigationShowTableRowCounts",
+                                              navigationSettings.showTableRowCounts);
+  showTableRowCounts->setEnabled(showCounts->isChecked());
+  QObject::connect(showCounts, &QCheckBox::toggled, showTableRowCounts, &QWidget::setEnabled);
   auto *showComments = navigationSwitch("显示对象注释", "settingsNavigationShowComments",
                                           navigationSettings.showComments);
+  auto *hiddenTablePrefixes = new quesail::ui::TextInput;
+  hiddenTablePrefixes->setObjectName("settingsNavigationHiddenTablePrefixes");
+  hiddenTablePrefixes->setPlaceholderText("例如 t_, tb_, sys_");
+  hiddenTablePrefixes->setText(navigationSettings.hiddenTablePrefixes);
+  navigation->addRow("隐藏表名前缀", hiddenTablePrefixes, "逗号分隔；仅影响导航树展示名称，不影响 SQL 与表名复制。");
 
   auto *split = new quesail::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1335,16 +1361,20 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
       settings.completionMinPrefix = prefix->value();
+      settings.hoverDdlPreview = hoverDdlPreview->isChecked();
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.queryStatementLimit = queryStatements->value();
       settings.sqlFileStatementLimit = fileStatements->value();
+      settings.defaultTablePkSortDescending = defaultTablePkSortDesc->isChecked();
+      settings.damengVarcharUnit = damengVarcharUnit->currentData().toString();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();
       settings.objectNavigation = {showSystemObjects->isChecked(), showColumns->isChecked(),
-                                   showCounts->isChecked(), showComments->isChecked(), prefetchCounts->isChecked()};
+                                   showCounts->isChecked(), showComments->isChecked(), prefetchCounts->isChecked(),
+                                   showTableRowCounts->isChecked(), hiddenTablePrefixes->text().trimmed()};
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};

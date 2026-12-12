@@ -6,6 +6,7 @@
 #include "database_job.hpp"
 #include "search_highlights.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/navigation_display.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/operation_timing.hpp"
@@ -124,7 +125,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("folder", {"tablespaces"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
+        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
         add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
@@ -1676,7 +1677,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     }
     if (node.kind == "queryLibrary" || node.kind == "querySnippet")
         return;
-    if (node.kind == "tableGroup") {
+    if (node.kind == "tableGroup" || node.kind == "favoriteTables") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
         return;
@@ -2087,7 +2088,11 @@ void NavigationPane::renderTableFolder(
         folder->data(0, CatalogRole).value<quesail::CatalogNode>();
     const auto settings = tableSettings_.value(databaseKey(folder)).toObject();
     const auto members = settings["members"].toObject();
+    QSet<QString> favoriteNames;
+    for (const auto &fav : settings["favorites"].toArray())
+        favoriteNames.insert(fav.toString());
     QVector<quesail::CatalogNode> top;
+    QVector<quesail::CatalogNode> favoriteNodes;
     QHash<QString, QVector<quesail::CatalogNode>> groups;
     for (auto value : settings["groups"].toArray()) {
         auto group = node;
@@ -2098,23 +2103,74 @@ void NavigationPane::renderTableFolder(
         top << group;
     }
     for (const auto &table : nodes) {
+        if (favoriteNames.contains(table.object))
+            favoriteNodes << table;
         auto group = groups.find(members[table.object].toString());
         if (group == groups.end())
             top << table;
         else
             group.value() << table;
     }
+    if (!favoriteNodes.isEmpty()) {
+        auto favFolder = node;
+        favFolder.kind = "favoriteTables";
+        favFolder.name = "收藏";
+        favFolder.object.clear();
+        top.prepend(favFolder);
+    }
     reconcileCatalogChildren(folder, top, truncated);
     for (int i = 0; i < folder->childCount(); ++i) {
         auto *item = folder->child(i);
         const auto group =
             item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (group.kind == "favoriteTables") {
+            item->setData(0, LoadedRole, true);
+            item->setData(0, CatalogTruncatedRole, truncated);
+            reconcileCatalogChildren(item, favoriteNodes, truncated);
+            continue;
+        }
         if (group.kind != "tableGroup" || !groups.contains(group.name))
             continue;
         item->setData(0, LoadedRole, true);
         item->setData(0, CatalogTruncatedRole, truncated);
         reconcileCatalogChildren(item, groups.value(group.name), truncated);
     }
+}
+
+bool NavigationPane::isFavoriteTable(const QString &id, const quesail::CatalogNode &node) const {
+    if (node.kind != "table" || node.object.isEmpty())
+        return false;
+    const auto settings = tableSettings_.value(tableSettingsKey(id, node)).toObject();
+    for (const auto &fav : settings["favorites"].toArray())
+        if (fav.toString() == node.object)
+            return true;
+    return false;
+}
+
+void NavigationPane::toggleFavoriteTable(const QString &id, const quesail::CatalogNode &node) {
+    if (service_.busy() || dialogOpen_ || node.kind != "table" || node.object.isEmpty())
+        return;
+    const auto key = tableSettingsKey(id, node);
+    auto settings = tableSettings_.value(key).toObject();
+    auto favorites = settings["favorites"].toArray();
+    bool removed = false;
+    for (qsizetype i = 0; i < favorites.size(); ++i) {
+        if (favorites.at(i).toString() == node.object) {
+            favorites.removeAt(i);
+            removed = true;
+            break;
+        }
+    }
+    if (!removed)
+        favorites.append(node.object);
+    settings["favorites"] = favorites;
+    auto updated = tableSettings_;
+    updated[key] = settings;
+    if (!saveTableSettings_(updated))
+        return;
+    tableSettings_ = std::move(updated);
+    regroupTables(id, node);
+    emit statusChanged(removed ? QString("已取消收藏 %1").arg(node.object) : QString("已收藏表 %1").arg(node.object));
 }
 void NavigationPane::manageTableGroup(const QString &id,
                                       const quesail::CatalogNode &node,
@@ -2201,6 +2257,17 @@ void NavigationPane::updateTableSettingsForObjectChange(
             entries[newName] = previous;
         settings[field] = entries;
     }
+    auto favorites = settings["favorites"].toArray();
+    for (qsizetype i = 0; i < favorites.size(); ++i) {
+        if (favorites.at(i).toString() == node.object) {
+            if (newName.isEmpty())
+                favorites.removeAt(i);
+            else
+                favorites.replace(i, newName);
+            break;
+        }
+    }
+    settings["favorites"] = favorites;
     tableSettings_[key] = settings;
     saveTableSettings_(tableSettings_);
 }
@@ -2219,6 +2286,12 @@ void NavigationPane::removeTableSettings(const QString& id, const QVector<quesai
                 settings[field]=entries;
             }
         }
+        auto favorites = settings["favorites"].toArray();
+        for (qsizetype i = favorites.size() - 1; i >= 0; --i) {
+            if (favorites.at(i).toString() == node.object)
+                favorites.removeAt(i);
+        }
+        settings["favorites"] = favorites;
         updated[key]=settings;
     }
     if (updated!=tableSettings_ && saveTableSettings_(updated)) tableSettings_=std::move(updated);
@@ -2398,7 +2471,8 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
     const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
                                    settings.showColumns != objectNavigation_.showColumns;
     const bool recount = visibilityChanged || settings.showCounts != objectNavigation_.showCounts ||
-                         settings.prefetchCounts != objectNavigation_.prefetchCounts;
+                         settings.prefetchCounts != objectNavigation_.prefetchCounts ||
+                         settings.showTableRowCounts != objectNavigation_.showTableRowCounts;
     objectNavigation_ = settings;
     if (recount) {
         countParents_.clear();
@@ -2422,6 +2496,8 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
 
 void NavigationPane::updateTreePresentation() {
     const QSignalBlocker block(tree_);
+    const QStringList hiddenPrefixes =
+        quesail::parseHiddenTablePrefixes(objectNavigation_.hiddenTablePrefixes);
     QHash<QString, quesail::DatabaseKind> drivers;
     if (!objectNavigation_.showSystemObjects)
         for (const auto &profile : profiles_)
@@ -2442,6 +2518,13 @@ void NavigationPane::updateTreePresentation() {
             item->setHidden(!visible);
             if (!visible)
                 return;
+            if (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") {
+                const QString display = quesail::formatTableDisplayName(node.name, hiddenPrefixes);
+                if (item->text(0) != display)
+                    item->setText(0, display);
+                if (display != node.name && item->toolTip(0).isEmpty())
+                    item->setToolTip(0, node.name);
+            }
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
                 (connectionGroup || (node.kind != "connection" && item->data(0, LoadedRole).toBool()));
@@ -2456,7 +2539,9 @@ void NavigationPane::updateTreePresentation() {
                 if (!childData.isValid())
                     continue;
                 const auto entry = childData.value<quesail::CatalogNode>();
-                if (node.kind == "tables" && entry.kind == "tableGroup") {
+                if (entry.kind == "favoriteTables") {
+                    continue;
+                } else if (node.kind == "tables" && entry.kind == "tableGroup") {
                     if (!allowed(child, entry))
                         continue;
                     for (int j = 0; j < child->childCount(); ++j) {
@@ -2479,7 +2564,10 @@ void NavigationPane::updateTreePresentation() {
             }
             if (showChildCount)
                 countText = catalogCountText(count, item->data(0, CatalogTruncatedRole).toBool());
-            else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
+            else if (objectNavigation_.showCounts && objectNavigation_.showTableRowCounts && node.kind == "table") {
+                if (const auto rows = quesail::extractTableRowCount(node.tableProperties))
+                    countText = quesail::formatCompactRowCount(*rows);
+            } else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
                 countText = item->data(0, PrefetchedCountRole).toString();
             QString comment;
             if (objectNavigation_.showComments && data.isValid()) {
