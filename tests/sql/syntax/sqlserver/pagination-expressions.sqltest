@@ -9,11 +9,11 @@ case top-bare-projection-sign valid <<SQL
 SELECT TOP 1 +1;
 SQL
 
-case top-bare-fraction valid <<SQL
+case top-bare-fraction semantic-error InvalidQueryShape <<SQL
 SELECT TOP 1.5 17;
 SQL
 
-case top-parenthesized-fraction valid <<SQL
+case top-parenthesized-fraction semantic-error InvalidQueryShape <<SQL
 SELECT TOP(1.5) 17;
 SQL
 
@@ -85,31 +85,31 @@ case fetch-negative semantic-error InvalidQueryShape <<SQL
 SELECT 17 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT -1 ROWS ONLY;
 SQL
 
-case top-function-gap unsupported <<SQL
+case top-integer-returning-function valid <<SQL
 SELECT TOP(ABS(1)) 17;
 SQL
 
-case top-subquery-gap unsupported <<SQL
+case top-scalar-subquery valid <<SQL
 SELECT TOP((SELECT 1)) 17;
 SQL
 
-case top-null-coercion-gap unsupported <<SQL
+case top-null-row-count semantic-error InvalidQueryShape <<SQL
 SELECT TOP(NULL) 17;
 SQL
 
-case offset-subquery-gap unsupported <<SQL
+case offset-uncorrelated-scalar-subquery valid <<SQL
 SELECT 17 ORDER BY 1 OFFSET (SELECT COUNT(*) FROM audit_items) ROWS;
 SQL
 
-case offset-fraction-coercion-gap unsupported <<SQL
+case offset-decimal-row-count semantic-error InvalidQueryShape <<SQL
 SELECT 17 ORDER BY 1 OFFSET 1.5 ROWS;
 SQL
 
-case offset-null-coercion-gap unsupported <<SQL
+case offset-null-row-count semantic-error InvalidQueryShape <<SQL
 SELECT 17 ORDER BY 1 OFFSET NULL ROWS;
 SQL
 
-case top-percent-gap unsupported <<SQL
+case top-percent-literal valid <<SQL
 SELECT TOP(25) PERCENT 17;
 SQL
 
@@ -125,7 +125,7 @@ case fetch-missing-offset syntax-error ExpectedToken <<SQL
 SELECT 17 ORDER BY 1 FETCH NEXT 1 ROWS ONLY;
 SQL
 
-case top-with-offset-model-gap unsupported <<SQL
+case top-cannot-share-query-with-offset syntax-error InvalidQueryShape <<SQL
 SELECT TOP(1+1) 17 ORDER BY 1 OFFSET 0 ROWS;
 SQL
 
@@ -135,4 +135,70 @@ SQL
 
 case missing-fetch-expression syntax-error ExpectedToken <<SQL
 SELECT 17 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT ROWS ONLY;
+SQL
+
+case bigint-literal-in-row-count-valid valid <<SQL
+SELECT TOP (2147483648) 17;
+SELECT 17 ORDER BY 1 OFFSET 2147483648 ROWS;
+SQL
+
+case row-count-literal-exceeds-bigint-range semantic-error InvalidQueryShape <<SQL
+SELECT TOP (9223372036854775808) 17;
+SQL
+
+case top-select-uses-outer-parentheses valid <<SQL
+SELECT TOP(SELECT CAST(2 AS bigint)) 17;
+SQL
+
+case percent-uses-numeric-coercion-and-ties valid <<SQL
+SELECT TOP(40.01) PERCENT WITH TIES item_id FROM audit_items ORDER BY item_id;
+SELECT TOP('2.5') PERCENT 17;
+SELECT TOP(ABS(-10.7e0)) PERCENT 17;
+SELECT TOP(CAST(1 AS bit)) PERCENT 17;
+SQL
+
+case percent-does-not-allow-nulls semantic-error InvalidQueryShape <<SQL
+SELECT TOP(NULL) PERCENT 17;
+SQL
+
+case percent-requires-value-in-range semantic-error InvalidQueryShape <<SQL
+SELECT TOP(100.01) PERCENT 17;
+SQL
+
+case percent-rejects-negative-fraction semantic-error InvalidQueryShape <<SQL
+SELECT TOP(-0.1) PERCENT 17;
+SQL
+
+case row-limit-requires-integer-result-not-decimal semantic-error InvalidQueryShape <<SQL
+SELECT TOP(CAST(1 AS DECIMAL(8, 0))) 17;
+SQL
+
+case fetch-independently-binds-scalar-subqueries valid <<SQL
+SELECT item_id FROM audit_items
+ORDER BY item_id
+OFFSET (SELECT CAST(1.5 AS INT)) ROWS
+FETCH NEXT (SELECT ABS(-3)) ROWS ONLY;
+SQL
+
+case fetch-scalar-subquery-has-one-column semantic-error InvalidQueryShape <<SQL
+SELECT 17 ORDER BY 1 OFFSET (SELECT 1, 2) ROWS;
+SQL
+
+case query-limit-may-see-a-higher-query-scope valid <<SQL
+SELECT p.item_id, (SELECT TOP(p.item_id) q.item_id FROM audit_items q WHERE q.item_id = 1)
+FROM audit_items p;
+SQL
+
+case dml-top-percentage valid <<SQL
+UPDATE TOP (40.5) PERCENT audit_items SET item_id = 17;
+DELETE TOP (10) PERCENT FROM audit_items WHERE item_id = 1;
+INSERT TOP (50) PERCENT INTO audit_items (item_id) VALUES (1), (2);
+SQL
+
+case dml-top-percentage-cannot-use-ties syntax-error InvalidQueryShape <<SQL
+DELETE TOP(1) WITH TIES FROM audit_items;
+SQL
+
+case offset-requires-sqlserver-2012 syntax-error UnsupportedVersion version=10.50 <<SQL
+SELECT 17 ORDER BY 1 OFFSET 0 ROWS;
 SQL

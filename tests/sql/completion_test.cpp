@@ -3117,6 +3117,37 @@ int main() {
       materialized.columns = {{"id", ValueType::Integer}};
       catalog.tables.push_back(std::move(materialized));
       catalog.objects.push_back({CatalogObjectKind::Index, "app", "public", "order_snapshot_pk", "order_snapshot"});
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "public", "orders_total_idx", "orders"});
+      expect(complete(pg, "CLUS|"), "CLUSTER", CompletionKind::Keyword);
+      expect(complete(pg, "CLUSTER (VER|) orders"), "VERBOSE", CompletionKind::Keyword);
+      expect(complete(pg, "CLUSTER orders USING orders_|", &catalog), "orders_total_idx", CompletionKind::Index);
+      expect(complete(pg, "ALTER TABLE orders CLUS|"), "CLUSTER ON", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders SET ACC|"), "ACCESS METHOD", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders SET ACCESS METHOD DEF|"), "DEFAULT", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE AL|"), "ALL IN TABLESPACE", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE ALL IN TABLESPACE archive SET TABLESPACE pg_default NOW|"),
+             "NOWAIT", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders CLUSTER ON orders_|", &catalog), "orders_total_idx", CompletionKind::Index);
+      check(!find(complete(pg, "ALTER TABLE orders CLUSTER ON order_|", &catalog),
+                  "order_snapshot_pk", CompletionKind::Index),
+            "PostgreSQL CLUSTER ON offered an index from another relation");
+      expect(complete(Dialect::Oracle, "ALTER TABLE orders MOD|"), "MODIFY CONSTRAINT", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE orders MODIFY CONSTRAINT ck INITIALLY DEF|"),
+             "DEFERRED", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "ALTER TABLE dbo.orders WITH NO|"), "NOCHECK", CompletionKind::Keyword);
+      catalog.objects.push_back({CatalogObjectKind::PartitionFunction, "app", "", "pf_events", ""});
+      expect(complete(Dialect::SQLServer, "CREATE PARTITION SCHEME ps_events AS PARTITION pf_|", &catalog),
+             "pf_events", CompletionKind::Function);
+      expect(complete(Dialect::SQLServer, "SELECT $PARTITION.pf_|", &catalog), "pf_events", CompletionKind::Function);
+      expect(complete(Dialect::SQLServer, "CREATE TABLE logs (event_id int) ON ps_events (ev|)"),
+             "event_id", CompletionKind::Column);
+      expect(complete(Dialect::MySQL, "ALTER TABLE orders CONV|"), "CONVERT TO CHARACTER SET", CompletionKind::Keyword);
+      expect(complete(Dialect::MySQL,
+                 "CREATE TABLESPACE shop_space; ALTER TABLE orders TABLESPACE shop_|"),
+             "shop_space", CompletionKind::Schema);
+      expect(complete(Dialect::MySQL,
+                 "CREATE TABLESPACE shop_space; ALTER TABLESPACE shop_|"),
+             "shop_space", CompletionKind::Schema);
       expect(complete(pg, "REIN|"), "REINDEX", CompletionKind::Keyword);
       expect(complete(pg, "REINDEX (TABL|) INDEX x"), "TABLESPACE", CompletionKind::Keyword);
       expect(complete(pg, "REINDEX (VERBOSE FA|) TABLE orders"), "FALSE", CompletionKind::Keyword);
@@ -5893,6 +5924,11 @@ int main() {
       auto nested=complete(dialect,"WITH q AS(s|) SELECT * FROM q;",&c);
       check(!nested.items.empty() && nested.items.front().label=="SELECT","CTE query start does not prefer SELECT");
     }
+    expect(complete(pg, "CREATE TABLE entry_child (id INT) INH|", &c), "INHERITS", CompletionKind::Keyword);
+    expect(complete(pg, "CREATE TABLE entry_child () INHERITS (ord|", &c), "orders", CompletionKind::Table);
+    expect(complete(pg, "CREATE TABLE entry_base (tag TEXT); "
+                        "CREATE TABLE entry_child () INHERITS (entry_base); SELECT ta| FROM entry_child"),
+           "tag", CompletionKind::Column);
     expect(complete(pg,"CREATE SEQ|",&c),"SEQUENCE",CompletionKind::Keyword);
     expect(complete(pg,"CREATE MAT|",&c),"MATERIALIZED VIEW",CompletionKind::Snippet);
     expect(complete(pg,"CREATE IND|",&c),"INDEX",CompletionKind::Snippet);
@@ -5950,6 +5986,9 @@ int main() {
     check(!find(complete(pg,"CREATE INDEX idx_|",&c),"idx_users_name",CompletionKind::Index),"CREATE declaration suggested existing index");
     expect(complete(pg,"CREATE INDEX fresh_idx ON us|",&c),"users",CompletionKind::Table);
     expect(complete(pg,"CREATE INDEX scripted_idx ON users(name);DROP INDEX script|",&c),"scripted_idx",CompletionKind::Index);
+    expect(complete(pg, "DROP INDEX CONCUR|", &c), "CONCURRENTLY", CompletionKind::Keyword);
+    expect(complete(pg, "CREATE INDEX scripted_idx ON users(name);DROP INDEX CONCURRENTLY script|;", &c),
+           "scripted_idx", CompletionKind::Index);
     check(!find(complete(pg,"CREATE INDEX scripted_idx ON users(name);DROP INDEX scripted_idx;DROP INDEX script|",&c),"scripted_idx",CompletionKind::Index),"dropped script index remained visible");
     expect(complete(pg,"CREATE SEQUENCE scripted_seq;DROP SEQUENCE script|",&c),"scripted_seq",CompletionKind::Sequence);
     auto expression=complete(my,"SELECT s|",&c);expect(expression,"SUBSTRING",CompletionKind::Function);
@@ -7289,6 +7328,10 @@ int main() {
                                      {"cost_center", ValueType::String},
                                      {"department_id", ValueType::Integer},
                                      {"name", ValueType::String}}});
+      const auto triggerTarget = complete(Dialect::SQLServer, "DISABLE TRIGGER ALL ON |", &tsqlCatalog, "hr");
+      expect(triggerTarget, "departments", CompletionKind::Table);
+      expect(triggerTarget, "DATABASE", CompletionKind::Keyword);
+      expect(triggerTarget, "ALL SERVER", CompletionKind::Keyword);
       const auto whereCols = complete(Dialect::SQLServer, "SELECT * FROM hr.departments WHERE |", &tsqlCatalog, "dbo");
       check(!find(whereCols, "WITH", CompletionKind::Keyword),
             "SQL Server offered WITH table hint after WHERE");

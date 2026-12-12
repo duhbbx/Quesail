@@ -761,7 +761,9 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
-          if (c.options.extension == SqlExtension::MySqlNdb &&
+          const bool nativeMySqlSize = c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None;
+          const bool ndbSize = c.options.extension == SqlExtension::MySqlNdb;
+          if ((nativeMySqlSize || ndbSize) &&
               std::string_view("kKmMgG").find(s[i]) != std::string_view::npos &&
               (i + 1 == s.size() || !word(s[i + 1])) &&
               std::string_view(s).substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {
@@ -770,8 +772,13 @@ public:
             });
             if (option != c.tokens.rend() && option->kind == TokenKind::Word) {
               const auto name = asciiUpper(option->value);
-              if (name == "INITIAL_SIZE" || name == "UNDO_BUFFER_SIZE" ||
-                  name == "REDO_BUFFER_SIZE" || name == "EXTENT_SIZE") {
+              if (nativeMySqlSize && (name == "AUTOEXTEND_SIZE" || name == "FILE_BLOCK_SIZE")) {
+                ++i;
+                emit(TokenKind::Word, start);
+                continue;
+              }
+              if (ndbSize && (name == "INITIAL_SIZE" || name == "UNDO_BUFFER_SIZE" ||
+                              name == "REDO_BUFFER_SIZE" || name == "EXTENT_SIZE")) {
                 emit(TokenKind::Number, start);
                 continue;
               }

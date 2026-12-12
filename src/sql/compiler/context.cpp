@@ -185,6 +185,8 @@ const char *objectKindName(ObjectKind k) {
     return "ZONE";
   case ObjectKind::Projection:
     return "PROJECTION";
+  case ObjectKind::Tablespace:
+    return "TABLESPACE";
   }
   return "UNKNOWN";
 }
@@ -275,6 +277,8 @@ const char *statementKindName(StatementKind k) {
     return "UNLISTEN";
   case StatementKind::PostgresReindex:
     return "REINDEX";
+  case StatementKind::PostgresCluster:
+    return "CLUSTER";
   case StatementKind::PostgresPublication:
     return "PUBLICATION";
   case StatementKind::SpannerChangeStream:
@@ -359,6 +363,10 @@ const char *statementKindName(StatementKind k) {
     return "SQLITE MAINTENANCE";
   case StatementKind::Vacuum:
     return "VACUUM";
+  case StatementKind::PostgresAnalyze:
+    return "ANALYZE";
+  case StatementKind::PostgresCheckpoint:
+    return "CHECKPOINT";
   case StatementKind::LockTable:
     return "LOCK TABLE";
   case StatementKind::UnlockTables:
@@ -485,6 +493,7 @@ const char *vacuumOptionName(VacuumOptionKind option) {
   case VacuumOptionKind::ProcessToast: return "PROCESS_TOAST";
   case VacuumOptionKind::Truncate: return "TRUNCATE";
   case VacuumOptionKind::Parallel: return "PARALLEL";
+  case VacuumOptionKind::BufferUsageLimit: return "BUFFER_USAGE_LIMIT";
   }
   return "";
 }

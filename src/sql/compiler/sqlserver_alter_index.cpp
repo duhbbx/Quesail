@@ -57,6 +57,39 @@ std::string_view sqlServerIndexWaitAbortName(SqlServerIndexWaitAbort abort) {
   return abortModes[static_cast<std::size_t>(abort)];
 }
 
+SqlServerIndexWait Parser::sqlServerLowPriorityWait() {
+  const auto keyword = [&](const char *word) {
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords.emplace_back(word);
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    expect(word);
+  };
+  keyword("WAIT_AT_LOW_PRIORITY");
+  expect("(");
+  keyword("MAX_DURATION");
+  expect("=");
+  const auto duration = ddlUnsignedInteger();
+  if (duration > 2147483647u)
+    fail("MAX_DURATION is outside its accepted range", DiagnosticCode::InvalidQueryShape);
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("MINUTES");
+  const bool minutes = eat("MINUTES");
+  expect(",");
+  keyword("ABORT_AFTER_WAIT");
+  expect("=");
+  if (completionNameAhead())
+    nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(),
+                                          std::begin(abortModes), std::end(abortModes));
+  SqlServerIndexWaitAbort abort = Abort::None;
+  if (eat("SELF")) abort = Abort::Self;
+  else if (eat("BLOCKERS")) abort = Abort::Blockers;
+  else expect("NONE");
+  if (duration == 0 && abort == Abort::Self)
+    fail("ABORT_AFTER_WAIT = SELF requires a nonzero MAX_DURATION", DiagnosticCode::InvalidQueryShape);
+  expect(")");
+  return {static_cast<unsigned>(duration), minutes, abort};
+}
+
 void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
   auto result = std::make_shared<SqlServerAlterIndex>();
   auto *probe = nameCompletionProbe_;
@@ -92,21 +125,6 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
     const auto minutes = number(minimum, maximum);
     words({"MINUTES"});
     return std::make_pair(minutes, eat("MINUTES"));
-  };
-  const auto wait = [&]() {
-    keyword("WAIT_AT_LOW_PRIORITY");
-    expect("(");
-    keyword("MAX_DURATION");
-    expect("=");
-    const auto [minutes, unit] = duration(0, 2147483647);
-    expect(",");
-    keyword("ABORT_AFTER_WAIT");
-    expect("=");
-    const auto abort = static_cast<Abort>(select(abortModes, "expected an index wait action"));
-    if (minutes == 0 && abort == Abort::Self)
-      fail("ABORT_AFTER_WAIT = SELF requires a nonzero MAX_DURATION", DiagnosticCode::InvalidQueryShape);
-    expect(")");
-    return SqlServerIndexWait{minutes, unit, abort};
   };
   const bool indexSite = completionNameAhead();
   if (indexSite) {
@@ -177,7 +195,7 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
       SqlServerIndexOption option;
       option.kind = spec->kind;
       if (spec->value == Value::Wait) {
-        option.wait = wait();
+        option.wait = sqlServerLowPriorityWait();
       } else {
         take();
         expect("=");
@@ -187,7 +205,7 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
           if (!enabled) expect("OFF");
           option.value = enabled;
           if (enabled && option.kind == Option::Online && eat("(")) {
-            option.wait = wait();
+            option.wait = sqlServerLowPriorityWait();
             expect(")");
           }
         } else if (spec->value == Value::Number) {

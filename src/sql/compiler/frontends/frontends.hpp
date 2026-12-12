@@ -7,6 +7,7 @@ public:
   using Parser::Parser;
 
 protected:
+  std::optional<Statement> dialectStatement() override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   Statement inspectionStatement() override;
@@ -47,7 +48,6 @@ public:
 private:
   MySqlNdbStorageSelection storageMedium(bool column);
   std::optional<Statement> dialectStatement() override;
-  std::uint64_t storageParameter(bool size);
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;
   bool alterDialectTableOption(DdlSyntax &) override;
@@ -153,6 +153,7 @@ private:
   Statement reindexStatement();
   Statement walWaitStatement();
   bool maintenanceBoolean();
+  Statement clusterStatement();
   std::string maintenanceOptionName();
   Token maintenanceValue();
   void maintenanceError(SourceRange, std::string);
@@ -1566,6 +1567,7 @@ protected:
   void pagination(SelectStatement &) override;
 
 private:
+  Statement triggerModeStatement();
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool privilegeStatementAhead() const override;
@@ -1575,8 +1577,10 @@ private:
   void selectPrefix(SelectStatement &) override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
-  virtual ExprId topExpression() { return limitValue(); }
+  virtual ExprId topExpression();
   virtual void validateTopPercent() const;
+  void dmlTop(Statement &) override;
+  RowLimit sqlServerTopLimit(bool select);
   ExprId limitValue() override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;

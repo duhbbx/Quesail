@@ -2470,6 +2470,12 @@ class Inference {
       type.scale = 0;
       type.nullability = Nullability::Nullable;
       break;
+    case ExprKind::SqlServerPartitionValue:
+      type.family = TypeFamily::Integer;
+      type.bits = 32;
+      type.unsignedInteger = false;
+      type.nullability = Nullability::NotNull;
+      break;
     case ExprKind::VitessSequenceValue:
       type.family = TypeFamily::Integer;
       type.bits = 64;
@@ -5452,6 +5458,41 @@ public:
               (!numeric && type.family!=TypeFamily::Unknown && type.family!=TypeFamily::Null))
             c.report(DiagnosticCode::InvalidQueryShape,bound.origin,
                      "PostgreSQL pagination requires a value coercible to bigint");
+        }
+    if (c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None)
+      for (const auto &q : c.model.queries)
+        for (const auto id : {q.limit, q.offset}) if (id) {
+          tick(0);
+          const auto &bound = q.expressions.at(id);
+          const auto &type = c.model.types.get(bound.sqlType);
+          const bool percentage = id == q.limit && q.limitUnit == RowLimitUnit::Percent;
+          const bool numeric = type.family == TypeFamily::Integer || type.family == TypeFamily::Decimal ||
+              type.family == TypeFamily::Numeric || type.family == TypeFamily::Floating;
+          const bool text = type.family == TypeFamily::String || type.family == TypeFamily::Character ||
+              type.family == TypeFamily::VarCharacter;
+          const auto *literal = &bound;
+          while (literal->kind == ExprKind::Unary && literal->operands.size() == 1 &&
+                 (literal->value == "+" || literal->value == "-"))
+            literal = &q.expressions.at(literal->operands.front());
+          // T-SQL accepts a bare integer literal in bigint range even when its
+          // usual scalar type is decimal because it is wider than int.
+          const bool integerLiteral = literal->kind == ExprKind::Number &&
+              literal->value.find_first_not_of("0123456789") == std::string::npos;
+          if (!percentage && integerLiteral) {
+            const auto significant = literal->value.find_first_not_of('0');
+            const auto digits = significant == std::string::npos ? std::string_view{} :
+                std::string_view(literal->value).substr(significant);
+            constexpr std::string_view largest = "9223372036854775807";
+            if (digits.size() > largest.size() || (digits.size() == largest.size() && digits > largest))
+              c.report(DiagnosticCode::InvalidQueryShape, bound.origin, "SQL Server row count exceeds bigint range");
+            continue;
+          }
+          if (type.arrayDimensions || bound.kind == ExprKind::Row ||
+              (type.family != TypeFamily::Unknown &&
+               (percentage ? !numeric && !text && type.family != TypeFamily::Boolean : type.family != TypeFamily::Integer)))
+            c.report(DiagnosticCode::InvalidQueryShape, bound.origin, percentage
+                ? "SQL Server TOP PERCENT requires a non-NULL value coercible to a number"
+                : "SQL Server TOP, OFFSET and FETCH require a non-NULL integer");
         }
     if (c.dialect==Dialect::SQLite)
       for (const auto &q:c.model.queries)

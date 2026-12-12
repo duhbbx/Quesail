@@ -1,0 +1,59 @@
+case enable-disable-named-constraints valid version=8.1.3.162 <<SQL
+ALTER TABLE invoices DISABLE CONSTRAINT total_check NOVALIDATE;
+ALTER TABLE invoices ENABLE CONSTRAINT total_check NOVALIDATE;
+ALTER TABLE invoices ENABLE CONSTRAINT total_check VALIDATE;
+SQL
+
+case disable-constraint-action-scope valid version=8.1.3.162 <<SQL
+ALTER TABLE invoices DISABLE CONSTRAINT invoice_fk RESTRICT;
+ALTER TABLE invoices DISABLE CONSTRAINT invoice_pk CASCADE;
+SQL
+
+case disabling-with-validation-unavailable syntax-error InvalidQueryShape version=8.1.3.162 <<SQL
+ALTER TABLE invoices DISABLE CONSTRAINT invoice_fk VALIDATE;
+SQL
+
+case oracle-prefix-validation-unavailable syntax-error ExpectedToken version=8.1.3.162 <<SQL
+ALTER TABLE invoices ENABLE VALIDATE CONSTRAINT invoice_fk;
+SQL
+
+case drop-constraint-with-cascade-and-index-choice valid version=8.1.3.162 <<SQL
+ALTER TABLE invoices DROP CONSTRAINT invoice_unique CASCADE DROP INDEX;
+ALTER TABLE invoices DROP CONSTRAINT invoice_unique KEEP INDEX;
+ALTER TABLE invoices DROP PRIMARY KEY RESTRICT;
+SQL
+
+case restrict-cannot-be-combined-with-index-removal syntax-error InvalidQueryShape version=8.1.3.162 <<SQL
+ALTER TABLE invoices DROP CONSTRAINT invoice_unique RESTRICT DROP INDEX;
+SQL
+
+case modify-check-and-change-kind valid version=8.1.3.162 <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total CHECK(amount > 0));
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO CHECK(amount >= 0) RESTRICT;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO CHECK(amount >= 0) VALIDATE CASCADE;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO UNIQUE (amount) RESTRICT;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total DISABLE NOVALIDATE RESTRICT;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total ENABLE VALIDATE;
+SQL
+
+case modify-constraint-named-replacement-rejected syntax-error ExpectedToken version=8.1.3.162 <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO CONSTRAINT other CHECK(amount >= 0);
+SQL
+
+case modify-cannot-disable-and-validate syntax-error InvalidQueryShape version=8.1.3.162 <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total DISABLE VALIDATE;
+SQL
+
+case modify-distinguishes-oracle-only-rely syntax-error ExpectedToken version=8.1.3.162 <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total RELY;
+SQL
+
+case modify-check-binds-columns script-error UnknownColumn version=8.1.3.162 <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total CHECK(amount > 0));
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO CHECK(qs_missing >= 0);
+SQL
+
+case modify-new-key-binds-columns script-error UnknownColumn version=8.1.3.162 <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total CHECK(amount > 0));
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total TO UNIQUE(qs_missing);
+SQL

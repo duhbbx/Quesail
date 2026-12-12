@@ -3,38 +3,8 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <limits>
 
 namespace quesail::sql::compiler {
-std::uint64_t MySqlNdbParser::storageParameter(bool size) {
-  if (current().kind != TokenKind::Number && current().kind != TokenKind::Word)
-    fail("expected an unsigned NDB storage parameter");
-  const auto token = take();
-  std::string_view spelling = token.value;
-  auto digits = spelling.find_first_not_of("0123456789");
-  if (digits == std::string_view::npos) digits = spelling.size();
-  if (!digits) fail("expected an unsigned NDB storage parameter");
-  auto unit = std::string(spelling.substr(digits));
-  if (unit.empty() && size && current().range.begin == token.range.end &&
-      current().kind == TokenKind::Word)
-    unit = take().value;
-  std::uint64_t multiplier = 1;
-  if (!unit.empty()) {
-    const auto suffix = asciiUpper(unit);
-    if (!size || (suffix != "K" && suffix != "M" && suffix != "G"))
-      fail("NDB storage sizes accept K, M or G suffixes");
-    multiplier = suffix == "K" ? 1024 : suffix == "M" ? 1024 * 1024 : 1024ull * 1024 * 1024;
-  }
-  std::uint64_t value = 0;
-  const auto end = spelling.data() + digits;
-  const auto parsed = std::from_chars(spelling.data(), end, value);
-  if (parsed.ec != std::errc{} || parsed.ptr != end ||
-      value > std::numeric_limits<std::uint64_t>::max() / multiplier)
-    fail("NDB storage parameter is out of range");
-  return value * multiplier;
-}
-
 std::optional<Statement> MySqlNdbParser::dialectStatement() {
   using Object = MySqlNdbStorageObject;
   using Option = MySqlNdbStorageOption;
@@ -108,7 +78,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
         fail("duplicate NDB storage size option");
       take();
       eat("=");
-      const auto value = storageParameter(option != Option::NodeGroup);
+      const auto value = mySqlStorageParameter(option != Option::NodeGroup);
       disk->parameters.push_back({option, value, {begin, previous().range.end}});
     }
   }

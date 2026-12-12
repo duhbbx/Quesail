@@ -453,6 +453,8 @@ const char *kind(ExprKind k) {
     return "truthTest";
   case ExprKind::VitessOffset:
     return "vitessOffset";
+  case ExprKind::SqlServerPartitionValue:
+    return "sqlServerPartitionValue";
   case ExprKind::VitessSequenceValue:
     return "vitessSequenceValue";
   case ExprKind::Db2iRelativeRecordNumber:
@@ -1569,6 +1571,42 @@ void sqliteMaintenanceJson(std::ostream &out, const std::optional<Spec> &operati
   range(out, operation->targetRange);
   out << '}';
 }
+template<class T, class WriteName>
+void sqlServerPartitionDdlJson(std::ostream &out, const Compilation &c, const T &command, WriteName writeName) {
+  if (!command) return;
+  out << ",\"sqlServerPartitionDdl\":{\"action\":" << int(command->action) << ",\"name\":";
+  writeName(command->name);
+  out << ",\"origin\":";
+  range(out, command->origin);
+  if (command->function) {
+    out << ",\"partitionFunction\":";
+    writeName(*command->function);
+  }
+  if (command->parameterType) {
+    out << ",\"parameterType\":";
+    dumpTypeSpec(out, c, *command->parameterType);
+  }
+  if (command->collation) {
+    out << ",\"collation\":";
+    writeName(*command->collation);
+  }
+  if (command->rangeRight) out << ",\"rangeRight\":" << (*command->rangeRight ? "true" : "false");
+  out << ",\"boundaries\":[";
+  bool comma = false;
+  for (const auto id : command->boundaries) {
+    if (comma) out << ',';
+    comma = true;
+    out << id;
+  }
+  out << "],\"allFilegroups\":" << (command->allFilegroups ? "true" : "false") << ",\"filegroups\":[";
+  comma = false;
+  for (const auto &filegroup : command->filegroups) {
+    if (comma) out << ',';
+    comma = true;
+    writeName(filegroup);
+  }
+  out << "]}";
+}
 void sqlServerStatisticsOptionsJson(std::ostream &out, const std::vector<SqlServerStatisticsOption> &options) {
   out << '[';
   bool first = true;
@@ -1756,15 +1794,16 @@ void tableLockJson(std::ostream &out, const std::shared_ptr<const Spec> &lock,
   out << "]}";
 }
 template<class Spec, class WriteNames>
-void vacuumJson(std::ostream &out, const std::shared_ptr<const Spec> &vacuum, WriteNames writer) {
+void vacuumJson(std::ostream &out, const std::shared_ptr<const Spec> &vacuum, bool analyze, WriteNames writer) {
   if (!vacuum) return;
-  out << ",\"vacuum\":{\"options\":[";
+  out << (analyze ? ",\"analyze\":{\"options\":[" : ",\"vacuum\":{\"options\":[");
   for (std::size_t i = 0; i < vacuum->options.size(); ++i) {
     if (i) out << ',';
     const auto &option = vacuum->options[i];
     out << "{\"name\":" << json(vacuumOptionName(option.kind)) << ",\"value\":";
     if (const auto boolean = std::get_if<bool>(&option.argument)) out << (*boolean ? "true" : "false");
     else if (const auto workers = std::get_if<int>(&option.argument)) out << *workers;
+    else if (const auto size = std::get_if<std::string>(&option.argument)) out << json(*size);
     else if (const auto mode = std::get_if<VacuumIndexCleanup>(&option.argument)) out << json(vacuumIndexCleanupName(*mode));
     else out << "null";
     out << '}';
@@ -1775,6 +1814,8 @@ void vacuumJson(std::ostream &out, const std::shared_ptr<const Spec> &vacuum, Wr
     const auto &target = vacuum->targets[i];
     out << "{\"name\":";
     writer(target.name);
+    if (target.only) out << ",\"only\":true";
+    if (target.descendants) out << ",\"descendants\":true";
     out << ",\"columns\":";
     writer(target.columns);
     out << '}';
@@ -2804,6 +2845,20 @@ void postgresReindexJson(std::ostream &out, const std::shared_ptr<const Spec> &i
       << ",\"partitionedTarget\":" << (index->partitionedTarget ? "true" : "false") << '}';
 }
 template<class Spec, class WriteNames>
+void postgresClusterJson(std::ostream &out, const std::shared_ptr<const Spec> &cluster, WriteNames writeNames) {
+  if (!cluster) return;
+  out << ",\"postgresCluster\":{\"table\":";
+  writeNames(cluster->table);
+  if (cluster->index) {
+    out << ",\"index\":";
+    writeNames({*cluster->index});
+  }
+  if (cluster->verbose) out << ",\"verbose\":" << (*cluster->verbose ? "true" : "false");
+  out << ",\"parenthesizedOptions\":" << (cluster->parenthesizedOptions ? "true" : "false");
+  out << ",\"partitioned\":" << (cluster->partitioned ? "true" : "false") << '}';
+}
+
+template<class Spec, class WriteNames>
 void postgresRepackJson(std::ostream &out, const std::shared_ptr<const Spec> &repack, WriteNames writeNames) {
   if (!repack) return;
   out << ",\"postgresRepack\":{\"table\":";
@@ -3706,8 +3761,30 @@ void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRo
       << ",\"reuseSettings\":" << (alter->reuseSettings ? "true" : "false")
       << ",\"part\":" << json(oraclePackageCompilePartName(alter->part));
   if (alter->editionable) out << ",\"editionable\":" << (*alter->editionable ? "true" : "false");
+  if (alter->triggerEnabled) out << ",\"triggerEnabled\":" << (*alter->triggerEnabled ? "true" : "false");
   out << ",\"settings\":";
   oracleSettingsJson(out, alter->settings);
+  out << '}';
+}
+template<class QName, class WriteName>
+void sqlServerTriggerModeJson(std::ostream &out, const std::optional<BasicSqlServerTriggerMode<QName>> &mode,
+                              WriteName writeName) {
+  if (!mode) return;
+  out << ",\"sqlServerTriggerMode\":{\"enabled\":" << (mode->enabled ? "true" : "false")
+      << ",\"scope\":" << json(mode->scope == SqlServerTriggerScope::Database ? "database" :
+                                 mode->scope == SqlServerTriggerScope::Server ? "server" : "relation")
+      << ",\"names\":[";
+  bool comma = false;
+  for (const auto &name : mode->names) {
+    if (comma) out << ',';
+    writeName(name);
+    comma = true;
+  }
+  out << ']';
+  if (!mode->relation.empty()) {
+    out << ",\"relation\":";
+    writeName(mode->relation);
+  }
   out << '}';
 }
 template<class QName, class WriteName>
@@ -5174,6 +5251,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresReindexJson(out, s.postgresReindex, [&](const auto &n) { names(out, c, n); });
+  postgresClusterJson(out, s.postgresCluster, [&](const QualifiedName &n) { names(out, c, n); });
   spannerStreamJson(out, s.spannerChangeStream, [&](const auto &n) { names(out, c, n); });
   postgresPublicationJson(out, s.postgresPublication,
       [&](const auto &n) { names(out, c, n); },
@@ -5196,10 +5274,12 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mySqlSelectIntoJson(out, s.mysqlSelectInto);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
+  sqlServerTriggerModeJson(out, s.sqlServerTriggerMode, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
   pragmaJson(out, s.pragma, [&](const auto &n) { names(out, c, n); });
   sqliteMaintenanceJson(out, s.sqliteMaintenance, [&](const auto &n) { names(out, c, n); });
+  sqlServerPartitionDdlJson(out, c, s.sqlServerPartitionDdl, [&](const auto &name) { out << json(c.ast.identifier(name.identifier)); });
   sqlServerStatisticsJson(out, s.sqlServerUpdateStatistics, [&](const auto &n) { names(out, c, n); });
   sqlServerStatisticsDdlJson(out, s.sqlServerCreateStatistics, s.sqlServerDropStatistics,
       [&](const auto &n) { names(out, c, n); },
@@ -5211,7 +5291,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                 [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   mysqlHandlerJson(out, s.mysqlHandler, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
                    [&](const auto &n) { names(out, c, n); });
-  vacuumJson(out, s.vacuum, [&](const auto &n) { names(out, c, n); });
+  vacuumJson(out, s.vacuum, s.kind == StatementKind::PostgresAnalyze, [&](const auto &n) { names(out, c, n); });
   triggerJson(out, s.trigger, [&](const auto &n) { names(out, c, n); });
   packageJson(out,c,s.package,[&](const auto &n){names(out,c,n);});
   copyJson(out, s.copy, [&](const auto &n) { names(out, c, n); });
@@ -5627,6 +5707,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresReindexJson(out, m.postgresReindex, [&](const auto &n) { strings(out, n); });
+    postgresClusterJson(out, m.postgresCluster, [&](const std::vector<std::string> &n) { strings(out, n); });
     spannerStreamJson(out, m.spannerChangeStream, [&](const auto &n) { strings(out, n); });
     postgresPublicationJson(out, m.postgresPublication, [&](const auto &n) { strings(out, n); },
         [&](const ModelPgPublicationPredicate &filter) {
@@ -5650,10 +5731,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mySqlSelectIntoJson(out, m.mysqlSelectInto);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
+    sqlServerTriggerModeJson(out, m.sqlServerTriggerMode, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);
     pragmaJson(out, m.pragma, [&](const auto &n) { strings(out, n); });
     sqliteMaintenanceJson(out, m.sqliteMaintenance, [&](const auto &n) { strings(out, n); });
+    sqlServerPartitionDdlJson(out, c, m.sqlServerPartitionDdl, [&](const auto &name) { out << json(name); });
     sqlServerStatisticsJson(out, m.sqlServerUpdateStatistics, [&](const auto &n) { strings(out, n); });
     sqlServerStatisticsDdlJson(out, m.sqlServerCreateStatistics, m.sqlServerDropStatistics,
         [&](const auto &n) { strings(out, n); },
@@ -5665,7 +5748,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                   [&](const auto &n) { out << json(n); });
     mysqlHandlerJson(out, m.mysqlHandler, [&](const auto &n) { out << json(n); },
                      [&](const auto &n) { strings(out, n); });
-    vacuumJson(out, m.vacuum, [&](const auto &n) { strings(out, n); });
+    vacuumJson(out, m.vacuum, m.kind == StatementKind::PostgresAnalyze, [&](const auto &n) { strings(out, n); });
     triggerJson(out, m.trigger, [&](const auto &n) { strings(out, n); });
     packageJson(out,c,m.package,[&](const auto &n){strings(out,n);});
     copyJson(out, m.copy, [&](const auto &n) { strings(out, n); });

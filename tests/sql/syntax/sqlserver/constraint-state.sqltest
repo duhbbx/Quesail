@@ -1,0 +1,66 @@
+case constraint-state-named-and-all valid <<SQL
+ALTER TABLE dbo.invoices NOCHECK CONSTRAINT invoice_total, invoice_pk_fk;
+ALTER TABLE dbo.invoices WITH NOCHECK CHECK CONSTRAINT invoice_pk_fk;
+ALTER TABLE dbo.invoices WITH CHECK CHECK CONSTRAINT ALL;
+SQL
+
+case constraint-validation-at-add valid <<SQL
+ALTER TABLE dbo.invoices WITH NOCHECK ADD
+  CONSTRAINT total_check CHECK (total >= 0), CONSTRAINT invoice_id_check CHECK (id > 0);
+ALTER TABLE dbo.invoices WITH CHECK ADD qty INT CHECK (qty > 0);
+SQL
+
+case constraint-names-are-local syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.invoices CHECK CONSTRAINT dbo.invoice_total;
+SQL
+
+case cannot-mix-all-with-named-constraints syntax-error InvalidQueryShape <<SQL
+ALTER TABLE dbo.invoices NOCHECK CONSTRAINT ALL, invoice_total;
+SQL
+
+case validation-prefix-is-not-the-action syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.invoices WITH CHECK CONSTRAINT invoice_total;
+SQL
+
+case drop-named-constraint-list-and-column-list valid version=12 <<SQL
+ALTER TABLE dbo.invoices DROP CONSTRAINT invoice_ck, invoice_fk;
+ALTER TABLE dbo.invoices DROP invoice_pk, COLUMN stale_status, stale_date;
+SQL
+
+case each-drop-item-has-its-own-exists-guard valid version=13 <<SQL
+ALTER TABLE dbo.invoices DROP CONSTRAINT IF EXISTS invoice_ck, invoice_fk,
+  CONSTRAINT IF EXISTS invoice_fk_old, COLUMN IF EXISTS stale_date, stale_status;
+SQL
+
+case unqualified-guard-requires-item-kind syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.invoices DROP IF EXISTS invoice_ck;
+SQL
+
+case subsequent-guard-requires-item-kind syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.invoices DROP CONSTRAINT invoice_ck, IF EXISTS invoice_old;
+SQL
+
+case guarded-constraint-drop-before-2016 syntax-error UnsupportedVersion version=12 <<SQL
+ALTER TABLE dbo.invoices DROP CONSTRAINT IF EXISTS invoice_ck;
+SQL
+
+case guarded-column-drop-before-2016 syntax-error UnsupportedVersion version=12 <<SQL
+ALTER TABLE dbo.invoices DROP COLUMN IF EXISTS obsolete;
+SQL
+
+case removing-columns-retains-other-bindings script-valid <<SQL
+CREATE TABLE invoices (id INT, subtotal INT, obsolete INT);
+ALTER TABLE invoices DROP CONSTRAINT IF EXISTS old_check, COLUMN IF EXISTS missing, COLUMN obsolete;
+SELECT id, subtotal FROM invoices;
+SQL
+
+case column-drop-guard-does-not-apply-to-next-item script-error UnknownColumn <<SQL
+CREATE TABLE invoices (id INT, subtotal INT);
+ALTER TABLE invoices DROP COLUMN IF EXISTS missing, another_missing;
+SQL
+
+case grouped-drop-removes-column-from-script-scope script-error UnknownColumn <<SQL
+CREATE TABLE invoices (id INT, subtotal INT, obsolete INT);
+ALTER TABLE invoices DROP CONSTRAINT IF EXISTS old_check, COLUMN subtotal, obsolete;
+SELECT obsolete FROM invoices;
+SQL

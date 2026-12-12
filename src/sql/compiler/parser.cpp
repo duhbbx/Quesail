@@ -1420,6 +1420,14 @@ ExprId Parser::primary() {
     if (!gap.empty() && (!context_.options.mysqlIgnoreSpace || (!whitespace && !commentTrivia)))
       fail("separated native-function names require IGNORE_SPACE or generic routine binding",DiagnosticCode::UnsupportedSyntax);
   }
+  if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None) {
+    const auto partitionSymbol = [&](std::size_t offset) {
+      const auto &symbol = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
+      return symbol.kind == TokenKind::Symbol && asciiUpper(symbol.value) == "$PARTITION";
+    };
+    if (partitionSymbol(0) || (nameToken() && at(".", 1) && partitionSymbol(2)))
+      return sqlServerPartitionValue();
+  }
   if (context_.dialect==Dialect::SQLServer && token.kind==TokenKind::Symbol &&
       !token.value.empty() && token.value.front()=='$' && asciiUpper(token.value)=="$ACTION") {
     if (!mergeOutput_) fail("$action is only available in SQL Server MERGE OUTPUT");

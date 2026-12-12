@@ -1,0 +1,110 @@
+case enable-disable-named-constraints valid <<SQL
+ALTER TABLE invoices DISABLE NOVALIDATE CONSTRAINT total_check;
+ALTER TABLE invoices ENABLE NOVALIDATE CONSTRAINT total_check;
+ALTER TABLE invoices ENABLE VALIDATE CONSTRAINT total_check;
+ALTER TABLE invoices DISABLE VALIDATE CONSTRAINT total_check;
+SQL
+
+case disable-constraint-and-dependents valid <<SQL
+ALTER TABLE invoices DISABLE CONSTRAINT invoice_pk CASCADE;
+SQL
+
+case no-cascade-while-enabling syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices ENABLE CONSTRAINT invoice_pk CASCADE;
+SQL
+
+case drop-keys-and-control-supporting-indexes valid <<SQL
+ALTER TABLE billing.invoices DROP PRIMARY KEY CASCADE DROP INDEX;
+ALTER TABLE billing.invoices DROP UNIQUE (account_id, invoice_no) KEEP INDEX;
+ALTER TABLE billing.invoices DROP CONSTRAINT invoice_no_key CASCADE KEEP INDEX;
+SQL
+
+case drop-constraint-cannot-use-dameng-restrict syntax-error <<SQL
+ALTER TABLE invoices DROP CONSTRAINT invoice_no_key RESTRICT;
+SQL
+
+case drop-unique-requires-at-least-one-column syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices DROP UNIQUE ();
+SQL
+
+case drop-unique-checks-known-table-columns script-error UnknownColumn <<SQL
+CREATE TABLE invoices (account_id NUMBER, invoice_no NUMBER, UNIQUE (account_id, invoice_no));
+ALTER TABLE invoices DROP UNIQUE (account_id, misspelled);
+SQL
+
+case online-drop-named-and-typed-constraints valid version=12.1 <<SQL
+ALTER TABLE billing.invoices DROP CONSTRAINT invoice_check ONLINE;
+ALTER TABLE billing.invoices DROP PRIMARY KEY CASCADE DROP INDEX ONLINE;
+ALTER TABLE billing.invoices DROP UNIQUE (account_id, invoice_no) KEEP INDEX ONLINE;
+SQL
+
+case online-drop-unavailable-in-oracle-11 syntax-error UnsupportedVersion version=11.2 <<SQL
+ALTER TABLE invoices DROP CONSTRAINT invoice_total ONLINE;
+SQL
+
+case online-drop-is-a-separate-statement syntax-error InvalidQueryShape <<SQL
+ALTER TABLE invoices DROP CONSTRAINT invoice_ck ONLINE, DROP CONSTRAINT invoice_total;
+SQL
+
+case modify-constraint-flags-in-native-order valid <<SQL
+ALTER TABLE billing.invoices MODIFY CONSTRAINT qs_total INITIALLY IMMEDIATE RELY ENABLE NOVALIDATE;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total NORELY ENABLE VALIDATE;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total NOVALIDATE;
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total DISABLE NOVALIDATE CASCADE;
+SQL
+
+case modify-key-by-kind-and-column-list valid <<SQL
+CREATE TABLE invoices (
+  id INT PRIMARY KEY DEFERRABLE,
+  amount INT,
+  CONSTRAINT qs_total UNIQUE (amount) DEFERRABLE
+);
+ALTER TABLE invoices MODIFY PRIMARY KEY INITIALLY DEFERRED;
+ALTER TABLE invoices MODIFY UNIQUE (amount) INITIALLY DEFERRED;
+ALTER TABLE invoices MODIFY UNIQUE (amount) DISABLE NOVALIDATE CASCADE;
+SQL
+
+case modify-nondeferrable-to-immediate valid <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total CHECK(amount >= 0));
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total INITIALLY IMMEDIATE;
+SQL
+
+case modify-constraint-without-state-rejected syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total;
+SQL
+
+case modify-constraint-with-reordered-options-rejected syntax-error InvalidQueryShape <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total NOVALIDATE RELY;
+SQL
+
+case modify-constraint-must-be-its-own-action syntax-error InvalidQueryShape <<SQL
+ALTER TABLE invoices MODIFY CONSTRAINT qs_total RELY, MODIFY CONSTRAINT qs_amount NORELY;
+SQL
+
+case modify-cannot-defer-a-known-nondeferrable-constraint script-error InvalidQueryShape <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT "qs_total" CHECK(amount >= 0));
+ALTER TABLE invoices MODIFY CONSTRAINT "qs_total" INITIALLY DEFERRED;
+SQL
+
+case modify-unique-cannot-defer-known-nondeferrable-key script-error InvalidQueryShape <<SQL
+CREATE TABLE invoices (amount INT UNIQUE);
+ALTER TABLE invoices MODIFY UNIQUE (amount) INITIALLY DEFERRED;
+SQL
+
+case modify-unique-binds-columns script-error UnknownColumn <<SQL
+CREATE TABLE invoices (amount INT UNIQUE);
+ALTER TABLE invoices MODIFY UNIQUE (unknown_amount) ENABLE;
+SQL
+
+case renamed-deferrable-constraint-cannot-then-be-dropped-online script-error InvalidQueryShape version=26.0 <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total UNIQUE(amount) DEFERRABLE);
+ALTER TABLE invoices RENAME CONSTRAINT qs_total TO renamed_total;
+ALTER TABLE invoices MODIFY CONSTRAINT renamed_total INITIALLY DEFERRED;
+ALTER TABLE invoices DROP CONSTRAINT renamed_total ONLINE;
+SQL
+
+case known-key-retains-name-through-column-rename script-error InvalidQueryShape version=26.0 <<SQL
+CREATE TABLE invoices (amount INT, CONSTRAINT qs_total UNIQUE(amount) DEFERRABLE);
+ALTER TABLE invoices RENAME COLUMN amount TO total;
+ALTER TABLE invoices DROP UNIQUE (total) ONLINE;
+SQL

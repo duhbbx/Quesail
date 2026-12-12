@@ -1,0 +1,61 @@
+case validate-existing-check valid <<SQL
+ALTER TABLE billing.invoices VALIDATE CONSTRAINT invoice_total_check;
+SQL
+
+case validate-foreign-table-check valid <<SQL
+ALTER FOREIGN TABLE billing.remote_invoices VALIDATE CONSTRAINT invoice_total_check;
+SQL
+
+case validate-check-with-another-action valid <<SQL
+ALTER TABLE billing.invoices ADD COLUMN invoice_number text, VALIDATE CONSTRAINT invoice_total_check;
+SQL
+
+case rename-constraint valid <<SQL
+ALTER TABLE IF EXISTS billing.invoices RENAME CONSTRAINT invoice_total_check TO nonnegative_total;
+SQL
+
+case rename-constraint-must-be-separate syntax-error InvalidQueryShape <<SQL
+ALTER TABLE billing.invoices RENAME CONSTRAINT invoice_total_check TO nonnegative_total, ADD COLUMN invoice_number text;
+SQL
+
+case validate-check-requires-a-constraint-name syntax-error ExpectedToken <<SQL
+ALTER TABLE billing.invoices VALIDATE CONSTRAINT;
+SQL
+
+case add-constraints-without-scanning-existing-rows valid version=15 <<SQL
+ALTER TABLE billing.invoices ADD CONSTRAINT invoice_total_check CHECK (total >= 0) NOT VALID,
+    ADD CONSTRAINT billing_customer_fk FOREIGN KEY (customer_id) REFERENCES billing.customers(id) NOT VALID;
+SQL
+
+case check-with-deferred-validation-on-a-foreign-table valid version=15 <<SQL
+ALTER FOREIGN TABLE billing.remote_invoices ADD CONSTRAINT invoice_total_check CHECK (total >= 0) NOT VALID;
+SQL
+
+case unique-constraint-cannot-skip-validation syntax-error InvalidQueryShape <<SQL
+ALTER TABLE billing.invoices ADD CONSTRAINT invoice_total_unique UNIQUE (total) NOT VALID;
+SQL
+
+case create-table-cannot-mark-a-check-not-valid syntax-error <<SQL
+CREATE TABLE invoices (total int, CHECK (total >= 0) NOT VALID);
+SQL
+
+case configure-and-clear-clustering-index valid <<SQL
+ALTER TABLE billing.invoices CLUSTER ON invoice_amount_idx;
+ALTER TABLE billing.invoices SET WITHOUT CLUSTER;
+SQL
+
+case clustering-index-and-guarded-constraint-in-one-alter valid <<SQL
+ALTER TABLE billing.invoices CLUSTER ON invoice_amount_idx, DROP CONSTRAINT IF EXISTS old_invoice_check RESTRICT;
+SQL
+
+case clustering-index-name-is-local syntax-error ExpectedToken <<SQL
+ALTER TABLE billing.invoices CLUSTER ON billing.invoice_amount_idx;
+SQL
+
+case clustering-index-is-required syntax-error ExpectedToken <<SQL
+ALTER TABLE billing.invoices CLUSTER ON;
+SQL
+
+case foreign-table-cannot-set-clustering-index unsupported <<SQL
+ALTER FOREIGN TABLE invoices CLUSTER ON invoice_amount_idx;
+SQL

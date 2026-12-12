@@ -1712,9 +1712,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "Db2 SET SCHEMA requires the original session namespace");
     if (q.db2SetPath && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "Db2 SET PATH requires the original routine namespace and lookup order");
+    if (q.sqlServerTriggerMode && (source != target || targetLanguage.extension != SqlExtension::None ||
+                                   !options.qualifiers.empty()))
+      issue(errors, q.origin, "trigger control requires its original SQL Server scope");
     if (q.oracleRoutineAlter) {
       auto &alter = *q.oracleRoutineAlter;
-      if (source != target || model.sourceExtension != SqlExtension::None) {
+      const bool dmTrigger = model.sourceExtension == SqlExtension::Dameng && alter.object == OracleRoutineObject::Trigger;
+      if (source != target || model.sourceExtension != targetLanguage.extension ||
+          (model.sourceExtension != SqlExtension::None && !dmTrigger)) {
         issue(errors, q.origin, "Oracle routine compilation requires the native compiler and deployment context");
       } else {
         mappedName(alter.name, alter.nameOrigin);
@@ -2119,8 +2124,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQLite PRAGMA settings and side effects require explicit target mapping");
     if (q.sqliteMaintenance && source != target)
       issue(errors, q.origin, "SQLite maintenance requires equivalent file, index and statistics semantics");
-    if (q.vacuum && source != target)
-      issue(errors, q.origin, "PostgreSQL VACUUM changes storage and transaction behavior and requires an explicit target policy");
+    if ((q.vacuum || q.postgresCluster || q.kind == StatementKind::PostgresCheckpoint) && source != target)
+      issue(errors, q.origin, "PostgreSQL maintenance requires an explicit target policy for statistics, storage and transactions");
     if (q.copy) {
       const auto &copy = *q.copy;
       if (source != target)

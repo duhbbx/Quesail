@@ -1,0 +1,136 @@
+case multiple-parent-inheritance-column-order script-valid version=15 <<SQL
+CREATE TABLE qs_first(id int NOT NULL, note text);
+CREATE TABLE qs_second(id int NOT NULL, total numeric(8, 2));
+CREATE TABLE qs_child (flag boolean, CHECK (total >= 0)) INHERITS (qs_first, qs_second);
+INSERT INTO qs_child VALUES (1, 'note', 12.50, TRUE);
+SELECT id, note, total, flag FROM qs_child;
+SQL
+
+case empty-child-definition-inherits-all-columns script-valid version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+SELECT id FROM qs_child;
+SQL
+
+case names-retain-schema-and-case script-valid version=15 <<SQL
+CREATE TABLE public."Live Base" ("Tag" text);
+CREATE TABLE public."Live Child" (id bigint) INHERITS (public."Live Base");
+SELECT "Tag", id FROM public."Live Child";
+SQL
+
+case declared-key-may-reference-an-inherited-column script-valid version=15 <<SQL
+CREATE TABLE qs_parent (id int, extra int);
+CREATE TABLE qs_child (UNIQUE (id) INCLUDE (extra)) INHERITS (qs_parent);
+SQL
+
+case unknown-inheritance-key-column script-error UnknownColumn version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child (x int, UNIQUE (missing)) INHERITS (qs_parent);
+SQL
+
+case inherited-column-is-not-a-wildcard script-error UnknownColumn version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child (x int) INHERITS (qs_parent);
+SELECT missing_column FROM qs_child;
+SQL
+
+case duplicated-parent script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE public.qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (public.qs_parent, public.qs_parent);
+SQL
+
+case different-parent-types script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent_a (id int);
+CREATE TABLE qs_parent_b (id bigint);
+CREATE TABLE qs_child () INHERITS (qs_parent_a, qs_parent_b);
+SQL
+
+case incompatible-local-column script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child (id bigint) INHERITS (qs_parent);
+SQL
+
+case case-sensitive-columns-remain-distinct script-valid version=15 <<SQL
+CREATE TABLE qs_parent ("Id" text, id int);
+CREATE TABLE qs_child (id int) INHERITS (qs_parent);
+SELECT "Id", id FROM qs_child;
+SQL
+
+case cannot-inherit-a-view script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_base (id int);
+CREATE VIEW qs_view AS SELECT id FROM qs_base;
+CREATE TABLE qs_child () INHERITS (qs_view);
+SQL
+
+case cannot-inherit-a-partitioned-table script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent (id int) PARTITION BY RANGE(id);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+SQL
+
+case simultaneous-inheritance-and-partitioning syntax-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_child (id int) INHERITS (qs_parent) PARTITION BY RANGE (id);
+SQL
+
+case no-parents-in-inheritance syntax-error ExpectedToken version=15 <<SQL
+CREATE TABLE qs_child () INHERITS ();
+SQL
+
+case no-catalog-qualifier-in-inheritance syntax-error ExpectedToken version=15 <<SQL
+CREATE TABLE qs_child () INHERITS (db.public.qs_parent);
+SQL
+
+case temporary-parent-cannot-have-a-permanent-child script-error InvalidQueryShape version=15 <<SQL
+CREATE TEMP TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+SQL
+
+case restrict-drop-tracks-renamed-descendants script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+ALTER TABLE qs_parent RENAME TO qs_new_parent;
+ALTER TABLE qs_child RENAME TO qs_new_child;
+DROP TABLE qs_new_parent RESTRICT;
+SQL
+
+case drop-parent-and-descendants-together script-valid version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+CREATE TABLE qs_grandchild () INHERITS (qs_child);
+DROP TABLE qs_parent, qs_child, qs_grandchild;
+SQL
+
+case parent-structure-change-does-not-leave-stale-child-metadata script-valid version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+ALTER TABLE qs_parent ADD COLUMN event_date date;
+SELECT event_date FROM qs_child;
+SQL
+
+case rollback-restores-inheritance-shape script-error UnknownColumn version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+BEGIN;
+ALTER TABLE qs_parent ADD COLUMN event_date date;
+ROLLBACK;
+SELECT event_date FROM qs_child;
+SQL
+
+case cannot-inherit-an-individual-partition script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent (id int) PARTITION BY RANGE(id);
+CREATE TABLE qs_partition PARTITION OF qs_parent FOR VALUES FROM (1) TO (10);
+CREATE TABLE qs_child () INHERITS (qs_partition);
+SQL
+
+case temporary-tables-can-inherit-in-the-same-session script-valid version=15 <<SQL
+CREATE TEMP TABLE qs_parent (id int);
+CREATE TEMP TABLE qs_child () INHERITS (qs_parent);
+SELECT id FROM qs_child;
+SQL
+
+case altering-parent-in-transaction-preserves-child-dependency script-error InvalidQueryShape version=15 <<SQL
+CREATE TABLE qs_parent (id int);
+CREATE TABLE qs_child () INHERITS (qs_parent);
+BEGIN;
+ALTER TABLE qs_parent ADD COLUMN occurred_at timestamp;
+DROP TABLE qs_parent RESTRICT;
+SQL

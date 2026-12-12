@@ -1,0 +1,114 @@
+case general-and-undo-in-native-profile valid version=9.5.0 <<SQL
+CREATE TABLESPACE billing_space ENGINE=InnoDB;
+CREATE TABLESPACE audit_data ADD DATAFILE 'audit_data.ibd' AUTOEXTEND_SIZE=4M COMMENT='audit' WAIT;
+ALTER TABLESPACE audit_data AUTOEXTEND_SIZE = 16M;
+ALTER TABLESPACE audit_data RENAME TO audit_archive;
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibu' ENGINE INNODB;
+ALTER UNDO TABLESPACE batch_undo SET INACTIVE ENGINE = InnoDB;
+ALTER UNDO TABLESPACE batch_undo SET ACTIVE;
+DROP TABLESPACE audit_archive;
+SQL
+
+case pre-8-era-tablespace-with-datafile valid version=5.7.44 <<SQL
+CREATE TABLESPACE shop_space ADD DATAFILE 'shop_space.ibd' FILE_BLOCK_SIZE=16384;
+DROP TABLESPACE shop_space;
+SQL
+
+case pre-8-era-create-requires-datafile syntax-error ExpectedToken version=5.7.44 <<SQL
+CREATE TABLESPACE shop_space;
+SQL
+
+case undo-requires-mysql-8-0-14 syntax-error UnsupportedVersion version=8.0.13 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibu';
+SQL
+
+case autoextend-alter-requires-8-0-23 syntax-error UnsupportedVersion version=8.0.22 <<SQL
+ALTER TABLESPACE shop_space AUTOEXTEND_SIZE=4M;
+SQL
+
+case general-create-autoextend-was-accepted-before-it-had-effect valid version=8.0.22 <<SQL
+CREATE TABLESPACE shop_space ADD DATAFILE 'shop_space.ibd' AUTOEXTEND_SIZE=6M;
+SQL
+
+case autoextend-must-be-a-multiple-of-4-mib syntax-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE TABLESPACE shop_space AUTOEXTEND_SIZE=6M;
+SQL
+
+case undo-must-have-datafile syntax-error ExpectedToken version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo;
+SQL
+
+case undo-file-extension syntax-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibd';
+SQL
+
+case undo-path-cannot-be-relative syntax-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE './batch_undo.ibu';
+SQL
+
+case storage-engine-must-be-innodb syntax-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE TABLESPACE shop_space ENGINE=MyISAM;
+SQL
+
+case undo-flavor-must-match-script-object script-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibu';
+DROP TABLESPACE batch_undo;
+SQL
+
+case active-undo-cannot-be-removed script-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibu';
+DROP UNDO TABLESPACE batch_undo;
+SQL
+
+case table-cannot-use-an-undo-tablespace script-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE UNDO TABLESPACE batch_undo ADD DATAFILE 'batch_undo.ibu';
+CREATE TABLE invoices(id INT) TABLESPACE=batch_undo;
+SQL
+
+case table-must-move-before-tablespace-is-dropped script-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE TABLESPACE shop_space;
+CREATE TABLE invoices(id INT) TABLESPACE shop_space;
+ALTER TABLESPACE shop_space RENAME TO new_shop_space;
+DROP TABLESPACE new_shop_space;
+SQL
+
+case table-move-releases-script-tablespace valid version=9.5.0 <<SQL
+CREATE TABLESPACE shop_space;
+CREATE TABLE invoices(id INT) TABLESPACE shop_space;
+ALTER TABLESPACE shop_space RENAME TO new_shop_space;
+ALTER TABLE invoices TABLESPACE = innodb_file_per_table;
+DROP TABLESPACE new_shop_space;
+SQL
+
+case case-sensitive-tablespace-identities valid version=9.5.0 <<SQL
+CREATE TABLESPACE Shop_Space;
+CREATE TABLESPACE shop_space;
+DROP TABLESPACE Shop_Space;
+DROP TABLESPACE shop_space;
+SQL
+
+case tablespace-dependency-crosses-database-context script-error InvalidQueryShape version=9.5.0 <<SQL
+CREATE TABLESPACE shared_space;
+USE sales;
+CREATE TABLE invoices(id INT) TABLESPACE shared_space;
+USE billing;
+DROP TABLESPACE shared_space;
+SQL
+
+case mysql-use-keeps-distinct-table-placement script-valid version=9.5.0 <<SQL
+CREATE TABLESPACE shared_space;
+USE sales;
+CREATE TABLE invoices(id INT) TABLESPACE shared_space;
+USE billing;
+CREATE TABLE invoices(id INT) TABLESPACE innodb_file_per_table;
+DROP TABLE sales.invoices;
+DROP TABLESPACE shared_space;
+SQL
+
+case mysql-use-rejects-qualified-target syntax-error <<SQL
+USE archive.billing;
+SQL
+
+case mysql-use-requires-a-target syntax-error <<SQL
+USE;
+SQL

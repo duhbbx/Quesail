@@ -163,3 +163,26 @@ case instead-of-update-of-unavailable routine-error InvalidQueryShape version=8.
 CREATE TRIGGER stock_guard INSTEAD OF UPDATE OF amount ON stock_view BEGIN NULL; END;
 /
 SQL
+
+case alter-trigger-modes valid version=8.1.3.162 <<SQL
+ALTER TRIGGER billing.invoice_audit ENABLE;
+ALTER TRIGGER billing.invoice_audit DISABLE;
+ALTER TRIGGER billing.invoice_audit COMPILE DEBUG;
+SQL
+
+case oracle-trigger-options-unavailable syntax-error ExpectedToken version=8.1.3.162 <<SQL
+ALTER TRIGGER billing.invoice_audit NONEDITIONABLE;
+SQL
+
+case alter-table-all-trigger-modes valid version=8.1.3.162 <<SQL
+ALTER TABLE billing.invoices DISABLE ALL TRIGGERS;
+ALTER TABLE billing.invoices ENABLE ALL TRIGGERS;
+SQL
+
+case alter-table-trigger-does-not-combine-actions syntax-error InvalidQueryShape version=8.1.3.162 <<SQL
+ALTER TABLE invoices DISABLE ALL TRIGGERS, ADD amount DECIMAL(12,2);
+SQL
+
+case rename-a-table-constraint valid version=8.1.3.162 <<SQL
+ALTER TABLE billing.invoices RENAME CONSTRAINT invoice_total_check TO nonnegative_total;
+SQL

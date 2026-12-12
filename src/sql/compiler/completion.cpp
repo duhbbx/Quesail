@@ -4073,7 +4073,9 @@ class Completer {
     const bool pg=dialect==Dialect::PostgreSQL, ms=dialect==Dialect::SQLServer;
     const bool nativePg = pg && usesCoreSqlGrammar(options.language.extension);
     const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
-    const bool tableGuard=pg || maria, dropGuard=tableGuard || ms || tidb;
+    const bool tableGuard=pg || maria || options.language.extension == SqlExtension::Dameng;
+    const bool dropGuard=tableGuard || tidb ||
+        (ms && (options.language.extension != SqlExtension::None || options.language.sqlServerAtLeast(13)));
     const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
     const bool mysqlSpecialIndexes =
         hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
@@ -4089,6 +4091,9 @@ class Completer {
     if (only) ++at;
     else if (nativePg && at == before.size() && !quotedPrefix && qualifier.empty())
       add("ONLY", "ONLY", "ALTER TABLE inheritance scope", CompletionKind::Keyword, 135);
+    if (pg && options.language.extension == SqlExtension::None && at == 2 && before.size() == 2 &&
+        !quotedPrefix && qualifier.empty())
+      add("ALL IN TABLESPACE", "ALL IN TABLESPACE", "ALTER TABLE tablespace selection", CompletionKind::Keyword, 135);
     const bool wrapped = only && symbol(at, "(");
     if (wrapped) ++at;
     std::vector<std::string> target;
@@ -4118,20 +4123,47 @@ class Completer {
       else if (symbol(i,")") && depth) --depth;
       else if (!depth && symbol(i,",") && !partitionAction) action=i+1;
     }
+    if (pg && options.language.extension == SqlExtension::None && word(action, "SET") &&
+        action + 1 == before.size()) {
+      std::vector<std::string> choices{"LOGGED", "UNLOGGED", "WITHOUT CLUSTER", "TABLESPACE"};
+      if (options.language.postgresAtLeast(15)) choices.emplace_back("ACCESS METHOD");
+      return keywords(std::move(choices));
+    }
+    const bool nativeSqlServer = ms && options.language.extension == SqlExtension::None;
+    if (nativeSqlServer && word(at, "WITH")) {
+      if (before.size() == at + 1) return keywords({"CHECK", "NOCHECK"});
+      if (before.size() == at + 2 && (word(at + 1, "CHECK") || word(at + 1, "NOCHECK")))
+        return keywords({"ADD", "CHECK CONSTRAINT", "NOCHECK CONSTRAINT"});
+    }
     if (action==before.size() && qualifier.empty() && !quotedPrefix) {
       std::vector<std::string> choices{ms?"ADD":"ADD COLUMN","DROP COLUMN"};
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
+      if (nativeSqlServer && action == at)
+        choices.insert(choices.end(), {"CHECK CONSTRAINT", "NOCHECK CONSTRAINT", "WITH CHECK", "WITH NOCHECK", "SWITCH"});
+      if (ora && action == at && (options.language.extension == SqlExtension::None ||
+                                  options.language.extension == SqlExtension::Dameng))
+        choices.insert(choices.end(), {"ENABLE CONSTRAINT", "DISABLE CONSTRAINT"});
+      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
+        choices.insert(choices.end(), {"ENABLE KEYS", "DISABLE KEYS", "FORCE", "DEFAULT CHARACTER SET",
+                                      "DEFAULT COLLATE", "CONVERT TO CHARACTER SET"});
       if (mysqlSpecialIndexes)
         choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
       if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
         choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex))
         choices.insert(choices.end(), {"ADD INDEX", "ADD UNIQUE INDEX", "DROP INDEX", "RENAME INDEX"});
-      if (pg || ms || family) choices.push_back("ALTER COLUMN");
+      if (pg || ms || family || options.language.extension == SqlExtension::Dameng)
+        choices.emplace_back("ALTER COLUMN");
       if (nativePg)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
             "FORCE ROW LEVEL SECURITY", "NO FORCE ROW LEVEL SECURITY", "ENABLE TRIGGER", "DISABLE TRIGGER",
             "ENABLE RULE", "DISABLE RULE", "ENABLE ALWAYS", "ENABLE REPLICA", "REPLICA IDENTITY"});
+      if (pg && options.language.extension == SqlExtension::None) {
+        choices.insert(choices.end(), {"CLUSTER ON", "SET WITHOUT CLUSTER", "SET LOGGED", "SET UNLOGGED", "SET TABLESPACE"});
+        if (options.language.postgresAtLeast(15)) choices.emplace_back("SET ACCESS METHOD");
+      }
+      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
+        choices.emplace_back("DROP FOREIGN KEY");
       if (nativePg && options.language.postgresAtLeast(10) && action == at)
         choices.insert(choices.end(), {"ATTACH PARTITION", "DETACH PARTITION"});
       if (!ms) choices.push_back("RENAME COLUMN");
@@ -4228,6 +4260,13 @@ class Completer {
     const bool drop=word(action,"DROP"), alter=word(action,"ALTER"), rename=word(action,"RENAME");
     const bool modify=word(action,"MODIFY"), change=word(action,"CHANGE");
     const bool addColumn=word(action,"ADD");
+    if (drop && nativeSqlServer && action + 1 == before.size())
+      return keywords({"COLUMN", "CONSTRAINT"});
+    if (drop && dialect == Dialect::MySQL && options.language.extension == SqlExtension::None) {
+      if (action + 1 == before.size() && qualifier.empty() && !quotedPrefix)
+        add("FOREIGN KEY", "FOREIGN KEY ", "foreign key constraint", CompletionKind::Keyword, 145);
+      if (word(action + 1, "FOREIGN") && action + 2 == before.size()) return keywords({"KEY"});
+    }
     if (alter && action + 1 == before.size() && qualifier.empty() && !quotedPrefix &&
         featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available) {
       add("INDEX", "INDEX ", "index visibility", CompletionKind::Keyword, 150);
@@ -5213,6 +5252,10 @@ class Completer {
       {"PACKAGE",CatalogObjectKind::Package},{"EVENT",CatalogObjectKind::Event}};
     auto found=kinds.find(object);if(found==kinds.end())return false;
     objectKind=found->second;
+    if (first == "DROP" && objectKind == CatalogObjectKind::Index && before.size() == at + 1 &&
+        dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        options.language.postgresAtLeast(9) && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      add("CONCURRENTLY", "CONCURRENTLY ", "concurrent PostgreSQL index removal", CompletionKind::Keyword, 135);
     if(object=="VIEW" && at && word(at-1)=="MATERIALIZED")objectKind=CatalogObjectKind::MaterializedView;
     // CREATE names are declarations, not expression or existing-object uses.
     // Only the name slot is handled here; column/body grammar remains separate.
@@ -7427,6 +7470,33 @@ class Completer {
       punctuationCompletion = true;
       return;
     }
+    if (nameSite.mySqlTablespace && !parameterPrefix && qualifier.empty()) {
+      expect = Expect::CatalogObject;
+      objectKind = CatalogObjectKind::Tablespace;
+      return;
+    }
+    if (nameSite.sqlServerPartitionObject && !parameterPrefix && qualifier.empty()) {
+      if (catalog) {
+        const auto kind = *nameSite.sqlServerPartitionObject;
+        const bool function = kind == CatalogObjectKind::PartitionFunction;
+        const auto entries = catalog->listObjects(names, kind, options.maxCatalogEntries + 1);
+        result.truncated |= entries.size() > options.maxCatalogEntries;
+        for (std::size_t i = 0; i < std::min(entries.size(), options.maxCatalogEntries); ++i) {
+          stop();
+          const auto &name = entries[i].name;
+          add(name, spelling(name, quotedPrefix), function ? "partition function" : "partition scheme",
+              function ? CompletionKind::Function : CompletionKind::TableGroup, 145);
+        }
+      }
+      expect = Expect::FixedKeywords;
+      return;
+    }
+    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None &&
+        before.size() == 1 && qualifier.empty() && !quotedPrefix &&
+        (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP"))) {
+      add("PARTITION FUNCTION", "PARTITION FUNCTION ", "SQL Server partition function", CompletionKind::Keyword, 140);
+      add("PARTITION SCHEME", "PARTITION SCHEME ", "SQL Server partition scheme", CompletionKind::Keyword, 140);
+    }
     if (nameSite.postgresReplicationObject && !parameterPrefix) {
       objects(*nameSite.postgresReplicationObject);
       if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
@@ -8446,10 +8516,12 @@ class Completer {
         expect = Expect::CatalogObject;
         return;
       }
-      if (nameSite.kind == NameCompletionKind::LockRelation) {
+      const bool triggerTarget = nameSite.kind == NameCompletionKind::Relation && dialect == Dialect::SQLServer &&
+          (wordAt(before, 0, "ENABLE") || wordAt(before, 0, "DISABLE")) && wordAt(before, 1, "TRIGGER");
+      if (nameSite.kind == NameCompletionKind::LockRelation || triggerTarget) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
           for (const auto &word : nameSite.keywords)
-            add(word, word, "table lock clause", CompletionKind::Keyword, 150);
+            add(word, word, triggerTarget ? "SQL Server trigger scope" : "table lock clause", CompletionKind::Keyword, 150);
         expect = Expect::Relation;
         return;
       }
@@ -9933,6 +10005,7 @@ class Completer {
       {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
       {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
       {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
+      {CatalogObjectKind::Tablespace,CompletionKind::Schema},
       {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword},
       {CatalogObjectKind::ChangeStream,CompletionKind::Keyword},
       {CatalogObjectKind::Projection,CompletionKind::Table}};
@@ -10585,6 +10658,8 @@ class Completer {
         words.push_back("LOCK TABLE");
       if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
         words.insert(words.end(), {"CREATE POLICY", "ALTER POLICY", "DROP POLICY"});
+      if (!routineHeader && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
+        words.insert(words.end(), {"ANALYZE", "CHECKPOINT", "CLUSTER"});
       if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB && dialect!=Dialect::Firebird)
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
       if (dialect == Dialect::TiDB)
@@ -10593,6 +10668,7 @@ class Completer {
         words.push_back("RECOMMEND INDEX");
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
+      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None) words.push_back("USE");
       if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension)) {
         words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN", "REINDEX"});
         if (!routineHeader &&

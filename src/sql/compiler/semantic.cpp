@@ -1722,9 +1722,20 @@ public:
             if (literal->value=="-") negative=!negative;
             literal=&expr(q,literal->operands.front());
           }
-          // Check known literals only; arithmetic/parameter evaluation belongs
-          // to the server. Preserve TOP 0 and signed zero, but FETCH needs >0.
+          // Check known literals only; arithmetic/parameter evaluation belongs to the server.
+          const bool native = c.options.extension == SqlExtension::None;
+          if (native && id == q.limit && q.limitUnit == RowLimitUnit::Percent) {
+            if (literal->kind == ExprKind::Number) {
+              const auto magnitude = std::strtod(literal->value.c_str(), nullptr);
+              if ((negative && magnitude != 0.0) || magnitude > 100.0)
+                report(bound, "SQL Server TOP PERCENT requires a percentage between 0 and 100");
+            }
+            continue;
+          }
           if (literal->kind==ExprKind::Number) {
+            if (native && literal->value.find_first_not_of("0123456789") != std::string::npos)
+              continue; // The type validator reports non-integer row counts.
+
             const auto mantissa=literal->value.substr(0,literal->value.find_first_of("eE"));
             const bool zero=mantissa.find_first_not_of("0.")==std::string::npos;
             if (negative && !zero)

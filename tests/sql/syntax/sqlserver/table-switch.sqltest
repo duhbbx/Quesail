@@ -1,0 +1,70 @@
+catalog switch_tables <<DDL
+CREATE TABLE archive.staging (id int NOT NULL, code varchar(20));
+CREATE TABLE archive.history (id int NOT NULL, code varchar(20));
+CREATE TABLE archive.wrong_shape (id int NOT NULL);
+DDL
+
+case switch-alter-with-mixed-source-and-destination-partitions valid catalog=switch_tables <<SQL
+ALTER TABLE archive.staging SWITCH TO archive.history;
+ALTER TABLE archive.staging SWITCH PARTITION 2 TO archive.history;
+ALTER TABLE archive.staging SWITCH TO archive.history PARTITION 1 + 2;
+ALTER TABLE archive.staging SWITCH PARTITION 2 TO archive.history PARTITION 3;
+SQL
+
+case switch-with-low-priority-wait valid catalog=switch_tables version=12 <<SQL
+ALTER TABLE archive.staging SWITCH PARTITION 2 TO archive.history
+  WITH (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 0 MINUTES, ABORT_AFTER_WAIT = NONE));
+ALTER TABLE archive.staging SWITCH TO archive.history PARTITION 2
+  WITH (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1, ABORT_AFTER_WAIT = SELF));
+SQL
+
+case switch-keeps-original-schema-and-local-variable-binding script-valid <<SQL
+CREATE TABLE staging (id int PRIMARY KEY, code varchar(20));
+CREATE TABLE history (id int PRIMARY KEY, code varchar(20));
+DECLARE @p int = 3;
+ALTER TABLE staging SWITCH PARTITION @p TO history;
+SELECT id, code FROM staging;
+SELECT id, code FROM history;
+SQL
+
+case switch-requires-a-destination syntax-error ExpectedToken <<SQL
+ALTER TABLE archive.staging SWITCH PARTITION 2;
+SQL
+
+case switch-wait-requires-sqlserver-2014 syntax-error UnsupportedVersion version=11 <<SQL
+ALTER TABLE archive.staging SWITCH TO archive.history
+  WITH (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1, ABORT_AFTER_WAIT = SELF));
+SQL
+
+case switch-wait-self-requires-positive-duration syntax-error InvalidQueryShape <<SQL
+ALTER TABLE archive.staging SWITCH TO archive.history
+  WITH (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 0 MINUTES, ABORT_AFTER_WAIT = SELF));
+SQL
+
+case switch-rejects-incompatible-arity semantic-error InvalidQueryShape catalog=switch_tables <<SQL
+ALTER TABLE archive.staging SWITCH TO archive.wrong_shape;
+SQL
+
+case switch-rejects-missing-destination semantic-error UnknownTable catalog=switch_tables <<SQL
+ALTER TABLE archive.staging SWITCH TO archive.absent;
+SQL
+
+case switch-rejects-zero-partition semantic-error InvalidQueryShape <<SQL
+ALTER TABLE staging SWITCH PARTITION 0 TO history;
+SQL
+
+case switch-rejects-out-of-range-target-partition semantic-error InvalidQueryShape <<SQL
+ALTER TABLE staging SWITCH TO history PARTITION 15001;
+SQL
+
+case switch-requires-an-integer-partition semantic-error InvalidQueryShape <<SQL
+ALTER TABLE staging SWITCH PARTITION 2.0 TO history;
+SQL
+
+case switch-partition-cannot-read-table-columns semantic-error UnknownColumn <<SQL
+ALTER TABLE staging SWITCH PARTITION (id + 1) TO history;
+SQL
+
+case switch-partition-cannot-run-subqueries semantic-error InvalidQueryShape <<SQL
+ALTER TABLE staging SWITCH PARTITION (SELECT 2) TO history;
+SQL

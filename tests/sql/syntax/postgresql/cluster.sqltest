@@ -1,0 +1,62 @@
+catalog maintenance <<DDL
+CREATE TABLE invoices (id int, total int);
+CREATE TABLE invoices_by_year (id int, total int) PARTITION BY RANGE (id);
+DDL
+
+case legacy-cluster-forms valid version=13 <<SQL
+CLUSTER;
+CLUSTER VERBOSE;
+CLUSTER billing.invoices;
+CLUSTER VERBOSE invoices_total ON billing.invoices;
+CLUSTER billing.invoices USING invoices_total;
+SQL
+
+case cluster-with-parenthesized-options valid version=14 <<SQL
+CLUSTER (VERBOSE FALSE) billing.invoices USING invoices_total;
+SQL
+
+case cluster-database-with-options valid version=17 <<SQL
+CLUSTER (VERBOSE FALSE);
+SQL
+
+case cluster-options-require-version-14 syntax-error UnsupportedVersion version=13 <<SQL
+CLUSTER (VERBOSE) billing.invoices;
+SQL
+
+case older-cluster-options-require-a-table syntax-error UnsupportedVersion version=16 <<SQL
+CLUSTER (VERBOSE FALSE);
+SQL
+
+case cluster-index-must-be-unqualified syntax-error ExpectedToken <<SQL
+CLUSTER billing.invoices USING billing.invoices_total;
+SQL
+
+case cluster-requires-known-relation semantic-error UnknownTable catalog=maintenance <<SQL
+CLUSTER missing USING invoices_total;
+SQL
+
+case partitioned-cluster-requires-version-15 semantic-error UnsupportedVersion version=14 catalog=maintenance <<SQL
+CLUSTER invoices_by_year USING invoices_index;
+SQL
+
+case partitioned-cluster-requires-index semantic-error InvalidQueryShape version=15 catalog=maintenance <<SQL
+CLUSTER invoices_by_year;
+SQL
+
+case database-cluster-must-run-outside-transaction script-error InvalidQueryShape <<SQL
+BEGIN;
+CLUSTER;
+ROLLBACK;
+SQL
+
+case partitioned-cluster-must-run-outside-transaction script-error InvalidQueryShape version=15 catalog=maintenance <<SQL
+BEGIN;
+CLUSTER invoices_by_year USING invoices_index;
+ROLLBACK;
+SQL
+
+case regular-cluster-can-run-inside-transaction script-valid version=15 catalog=maintenance <<SQL
+BEGIN;
+CLUSTER invoices USING invoices_index;
+ROLLBACK;
+SQL

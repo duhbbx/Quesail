@@ -11,6 +11,12 @@ Upgraded V2.0 + V3.0 Task-Centric Heterogeneous Database Migration Workbench del
 - **Pending Error Queue, AI Routine Rewrite & Iterative Compile Repair**: Captures structured step/phase errors for inline editing, failed-SQL export, and batch retry, and pairs cross-dialect AI routine conversion with iterative target compile-error repair.
 - **Post-Migration Verification, Webhook Notifications & PDF/CSV Reports**: Verifies object counts, per-table row counts, routine compilation status, sampled row diffs, and target foreign-key integrity (`foreignKeyChecks`), dispatches credential-free webhook notifications on complete/failure/pause, and exports assessment and summary reports to A4 PDF and CSV.
 
+### SQL dialects
+
+- PostgreSQL recognizes standalone `ANALYZE`, `ANALYSE`, and `CHECKPOINT`. Statistics targets and versioned options are retained in the intermediate model. `ALTER TABLE … ADD CONSTRAINT … NOT VALID` preserves deferred validation for check and foreign-key constraints.
+- MySQL 8.0.19 and later can parse generic `ALTER CONSTRAINT` enforcement and `DROP CONSTRAINT` alongside the existing check-specific forms.
+- Oracle and Dameng DM8 accept table-wide trigger enablement and disablement, and named constraint renaming. SQL Server accepts named trigger lists and `ALL` in its table alteration form.
+
 ## 简体中文
 
 全面升级异构数据库迁移工作台 V2.0 + V3.0，构建以任务生命周期为核心，贯通 S1–S8 有序步骤链、并发数据迁移、交互式 DDL 对比、AI 过程代码修复、迁移后核验与报告导出的端到端迁移工作流：
@@ -23,3 +29,9 @@ Upgraded V2.0 + V3.0 Task-Centric Heterogeneous Database Migration Workbench del
 - **S5 多线程并发迁移、分片、断点续传与单表清空重迁**：支持可配置工作线程数（`workerThreads`）并发迁移表数据，结合记录集分片、速率限流、持久化暂停/恢复检查点以及单表 `DELETE`/`TRUNCATE` 独立重迁（不影响其余已完成表）。
 - **待处理错误队列、AI 过程对象转换与编译错误迭代修复**：按步骤与错误分类归集失败对象，支持内联修改、导出失败 SQL 与批量重试，并提供融合调用上下文和目标编译报错驱动的多轮 AI 例程自动修复。
 - **迁移后一致性校验、Webhook 通知与 PDF / CSV 报告**：自动核验对象数量、逐表行数、过程对象编译状态、主键抽样数据比对及目标外键完整性（`foreignKeyChecks`），支持任务完成/失败/暂停时发送无凭据 Webhook 通知，并导出原生 A4 PDF 与 CSV 报告。
+
+### SQL 方言
+
+- PostgreSQL 支持独立的 `ANALYZE`、`ANALYSE` 和 `CHECKPOINT`，IR 保留统计对象、列清单及版本化选项。添加检查约束和外键时支持 `NOT VALID`。
+- MySQL 从 8.0.19 起支持按名称修改和删除约束，IR 保留通用约束语法。
+- Oracle 和达梦 DM8 支持启用或禁用整张表的触发器，也支持重命名表约束。SQL Server 的 `ALTER TABLE` 支持按名称或使用 `ALL` 批量启停触发器。
