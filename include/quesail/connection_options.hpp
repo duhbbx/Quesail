@@ -38,12 +38,20 @@ struct RedisConnectionOptions {
 enum class OracleAddressKind { ServiceName, SID, TNS };
 enum class OracleRole { Normal, SysDBA, SysOPER };
 enum class SqlServerOdbcDriver { Automatic, Driver18, Driver17 };
+enum class SqlServerAuthMode {
+    SqlPassword,
+    WindowsIntegrated,
+    AzureEntraPassword,
+    AzureEntraInteractive,
+    AzureEntraDefault,
+};
 struct AdvancedConnectionOptions {
     int connectTimeout=5,readTimeout=0,writeTimeout=30,keepAliveSeconds=240,maxSessions=0;
     bool keepAlive=false,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Quesail",extraOptions;
     SqlServerOdbcDriver sqlServerOdbcDriver=SqlServerOdbcDriver::Automatic;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver);}
+    SqlServerAuthMode sqlServerAuthMode=SqlServerAuthMode::SqlPassword;
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;
@@ -85,4 +93,6 @@ void readConnectionOptions(ConnectionProfile&,const QJsonObject&);
 void validateConnectionOptions(const ConnectionProfile&);
 QString connectionCharset(const ConnectionProfile&);
 QString oracleConnectDescriptor(const ConnectionProfile&);
+bool sqlServerUsesExternalAuth(const ConnectionProfile &profile);
+QString buildSqlServerOdbcConnectionString(const ConnectionProfile &profile, const QString &driver);
 }

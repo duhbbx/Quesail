@@ -210,6 +210,8 @@ void QueryPane::connectControls() {
             updateSelectionInspector(activeResultGrid());
         });
     }
+    if (pinResultButton_)
+        connect(pinResultButton_, &QToolButton::clicked, this, &QueryPane::pinCurrentResult);
     connect(resultSource_, &QToolButton::clicked, this, [this] {
         if (dataSource_ && resultSource_->isEnabled()) {
             const auto target = *dataSource_;
@@ -705,6 +707,8 @@ void QueryPane::updateResultColumnActions() {
         resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(filterSource->rowCount()).arg(filterSource->result().rows.size()));
     resultColumns_->setEnabled(grid != nullptr);
     resultColumnJump_->setEnabled(grid != nullptr);
+    if (pinResultButton_)
+        pinResultButton_->setEnabled(grid != nullptr && !grid->model()->property("isPinnedSnapshot").toBool());
     const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && (available || resultEditor_);
     resultSource_->setVisible(hasSource && !resultEditor_);
     const bool cachedAutocommit=hasSource && dataSource_->editableSnapshot &&
@@ -1236,7 +1240,8 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *widget = resultTabs->widget(i);
         if (widget == table || widget == messages || widget == analysis || widget == astView ||
-            widget == generatedSqlPage_ || widget == planView || widget == chartView)
+            widget == generatedSqlPage_ || widget == planView || widget == chartView ||
+            pinnedResultTabs_.contains(widget))
             continue;
         pendingResultGrids_.remove(widget);
         resultTabs->removeTab(i);
@@ -1348,7 +1353,8 @@ void QueryPane::discardCachedResults() {
     model->setResult({});
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *page = resultTabs->widget(i);
-        if (page->objectName() != "neo4jGraphResults") continue;
+        if (page->objectName() != "neo4jGraphResults" && !pinnedResultTabs_.contains(page)) continue;
+        pinnedResultTabs_.removeAll(page);
         resultTabs->removeTab(i);
         delete page;
     }
@@ -1360,6 +1366,54 @@ void QueryPane::discardCachedResults() {
     analysis->clear();
     resetResultDetails();
     summary->setText("为释放内存，已清理此标签的缓存结果。可重新执行查询。");
+}
+
+void QueryPane::pinCurrentResult() {
+    auto *grid = activeResultGrid();
+    if (!grid) return;
+    quesail::QueryResult snapshot;
+    if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+        snapshot = rm->displayedResult();
+    else if (resultEditor_ && grid == table)
+        snapshot = resultEditor_->model()->exportResult();
+    if (snapshot.columns.isEmpty()) return;
+    constexpr int maxPinnedTabs = 8;
+    if (pinnedResultTabs_.size() >= maxPinnedTabs) {
+        summary->setText(QString("最多同时固定 %1 个结果快照，请先关闭不需要的固定结果页。").arg(maxPinnedTabs));
+        return;
+    }
+    auto *pinnedGrid = new quesail::ui::ObjectGrid;
+    pinnedGrid->setObjectName("pinnedResultTable");
+    pinnedGrid->setProperty("quesailDialect", int(resultExportDriver));
+    auto *pinnedModel = new ResultModel(pinnedGrid);
+    pinnedModel->setProperty("isPinnedSnapshot", true);
+    pinnedModel->setResult(std::move(snapshot));
+    pinnedGrid->setModel(pinnedModel);
+    quesail::ui::configureResultGrid(pinnedGrid, [this, pinnedGrid](QMenu &menu, const QModelIndex &) {
+        menu.addSeparator();
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Close, "关闭固定结果", pinnedGrid, [this, pinnedGrid] {
+            pinnedResultTabs_.removeAll(pinnedGrid);
+            const int idx = resultTabs->indexOf(pinnedGrid);
+            if (idx >= 0) resultTabs->removeTab(idx);
+            pinnedGrid->deleteLater();
+        });
+    });
+    hookGridSelection(pinnedGrid);
+    pinnedGrid->horizontalHeader()->setSortIndicatorShown(true);
+    pinnedGrid->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
+    connect(pinnedGrid->horizontalHeader(), &QHeaderView::sectionClicked, this, [this, pinnedGrid, pinnedModel](int column) {
+        if (column < 0 || column >= pinnedModel->columnCount()) return;
+        const auto order = pinnedGrid->horizontalHeader()->sortIndicatorSection() == column
+            ? pinnedGrid->horizontalHeader()->sortIndicatorOrder() : Qt::AscendingOrder;
+        pinnedModel->setSortColumn(column, order, false);
+        updateResultColumnActions();
+    });
+    const QString sourceTitle = resultTabs->tabText(resultTabs->currentIndex());
+    const int insertAt = resultTabs->indexOf(messages);
+    const int tabIndex = resultTabs->insertTab(insertAt >= 0 ? insertAt : resultTabs->count(),
+                                             pinnedGrid, "固定 · " + sourceTitle);
+    pinnedResultTabs_.append(pinnedGrid);
+    resultTabs->setCurrentIndex(tabIndex);
 }
 
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {

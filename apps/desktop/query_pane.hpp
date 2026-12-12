@@ -59,7 +59,8 @@ class QueryPane : public WorkspacePane {
     quesail::DatabaseKind analysisDriver_ = quesail::DatabaseKind::Unknown;
     QHash<QWidget *, quesail::QueryResult> pendingResultGrids_;
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
-    QToolButton *resultInspectorToggle_ = nullptr, *piiMaskToggle_ = nullptr;
+    QToolButton *resultInspectorToggle_ = nullptr, *piiMaskToggle_ = nullptr, *pinResultButton_ = nullptr;
+    QVector<QWidget *> pinnedResultTabs_;
     QLabel *resultFilteredRows_;
     QLabel *selectionSummary_ = nullptr;
     QLabel *envBadge_ = nullptr;
@@ -69,6 +70,7 @@ class QueryPane : public WorkspacePane {
     quesail::QueryResult unmaskedPrimaryResult_;
     bool applyingMask_ = false;
     void hookGridSelection(QTableView *);
+    void pinCurrentResult();
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
     std::optional<quesail::QueryDataSource> dataSource_;
@@ -304,6 +306,10 @@ public:
         resultInspectorToggle_->setCheckable(true);
         resultInspectorToggle_->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
         headerLayout->addWidget(resultInspectorToggle_);
+        pinResultButton_ = button("固定结果", "pinQueryResult", Icon::Save);
+        pinResultButton_->setVisible(query);
+        pinResultButton_->setToolTip("将当前结果快照固定到独立结果标签页，后续执行不会覆盖");
+        headerLayout->addWidget(pinResultButton_);
         piiMaskToggle_ = button("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
         piiMaskToggle_->setCheckable(true);
         piiMaskToggle_->setVisible(query);

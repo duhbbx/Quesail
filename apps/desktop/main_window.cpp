@@ -711,7 +711,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     profile->credentialSource ==
                         quesail::CredentialSource::Passwordless ||
                     (profile->driver == quesail::DatabaseKind::Oracle &&
-                     profile->oracle.externalAuthentication);
+                     profile->oracle.externalAuthentication) ||
+                    quesail::sqlServerUsesExternalAuth(*profile);
                 if (!credentials ||
                     (profile->ssh.enabled && !profile->ssh.savePassword &&
                      (profile->ssh.authentication ==
@@ -1569,6 +1570,12 @@ void MainWindow::runCurrent() {
         querySessions_->runEditor(*pane);
     else if (auto *console = dynamic_cast<RedisConsolePane *>(tabs_->currentWidget()))
         console->runCommand();
+    else if (auto *dataPane = dynamic_cast<DataPane *>(tabs_->currentWidget()))
+        dataPane->requestRefresh();
+    else if (auto *redisPane = dynamic_cast<RedisBrowserPane *>(tabs_->currentWidget()))
+        redisPane->startScan();
+    else if (auto *objectsPane = dynamic_cast<ObjectsPane *>(tabs_->currentWidget()))
+        objectsPane->requestRefresh();
 }
 
 void MainWindow::refreshConnectionStates() {
@@ -2149,13 +2156,15 @@ void MainWindow::openDataTransfer() {
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto *existing = qobject_cast<DataTransferPane *>(tabs_->widget(i))) {
             existing->refreshConnections();
+            existing->showTaskList();
             tabs_->setCurrentIndex(i);
             return;
         }
     }
     auto *pane = new DataTransferPane(
         &profiles_,
-        [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
+        [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        dataDirectory_);
     const int index = addWorkspaceTab(pane, QStringLiteral("跨库迁移"));
     tabs_->setCurrentIndex(index);
 }

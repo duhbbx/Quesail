@@ -26,6 +26,10 @@ using namespace quesail::ui::connectionForm;
 
 }
 bool ConnectionOptionsEditor::sshEnabled() const { return check_.value("useSsh")->isChecked(); }
+quesail::SqlServerAuthMode ConnectionOptionsEditor::sqlServerAuthMode() const {
+    auto *box = select_.value("sqlServerAuthMode", nullptr);
+    return box ? quesail::SqlServerAuthMode(qBound(0, box->currentIndex(), 4)) : quesail::SqlServerAuthMode::SqlPassword;
+}
 void ConnectionOptionsEditor::notify(){if(changed)changed();}
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
@@ -118,6 +122,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     file(advancedForm, "oracleConfig", "TNS 配置目录", true);
     select(advancedForm,"sqlServerOdbcDriver","SQL Server ODBC 驱动",{"自动（优先 18）","Microsoft ODBC 18","Microsoft ODBC 17"})
         ->setToolTip("选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。");
+    select(advancedForm,"sqlServerAuthMode","SQL Server 认证",{
+        "SQL 账号密码",
+        "Windows 集成认证 (SSPI / NTLM)",
+        "Azure Entra ID 密码",
+        "Azure Entra ID 交互登录",
+        "Azure Entra ID 默认凭据"})
+        ->setToolTip("选择 SQL Server 登录认证方式；Windows 集成认证或交互式/默认 Entra ID 无需本地保存密码。");
     file(advancedForm,"cacheJava","Caché 运行时")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
     auto* atelier=number(advancedForm,"atelierPort","Atelier 源码 API 端口",0,65535);
     atelier->setSpecialValueText("关闭");
@@ -332,6 +343,7 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     select_["iotdbModel"]->setCurrentIndex(p.iotdbTable?1:0);
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
     select_["sqlServerOdbcDriver"]->setCurrentIndex(int(p.advanced.sqlServerOdbcDriver));
+    select_["sqlServerAuthMode"]->setCurrentIndex(int(p.advanced.sqlServerAuthMode));
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
@@ -385,6 +397,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     p.cassandraConsistency=quesail::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
     auto& a=p.advanced;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
+    a.sqlServerAuthMode=kind_==K::SQLServer?sqlServerAuthMode():quesail::SqlServerAuthMode::SqlPassword;
     a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();a.extraOptions=extraOptions_->toPlainText();
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
@@ -474,6 +487,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
     showRow(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
     showRow(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
+    showRow(advancedForm,select_["sqlServerAuthMode"],kind==K::SQLServer);
     showRow(advancedForm,text_["hiveHttpPath"],quesail::isHiveThrift(kind));
     showRow(advancedForm,text_["hivePrincipal"],quesail::isHiveThrift(kind));
     showRow(advancedForm,rows_["hiveJava"],quesail::isHiveThrift(kind));

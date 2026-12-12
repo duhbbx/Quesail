@@ -28,6 +28,7 @@ void appendColoredLogText(QTextEdit &, const QString &, const QColor &,
 QString logCopyTextAt(const QTextBlock &);
 bool applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, bool inComment,
                          const std::function<void(int, int, const QColor &)> &apply);
+QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, bool darkTheme = false);
 
 class QContextMenuEvent;
 class QDialog;
@@ -108,6 +109,8 @@ public:
     void indentLines(bool remove=false);
     void toggleLineComment();
     void goToLine();
+    void copyCodeScreenshot();
+    void saveCodeScreenshot();
     void setHighlightDialect(quesail::sql::compiler::Dialect);
     quesail::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
     void setDatabaseContext(const quesail::ConnectionProfile&, const QString& database,
@@ -123,6 +126,7 @@ public:
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
+    void setDiffLineHighlights(QVector<QPair<int, QColor>> highlights);
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
 signals:
@@ -179,6 +183,7 @@ private:
     bool conversionEnabled_=false,optimizationEnabled_=false;
     SqlDiagnosticController* diagnosticController_;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
+    QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;

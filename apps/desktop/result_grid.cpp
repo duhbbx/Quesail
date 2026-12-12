@@ -1,6 +1,7 @@
 #include "result_grid.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
+#include "result_model.hpp"
 #include "quesail/grid_analytics.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -513,6 +514,27 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addFilterOp("复制 LIKE 条件", quesail::QuickFilterOp::Contains);
             addFilterOp("复制 IS NULL", quesail::QuickFilterOp::IsNull);
             addFilterOp("复制 IS NOT NULL", quesail::QuickFilterOp::IsNotNull);
+            if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
+                const int col = index.column();
+                const auto currentFmt = resultModel->columnFormat(col);
+                const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
+                    auto* act = formatMenu->addAction(label, grid, [resultModel, col, fmt] {
+                        resultModel->setColumnFormat(col, fmt);
+                    });
+                    act->setCheckable(true);
+                    act->setChecked(currentFmt == fmt);
+                };
+                addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
+                addFmt("Unix 时间戳 (秒)", ResultModel::ColumnDisplayFormat::UnixSeconds);
+                addFmt("Unix 时间戳 (毫秒)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                formatMenu->addSeparator();
+                auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
+                    resultModel->setTypeColorCodingEnabled(checked);
+                });
+                colorAct->setCheckable(true);
+                colorAct->setChecked(resultModel->typeColorCodingEnabled());
+            }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);
         }

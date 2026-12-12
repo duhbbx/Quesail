@@ -1,10 +1,14 @@
 #pragma once
 
+#include "quesail/connection_archive.hpp"
 #include "quesail/types.hpp"
 #include <QObject>
 #include <QPointer>
+#include <QStringList>
 #include <functional>
 #include <optional>
+
+quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const QString &baseDir, QStringList &issues);
 
 class QWidget;
 class ConnectionDialog;

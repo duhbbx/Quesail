@@ -3,6 +3,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
+#include "quesail/migration_ir.hpp"
 #include "quesail/sql.hpp"
 
 #include <QDate>
@@ -246,40 +247,8 @@ QString sanitizeDefaultExpression(const QString &expr, DatabaseKind sourceKind, 
         return {};
     if (sourceKind == targetKind)
         return trimmed;
-
-    QString work = trimmed;
-    // Strip PostgreSQL explicit type casts on literals like 'active'::character varying or 0::integer.
-    static const QRegularExpression pgCast(QStringLiteral("::[A-Za-z_][A-Za-z0-9_ ()]*$"));
-    work.remove(pgCast);
-    work = work.trimmed();
-
-    // Unwrap single outer parentheses from SQL Server defaults like (0) or ('abc').
-    if (work.size() >= 2 && work.startsWith(QLatin1Char('(')) && work.endsWith(QLatin1Char(')'))) {
-        const QString inner = work.mid(1, work.size() - 2).trimmed();
-        if (!inner.contains(QLatin1Char('(')) && !inner.contains(QLatin1Char(')')))
-            work = inner;
-    }
-
-    const QString upper = work.toUpper();
-    if (upper.contains(QStringLiteral("NEXTVAL(")) || upper.contains(QStringLiteral("SYS_GUID")) ||
-        upper.contains(QStringLiteral("NEWID(")) || upper.contains(QStringLiteral("GEN_RANDOM_UUID")) ||
-        upper.contains(QStringLiteral("UUID("))) {
-        warnings << QStringLiteral("字段 %1 的默认值表达式「%2」依赖源库函数，已在目标 DDL 中省略")
-                        .arg(colName, trimmed);
-        return {};
-    }
-
-    if (upper == QLatin1String("CURRENT_TIMESTAMP()") || upper == QLatin1String("NOW()") ||
-        upper == QLatin1String("GETDATE()") || upper == QLatin1String("SYSDATE") ||
-        upper == QLatin1String("SYSTIMESTAMP")) {
-        return QStringLiteral("CURRENT_TIMESTAMP");
-    }
-    if (upper == QLatin1String("CURRENT_DATE()"))
-        return QStringLiteral("CURRENT_DATE");
-    if (upper == QLatin1String("CURRENT_TIME()"))
-        return QStringLiteral("CURRENT_TIME");
-
-    return work;
+    const DefaultExprIR ir = parseDefaultExprToIr(trimmed, sourceKind);
+    return renderDefaultExprFromIr(ir, targetKind, colName, &warnings);
 }
 
 QStringList extractForeignKeyTargets(const TableDefinition &table) {
@@ -646,27 +615,57 @@ void insertBatchRows(Database &dstDb, const ConnectionProfile &target, const Tab
         useTransaction = false;
     }
 
-    bool sqlServerIdentityOn = false;
+    bool identityInsertOn = false;
     const bool hasIdentity = std::any_of(transferCols.cbegin(), transferCols.cend(),
                                          [](const TableColumn &c) { return c.autoIncrement; });
-    auto cleanupSqlServerIdentity = [&]() {
-        if (sqlServerIdentityOn) {
+    auto cleanupIdentityInsert = [&]() {
+        if (identityInsertOn) {
             try {
                 dstDb.executeDefinition(QStringLiteral("SET IDENTITY_INSERT ") + qualified + QStringLiteral(" OFF"),
                                         {}, cancellation());
             } catch (...) {
             }
-            sqlServerIdentityOn = false;
+            identityInsertOn = false;
+        }
+    };
+
+    auto enableIdentityInsert = [&](bool requireSuccess) {
+        const QString sql = QStringLiteral("SET IDENTITY_INSERT ") + qualified + QStringLiteral(" ON");
+        try {
+            const auto result = dstDb.executeDefinition(sql, {}, cancel);
+            if (result.cancelled || (cancel && cancel->load()))
+                throw std::runtime_error("迁移已取消");
+            if (!result.error.isEmpty())
+                throw std::runtime_error(result.error.toStdString());
+            identityInsertOn = true;
+        } catch (const std::exception &e) {
+            if (requireSuccess || (cancel && cancel->load()))
+                throw std::runtime_error(QStringLiteral("%1：%2").arg(sql, QString::fromUtf8(e.what())).toStdString());
         }
     };
 
     try {
-        if (k == K::SQLServer && hasIdentity) {
-            const auto idOn = dstDb.executeDefinition(
-                QStringLiteral("SET IDENTITY_INSERT ") + qualified + QStringLiteral(" ON"), {}, cancel);
-            if (idOn.error.isEmpty() && !idOn.cancelled)
-                sqlServerIdentityOn = true;
-        }
+        if ((k == K::SQLServer || k == K::Dameng) && hasIdentity)
+            enableIdentityInsert(k == K::Dameng);
+
+        auto executeInsertWithIdentityRetry = [&](const QString &boundSql,
+                                                  const QVector<QVariant> &args,
+                                                  const QString &literalSql) {
+            try {
+                executeBoundOrLiteral(dstDb, boundSql, args, literalSql, cancel);
+            } catch (const std::exception &ex) {
+                const QString msg = QString::fromUtf8(ex.what());
+                if ((k == K::SQLServer || k == K::Dameng) && !identityInsertOn &&
+                    msg.contains(QStringLiteral("IDENTITY_INSERT"), Qt::CaseInsensitive)) {
+                    enableIdentityInsert(true);
+                    if (identityInsertOn) {
+                        executeBoundOrLiteral(dstDb, boundSql, args, literalSql, cancel);
+                        return;
+                    }
+                }
+                throw;
+            }
+        };
 
         if (supportsMultiRowInsert(k)) {
             const int colsPerRow = qMax(1, transferCols.size());
@@ -702,7 +701,7 @@ void insertBatchRows(Database &dstDb, const ConnectionProfile &target, const Tab
                                              .arg(qualified, colList, tuplePlaceholders.join(QStringLiteral(", ")));
                 const QString literalSql = QStringLiteral("INSERT INTO %1 (%2) VALUES %3")
                                                .arg(qualified, colList, tupleLiterals.join(QStringLiteral(", ")));
-                executeBoundOrLiteral(dstDb, boundSql, args, literalSql, cancel);
+                executeInsertWithIdentityRetry(boundSql, args, literalSql);
             }
         } else {
             for (const auto &row : rows) {
@@ -724,11 +723,11 @@ void insertBatchRows(Database &dstDb, const ConnectionProfile &target, const Tab
                                              .arg(qualified, colList, rowPh.join(QStringLiteral(", ")));
                 const QString literalSql = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
                                                .arg(qualified, colList, rowLit.join(QStringLiteral(", ")));
-                executeBoundOrLiteral(dstDb, boundSql, args, literalSql, cancel);
+                executeInsertWithIdentityRetry(boundSql, args, literalSql);
             }
         }
 
-        cleanupSqlServerIdentity();
+        cleanupIdentityInsert();
         if (useTransaction) {
             const auto commitRes = dstDb.transaction(TransactionAction::Commit, cancel);
             if (commitRes.cancelled || (cancel && cancel->load()))
@@ -738,7 +737,7 @@ void insertBatchRows(Database &dstDb, const ConnectionProfile &target, const Tab
             useTransaction = false;
         }
     } catch (...) {
-        cleanupSqlServerIdentity();
+        cleanupIdentityInsert();
         if (useTransaction) {
             try {
                 dstDb.transaction(TransactionAction::Rollback, cancellation());

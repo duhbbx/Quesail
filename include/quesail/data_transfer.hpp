@@ -18,6 +18,7 @@ enum class DataTransferConflict { Fail, DropAndRecreate, Truncate, Append };
 
 struct ColumnTypeMapping {
     QString columnName;
+    QString targetColumnName;
     QString sourceType;
     QString targetType;
     bool nullable = true;

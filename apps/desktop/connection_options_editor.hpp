@@ -18,6 +18,7 @@ public:
     QRadioButton *serviceName,*sid;
     QString hostKey;
     bool sshEnabled() const;
+    quesail::SqlServerAuthMode sqlServerAuthMode() const;
     std::function<void()> changed;
     std::function<quesail::ui::ExportContext()> outputContext;
     void setProfile(const quesail::ConnectionProfile&);

@@ -1,5 +1,13 @@
 #include "editor.hpp"
+#include <QApplication>
+#include <QClipboard>
+#include <QFileDialog>
+#include <QFontMetrics>
+#include <QImage>
 #include <QInputDialog>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
 #include "message_dialog.hpp"
 #include <QTextBlock>
 
@@ -68,4 +76,140 @@ void SqlEditor::transformLines(int operation){
 void SqlEditor::goToLine(){
     bool accepted=false;const int line=QInputDialog::getInt(this,"转到行","行号：",textCursor().blockNumber()+1,1,blockCount(),1,&accepted);
     if(!accepted)return;auto block=document()->findBlockByNumber(line-1);if(!block.isValid())return;setTextCursor(QTextCursor(block));ensureCursorVisible();setFocus();
+}
+
+QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, bool darkTheme) {
+    constexpr int maxLines = 120;
+    constexpr int maxChars = 16384;
+    constexpr int maxLineChars = 140;
+    QString normalized = code;
+    normalized.replace("\r\n", "\n").replace('\r', '\n');
+    bool truncated = false;
+    if (normalized.size() > maxChars) {
+        normalized.truncate(maxChars);
+        truncated = true;
+    }
+    QStringList rawLines = normalized.split('\n', Qt::KeepEmptyParts);
+    if (rawLines.size() > maxLines) {
+        rawLines = rawLines.mid(0, maxLines);
+        truncated = true;
+    }
+    for (auto &line : rawLines) {
+        line.replace('\t', QStringLiteral("    "));
+        if (line.size() > maxLineChars)
+            line = line.left(maxLineChars - 1) + QStringLiteral("…");
+    }
+    if (truncated)
+        rawLines << QStringLiteral("/* ... truncated ... */");
+    if (rawLines.isEmpty())
+        rawLines << QString();
+
+    const QFont font = sqlTextFont();
+    const QFontMetrics fm(font);
+    const int lineH = qMax(18, fm.lineSpacing() + 3);
+    const int gutterDigits = QString::number(rawLines.size()).size();
+    const int gutterW = fm.horizontalAdvance(QString(gutterDigits + 2, QLatin1Char('0')));
+    int maxCodeW = fm.horizontalAdvance(QStringLiteral("SELECT 1"));
+    for (const auto &line : rawLines)
+        maxCodeW = qMax(maxCodeW, fm.horizontalAdvance(line));
+
+    const int padX = 22;
+    const int padY = 18;
+    const int headerH = 34;
+    const int cardW = qBound(320, padX * 2 + gutterW + 12 + maxCodeW, 1280);
+    const int cardH = headerH + padY + rawLines.size() * lineH + padY;
+    const int margin = 18;
+    const int imgW = cardW + margin * 2;
+    const int imgH = cardH + margin * 2;
+    constexpr qreal dpr = 2.0;
+
+    QImage image(QSize(qRound(imgW * dpr), qRound(imgH * dpr)), QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+
+    const QColor backdrop(darkTheme ? "#0f172a" : "#e8eef5");
+    const QColor cardBg(darkTheme ? "#1e293b" : "#ffffff");
+    const QColor cardBorder(darkTheme ? "#334155" : "#cfdbe8");
+    const QColor headerBg(darkTheme ? "#162032" : "#f6f9fc");
+    const QColor lineNumColor(darkTheme ? "#64748b" : "#94a3b8");
+    const QColor defaultText(darkTheme ? "#e2e8f0" : "#1e293b");
+
+    p.fillRect(QRectF(0, 0, imgW, imgH), backdrop);
+    const QRectF cardRect(margin, margin, cardW, cardH);
+    QPainterPath cardPath;
+    cardPath.addRoundedRect(cardRect, 10, 10);
+    p.fillPath(cardPath, cardBg);
+    p.setClipPath(cardPath);
+    p.fillRect(QRectF(margin, margin, cardW, headerH), headerBg);
+    p.setClipping(false);
+    p.setPen(QPen(cardBorder, 1.0));
+    p.drawPath(cardPath);
+
+    const double dotY = margin + headerH / 2.0;
+    const QColor dots[] = {QColor("#ef4444"), QColor("#f59e0b"), QColor("#10b981")};
+    for (int i = 0; i < 3; ++i) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(dots[i]);
+        p.drawEllipse(QPointF(margin + 18 + i * 16, dotY), 5.0, 5.0);
+    }
+
+    p.setFont(font);
+    bool inComment = false;
+    int y = margin + headerH + padY + fm.ascent();
+    for (int i = 0; i < rawLines.size(); ++i) {
+        const QString &line = rawLines.at(i);
+        p.setPen(lineNumColor);
+        p.drawText(QRectF(margin + padX, y - fm.ascent(), gutterW - 8, lineH),
+                   Qt::AlignRight | Qt::AlignVCenter, QString::number(i + 1));
+
+        QVector<QColor> charColors(line.size(), defaultText);
+        inComment = applySqlBlockColors(line, kind, inComment, [&](int start, int length, const QColor &c) {
+            for (int k = qMax(0, start); k < qMin(line.size(), start + length); ++k)
+                charColors[k] = c;
+        });
+
+        double x = margin + padX + gutterW + 10;
+        int runStart = 0;
+        while (runStart < line.size()) {
+            int runEnd = runStart + 1;
+            while (runEnd < line.size() && charColors[runEnd] == charColors[runStart])
+                ++runEnd;
+            const QString seg = line.mid(runStart, runEnd - runStart);
+            p.setPen(charColors[runStart]);
+            p.drawText(QPointF(x, y), seg);
+            x += fm.horizontalAdvance(seg);
+            runStart = runEnd;
+        }
+        y += lineH;
+    }
+    return image;
+}
+
+void SqlEditor::copyCodeScreenshot() {
+    const QString code = selectedSqlOrAll();
+    if (code.trimmed().isEmpty())
+        return;
+    const bool dark = QApplication::instance() &&
+        QApplication::palette().color(QPalette::Window).lightness() < 128;
+    const QImage image = renderSqlCodeScreenshot(code, diagnosticKind_, dark);
+    if (!image.isNull())
+        QApplication::clipboard()->setImage(image);
+}
+
+void SqlEditor::saveCodeScreenshot() {
+    const QString code = selectedSqlOrAll();
+    if (code.trimmed().isEmpty())
+        return;
+    const QString path = QFileDialog::getSaveFileName(this, "保存代码截图", "query.png", "PNG 图片 (*.png)");
+    if (path.isEmpty())
+        return;
+    const bool dark = QApplication::instance() &&
+        QApplication::palette().color(QPalette::Window).lightness() < 128;
+    const QImage image = renderSqlCodeScreenshot(code, diagnosticKind_, dark);
+    if (!image.save(path, "PNG"))
+        quesail::ui::MessageDialog::warning(this, "保存失败", "无法写入代码截图文件。");
 }

@@ -1,4 +1,5 @@
 #include <limits>
+#include "quesail/connection_options.hpp"
 #include "quesail/database.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
@@ -48,10 +49,7 @@ public:
         SQLSetConnectAttr(handles_.dbc,SQL_LOGIN_TIMEOUT,reinterpret_cast<SQLPOINTER>(qintptr(p.advanced.connectTimeout)),0);
         // ReadOnly is enforced with server transactions, not merely ODBC's advisory access mode.
         if (p.readOnly) native::fail("SQL Server 尚未实现可靠的只读会话，请使用服务器只读账号并取消此选项。");
-        if (p.host.contains(';') || p.host.contains('{') || p.host.contains('}')) native::fail("主机名不能包含 ODBC 分隔符");
-        auto text = "DRIVER=" + escaped(driver) + ";SERVER=" + escaped((p.transportHost.isEmpty()?p.host:p.transportHost) + "," + QString::number(p.transportPort?p.transportPort:p.port)) + (p.database.isEmpty()?QString{}:";DATABASE=" + escaped(p.database))
-            + ";UID=" + escaped(p.user) + ";PWD=" + escaped(p.password) + ";Encrypt=" + (p.tls ? "yes" : "no") + ";TrustServerCertificate="+QString(p.ssl.verification==SslVerification::Encryption?"yes":"no")+";APP="+escaped(p.advanced.applicationName)+";";
-        if(p.tls && !p.ssl.serverName.isEmpty()){if(!driver.contains("18"))native::fail("服务器主机名验证需要 Microsoft ODBC Driver 18");text+="HostNameInCertificate="+escaped(p.ssl.serverName)+";";}
+        auto text = buildSqlServerOdbcConnectionString(p, driver);
         auto rc = SQLDriverConnectW(handles_.dbc, nullptr, wide(text), SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
         text.fill(QChar(0));
         if (!SQL_SUCCEEDED(rc)) native::fail(diagnostic(SQL_HANDLE_DBC,handles_.dbc));

@@ -365,6 +365,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         p.credentialSource == quesail::CredentialSource::Passwordless ||
         (p.driver == quesail::DatabaseKind::Oracle &&
          p.oracle.externalAuthentication) ||
+        quesail::sqlServerUsesExternalAuth(p) ||
         !p.password.isEmpty())
         return true;
     bool ok = false;

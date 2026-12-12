@@ -59,6 +59,7 @@ public:
   void setNodes(const QVector<quesail::CatalogNode> &, bool loaded,
                 bool truncated = false);
   void setBusy(bool) override;
+  void requestRefresh();
   void showDetails(const QString &request, const quesail::CatalogObjectDetails &);
   quesail::CatalogNode selectedNode() const;
   QJsonObject sessionState() const override;

@@ -211,42 +211,83 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                          dialect);
     static const std::unordered_set<std::string> words = {
         "SELECT", "FROM",   "WHERE",   "JOIN",   "ON",    "AS",     "LEFT",
-        "RIGHT",  "INNER",  "OUTER",   "GROUP",  "BY",    "HAVING", "ORDER",
-        "DESC",   "ASC",    "LIMIT",   "OFFSET", "AND",   "OR",     "NOT",
-        "NULL",   "IS",     "IN",      "WITH",   "UNION", "ALL",    "DISTINCT",
-        "INSERT", "INTO",   "VALUES",  "UPDATE", "SET",   "DELETE", "CREATE",
-        "TABLE",  "DROP",   "ALTER",   "CASE",   "WHEN",  "THEN",   "ELSE",
-        "END",    "COUNT",  "SUM",     "ROUND",  "AVG",   "MIN",    "MAX",
-        "BEGIN",  "COMMIT", "ROLLBACK", "DATABASE", "SCHEMA", "USER",
-        "INDEX", "VIEW", "MATERIALIZED", "TRIGGER", "FUNCTION", "PROCEDURE",
-        "PACKAGE", "DECLARE", "RETURN", "RETURNS", "LANGUAGE", "EXECUTE",
-        "CALL", "IF", "EXISTS", "PRIMARY", "FOREIGN", "KEY", "REFERENCES",
-        "DEFAULT", "CHECK", "CONSTRAINT", "UNIQUE", "COLLATE", "OWNER",
-        "CHARACTER", "CHARSET", "ENGINE", "TABLESPACE", "ADD", "COLUMN",
-        "RENAME", "CASCADE", "RESTRICT", "OVER", "PARTITION", "WINDOW",
-        "RETURNING", "OUTPUT", "TOP", "FETCH", "NEXT", "ONLY", "CONFLICT",
-        "REPLACE", "GRANT", "REVOKE", "INTEGER", "INT", "BIGINT", "VARCHAR",
-        "VARCHAR2", "TEXT", "DECIMAL", "NUMERIC", "BOOLEAN", "TIMESTAMP"};
+        "RIGHT",  "INNER",  "OUTER",   "FULL",   "CROSS", "GROUP",  "BY",
+        "HAVING", "ORDER",  "DESC",    "ASC",    "LIMIT", "OFFSET", "AND",
+        "OR",     "NOT",    "NULL",    "IS",     "IN",    "EXISTS", "BETWEEN",
+        "LIKE",   "WITH",   "UNION",   "ALL",    "DISTINCT", "TOP",
+        "INSERT", "INTO",   "VALUES",  "UPDATE", "SET",   "DELETE", "MERGE",
+        "USING",  "MATCHED", "CREATE", "TABLE",  "DROP",  "ALTER",  "TRUNCATE",
+        "CASE",   "WHEN",   "THEN",    "ELSE",   "ELSIF", "ELSEIF", "END",
+        "COUNT",  "SUM",    "ROUND",   "AVG",    "MIN",   "MAX",    "COALESCE",
+        "ISNULL", "CAST",   "CONVERT", "BEGIN",  "COMMIT", "ROLLBACK",
+        "DATABASE", "SCHEMA", "USER",  "INDEX",  "VIEW",  "MATERIALIZED",
+        "TRIGGER", "FUNCTION", "PROCEDURE", "PROC", "PACKAGE", "BODY",
+        "SEQUENCE", "TYPE", "SYNONYM", "PUBLIC", "OBJECT", "VARRAY", "RECORD",
+        "DECLARE", "RETURN", "RETURNS", "LANGUAGE", "EXECUTE", "EXEC", "CALL",
+        "IF",     "PRIMARY", "FOREIGN", "KEY",   "REFERENCES", "DEFAULT",
+        "CHECK",  "CONSTRAINT", "UNIQUE", "COLLATE", "OWNER", "CHARACTER",
+        "CHARSET", "ENGINE", "TABLESPACE", "ADD", "COLUMN", "RENAME",
+        "CASCADE", "RESTRICT", "FORCE", "OVER",  "PARTITION", "WINDOW",
+        "RETURNING", "OUTPUT", "FETCH", "NEXT",  "ONLY",  "CONFLICT", "REPLACE",
+        "GRANT",  "REVOKE", "START",   "INCREMENT", "MINVALUE", "MAXVALUE",
+        "NOMINVALUE", "NOMAXVALUE", "CYCLE", "NOCYCLE", "CACHE", "NOCACHE",
+        "NO",     "NOORDER", "RESTART", "IDENTITY", "GENERATED", "ALWAYS",
+        "AFTER",  "BEFORE", "INSTEAD", "OF",    "EACH",  "ROW",    "FOR",
+        "LOOP",   "WHILE",  "EXCEPTION", "NOCOUNT", "GO", "USE",   "OUT",
+        "INOUT",  "CURSOR", "OPEN",    "CLOSE", "DEALLOCATE", "COMMENT",
+        "ENABLE", "DISABLE", "TRUE",   "FALSE", "CLUSTERED", "NONCLUSTERED",
+        "DEFINER", "INVOKER", "DETERMINISTIC", "OFF", "EXIT", "CONTINUE",
+        "RAISE",  "THROW",  "TRY",     "CATCH", "READONLY", "NEXT VALUE"
+    };
+    static const std::unordered_set<std::string> dataTypes = {
+        "INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT",
+        "DECIMAL", "NUMERIC", "NUMBER", "FLOAT", "DOUBLE", "REAL", "PRECISION",
+        "MONEY", "SMALLMONEY", "BIT", "BOOLEAN", "BOOL",
+        "VARCHAR", "VARCHAR2", "NVARCHAR", "NVARCHAR2", "CHAR", "NCHAR",
+        "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "CLOB", "NCLOB",
+        "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
+        "BYTEA", "RAW", "IMAGE", "XML", "JSON", "JSONB", "SYSNAME",
+        "DATE", "TIME", "DATETIME", "DATETIME2", "DATETIMEOFFSET", "SMALLDATETIME",
+        "TIMESTAMP", "TIMESTAMPTZ", "UNIQUEIDENTIFIER", "UUID",
+        "SERIAL", "BIGSERIAL", "SMALLSERIAL"
+    };
     std::size_t previousEnd = 0;
     int position = start;
+    bool prevAt = false;
     for (auto token : tokens.tokens) {
+      if (token.begin > previousEnd)
+        prevAt = false;
       position += QString::fromUtf8(bytes.constData() + previousEnd,
                                     token.begin - previousEnd).size();
       const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
                                               token.end - token.begin);
       QColor color;
-      if (token.kind == quesail::sql::TokenKind::Comment)
+      if (token.kind == quesail::sql::TokenKind::Symbol && spelling == QLatin1String("@")) {
+        color = QColor("#9b5823");
+        prevAt = true;
+      } else if (token.kind == quesail::sql::TokenKind::Comment) {
         color = QColor("#8997a3");
-      else if (token.kind == quesail::sql::TokenKind::String)
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::String) {
         color = QColor("#247867");
-      else if (token.kind == quesail::sql::TokenKind::Number)
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::Number) {
         color = QColor("#a76932");
-      else if (token.kind == quesail::sql::TokenKind::Word) {
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::Word) {
         const auto word = spelling.toUpper().toStdString();
-        if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
-                                  (word == "DIV" || word == "MOD" || word == "FOR" ||
-                                   word == "LOCK" || word == "NOWAIT" || word == "LOCKED")))
+        if (prevAt) {
+          color = QColor("#9b5823");
+        } else if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
+                                         (word == "DIV" || word == "MOD" || word == "FOR" ||
+                                          word == "LOCK" || word == "NOWAIT" || word == "LOCKED"))) {
           color = QColor("#315bb0");
+        } else if (dataTypes.count(word)) {
+          color = QColor("#0e7490");
+        }
+        prevAt = false;
+      } else {
+        prevAt = false;
       }
       if (color.isValid())
         apply(position, spelling.size(), color);
@@ -990,6 +1031,16 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
     complete->setShortcut(QKeySequence("Alt+/"));
     complete->setShortcutVisibleInContextMenu(true);
   }
+  const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
+  menu.addSeparator();
+  auto *copyShot = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制代码截图",
+                                              this, &SqlEditor::copyCodeScreenshot);
+  copyShot->setObjectName("editorCopyCodeScreenshot");
+  copyShot->setEnabled(hasCode);
+  auto *saveShot = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Save, "保存代码截图",
+                                              this, &SqlEditor::saveCodeScreenshot);
+  saveShot->setObjectName("editorSaveCodeScreenshot");
+  saveShot->setEnabled(hasCode);
   if (property("aiSelectionAction").toBool() && textCursor().hasSelection()) {
     menu.addSeparator();
     auto *send = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Message, "发送 SQL 选区给 AI",
@@ -1049,8 +1100,11 @@ void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (!largeDocument_)
     setFoldDialect(dialect, displayDialect(dialect), extension_,
                    !quesail::isCommandDatabase(diagnosticKind_));
-  if (highlightDialect_ == dialect)
+  if (highlightDialect_ == dialect) {
+    if (!largeDocument_ && highlighter_->document())
+      highlighter_->rehighlight();
     return;
+  }
   highlightDialect_ = dialect;
   highlighter_->setDialect(dialect);
   highlightInvalidated_ = true;
@@ -1120,8 +1174,22 @@ void SqlEditor::scheduleEditorSelections() {
     updateEditorSelections();
   });
 }
+void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
+  diffLineHighlights_ = std::move(highlights);
+  updateEditorSelections();
+}
 void SqlEditor::updateEditorSelections() {
   QList<QTextEdit::ExtraSelection> selections;
+  for (const auto &[blockNumber, color] : diffLineHighlights_) {
+    const auto block = document()->findBlockByNumber(blockNumber);
+    if (!block.isValid() || !color.isValid())
+      continue;
+    QTextEdit::ExtraSelection diffMark;
+    diffMark.cursor = QTextCursor(block);
+    diffMark.format.setProperty(QTextFormat::FullWidthSelection, true);
+    diffMark.format.setBackground(color);
+    selections << diffMark;
+  }
   QTextEdit::ExtraSelection line;
   line.format.setBackground(QColor("#f3f7fc"));
   line.format.setProperty(QTextFormat::FullWidthSelection, true);

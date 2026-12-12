@@ -631,30 +631,65 @@ QVector<CachedObjectName> MetadataStore::searchObjectNames(
     return {};
   // Read names directly from disk without loading definitions, statistics or types.
   // Older snapshots can still be displayed as navigation hints until invalidated.
+  const QString trimmed = term.trimmed();
+  const int lastDot = trimmed.lastIndexOf('.');
+  const bool qualified = lastDot >= 0;
+  const QString beforeDot = qualified ? trimmed.left(lastDot) : QString();
+  const QString afterDot = qualified ? trimmed.mid(lastDot + 1) : QString();
   Stmt matches(d->db, R"sql(
     WITH objects_in_profile AS (
       SELECT o.scope, o.object_key, o.database_name, o.schema_name, o.kind, o.name, o.type
       FROM scopes s JOIN objects o ON o.scope=s.cache_key
       WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0
+    ),
+    combined AS (
+      SELECT CASE kind WHEN 'database' THEN name ELSE database_name END AS database_name,
+             CASE kind WHEN 'schema' THEN name ELSE schema_name END AS schema_name,
+             kind, name, CASE WHEN kind IN ('index','trigger') THEN type ELSE '' END AS parent,
+             '' AS parent_kind,
+             CASE WHEN kind IN ('function','procedure') THEN object_key ELSE '' END AS fingerprint
+      FROM objects_in_profile
+      WHERE instr(lower(name),lower(?3))>0
+         OR (?4=1 AND (
+             instr(lower(CASE WHEN schema_name<>'' THEN schema_name || '.' || name ELSE name END),lower(?3))>0
+          OR instr(lower(CASE WHEN database_name<>'' AND schema_name<>'' THEN database_name || '.' || schema_name || '.' || name
+                              WHEN database_name<>'' THEN database_name || '.' || name
+                              ELSE name END),lower(?3))>0
+         ))
+      UNION
+      SELECT o.database_name, o.schema_name, 'column' AS kind, m.name AS name, o.name AS parent, o.kind AS parent_kind, '' AS fingerprint
+      FROM objects_in_profile o JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key
+      WHERE o.kind IN ('table','view','materializedView')
+        AND (instr(lower(m.name),lower(?3))>0
+          OR (?4=1
+              AND ?6<>''
+              AND ((?7='' AND (lower(o.name)=lower(?6)
+                            OR (o.schema_name<>'' AND lower(o.schema_name || '.' || o.name)=lower(?6))))
+                OR (?7<>'' AND instr(lower(m.name),lower(?7))>0
+                    AND (instr(lower(CASE WHEN o.schema_name<>'' THEN o.schema_name || '.' || o.name ELSE o.name END),lower(?6))>0
+                      OR instr(lower(CASE WHEN o.database_name<>'' AND o.schema_name<>'' THEN o.database_name || '.' || o.schema_name || '.' || o.name
+                                          WHEN o.database_name<>'' THEN o.database_name || '.' || o.name
+                                          ELSE o.name END),lower(?6))>0)))))
     )
-    SELECT CASE kind WHEN 'database' THEN name ELSE database_name END AS database_name,
-           CASE kind WHEN 'schema' THEN name ELSE schema_name END AS schema_name,
-           kind, name, CASE WHEN kind IN ('index','trigger') THEN type ELSE '' END AS parent,
-           '' AS parent_kind,
-           CASE WHEN kind IN ('function','procedure') THEN object_key ELSE '' END AS fingerprint
-    FROM objects_in_profile
-    WHERE instr(lower(name),lower(?3))>0
-    UNION
-    SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''
-    FROM objects_in_profile o JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key
-    WHERE o.kind IN ('table','view','materializedView') AND instr(lower(m.name),lower(?3))>0
-    ORDER BY name, database_name, schema_name, kind, parent, parent_kind, fingerprint
-    LIMIT ?4
+    SELECT database_name, schema_name, kind, name, parent, parent_kind, fingerprint
+    FROM combined
+    ORDER BY
+      CASE WHEN ?4=1 AND (
+          lower(CASE WHEN schema_name<>'' THEN schema_name || '.' || name ELSE name END)=lower(?3)
+       OR lower(CASE WHEN database_name<>'' AND schema_name<>'' THEN database_name || '.' || schema_name || '.' || name
+                     WHEN database_name<>'' THEN database_name || '.' || name ELSE name END)=lower(?3)
+       OR lower(CASE WHEN parent<>'' THEN parent || '.' || name ELSE '' END)=lower(?3)
+      ) THEN 0 ELSE 1 END,
+      name, database_name, schema_name, kind, parent, parent_kind, fingerprint
+    LIMIT ?5
   )sql");
   matches.bind(1, profileId);
   matches.bind(2, identity);
-  matches.bind(3, term);
-  matches.bind(4, qMin(limit, 201));
+  matches.bind(3, trimmed);
+  matches.bind(4, qualified ? 1 : 0);
+  matches.bind(5, qMin(limit, 201));
+  matches.bind(6, beforeDot);
+  matches.bind(7, afterDot);
   QVector<CachedObjectName> result;
   while (matches.row())
     result.push_back({matches.text(0), matches.text(1), matches.text(2),

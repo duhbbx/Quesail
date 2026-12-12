@@ -253,6 +253,8 @@ bool supportsExtendedObjectProperties(DatabaseKind, const QString &kind) {
 }
 
 bool supportsExtendedObjectCascade(DatabaseKind driver, const QString &kind) {
+    if (kind == "type" && (usesOracleSql(driver) || driver == K::Dameng || driver == K::YashanDb))
+        return true;
     if (const auto *spec = findByItem(kind))
         return spec->supportsCascade && isPgFamily(driver);
     return false;
@@ -324,7 +326,8 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
         if (d == K::SQLServer || supportsOraclePgSynonym(d) || usesOracleSql(d) ||
             d == K::Dameng || d == K::YashanDb)
             appendFolder(out, parent, "synonyms", "同义词");
-        if (pg || d == K::SQLServer)
+        if (pg || d == K::SQLServer || usesOracleSql(d) || d == K::Dameng ||
+            d == K::YashanDb || d == K::Db2)
             appendFolder(out, parent, "types", "类型");
         if (pg) {
             appendFolder(out, parent, "domains", "域");
@@ -433,6 +436,16 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
                 "SELECT t.name, CASE WHEN t.is_table_type=1 THEN '表类型 (TVP)' ELSE '用户自定义类型' END, CAST(t.user_type_id AS NVARCHAR(64)) "
                 "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
                 "WHERE t.is_user_defined=1 AND s.name=" + schema + " ORDER BY t.name",
+                "type", cancel);
+        }
+        if (usesOracleSql(d) || d == K::Dameng || d == K::YashanDb) {
+            return runListQuery(db, parent,
+                "SELECT TYPE_NAME, TYPECODE FROM ALL_TYPES WHERE OWNER=" + schema + " ORDER BY TYPE_NAME",
+                "type", cancel);
+        }
+        if (d == K::Db2) {
+            return runListQuery(db, parent,
+                "SELECT TYPENAME, METATYPE FROM SYSCAT.DATATYPES WHERE OWNERTYPE='U' AND TYPESCHEMA=" + schema + " ORDER BY TYPENAME",
                 "type", cancel);
         }
         return runListQuery(db, parent,
@@ -642,9 +655,14 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
     }
     if (k == "type" || k == "domain") {
         if (d == K::SQLServer)
-            return "SELECT t.name, TYPE_NAME(t.system_type_id) AS base_type, t.max_length, t.precision, t.scale, t.is_nullable "
+            return "SELECT t.name, CASE WHEN t.is_table_type=1 THEN 'TABLE' ELSE TYPE_NAME(t.system_type_id) END AS base_type, t.max_length, t.precision, t.scale, t.is_nullable "
                    "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
                    "WHERE s.name=" + sqlLit(schema, d) + " AND t.name=" + sqlLit(node.object, d);
+        if (usesOracleSql(d) || d == K::Dameng || d == K::YashanDb)
+            return "SELECT DBMS_METADATA.GET_DDL('TYPE', " + sqlLit(node.object, d) + ", " + sqlLit(schema, d) + ") AS definition FROM dual";
+        if (d == K::Db2)
+            return "SELECT TYPESCHEMA, TYPENAME, METATYPE, SOURCENAME, LENGTH, SCALE FROM SYSCAT.DATATYPES "
+                   "WHERE TYPESCHEMA=" + sqlLit(schema, d) + " AND TYPENAME=" + sqlLit(node.object, d);
         return "SELECT t.typname, t.typtype, " + cat + ".format_type(t.typbasetype, t.typtypmod) AS base_type, "
                "t.typdefault, " + cat + ".obj_description(t.oid, 'pg_type') AS comment "
                "FROM " + cat + ".pg_type t JOIN " + cat + ".pg_namespace n ON n.oid=t.typnamespace "
@@ -715,6 +733,10 @@ QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const Cat
     if (folder == "types") {
         if (d == K::SQLServer)
             return "CREATE TYPE " + qSchema + "new_type AS TABLE (\n  id INT NOT NULL PRIMARY KEY,\n  name NVARCHAR(100)\n);";
+        if (usesOracleSql(d) || d == K::Dameng || d == K::YashanDb)
+            return "CREATE OR REPLACE TYPE " + qSchema + "new_type AS OBJECT (\n  id NUMBER,\n  name VARCHAR2(100)\n);";
+        if (d == K::Db2)
+            return "CREATE TYPE " + qSchema + "new_type AS (\n  id INTEGER,\n  name VARCHAR(100)\n) MODE DB2SQL;";
         return "CREATE TYPE " + qSchema + "new_enum AS ENUM ('draft', 'active', 'archived');";
     }
     if (folder == "domains")
@@ -779,7 +801,11 @@ QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNod
     const auto qName = quoteIdentifier(name, d);
     const auto schema = scopeOrFallback(profile, node);
     const auto qualified = qualifiedName(d, schema, name);
-    const QString suffix = cascade && supportsExtendedObjectCascade(d, k) ? QString(" CASCADE") : QString{};
+    const QString suffix = (cascade && supportsExtendedObjectCascade(d, k))
+        ? ((k == "type" && (usesOracleSql(d) || d == K::Dameng || d == K::YashanDb))
+               ? QString(" FORCE")
+               : QString(" CASCADE"))
+        : QString{};
 
     if (k == "event") {
         const auto evScope = usesGaussEvents(d) ? schema : scopeOrFallback(profile, node, true);
