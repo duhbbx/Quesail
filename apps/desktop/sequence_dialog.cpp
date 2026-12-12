@@ -152,8 +152,11 @@ void SequencePane::rebuildFields() {
     inputs_.clear();
     while (fields_->rowCount())
         fields_->removeRow(0);
+    auto spec = baseline_;
+    if (reloadRequired_ && spec.sql.isEmpty())
+        spec.exists = false;
     const auto fields =
-        quesail::sequenceParameterFields(profile_, baseline_, values_);
+        quesail::sequenceParameterFields(profile_, spec, values_);
     if (baseline_.exists) {
         const auto parameters =
             baseline_.creationContext["parameters"].toObject();

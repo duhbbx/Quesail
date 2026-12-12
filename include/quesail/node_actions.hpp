@@ -68,7 +68,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 A::Definition, A::ObjectProperties, A::Refresh, A::CopyName};
     if (isExtendedObjectFolderKind(kind))
         return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
-    if (isExtendedObjectKind(kind)) {
+    if (isExtendedObjectKind(kind) && (kind != "tableGroup" || driver == DatabaseKind::PolarDbX)) {
         QVector<A> actions;
         if (kind == "foreignTable" || kind == "dynamicTable")
             actions << A::Preview << A::NewQuery;
@@ -952,6 +952,8 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 
 inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
+    if (n.kind == "tableGroup" && n.object.isEmpty())
+        return {A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::GenerateTableData,A::Dictionary,A::TableModel,A::Separator,A::ManageTableGroup,A::RenameTableGroup,A::DeleteTableGroup,A::PasteTable,A::Refresh};
     if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
         const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
         if (n.kind=="functions" || n.kind=="procedures" || n.kind=="triggers")

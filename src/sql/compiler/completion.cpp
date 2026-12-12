@@ -10424,6 +10424,8 @@ class Completer {
         "REFERENCES",  "CHECK",      "UNIQUE",     "NOT NULL",    "DEFAULT",
         "BEGIN",       "RETURN",     "DECLARE",    "IF",          "WHILE",
         "COMMIT",      "ROLLBACK"};
+    if (expect == Expect::Expression)
+      words.erase(std::remove(words.begin(), words.end(), "WITH"), words.end());
     if (routineSite.mysqlAssignmentDefault == RoutineCompletionSite::AssignmentDefault::Unavailable)
       words.erase(std::remove(words.begin(), words.end(), "DEFAULT"), words.end());
     if (cursorQuery && cursorQuery->kind == StatementKind::Select && !prefix.empty()) {

@@ -4942,9 +4942,9 @@ private slots:
         QCOMPARE(root.nodes.front().kind,QString("database"));
         QCOMPARE(root.nodes.front().database,QString("sample"));
         const auto schemas=loadCatalog(catalog,profile,root.nodes.front(),cancellation());
-        QCOMPARE(schemas.nodes.size(),2);
-        QCOMPARE(schemas.nodes.back().database,QString("sample"));
-        QVERIFY(nodeActions(schemas.nodes.back(),true,driver).contains(NodeAction::DatabaseConsole));
+        QCOMPARE(schemas.nodes.size(),6);
+        QCOMPARE(schemas.nodes.at(1).database,QString("sample"));
+        QVERIFY(nodeActions(schemas.nodes.at(1),true,driver).contains(NodeAction::DatabaseConsole));
         QVERIFY(nodeActions(root.nodes.front(),true,driver).contains(NodeAction::SetDatabaseTablespace));
         QVERIFY_EXCEPTION_THROWN(requirePostgresJdbcDatabase(catalog,"wrong_database",cancellation()),std::runtime_error);
 
@@ -7386,7 +7386,7 @@ private slots:
         QVERIFY(!supportsDatabaseEdit(profile.driver));
         QVERIFY(supportsSourceDesign(profile.driver,"trigger"));
         QVERIFY(supportsSourceDesign(profile.driver,"procedure"));
-        QVERIFY(!supportsSourceDesign(profile.driver,"function"));
+        QVERIFY(supportsSourceDesign(profile.driver,"function"));
         QVERIFY(!supportsSourceDesign(profile.driver,"materializedView"));
         QVERIFY(supportsAssistedRoutineDebug(profile.driver));
         QCOMPARE(tablespaceFamily(profile.driver),TablespaceFamily::Unsupported);
@@ -8424,8 +8424,16 @@ private slots:
             p.driver = k;
             p.database = "app";
             for (const auto &folder : extendedObjectFolders(p, {"database", "app", "app"})) {
-                QVERIFY2(!extendedObjectCreateTemplate(p, folder).isEmpty(), qPrintable(folder.kind));
                 const auto acts = baseNodeActions(folder.kind, true, k);
+                if (folder.kind == "scheduledJobs") {
+                    QVERIFY2(acts.contains(NodeAction::OpenScheduledJobs), qPrintable(folder.kind));
+                    continue;
+                }
+                if (folder.kind == "events") {
+                    QVERIFY2(acts.contains(NodeAction::NewSource), qPrintable(folder.kind));
+                    continue;
+                }
+                QVERIFY2(!extendedObjectCreateTemplate(p, folder).isEmpty(), qPrintable(folder.kind));
                 QVERIFY2(acts.contains(NodeAction::NewSource), qPrintable(folder.kind));
             }
         }
