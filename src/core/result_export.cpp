@@ -10,6 +10,7 @@
 #include "quesail/bigquery.hpp"
 #include "quesail/warehouse_data_edit.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/xlsx_codec.hpp"
 #include "quesail/vector_service.hpp"
 #include "jdbc_catalog.hpp"
 #include "ignite3_objects.hpp"
@@ -490,11 +491,54 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
         insert + '\n' + release.join('\n') + "\nEND;\n/\n";
 }
 
+QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QString& columnType) {
+    if (!value.isValid() || value.isNull())
+        return QJsonValue(QJsonValue::Null);
+    if (supportsVectorService(kind) && columnType == "JSON") {
+        const auto nested = QJsonDocument::fromJson(value.toString().toUtf8());
+        if (nested.isArray()) return nested.array();
+        if (nested.isObject()) return nested.object();
+        return QJsonValue::fromVariant(value);
+    }
+    if (value.userType() == QMetaType::QByteArray)
+        return QJsonObject{{"base64", QString::fromLatin1(value.toByteArray().toBase64())}};
+    if ((value.userType() == QMetaType::LongLong &&
+         (value.toLongLong() > 9007199254740991LL || value.toLongLong() < -9007199254740991LL)) ||
+        value.userType() == QMetaType::ULongLong)
+        return QJsonObject{{"integer", value.toString()}};
+    return QJsonValue::fromVariant(value);
+}
+
+QString markdownText(QString value) {
+    value.replace(QStringLiteral("\r\n"), QStringLiteral("<br>"));
+    value.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    value.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+    value.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+    return value;
+}
+
+XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableName) {
+    if (result.columns.isEmpty()) fail("结果没有可导出的列");
+    for (const auto& row : result.rows) {
+        if (row.size() != result.columns.size()) fail("结果列数不一致");
+    }
+    XlsxSheetData sheet;
+    sheet.name = tableName.trimmed().isEmpty() ? QStringLiteral("Result") : tableName.trimmed();
+    sheet.columns = result.columns;
+    sheet.rows = result.rows;
+    return sheet;
+}
+
 void writeResult(QIODevice& target, const QueryResult& result, ResultExportFormat format,
                  DatabaseKind kind, const QString& tableName, const TaskContext& context,
                  const QString& schema = {}, bool header = true, bool postgresIdentity = false,
                  const QString& database = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
+    if (format == ResultExportFormat::Xlsx) {
+        const auto bytes = writeXlsxBytes({resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
+        if (target.write(bytes) != bytes.size()) fail(target.errorString());
+        return;
+    }
     const bool customSql=format==ResultExportFormat::Sql && isGenericJdbc(kind);
     if (customSql) {
         kind=cachedSqlDialect(kind,result);
@@ -521,10 +565,37 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
     if (format == ResultExportFormat::Json) {
         write("{\"columns\":" + QJsonDocument(QJsonArray::fromStringList(result.columns)).toJson(QJsonDocument::Compact)
               + ",\n\"rows\":[");
+    } else if (format == ResultExportFormat::Ndjson) {
+        // NDJSON writes one JSON object per row with no wrapper header.
     } else if (format == ResultExportFormat::Csv) {
         QStringList headers;
         for (const auto& name : result.columns) headers << csv(name);
         write((headers.join(',') + "\r\n").toUtf8());
+    } else if (format == ResultExportFormat::Markdown) {
+        QStringList headers, separators;
+        headers.reserve(result.columns.size());
+        separators.reserve(result.columns.size());
+        for (const auto& name : result.columns) {
+            headers << markdownText(name);
+            separators << QStringLiteral("---");
+        }
+        write(("| " + headers.join(" | ") + " |\n").toUtf8());
+        write(("| " + separators.join(" | ") + " |\n").toUtf8());
+    } else if (format == ResultExportFormat::Html) {
+        const QString title = tableName.trimmed().isEmpty() ? QStringLiteral("Quesail 查询结果") : tableName.trimmed();
+        write(("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<title>" +
+               title.toHtmlEscaped() +
+               "</title>\n<style>\n"
+               "body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"PingFang SC\",sans-serif;margin:24px;color:#1e293b;background:#f8fafc;}\n"
+               "table{border-collapse:collapse;width:100%;background:#ffffff;font-size:13px;box-shadow:0 1px 3px rgba(15,23,42,.08);}\n"
+               "th,td{border:1px solid #cbd5e1;padding:7px 10px;text-align:left;vertical-align:top;white-space:pre-wrap;word-break:break-word;}\n"
+               "th{background:#f1f5f9;font-weight:600;color:#0f172a;}\n"
+               "tr:nth-child(even) td{background:#f8fafc;}\n"
+               "td.null{color:#94a3b8;font-style:italic;}\n"
+               "</style>\n</head>\n<body>\n<table>\n<thead><tr>").toUtf8());
+        for (const auto& name : result.columns)
+            write(("<th>" + name.toHtmlEscaped() + "</th>").toUtf8());
+        write("</tr></thead>\n<tbody>\n");
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
         const bool manticore=kind==DatabaseKind::ManticoreSearch;
@@ -603,25 +674,32 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         if (row.size() != result.columns.size()) fail("结果列数不一致");
         if (format == ResultExportFormat::Json) {
             QJsonArray values;
-            for (qsizetype column = 0; column < row.size(); ++column) {
-                const auto& value = row.at(column);
-                if (!value.isValid() || value.isNull()) values << QJsonValue(QJsonValue::Null);
-                else if (supportsVectorService(kind) && result.columnTypes.value(column) == "JSON") {
-                    const auto nested = QJsonDocument::fromJson(value.toString().toUtf8());
-                    if (nested.isArray()) values << nested.array();
-                    else if (nested.isObject()) values << nested.object();
-                    else values << QJsonValue::fromVariant(value);
-                }
-                else if (value.userType() == QMetaType::QByteArray)
-                    values << QJsonObject{{"base64", QString::fromLatin1(value.toByteArray().toBase64())}};
-                else if ((value.userType() == QMetaType::LongLong &&
-                          (value.toLongLong() > 9007199254740991LL || value.toLongLong() < -9007199254740991LL)) ||
-                         value.userType() == QMetaType::ULongLong)
-                    values << QJsonObject{{"integer", value.toString()}};
-                else values << QJsonValue::fromVariant(value);
-            }
+            for (qsizetype column = 0; column < row.size(); ++column)
+                values << jsonExportValue(row.at(column), kind, result.columnTypes.value(column));
             if (done) write(",\n");
             write(QJsonDocument(values).toJson(QJsonDocument::Compact));
+        } else if (format == ResultExportFormat::Ndjson) {
+            QJsonObject obj;
+            for (qsizetype column = 0; column < row.size(); ++column)
+                obj.insert(result.columns.at(column),
+                           jsonExportValue(row.at(column), kind, result.columnTypes.value(column)));
+            write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n');
+        } else if (format == ResultExportFormat::Markdown) {
+            QStringList cells;
+            cells.reserve(row.size());
+            for (const auto& value : row)
+                cells << (!value.isValid() || value.isNull() ? QStringLiteral("NULL") : markdownText(text(value)));
+            write(("| " + cells.join(" | ") + " |\n").toUtf8());
+        } else if (format == ResultExportFormat::Html) {
+            QString line = QStringLiteral("<tr>");
+            for (const auto& value : row) {
+                if (!value.isValid() || value.isNull())
+                    line += QStringLiteral("<td class=\"null\">NULL</td>");
+                else
+                    line += QStringLiteral("<td>") + text(value).toHtmlEscaped() + QStringLiteral("</td>");
+            }
+            line += QStringLiteral("</tr>\n");
+            write(line.toUtf8());
         } else if (format == ResultExportFormat::Sql && (usesOracleSql(kind) || usesSchemaOnlyJdbc(kind))) {
             write(typedInsertRow(prefix, row, result.columnTypes, kind).toUtf8());
         } else {
@@ -783,6 +861,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
     if (format == ResultExportFormat::Json) {
         write(QByteArray("],\n\"truncated\":") + (result.truncated ? "true" : "false")
               + ",\n\"cellTruncated\":" + (result.cellTruncated ? "true" : "false") + "}\n");
+    } else if (format == ResultExportFormat::Html) {
+        write("</tbody>\n</table>\n</body>\n</html>\n");
     }
 }
 }
@@ -866,6 +946,14 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
                             DatabaseKind kind, const QString& tableName, const TaskContext& context,
                             const QString& schema, bool identityInsert,const QString& database) {
+    if (format == ResultExportFormat::Xlsx) {
+        auto outcome = writeXlsxFile(path, {resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
+        if (outcome.cancelled)
+            fail(outcome.error.isEmpty() ? QStringLiteral("导出已停止") : outcome.error);
+        if (!outcome.error.isEmpty())
+            fail(outcome.error);
+        return outcome;
+    }
     const auto dialect=cachedSqlDialect(kind,result);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());

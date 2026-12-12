@@ -727,6 +727,14 @@ void ConnectionDialog::buildSettings() {
         if(target!=kind_) chooseDriver(target);
     });
     group_=new quesail::ui::Select;group_->setObjectName("connectionGroup");group_->addItem("我的连接",QString{});for(const auto& g:groups_)group_->addItem(g.name,g.id);advanced->addRow("所属分组",group_);
+    environment_=new quesail::ui::Select;environment_->setObjectName("connectionEnvironment");
+    for (const auto env : {quesail::ConnectionEnvironment::Unspecified,
+                           quesail::ConnectionEnvironment::Development,
+                           quesail::ConnectionEnvironment::Testing,
+                           quesail::ConnectionEnvironment::Staging,
+                           quesail::ConnectionEnvironment::Production})
+        environment_->addItem(quesail::connectionEnvironmentLabel(env), int(env));
+    advanced->addRow("环境标签", environment_);
     version_=new quesail::ui::Select;version_->setObjectName("versionSelect");advanced->addRow("服务端版本",version_);readOnly_=new quesail::ui::CheckBox("使用只读会话");readOnly_->setObjectName("connectionReadOnly");extra_->sessionForm->addRow(readOnly_);
     mongoAuthDatabase_ = new quesail::ui::TextInput;
     mongoAuthDatabase_->setObjectName("mongoAuthDatabase");
@@ -992,7 +1000,7 @@ void ConnectionDialog::chooseDriver(K kind) {
     sshEnvironment_->setCurrentIndex(int(p.ssh.environment));
     updateSshRouteLabel();
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
-    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==quesail::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
+    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));if(environment_)environment_->setCurrentIndex(qMax(0,environment_->findData(int(p.environment))));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==quesail::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
     if (picker_) {
         const auto cardKind = quesail::isOceanBase(kind) ? K::OceanBase : kind;
         if (auto* card = picker_->findChild<QToolButton*>("choose_" + quesail::databaseKindKey(cardKind)))
@@ -1186,6 +1194,8 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
         p.id = original_.id;
         p.name = name_->text().trimmed();
         p.groupId = group_->currentData().toString();
+        if (environment_)
+            p.environment = static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());
         p.credentialStorePath = original_.credentialStorePath;
         p.host = p.ssh.host;
         p.port = p.ssh.port;
@@ -1212,7 +1222,7 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
             if (p.redis.sentinelAuthentication) p.redis.sentinelPassword = redisSentinelPassword_->text();
         }
     }
-    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 
 void ConnectionDialog::configureSshRoutes(const QVector<quesail::ConnectionProfile> &profiles, const QString &id,

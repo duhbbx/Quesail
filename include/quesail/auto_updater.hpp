@@ -1,0 +1,149 @@
+#pragma once
+
+#include "types.hpp"
+
+#include <QByteArray>
+#include <QMetaType>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <optional>
+
+namespace quesail {
+
+enum class UpdateChannel { Stable, Beta };
+
+QString updateChannelKey(UpdateChannel channel);
+UpdateChannel updateChannelFromKey(const QString &key);
+QString updateChannelLabel(UpdateChannel channel);
+
+struct ReleaseArtifact {
+    QString platform; // macos, windows, linux, uos, kylin, harmonyos
+    QString arch;     // arm64, x86_64, loong64, universal
+    QString format;   // dmg, pkg, zip, exe, msi, deb, rpm, appimage, hap
+    QString downloadUrl;
+    QString sha256Hex;
+    QString signatureHex;
+    qint64 byteSize = 0;
+
+    bool operator==(const ReleaseArtifact &other) const;
+    bool operator!=(const ReleaseArtifact &other) const { return !(*this == other); }
+};
+
+struct ReleaseManifest {
+    QString version;
+    UpdateChannel channel = UpdateChannel::Stable;
+    QString publishedAtIso;
+    QString releaseNotes;
+    QVector<ReleaseArtifact> artifacts;
+
+    bool operator==(const ReleaseManifest &other) const;
+    bool operator!=(const ReleaseManifest &other) const { return !(*this == other); }
+};
+
+struct UpdateCheckResult {
+    bool hasUpdate = false;
+    QString currentVersion;
+    QString latestVersion;
+    ReleaseManifest manifest;
+    std::optional<ReleaseArtifact> matchedArtifact;
+    QString error;
+};
+
+struct UpdateVerificationResult {
+    bool sha256Valid = false;
+    bool signatureFormatValid = false;
+    qint64 actualBytes = 0;
+    QString actualSha256Hex;
+    QString error;
+};
+
+struct UpdateInstallPlan {
+    bool ready = false;
+    QString stagedPackagePath;
+    QString backupPath;
+    QString targetPath;
+    QStringList steps;
+    QString error;
+};
+
+/**
+ * @brief Compares two SemVer strings including pre-release suffixes (e.g. -beta.1).
+ * @return -1 if a < b, 0 if a == b, 1 if a > b.
+ */
+int compareSemVer(const QString &a, const QString &b);
+
+/**
+ * @brief Parses a JSON release manifest into a ReleaseManifest struct.
+ */
+ReleaseManifest parseReleaseManifest(const QByteArray &jsonBytes, QString *error = nullptr);
+
+/**
+ * @brief Selects the best matching artifact for the requested platform and architecture.
+ */
+std::optional<ReleaseArtifact> selectArtifactForPlatform(const ReleaseManifest &manifest,
+                                                         const QString &platform,
+                                                         const QString &arch);
+
+/**
+ * @brief Evaluates whether an update is available for currentVersion on the requested channel/platform/arch.
+ */
+UpdateCheckResult evaluateUpdateAvailability(const QString &currentVersion,
+                                             UpdateChannel channel,
+                                             const QString &platform,
+                                             const QString &arch,
+                                             const QByteArray &manifestJson);
+
+/**
+ * @brief Streams a local file and verifies its SHA-256 digest and optional hex signature format.
+ */
+UpdateVerificationResult verifyFileSha256(const QString &filePath,
+                                          const QString &expectedSha256Hex,
+                                          const QString &signatureHex = {});
+
+/**
+ * @brief Cancellable variant of verifyFileSha256 for background worker threads.
+ */
+UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
+                                                     const QString &expectedSha256Hex,
+                                                     const QString &signatureHex,
+                                                     const Cancellation &cancel);
+
+/**
+ * @brief Builds a staged installation plan, blocking if unsaved drafts or active tasks remain.
+ */
+UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,
+                                    const QString &targetInstallPath,
+                                    const QString &backupDir,
+                                    bool hasUnsavedDrafts,
+                                    bool hasRunningTasks);
+
+/**
+ * @brief Applies a validated UpdateInstallPlan by backing up targetPath and staging the new package.
+ *        Automatically rolls back on staging failure.
+ */
+bool applyUpdateStage(const UpdateInstallPlan &plan, QString *error = nullptr);
+
+/**
+ * @brief Restores backupPath back to targetPath cleanly for file or directory bundles.
+ */
+bool rollbackUpdateStage(const UpdateInstallPlan &plan, QString *error = nullptr);
+
+/**
+ * @brief Detects the normalized platform key for the current host OS.
+ */
+QString currentUpdatePlatform();
+
+/**
+ * @brief Detects the normalized CPU architecture key for the current host.
+ */
+QString currentUpdateArch();
+
+} // namespace quesail
+
+Q_DECLARE_METATYPE(quesail::UpdateChannel)
+Q_DECLARE_METATYPE(quesail::ReleaseArtifact)
+Q_DECLARE_METATYPE(quesail::ReleaseManifest)
+Q_DECLARE_METATYPE(quesail::UpdateCheckResult)
+Q_DECLARE_METATYPE(quesail::UpdateVerificationResult)
+Q_DECLARE_METATYPE(quesail::UpdateInstallPlan)

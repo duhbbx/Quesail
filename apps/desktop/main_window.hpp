@@ -2,6 +2,8 @@
 #include "application_settings.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/pii_masking.hpp"
+#include "quesail/keymap_presets.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/statement_templates.hpp"
 #include <QJsonObject>
@@ -98,6 +100,8 @@ class MainWindow final : public QMainWindow {
     QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
+    quesail::PiiMaskingConfig piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+    quesail::KeymapProfile keymapProfile_ = quesail::builtinKeymapProfile(quesail::KeymapPreset::Default);
     std::unique_ptr<ApplicationSettingsEditor> settingsEditor_;
     void openAiAssistant();
     void toggleAiAssistant();
@@ -314,6 +318,28 @@ class MainWindow final : public QMainWindow {
     void openObjectStorage();
     void openCommTools();
     void openServerOps(const QString &preferredServerId = {});
+    void openSchemaCompare();
+    void openDataCompare();
+    void openQueryHistory();
+    void openImportWizard();
+    void openDataTransfer();
+    void openDbMonitor();
+    void openFileAnalytics();
+    void openLineagePlan();
+    void openFederatedQuery();
+    void openVisualQueryBuilder();
+    void openBiDashboard();
+    void openAutomationPane();
+    void openPiiMaskingDialog();
+    void openTeamSyncDialog();
+    void openGitWorkspace();
+    void openKeymapDialog();
+    void openCloudSecretDialog();
+    void openOlapDesigner();
+    void openInfraBrowser();
+    void openPluginManager();
+    void openMqSshTools();
+    void openInAppUpdater();
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});

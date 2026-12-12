@@ -1229,7 +1229,196 @@ private:
         emit customContextMenuRequested(currentIndex().isValid() ? visualRect(currentIndex()).center() : QPoint(8, 8));
     }
 };
-inline void applyTheme(QWidget *widget) {
+enum class ThemeMode { Light, Dark };
+
+struct ThemePalette {
+    QString bgCanvas, bgSurface, bgSubtle, bgHover, bgSelected;
+    QString border, borderFocus;
+    QString textPrimary, textSecondary, textMuted;
+    QString accent, accentHover, danger, warning, success;
+    QString badgeProdBg, badgeProdFg;
+    QString badgeStagingBg, badgeStagingFg;
+    QString badgeTestBg, badgeTestFg;
+    QString badgeDevBg, badgeDevFg;
+};
+
+inline ThemePalette themePalette(ThemeMode mode) {
+    if (mode == ThemeMode::Dark) {
+        return {
+            "#0f172a", "#162033", "#1e293b", "#273549", "#1d3b5f",
+            "#334155", "#60a5fa",
+            "#e2e8f0", "#cbd5e1", "#94a3b8",
+            "#2563eb", "#1d4ed8", "#dc2626", "#d97706", "#16a34a",
+            "#451a1d", "#fca5a5",
+            "#432818", "#fdba74",
+            "#422006", "#fde047",
+            "#143326", "#86efac",
+        };
+    }
+    return {
+        "#f8fafc", "#ffffff", "#f1f5f9", "#e7edf5", "#dce8f5",
+        "#ccd7e3", "#628cba",
+        "#253548", "#52677d", "#7e8fa2",
+        "#295f9b", "#214e80", "#aa3834", "#b45309", "#1f7a4c",
+        "#fde8e8", "#9b1c1c",
+        "#ffedd5", "#9a3412",
+        "#fef3c7", "#92400e",
+        "#dcfce7", "#166534",
+    };
+}
+
+inline ThemeMode &themeModeStorage() {
+    static ThemeMode mode = ThemeMode::Light;
+    return mode;
+}
+
+inline ThemeMode currentThemeMode() { return themeModeStorage(); }
+inline void setCurrentThemeMode(ThemeMode mode) { themeModeStorage() = mode; }
+
+inline QLabel *makeBadgeLabel(const QString &text, const QString &kind, QWidget *parent = nullptr) {
+    const auto p = themePalette(currentThemeMode());
+    QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
+    if (kind == QLatin1String("prod") || kind == QLatin1String("danger")) {
+        bg = p.badgeProdBg;
+        fg = p.badgeProdFg;
+        border = fg;
+    } else if (kind == QLatin1String("staging")) {
+        bg = p.badgeStagingBg;
+        fg = p.badgeStagingFg;
+        border = fg;
+    } else if (kind == QLatin1String("test") || kind == QLatin1String("warning")) {
+        bg = p.badgeTestBg;
+        fg = p.badgeTestFg;
+        border = fg;
+    } else if (kind == QLatin1String("dev") || kind == QLatin1String("success")) {
+        bg = p.badgeDevBg;
+        fg = p.badgeDevFg;
+        border = fg;
+    }
+    auto *label = new QLabel(text, parent);
+    label->setProperty("badgeKind", kind);
+    label->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
+                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                             .arg(bg, fg, border));
+    return label;
+}
+
+inline void styleCardPanel(QFrame *frame, ThemeMode mode = currentThemeMode()) {
+    if (!frame)
+        return;
+    const auto p = themePalette(mode);
+    frame->setFrameShape(QFrame::StyledPanel);
+    frame->setProperty("cardPanel", true);
+    frame->setStyleSheet(QStringLiteral("QFrame[cardPanel=\"true\"] { background:%1; border:1px solid %2; "
+                                        "border-radius:8px; }")
+                             .arg(p.bgSurface, p.border));
+}
+
+inline void applyTheme(QWidget *widget, ThemeMode mode) {
+    if (mode == ThemeMode::Dark) {
+        const auto p = themePalette(mode);
+        widget->setStyleSheet(QStringLiteral(R"(
+            QMainWindow, QDialog { background:%2; color:%7; }
+            QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:%7; }
+            QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
+            QToolButton:hover, QPushButton:hover { background:%5; border-color:%6; }
+            QToolButton:disabled, QPushButton:disabled { color:%9; }
+            QToolButton#runQuery { background:%10; color:white; padding:4px 14px; }
+            QToolButton#runQuery:hover { background:%11; }
+            QToolButton#runQuery:disabled { background:#334155; color:#94a3b8; }
+            QToolButton#stopQuery { color:#f87171; }
+            QToolButton#stopQuery:disabled { color:%9; }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color:%12; }
+            QComboBox { padding-right:25px; }
+            QComboBox::drop-down { border:0; width:22px; }
+            QComboBox::down-arrow { image:none; width:0; height:0; }
+            QComboBox QAbstractItemView { background:%3; color:%7; border:1px solid %6; selection-background-color:%13; selection-color:%7; }
+            QCheckBox, QRadioButton { spacing:7px; color:%7; }
+            QGroupBox { border:1px solid %6; border-radius:6px; margin-top:8px; padding-top:10px; color:%8; }
+            QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
+            QTreeWidget, QListWidget, QListView { border:0; background:%4; color:%7; outline:0; }
+            QTreeWidget::item, QListWidget::item, QListView::item { padding:2px 3px; }
+            QTreeWidget::item:selected, QListWidget::item:selected, QListView::item:selected { background:%13; color:#eff6ff; }
+            QTreeWidget::item:hover, QListWidget::item:hover, QListView::item:hover { background:%5; }
+            QTabWidget::tab-bar { alignment:left; }
+            QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
+            QWidget#globalToolbar { background:%3; border-bottom:1px solid %6; }
+            QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:4px 4px; }
+            QWidget#globalToolbar QToolButton { border-radius:6px; min-width:38px; padding:4px 4px; }
+            QWidget#globalToolbar QToolButton[categorySelected="true"] { background:%13; border-color:%12; color:#eff6ff; }
+            QWidget#globalToolbar QToolButton:hover { background:%5; border-color:%6; }
+            QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
+            QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
+            QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
+            QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:%13; border-color:%12; }
+            QToolButton[toolbarMenu="true"]::menu-indicator { image:url(:/action-icons/chevron-down.png); width:12px; height:12px; subcontrol-origin:padding; subcontrol-position:right center; right:6px; }
+            QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
+            QToolButton#queryToolbarMore { background:%4; border:1px solid %6; }
+            QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%12; }
+            QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
+            QWidget#queryViewToolbar QToolButton:checked { background:%13; border-color:%12; }
+            QToolButton[primary="true"] { background:%10; color:white; }
+            QToolButton[primary="true"]:disabled { background:#334155; color:#94a3b8; }
+            QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:6px; min-height:20px; padding:5px 14px; color:%7; }
+            QDialog QPushButton:hover, QDialogButtonBox QPushButton:hover { background:%5; border-color:%12; }
+            QDialog QPushButton:pressed, QDialogButtonBox QPushButton:pressed { background:%13; }
+            QDialog QPushButton:focus, QDialogButtonBox QPushButton:focus { border-color:%12; }
+            QDialog QPushButton:disabled, QDialogButtonBox QPushButton:disabled { background:%4; border-color:%6; color:%9; }
+            QPushButton[primary="true"], QDialog QPushButton[primary="true"] { background:%10; border-color:%10; color:white; }
+            QPushButton[primary="true"]:hover, QDialog QPushButton[primary="true"]:hover { background:%11; border-color:%11; }
+            QPushButton[primary="true"]:disabled, QDialog QPushButton[primary="true"]:disabled { background:#334155; border-color:#334155; color:#94a3b8; }
+            QDialog QPushButton[destructive="true"], QPushButton[destructive="true"] { background:#dc2626; border-color:#dc2626; color:#ffffff; }
+            QDialog QPushButton[destructive="true"]:hover, QPushButton[destructive="true"]:hover { background:#b91c1c; border-color:#b91c1c; }
+            QDialog QListWidget, QDialog QListView, QDialog QTreeWidget, QDialog QTableView { background:%3; border:1px solid %6; border-radius:6px; outline:0; }
+            QDialog QTabWidget::pane { border:1px solid %6; border-radius:6px; background:%3; }
+            QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:%4; color:%9; }
+            QMenu { %1 background:%3; border:1px solid %6; padding:5px; font-size:13px; color:%7; }
+            QMenu::item { padding:3px 24px 3px 10px; margin:0px 1px; border-radius:3px; color:%7; }
+            QMenu::item:selected { background:%10; color:white; }
+            QMenu::item:disabled { color:%9; }
+            QMenu::separator { height:1px; background:%6; margin:5px 8px; }
+            QMenu#toolbarPopup { font-size:12px; }
+            QMenu#toolbarPopup::item { color:%7; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
+            QMenu#toolbarPopup::item:selected { background:%13; color:#eff6ff; }
+            QTabWidget::pane { border:0; background:%3; }
+            QTabBar::tab { background:%4; color:%8; padding:5px 12px; border-right:1px solid %6; min-width:65px; }
+            QTabBar::tab:selected { background:%3; color:#93c5fd; border-top:2px solid %12; padding-top:3px; }
+            QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
+            QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab:selected { padding-top:1px; }
+            QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:3px 5px; }
+            QPlainTextEdit { background:%3; color:%7; border:0; selection-background-color:%13; selection-color:#ffffff; padding:10px 4px; }
+            QDialog QPlainTextEdit { background:%2; border:1px solid %6; border-radius:6px; padding:8px 10px; }
+            QPlainTextEdit[sqlTextViewport="true"], QDialog QPlainTextEdit[sqlTextViewport="true"] { background:%3; border:0; padding:0; margin:0; }
+            QTableView { background:%3; alternate-background-color:%4; color:%7; border:0; gridline-color:%6; selection-background-color:%13; selection-color:#ffffff; }
+            QHeaderView::section { background:%4; color:%8; border:0; border-right:1px solid %6; border-bottom:1px solid %6; padding:4px 7px; }
+            QSplitter::handle { background:%6; height:4px; width:1px; }
+            QStatusBar { background:%3; border-top:1px solid %6; color:%8; }
+            QStatusBar::item { border:0; }
+            QLabel#muted { color:%9; }
+            QLabel#brand { font-size:18px; font-weight:600; letter-spacing:-0.2px; }
+            QLabel#sectionTitle { font-weight:600; }
+            QWidget#appHeader { background:%3; border-bottom:1px solid %6; }
+            QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#resultHeader { background:%4; border-bottom:1px solid %6; }
+            QWidget#snippetMetadata { background:%2; border-bottom:1px solid %6; }
+            QWidget#snippetEditorToolbar { background:%4; border-bottom:1px solid %6; }
+            QWidget#snippetDatabaseScope { background:%4; border:1px solid %6; border-radius:5px; }
+            QLabel#snippetFieldLabel { font-weight:600; color:%8; }
+            QLabel#snippetEditorHint { color:%9; border-bottom:1px solid %6; }
+            QWidget#snippetEditorToolbar QToolButton:checked { background:%13; border-color:%12; color:#eff6ff; }
+            QFrame#objectBrowserDetails { background:%4; border-left:1px solid %6; }
+            QLabel#objectInspectorName { font-size:15px; font-weight:650; color:%7; }
+            QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
+            QLabel#objectPropertySection { font-weight:650; color:#93c5fd; padding-top:6px; }
+            QScrollBar:vertical { width:10px; background:%2; }
+            QScrollBar::handle:vertical { background:#475569; min-height:30px; border-radius:4px; margin:2px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+        )")
+                                  .arg(popupSurfaceStyle(), p.bgCanvas, p.bgSurface, p.bgSubtle, p.bgHover, p.border,
+                                       p.textPrimary, p.textSecondary, p.textMuted, p.accent, p.accentHover,
+                                       p.borderFocus, p.bgSelected));
+        return;
+    }
     widget->setStyleSheet(QStringLiteral(R"(
         QMainWindow, QDialog { background:#f8fafc; color:#253548; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:#253548; }
@@ -1363,5 +1552,9 @@ inline void applyTheme(QWidget *widget) {
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
     )")
                               .arg(popupSurfaceStyle()));
+}
+
+inline void applyTheme(QWidget *widget) {
+    applyTheme(widget, currentThemeMode());
 }
 } // namespace quesail::ui

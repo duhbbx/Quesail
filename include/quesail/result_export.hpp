@@ -7,7 +7,7 @@ struct TableInsertProjection {
     bool identityInsert = false;
 };
 TableInsertProjection projectTableInsert(const QueryResult&, const TableDefinition&, DatabaseKind);
-enum class ResultExportFormat { Csv, Json, Sql };
+enum class ResultExportFormat { Csv, Json, Sql, Xlsx, Markdown, Html, Ndjson };
 DatabaseKind cachedSqlDialect(DatabaseKind connectionKind, const QueryResult&);
 QByteArray exportResult(const QueryResult&,ResultExportFormat,DatabaseKind,const QString& tableName={});
 QByteArray exportInsertRows(const QueryResult&, DatabaseKind, const QString& schema, const QString& tableName,

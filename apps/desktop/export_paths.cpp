@@ -151,15 +151,20 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
   const bool generic = isGenericJdbc(kind);
-  const QString filters=kind==DatabaseKind::Phoenix ? "CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)"
+  const QString extra = QStringLiteral(";;Excel (*.xlsx);;Markdown (*.md);;HTML (*.html);;NDJSON (*.ndjson)");
+  const QString filters=(kind==DatabaseKind::Phoenix ? QStringLiteral("CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)")
       : isRedisFamily(kind) || (generic && cachedSqlDialect(kind,result)==DatabaseKind::Unknown)
-      ? "CSV (*.csv);;JSON (*.json)"
-      : "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)";
+      ? QStringLiteral("CSV (*.csv);;JSON (*.json)")
+      : QStringLiteral("CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)")) + extra;
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      filters, &filter);
   if (path.isEmpty())
     return {};
-  const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
+  const auto format = filter.startsWith("Excel") ? ResultExportFormat::Xlsx
+                    : filter.startsWith("Markdown") ? ResultExportFormat::Markdown
+                    : filter.startsWith("HTML") ? ResultExportFormat::Html
+                    : filter.startsWith("NDJSON") ? ResultExportFormat::Ndjson
+                    : filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
   if (format==ResultExportFormat::Sql && kind==DatabaseKind::IoTDb) {

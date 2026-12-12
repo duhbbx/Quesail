@@ -1,0 +1,74 @@
+#pragma once
+
+#include "catalog.hpp"
+#include <QMetaType>
+#include <QStringList>
+#include <QVariant>
+#include <QVector>
+
+namespace quesail {
+
+struct DataCompareOptions {
+    QStringList keyColumns; // If empty, auto-detect from primary key
+    int maxRows = 50000;
+    double floatEpsilon = 1e-9;
+    bool trimStrings = false;
+    bool nullEqualsEmpty = false;
+    bool caseInsensitiveStrings = false;
+};
+
+enum class DataRowDiffKind {
+    Identical,
+    OnlyInSource,
+    OnlyInTarget,
+    Different
+};
+
+struct DataRowDiff {
+    DataRowDiffKind kind = DataRowDiffKind::Identical;
+    QVector<QVariant> keyValues;
+    QVector<QVariant> sourceValues;
+    QVector<QVariant> targetValues;
+    QVector<int> changedColumns;
+};
+
+struct DataCompareResult {
+    QStringList columns;
+    QStringList keyColumns;
+    QVector<DataRowDiff> diffs;
+    QStringList warnings;
+    int identicalCount = 0;
+    int onlyInSourceCount = 0;
+    int onlyInTargetCount = 0;
+    int differentCount = 0;
+    bool truncated = false;
+    bool cancelled = false;
+};
+
+struct DataSyncApplyResult {
+    int appliedStatements = 0;
+    QString error;
+    bool cancelled = false;
+    bool rolledBack = false;
+};
+
+DataCompareResult compareTableData(const ConnectionProfile &source, const CatalogNode &sourceTable,
+                                   const ConnectionProfile &target, const CatalogNode &targetTable,
+                                   const DataCompareOptions &options = {},
+                                   const Cancellation &cancel = cancellation());
+
+QStringList generateDataSyncSql(const ConnectionProfile &target, const CatalogNode &targetTable,
+                                const DataCompareResult &result,
+                                const QVector<int> &selectedDiffIndexes,
+                                bool reverseDirection = false);
+
+DataSyncApplyResult applyDataSyncSql(const ConnectionProfile &target, const QStringList &statements,
+                                     int batchSize = 200, const Cancellation &cancel = cancellation());
+
+} // namespace quesail
+
+Q_DECLARE_METATYPE(quesail::DataCompareOptions)
+Q_DECLARE_METATYPE(quesail::DataRowDiffKind)
+Q_DECLARE_METATYPE(quesail::DataRowDiff)
+Q_DECLARE_METATYPE(quesail::DataCompareResult)
+Q_DECLARE_METATYPE(quesail::DataSyncApplyResult)

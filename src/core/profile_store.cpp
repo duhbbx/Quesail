@@ -154,6 +154,7 @@ ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
     p.database = o["database"].toString();
     p.user = o["user"].toString();
     p.port = o["port"].toInt();
+    p.environment = connectionEnvironmentFromKey(o["environment"].toString());
     p.readOnly = o["readOnly"].toBool(p.driver==DatabaseKind::Access);
     p.tls = o["tls"].toBool(true);
     readConnectionOptions(p, o["options"].toObject());
@@ -184,6 +185,7 @@ QJsonObject connectionProfileJson(const ConnectionProfile& p) {
         {"database", p.database},
         {"user", p.user},
         {"port", p.port},
+        {"environment", connectionEnvironmentKey(p.environment)},
         {"readOnly", p.readOnly},
         {"tls", p.tls},
         {"options", connectionOptionsJson(p)}};

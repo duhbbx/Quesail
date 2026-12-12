@@ -1,8 +1,10 @@
 #include "connection_controller.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "third_party_import_dialog.hpp"
 #include "quesail/connection_archive.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/third_party_import.hpp"
 
 #include <QEventLoop>
 #include <QFormLayout>
@@ -429,5 +431,31 @@ void ConnectionController::importConnections() {
         emit statusChanged(QString("已导入 %1 个连接").arg(count));
     } catch (const std::exception& error) {
         quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
+    }
+}
+
+void ConnectionController::importThirdPartyConnections() {
+    const WorkspaceProfiles existing{profiles_, workspace_.groups()};
+    ThirdPartyImportDialog dialog(existing, owner_);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto plan = dialog.selectedPlan();
+    int selectedCount = 0;
+    for (const auto &item : plan.items)
+        if (item.selected)
+            ++selectedCount;
+    if (selectedCount == 0) {
+        emit statusChanged(QStringLiteral("未选择可导入的连接"));
+        return;
+    }
+    try {
+        auto updated = applyThirdPartyImport(existing, plan, dialog.conflictPolicy());
+        store_.saveWorkspace(updated);
+        profiles_ = std::move(updated.connections);
+        emit connectionsImported(std::move(updated.groups));
+        emit statusChanged(QStringLiteral("已从第三方客户端导入 %1 个连接").arg(selectedCount));
+    } catch (const std::exception &error) {
+        quesail::ui::MessageDialog::warning(owner_, QStringLiteral("导入第三方连接失败"),
+                                            QString::fromUtf8(error.what()));
     }
 }

@@ -1,0 +1,284 @@
+#include "quesail/bi_dashboard.hpp"
+#include "quesail/chart_model.hpp"
+#include "quesail/sql_folding.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QSet>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QXmlStreamReader>
+
+using namespace quesail;
+
+namespace {
+
+bool hasRegion(const QVector<SqlFoldRegion> &regions, int startLine, int endLine, SqlFoldKind kind) {
+    for (const auto &r : regions) {
+        if (r.startLine == startLine && r.endLine == endLine && r.kind == kind)
+            return true;
+    }
+    return false;
+}
+
+void verifyInvariants(const QVector<SqlFoldRegion> &regions) {
+    QSet<QPair<int, int>> seen;
+    for (int i = 0; i < regions.size(); ++i) {
+        const auto &r = regions.at(i);
+        QVERIFY(r.startLine >= 0);
+        QVERIFY(r.endLine > r.startLine);
+        const QPair<int, int> key{r.startLine, r.endLine};
+        QVERIFY2(!seen.contains(key), "Duplicate (startLine, endLine) fold region");
+        seen.insert(key);
+        if (i > 0) {
+            const auto &prev = regions.at(i - 1);
+            QVERIFY(prev.startLine <= r.startLine);
+            if (prev.startLine == r.startLine)
+                QVERIFY(prev.endLine > r.endLine);
+        }
+    }
+}
+
+} // namespace
+
+class SqlFoldingDashboardTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void foldSingleLineHasNoRegions() {
+        const auto regions = findSqlFoldRegions(QStringLiteral("SELECT id, name FROM users WHERE active = 1;"));
+        QVERIFY(regions.isEmpty());
+    }
+
+    void foldMultiLineCteSubqueryAndMultiStatements() {
+        const QString sql = QStringLiteral(
+            "-- Header line 1\n"            // 0
+            "-- Header line 2\n"            // 1
+            "/* Block comment\n"            // 2
+            "   second line */\n"           // 3
+            "WITH monthly_totals AS (\n"    // 4
+            "    SELECT dept,\n"            // 5
+            "           SUM(amount) AS total\n" // 6
+            "    FROM orders\n"             // 7
+            "    GROUP BY dept\n"           // 8
+            ")\n"                           // 9
+            "SELECT m.dept,\n"              // 10
+            "       sub.cnt\n"              // 11
+            "FROM monthly_totals m\n"       // 12
+            "JOIN (\n"                      // 13
+            "    SELECT dept,\n"            // 14
+            "           COUNT(*) AS cnt\n"  // 15
+            "    FROM items\n"              // 16
+            "    GROUP BY dept\n"           // 17
+            ") sub ON sub.dept = m.dept;\n" // 18
+            "\n"                            // 19
+            "SELECT CASE\n"                 // 20
+            "           WHEN x > 0 THEN 1\n"// 21
+            "           ELSE 0\n"           // 22
+            "       END AS flag\n"          // 23
+            "FROM t;\n"                     // 24
+        );
+
+        const auto regions = findSqlFoldRegions(sql, sql::Dialect::PostgreSQL);
+        verifyInvariants(regions);
+
+        QVERIFY(hasRegion(regions, 0, 1, SqlFoldKind::Comment));
+        QVERIFY(hasRegion(regions, 2, 3, SqlFoldKind::Comment));
+        QVERIFY(hasRegion(regions, 4, 18, SqlFoldKind::Statement));
+        QVERIFY(hasRegion(regions, 4, 9, SqlFoldKind::Cte));
+        QVERIFY(hasRegion(regions, 13, 18, SqlFoldKind::Subquery));
+        QVERIFY(hasRegion(regions, 20, 24, SqlFoldKind::Statement));
+        QVERIFY(hasRegion(regions, 20, 23, SqlFoldKind::Block));
+    }
+
+    void foldBeginEndBlockAndIgnoresTransactionBegin() {
+        const QString sql = QStringLiteral(
+            "BEGIN TRANSACTION;\n"          // 0
+            "CREATE PROCEDURE demo()\n"     // 1
+            "BEGIN\n"                       // 2
+            "    IF x > 0 THEN\n"           // 3
+            "        SET y = 1;\n"          // 4
+            "    END IF;\n"                 // 5
+            "    SELECT CASE\n"             // 6
+            "               WHEN y = 1 THEN 'ok'\n" // 7
+            "               ELSE 'no'\n"    // 8
+            "           END;\n"             // 9
+            "END;\n"                        // 10
+        );
+
+        const auto regions = findSqlFoldRegions(sql, sql::Dialect::SQLServer);
+        verifyInvariants(regions);
+
+        // Single-line BEGIN TRANSACTION must not create a fold region or misalign BEGIN..END.
+        QVERIFY(!hasRegion(regions, 0, 10, SqlFoldKind::Block));
+        QVERIFY(hasRegion(regions, 1, 10, SqlFoldKind::Statement));
+        QVERIFY(hasRegion(regions, 2, 10, SqlFoldKind::Block));
+        QVERIFY(hasRegion(regions, 6, 9, SqlFoldKind::Block));
+    }
+
+    void foldDeduplicatesIdenticalSpan() {
+        const QString sql = QStringLiteral(
+            "BEGIN\n"
+            "    SELECT 1;\n"
+            "END\n"
+        );
+        const auto regions = findSqlFoldRegions(sql, sql::Dialect::SQLServer);
+        verifyInvariants(regions);
+        QCOMPARE(regions.size(), 1);
+        QCOMPARE(regions.first().startLine, 0);
+        QCOMPARE(regions.first().endLine, 2);
+        QCOMPARE(regions.first().kind, SqlFoldKind::Block);
+    }
+
+    void foldIncompleteSqlDoesNotThrow() {
+        const QString sql = QStringLiteral(
+            "WITH partial AS (\n"
+            "    SELECT 'unclosed\n"
+            "FROM t\n"
+        );
+        const auto regions = findSqlFoldRegions(sql, sql::Dialect::PostgreSQL);
+        verifyInvariants(regions);
+    }
+
+    void biDashboardJsonAndDiskRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString filePath = dir.filePath(QStringLiteral("nested/bi_dashboards.json"));
+
+        // Non-existent file should load cleanly with empty vector.
+        QVector<BiDashboard> emptyLoaded;
+        QString err;
+        QVERIFY(loadBiDashboards(filePath, emptyLoaded, &err));
+        QVERIFY(emptyLoaded.isEmpty());
+        QVERIFY(err.isEmpty());
+
+        BiDashboard d1;
+        d1.id = QStringLiteral("dash-1");
+        d1.name = QStringLiteral("Sales KPI");
+        d1.description = QStringLiteral("Revenue and order volume");
+
+        BiDashboardCard c1;
+        c1.id = QStringLiteral("card-1");
+        c1.title = QStringLiteral("Monthly Revenue");
+        c1.connectionId = QStringLiteral("conn-pg-1");
+        c1.schema = QStringLiteral("analytics");
+        c1.sql = QStringLiteral("SELECT month, SUM(revenue) FROM sales GROUP BY month");
+        c1.spec.kind = ChartKind::Line;
+        c1.spec.aggregation = ChartAggregation::Sum;
+        c1.spec.xColumn = 0;
+        c1.spec.yColumn = 1;
+        c1.spec.maxCategories = 30;
+        c1.spec.title = QStringLiteral("Monthly Revenue");
+        c1.colSpan = 2;
+        c1.refreshSeconds = 60;
+
+        BiDashboardCard c2;
+        c2.id = QStringLiteral("card-2");
+        c2.title = QStringLiteral("Channel Share");
+        c2.connectionId = QStringLiteral("conn-pg-1");
+        c2.sql = QStringLiteral("SELECT channel, COUNT(*) FROM orders GROUP BY channel");
+        c2.spec.kind = ChartKind::Pie;
+        c2.spec.aggregation = ChartAggregation::Count;
+        c2.spec.xColumn = 0;
+        c2.spec.yColumn = 1;
+        c2.spec.maxCategories = 10;
+        c2.colSpan = 1;
+        c2.refreshSeconds = 0;
+
+        d1.cards = {c1, c2};
+
+        // Direct JSON round-trip
+        const QJsonObject jsonObj = biDashboardToJson(d1);
+        const BiDashboard decoded = biDashboardFromJson(jsonObj);
+        QCOMPARE(decoded.id, d1.id);
+        QCOMPARE(decoded.name, d1.name);
+        QCOMPARE(decoded.description, d1.description);
+        QCOMPARE(decoded.cards.size(), 2);
+        QCOMPARE(decoded.cards[0].spec.kind, ChartKind::Line);
+        QCOMPARE(decoded.cards[0].spec.aggregation, ChartAggregation::Sum);
+        QCOMPARE(decoded.cards[0].spec.maxCategories, 30);
+        QCOMPARE(decoded.cards[0].colSpan, 2);
+        QCOMPARE(decoded.cards[0].refreshSeconds, 60);
+        QCOMPARE(decoded.cards[1].spec.kind, ChartKind::Pie);
+        QCOMPARE(decoded.cards[1].spec.aggregation, ChartAggregation::Count);
+
+        // Save & load round-trip
+        QVERIFY2(saveBiDashboards(filePath, {d1}, &err), qPrintable(err));
+        QFile savedFile(filePath);
+        QVERIFY(savedFile.open(QIODevice::ReadOnly));
+        const QByteArray rawJson = savedFile.readAll();
+        QVERIFY(!rawJson.contains("password"));
+
+        QVector<BiDashboard> reloaded;
+        QVERIFY2(loadBiDashboards(filePath, reloaded, &err), qPrintable(err));
+        QCOMPARE(reloaded.size(), 1);
+        QCOMPARE(reloaded[0].id, d1.id);
+        QCOMPARE(reloaded[0].cards.size(), 2);
+        QCOMPARE(reloaded[0].cards[0].sql, c1.sql);
+        QCOMPARE(reloaded[0].cards[0].schema, c1.schema);
+
+        // Invalid JSON fails cleanly
+        const QString badPath = dir.filePath(QStringLiteral("bad.json"));
+        QFile badFile(badPath);
+        QVERIFY(badFile.open(QIODevice::WriteOnly));
+        badFile.write("{not valid json");
+        badFile.close();
+        QVERIFY(!loadBiDashboards(badPath, reloaded, &err));
+        QVERIFY(!err.isEmpty());
+    }
+
+    void exportBiDashboardHtmlEscapesAndEmbedsSvg() {
+        BiDashboard dashboard;
+        dashboard.id = QStringLiteral("d-xss");
+        dashboard.name = QStringLiteral("Q1 <Report> & \"KPI\" '2026'");
+        dashboard.description = QStringLiteral("<script>alert('desc')</script>");
+
+        BiDashboardCard card1;
+        card1.id = QStringLiteral("c1");
+        card1.title = QStringLiteral("Sales <img src=x onerror=alert(1)> & Total");
+        card1.colSpan = 2;
+        card1.spec.kind = ChartKind::Bar;
+        card1.spec.aggregation = ChartAggregation::Sum;
+        card1.spec.xColumn = 0;
+        card1.spec.yColumn = 1;
+
+        BiDashboardCard card2;
+        card2.id = QStringLiteral("c2");
+        card2.title = QStringLiteral("Empty Card");
+        card2.colSpan = 1;
+
+        dashboard.cards = {card1, card2};
+
+        QueryResult qr;
+        qr.columns = {QStringLiteral("region"), QStringLiteral("total")};
+        qr.rows = {
+            {QStringLiteral("North & East"), 120},
+            {QStringLiteral("South <West>"), 240},
+        };
+        const ChartSeriesData series = buildChartSeries(qr, card1.spec);
+        const QByteArray svg = renderChartSvg(series, card1.spec, 800, 420);
+
+        const QByteArray htmlBytes = exportBiDashboardHtml(dashboard, {{card1.id, svg}}, true);
+        const QString html = QString::fromUtf8(htmlBytes);
+
+        QVERIFY(html.contains(QStringLiteral("<!DOCTYPE html>")));
+        QVERIFY(html.contains(QStringLiteral("grid-template-columns: repeat(2")));
+        QVERIFY(html.contains(QStringLiteral("card span-2")));
+
+        // Verify XSS payloads are escaped and raw <script>/<img tags are not injected.
+        QVERIFY(!html.contains(QStringLiteral("<script>alert('desc')</script>")));
+        QVERIFY(html.contains(QStringLiteral("&lt;script&gt;alert(&#39;desc&#39;)&lt;/script&gt;")));
+        QVERIFY(!html.contains(QStringLiteral("<img src=x")));
+        QVERIFY(html.contains(QStringLiteral("&lt;img src=x onerror=alert(1)&gt;")));
+        QVERIFY(html.contains(QStringLiteral("Q1 &lt;Report&gt; &amp; &quot;KPI&quot; &#39;2026&#39;")));
+
+        // Verify embedded inline <svg> without duplicate <?xml declaration.
+        QVERIFY(html.contains(QStringLiteral("<svg")));
+        QVERIFY(html.contains(QStringLiteral("</svg>")));
+        QVERIFY(!html.contains(QStringLiteral("<?xml")));
+        QVERIFY(html.contains(QStringLiteral("暂无图表数据")));
+    }
+};
+
+QTEST_GUILESS_MAIN(SqlFoldingDashboardTest)
+#include "sql_folding_dashboard_test.moc"

@@ -5,6 +5,10 @@
 #include "quesail/ai_local_cli.hpp"
 #include "quesail/ai_agent.hpp"
 #include "quesail/ai_profiles.hpp"
+#include "quesail/automation_pipeline.hpp"
+#include "quesail/web_workbench.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/version.hpp"
 #include <QCommandLineParser>
@@ -193,7 +197,9 @@ int main(int argc, char **argv) {
     parser.addOption({"transactional", "Wrap execute SQL statements in a transaction."});
     parser.addOption({"node-kind", "Catalog node kind for catalog.", "kind"});
     parser.addOption({"node-name", "Catalog node name for catalog.", "name"});
-    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
+    parser.addOption({"bind", "Bind address for web workbench server.", "addr", "127.0.0.1"});
+    parser.addOption({"token", "Bearer authentication token for web workbench.", "token"});
+    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, mcp, serve, config, agent setup, agent status, or agent http-token.");
     parser.process(app);
 
     const auto words = parser.positionalArguments();
@@ -230,8 +236,81 @@ int main(int argc, char **argv) {
             writeAgentJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
             return 0;
         }
-        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "server-info", "catalog", "schemas", "objects", "describe", "ddl", "dependencies", "search", "explain", "sample", "select", "query", "execute", "command-read", "command-execute", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
+        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "server-info", "catalog", "schemas", "objects", "describe", "ddl", "dependencies", "search", "explain", "sample", "select", "query", "execute", "command-read", "command-execute", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql", "pipeline", "web"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
+        if (command == "pipeline") {
+            const auto pipelinePath = parser.value("file");
+            if (pipelinePath.trimmed().isEmpty())
+                return fail("INVALID_FILE", "Pass a pipeline JSON file via --file.");
+            AutomationPipeline pipeline;
+            QString err;
+            if (!loadAutomationPipelineFile(pipelinePath, pipeline, &err))
+                return fail("PIPELINE_LOAD_FAILED", err);
+            QVector<ConnectionProfile> storedProfiles;
+            try {
+                storedProfiles = ProfileStore(workspace).loadWorkspace().connections;
+            } catch (...) {
+            }
+            const auto resolver = [&](const QString &connId, ConnectionProfile &out) -> bool {
+                for (const auto &p : storedProfiles) {
+                    if (p.id == connId || p.name == connId) {
+                        out = p;
+                        useSessionCredentialsOnly(out);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const auto report = runAutomationPipeline(pipeline, resolver);
+            if (parser.value("format") == "markdown") {
+                const auto md = formatAutomationReportMarkdown(report).toUtf8();
+                std::fwrite(md.constData(), 1, size_t(md.size()), stdout);
+                std::fflush(stdout);
+            } else {
+                QJsonArray stepsJson;
+                for (const auto &sr : report.stepReports) {
+                    stepsJson.append(QJsonObject{
+                        {"stepId", sr.stepId}, {"stepName", sr.stepName},
+                        {"success", sr.success}, {"skipped", sr.skipped},
+                        {"attempts", sr.attempts}, {"elapsedMs", sr.elapsedMs},
+                        {"summary", sr.summary}, {"error", sr.error}
+                    });
+                }
+                writeAgentJson(report.success ? stdout : stderr, QJsonObject{
+                    {"pipelineName", report.pipelineName},
+                    {"success", report.success},
+                    {"cancelled", report.cancelled},
+                    {"totalElapsedMs", report.totalElapsedMs},
+                    {"error", report.error},
+                    {"steps", stepsJson}
+                });
+            }
+            return report.success ? 0 : 1;
+        }
+        if (command == "web") {
+            QString token = parser.value("token");
+            if (token.isEmpty())
+                token = QString::fromUtf8(qgetenv("QUESAIL_WEB_TOKEN"));
+            if (token.isEmpty())
+                return fail("MISSING_TOKEN", "Specify --token or set QUESAIL_WEB_TOKEN for web workbench.");
+            WebWorkbenchConfig cfg;
+            cfg.bindAddress = parser.value("bind").trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : parser.value("bind").trimmed();
+            cfg.port = quint16(parser.isSet("port") ? port : 8420);
+            cfg.authToken = token;
+            cfg.dataDirectory = directory;
+            cfg.readOnlyMode = true;
+            WebWorkbenchServer server(cfg);
+            QString err;
+            if (!server.start(&err))
+                return fail("WEB_START_FAILED", err);
+            writeAgentJson(stdout, QJsonObject{
+                {"status", "listening"},
+                {"bind", cfg.bindAddress},
+                {"port", int(server.serverPort())},
+                {"readOnly", cfg.readOnlyMode}
+            });
+            return app.exec();
+        }
         const AgentScope scope{parser.value("connection"), parser.value("database"), parser.value("schema")};
         const bool readOnly = parser.isSet("read-only");
         const bool allowReviewRequest = parser.isSet("allow-review-request");

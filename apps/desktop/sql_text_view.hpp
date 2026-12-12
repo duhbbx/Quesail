@@ -34,6 +34,9 @@ protected:
                         quesail::sql::compiler::SqlExtension, bool enabled = true);
     void disableFolding();
     void addFoldActions(QMenu &, const QContextMenuEvent &);
+    void foldCurrentBlock();
+    void foldAllBlocks();
+    void unfoldAllBlocks();
     void revealSqlLine(const QTextBlock &);
     QTextBlock nextVisibleBlock(QTextBlock) const;
     int lineAtViewportY(int) const;

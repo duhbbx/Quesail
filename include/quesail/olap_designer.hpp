@@ -1,0 +1,127 @@
+#pragma once
+
+#include "database_types.hpp"
+
+#include <QHash>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace quesail {
+
+/**
+ * @brief Supported ClickHouse MergeTree family table engines.
+ */
+enum class ClickHouseEngine {
+    MergeTree,
+    ReplacingMergeTree,
+    SummingMergeTree,
+    AggregatingMergeTree,
+    CollapsingMergeTree,
+    ReplicatedMergeTree
+};
+
+/**
+ * @brief Column specification shared by ClickHouse, Apache Doris, and StarRocks table designers.
+ */
+struct OlapColumnSpec {
+    QString name;
+    QString type;
+    bool nullable = false;
+    QString defaultExpr;
+    QString comment;
+    QString codec;
+    QString aggregateKind;
+    bool isKey = false;
+};
+
+/**
+ * @brief ClickHouse native MergeTree-family table specification.
+ */
+struct ClickHouseTableSpec {
+    QString database;
+    QString tableName;
+    ClickHouseEngine engine = ClickHouseEngine::MergeTree;
+    QVector<OlapColumnSpec> columns;
+    QStringList orderBy;
+    QString partitionBy;
+    QString primaryKey;
+    QString ttlExpr;
+    QString replacingVersionCol;
+    QString replicatedZooPath;
+    QString replicatedReplicaName;
+    QHash<QString, QString> settings;
+    QString comment;
+};
+
+/**
+ * @brief Table data model kinds for Apache Doris and StarRocks.
+ */
+enum class DorisModelKind {
+    Duplicate,
+    Aggregate,
+    Unique,
+    PrimaryKey
+};
+
+/**
+ * @brief Apache Doris / StarRocks OLAP table specification.
+ */
+struct DorisTableSpec {
+    QString database;
+    QString tableName;
+    bool starRocks = false;
+    DorisModelKind modelKind = DorisModelKind::Duplicate;
+    QVector<OlapColumnSpec> columns;
+    QStringList keyColumns;
+    QString partitionByRangeOrList;
+    QStringList distributedHashColumns;
+    bool distributedRandom = false;
+    int buckets = 8;
+    int replicationNum = 1;
+    QString comment;
+};
+
+/**
+ * @brief Returns the canonical ClickHouse engine keyword name.
+ */
+QString clickHouseEngineName(ClickHouseEngine engine);
+
+/**
+ * @brief Returns the Doris/StarRocks key model keyword (e.g. DUPLICATE KEY, PRIMARY KEY).
+ */
+QString dorisModelKeyword(DorisModelKind modelKind, bool starRocks = false);
+
+/**
+ * @brief Validates a ClickHouse table specification. Returns empty list if valid,
+ *        or Simplified Chinese diagnostic error messages otherwise.
+ */
+QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec);
+
+/**
+ * @brief Validates an Apache Doris or StarRocks table specification. Returns empty list if valid,
+ *        or Simplified Chinese diagnostic error messages otherwise.
+ */
+QStringList validateDorisTableSpec(const DorisTableSpec &spec);
+
+/**
+ * @brief Generates a ClickHouse CREATE TABLE DDL statement from @p spec.
+ *        Returns an empty string if validation fails.
+ */
+QString buildClickHouseCreateTableSql(const ClickHouseTableSpec &spec);
+
+/**
+ * @brief Generates a ClickHouse ALTER TABLE ... MODIFY TTL statement.
+ *        Returns an empty string if inputs fail validation.
+ */
+QString buildClickHouseAlterTtlSql(const QString &database,
+                                    const QString &tableName,
+                                    const QString &ttlExpr);
+
+/**
+ * @brief Generates an Apache Doris or StarRocks CREATE TABLE DDL statement from @p spec.
+ *        Returns an empty string if validation fails.
+ */
+QString buildDorisCreateTableSql(const DorisTableSpec &spec);
+
+} // namespace quesail

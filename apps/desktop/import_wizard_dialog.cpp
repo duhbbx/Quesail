@@ -1,0 +1,1287 @@
+#include "import_wizard_dialog.hpp"
+
+#include "message_dialog.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/xlsx_codec.hpp"
+
+#include <QAbstractTableModel>
+#include <QColor>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMetaObject>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QProgressBar>
+#include <QSignalBlocker>
+#include <QStyledItemDelegate>
+#include <QTabWidget>
+#include <QTableView>
+#include <QTextStream>
+#include <QThread>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QStringConverter>
+#endif
+
+namespace {
+
+constexpr int kPreviewMaxRows = 200;
+constexpr int kPreviewMaxCols = 256;
+constexpr int kMaxImportErrors = 100;
+constexpr int kImportBatchSize = 100;
+
+struct ImportColumnMapping {
+    int sourceIndex = -1;
+    quesail::TableColumn targetColumn;
+};
+
+struct ImportRequest {
+    quesail::ConnectionProfile profile;
+    quesail::CatalogNode tableNode;
+    QString filePath;
+    bool isXlsx = false;
+    int sheetIndex = 0;
+    QChar csvDelimiter = QLatin1Char(',');
+    bool firstRowHeader = true;
+    bool emptyAsNull = true;
+    bool useTransaction = true;
+    bool stopOnError = true;
+    QVector<ImportColumnMapping> mappings;
+};
+
+QChar detectCsvDelimiter(const QString &path) {
+    if (path.endsWith(QStringLiteral(".tsv"), Qt::CaseInsensitive))
+        return QLatin1Char('\t');
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QLatin1Char(',');
+
+    QTextStream stream(&file);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    stream.setEncoding(QStringConverter::Utf8);
+#else
+    stream.setCodec("UTF-8");
+#endif
+    const QString sample = stream.read(16384);
+    int commas = 0, tabs = 0, semicolons = 0;
+    bool inQuotes = false;
+    int lines = 0;
+    for (int i = 0; i < sample.size() && lines < 16; ++i) {
+        const QChar ch = sample.at(i);
+        if (ch == QLatin1Char('"')) {
+            if (inQuotes && i + 1 < sample.size() && sample.at(i + 1) == QLatin1Char('"'))
+                ++i;
+            else
+                inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+            if (ch == QLatin1Char(',')) ++commas;
+            else if (ch == QLatin1Char('\t')) ++tabs;
+            else if (ch == QLatin1Char(';')) ++semicolons;
+            else if (ch == QLatin1Char('\n')) ++lines;
+        }
+    }
+    if (tabs > commas && tabs >= semicolons)
+        return QLatin1Char('\t');
+    if (semicolons > commas && semicolons > tabs)
+        return QLatin1Char(';');
+    return QLatin1Char(',');
+}
+
+bool streamCsvRows(const QString &path,
+                   QChar delimiter,
+                   const std::function<bool(const QVector<QVariant> &)> &onRow,
+                   const quesail::Cancellation &cancel) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw std::runtime_error(QStringLiteral("无法打开文件：%1").arg(file.errorString()).toStdString());
+
+    QTextStream stream(&file);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    stream.setEncoding(QStringConverter::Utf8);
+#else
+    stream.setCodec("UTF-8");
+#endif
+
+    bool firstChunk = true;
+    bool inQuotes = false;
+    bool pendingQuote = false;
+    bool atFieldStart = true;
+    bool skipNextLf = false;
+    bool sawAnyInRow = false;
+    QString field;
+    QVector<QVariant> row;
+
+    auto emitRow = [&]() -> bool {
+        if (!sawAnyInRow && row.isEmpty())
+            return true;
+        row.push_back(field);
+        field.clear();
+        atFieldStart = true;
+        sawAnyInRow = false;
+        const bool cont = onRow ? onRow(row) : true;
+        row.clear();
+        return cont;
+    };
+
+    while (!stream.atEnd()) {
+        if (cancel && cancel->load())
+            return false;
+        QString chunk = stream.read(16384);
+        if (firstChunk) {
+            firstChunk = false;
+            if (!chunk.isEmpty() && chunk.front().unicode() == 0xFEFF)
+                chunk.remove(0, 1);
+        }
+        for (int i = 0; i < chunk.size(); ++i) {
+            const QChar ch = chunk.at(i);
+            if (skipNextLf) {
+                skipNextLf = false;
+                if (ch == QLatin1Char('\n'))
+                    continue;
+            }
+            if (inQuotes) {
+                if (pendingQuote) {
+                    pendingQuote = false;
+                    if (ch == QLatin1Char('"')) {
+                        field += QLatin1Char('"');
+                        continue;
+                    }
+                    inQuotes = false;
+                } else {
+                    if (ch == QLatin1Char('"')) {
+                        pendingQuote = true;
+                    } else {
+                        field += ch;
+                    }
+                    continue;
+                }
+            }
+
+            if (atFieldStart && ch == QLatin1Char('"')) {
+                inQuotes = true;
+                atFieldStart = false;
+                sawAnyInRow = true;
+            } else if (ch == delimiter) {
+                row.push_back(field);
+                field.clear();
+                atFieldStart = true;
+                sawAnyInRow = true;
+            } else if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
+                if (ch == QLatin1Char('\r'))
+                    skipNextLf = true;
+                if (!emitRow())
+                    return true;
+            } else {
+                field += ch;
+                atFieldStart = false;
+                sawAnyInRow = true;
+            }
+        }
+    }
+
+    if (cancel && cancel->load())
+        return false;
+    if (sawAnyInRow || !row.isEmpty() || !field.isEmpty())
+        emitRow();
+    return true;
+}
+
+QString quotedFallbackLiteral(const QVariant &value, quesail::DatabaseKind kind) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    const int type = value.userType();
+    if (type == QMetaType::Bool)
+        return quesail::usesPostgresResultValues(kind)
+            ? (value.toBool() ? QStringLiteral("TRUE") : QStringLiteral("FALSE"))
+            : (value.toBool() ? QStringLiteral("1") : QStringLiteral("0"));
+    if (type == QMetaType::Int || type == QMetaType::UInt ||
+        type == QMetaType::LongLong || type == QMetaType::ULongLong ||
+        type == QMetaType::Short || type == QMetaType::UShort ||
+        type == QMetaType::SChar || type == QMetaType::UChar)
+        return value.toString();
+    if (type == QMetaType::Double || type == QMetaType::Float) {
+        const double d = value.toDouble();
+        if (std::isfinite(d))
+            return QString::number(d, 'g', 17);
+    }
+    if (type == QMetaType::QByteArray) {
+        const QString hex = QString::fromLatin1(value.toByteArray().toHex());
+        if (quesail::usesPostgresResultValues(kind))
+            return QStringLiteral("decode('") + hex + QStringLiteral("','hex')");
+        if (kind == quesail::DatabaseKind::SQLServer || kind == quesail::DatabaseKind::Dameng)
+            return QStringLiteral("0x") + hex;
+        return QStringLiteral("X'") + hex + QLatin1Char('\'');
+    }
+    QString text = value.toString();
+    if (quesail::usesPostgresResultValues(kind))
+        text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    text.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return (quesail::usesPostgresResultValues(kind) ? QStringLiteral("E'") : QStringLiteral("'")) +
+           text + QLatin1Char('\'');
+}
+
+QString cellSummary(const QVariant &v) {
+    if (!v.isValid() || v.isNull())
+        return QStringLiteral("NULL");
+    QString text = v.toString();
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    if (text.size() > 80)
+        return text.left(80) + QStringLiteral("…");
+    return text;
+}
+
+} // namespace
+
+class ImportMappingModel final : public QAbstractTableModel {
+public:
+    struct Entry {
+        int sourceIndex = -1;
+        QString sourceName;
+        QString sampleValue;
+        int targetIndex = -1; // -1 means ignore
+    };
+
+    explicit ImportMappingModel(const quesail::TableDefinition &tableDef, QObject *parent = nullptr)
+        : QAbstractTableModel(parent), tableDef_(tableDef) {}
+
+    int rowCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : int(entries_.size());
+    }
+
+    int columnCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : 4;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (role != Qt::DisplayRole)
+            return {};
+        if (orientation == Qt::Vertical)
+            return section + 1;
+        switch (section) {
+        case 0: return QStringLiteral("源列");
+        case 1: return QStringLiteral("示例值");
+        case 2: return QStringLiteral("目标字段");
+        case 3: return QStringLiteral("目标类型");
+        default: return {};
+        }
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= entries_.size())
+            return {};
+        const auto &entry = entries_.at(index.row());
+        if (role == Qt::ForegroundRole && index.column() == 2 && entry.targetIndex < 0)
+            return QColor(QStringLiteral("#7e8fa2"));
+        if (role != Qt::DisplayRole && role != Qt::EditRole)
+            return {};
+        switch (index.column()) {
+        case 0: return entry.sourceName;
+        case 1: return entry.sampleValue;
+        case 2:
+            if (role == Qt::EditRole)
+                return entry.targetIndex;
+            return entry.targetIndex >= 0 && entry.targetIndex < tableDef_.columns.size()
+                ? tableDef_.columns.at(entry.targetIndex).name
+                : QStringLiteral("<忽略>");
+        case 3: {
+            if (entry.targetIndex < 0 || entry.targetIndex >= tableDef_.columns.size())
+                return QString();
+            const auto &col = tableDef_.columns.at(entry.targetIndex);
+            QStringList tags;
+            if (!col.type.isEmpty())
+                tags << col.type;
+            if (col.primaryKey > 0)
+                tags << QStringLiteral("PK");
+            if (!col.nullable)
+                tags << QStringLiteral("NOT NULL");
+            return tags.join(QStringLiteral(" · "));
+        }
+        default: return {};
+        }
+    }
+
+    Qt::ItemFlags flags(const QModelIndex &index) const override {
+        auto f = QAbstractTableModel::flags(index);
+        if (index.isValid() && index.column() == 2)
+            f |= Qt::ItemIsEditable;
+        return f;
+    }
+
+    bool setData(const QModelIndex &index, const QVariant &value, int role) override {
+        if (role != Qt::EditRole || !index.isValid() || index.column() != 2)
+            return false;
+        const int targetIdx = value.toInt();
+        if (targetIdx < -1 || targetIdx >= tableDef_.columns.size())
+            return false;
+        if (entries_[index.row()].targetIndex == targetIdx)
+            return true;
+        entries_[index.row()].targetIndex = targetIdx;
+        emit dataChanged(this->index(index.row(), 2), this->index(index.row(), 3));
+        return true;
+    }
+
+    void setSourceColumns(const QStringList &columns, const QVector<QVector<QVariant>> &rows) {
+        beginResetModel();
+        entries_.clear();
+        entries_.reserve(columns.size());
+        for (int c = 0; c < columns.size(); ++c) {
+            Entry e;
+            e.sourceIndex = c;
+            e.sourceName = columns.at(c).isEmpty() ? QStringLiteral("列 %1").arg(c + 1) : columns.at(c);
+            for (const auto &row : rows) {
+                const QVariant cell = row.value(c);
+                if (cell.isValid() && !cell.isNull() && !cell.toString().isEmpty()) {
+                    e.sampleValue = cellSummary(cell);
+                    break;
+                }
+            }
+            e.targetIndex = findMatch(e.sourceName);
+            entries_.push_back(std::move(e));
+        }
+        endResetModel();
+    }
+
+    void autoMatch() {
+        if (entries_.isEmpty())
+            return;
+        for (int i = 0; i < entries_.size(); ++i)
+            entries_[i].targetIndex = findMatch(entries_.at(i).sourceName);
+        emit dataChanged(index(0, 2), index(int(entries_.size()) - 1, 3));
+    }
+
+    void clearMappings() {
+        if (entries_.isEmpty())
+            return;
+        for (int i = 0; i < entries_.size(); ++i)
+            entries_[i].targetIndex = -1;
+        emit dataChanged(index(0, 2), index(int(entries_.size()) - 1, 3));
+    }
+
+    QVector<ImportColumnMapping> activeMappings() const {
+        QVector<ImportColumnMapping> out;
+        for (const auto &e : entries_) {
+            if (e.targetIndex >= 0 && e.targetIndex < tableDef_.columns.size())
+                out.push_back({e.sourceIndex, tableDef_.columns.at(e.targetIndex)});
+        }
+        return out;
+    }
+
+    const QVector<quesail::TableColumn> &targetColumns() const { return tableDef_.columns; }
+
+private:
+    int findMatch(const QString &sourceName) const {
+        const QString trimmed = sourceName.trimmed();
+        if (trimmed.isEmpty())
+            return -1;
+        for (int i = 0; i < tableDef_.columns.size(); ++i) {
+            if (tableDef_.columns.at(i).name.compare(trimmed, Qt::CaseInsensitive) == 0)
+                return i;
+        }
+        return -1;
+    }
+
+    quesail::TableDefinition tableDef_;
+    QVector<Entry> entries_;
+};
+
+class MappingTargetDelegate final : public QStyledItemDelegate {
+public:
+    explicit MappingTargetDelegate(const ImportMappingModel *model, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent), model_(model) {}
+
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override {
+        auto *combo = new quesail::ui::Select(parent);
+        combo->addItem(QStringLiteral("<忽略>"), -1);
+        const auto &cols = model_->targetColumns();
+        for (int i = 0; i < cols.size(); ++i) {
+            const auto &col = cols.at(i);
+            const QString label = col.type.isEmpty()
+                ? col.name
+                : QStringLiteral("%1 (%2)").arg(col.name, col.type);
+            combo->addItem(label, i);
+        }
+        connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo](int) {
+            auto *self = const_cast<MappingTargetDelegate *>(this);
+            emit self->commitData(combo);
+            emit self->closeEditor(combo);
+        });
+        return combo;
+    }
+
+    void setEditorData(QWidget *editor, const QModelIndex &index) const override {
+        auto *combo = qobject_cast<QComboBox *>(editor);
+        if (!combo)
+            return;
+        const int targetIdx = index.data(Qt::EditRole).toInt();
+        const int comboIdx = combo->findData(targetIdx);
+        combo->setCurrentIndex(comboIdx >= 0 ? comboIdx : 0);
+    }
+
+    void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override {
+        auto *combo = qobject_cast<QComboBox *>(editor);
+        if (!combo)
+            return;
+        model->setData(index, combo->currentData(), Qt::EditRole);
+    }
+
+private:
+    const ImportMappingModel *model_;
+};
+
+class ImportPreviewModel final : public QAbstractTableModel {
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+
+    int rowCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : int(rows_.size());
+    }
+
+    int columnCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : int(columns_.size());
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (role != Qt::DisplayRole)
+            return {};
+        if (orientation == Qt::Vertical)
+            return section + 1;
+        return columns_.value(section);
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= rows_.size())
+            return {};
+        const QVariant value = rows_.at(index.row()).value(index.column());
+        const bool isNull = !value.isValid() || value.isNull();
+        if (role == Qt::ForegroundRole && isNull)
+            return QColor(QStringLiteral("#8291a1"));
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+            return {};
+        if (isNull)
+            return QStringLiteral("NULL");
+        QString text = value.userType() == QMetaType::QByteArray
+            ? QString::fromLatin1(value.toByteArray().toHex())
+            : value.toString();
+        const int maxLen = role == Qt::ToolTipRole ? 1024 : 160;
+        return text.size() > maxLen ? text.left(maxLen) + QStringLiteral("…") : text;
+    }
+
+    void setPreview(QStringList columns, QVector<QVector<QVariant>> rows) {
+        beginResetModel();
+        columns_ = std::move(columns);
+        rows_ = std::move(rows);
+        endResetModel();
+    }
+
+private:
+    QStringList columns_;
+    QVector<QVector<QVariant>> rows_;
+};
+
+ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile,
+                                       const quesail::CatalogNode &tableNode,
+                                       const quesail::TableDefinition &tableDef,
+                                       QWidget *parent)
+    : quesail::ui::Dialog(parent), profile_(profile), tableNode_(tableNode), tableDef_(tableDef) {
+    setObjectName(QStringLiteral("importWizardDialog"));
+    setWindowTitle(QStringLiteral("导入数据"));
+    resize(880, 660);
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
+
+    auto *headerRow = new QHBoxLayout;
+    headerRow->setSpacing(8);
+    auto *titleLabel = new QLabel(QStringLiteral("导入数据到表"), this);
+    titleLabel->setObjectName(QStringLiteral("sectionTitle"));
+    headerRow->addWidget(titleLabel);
+    const QString targetText = quesail::tableQualifiedName(profile_, tableNode_).isEmpty()
+        ? tableNode_.object
+        : quesail::tableQualifiedName(profile_, tableNode_);
+    headerRow->addWidget(quesail::ui::makeBadgeLabel(targetText, QStringLiteral("dev"), this));
+    headerRow->addStretch();
+    root->addLayout(headerRow);
+
+    auto *sourceCard = new QFrame(this);
+    quesail::ui::styleCardPanel(sourceCard);
+    auto *sourceLayout = new QVBoxLayout(sourceCard);
+    sourceLayout->setContentsMargins(12, 10, 12, 10);
+    sourceLayout->setSpacing(8);
+
+    auto *fileRow = new QHBoxLayout;
+    fileRow->setSpacing(8);
+    fileRow->addWidget(new QLabel(QStringLiteral("源文件"), sourceCard));
+    filePath_ = new quesail::ui::TextInput(sourceCard);
+    filePath_->setObjectName(QStringLiteral("importSourcePath"));
+    filePath_->setReadOnly(true);
+    filePath_->setPlaceholderText(QStringLiteral("请选择 .xlsx、.csv 或 .tsv 文件"));
+    fileRow->addWidget(filePath_, 1);
+    browseButton_ = new quesail::ui::PushButton(QStringLiteral("选择文件"), sourceCard);
+    browseButton_->setObjectName(QStringLiteral("importBrowseButton"));
+    fileRow->addWidget(browseButton_);
+    sourceLayout->addLayout(fileRow);
+
+    auto *optionsRow = new QHBoxLayout;
+    optionsRow->setSpacing(12);
+    sheetLabel_ = new QLabel(QStringLiteral("工作表"), sourceCard);
+    sheetSelect_ = new quesail::ui::Select(sourceCard);
+    sheetSelect_->setObjectName(QStringLiteral("importSheetSelect"));
+    sheetSelect_->setMinimumWidth(160);
+    optionsRow->addWidget(sheetLabel_);
+    optionsRow->addWidget(sheetSelect_);
+
+    delimiterLabel_ = new QLabel(QStringLiteral("分隔符"), sourceCard);
+    delimiterSelect_ = new quesail::ui::Select(sourceCard);
+    delimiterSelect_->setObjectName(QStringLiteral("importDelimiterSelect"));
+    delimiterSelect_->addItem(QStringLiteral("自动"), QStringLiteral("auto"));
+    delimiterSelect_->addItem(QStringLiteral("逗号 (,)"), QStringLiteral(","));
+    delimiterSelect_->addItem(QStringLiteral("制表符 (Tab)"), QStringLiteral("\t"));
+    delimiterSelect_->addItem(QStringLiteral("分号 (;)"), QStringLiteral(";"));
+    optionsRow->addWidget(delimiterLabel_);
+    optionsRow->addWidget(delimiterSelect_);
+
+    firstRowHeader_ = new quesail::ui::CheckBox(QStringLiteral("首行作为列名"), sourceCard);
+    firstRowHeader_->setChecked(true);
+    optionsRow->addWidget(firstRowHeader_);
+
+    emptyAsNull_ = new quesail::ui::CheckBox(QStringLiteral("空文本视为 NULL"), sourceCard);
+    emptyAsNull_->setChecked(true);
+    optionsRow->addWidget(emptyAsNull_);
+    optionsRow->addStretch();
+    sourceLayout->addLayout(optionsRow);
+
+    auto *txRow = new QHBoxLayout;
+    txRow->setSpacing(14);
+    useTransaction_ = new quesail::ui::CheckBox(QStringLiteral("在事务中导入"), sourceCard);
+    useTransaction_->setChecked(true);
+    txRow->addWidget(useTransaction_);
+    stopOnError_ = new quesail::ui::CheckBox(QStringLiteral("遇到错误时停止"), sourceCard);
+    stopOnError_->setChecked(true);
+    txRow->addWidget(stopOnError_);
+    txRow->addStretch();
+    summaryLabel_ = new QLabel(QStringLiteral("未加载文件"), sourceCard);
+    summaryLabel_->setObjectName(QStringLiteral("muted"));
+    txRow->addWidget(summaryLabel_);
+    sourceLayout->addLayout(txRow);
+    root->addWidget(sourceCard);
+
+    tabs_ = new QTabWidget(this);
+
+    auto *mappingPage = new QWidget(tabs_);
+    auto *mappingLayout = new QVBoxLayout(mappingPage);
+    mappingLayout->setContentsMargins(8, 8, 8, 8);
+    mappingLayout->setSpacing(6);
+    auto *mappingBar = new QHBoxLayout;
+    autoMapButton_ = new quesail::ui::PushButton(QStringLiteral("自动匹配"), mappingPage);
+    clearMapButton_ = new quesail::ui::PushButton(QStringLiteral("清空映射"), mappingPage);
+    mappingBar->addWidget(autoMapButton_);
+    mappingBar->addWidget(clearMapButton_);
+    mappingBar->addStretch();
+    mappingLayout->addLayout(mappingBar);
+
+    mappingModel_ = new ImportMappingModel(tableDef_, mappingPage);
+    mappingView_ = new QTableView(mappingPage);
+    mappingView_->setObjectName(QStringLiteral("importMappingTable"));
+    mappingView_->setModel(mappingModel_);
+    mappingView_->setItemDelegateForColumn(2, new MappingTargetDelegate(mappingModel_, mappingView_));
+    mappingView_->setAlternatingRowColors(true);
+    mappingView_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    mappingView_->setEditTriggers(QAbstractItemView::CurrentChanged |
+                                  QAbstractItemView::SelectedClicked |
+                                  QAbstractItemView::DoubleClicked);
+    mappingView_->verticalHeader()->setDefaultSectionSize(26);
+    mappingView_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    mappingView_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    mappingView_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    mappingView_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    mappingLayout->addWidget(mappingView_, 1);
+    tabs_->addTab(mappingPage, QStringLiteral("字段映射"));
+
+    auto *previewPage = new QWidget(tabs_);
+    auto *previewLayout = new QVBoxLayout(previewPage);
+    previewLayout->setContentsMargins(8, 8, 8, 8);
+    previewModel_ = new ImportPreviewModel(previewPage);
+    previewView_ = new QTableView(previewPage);
+    previewView_->setObjectName(QStringLiteral("importPreviewTable"));
+    previewView_->setModel(previewModel_);
+    previewView_->setAlternatingRowColors(true);
+    previewView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    previewView_->verticalHeader()->setDefaultSectionSize(24);
+    previewView_->horizontalHeader()->setDefaultSectionSize(140);
+    previewLayout->addWidget(previewView_, 1);
+    tabs_->addTab(previewPage, QStringLiteral("数据预览"));
+    root->addWidget(tabs_, 1);
+
+    progressBar_ = new QProgressBar(this);
+    progressBar_->setRange(0, 0);
+    progressBar_->setTextVisible(false);
+    progressBar_->hide();
+    root->addWidget(progressBar_);
+
+    statusLabel_ = new QLabel(QString(), this);
+    statusLabel_->setObjectName(QStringLiteral("muted"));
+    statusLabel_->setWordWrap(true);
+    root->addWidget(statusLabel_);
+
+    errorLog_ = new QPlainTextEdit(this);
+    errorLog_->setObjectName(QStringLiteral("importErrorLog"));
+    errorLog_->setReadOnly(true);
+    errorLog_->setMaximumHeight(110);
+    errorLog_->hide();
+    root->addWidget(errorLog_);
+
+    auto *footer = new QHBoxLayout;
+    footer->addStretch();
+    stopButton_ = new quesail::ui::PushButton(QStringLiteral("停止"), this);
+    stopButton_->setEnabled(false);
+    startButton_ = new quesail::ui::PushButton(QStringLiteral("开始导入"), this);
+    startButton_->setProperty("primary", true);
+    startButton_->setDefault(true);
+    closeButton_ = new quesail::ui::PushButton(QStringLiteral("关闭"), this);
+    footer->addWidget(stopButton_);
+    footer->addWidget(startButton_);
+    footer->addWidget(closeButton_);
+    root->addLayout(footer);
+
+    connect(browseButton_, &QPushButton::clicked, this, &ImportWizardDialog::chooseFile);
+    connect(sheetSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { reloadPreview(); });
+    connect(delimiterSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { reloadPreview(); });
+    connect(firstRowHeader_, &QCheckBox::toggled, this, [this](bool) { reloadPreview(); });
+    connect(autoMapButton_, &QPushButton::clicked, this, [this] {
+        mappingModel_->autoMatch();
+        updateControls();
+    });
+    connect(clearMapButton_, &QPushButton::clicked, this, [this] {
+        mappingModel_->clearMappings();
+        updateControls();
+    });
+    connect(mappingModel_, &QAbstractItemModel::dataChanged, this, [this] { updateControls(); });
+    connect(mappingModel_, &QAbstractItemModel::modelReset, this, [this] { updateControls(); });
+    connect(startButton_, &QPushButton::clicked, this, &ImportWizardDialog::startImport);
+    connect(stopButton_, &QPushButton::clicked, this, &ImportWizardDialog::stopImport);
+    connect(closeButton_, &QPushButton::clicked, this, &ImportWizardDialog::reject);
+
+    updateControls();
+}
+
+ImportWizardDialog::~ImportWizardDialog() {
+    if (previewCancel_)
+        previewCancel_->store(true);
+    if (importCancel_)
+        importCancel_->store(true);
+    if (previewThread_) {
+        previewThread_->wait();
+        delete previewThread_;
+        previewThread_ = nullptr;
+    }
+    if (importThread_) {
+        importThread_->wait();
+        delete importThread_;
+        importThread_ = nullptr;
+    }
+}
+
+void ImportWizardDialog::reject() {
+    if (importing_) {
+        stopImport();
+        if (importThread_)
+            importThread_->wait();
+    }
+    if (previewCancel_)
+        previewCancel_->store(true);
+    if (previewThread_)
+        previewThread_->wait();
+    quesail::ui::Dialog::reject();
+}
+
+void ImportWizardDialog::chooseFile() {
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("选择导入文件"),
+        QDir::homePath(),
+        QStringLiteral("数据文件 (*.xlsx *.csv *.tsv);;Excel 工作簿 (*.xlsx);;CSV 文件 (*.csv);;TSV 文件 (*.tsv);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+
+    filePath_->setText(path);
+    isXlsx_ = path.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive);
+    {
+        const QSignalBlocker blocker(sheetSelect_);
+        sheetSelect_->clear();
+    }
+    errorLog_->clear();
+    errorLog_->hide();
+    reloadPreview();
+}
+
+void ImportWizardDialog::reloadPreview() {
+    const QString path = filePath_->text().trimmed();
+    if (path.isEmpty()) {
+        previewLoaded_ = false;
+        updateControls();
+        return;
+    }
+
+    if (previewCancel_)
+        previewCancel_->store(true);
+    if (previewThread_) {
+        previewThread_->wait();
+        delete previewThread_;
+        previewThread_ = nullptr;
+    }
+
+    const quint64 generation = ++previewGeneration_;
+    loadingPreview_ = true;
+    previewLoaded_ = false;
+    statusLabel_->setText(QStringLiteral("正在读取文件预览"));
+    updateControls();
+
+    const bool isXlsx = isXlsx_;
+    const int requestedSheet = qMax(0, sheetSelect_->currentIndex());
+    const QString delimKey = delimiterSelect_->currentData().toString();
+    const bool firstRowHeader = firstRowHeader_->isChecked();
+    auto cancel = quesail::cancellation();
+    previewCancel_ = cancel;
+
+    QPointer<ImportWizardDialog> self(this);
+    previewThread_ = QThread::create([self, generation, path, isXlsx, requestedSheet, delimKey, firstRowHeader, cancel] {
+        LoadedSourcePreview result;
+        result.isXlsx = isXlsx;
+        try {
+            if (isXlsx) {
+                const auto preview = quesail::readXlsxPreview(path, requestedSheet, kPreviewMaxRows, kPreviewMaxCols);
+                result.sheets = preview.sheets;
+                result.selectedSheet = preview.selectedSheet;
+                result.totalRowsEstimate = preview.totalRowsEstimate;
+                result.truncated = preview.truncated;
+                if (firstRowHeader) {
+                    result.columns = preview.columns;
+                    result.rows = preview.rows;
+                } else {
+                    QVector<QVariant> firstRow;
+                    firstRow.reserve(preview.columns.size());
+                    for (const auto &c : preview.columns)
+                        firstRow.push_back(c);
+                    if (!firstRow.isEmpty()) {
+                        result.rows.push_back(firstRow);
+                        for (const auto &r : preview.rows) {
+                            if (result.rows.size() >= kPreviewMaxRows) {
+                                result.truncated = true;
+                                break;
+                            }
+                            result.rows.push_back(r);
+                        }
+                    }
+                    const int colCount = preview.columns.size();
+                    for (int c = 0; c < colCount; ++c)
+                        result.columns << QStringLiteral("列 %1").arg(c + 1);
+                }
+            } else {
+                QChar delimiter = QLatin1Char(',');
+                if (delimKey == QLatin1String("auto"))
+                    delimiter = detectCsvDelimiter(path);
+                else if (!delimKey.isEmpty())
+                    delimiter = delimKey.at(0);
+                result.detectedDelimiter = delimiter;
+
+                int maxCols = 0;
+                bool readHeader = false;
+                streamCsvRows(
+                    path,
+                    delimiter,
+                    [&](const QVector<QVariant> &rawRow) {
+                        QVector<QVariant> row = rawRow;
+                        if (row.size() > kPreviewMaxCols) {
+                            row.resize(kPreviewMaxCols);
+                            result.truncated = true;
+                        }
+                        if (firstRowHeader && !readHeader) {
+                            readHeader = true;
+                            result.columns.reserve(row.size());
+                            for (const auto &cell : row)
+                                result.columns << cell.toString();
+                            maxCols = qMax(maxCols, result.columns.size());
+                            return true;
+                        }
+                        if (result.rows.size() >= kPreviewMaxRows) {
+                            result.truncated = true;
+                            return false;
+                        }
+                        maxCols = qMax(maxCols, int(row.size()));
+                        result.rows.push_back(std::move(row));
+                        return true;
+                    },
+                    cancel);
+
+                if (maxCols > result.columns.size()) {
+                    for (int c = result.columns.size(); c < maxCols; ++c)
+                        result.columns << QStringLiteral("列 %1").arg(c + 1);
+                }
+                for (auto &row : result.rows) {
+                    if (row.size() < maxCols)
+                        row.resize(maxCols);
+                }
+                result.totalRowsEstimate = int(result.rows.size());
+            }
+        } catch (const std::exception &e) {
+            result.error = QString::fromUtf8(e.what());
+        }
+
+        if (cancel->load())
+            return;
+        if (self) {
+            QMetaObject::invokeMethod(self, [self, generation, result] {
+                if (self)
+                    self->applyLoadedPreview(generation, result);
+            }, Qt::QueuedConnection);
+        }
+    });
+    previewThread_->start();
+}
+
+void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSourcePreview &preview) {
+    if (generation != previewGeneration_)
+        return;
+    loadingPreview_ = false;
+
+    if (!preview.error.isEmpty()) {
+        previewLoaded_ = false;
+        previewModel_->setPreview({}, {});
+        mappingModel_->setSourceColumns({}, {});
+        summaryLabel_->setText(QStringLiteral("文件读取失败"));
+        statusLabel_->setText(preview.error);
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("读取文件失败"), preview.error);
+        updateControls();
+        return;
+    }
+
+    if (preview.isXlsx) {
+        const QSignalBlocker blocker(sheetSelect_);
+        if (sheetSelect_->count() != preview.sheets.size()) {
+            sheetSelect_->clear();
+            sheetSelect_->addItems(preview.sheets);
+        }
+        if (preview.selectedSheet >= 0 && preview.selectedSheet < sheetSelect_->count())
+            sheetSelect_->setCurrentIndex(preview.selectedSheet);
+    }
+
+    previewModel_->setPreview(preview.columns, preview.rows);
+    mappingModel_->setSourceColumns(preview.columns, preview.rows);
+    previewLoaded_ = !preview.columns.isEmpty();
+
+    const QString countText = preview.truncated
+        ? QStringLiteral("预览前 %1 行 · %2 列（文件已截断预览）")
+              .arg(preview.rows.size())
+              .arg(preview.columns.size())
+        : QStringLiteral("共 %1 行 · %2 列")
+              .arg(preview.rows.size())
+              .arg(preview.columns.size());
+    summaryLabel_->setText(countText);
+    statusLabel_->setText(previewLoaded_
+                              ? QStringLiteral("请核对字段映射后点击“开始导入”")
+                              : QStringLiteral("文件中没有可导入的数据列"));
+    updateControls();
+}
+
+void ImportWizardDialog::updateControls() {
+    const bool busy = importing_ || loadingPreview_;
+    sheetLabel_->setVisible(isXlsx_);
+    sheetSelect_->setVisible(isXlsx_);
+    delimiterLabel_->setVisible(!isXlsx_);
+    delimiterSelect_->setVisible(!isXlsx_);
+
+    browseButton_->setEnabled(!importing_);
+    sheetSelect_->setEnabled(!busy && isXlsx_ && sheetSelect_->count() > 0);
+    delimiterSelect_->setEnabled(!busy && !isXlsx_);
+    firstRowHeader_->setEnabled(!busy);
+    emptyAsNull_->setEnabled(!importing_);
+    useTransaction_->setEnabled(!importing_);
+    stopOnError_->setEnabled(!importing_);
+    autoMapButton_->setEnabled(!importing_ && previewLoaded_);
+    clearMapButton_->setEnabled(!importing_ && previewLoaded_);
+    mappingView_->setEnabled(!importing_);
+
+    const bool hasMapping = !mappingModel_->activeMappings().isEmpty();
+    startButton_->setEnabled(!busy && previewLoaded_ && hasMapping);
+    stopButton_->setEnabled(importing_);
+    closeButton_->setEnabled(!importing_);
+}
+
+void ImportWizardDialog::startImport() {
+    if (importing_ || loadingPreview_ || !previewLoaded_)
+        return;
+    if (profile_.readOnly) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("无法导入"), QStringLiteral("只读连接不能执行数据导入。"));
+        return;
+    }
+
+    const auto mappings = mappingModel_->activeMappings();
+    if (mappings.isEmpty()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("缺少映射"), QStringLiteral("请至少映射一个目标字段。"));
+        return;
+    }
+
+    if (importThread_) {
+        importThread_->wait();
+        delete importThread_;
+        importThread_ = nullptr;
+    }
+
+    ImportRequest req;
+    req.profile = profile_;
+    req.tableNode = tableNode_;
+    req.filePath = filePath_->text().trimmed();
+    req.isXlsx = isXlsx_;
+    req.sheetIndex = qMax(0, sheetSelect_->currentIndex());
+    const QString delimKey = delimiterSelect_->currentData().toString();
+    req.csvDelimiter = delimKey == QLatin1String("auto")
+        ? detectCsvDelimiter(req.filePath)
+        : (delimKey.isEmpty() ? QLatin1Char(',') : delimKey.at(0));
+    req.firstRowHeader = firstRowHeader_->isChecked();
+    req.emptyAsNull = emptyAsNull_->isChecked();
+    req.useTransaction = useTransaction_->isChecked();
+    req.stopOnError = stopOnError_->isChecked();
+    req.mappings = mappings;
+
+    importing_ = true;
+    importedRows_ = 0;
+    failedRows_ = 0;
+    errorLog_->clear();
+    errorLog_->hide();
+    progressBar_->setRange(0, 0);
+    progressBar_->show();
+    statusLabel_->setText(QStringLiteral("正在连接数据库并导入数据"));
+    updateControls();
+
+    auto cancel = quesail::cancellation();
+    importCancel_ = cancel;
+
+    QPointer<ImportWizardDialog> self(this);
+    importThread_ = QThread::create([self, req, cancel] {
+        qint64 imported = 0;
+        qint64 failed = 0;
+        QStringList errors;
+        QString fatalError;
+
+        auto recordError = [&](qint64 rowNumber, const QString &message) {
+            ++failed;
+            if (errors.size() < kMaxImportErrors) {
+                const QString line = QStringLiteral("第 %1 行：%2").arg(rowNumber).arg(message);
+                errors << line;
+                if (self) {
+                    QMetaObject::invokeMethod(self, [self, line] {
+                        if (self)
+                            self->appendLogLine(line);
+                    }, Qt::QueuedConnection);
+                }
+            }
+        };
+
+        try {
+            auto targetProfile = quesail::scopeDatabase(req.profile, req.tableNode);
+            targetProfile.advanced.initialSql.clear();
+            auto db = quesail::connectDatabase(targetProfile);
+
+            const QString tableSql = quesail::tableQualifiedName(req.profile, req.tableNode);
+            QStringList colSql;
+            colSql.reserve(req.mappings.size());
+            for (const auto &m : req.mappings)
+                colSql << quesail::quoteIdentifier(m.targetColumn.name, req.profile.driver);
+            const QString insertPrefix = QStringLiteral("INSERT INTO ") + tableSql +
+                QStringLiteral(" (") + colSql.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (");
+
+            bool useFallbackLiterals = false;
+            auto executeRow = [&](const QVector<QVariant> &rawRow) {
+                if (cancel->load())
+                    throw std::runtime_error("导入已停止");
+
+                QVector<QVariant> args;
+                args.reserve(req.mappings.size());
+                QStringList placeholders;
+                placeholders.reserve(req.mappings.size());
+
+                for (const auto &m : req.mappings) {
+                    QVariant val = rawRow.value(m.sourceIndex);
+                    if (req.emptyAsNull && val.userType() == QMetaType::QString && val.toString().isEmpty())
+                        val = QVariant();
+                    if (useFallbackLiterals) {
+                        placeholders << quotedFallbackLiteral(val, req.profile.driver);
+                    } else {
+                        placeholders << quesail::bindDataColumn(args, val, req.profile.driver, m.targetColumn);
+                    }
+                }
+                const QString sql = insertPrefix + placeholders.join(QStringLiteral(", ")) + QLatin1Char(')');
+
+                if (useFallbackLiterals) {
+                    const auto res = db->execute(sql, {1, 1024 * 1024, 65536}, cancel);
+                    if (res.cancelled)
+                        throw std::runtime_error("导入已停止");
+                    if (!res.error.isEmpty())
+                        throw std::runtime_error(res.error.toStdString());
+                    return;
+                }
+
+                try {
+                    const auto res = db->executeBound(sql, args, {1, 1024 * 1024, 65536}, cancel);
+                    if (res.cancelled)
+                        throw std::runtime_error("导入已停止");
+                    if (!res.error.isEmpty())
+                        throw std::runtime_error(res.error.toStdString());
+                } catch (const std::exception &e) {
+                    const QString msg = QString::fromUtf8(e.what());
+                    if (msg.contains(QStringLiteral("尚未实现参数绑定"))) {
+                        useFallbackLiterals = true;
+                        QStringList literalVals;
+                        literalVals.reserve(req.mappings.size());
+                        for (const auto &m : req.mappings) {
+                            QVariant val = rawRow.value(m.sourceIndex);
+                            if (req.emptyAsNull && val.userType() == QMetaType::QString && val.toString().isEmpty())
+                                val = QVariant();
+                            literalVals << quotedFallbackLiteral(val, req.profile.driver);
+                        }
+                        const QString fallbackSql = insertPrefix + literalVals.join(QStringLiteral(", ")) + QLatin1Char(')');
+                        const auto res = db->execute(fallbackSql, {1, 1024 * 1024, 65536}, cancel);
+                        if (res.cancelled)
+                            throw std::runtime_error("导入已停止");
+                        if (!res.error.isEmpty())
+                            throw std::runtime_error(res.error.toStdString());
+                    } else {
+                        throw;
+                    }
+                }
+            };
+
+            auto runTx = [&](quesail::TransactionAction action) {
+                const auto res = db->transaction(action, action == quesail::TransactionAction::Rollback
+                                                             ? quesail::cancellation()
+                                                             : cancel);
+                if (res.cancelled && action != quesail::TransactionAction::Rollback)
+                    throw std::runtime_error("导入已停止");
+                if (!res.error.isEmpty())
+                    throw std::runtime_error(res.error.toStdString());
+            };
+
+            bool outerTxOpen = false;
+            if (req.useTransaction && req.stopOnError) {
+                runTx(quesail::TransactionAction::Begin);
+                outerTxOpen = true;
+            }
+
+            struct PendingRow {
+                qint64 rowNumber = 0;
+                QVector<QVariant> values;
+            };
+            QVector<PendingRow> batch;
+            batch.reserve(kImportBatchSize);
+            bool stoppedEarly = false;
+
+            auto reportProgress = [&] {
+                if (self) {
+                    QMetaObject::invokeMethod(self, [self, imported, failed] {
+                        if (self) {
+                            self->statusLabel_->setText(
+                                QStringLiteral("已导入 %1 行，失败 %2 行").arg(imported).arg(failed));
+                        }
+                    }, Qt::QueuedConnection);
+                }
+            };
+
+            auto flushBatch = [&]() -> bool {
+                if (batch.isEmpty())
+                    return true;
+                if (cancel->load())
+                    return false;
+
+                if (req.stopOnError) {
+                    for (const auto &item : batch) {
+                        if (cancel->load())
+                            return false;
+                        try {
+                            executeRow(item.values);
+                            ++imported;
+                        } catch (const std::exception &e) {
+                            recordError(item.rowNumber, QString::fromUtf8(e.what()));
+                            fatalError = QStringLiteral("第 %1 行导入失败：%2")
+                                             .arg(item.rowNumber)
+                                             .arg(QString::fromUtf8(e.what()));
+                            stoppedEarly = true;
+                            batch.clear();
+                            return false;
+                        }
+                    }
+                    batch.clear();
+                    reportProgress();
+                    return true;
+                }
+
+                if (req.useTransaction) {
+                    bool batchTxOpen = false;
+                    bool batchOk = true;
+                    try {
+                        runTx(quesail::TransactionAction::Begin);
+                        batchTxOpen = true;
+                        for (const auto &item : batch) {
+                            if (cancel->load()) {
+                                batchOk = false;
+                                break;
+                            }
+                            executeRow(item.values);
+                        }
+                        if (batchOk) {
+                            runTx(quesail::TransactionAction::Commit);
+                            batchTxOpen = false;
+                            imported += batch.size();
+                            batch.clear();
+                            reportProgress();
+                            return true;
+                        }
+                    } catch (const std::exception &) {
+                        batchOk = false;
+                    }
+                    if (batchTxOpen) {
+                        try {
+                            runTx(quesail::TransactionAction::Rollback);
+                        } catch (...) {
+                        }
+                    }
+                    if (cancel->load()) {
+                        batch.clear();
+                        return false;
+                    }
+                }
+
+                for (const auto &item : batch) {
+                    if (cancel->load()) {
+                        batch.clear();
+                        return false;
+                    }
+                    try {
+                        executeRow(item.values);
+                        ++imported;
+                    } catch (const std::exception &e) {
+                        recordError(item.rowNumber, QString::fromUtf8(e.what()));
+                    }
+                }
+                batch.clear();
+                reportProgress();
+                return true;
+            };
+
+            qint64 rawIndex = 0;
+            auto onRow = [&](const QVector<QVariant> &rawRow) -> bool {
+                if (cancel->load())
+                    return false;
+                ++rawIndex;
+                if (req.firstRowHeader && rawIndex == 1)
+                    return true;
+                batch.push_back({rawIndex, rawRow});
+                if (batch.size() >= kImportBatchSize)
+                    return flushBatch();
+                return true;
+            };
+
+            if (req.isXlsx)
+                quesail::streamXlsxRows(req.filePath, req.sheetIndex, onRow, cancel);
+            else
+                streamCsvRows(req.filePath, req.csvDelimiter, onRow, cancel);
+
+            if (!stoppedEarly && !cancel->load())
+                flushBatch();
+
+            if (outerTxOpen) {
+                if (stoppedEarly || cancel->load()) {
+                    try {
+                        runTx(quesail::TransactionAction::Rollback);
+                    } catch (...) {
+                    }
+                    if (stoppedEarly)
+                        imported = 0;
+                } else {
+                    runTx(quesail::TransactionAction::Commit);
+                }
+            }
+        } catch (const std::exception &e) {
+            if (!cancel->load())
+                fatalError = QString::fromUtf8(e.what());
+        }
+
+        const bool cancelled = cancel->load();
+        if (self) {
+            QMetaObject::invokeMethod(self, [self, imported, failed, errors, cancelled, fatalError] {
+                if (self)
+                    self->finishImport(imported, failed, errors, cancelled, fatalError);
+            }, Qt::QueuedConnection);
+        }
+    });
+    importThread_->start();
+}
+
+void ImportWizardDialog::stopImport() {
+    if (importCancel_)
+        importCancel_->store(true);
+    stopButton_->setEnabled(false);
+    statusLabel_->setText(QStringLiteral("正在停止导入"));
+}
+
+void ImportWizardDialog::appendLogLine(const QString &line) {
+    if (errorLog_->isHidden())
+        errorLog_->show();
+    errorLog_->appendPlainText(line);
+}
+
+void ImportWizardDialog::finishImport(qint64 imported,
+                                      qint64 failed,
+                                      const QStringList &errors,
+                                      bool cancelled,
+                                      const QString &fatalError) {
+    importing_ = false;
+    importedRows_ = imported;
+    failedRows_ = failed;
+    progressBar_->hide();
+
+    if (!errors.isEmpty() && errorLog_->toPlainText().isEmpty()) {
+        errorLog_->setPlainText(errors.join(QLatin1Char('\n')));
+        errorLog_->show();
+    }
+    if (failed > kMaxImportErrors) {
+        appendLogLine(QStringLiteral("其余 %1 条错误已省略（仅显示前 %2 条）")
+                          .arg(failed - kMaxImportErrors)
+                          .arg(kMaxImportErrors));
+    }
+
+    if (cancelled) {
+        statusLabel_->setText(QStringLiteral("导入已停止：已导入 %1 行，失败 %2 行").arg(imported).arg(failed));
+    } else if (!fatalError.isEmpty()) {
+        statusLabel_->setText(QStringLiteral("导入未完成：%1").arg(fatalError));
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导入失败"), fatalError);
+    } else if (failed > 0) {
+        statusLabel_->setText(QStringLiteral("导入完成：成功 %1 行，失败 %2 行").arg(imported).arg(failed));
+        quesail::ui::MessageDialog::information(
+            this,
+            QStringLiteral("导入完成"),
+            QStringLiteral("成功导入 %1 行，%2 行失败，详情请查看错误列表。").arg(imported).arg(failed));
+    } else {
+        statusLabel_->setText(QStringLiteral("导入完成：共导入 %1 行").arg(imported));
+        quesail::ui::MessageDialog::information(
+            this,
+            QStringLiteral("导入完成"),
+            QStringLiteral("已成功导入 %1 行数据。").arg(imported));
+    }
+    updateControls();
+}

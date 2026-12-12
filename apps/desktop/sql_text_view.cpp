@@ -1,6 +1,7 @@
 #include "components.hpp"
 #include "sql_text_view.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql_folding.hpp"
 #include <QAbstractTextDocumentLayout>
 #include <QContextMenuEvent>
 #include <QHelpEvent>
@@ -451,6 +452,41 @@ void SqlTextView::addFoldActions(QMenu &menu, const QContextMenuEvent &event) {
         applyFolds();
     })->setEnabled(!folds_.isEmpty());
     quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Unfold, "展开全部代码块", this, [this] { expandAll(); })->setEnabled(!collapsed_.isEmpty());
+}
+
+void SqlTextView::foldCurrentBlock() {
+    const int curLine = textCursor().blockNumber();
+    int targetStart = foldAtLine(curLine);
+    if (targetStart < 0) {
+        const auto regions = quesail::findSqlFoldRegions(toPlainText(), lexicalDialect_);
+        for (const auto &r : regions) {
+            if (r.startLine <= curLine && r.endLine >= curLine) {
+                folds_[r.startLine] = std::max(folds_.value(r.startLine, -1), r.endLine);
+                targetStart = r.startLine;
+            }
+        }
+    }
+    if (targetStart >= 0)
+        toggleFold(targetStart);
+}
+
+void SqlTextView::foldAllBlocks() {
+    if (folds_.isEmpty()) {
+        const auto regions = quesail::findSqlFoldRegions(toPlainText(), lexicalDialect_);
+        for (const auto &r : regions)
+            folds_[r.startLine] = std::max(folds_.value(r.startLine, -1), r.endLine);
+    }
+    if (folds_.isEmpty())
+        return;
+    collapsed_.clear();
+    for (auto fold = folds_.cbegin(); fold != folds_.cend(); ++fold)
+        collapsed_.append({document()->findBlockByNumber(fold.key()),
+                           document()->findBlockByNumber(fold.value())});
+    applyFolds();
+}
+
+void SqlTextView::unfoldAllBlocks() {
+    expandAll();
 }
 
 int SqlTextView::gutterWidth() const {

@@ -1,0 +1,889 @@
+#include "quesail/db_monitor.hpp"
+
+#include <QDateTime>
+#include <QHash>
+#include <QPair>
+#include <QRegularExpression>
+#include <QSet>
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace quesail {
+namespace {
+
+constexpr int kMaxMonitorRows = 500;
+constexpr qint64 kMaxMonitorBytes = 8 * 1024 * 1024;
+constexpr int kMaxMonitorCellBytes = 16 * 1024;
+constexpr int kMaxSqlChars = 16384;
+constexpr int kMaxTreeDepth = 256;
+
+enum class MonitorFamily {
+    Unsupported,
+    MySql,
+    Postgres,
+    SqlServer,
+    Oracle,
+    Sqlite,
+};
+
+MonitorFamily monitorFamily(DatabaseKind kind) {
+    if (isMySqlFamily(kind))
+        return MonitorFamily::MySql;
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres ||
+        isDistributedPostgres(kind) || isStreamingSql(kind) ||
+        kind == DatabaseKind::Hologres || kind == DatabaseKind::Redshift) {
+        return MonitorFamily::Postgres;
+    }
+    if (kind == DatabaseKind::SQLServer)
+        return MonitorFamily::SqlServer;
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
+        return MonitorFamily::Oracle;
+    if (kind == DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
+        return MonitorFamily::Sqlite;
+    return MonitorFamily::Unsupported;
+}
+
+QueryLimits monitorQueryLimits() {
+    QueryLimits limits;
+    limits.maxRows = kMaxMonitorRows;
+    limits.maxBytes = kMaxMonitorBytes;
+    limits.maxCellBytes = kMaxMonitorCellBytes;
+    return limits;
+}
+
+QString boundSql(const QString &text) {
+    if (text.size() <= kMaxSqlChars)
+        return text;
+    return text.left(kMaxSqlChars);
+}
+
+int findColumn(const QueryResult &result, const QString &name, int fallback = -1) {
+    for (int i = 0; i < result.columns.size(); ++i) {
+        if (result.columns[i].compare(name, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return (fallback >= 0 && fallback < result.columns.size()) ? fallback : -1;
+}
+
+QString cellText(const QVector<QVariant> &row, int index) {
+    if (index < 0 || index >= row.size())
+        return {};
+    const QVariant &value = row[index];
+    if (!value.isValid() || value.isNull())
+        return {};
+    return value.toString();
+}
+
+qint64 cellInt64(const QVector<QVariant> &row, int index, qint64 fallback = 0) {
+    if (index < 0 || index >= row.size())
+        return fallback;
+    const QVariant &value = row[index];
+    if (!value.isValid() || value.isNull())
+        return fallback;
+    bool ok = false;
+    const qint64 asInt = value.toLongLong(&ok);
+    if (ok)
+        return asInt;
+    const double asDouble = value.toDouble(&ok);
+    if (ok)
+        return qRound64(asDouble);
+    return fallback;
+}
+
+double cellDouble(const QVector<QVariant> &row, int index, double fallback = 0.0) {
+    if (index < 0 || index >= row.size())
+        return fallback;
+    const QVariant &value = row[index];
+    if (!value.isValid() || value.isNull())
+        return fallback;
+    bool ok = false;
+    const double d = value.toDouble(&ok);
+    return ok ? d : fallback;
+}
+
+bool checkCancelled(const Cancellation &cancel) {
+    return cancel && cancel->load();
+}
+
+QueryResult runMonitorQuery(Database &db, const QString &sql, const Cancellation &cancel,
+                            const QString &section, QStringList &warnings, bool *cancelledOut) {
+    if (sql.isEmpty())
+        return {};
+    if (checkCancelled(cancel)) {
+        if (cancelledOut)
+            *cancelledOut = true;
+        return {};
+    }
+    try {
+        QueryResult res = db.execute(sql, monitorQueryLimits(), cancel);
+        if (res.cancelled || checkCancelled(cancel)) {
+            if (cancelledOut)
+                *cancelledOut = true;
+            return {};
+        }
+        if (!res.error.isEmpty()) {
+            warnings.append(QStringLiteral("%1: %2").arg(section, res.error));
+            return {};
+        }
+        return res;
+    } catch (const std::exception &ex) {
+        if (checkCancelled(cancel)) {
+            if (cancelledOut)
+                *cancelledOut = true;
+            return {};
+        }
+        warnings.append(QStringLiteral("%1: %2").arg(section, QString::fromUtf8(ex.what())));
+        return {};
+    }
+}
+
+void parseSessionsResult(const QueryResult &res, QVector<DbSessionInfo> &out) {
+    const int cId = findColumn(res, QStringLiteral("session_id"), 0);
+    const int cUser = findColumn(res, QStringLiteral("user_name"), 1);
+    const int cHost = findColumn(res, QStringLiteral("host"), 2);
+    const int cDb = findColumn(res, QStringLiteral("database_name"), 3);
+    const int cCmd = findColumn(res, QStringLiteral("command"), 4);
+    const int cState = findColumn(res, QStringLiteral("state"), 5);
+    const int cDur = findColumn(res, QStringLiteral("duration_ms"), 6);
+    const int cWait = findColumn(res, QStringLiteral("wait_event"), 7);
+    const int cBlk = findColumn(res, QStringLiteral("blocking_session_id"), 8);
+    const int cSql = findColumn(res, QStringLiteral("sql_text"), 9);
+
+    out.reserve(res.rows.size());
+    for (const auto &row : res.rows) {
+        DbSessionInfo info;
+        info.sessionId = cellText(row, cId).trimmed();
+        info.user = cellText(row, cUser).trimmed();
+        info.host = cellText(row, cHost).trimmed();
+        info.database = cellText(row, cDb).trimmed();
+        info.command = cellText(row, cCmd).trimmed();
+        info.state = cellText(row, cState).trimmed();
+        info.durationMs = qMax<qint64>(0, cellInt64(row, cDur, 0));
+        info.waitEvent = cellText(row, cWait).trimmed();
+        info.blockingSessionId = cellText(row, cBlk).trimmed();
+        info.sqlText = boundSql(cellText(row, cSql));
+        out.append(std::move(info));
+    }
+}
+
+void parseLocksResult(const QueryResult &res, QVector<DbLockEdge> &out) {
+    const int cBlocked = findColumn(res, QStringLiteral("blocked_session_id"), 0);
+    const int cBlocking = findColumn(res, QStringLiteral("blocking_session_id"), 1);
+    const int cRes = findColumn(res, QStringLiteral("wait_resource"), 2);
+    const int cType = findColumn(res, QStringLiteral("wait_type"), 3);
+    const int cMs = findColumn(res, QStringLiteral("wait_ms"), 4);
+    const int cBlockedSql = findColumn(res, QStringLiteral("blocked_sql"), 5);
+    const int cBlockingSql = findColumn(res, QStringLiteral("blocking_sql"), 6);
+
+    out.reserve(res.rows.size());
+    for (const auto &row : res.rows) {
+        DbLockEdge edge;
+        edge.blockedSessionId = cellText(row, cBlocked).trimmed();
+        edge.blockingSessionId = cellText(row, cBlocking).trimmed();
+        edge.waitResource = cellText(row, cRes).trimmed();
+        edge.waitType = cellText(row, cType).trimmed();
+        edge.waitMs = qMax<qint64>(0, cellInt64(row, cMs, 0));
+        edge.blockedSql = boundSql(cellText(row, cBlockedSql));
+        edge.blockingSql = boundSql(cellText(row, cBlockingSql));
+        if (!edge.blockedSessionId.isEmpty() && !edge.blockingSessionId.isEmpty())
+            out.append(std::move(edge));
+    }
+}
+
+void parseSlowQueriesResult(const QueryResult &res, QVector<DbSlowQueryEntry> &out) {
+    const int cDigest = findColumn(res, QStringLiteral("sql_digest"), 0);
+    const int cCount = findColumn(res, QStringLiteral("exec_count"), 1);
+    const int cTotal = findColumn(res, QStringLiteral("total_time_ms"), 2);
+    const int cMax = findColumn(res, QStringLiteral("max_time_ms"), 3);
+    const int cRows = findColumn(res, QStringLiteral("rows_examined"), 4);
+
+    out.reserve(res.rows.size());
+    for (const auto &row : res.rows) {
+        DbSlowQueryEntry entry;
+        entry.sqlDigest = boundSql(cellText(row, cDigest));
+        entry.execCount = qMax<qint64>(0, cellInt64(row, cCount, 0));
+        entry.totalTimeMs = qMax(0.0, cellDouble(row, cTotal, 0.0));
+        entry.maxTimeMs = qMax(0.0, cellDouble(row, cMax, 0.0));
+        entry.rowsExamined = qMax<qint64>(0, cellInt64(row, cRows, 0));
+        out.append(std::move(entry));
+    }
+}
+
+void parseMetricsResult(MonitorFamily family, const QueryResult &res, DbMetricSnapshot &metrics) {
+    if (res.rows.isEmpty())
+        return;
+
+    if (family == MonitorFamily::MySql) {
+        const int cName = findColumn(res, QStringLiteral("Variable_name"), 0);
+        const int cValue = findColumn(res, QStringLiteral("Value"), 1);
+        qint64 questions = -1;
+        qint64 uptime = -1;
+        qint64 reads = -1;
+        qint64 readRequests = -1;
+        qint64 lockWaits = 0;
+
+        for (const auto &row : res.rows) {
+            const QString key = cellText(row, cName).trimmed();
+            const qint64 val = cellInt64(row, cValue, 0);
+            if (key.compare(QLatin1String("Threads_connected"), Qt::CaseInsensitive) == 0) {
+                metrics.activeConnections = val;
+            } else if (key.compare(QLatin1String("Threads_running"), Qt::CaseInsensitive) == 0) {
+                metrics.activeQueries = val;
+            } else if (key.compare(QLatin1String("Questions"), Qt::CaseInsensitive) == 0) {
+                questions = val;
+            } else if (key.compare(QLatin1String("Uptime"), Qt::CaseInsensitive) == 0) {
+                uptime = val;
+            } else if (key.compare(QLatin1String("Innodb_buffer_pool_reads"), Qt::CaseInsensitive) == 0) {
+                reads = val;
+            } else if (key.compare(QLatin1String("Innodb_buffer_pool_read_requests"), Qt::CaseInsensitive) == 0) {
+                readRequests = val;
+            } else if (key.compare(QLatin1String("Innodb_row_lock_current_waits"), Qt::CaseInsensitive) == 0) {
+                lockWaits = val;
+            }
+        }
+        if (uptime > 0 && questions >= 0)
+            metrics.qpsEstimate = static_cast<double>(questions) / static_cast<double>(uptime);
+        if (readRequests > 0 && reads >= 0) {
+            const double pct = (1.0 - static_cast<double>(reads) / static_cast<double>(readRequests)) * 100.0;
+            metrics.bufferHitRatio = qBound(0.0, pct, 100.0);
+        }
+        if (metrics.blockedSessions == 0 && lockWaits > 0)
+            metrics.blockedSessions = lockWaits;
+        return;
+    }
+
+    const auto &row = res.rows.first();
+    if (family == MonitorFamily::Postgres) {
+        metrics.activeConnections = cellInt64(row, findColumn(res, QStringLiteral("active_connections"), 0), 0);
+        const qint64 blksHit = cellInt64(row, findColumn(res, QStringLiteral("blks_hit"), 2), 0);
+        const qint64 blksRead = cellInt64(row, findColumn(res, QStringLiteral("blks_read"), 3), 0);
+        if (blksHit + blksRead > 0) {
+            const double pct = (static_cast<double>(blksHit) * 100.0) / static_cast<double>(blksHit + blksRead);
+            metrics.bufferHitRatio = qBound(0.0, pct, 100.0);
+        }
+        return;
+    }
+
+    if (family == MonitorFamily::SqlServer) {
+        metrics.activeConnections = cellInt64(row, findColumn(res, QStringLiteral("active_connections"), 0), 0);
+        metrics.activeQueries = cellInt64(row, findColumn(res, QStringLiteral("active_queries"), 1), 0);
+        metrics.blockedSessions = cellInt64(row, findColumn(res, QStringLiteral("blocked_sessions"), 2), 0);
+        const double num = cellDouble(row, findColumn(res, QStringLiteral("hit_ratio_num"), 3), -1.0);
+        const double den = cellDouble(row, findColumn(res, QStringLiteral("hit_ratio_den"), 4), 0.0);
+        if (num >= 0.0 && den > 0.0)
+            metrics.bufferHitRatio = qBound(0.0, (num / den) * 100.0, 100.0);
+        return;
+    }
+
+    if (family == MonitorFamily::Oracle) {
+        metrics.activeConnections = cellInt64(row, findColumn(res, QStringLiteral("active_connections"), 0), 0);
+        metrics.activeQueries = cellInt64(row, findColumn(res, QStringLiteral("active_queries"), 1), 0);
+        metrics.blockedSessions = cellInt64(row, findColumn(res, QStringLiteral("blocked_sessions"), 2), 0);
+        const qint64 logicalReads = cellInt64(row, findColumn(res, QStringLiteral("logical_reads"), 3), 0);
+        const qint64 physicalReads = cellInt64(row, findColumn(res, QStringLiteral("physical_reads"), 4), 0);
+        if (logicalReads > 0) {
+            const double pct = (1.0 - static_cast<double>(physicalReads) / static_cast<double>(logicalReads)) * 100.0;
+            metrics.bufferHitRatio = qBound(0.0, pct, 100.0);
+        }
+    }
+}
+
+bool isSessionRunning(const DbSessionInfo &session) {
+    const QString cmd = session.command.trimmed().toLower();
+    const QString st = session.state.trimmed().toLower();
+    if (st == QLatin1String("active") || st == QLatin1String("running"))
+        return true;
+    if (cmd == QLatin1String("sleep") || cmd == QLatin1String("sleeping") ||
+        cmd == QLatin1String("daemon") || st == QLatin1String("idle") ||
+        st == QLatin1String("inactive")) {
+        return false;
+    }
+    return !session.sqlText.trimmed().isEmpty();
+}
+
+void buildNodeChildren(const QString &sessionId,
+                       const QHash<QString, QVector<DbLockEdge>> &childrenMap,
+                       const QHash<QString, QString> &sessionSql,
+                       QSet<QString> &ancestors,
+                       QSet<QString> &visitedGlobal,
+                       DbBlockingNode &node,
+                       int depth) {
+    visitedGlobal.insert(sessionId);
+    if (depth >= kMaxTreeDepth)
+        return;
+
+    const auto it = childrenMap.constFind(sessionId);
+    if (it == childrenMap.constEnd())
+        return;
+
+    for (const auto &edge : it.value()) {
+        DbBlockingNode child;
+        child.sessionId = edge.blockedSessionId;
+        child.waitResource = edge.waitResource;
+        child.waitType = edge.waitType;
+        child.waitMs = edge.waitMs;
+        child.sqlText = !edge.blockedSql.isEmpty() ? edge.blockedSql : sessionSql.value(edge.blockedSessionId);
+
+        if (ancestors.contains(edge.blockedSessionId)) {
+            child.cycleDetected = true;
+            node.children.append(std::move(child));
+            continue;
+        }
+
+        ancestors.insert(edge.blockedSessionId);
+        buildNodeChildren(edge.blockedSessionId, childrenMap, sessionSql, ancestors, visitedGlobal, child, depth + 1);
+        ancestors.remove(edge.blockedSessionId);
+        node.children.append(std::move(child));
+    }
+}
+
+void collectSqliteSnapshot(Database &db, const Cancellation &cancel, DbMonitorSnapshot &snapshot) {
+    const QueryResult dbList = runMonitorQuery(db, QStringLiteral("PRAGMA database_list"), cancel,
+                                               QStringLiteral("SQLite 数据库列表"), snapshot.warnings,
+                                               &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return;
+
+    const int cSeq = findColumn(dbList, QStringLiteral("seq"), 0);
+    const int cName = findColumn(dbList, QStringLiteral("name"), 1);
+    const int cFile = findColumn(dbList, QStringLiteral("file"), 2);
+    for (const auto &row : dbList.rows) {
+        DbSessionInfo info;
+        info.sessionId = cellText(row, cSeq).trimmed();
+        if (info.sessionId.isEmpty())
+            info.sessionId = QString::number(snapshot.sessions.size());
+        info.user = QStringLiteral("sqlite");
+        const QString file = cellText(row, cFile).trimmed();
+        info.host = file.isEmpty() ? QStringLiteral(":memory:") : file;
+        info.database = cellText(row, cName).trimmed();
+        info.command = QStringLiteral("ATTACHED");
+        info.state = QStringLiteral("open");
+        info.sqlText = QStringLiteral("PRAGMA database_list");
+        snapshot.sessions.append(std::move(info));
+    }
+
+    const QueryResult pageCountRes = runMonitorQuery(db, QStringLiteral("PRAGMA page_count"), cancel,
+                                                     QStringLiteral("SQLite 页统计"), snapshot.warnings,
+                                                     &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return;
+
+    const QueryResult cacheSizeRes = runMonitorQuery(db, QStringLiteral("PRAGMA cache_size"), cancel,
+                                                     QStringLiteral("SQLite 缓存配置"), snapshot.warnings,
+                                                     &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return;
+
+    qint64 pageCount = 0;
+    if (!pageCountRes.rows.isEmpty())
+        pageCount = cellInt64(pageCountRes.rows.first(), 0, 0);
+    qint64 cacheSize = 0;
+    if (!cacheSizeRes.rows.isEmpty())
+        cacheSize = cellInt64(cacheSizeRes.rows.first(), 0, 0);
+    Q_UNUSED(pageCount);
+    Q_UNUSED(cacheSize);
+
+    snapshot.metrics.activeConnections = qMax<qint64>(1, snapshot.sessions.size());
+    snapshot.metrics.activeQueries = 0;
+    snapshot.metrics.blockedSessions = 0;
+    snapshot.metrics.bufferHitRatio = -1.0;
+}
+
+} // namespace
+
+bool supportsDbMonitor(DatabaseKind kind) {
+    return monitorFamily(kind) != MonitorFamily::Unsupported;
+}
+
+bool supportsSessionTermination(DatabaseKind kind) {
+    switch (monitorFamily(kind)) {
+    case MonitorFamily::MySql:
+    case MonitorFamily::Postgres:
+    case MonitorFamily::SqlServer:
+    case MonitorFamily::Oracle:
+        return true;
+    case MonitorFamily::Sqlite:
+    case MonitorFamily::Unsupported:
+        return false;
+    }
+    return false;
+}
+
+QString sessionsQuerySql(DatabaseKind kind) {
+    switch (monitorFamily(kind)) {
+    case MonitorFamily::MySql:
+        return QStringLiteral(
+            "SELECT CAST(ID AS CHAR) AS session_id, "
+            "COALESCE(USER, '') AS user_name, "
+            "COALESCE(HOST, '') AS host, "
+            "COALESCE(DB, '') AS database_name, "
+            "COALESCE(COMMAND, '') AS command, "
+            "COALESCE(STATE, '') AS state, "
+            "COALESCE(TIME, 0) * 1000 AS duration_ms, "
+            "'' AS wait_event, "
+            "'' AS blocking_session_id, "
+            "COALESCE(INFO, '') AS sql_text "
+            "FROM information_schema.PROCESSLIST "
+            "ORDER BY TIME DESC "
+            "LIMIT 500");
+    case MonitorFamily::Postgres:
+        return QStringLiteral(
+            "SELECT CAST(pid AS TEXT) AS session_id, "
+            "COALESCE(usename, '') AS user_name, "
+            "COALESCE(host(client_addr), 'local') AS host, "
+            "COALESCE(datname, '') AS database_name, "
+            "COALESCE(backend_type, '') AS command, "
+            "COALESCE(state, '') AS state, "
+            "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+            "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+            "ELSE 0 END AS duration_ms, "
+            "COALESCE(NULLIF(CONCAT_WS(':', wait_event_type, wait_event), ''), '') AS wait_event, "
+            "COALESCE(CAST((pg_blocking_pids(pid))[1] AS TEXT), '') AS blocking_session_id, "
+            "COALESCE(query, '') AS sql_text "
+            "FROM pg_stat_activity "
+            "ORDER BY duration_ms DESC, pid ASC "
+            "LIMIT 500");
+    case MonitorFamily::SqlServer:
+        return QStringLiteral(
+            "SELECT TOP 500 "
+            "CAST(s.session_id AS NVARCHAR(32)) AS session_id, "
+            "COALESCE(s.login_name, N'') AS user_name, "
+            "COALESCE(s.host_name, N'') AS host, "
+            "COALESCE(DB_NAME(COALESCE(r.database_id, s.database_id)), N'') AS database_name, "
+            "COALESCE(r.command, N'SLEEPING') AS command, "
+            "COALESCE(r.status, s.status, N'') AS state, "
+            "CAST(COALESCE(r.total_elapsed_time, 0) AS BIGINT) AS duration_ms, "
+            "COALESCE(r.wait_type, N'') AS wait_event, "
+            "CASE WHEN COALESCE(r.blocking_session_id, 0) > 0 "
+            "THEN CAST(r.blocking_session_id AS NVARCHAR(32)) ELSE N'' END AS blocking_session_id, "
+            "COALESCE(t.text, N'') AS sql_text "
+            "FROM sys.dm_exec_sessions s "
+            "LEFT JOIN sys.dm_exec_requests r ON s.session_id = r.session_id "
+            "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t "
+            "WHERE s.is_user_process = 1 "
+            "ORDER BY duration_ms DESC, s.session_id ASC");
+    case MonitorFamily::Oracle:
+        return QStringLiteral(
+            "SELECT * FROM ("
+            "SELECT TO_CHAR(s.sid) || ',' || TO_CHAR(s.serial#) AS session_id, "
+            "NVL(s.username, '') AS user_name, "
+            "NVL(s.machine, '') AS host, "
+            "NVL(s.schemaname, '') AS database_name, "
+            "NVL(TO_CHAR(s.command), '') AS command, "
+            "NVL(s.status, '') AS state, "
+            "NVL(s.last_call_et, 0) * 1000 AS duration_ms, "
+            "NVL(s.event, '') AS wait_event, "
+            "CASE WHEN s.blocking_session IS NOT NULL "
+            "THEN TO_CHAR(s.blocking_session) ELSE '' END AS blocking_session_id, "
+            "NVL(q.sql_text, '') AS sql_text "
+            "FROM v$session s "
+            "LEFT JOIN v$sql q ON s.sql_id = q.sql_id AND s.sql_child_number = q.child_number "
+            "WHERE s.type = 'USER' "
+            "ORDER BY NVL(s.last_call_et, 0) DESC"
+            ") WHERE ROWNUM <= 500");
+    case MonitorFamily::Sqlite:
+        return QStringLiteral("PRAGMA database_list");
+    case MonitorFamily::Unsupported:
+        return {};
+    }
+    return {};
+}
+
+QString locksQuerySql(DatabaseKind kind) {
+    switch (monitorFamily(kind)) {
+    case MonitorFamily::MySql:
+        return QStringLiteral(
+            "SELECT CAST(r.trx_mysql_thread_id AS CHAR) AS blocked_session_id, "
+            "CAST(b.trx_mysql_thread_id AS CHAR) AS blocking_session_id, "
+            "COALESCE(CONCAT(dl.OBJECT_SCHEMA, '.', dl.OBJECT_NAME, ' ', dl.LOCK_MODE), 'InnoDB Lock') AS wait_resource, "
+            "COALESCE(dl.LOCK_TYPE, 'RECORD') AS wait_type, "
+            "GREATEST(0, COALESCE(TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()), 0) * 1000) AS wait_ms, "
+            "COALESCE(r.trx_query, '') AS blocked_sql, "
+            "COALESCE(b.trx_query, p.INFO, '') AS blocking_sql "
+            "FROM performance_schema.data_lock_waits w "
+            "JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID "
+            "JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID "
+            "LEFT JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID "
+            "LEFT JOIN information_schema.PROCESSLIST p ON p.ID = b.trx_mysql_thread_id "
+            "LIMIT 500");
+    case MonitorFamily::Postgres:
+        return QStringLiteral(
+            "SELECT CAST(blocked.pid AS TEXT) AS blocked_session_id, "
+            "CAST(blocker_pid AS TEXT) AS blocking_session_id, "
+            "COALESCE(l.locktype || COALESCE(':' || l.relation::regclass::text, ''), 'lock') AS wait_resource, "
+            "COALESCE(l.mode, COALESCE(blocked.wait_event, 'Lock')) AS wait_type, "
+            "CASE WHEN blocked.state_change IS NOT NULL "
+            "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - blocked.state_change)) * 1000 AS BIGINT)) "
+            "ELSE 0 END AS wait_ms, "
+            "COALESCE(blocked.query, '') AS blocked_sql, "
+            "COALESCE(blocker.query, '') AS blocking_sql "
+            "FROM pg_stat_activity blocked "
+            "CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocker_pid "
+            "LEFT JOIN pg_stat_activity blocker ON blocker.pid = blocker_pid "
+            "LEFT JOIN LATERAL (SELECT locktype, mode, relation FROM pg_locks "
+            "WHERE pid = blocked.pid AND NOT granted LIMIT 1) l ON true "
+            "LIMIT 500");
+    case MonitorFamily::SqlServer:
+        return QStringLiteral(
+            "SELECT TOP 500 "
+            "CAST(r.session_id AS NVARCHAR(32)) AS blocked_session_id, "
+            "CAST(r.blocking_session_id AS NVARCHAR(32)) AS blocking_session_id, "
+            "COALESCE(wt.resource_description, N'') AS wait_resource, "
+            "COALESCE(r.wait_type, wt.wait_type, N'') AS wait_type, "
+            "CAST(COALESCE(wt.wait_duration_ms, r.wait_time, 0) AS BIGINT) AS wait_ms, "
+            "COALESCE(bt.text, N'') AS blocked_sql, "
+            "COALESCE(lt.text, N'') AS blocking_sql "
+            "FROM sys.dm_exec_requests r "
+            "LEFT JOIN sys.dm_os_waiting_tasks wt ON wt.session_id = r.session_id "
+            "LEFT JOIN sys.dm_exec_requests lr ON lr.session_id = r.blocking_session_id "
+            "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) bt "
+            "OUTER APPLY sys.dm_exec_sql_text(lr.sql_handle) lt "
+            "WHERE r.blocking_session_id > 0");
+    case MonitorFamily::Oracle:
+        return QStringLiteral(
+            "SELECT * FROM ("
+            "SELECT TO_CHAR(w.sid) || ',' || TO_CHAR(w.serial#) AS blocked_session_id, "
+            "TO_CHAR(b.sid) || ',' || TO_CHAR(b.serial#) AS blocking_session_id, "
+            "NVL(w.event, 'Lock') AS wait_resource, "
+            "NVL(w.wait_class, 'Application') AS wait_type, "
+            "NVL(w.seconds_in_wait, 0) * 1000 AS wait_ms, "
+            "NVL(wq.sql_text, '') AS blocked_sql, "
+            "NVL(bq.sql_text, '') AS blocking_sql "
+            "FROM v$session w "
+            "JOIN v$session b ON w.blocking_session = b.sid "
+            "LEFT JOIN v$sql wq ON w.sql_id = wq.sql_id AND w.sql_child_number = wq.child_number "
+            "LEFT JOIN v$sql bq ON b.sql_id = bq.sql_id AND b.sql_child_number = bq.child_number "
+            "WHERE w.blocking_session IS NOT NULL"
+            ") WHERE ROWNUM <= 500");
+    case MonitorFamily::Sqlite:
+    case MonitorFamily::Unsupported:
+        return {};
+    }
+    return {};
+}
+
+QString metricsQuerySql(DatabaseKind kind) {
+    switch (monitorFamily(kind)) {
+    case MonitorFamily::MySql:
+        return QStringLiteral(
+            "SHOW GLOBAL STATUS WHERE Variable_name IN ("
+            "'Threads_connected', 'Threads_running', 'Questions', 'Uptime', "
+            "'Innodb_buffer_pool_reads', 'Innodb_buffer_pool_read_requests', 'Innodb_row_lock_current_waits')");
+    case MonitorFamily::Postgres:
+        return QStringLiteral(
+            "SELECT COALESCE(SUM(numbackends), 0) AS active_connections, "
+            "COALESCE(SUM(xact_commit + xact_rollback), 0) AS total_xacts, "
+            "COALESCE(SUM(blks_hit), 0) AS blks_hit, "
+            "COALESCE(SUM(blks_read), 0) AS blks_read "
+            "FROM pg_stat_database");
+    case MonitorFamily::SqlServer:
+        return QStringLiteral(
+            "SELECT "
+            "(SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS active_connections, "
+            "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id > 50 AND status <> N'background') AS active_queries, "
+            "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id > 0) AS blocked_sessions, "
+            "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
+            "WHERE counter_name = N'Buffer cache hit ratio') AS hit_ratio_num, "
+            "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
+            "WHERE counter_name = N'Buffer cache hit ratio base') AS hit_ratio_den");
+    case MonitorFamily::Oracle:
+        return QStringLiteral(
+            "SELECT "
+            "(SELECT COUNT(*) FROM v$session WHERE type = 'USER') AS active_connections, "
+            "(SELECT COUNT(*) FROM v$session WHERE type = 'USER' AND status = 'ACTIVE') AS active_queries, "
+            "(SELECT COUNT(*) FROM v$session WHERE blocking_session IS NOT NULL) AS blocked_sessions, "
+            "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name IN ('db block gets', 'consistent gets')) AS logical_reads, "
+            "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name = 'physical reads') AS physical_reads "
+            "FROM dual");
+    case MonitorFamily::Sqlite:
+        return QStringLiteral(
+            "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
+            "(SELECT cache_size FROM pragma_cache_size) AS cache_size");
+    case MonitorFamily::Unsupported:
+        return {};
+    }
+    return {};
+}
+
+QString slowQueriesSql(DatabaseKind kind) {
+    switch (monitorFamily(kind)) {
+    case MonitorFamily::MySql:
+        return QStringLiteral(
+            "SELECT COALESCE(DIGEST_TEXT, '') AS sql_digest, "
+            "COUNT_STAR AS exec_count, "
+            "ROUND(SUM_TIMER_WAIT / 1000000000.0, 2) AS total_time_ms, "
+            "ROUND(MAX_TIMER_WAIT / 1000000000.0, 2) AS max_time_ms, "
+            "SUM_ROWS_EXAMINED AS rows_examined "
+            "FROM performance_schema.events_statements_summary_by_digest "
+            "WHERE DIGEST_TEXT IS NOT NULL "
+            "ORDER BY SUM_TIMER_WAIT DESC "
+            "LIMIT 50");
+    case MonitorFamily::Postgres:
+        return QStringLiteral(
+            "SELECT COALESCE(query, '') AS sql_digest, "
+            "calls AS exec_count, "
+            "ROUND(CAST(total_exec_time AS NUMERIC), 2) AS total_time_ms, "
+            "ROUND(CAST(max_exec_time AS NUMERIC), 2) AS max_time_ms, "
+            "COALESCE(rows, 0) AS rows_examined "
+            "FROM pg_stat_statements "
+            "ORDER BY total_exec_time DESC "
+            "LIMIT 50");
+    case MonitorFamily::SqlServer:
+        return QStringLiteral(
+            "SELECT TOP 50 "
+            "COALESCE(SUBSTRING(t.text, (qs.statement_start_offset / 2) + 1, "
+            "((CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) "
+            "ELSE qs.statement_end_offset END - qs.statement_start_offset) / 2) + 1), t.text, N'') AS sql_digest, "
+            "qs.execution_count AS exec_count, "
+            "CAST(qs.total_elapsed_time / 1000.0 AS FLOAT) AS total_time_ms, "
+            "CAST(qs.max_elapsed_time / 1000.0 AS FLOAT) AS max_time_ms, "
+            "qs.total_logical_reads AS rows_examined "
+            "FROM sys.dm_exec_query_stats qs "
+            "CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t "
+            "ORDER BY qs.total_elapsed_time DESC");
+    case MonitorFamily::Oracle:
+        return QStringLiteral(
+            "SELECT * FROM ("
+            "SELECT NVL(sql_text, '') AS sql_digest, "
+            "NVL(executions, 0) AS exec_count, "
+            "ROUND(NVL(elapsed_time, 0) / 1000.0, 2) AS total_time_ms, "
+            "ROUND(NVL(elapsed_time, 0) / GREATEST(NVL(executions, 1), 1) / 1000.0, 2) AS max_time_ms, "
+            "NVL(rows_processed, 0) AS rows_examined "
+            "FROM v$sql "
+            "WHERE executions > 0 "
+            "ORDER BY elapsed_time DESC"
+            ") WHERE ROWNUM <= 50");
+    case MonitorFamily::Sqlite:
+    case MonitorFamily::Unsupported:
+        return {};
+    }
+    return {};
+}
+
+QString killSessionSql(DatabaseKind kind, const QString &sessionId, bool queryOnly) {
+    const QString trimmed = sessionId.trimmed();
+    const MonitorFamily family = monitorFamily(kind);
+
+    if (family == MonitorFamily::Oracle) {
+        static const QRegularExpression oracleRe(QStringLiteral("^[0-9]{1,10},[0-9]{1,10}$"));
+        if (!oracleRe.match(trimmed).hasMatch())
+            throw std::invalid_argument("Invalid Oracle session ID (expected sid,serial#)");
+        const int comma = trimmed.indexOf(QLatin1Char(','));
+        bool sidOk = false;
+        bool serOk = false;
+        const quint64 sid = trimmed.left(comma).toULongLong(&sidOk);
+        trimmed.mid(comma + 1).toULongLong(&serOk);
+        if (!sidOk || !serOk || sid == 0)
+            throw std::invalid_argument("Invalid Oracle session ID");
+        return queryOnly ? QStringLiteral("ALTER SYSTEM CANCEL SQL '%1'").arg(trimmed)
+                         : QStringLiteral("ALTER SYSTEM KILL SESSION '%1' IMMEDIATE").arg(trimmed);
+    }
+
+    static const QRegularExpression digitsRe(QStringLiteral("^[0-9]{1,19}$"));
+    if (!digitsRe.match(trimmed).hasMatch())
+        throw std::invalid_argument("Invalid session ID");
+    bool ok = false;
+    const quint64 numericId = trimmed.toULongLong(&ok);
+    if (!ok || numericId == 0)
+        throw std::invalid_argument("Invalid session ID");
+
+    switch (family) {
+    case MonitorFamily::MySql:
+        return queryOnly ? QStringLiteral("KILL QUERY %1").arg(trimmed)
+                         : QStringLiteral("KILL CONNECTION %1").arg(trimmed);
+    case MonitorFamily::Postgres:
+        return queryOnly ? QStringLiteral("SELECT pg_cancel_backend(%1)").arg(trimmed)
+                         : QStringLiteral("SELECT pg_terminate_backend(%1)").arg(trimmed);
+    case MonitorFamily::SqlServer:
+        return QStringLiteral("KILL %1").arg(trimmed);
+    case MonitorFamily::Oracle:
+        break;
+    case MonitorFamily::Sqlite:
+    case MonitorFamily::Unsupported:
+        throw std::invalid_argument("Session termination is not supported for this database kind");
+    }
+    throw std::invalid_argument("Session termination is not supported for this database kind");
+}
+
+QVector<DbBlockingNode> buildBlockingTree(const QVector<DbLockEdge> &edges) {
+    QVector<DbBlockingNode> roots;
+    if (edges.isEmpty())
+        return roots;
+
+    QSet<QString> allBlockers;
+    QSet<QString> allBlocked;
+    QStringList orderedBlockers;
+    QHash<QString, QVector<DbLockEdge>> childrenMap;
+    QHash<QString, QString> sessionSql;
+    QSet<QPair<QString, QString>> seenEdges;
+
+    for (const auto &rawEdge : edges) {
+        const QString blocked = rawEdge.blockedSessionId.trimmed();
+        const QString blocking = rawEdge.blockingSessionId.trimmed();
+        if (blocked.isEmpty() || blocking.isEmpty())
+            continue;
+
+        if (!rawEdge.blockingSql.isEmpty() && !sessionSql.contains(blocking))
+            sessionSql.insert(blocking, rawEdge.blockingSql);
+        if (!rawEdge.blockedSql.isEmpty() && !sessionSql.contains(blocked))
+            sessionSql.insert(blocked, rawEdge.blockedSql);
+
+        const QPair<QString, QString> pair(blocking, blocked);
+        if (seenEdges.contains(pair))
+            continue;
+        seenEdges.insert(pair);
+
+        if (!allBlockers.contains(blocking)) {
+            allBlockers.insert(blocking);
+            orderedBlockers.append(blocking);
+        }
+        allBlocked.insert(blocked);
+
+        DbLockEdge normalized = rawEdge;
+        normalized.blockedSessionId = blocked;
+        normalized.blockingSessionId = blocking;
+        childrenMap[blocking].append(std::move(normalized));
+    }
+
+    QSet<QString> visitedGlobal;
+
+    // 1. True root blockers: blockers not blocked by any other session.
+    for (const QString &blocker : orderedBlockers) {
+        if (allBlocked.contains(blocker))
+            continue;
+        DbBlockingNode root;
+        root.sessionId = blocker;
+        root.sqlText = sessionSql.value(blocker);
+        QSet<QString> ancestors{blocker};
+        buildNodeChildren(blocker, childrenMap, sessionSql, ancestors, visitedGlobal, root, 0);
+        roots.append(std::move(root));
+    }
+
+    // 2. Remaining unvisited blockers are deadlock cycle entry points.
+    for (const QString &blocker : orderedBlockers) {
+        if (visitedGlobal.contains(blocker))
+            continue;
+        DbBlockingNode root;
+        root.sessionId = blocker;
+        root.sqlText = sessionSql.value(blocker);
+        root.cycleDetected = true;
+        QSet<QString> ancestors{blocker};
+        buildNodeChildren(blocker, childrenMap, sessionSql, ancestors, visitedGlobal, root, 0);
+        roots.append(std::move(root));
+    }
+
+    return roots;
+}
+
+DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile, const Cancellation &cancel) {
+    DbMonitorSnapshot snapshot;
+    snapshot.metrics.capturedAtUtcMs = QDateTime::currentMSecsSinceEpoch();
+
+    if (checkCancelled(cancel)) {
+        snapshot.cancelled = true;
+        return snapshot;
+    }
+
+    const MonitorFamily family = monitorFamily(profile.driver);
+    if (family == MonitorFamily::Unsupported) {
+        snapshot.warnings.append(
+            QStringLiteral("当前数据库类型暂不支持实时监控: %1").arg(databaseKindName(profile.driver)));
+        return snapshot;
+    }
+
+    auto db = connectDatabase(profile);
+    if (checkCancelled(cancel)) {
+        snapshot.cancelled = true;
+        return snapshot;
+    }
+
+    if (family == MonitorFamily::Sqlite) {
+        collectSqliteSnapshot(*db, cancel, snapshot);
+        return snapshot;
+    }
+
+    const QueryResult sessionsRes = runMonitorQuery(*db, sessionsQuerySql(profile.driver), cancel,
+                                                    QStringLiteral("活动会话"), snapshot.warnings,
+                                                    &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return snapshot;
+    if (!sessionsRes.rows.isEmpty())
+        parseSessionsResult(sessionsRes, snapshot.sessions);
+
+    const QueryResult locksRes = runMonitorQuery(*db, locksQuerySql(profile.driver), cancel,
+                                                 QStringLiteral("锁等待"), snapshot.warnings,
+                                                 &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return snapshot;
+    if (!locksRes.rows.isEmpty())
+        parseLocksResult(locksRes, snapshot.locks);
+
+    const QueryResult metricsRes = runMonitorQuery(*db, metricsQuerySql(profile.driver), cancel,
+                                                   QStringLiteral("性能指标"), snapshot.warnings,
+                                                   &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return snapshot;
+    if (!metricsRes.rows.isEmpty())
+        parseMetricsResult(family, metricsRes, snapshot.metrics);
+
+    const QueryResult slowRes = runMonitorQuery(*db, slowQueriesSql(profile.driver), cancel,
+                                                QStringLiteral("慢查询统计"), snapshot.warnings,
+                                                &snapshot.cancelled);
+    if (snapshot.cancelled)
+        return snapshot;
+    if (!slowRes.rows.isEmpty())
+        parseSlowQueriesResult(slowRes, snapshot.slowQueries);
+
+    snapshot.blockingTree = buildBlockingTree(snapshot.locks);
+
+    // Fill / reconcile summary metrics from session & lock observations when needed.
+    if (snapshot.metrics.activeConnections == 0 && !snapshot.sessions.isEmpty())
+        snapshot.metrics.activeConnections = snapshot.sessions.size();
+
+    if (snapshot.metrics.activeQueries == 0 && !snapshot.sessions.isEmpty()) {
+        qint64 running = 0;
+        for (const auto &s : snapshot.sessions) {
+            if (isSessionRunning(s))
+                ++running;
+        }
+        snapshot.metrics.activeQueries = running;
+    }
+
+    if (!snapshot.locks.isEmpty()) {
+        QSet<QString> blockedIds;
+        for (const auto &edge : snapshot.locks)
+            blockedIds.insert(edge.blockedSessionId);
+        snapshot.metrics.blockedSessions = qMax<qint64>(snapshot.metrics.blockedSessions, blockedIds.size());
+    } else if (snapshot.metrics.blockedSessions == 0 && !snapshot.sessions.isEmpty()) {
+        qint64 blocked = 0;
+        for (const auto &s : snapshot.sessions) {
+            if (!s.blockingSessionId.isEmpty())
+                ++blocked;
+        }
+        snapshot.metrics.blockedSessions = blocked;
+    }
+
+    snapshot.metrics.capturedAtUtcMs = QDateTime::currentMSecsSinceEpoch();
+    return snapshot;
+}
+
+QString terminateDbSession(const ConnectionProfile &profile, const QString &sessionId,
+                           bool queryOnly, const Cancellation &cancel) {
+    const QString sql = killSessionSql(profile.driver, sessionId, queryOnly);
+    if (checkCancelled(cancel))
+        return QStringLiteral("操作已取消");
+
+    auto db = connectDatabase(profile);
+    if (checkCancelled(cancel))
+        return QStringLiteral("操作已取消");
+
+    const QueryResult res = db->execute(sql, monitorQueryLimits(), cancel);
+    if (res.cancelled || checkCancelled(cancel))
+        return QStringLiteral("操作已取消");
+    if (!res.error.isEmpty())
+        return res.error;
+    return {};
+}
+
+} // namespace quesail

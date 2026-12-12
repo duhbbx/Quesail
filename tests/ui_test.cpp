@@ -16,6 +16,7 @@
 #include <QButtonGroup>
 #include <QInputDialog>
 #include "components.hpp"
+#include "message_dialog.hpp"
 #include "java_launch_dialog.hpp"
 #include "memory_monitor_dialog.hpp"
 #include <QTableWidget>
@@ -3767,9 +3768,20 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto* cqlIndexPane = qobject_cast<CqlIndexPane*>(tabs->currentWidget());
         QVERIFY(cqlIndexPane);
         QVERIFY(!cqlIndexPane->hasDraftChanges());
+        window.service_.cancel();
+        QTRY_VERIFY(!window.service_.busy());
         cqlIndexPane->findChild<QLineEdit*>("cqlIndexName")->setText("idx_items_note");
         QVERIFY(cqlIndexPane->hasDraftChanges());
+        bool promptedCqlDirtyClose = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto* box = qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())) {
+                QCOMPARE(box->objectName(), QString("workspaceDiscardChanges"));
+                promptedCqlDirtyClose = true;
+                box->button(QMessageBox::Discard)->click();
+            }
+        });
         window.requestCloseWorkspaceTab(cqlIndexPane);
+        QVERIFY(promptedCqlDirtyClose);
         QTRY_COMPARE(tabs->count(), beforeTabs);
 
         node.schema = "system_schema";
@@ -3914,7 +3926,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         // Closing a dirty ObjectDesignPane prompts confirmation instead of silently dropping changes.
         bool promptedDirtyClose = false;
         QTimer::singleShot(0, &window, [&] {
-            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (auto* box = qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())) {
                 QCOMPARE(box->objectName(), QString("workspaceDiscardChanges"));
                 promptedDirtyClose = true;
                 box->button(QMessageBox::Discard)->click();
@@ -5279,7 +5291,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         source.close();
         auto confirm = [&] {
             QTimer::singleShot(0, &window, [&] {
-                if (auto *dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if (auto *dialog = qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))
+                    dialog->button(QMessageBox::Ok)->click();
+                else if (auto *dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
                     dialog->button(QMessageBox::Ok)->click();
             });
         };
@@ -12119,8 +12133,8 @@ a
         QCOMPARE(service.sessionCount(), 0);
     }
     void queryTabsOwnTransactionsAndShowMultipleResults(){
-        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),7);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
-        auto* begin=window.findChild<QToolButton*>("beginTransaction");auto* rollback=window.findChild<QToolButton*>("rollbackTransaction");QVERIFY(begin->isEnabled());begin->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(!begin->isEnabled());rollback->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(begin->isEnabled());
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),8);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
+        auto* begin=window.findChild<QToolButton*>("beginTransaction");auto* rollback=window.findChild<QToolButton*>("rollbackTransaction");QVERIFY(begin->isEnabled());begin->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(rollback->isEnabled());QCOMPARE(results->count(),8);QVERIFY(!begin->isEnabled());rollback->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!rollback->isEnabled());QCOMPARE(results->count(),8);QVERIFY(begin->isEnabled());
         auto* current=window.findChild<QToolButton*>("runStatement");editor->setPlainText("SELECT 3; SELECT 4;");auto cursor=editor->textCursor();cursor.setPosition(14);editor->setTextCursor(cursor);current->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);auto* first=window.findChild<QTableView*>("resultTable");QCOMPARE(first->model()->index(0,0).data(Qt::UserRole).toInt(),4);
     }
     void objectListSourceEditorKeepsWorkspaceTabsInteractive() {
@@ -12344,7 +12358,7 @@ a
         run=tabs->currentWidget()->findChild<QToolButton*>("runQuery");
         auto* editor = tabs->currentWidget()->findChild<SqlEditor*>(); QVERIFY(editor); editor->setPlainText("SELECT NULL AS n, 'hello' AS greeting");
         QTest::mouseClick(run, Qt::LeftButton); QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 3000);
-        auto* second = tabs->currentWidget()->findChild<QTableView*>(); QCOMPARE(second->model()->index(0, 0).data().toString(), QString("NULL"));
+        auto* second = tabs->currentWidget()->findChild<QTableView*>("resultTable"); QVERIFY(second); QCOMPARE(second->model()->index(0, 0).data().toString(), QString("NULL"));
         QCOMPARE(second->model()->index(0, 1).data().toString(), QString("hello"));
         editor->setPlainText("select 1 from orders where id = 1");
         QTest::mouseClick(tabs->currentWidget()->findChild<QToolButton*>("formatQuery"), Qt::LeftButton); QTRY_VERIFY(editor->toPlainText().contains('\n'));
@@ -16920,14 +16934,20 @@ a
         pg.id = "pg-ext";
         pg.name = "PG Extended";
         pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = "127.0.0.1";
+        pg.port = 1;
         pg.database = "app";
         pg.user = "postgres";
+        pg.credentialSource = CredentialSource::Passwordless;
         ConnectionProfile mssql;
         mssql.id = "mssql-ext";
         mssql.name = "SQL Server Extended";
         mssql.driver = DatabaseKind::SQLServer;
+        mssql.host = "127.0.0.1";
+        mssql.port = 1;
         mssql.database = "app";
         mssql.user = "sa";
+        mssql.credentialSource = CredentialSource::Passwordless;
         workspace.connections = {pg, mssql};
         store.saveWorkspace(workspace);
 
@@ -16935,7 +16955,7 @@ a
         window.show();
         auto* navigation = window.findChild<NavigationPane*>();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
-        auto* tabs = window.findChild<QTabWidget*>("workspaceTabs");
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         QVERIFY(navigation && tree && tabs);
 
         const auto checkMenu = [&](const QString& profileId, const CatalogNode& node, const QString& expectedNewLabel) {
@@ -16967,6 +16987,8 @@ a
         };
 
         checkMenu(pg.id, {"scheduledJobs", "计划任务", "app", {}, {}}, "计划任务");
+        window.service_.cancel();
+        QTRY_VERIFY(!window.service_.busy());
         checkMenu(pg.id, {"types", "类型", "app", "public", {}}, "新建类型");
         checkMenu(pg.id, {"extensions", "扩展", "app", {}, {}}, "新建扩展");
         checkMenu(pg.id, {"foreignTables", "外部表", "app", "public", {}}, "新建外部表");

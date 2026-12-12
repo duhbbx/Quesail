@@ -1,0 +1,99 @@
+#pragma once
+
+#include "components.hpp"
+#include "quesail/table_design.hpp"
+#include <QVector>
+
+class QLabel;
+class QPlainTextEdit;
+class QProgressBar;
+class QTabWidget;
+class QTableView;
+class QThread;
+
+class ImportMappingModel;
+class ImportPreviewModel;
+
+class ImportWizardDialog final : public quesail::ui::Dialog {
+    Q_OBJECT
+public:
+    ImportWizardDialog(const quesail::ConnectionProfile &profile,
+                       const quesail::CatalogNode &tableNode,
+                       const quesail::TableDefinition &tableDef,
+                       QWidget *parent = nullptr);
+    ~ImportWizardDialog() override;
+
+    void reject() override;
+
+    bool importedAny() const { return importedRows_ > 0; }
+    qint64 importedRows() const { return importedRows_; }
+    qint64 failedRows() const { return failedRows_; }
+
+private:
+    struct LoadedSourcePreview {
+        bool isXlsx = false;
+        QStringList sheets;
+        int selectedSheet = 0;
+        QChar detectedDelimiter = QLatin1Char(',');
+        QStringList columns;
+        QVector<QVector<QVariant>> rows;
+        int totalRowsEstimate = 0;
+        bool truncated = false;
+        QString error;
+    };
+
+    void chooseFile();
+    void reloadPreview();
+    void applyLoadedPreview(quint64 generation, const LoadedSourcePreview &preview);
+    void updateControls();
+    void startImport();
+    void stopImport();
+    void finishImport(qint64 imported, qint64 failed, const QStringList &errors,
+                      bool cancelled, const QString &fatalError);
+    void appendLogLine(const QString &line);
+
+    quesail::ConnectionProfile profile_;
+    quesail::CatalogNode tableNode_;
+    quesail::TableDefinition tableDef_;
+
+    quesail::ui::TextInput *filePath_ = nullptr;
+    quesail::ui::PushButton *browseButton_ = nullptr;
+    QLabel *sheetLabel_ = nullptr;
+    quesail::ui::Select *sheetSelect_ = nullptr;
+    QLabel *delimiterLabel_ = nullptr;
+    quesail::ui::Select *delimiterSelect_ = nullptr;
+    quesail::ui::CheckBox *firstRowHeader_ = nullptr;
+    quesail::ui::CheckBox *emptyAsNull_ = nullptr;
+    quesail::ui::CheckBox *useTransaction_ = nullptr;
+    quesail::ui::CheckBox *stopOnError_ = nullptr;
+
+    QTabWidget *tabs_ = nullptr;
+    QTableView *mappingView_ = nullptr;
+    QTableView *previewView_ = nullptr;
+    ImportMappingModel *mappingModel_ = nullptr;
+    ImportPreviewModel *previewModel_ = nullptr;
+    quesail::ui::PushButton *autoMapButton_ = nullptr;
+    quesail::ui::PushButton *clearMapButton_ = nullptr;
+    QLabel *summaryLabel_ = nullptr;
+
+    QProgressBar *progressBar_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+    QPlainTextEdit *errorLog_ = nullptr;
+
+    quesail::ui::PushButton *startButton_ = nullptr;
+    quesail::ui::PushButton *stopButton_ = nullptr;
+    quesail::ui::PushButton *closeButton_ = nullptr;
+
+    bool isXlsx_ = false;
+    bool previewLoaded_ = false;
+    bool loadingPreview_ = false;
+    bool importing_ = false;
+    quint64 previewGeneration_ = 0;
+    qint64 importedRows_ = 0;
+    qint64 failedRows_ = 0;
+
+    quesail::Cancellation previewCancel_;
+    quesail::Cancellation importCancel_;
+    QThread *previewThread_ = nullptr;
+    QThread *importThread_ = nullptr;
+};

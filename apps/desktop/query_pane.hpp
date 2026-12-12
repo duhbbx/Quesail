@@ -9,6 +9,10 @@
 #include "quesail/sql.hpp"
 #include "sql_ast_view.hpp"
 #include "estimated_plan_view.hpp"
+#include "chart_view_widget.hpp"
+#include "cell_inspector_drawer.hpp"
+#include "quesail/grid_analytics.hpp"
+#include "quesail/pii_masking.hpp"
 #include "export_paths.hpp"
 #include <QCryptographicHash>
 #include <QApplication>
@@ -51,11 +55,22 @@ class QueryPane : public WorkspacePane {
     quesail::sql::Dialect statementDialect_ = quesail::sql::Dialect::SQLite;
     QWidget *generatedSqlPage_;
     quesail::QueryOutcome analysisOutcome_;
-    bool analysisPending_ = false, astPending_ = false, generatedPending_ = false;
+    bool analysisPending_ = false, astPending_ = false, generatedPending_ = false, chartPending_ = false;
     quesail::DatabaseKind analysisDriver_ = quesail::DatabaseKind::Unknown;
     QHash<QWidget *, quesail::QueryResult> pendingResultGrids_;
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
+    QToolButton *resultInspectorToggle_ = nullptr, *piiMaskToggle_ = nullptr;
     QLabel *resultFilteredRows_;
+    QLabel *selectionSummary_ = nullptr;
+    QLabel *envBadge_ = nullptr;
+    QSplitter *resultBodySplitter_ = nullptr;
+    quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;
+    quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
+    quesail::QueryResult unmaskedPrimaryResult_;
+    bool applyingMask_ = false;
+    void hookGridSelection(QTableView *);
+    void updateSelectionInspector(QTableView *);
+    void updateEnvironmentBadge(quesail::ConnectionEnvironment);
     std::optional<quesail::QueryDataSource> dataSource_;
     CachedQueryRowsEditor* resultEditor_ = nullptr;
     QAbstractItemDelegate* resultReadDelegate_ = nullptr;
@@ -113,6 +128,8 @@ public:
     bool hasQueryPreview() const { return previewing_; }
     void showQueryPreview(const quesail::QueryResult &);
     void discardCachedResults();
+    void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault);
+    void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
     qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }
     bool saveSqlFile(bool saveAs=false);
@@ -152,6 +169,7 @@ public:
     SqlReadOnlyView* generatedSql;
     SqlAstView* astView;
     EstimatedPlanView* planView;
+    ChartViewWidget* chartView = nullptr;
     QToolButton* parseAst;
     bool sessionContextChanged=false;
     QLabel* summary;
@@ -217,6 +235,10 @@ public:
             if (profile.driver != quesail::DatabaseKind::Ssh)
                 connection->addItem(quesail::ui::connectionListIcon(profile.driver), profile.name, profile.id);
         tools->addWidget(connection);
+        envBadge_ = quesail::ui::makeBadgeLabel(QString(), QStringLiteral("default"));
+        envBadge_->setObjectName("queryEnvironmentBadge");
+        envBadge_->hide();
+        tools->addWidget(envBadge_);
         databaseContext=new quesail::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setSearchPlaceholder("搜索数据库…");databaseContext->setNamesCopyable(true);databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new quesail::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setSearchPlaceholder("搜索 Schema…");schemaContext->setNamesCopyable(true);schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
         redisSessionDatabase = new QLabel;
@@ -278,16 +300,36 @@ public:
         resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
         headerLayout->addWidget(resultColumns_);
         headerLayout->addWidget(resultColumnJump_);
+        resultInspectorToggle_ = button("行转列检视", "queryResultInspector", Icon::Columns);
+        resultInspectorToggle_->setCheckable(true);
+        resultInspectorToggle_->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
+        headerLayout->addWidget(resultInspectorToggle_);
+        piiMaskToggle_ = button("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
+        piiMaskToggle_->setCheckable(true);
+        piiMaskToggle_->setVisible(query);
+        piiMaskToggle_->setToolTip("按脱敏规则遮蔽当前结果中的敏感字段展示");
+        headerLayout->addWidget(piiMaskToggle_);
+        selectionSummary_ = new QLabel;
+        selectionSummary_->setObjectName("querySelectionSummary");
+        selectionSummary_->setTextFormat(Qt::PlainText);
+        selectionSummary_->hide();
+        headerLayout->addWidget(selectionSummary_);
         resultSource_ = button("编辑源表", "queryEditSourceTable", Icon::EditTable);
         headerLayout->addWidget(resultSource_);
         resultLayout->addWidget(resultHeader);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
+        resultBodySplitter_ = new QSplitter(Qt::Horizontal);
+        resultBodySplitter_->setObjectName("resultBodySplitter");
+        resultBodySplitter_->setChildrenCollapsible(false);
+        inspectorDrawer_ = new quesail::ui::CellInspectorDrawer;
+        inspectorDrawer_->setObjectName("cellInspectorDrawer");
+        inspectorDrawer_->hide();
         table = new quesail::ui::ObjectGrid; table->setObjectName("resultTable"); model = new ResultModel(table); table->setModel(model);
         prepareResultGrid(table);
         messages = new QueryMessages(*editor);
         messages->statusChanged = [this](const QString& status) { emit statusRequested(status); };
         analysis=new QPlainTextEdit;analysis->setObjectName("queryAnalysis");analysis->setReadOnly(true);analysis->setMaximumBlockCount(400);analysis->setPlaceholderText("运行 SQL 后查看本地方言解析结果。");
-        resultTabs->addTab(table, quesail::ui::quickActionIcon(Icon::Tables, false), "数据"); resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), "消息"); resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false),"SQL 分析");astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false),"语法树");generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false),"规范 SQL");planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false),"执行计划视图");
+        resultTabs->addTab(table, quesail::ui::quickActionIcon(Icon::Tables, false), "数据"); resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), "消息"); resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false),"SQL 分析");astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false),"语法树");generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false),"规范 SQL");planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false),"执行计划视图");chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false),"图表");resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
@@ -296,11 +338,16 @@ public:
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(table), definition ? "结构" : "数据");
             for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(analysis),
-                               static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView)})
+                               static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView),
+                               static_cast<QWidget*>(chartView)})
                 resultTabs->setTabVisible(resultTabs->indexOf(page), false);
             updateResultTabBar();
         }
-        resultLayout->addWidget(resultTabs);
+        resultBodySplitter_->addWidget(resultTabs);
+        resultBodySplitter_->addWidget(inspectorDrawer_);
+        resultBodySplitter_->setStretchFactor(0, 1);
+        resultBodySplitter_->setStretchFactor(1, 0);
+        resultLayout->addWidget(resultBodySplitter_);
         results->setMinimumHeight(180); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
         connectControls();
     }

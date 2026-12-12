@@ -35,7 +35,7 @@ private:
     quesail::DatabaseKind pendingKind_=quesail::DatabaseKind::Unknown;
     QMap<int,quesail::ConnectionProfile> drafts_;
     quesail::ui::TextInput *name_,*host_,*database_,*initialDatabase_,*user_,*password_;
-    quesail::ui::Select *version_,*group_,*oceanBaseMode_,*h2Mode_;
+    quesail::ui::Select *version_,*group_,*environment_=nullptr,*oceanBaseMode_,*h2Mode_;
     quesail::ui::NumberInput* port_;
     quesail::ui::CheckBox *tls_,*readOnly_,*passwordless_;
     quesail::ui::Button *redisUri_, *generalDatabases_, *initialDatabases_;

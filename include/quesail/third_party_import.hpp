@@ -1,0 +1,41 @@
+#pragma once
+
+#include "types.hpp"
+
+#include <QByteArray>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace quesail {
+
+enum class ThirdPartyClientKind { Auto, Navicat, DBeaver, DataGrip, TablePlus };
+enum class ImportConflictPolicy { Skip, Rename, Overwrite };
+
+struct ThirdPartyImportItem {
+    ConnectionProfile profile;
+    QString groupName;
+    QString sourceFormat;
+    QString duplicateOfId;
+    QString warning;
+    bool selected = true;
+};
+
+struct ThirdPartyImportPlan {
+    ThirdPartyClientKind detectedFormat = ThirdPartyClientKind::Auto;
+    QVector<ThirdPartyImportItem> items;
+    QStringList warnings;
+};
+
+QString thirdPartyClientName(ThirdPartyClientKind kind);
+
+ThirdPartyImportPlan parseThirdPartyConnections(const QByteArray &bytes,
+                                                const QString &fileNameHint,
+                                                const WorkspaceProfiles &existing,
+                                                ThirdPartyClientKind forced = ThirdPartyClientKind::Auto);
+
+WorkspaceProfiles applyThirdPartyImport(WorkspaceProfiles current,
+                                          const ThirdPartyImportPlan &plan,
+                                          ImportConflictPolicy policy);
+
+} // namespace quesail

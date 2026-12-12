@@ -1,0 +1,14 @@
+services:
+  quesail-web:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    ports:
+      - "8420:8420"
+    environment:
+      QUESAIL_WEB_TOKEN: "${QUESAIL_WEB_TOKEN}"
+      QUESAIL_DATA_DIR: "/var/lib/quesail"
+    volumes:
+      - ./data:/var/lib/quesail
+    command: ["web", "--bind", "0.0.0.0", "--port", "8420", "--data-dir", "/var/lib/quesail"]
+    restart: unless-stopped

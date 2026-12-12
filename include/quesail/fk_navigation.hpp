@@ -1,0 +1,63 @@
+#pragma once
+
+#include "database_types.hpp"
+#include "table_design.hpp"
+#include <QMetaType>
+#include <QString>
+#include <QVariant>
+#include <QVector>
+#include <tuple>
+
+namespace quesail {
+
+/**
+ * Describes a foreign-key navigation jump from a source table/column cell
+ * to either a referenced parent table (isOutgoing = true) or a referencing child
+ * table (isOutgoing = false).
+ */
+struct FkJumpTarget {
+    QString constraintName;
+    QString sourceTable;
+    QString sourceColumn;
+    QString targetSchema;
+    QString targetTable;
+    QString targetColumn;
+    QString filterSql;
+    bool isOutgoing = true;
+
+    bool operator==(const FkJumpTarget &other) const {
+        return std::tie(constraintName, sourceTable, sourceColumn,
+                        targetSchema, targetTable, targetColumn,
+                        filterSql, isOutgoing) ==
+               std::tie(other.constraintName, other.sourceTable, other.sourceColumn,
+                        other.targetSchema, other.targetTable, other.targetColumn,
+                        other.filterSql, other.isOutgoing);
+    }
+
+    bool operator!=(const FkJumpTarget &other) const { return !(*this == other); }
+};
+
+/**
+ * Inspects tableDef.objects for ForeignKey definitions matching columnName
+ * (case-insensitively) inside obj.columns and builds safe, dialect-quoted
+ * SELECT * FROM ... WHERE <refCol> = <literal> navigation targets.
+ */
+QVector<FkJumpTarget> findOutgoingFkJumps(const TableDefinition &tableDef,
+                                          const QString &columnName,
+                                          const QVariant &cellValue,
+                                          DatabaseKind dialect);
+
+/**
+ * Inspects allTables for child tables referencing targetTableName on columnName
+ * (or the target table's primary key when columnName is empty or omitted by FK
+ * metadata), producing reverse-lookup WHERE predicates (e.g. "col" = 42).
+ */
+QVector<FkJumpTarget> findIncomingFkReferences(const QVector<TableDefinition> &allTables,
+                                               const QString &targetTableName,
+                                               const QString &columnName,
+                                               const QVariant &cellValue,
+                                               DatabaseKind dialect);
+
+} // namespace quesail
+
+Q_DECLARE_METATYPE(quesail::FkJumpTarget)

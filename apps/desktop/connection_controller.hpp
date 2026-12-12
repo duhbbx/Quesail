@@ -35,6 +35,7 @@ public:
     void duplicate(const QString &id);
     void prepareDuplicate(quesail::ConnectionProfile &) const;
     void importConnections();
+    void importThirdPartyConnections();
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
     bool promptPassword(quesail::ConnectionProfile &);

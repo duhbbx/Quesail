@@ -1,17 +1,21 @@
 #include "result_grid.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
+#include "quesail/grid_analytics.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QPointer>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QSet>
 #include <QScrollBar>
 #include <QShortcut>
@@ -20,7 +24,9 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 namespace quesail::ui {
 namespace {
@@ -31,6 +37,221 @@ QString valueText(const QVariant& value){
 }
 QString tsvField(QString value){
     if(value.contains('\t') || value.contains('\n') || value.contains('\r') || value.contains('"')){value.replace('"',"\"\"");return '"'+value+'"';}return value;
+}
+
+QString markdownCellText(QString value) {
+    value.replace(QStringLiteral("\r\n"), QStringLiteral("<br>"));
+    value.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    value.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+    value.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+    return value;
+}
+
+QString sqlIdentifier(QString name) {
+    static const QRegularExpression simple(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    if (simple.match(name).hasMatch())
+        return name;
+    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + name + QLatin1Char('"');
+}
+
+QString sqlLiteral(const QVariant& value) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    const int type = value.userType();
+    if (type == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+    if (type == QMetaType::Int || type == QMetaType::UInt ||
+        type == QMetaType::LongLong || type == QMetaType::ULongLong ||
+        type == QMetaType::Short || type == QMetaType::UShort ||
+        type == QMetaType::SChar || type == QMetaType::UChar)
+        return value.toString();
+    if (type == QMetaType::Double || type == QMetaType::Float) {
+        const double d = value.toDouble();
+        if (std::isfinite(d))
+            return QString::number(d, 'g', 17);
+        return QLatin1Char('\'') + QString::number(d) + QLatin1Char('\'');
+    }
+    if (type == QMetaType::QByteArray)
+        return QStringLiteral("X'") + QString::fromLatin1(value.toByteArray().toHex()) + QLatin1Char('\'');
+    QString text = value.toString();
+    text.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + text + QLatin1Char('\'');
+}
+
+QJsonValue jsonCellValue(const QVariant& value) {
+    if (!value.isValid() || value.isNull())
+        return QJsonValue(QJsonValue::Null);
+    if (value.userType() == QMetaType::QByteArray)
+        return QString::fromLatin1(value.toByteArray().toHex());
+    if ((value.userType() == QMetaType::LongLong &&
+         (value.toLongLong() > 9007199254740991LL || value.toLongLong() < -9007199254740991LL)) ||
+        value.userType() == QMetaType::ULongLong)
+        return value.toString();
+    return QJsonValue::fromVariant(value);
+}
+
+struct SelectionSnapshot {
+    QVector<int> columns;
+    QStringList headers;
+    QVector<QVector<std::optional<QVariant>>> rows;
+};
+
+SelectionSnapshot extractSelection(QTableView* grid, int valueRole) {
+    SelectionSnapshot snapshot;
+    if (!grid || !grid->model() || !grid->selectionModel())
+        return snapshot;
+    qint64 count = 0;
+    for (const auto& range : grid->selectionModel()->selection()) {
+        count += qint64(range.height()) * range.width();
+        if (count > maxCopyCells)
+            throw std::runtime_error("最多复制 10000 个单元格，请缩小选择范围或使用导出。");
+    }
+    auto indexes = grid->selectionModel()->selectedIndexes();
+    if (indexes.isEmpty() && grid->currentIndex().isValid())
+        indexes << grid->currentIndex();
+    indexes.erase(std::remove_if(indexes.begin(), indexes.end(), [grid](const auto& index) {
+        return grid->isColumnHidden(index.column());
+    }), indexes.end());
+    if (indexes.isEmpty())
+        return snapshot;
+    std::sort(indexes.begin(), indexes.end(), [](auto a, auto b) {
+        return a.row() == b.row() ? a.column() < b.column() : a.row() < b.row();
+    });
+    QSet<int> selectedColumns, selectedRows;
+    for (const auto& index : indexes) {
+        selectedColumns.insert(index.column());
+        selectedRows.insert(index.row());
+    }
+    if (qint64(selectedRows.size()) * selectedColumns.size() > maxCopyCells)
+        throw std::runtime_error("不连续选择展开后超过 10000 个单元格，请缩小选择范围或使用导出。");
+
+    snapshot.columns = selectedColumns.values();
+    std::sort(snapshot.columns.begin(), snapshot.columns.end(), [grid](int a, int b) {
+        return grid->horizontalHeader()->visualIndex(a) < grid->horizontalHeader()->visualIndex(b);
+    });
+    snapshot.headers.reserve(snapshot.columns.size());
+    for (int col : snapshot.columns)
+        snapshot.headers << grid->model()->headerData(col, Qt::Horizontal, Qt::UserRole).toString();
+
+    QHash<int, int> colPositions;
+    for (int i = 0; i < snapshot.columns.size(); ++i)
+        colPositions.insert(snapshot.columns.at(i), i);
+
+    int pos = 0;
+    while (pos < indexes.size()) {
+        const int rowNum = indexes.at(pos).row();
+        QVector<std::optional<QVariant>> rowCells(snapshot.columns.size());
+        while (pos < indexes.size() && indexes.at(pos).row() == rowNum) {
+            const auto& idx = indexes.at(pos);
+            const int c = colPositions.value(idx.column(), -1);
+            if (c >= 0)
+                rowCells[c] = idx.data(valueRole);
+            ++pos;
+        }
+        snapshot.rows.push_back(std::move(rowCells));
+    }
+    return snapshot;
+}
+
+enum class CopyAsFormat { Markdown, Json, SqlInsert, InList };
+
+QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
+    const auto snapshot = extractSelection(grid, Qt::UserRole);
+    if (snapshot.columns.isEmpty() || snapshot.rows.isEmpty())
+        return {};
+
+    QString out;
+    auto append = [&](const QString& chunk) {
+        if (out.size() + chunk.size() > maxCopyChars)
+            throw std::runtime_error("复制内容超过 4 MiB，请缩小选择范围或使用导出。");
+        out += chunk;
+    };
+
+    switch (format) {
+    case CopyAsFormat::Markdown: {
+        QStringList heads, seps;
+        heads.reserve(snapshot.headers.size());
+        seps.reserve(snapshot.headers.size());
+        for (const auto& h : snapshot.headers) {
+            heads << markdownCellText(h.isEmpty() ? QStringLiteral("col") : h);
+            seps << QStringLiteral("---");
+        }
+        append(QStringLiteral("| ") + heads.join(QStringLiteral(" | ")) + QStringLiteral(" |\n"));
+        append(QStringLiteral("| ") + seps.join(QStringLiteral(" | ")) + QStringLiteral(" |\n"));
+        for (const auto& row : snapshot.rows) {
+            QStringList cells;
+            cells.reserve(row.size());
+            for (const auto& cell : row)
+                cells << (cell.has_value() ? markdownCellText(valueText(*cell)) : QString());
+            append(QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |\n"));
+        }
+        return out;
+    }
+    case CopyAsFormat::Json: {
+        QJsonArray rows;
+        for (const auto& row : snapshot.rows) {
+            QJsonObject obj;
+            for (int c = 0; c < snapshot.columns.size(); ++c) {
+                if (!row.at(c).has_value())
+                    continue;
+                const QString key = snapshot.headers.at(c).isEmpty()
+                    ? QStringLiteral("col_%1").arg(c + 1)
+                    : snapshot.headers.at(c);
+                obj.insert(key, jsonCellValue(*row.at(c)));
+            }
+            rows.append(obj);
+        }
+        const QString json = QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Indented));
+        if (json.size() > maxCopyChars)
+            throw std::runtime_error("复制内容超过 4 MiB，请缩小选择范围或使用导出。");
+        return json;
+    }
+    case CopyAsFormat::SqlInsert: {
+        QString tableName = grid ? grid->property("quesailTableName").toString().trimmed() : QString();
+        if (tableName.isEmpty())
+            tableName = QStringLiteral("table_name");
+        const QString quotedTable = sqlIdentifier(tableName);
+        QStringList cols;
+        cols.reserve(snapshot.headers.size());
+        for (int c = 0; c < snapshot.headers.size(); ++c) {
+            const QString colName = snapshot.headers.at(c).isEmpty()
+                ? QStringLiteral("col_%1").arg(c + 1)
+                : snapshot.headers.at(c);
+            cols << sqlIdentifier(colName);
+        }
+        const QString prefix = QStringLiteral("INSERT INTO ") + quotedTable + QStringLiteral(" (") +
+                               cols.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (");
+        for (const auto& row : snapshot.rows) {
+            QStringList vals;
+            vals.reserve(row.size());
+            for (const auto& cell : row)
+                vals << (cell.has_value() ? sqlLiteral(*cell) : QStringLiteral("NULL"));
+            append(prefix + vals.join(QStringLiteral(", ")) + QStringLiteral(");\n"));
+        }
+        return out;
+    }
+    case CopyAsFormat::InList: {
+        QStringList items;
+        QSet<QString> seen;
+        for (const auto& row : snapshot.rows) {
+            for (const auto& cell : row) {
+                if (!cell.has_value())
+                    continue;
+                const QString lit = sqlLiteral(*cell);
+                if (!seen.contains(lit)) {
+                    seen.insert(lit);
+                    items << lit;
+                }
+            }
+        }
+        const QString joined = QLatin1Char('(') + items.join(QStringLiteral(", ")) + QLatin1Char(')');
+        if (joined.size() > maxCopyChars)
+            throw std::runtime_error("复制内容超过 4 MiB，请缩小选择范围或使用导出。");
+        return joined;
+    }
+    }
+    return {};
 }
 
 QStringList columnNames(const QAbstractItemModel& model) {
@@ -159,6 +380,15 @@ void copySelection(QTableView* grid,bool headers){
     try{auto text=resultSelectionText(grid,headers);if(!text.isNull())QApplication::clipboard()->setText(text);}
     catch(const std::exception& e){quesail::ui::MessageDialog::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
 }
+void copySelectionAs(QTableView* grid, CopyAsFormat format) {
+    try {
+        const auto text = formatSelectionAs(grid, format);
+        if (!text.isEmpty())
+            QApplication::clipboard()->setText(text);
+    } catch (const std::exception& e) {
+        quesail::ui::MessageDialog::information(grid, "选择范围过大", QString::fromUtf8(e.what()));
+    }
+}
 void inspectCell(QTableView* grid,const QModelIndex& index){
     if(!index.isValid())return;
     const auto value=index.data(Qt::UserRole);const auto name=grid->model()->headerData(index.column(),Qt::Horizontal,Qt::UserRole).toString();
@@ -218,25 +448,19 @@ void editResultColumns(QTableView& grid) { chooseColumns(grid, true); }
 void jumpToResultColumn(QTableView& grid) { chooseColumns(grid, false); }
 
 QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
-    if(!grid || !grid->model() || !grid->selectionModel())return {};
-    qint64 count=0;for(const auto& range:grid->selectionModel()->selection()){count+=qint64(range.height())*range.width();if(count>maxCopyCells)throw std::runtime_error("最多复制 10000 个单元格，请缩小选择范围或使用导出。");}
-    auto indexes=grid->selectionModel()->selectedIndexes();if(indexes.isEmpty() && grid->currentIndex().isValid())indexes<<grid->currentIndex();
-    indexes.erase(std::remove_if(indexes.begin(), indexes.end(), [grid](const auto& index) {
-        return grid->isColumnHidden(index.column());
-    }), indexes.end());
-    if(indexes.isEmpty())return {};
-    std::sort(indexes.begin(),indexes.end(),[](auto a,auto b){return a.row()==b.row()?a.column()<b.column():a.row()<b.row();});
-    QSet<int> selectedColumns,selectedRows;for(auto index:indexes){selectedColumns.insert(index.column());selectedRows.insert(index.row());}
-    if(qint64(selectedRows.size())*selectedColumns.size()>maxCopyCells)throw std::runtime_error("不连续选择展开后超过 10000 个单元格，请缩小选择范围或使用导出。");
-    auto columns=selectedColumns.values();std::sort(columns.begin(),columns.end(),[grid](int a,int b){return grid->horizontalHeader()->visualIndex(a)<grid->horizontalHeader()->visualIndex(b);});QString text="";
+    const auto snapshot = extractSelection(grid, valueRole);
+    if (snapshot.columns.isEmpty() || snapshot.rows.isEmpty())
+        return {};
+    QString text;
     auto append=[&](const QString& value){if(text.size()+value.size()>maxCopyChars)throw std::runtime_error("复制内容超过 4 MiB，请缩小选择范围或使用导出。");text+=value;};
-    if(includeHeaders){bool first=true;for(auto column:columns){if(!first)append("\t");append(tsvField(grid->model()->headerData(column,Qt::Horizontal,Qt::UserRole).toString()));first=false;}append("\n");}
-    int position=0;bool firstRow=true;
-    while(position<indexes.size()){
-        if(!firstRow)append("\n");firstRow=false;const int row=indexes[position].row();bool firstColumn=true;QHash<int,QModelIndex> cells;
-        while(position<indexes.size() && indexes[position].row()==row){cells.insert(indexes[position].column(),indexes[position]);++position;}
-        for(auto column:columns){if(!firstColumn)append("\t");firstColumn=false;
-            if(cells.contains(column))append(tsvField(valueText(cells[column].data(valueRole))));
+    if(includeHeaders){bool first=true;for(const auto& header:snapshot.headers){if(!first)append("\t");append(tsvField(header));first=false;}append("\n");}
+    for (int r = 0; r < snapshot.rows.size(); ++r) {
+        if (r > 0) append("\n");
+        const auto& row = snapshot.rows.at(r);
+        for (int c = 0; c < row.size(); ++c) {
+            if (c > 0) append("\t");
+            if (row.at(c).has_value())
+                append(tsvField(valueText(*row.at(c))));
         }
     }
     return text;
@@ -264,6 +488,31 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             menu.addSeparator();
             addIconAction(menu,Icon::Copy,"复制",grid,[grid] { copySelection(grid,false); })->setShortcut(QKeySequence::Copy);
             addIconAction(menu,Icon::Copy,"复制并包含列名",grid,[grid] { copySelection(grid,true); });
+            auto* copyAs = addIconMenu(menu, Icon::Copy, "复制为");
+            addIconAction(*copyAs, Icon::Copy, "复制为 Markdown", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Markdown); });
+            addIconAction(*copyAs, Icon::Copy, "复制为 JSON", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Json); });
+            addIconAction(*copyAs, Icon::Copy, "复制为 SQL INSERT", grid, [grid] { copySelectionAs(grid, CopyAsFormat::SqlInsert); });
+            addIconAction(*copyAs, Icon::Copy, "复制为 IN 列表", grid, [grid] { copySelectionAs(grid, CopyAsFormat::InList); });
+            auto* quickFilter = addIconMenu(menu, Icon::Filter, "快速筛选 SQL");
+            const auto addFilterOp = [&](const QString& label, quesail::QuickFilterOp op) {
+                addIconAction(*quickFilter, Icon::Filter, label, grid, [grid, index, op] {
+                    if (!grid->model() || !index.isValid())
+                        return;
+                    const QString col = grid->model()->headerData(index.column(), Qt::Horizontal, Qt::UserRole).toString();
+                    const QVariant val = grid->model()->data(index, Qt::UserRole);
+                    const auto dialect = static_cast<quesail::DatabaseKind>(
+                        grid->property("quesailDialect").toInt());
+                    const QString pred = quesail::buildQuickFilterSql(
+                        col.isEmpty() ? QStringLiteral("col") : col, val, op,
+                        dialect == quesail::DatabaseKind::Unknown ? quesail::DatabaseKind::SQLite : dialect);
+                    QApplication::clipboard()->setText(pred);
+                });
+            };
+            addFilterOp("复制 = 条件", quesail::QuickFilterOp::Equals);
+            addFilterOp("复制 != 条件", quesail::QuickFilterOp::NotEquals);
+            addFilterOp("复制 LIKE 条件", quesail::QuickFilterOp::Contains);
+            addFilterOp("复制 IS NULL", quesail::QuickFilterOp::IsNull);
+            addFilterOp("复制 IS NOT NULL", quesail::QuickFilterOp::IsNotNull);
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);
         }

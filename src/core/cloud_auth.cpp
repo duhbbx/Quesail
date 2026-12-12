@@ -1,0 +1,882 @@
+#include "quesail/cloud_auth.hpp"
+
+#include <QDateTime>
+#include <QDeadlineTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QStandardPaths>
+
+#include <cstdio>
+#include <tuple>
+#include <utility>
+
+namespace quesail {
+namespace {
+
+constexpr qint64 kMaxCliOutputBytes = 256 * 1024;
+constexpr int kMinTimeoutMs = 200;
+constexpr int kMaxTimeoutMs = 120000;
+constexpr int kPollSliceMs = 25;
+
+void scrubSensitiveString(QString &s) noexcept {
+    if (!s.isEmpty() && s.isDetached()) {
+        volatile ushort *ptr = reinterpret_cast<volatile ushort *>(s.data());
+        const int len = s.size();
+        for (int i = 0; i < len; ++i)
+            ptr[i] = 0;
+    }
+    s.clear();
+}
+
+void scrubSensitiveBytes(QByteArray &bytes) noexcept {
+    if (!bytes.isEmpty() && bytes.isDetached()) {
+        volatile char *ptr = reinterpret_cast<volatile char *>(bytes.data());
+        const int len = bytes.size();
+        for (int i = 0; i < len; ++i)
+            ptr[i] = '\0';
+    }
+    bytes.clear();
+}
+
+bool hasUnsafeControlChars(const QString &value) {
+    for (const QChar ch : value) {
+        const ushort code = ch.unicode();
+        if (code == 0 || ch == QLatin1Char('\r') || ch == QLatin1Char('\n'))
+            return true;
+    }
+    return false;
+}
+
+bool specHasUnsafeControlChars(const CloudAuthSpec &spec) {
+    return hasUnsafeControlChars(spec.profileName) || hasUnsafeControlChars(spec.region) ||
+           hasUnsafeControlChars(spec.endpointHost) || hasUnsafeControlChars(spec.dbUser) ||
+           hasUnsafeControlChars(spec.tenantId) || hasUnsafeControlChars(spec.resourceScope);
+}
+
+bool refHasUnsafeControlChars(const SecretReference &ref) {
+    return hasUnsafeControlChars(ref.referenceUri) || hasUnsafeControlChars(ref.vaultAddress) ||
+           hasUnsafeControlChars(ref.fieldName);
+}
+
+QString effectiveAzureResourceScope(const CloudAuthSpec &spec) {
+    const QString scope = spec.resourceScope.trimmed();
+    if (!scope.isEmpty())
+        return scope;
+    const QString host = spec.endpointHost.trimmed().toLower();
+    if (host.endsWith(QLatin1String(".database.azure.com")))
+        return QStringLiteral("https://ossrdbms-aad.database.windows.net");
+    if (host.endsWith(QLatin1String(".database.windows.net")))
+        return QStringLiteral("https://database.windows.net/");
+    return {};
+}
+
+QString stripSchemeBody(const QString &uri, const QLatin1String &schemePrefix) {
+    const QString trimmed = uri.trimmed();
+    if (!trimmed.startsWith(schemePrefix, Qt::CaseInsensitive))
+        return {};
+    return trimmed.mid(schemePrefix.size());
+}
+
+void splitPathAndFragment(const QString &body, QString &pathOut, QString &fragmentOut) {
+    const int hashIdx = body.indexOf(QLatin1Char('#'));
+    if (hashIdx >= 0) {
+        pathOut = body.left(hashIdx).trimmed();
+        fragmentOut = body.mid(hashIdx + 1).trimmed();
+    } else {
+        pathOut = body.trimmed();
+        fragmentOut.clear();
+    }
+}
+
+struct ProcessCapture {
+    bool ok = false;
+    bool cancelled = false;
+    bool timedOut = false;
+    int exitCode = -1;
+    QByteArray stdoutBytes;
+    QString error;
+
+    ~ProcessCapture() { scrubSensitiveBytes(stdoutBytes); }
+};
+
+ProcessCapture runSafeCli(const QString &cliName,
+                          const QStringList &args,
+                          const QProcessEnvironment &env,
+                          const Cancellation &cancel,
+                          int timeoutMs) {
+    ProcessCapture capture;
+    if (cancel && cancel->load()) {
+        capture.cancelled = true;
+        capture.error = QStringLiteral("操作已取消。");
+        return capture;
+    }
+
+    const QString executable = QStandardPaths::findExecutable(cliName);
+    if (executable.isEmpty()) {
+        capture.error = QStringLiteral("未在本机 PATH 中找到 %1 CLI 工具，无法执行认证或密钥解析。").arg(cliName);
+        return capture;
+    }
+
+    QProcess process;
+    process.setProcessEnvironment(env);
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.start(executable, args);
+
+    if (!process.waitForStarted(qMin(3000, qMax(kMinTimeoutMs, timeoutMs)))) {
+        capture.error = QStringLiteral("无法启动 %1 CLI 进程: %2").arg(cliName, process.errorString());
+        return capture;
+    }
+
+    QByteArray stderrBytes;
+    const int boundedMs = qBound(kMinTimeoutMs, timeoutMs, kMaxTimeoutMs);
+    QDeadlineTimer deadline(boundedMs);
+    bool outputExceeded = false;
+
+    auto drain = [&]() {
+        capture.stdoutBytes += process.readAllStandardOutput();
+        stderrBytes += process.readAllStandardError();
+        if (capture.stdoutBytes.size() > kMaxCliOutputBytes || stderrBytes.size() > kMaxCliOutputBytes)
+            outputExceeded = true;
+    };
+
+    while (process.state() != QProcess::NotRunning) {
+        if (cancel && cancel->load()) {
+            process.kill();
+            process.waitForFinished(1000);
+            capture.cancelled = true;
+            scrubSensitiveBytes(capture.stdoutBytes);
+            capture.error = QStringLiteral("操作已取消。");
+            return capture;
+        }
+        if (deadline.hasExpired()) {
+            process.kill();
+            process.waitForFinished(1000);
+            capture.timedOut = true;
+            scrubSensitiveBytes(capture.stdoutBytes);
+            char msgBuf[128] = {};
+            std::snprintf(msgBuf, sizeof(msgBuf), "执行超时（超过 %d ms）。", boundedMs);
+            capture.error = QStringLiteral("%1 %2").arg(cliName, QString::fromUtf8(msgBuf));
+            return capture;
+        }
+        const int slice = static_cast<int>(qMin<qint64>(kPollSliceMs, qMax<qint64>(1, deadline.remainingTime())));
+        process.waitForReadyRead(slice);
+        drain();
+        if (outputExceeded) {
+            process.kill();
+            process.waitForFinished(1000);
+            scrubSensitiveBytes(capture.stdoutBytes);
+            capture.error = QStringLiteral("%1 输出超过最大限制 (%2 字节)。").arg(cliName).arg(kMaxCliOutputBytes);
+            return capture;
+        }
+    }
+
+    drain();
+    capture.exitCode = process.exitCode();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        scrubSensitiveBytes(capture.stdoutBytes);
+        const QString errText = QString::fromUtf8(stderrBytes).trimmed();
+        if (!errText.isEmpty()) {
+            capture.error = QStringLiteral("%1 执行失败: %2").arg(cliName, errText.left(512));
+        } else {
+            char codeBuf[64] = {};
+            std::snprintf(codeBuf, sizeof(codeBuf), "退出码 %d", capture.exitCode);
+            capture.error = QStringLiteral("%1 执行失败 (%2)。").arg(cliName, QString::fromUtf8(codeBuf));
+        }
+        return capture;
+    }
+
+    capture.ok = true;
+    return capture;
+}
+
+QString extractBitwardenField(const QJsonObject &item, const QString &fieldName) {
+    const QString target = fieldName.trimmed();
+    const QJsonObject loginObj = item.value(QStringLiteral("login")).toObject();
+    if (target.isEmpty() || target == QLatin1String("password"))
+        return loginObj.value(QStringLiteral("password")).toString();
+    if (target == QLatin1String("username"))
+        return loginObj.value(QStringLiteral("username")).toString();
+    if (target == QLatin1String("notes"))
+        return item.value(QStringLiteral("notes")).toString();
+
+    const QJsonArray fields = item.value(QStringLiteral("fields")).toArray();
+    for (const QJsonValue &entry : fields) {
+        const QJsonObject fieldObj = entry.toObject();
+        if (fieldObj.value(QStringLiteral("name")).toString() == target)
+            return fieldObj.value(QStringLiteral("value")).toString();
+    }
+    return {};
+}
+
+QString extractVaultField(const QJsonObject &root, const QString &fieldName) {
+    const QJsonObject outerData = root.value(QStringLiteral("data")).toObject();
+    const QJsonObject kvData = outerData.contains(QStringLiteral("data")) && outerData.value(QStringLiteral("data")).isObject()
+                                   ? outerData.value(QStringLiteral("data")).toObject()
+                                   : outerData;
+    const QString target = fieldName.trimmed();
+    if (!target.isEmpty())
+        return kvData.value(target).toString();
+    if (kvData.contains(QStringLiteral("password")))
+        return kvData.value(QStringLiteral("password")).toString();
+    if (kvData.contains(QStringLiteral("value")))
+        return kvData.value(QStringLiteral("value")).toString();
+    return {};
+}
+
+} // namespace
+
+bool CloudAuthSpec::operator==(const CloudAuthSpec &other) const {
+    return std::tie(provider, profileName, region, endpointHost, endpointPort, dbUser, tenantId, resourceScope) ==
+           std::tie(other.provider, other.profileName, other.region, other.endpointHost, other.endpointPort,
+                    other.dbUser, other.tenantId, other.resourceScope);
+}
+
+CloudAuthToken::CloudAuthToken(CloudAuthToken &&other) noexcept
+    : username(std::move(other.username)),
+      secretToken(std::move(other.secretToken)),
+      expiresAtEpochSec(other.expiresAtEpochSec),
+      providerSummary(std::move(other.providerSummary)),
+      error(std::move(other.error)) {
+    other.expiresAtEpochSec = 0;
+    other.scrub();
+}
+
+CloudAuthToken &CloudAuthToken::operator=(CloudAuthToken &&other) noexcept {
+    if (this != &other) {
+        scrub();
+        username = std::move(other.username);
+        secretToken = std::move(other.secretToken);
+        expiresAtEpochSec = other.expiresAtEpochSec;
+        providerSummary = std::move(other.providerSummary);
+        error = std::move(other.error);
+        other.expiresAtEpochSec = 0;
+        other.scrub();
+    }
+    return *this;
+}
+
+CloudAuthToken::~CloudAuthToken() {
+    scrub();
+}
+
+void CloudAuthToken::scrub() noexcept {
+    scrubSensitiveString(secretToken);
+}
+
+bool SecretReference::operator==(const SecretReference &other) const {
+    return std::tie(kind, referenceUri, vaultAddress, fieldName) ==
+           std::tie(other.kind, other.referenceUri, other.vaultAddress, other.fieldName);
+}
+
+SecretResolutionResult::SecretResolutionResult(SecretResolutionResult &&other) noexcept
+    : ok(other.ok),
+      value(std::move(other.value)),
+      error(std::move(other.error)),
+      sourceLabel(std::move(other.sourceLabel)) {
+    other.ok = false;
+    other.scrub();
+}
+
+SecretResolutionResult &SecretResolutionResult::operator=(SecretResolutionResult &&other) noexcept {
+    if (this != &other) {
+        scrub();
+        ok = other.ok;
+        value = std::move(other.value);
+        error = std::move(other.error);
+        sourceLabel = std::move(other.sourceLabel);
+        other.ok = false;
+        other.scrub();
+    }
+    return *this;
+}
+
+SecretResolutionResult::~SecretResolutionResult() {
+    scrub();
+}
+
+void SecretResolutionResult::scrub() noexcept {
+    scrubSensitiveString(value);
+}
+
+QString cloudAuthProviderKey(CloudAuthProvider provider) {
+    switch (provider) {
+    case CloudAuthProvider::None: return QStringLiteral("none");
+    case CloudAuthProvider::AwsIamRds: return QStringLiteral("aws-iam-rds");
+    case CloudAuthProvider::AwsSso: return QStringLiteral("aws-sso");
+    case CloudAuthProvider::AzureEntraId: return QStringLiteral("azure-entra-id");
+    case CloudAuthProvider::GcpAdcOAuth2: return QStringLiteral("gcp-adc-oauth2");
+    case CloudAuthProvider::KerberosGssapi: return QStringLiteral("kerberos-gssapi");
+    }
+    return QStringLiteral("none");
+}
+
+CloudAuthProvider cloudAuthProviderFromKey(const QString &key) {
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("aws-iam-rds") || k == QLatin1String("aws_iam_rds") || k == QLatin1String("aws-iam"))
+        return CloudAuthProvider::AwsIamRds;
+    if (k == QLatin1String("aws-sso") || k == QLatin1String("aws_sso"))
+        return CloudAuthProvider::AwsSso;
+    if (k == QLatin1String("azure-entra-id") || k == QLatin1String("azure_entra_id") || k == QLatin1String("azure"))
+        return CloudAuthProvider::AzureEntraId;
+    if (k == QLatin1String("gcp-adc-oauth2") || k == QLatin1String("gcp_adc_oauth2") || k == QLatin1String("gcp"))
+        return CloudAuthProvider::GcpAdcOAuth2;
+    if (k == QLatin1String("kerberos-gssapi") || k == QLatin1String("kerberos_gssapi") || k == QLatin1String("kerberos"))
+        return CloudAuthProvider::KerberosGssapi;
+    return CloudAuthProvider::None;
+}
+
+QString cloudAuthProviderLabel(CloudAuthProvider provider) {
+    switch (provider) {
+    case CloudAuthProvider::None: return QStringLiteral("不使用云原生认证");
+    case CloudAuthProvider::AwsIamRds: return QStringLiteral("AWS IAM RDS 临时令牌");
+    case CloudAuthProvider::AwsSso: return QStringLiteral("AWS IAM Identity Center (SSO)");
+    case CloudAuthProvider::AzureEntraId: return QStringLiteral("Azure Entra ID (AAD)");
+    case CloudAuthProvider::GcpAdcOAuth2: return QStringLiteral("GCP ADC OAuth2 令牌");
+    case CloudAuthProvider::KerberosGssapi: return QStringLiteral("Kerberos / GSSAPI");
+    }
+    return QStringLiteral("不使用云原生认证");
+}
+
+QString secretManagerKindKey(SecretManagerKind kind) {
+    switch (kind) {
+    case SecretManagerKind::None: return QStringLiteral("none");
+    case SecretManagerKind::HashiCorpVault: return QStringLiteral("hashicorp-vault");
+    case SecretManagerKind::OnePasswordCli: return QStringLiteral("1password-cli");
+    case SecretManagerKind::BitwardenCli: return QStringLiteral("bitwarden-cli");
+    }
+    return QStringLiteral("none");
+}
+
+SecretManagerKind secretManagerKindFromKey(const QString &key) {
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("hashicorp-vault") || k == QLatin1String("hashicorp_vault") || k == QLatin1String("vault"))
+        return SecretManagerKind::HashiCorpVault;
+    if (k == QLatin1String("1password-cli") || k == QLatin1String("1password_cli") || k == QLatin1String("op") ||
+        k == QLatin1String("1password"))
+        return SecretManagerKind::OnePasswordCli;
+    if (k == QLatin1String("bitwarden-cli") || k == QLatin1String("bitwarden_cli") || k == QLatin1String("bw") ||
+        k == QLatin1String("bitwarden"))
+        return SecretManagerKind::BitwardenCli;
+    return SecretManagerKind::None;
+}
+
+QString secretManagerKindLabel(SecretManagerKind kind) {
+    switch (kind) {
+    case SecretManagerKind::None: return QStringLiteral("不使用外部密钥管理");
+    case SecretManagerKind::HashiCorpVault: return QStringLiteral("HashiCorp Vault");
+    case SecretManagerKind::OnePasswordCli: return QStringLiteral("1Password CLI (op)");
+    case SecretManagerKind::BitwardenCli: return QStringLiteral("Bitwarden CLI (bw)");
+    }
+    return QStringLiteral("不使用外部密钥管理");
+}
+
+QJsonObject cloudAuthSpecToJson(const CloudAuthSpec &spec) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("provider"), cloudAuthProviderKey(spec.provider));
+    obj.insert(QStringLiteral("profileName"), spec.profileName.trimmed());
+    obj.insert(QStringLiteral("region"), spec.region.trimmed());
+    obj.insert(QStringLiteral("endpointHost"), spec.endpointHost.trimmed());
+    obj.insert(QStringLiteral("endpointPort"), spec.endpointPort);
+    obj.insert(QStringLiteral("dbUser"), spec.dbUser.trimmed());
+    obj.insert(QStringLiteral("tenantId"), spec.tenantId.trimmed());
+    obj.insert(QStringLiteral("resourceScope"), spec.resourceScope.trimmed());
+    return obj;
+}
+
+CloudAuthSpec cloudAuthSpecFromJson(const QJsonObject &obj) {
+    CloudAuthSpec spec;
+    spec.provider = cloudAuthProviderFromKey(obj.value(QStringLiteral("provider")).toString());
+    spec.profileName = obj.value(QStringLiteral("profileName")).toString().trimmed();
+    spec.region = obj.value(QStringLiteral("region")).toString().trimmed();
+    spec.endpointHost = obj.value(QStringLiteral("endpointHost")).toString().trimmed();
+    spec.endpointPort = obj.value(QStringLiteral("endpointPort")).toInt(0);
+    spec.dbUser = obj.value(QStringLiteral("dbUser")).toString().trimmed();
+    spec.tenantId = obj.value(QStringLiteral("tenantId")).toString().trimmed();
+    spec.resourceScope = obj.value(QStringLiteral("resourceScope")).toString().trimmed();
+    return spec;
+}
+
+QJsonObject secretReferenceToJson(const SecretReference &ref) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("kind"), secretManagerKindKey(ref.kind));
+    obj.insert(QStringLiteral("referenceUri"), ref.referenceUri.trimmed());
+    obj.insert(QStringLiteral("vaultAddress"), ref.vaultAddress.trimmed());
+    obj.insert(QStringLiteral("fieldName"), ref.fieldName.trimmed());
+    return obj;
+}
+
+SecretReference secretReferenceFromJson(const QJsonObject &obj) {
+    SecretReference ref;
+    ref.kind = secretManagerKindFromKey(obj.value(QStringLiteral("kind")).toString());
+    ref.referenceUri = obj.value(QStringLiteral("referenceUri")).toString().trimmed();
+    ref.vaultAddress = obj.value(QStringLiteral("vaultAddress")).toString().trimmed();
+    ref.fieldName = obj.value(QStringLiteral("fieldName")).toString().trimmed();
+    return ref;
+}
+
+SecretReference parseSecretReferenceUri(const QString &uri) {
+    SecretReference ref;
+    const QString trimmed = uri.trimmed();
+    if (trimmed.isEmpty())
+        return ref;
+
+    ref.referenceUri = trimmed;
+    if (trimmed.startsWith(QLatin1String("op://"), Qt::CaseInsensitive)) {
+        ref.kind = SecretManagerKind::OnePasswordCli;
+        const QString body = stripSchemeBody(trimmed, QLatin1String("op://"));
+        const QStringList segments = body.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (segments.size() >= 3)
+            ref.fieldName = segments.last().trimmed();
+        return ref;
+    }
+
+    if (trimmed.startsWith(QLatin1String("vault://"), Qt::CaseInsensitive)) {
+        ref.kind = SecretManagerKind::HashiCorpVault;
+        const QString body = stripSchemeBody(trimmed, QLatin1String("vault://"));
+        QString secretPath;
+        splitPathAndFragment(body, secretPath, ref.fieldName);
+        return ref;
+    }
+
+    if (trimmed.startsWith(QLatin1String("bw://"), Qt::CaseInsensitive)) {
+        ref.kind = SecretManagerKind::BitwardenCli;
+        const QString body = stripSchemeBody(trimmed, QLatin1String("bw://"));
+        QString itemId;
+        splitPathAndFragment(body, itemId, ref.fieldName);
+        return ref;
+    }
+
+    ref.kind = SecretManagerKind::None;
+    return ref;
+}
+
+QStringList buildAwsRdsTokenArgs(const CloudAuthSpec &spec) {
+    if (specHasUnsafeControlChars(spec))
+        return {};
+    QStringList args{QStringLiteral("rds"), QStringLiteral("generate-db-auth-token")};
+    if (!spec.endpointHost.trimmed().isEmpty())
+        args << QStringLiteral("--hostname") << spec.endpointHost.trimmed();
+    if (spec.endpointPort > 0)
+        args << QStringLiteral("--port") << QString::number(spec.endpointPort);
+    if (!spec.region.trimmed().isEmpty())
+        args << QStringLiteral("--region") << spec.region.trimmed();
+    if (!spec.dbUser.trimmed().isEmpty())
+        args << QStringLiteral("--username") << spec.dbUser.trimmed();
+    if (!spec.profileName.trimmed().isEmpty())
+        args << QStringLiteral("--profile") << spec.profileName.trimmed();
+    return args;
+}
+
+QStringList buildAzureTokenArgs(const CloudAuthSpec &spec) {
+    if (specHasUnsafeControlChars(spec))
+        return {};
+    QStringList args{QStringLiteral("account"), QStringLiteral("get-access-token"),
+                     QStringLiteral("--output"), QStringLiteral("json")};
+    const QString scope = effectiveAzureResourceScope(spec);
+    if (!scope.isEmpty())
+        args << QStringLiteral("--resource") << scope;
+    if (!spec.tenantId.trimmed().isEmpty())
+        args << QStringLiteral("--tenant") << spec.tenantId.trimmed();
+    return args;
+}
+
+QStringList buildGcpAdcTokenArgs(const CloudAuthSpec &spec) {
+    if (specHasUnsafeControlChars(spec))
+        return {};
+    QStringList args{QStringLiteral("auth"), QStringLiteral("application-default"),
+                     QStringLiteral("print-access-token")};
+    if (!spec.resourceScope.trimmed().isEmpty())
+        args << QStringLiteral("--scopes") << spec.resourceScope.trimmed();
+    if (!spec.profileName.trimmed().isEmpty())
+        args << QStringLiteral("--impersonate-service-account") << spec.profileName.trimmed();
+    return args;
+}
+
+QStringList buildOnePasswordArgs(const SecretReference &ref) {
+    if (refHasUnsafeControlChars(ref))
+        return {};
+    const QString body = stripSchemeBody(ref.referenceUri, QLatin1String("op://"));
+    if (body.isEmpty())
+        return {};
+    QString effectiveUri = ref.referenceUri.trimmed();
+    const QStringList segments = body.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segments.size() == 2 && !ref.fieldName.trimmed().isEmpty()) {
+        if (!effectiveUri.endsWith(QLatin1Char('/')))
+            effectiveUri.append(QLatin1Char('/'));
+        effectiveUri.append(ref.fieldName.trimmed());
+    }
+    QStringList args{QStringLiteral("read"), QStringLiteral("--no-newline")};
+    if (!ref.vaultAddress.trimmed().isEmpty())
+        args << QStringLiteral("--account") << ref.vaultAddress.trimmed();
+    args << effectiveUri;
+    return args;
+}
+
+QStringList buildBitwardenArgs(const SecretReference &ref) {
+    if (refHasUnsafeControlChars(ref))
+        return {};
+    const QString body = stripSchemeBody(ref.referenceUri, QLatin1String("bw://"));
+    if (body.isEmpty())
+        return {};
+    QString itemId;
+    QString uriField;
+    splitPathAndFragment(body, itemId, uriField);
+    if (itemId.isEmpty() || itemId.startsWith(QLatin1Char('-')))
+        return {};
+
+    const QString field = !ref.fieldName.trimmed().isEmpty() ? ref.fieldName.trimmed() : uriField;
+    if (field.isEmpty() || field == QLatin1String("password"))
+        return {QStringLiteral("get"), QStringLiteral("password"), itemId};
+    if (field == QLatin1String("username"))
+        return {QStringLiteral("get"), QStringLiteral("username"), itemId};
+    return {QStringLiteral("get"), QStringLiteral("item"), itemId};
+}
+
+QStringList buildVaultArgs(const SecretReference &ref) {
+    if (refHasUnsafeControlChars(ref))
+        return {};
+    const QString body = stripSchemeBody(ref.referenceUri, QLatin1String("vault://"));
+    if (body.isEmpty())
+        return {};
+    QString secretPath;
+    QString uriField;
+    splitPathAndFragment(body, secretPath, uriField);
+    if (secretPath.isEmpty() || secretPath.startsWith(QLatin1Char('-')))
+        return {};
+
+    const QString field = !ref.fieldName.trimmed().isEmpty() ? ref.fieldName.trimmed() : uriField;
+    QStringList args{QStringLiteral("kv"), QStringLiteral("get")};
+    if (!ref.vaultAddress.trimmed().isEmpty())
+        args << QStringLiteral("-address=%1").arg(ref.vaultAddress.trimmed());
+    if (!field.isEmpty())
+        args << QStringLiteral("-field=%1").arg(field);
+    else
+        args << QStringLiteral("-format=json");
+    args << secretPath;
+    return args;
+}
+
+CloudAuthToken resolveCloudAuthToken(const CloudAuthSpec &spec, const Cancellation &cancel, int timeoutMs) {
+    CloudAuthToken token;
+    if (cancel && cancel->load()) {
+        token.error = QStringLiteral("云认证已取消。");
+        return token;
+    }
+
+    if (specHasUnsafeControlChars(spec)) {
+        token.error = QStringLiteral("云认证参数包含非法控制字符，已拒绝执行。");
+        return token;
+    }
+
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+
+    switch (spec.provider) {
+    case CloudAuthProvider::None:
+        token.error = QStringLiteral("未配置云原生认证提供方。");
+        return token;
+
+    case CloudAuthProvider::AwsIamRds: {
+        if (spec.endpointHost.trimmed().isEmpty()) {
+            token.error = QStringLiteral("AWS IAM RDS 认证需要填写目标主机地址 (endpointHost)。");
+            return token;
+        }
+        if (spec.region.trimmed().isEmpty()) {
+            token.error = QStringLiteral("AWS IAM RDS 认证需要填写 AWS 区域 (region)。");
+            return token;
+        }
+        if (spec.dbUser.trimmed().isEmpty()) {
+            token.error = QStringLiteral("AWS IAM RDS 认证需要填写数据库用户名 (dbUser)。");
+            return token;
+        }
+        const QStringList args = buildAwsRdsTokenArgs(spec);
+        if (args.isEmpty()) {
+            token.error = QStringLiteral("AWS IAM RDS 参数无效，无法构建 CLI 命令。");
+            return token;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("aws"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            token.error = cap.error;
+            return token;
+        }
+        token.secretToken = QString::fromUtf8(cap.stdoutBytes).trimmed();
+        scrubSensitiveBytes(cap.stdoutBytes);
+        if (token.secretToken.isEmpty()) {
+            token.error = QStringLiteral("aws rds generate-db-auth-token 返回了空令牌。");
+            return token;
+        }
+        token.username = spec.dbUser.trimmed();
+        constexpr int kAwsRdsTokenTtlSec = 900;
+        token.expiresAtEpochSec = nowSec + kAwsRdsTokenTtlSec;
+        char summaryBuf[128] = {};
+        std::snprintf(summaryBuf, sizeof(summaryBuf), "AWS IAM RDS 临时令牌 (%d 秒有效期)", kAwsRdsTokenTtlSec);
+        token.providerSummary = QString::fromUtf8(summaryBuf);
+        return token;
+    }
+
+    case CloudAuthProvider::AwsSso: {
+        if (spec.profileName.trimmed().isEmpty()) {
+            token.error = QStringLiteral("AWS SSO 认证需要填写 AWS Profile 名称。");
+            return token;
+        }
+        if (!spec.endpointHost.trimmed().isEmpty() && !spec.region.trimmed().isEmpty() &&
+            !spec.dbUser.trimmed().isEmpty()) {
+            const QStringList args = buildAwsRdsTokenArgs(spec);
+            ProcessCapture cap = runSafeCli(QStringLiteral("aws"), args, env, cancel, timeoutMs);
+            if (!cap.ok) {
+                token.error = cap.error;
+                return token;
+            }
+            token.secretToken = QString::fromUtf8(cap.stdoutBytes).trimmed();
+            scrubSensitiveBytes(cap.stdoutBytes);
+            if (token.secretToken.isEmpty()) {
+                token.error = QStringLiteral("AWS SSO 未能生成数据库认证令牌。");
+                return token;
+            }
+            token.username = spec.dbUser.trimmed();
+            token.expiresAtEpochSec = nowSec + 900;
+            token.providerSummary = QStringLiteral("AWS SSO -> IAM RDS 临时令牌");
+            return token;
+        }
+
+        const QStringList args{QStringLiteral("configure"), QStringLiteral("export-credentials"),
+                               QStringLiteral("--profile"), spec.profileName.trimmed(),
+                               QStringLiteral("--format"), QStringLiteral("process")};
+        ProcessCapture cap = runSafeCli(QStringLiteral("aws"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            token.error = cap.error;
+            return token;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(cap.stdoutBytes).object();
+        scrubSensitiveBytes(cap.stdoutBytes);
+        token.secretToken = obj.value(QStringLiteral("SessionToken")).toString();
+        if (token.secretToken.isEmpty())
+            token.secretToken = obj.value(QStringLiteral("SecretAccessKey")).toString();
+        if (token.secretToken.isEmpty()) {
+            token.error = QStringLiteral("AWS SSO 凭据导出结果中缺少 SessionToken。");
+            return token;
+        }
+        token.username = !spec.dbUser.trimmed().isEmpty() ? spec.dbUser.trimmed() : spec.profileName.trimmed();
+        const QString expIso = obj.value(QStringLiteral("Expiration")).toString();
+        const QDateTime expDt = QDateTime::fromString(expIso, Qt::ISODate);
+        token.expiresAtEpochSec = expDt.isValid() ? expDt.toSecsSinceEpoch() : (nowSec + 3600);
+        token.providerSummary = QStringLiteral("AWS IAM Identity Center (SSO)");
+        return token;
+    }
+
+    case CloudAuthProvider::AzureEntraId: {
+        const QString scope = effectiveAzureResourceScope(spec);
+        if (scope.isEmpty()) {
+            token.error = QStringLiteral("Azure Entra ID 认证需要填写 Resource Scope 或目标主机地址。");
+            return token;
+        }
+        const QStringList args = buildAzureTokenArgs(spec);
+        if (args.isEmpty()) {
+            token.error = QStringLiteral("Azure Entra ID 参数无效，无法构建 CLI 命令。");
+            return token;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("az"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            token.error = cap.error;
+            return token;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(cap.stdoutBytes).object();
+        scrubSensitiveBytes(cap.stdoutBytes);
+        token.secretToken = obj.value(QStringLiteral("accessToken")).toString();
+        if (token.secretToken.isEmpty()) {
+            token.error = QStringLiteral("az account get-access-token 未返回 accessToken。");
+            return token;
+        }
+        token.username = spec.dbUser.trimmed();
+        const qint64 expiresOn = obj.value(QStringLiteral("expires_on")).toVariant().toLongLong();
+        if (expiresOn > 0) {
+            token.expiresAtEpochSec = expiresOn;
+        } else {
+            const QDateTime expDt = QDateTime::fromString(obj.value(QStringLiteral("expiresOn")).toString(), Qt::ISODate);
+            token.expiresAtEpochSec = expDt.isValid() ? expDt.toSecsSinceEpoch() : (nowSec + 3600);
+        }
+        token.providerSummary = QStringLiteral("Azure Entra ID OAuth2 令牌");
+        return token;
+    }
+
+    case CloudAuthProvider::GcpAdcOAuth2: {
+        const QStringList args = buildGcpAdcTokenArgs(spec);
+        if (args.isEmpty()) {
+            token.error = QStringLiteral("GCP ADC 参数无效，无法构建 CLI 命令。");
+            return token;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("gcloud"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            token.error = cap.error;
+            return token;
+        }
+        token.secretToken = QString::fromUtf8(cap.stdoutBytes).trimmed();
+        scrubSensitiveBytes(cap.stdoutBytes);
+        if (token.secretToken.isEmpty()) {
+            token.error = QStringLiteral("gcloud ADC 未返回有效 OAuth2 访问令牌。");
+            return token;
+        }
+        token.username = spec.dbUser.trimmed();
+        token.expiresAtEpochSec = nowSec + 3600;
+        token.providerSummary = QStringLiteral("GCP Application Default Credentials OAuth2");
+        return token;
+    }
+
+    case CloudAuthProvider::KerberosGssapi: {
+        if (spec.profileName.trimmed().isEmpty() && spec.endpointHost.trimmed().isEmpty()) {
+            token.error = QStringLiteral("Kerberos / GSSAPI 认证需要填写主体名称 (Profile/Principal) 或目标主机地址。");
+            return token;
+        }
+        const QStringList args{QStringLiteral("-s")};
+        ProcessCapture cap = runSafeCli(QStringLiteral("klist"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            token.error = cap.error;
+            return token;
+        }
+        scrubSensitiveBytes(cap.stdoutBytes);
+        token.username = !spec.dbUser.trimmed().isEmpty() ? spec.dbUser.trimmed() : spec.profileName.trimmed();
+        token.expiresAtEpochSec = nowSec + 3600;
+        token.providerSummary = QStringLiteral("Kerberos / GSSAPI 票据已就绪");
+        return token;
+    }
+    }
+
+    token.error = QStringLiteral("不支持的云认证提供方。");
+    return token;
+}
+
+SecretResolutionResult resolveExternalSecret(const SecretReference &ref, const Cancellation &cancel, int timeoutMs) {
+    SecretResolutionResult result;
+    if (cancel && cancel->load()) {
+        result.error = QStringLiteral("外部密钥解析已取消。");
+        return result;
+    }
+
+    if (refHasUnsafeControlChars(ref)) {
+        result.error = QStringLiteral("外部密钥引用包含非法控制字符，已拒绝执行。");
+        return result;
+    }
+
+    SecretReference effective = ref;
+    if (effective.kind == SecretManagerKind::None && !effective.referenceUri.trimmed().isEmpty()) {
+        const SecretReference parsed = parseSecretReferenceUri(effective.referenceUri);
+        effective.kind = parsed.kind;
+        if (effective.fieldName.trimmed().isEmpty())
+            effective.fieldName = parsed.fieldName;
+    }
+
+    if (effective.kind == SecretManagerKind::None) {
+        result.error = QStringLiteral("未配置有效的外部密钥管理器类型或参考 URI。");
+        return result;
+    }
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+
+    switch (effective.kind) {
+    case SecretManagerKind::None:
+        result.error = QStringLiteral("未配置外部密钥管理器。");
+        return result;
+
+    case SecretManagerKind::OnePasswordCli: {
+        const QStringList args = buildOnePasswordArgs(effective);
+        if (args.isEmpty()) {
+            result.error = QStringLiteral("1Password CLI 引用 URI 格式无效，应为 op://vault/item/field。");
+            return result;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("op"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            result.error = cap.error;
+            return result;
+        }
+        result.value = QString::fromUtf8(cap.stdoutBytes);
+        while (result.value.endsWith(QLatin1Char('\n')) || result.value.endsWith(QLatin1Char('\r')))
+            result.value.chop(1);
+        scrubSensitiveBytes(cap.stdoutBytes);
+        if (result.value.isEmpty()) {
+            result.error = QStringLiteral("1Password CLI 返回了空密钥值。");
+            return result;
+        }
+        result.ok = true;
+        result.sourceLabel = secretManagerKindLabel(SecretManagerKind::OnePasswordCli);
+        return result;
+    }
+
+    case SecretManagerKind::BitwardenCli: {
+        const QStringList args = buildBitwardenArgs(effective);
+        if (args.isEmpty()) {
+            result.error = QStringLiteral("Bitwarden CLI 引用 URI 格式无效，应为 bw://item-id#field。");
+            return result;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("bw"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            result.error = cap.error;
+            return result;
+        }
+        if (args.size() >= 2 && args.at(1) == QLatin1String("item")) {
+            const QJsonObject item = QJsonDocument::fromJson(cap.stdoutBytes).object();
+            scrubSensitiveBytes(cap.stdoutBytes);
+            QString path;
+            QString uriField;
+            splitPathAndFragment(stripSchemeBody(effective.referenceUri, QLatin1String("bw://")), path, uriField);
+            const QString field = !effective.fieldName.trimmed().isEmpty() ? effective.fieldName.trimmed() : uriField;
+            result.value = extractBitwardenField(item, field);
+        } else {
+            result.value = QString::fromUtf8(cap.stdoutBytes);
+            while (result.value.endsWith(QLatin1Char('\n')) || result.value.endsWith(QLatin1Char('\r')))
+                result.value.chop(1);
+            scrubSensitiveBytes(cap.stdoutBytes);
+        }
+        if (result.value.isEmpty()) {
+            result.error = QStringLiteral("Bitwarden CLI 未返回对应字段的密钥值。");
+            return result;
+        }
+        result.ok = true;
+        result.sourceLabel = secretManagerKindLabel(SecretManagerKind::BitwardenCli);
+        return result;
+    }
+
+    case SecretManagerKind::HashiCorpVault: {
+        const QStringList args = buildVaultArgs(effective);
+        if (args.isEmpty()) {
+            result.error = QStringLiteral("HashiCorp Vault 引用 URI 格式无效，应为 vault://kv/data/path#field。");
+            return result;
+        }
+        if (!effective.vaultAddress.trimmed().isEmpty())
+            env.insert(QStringLiteral("VAULT_ADDR"), effective.vaultAddress.trimmed());
+        ProcessCapture cap = runSafeCli(QStringLiteral("vault"), args, env, cancel, timeoutMs);
+        if (!cap.ok) {
+            result.error = cap.error;
+            return result;
+        }
+        QString path;
+        QString uriField;
+        splitPathAndFragment(stripSchemeBody(effective.referenceUri, QLatin1String("vault://")), path, uriField);
+        const QString field = !effective.fieldName.trimmed().isEmpty() ? effective.fieldName.trimmed() : uriField;
+        if (!field.isEmpty()) {
+            result.value = QString::fromUtf8(cap.stdoutBytes);
+            while (result.value.endsWith(QLatin1Char('\n')) || result.value.endsWith(QLatin1Char('\r')))
+                result.value.chop(1);
+            scrubSensitiveBytes(cap.stdoutBytes);
+        } else {
+            const QJsonObject root = QJsonDocument::fromJson(cap.stdoutBytes).object();
+            scrubSensitiveBytes(cap.stdoutBytes);
+            result.value = extractVaultField(root, field);
+        }
+        if (result.value.isEmpty()) {
+            result.error = QStringLiteral("HashiCorp Vault 未返回对应字段的密钥值。");
+            return result;
+        }
+        result.ok = true;
+        result.sourceLabel = secretManagerKindLabel(SecretManagerKind::HashiCorpVault);
+        return result;
+    }
+    }
+
+    result.error = QStringLiteral("不支持的外部密钥管理器类型。");
+    return result;
+}
+
+} // namespace quesail
