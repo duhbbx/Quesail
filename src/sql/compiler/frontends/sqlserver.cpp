@@ -7,6 +7,45 @@
 #include <algorithm>
 #include <set>
 namespace quesail::sql::compiler {
+Statement SQLServerParser::triggerModeStatement() {
+  Statement statement;
+  statement.kind = StatementKind::Alter;
+  auto &mode = statement.sqlServerTriggerMode.emplace();
+  mode.enabled = eat("ENABLE");
+  if (!mode.enabled) expect("DISABLE");
+  expect("TRIGGER");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ALL"};
+  if (!eat("ALL")) {
+    do {
+      syntaxNode();
+      auto name = qualifiedName();
+      if (name.size() > 2) fail("a trigger allows at most one schema qualifier");
+      mode.names.push_back(std::move(name));
+    } while (eat(","));
+  }
+  expect("ON");
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"DATABASE"};
+    if (context_.options.sqlServerAtLeast(10)) nameCompletionProbe_->keywords.emplace_back("ALL SERVER");
+  }
+  if (eat("DATABASE")) {
+    mode.scope = SqlServerTriggerScope::Database;
+  } else if (at("ALL")) {
+    if (!context_.options.sqlServerAtLeast(10))
+      fail("trigger control on ALL SERVER requires SQL Server 2008 or later", DiagnosticCode::UnsupportedVersion);
+    take();
+    expect("SERVER");
+    mode.scope = SqlServerTriggerScope::Server;
+  } else {
+    mode.relation = referencedName(NameCompletionKind::Relation);
+    if (mode.relation.size() > 3) fail("trigger target accepts at most three name parts");
+  }
+  if (mode.scope != SqlServerTriggerScope::Relation &&
+      std::any_of(mode.names.begin(), mode.names.end(), [](const auto &name) { return name.size() != 1; }))
+    fail("database and server triggers are not schema-qualified", DiagnosticCode::InvalidQueryShape);
+  return statement;
+}
+
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
   const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
                                   [&](const auto &entry) { return entry.option == option; });
@@ -759,34 +798,60 @@ Parser::DmlGrammar SQLServerParser::dmlGrammar() const {
   return g;
 }
 void SQLServerParser::selectPrefix(SelectStatement &s) {
-  if (!eat("TOP"))
-    return;
-  bool parenthesized = eat("(");
-  if (!parenthesized && current().kind != TokenKind::Number)
-    fail("nonconstant TOP requires parentheses");
+  if (at("TOP")) s.limit = sqlServerTopLimit(true);
+}
+void SQLServerParser::dmlTop(Statement &statement) {
+  if (context_.options.extension != SqlExtension::None) return Parser::dmlTop(statement);
+  if (at("TOP")) statement.limit = sqlServerTopLimit(false);
+}
+RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
+  expect("TOP");
+  const bool parenthesized = eat("(");
+  if (!parenthesized && (!select || current().kind != TokenKind::Number))
+    fail("TOP requires parentheses for this expression or statement");
   // A bare TOP consumes one constant. In TOP 1 +1, +1 is the projection,
   // whereas TOP (1+1) owns the complete parenthesized count expression.
-  s.limit.count = parenthesized ? topExpression() : primary();
-  if (parenthesized)
-    expect(")");
+  RowLimit limit;
+  limit.count = parenthesized ? topExpression() : primary();
+  if (parenthesized) expect(")");
+  const bool native = context_.options.extension == SqlExtension::None;
+  if (native && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("PERCENT");
   if (at("PERCENT")) {
     validateTopPercent();
     take();
-    s.limit.unit = RowLimitUnit::Percent;
+    limit.unit = RowLimitUnit::Percent;
   }
-  if (eat("WITH")) {
+  if (select && native && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("WITH TIES");
+  if ((select || at("TIES", 1)) && eat("WITH")) {
     expect("TIES");
-    s.limit.withTies = true;
+    if (!select) fail("TOP WITH TIES requires a SELECT statement", DiagnosticCode::InvalidQueryShape);
+    limit.withTies = true;
   }
-  s.limit.syntax = LimitSyntax::Top;
+  limit.syntax = LimitSyntax::Top;
+  return limit;
+}
+ExprId SQLServerParser::topExpression() {
+  if (context_.options.extension == SqlExtension::None && at("SELECT")) {
+    const auto begin = current().range.begin;
+    const auto query = nestedQuery();
+    Expr scalar{ExprKind::Subquery, {begin, previous().range.end}, {}, {}, {}};
+    scalar.query = query;
+    return node(std::move(scalar));
+  }
+  return limitValue();
 }
 void SQLServerParser::validateTopPercent() const {
-  fail("TOP PERCENT requires percentage-based row limiting", DiagnosticCode::UnsupportedSyntax);
+  if (context_.options.extension != SqlExtension::None)
+    fail("TOP PERCENT requires percentage-based row limiting", DiagnosticCode::UnsupportedSyntax);
 }
 ExprId SQLServerParser::limitValue() {
   if (at("ROW") || at("ROWS") || at("ONLY") || at("OFFSET") || at("FETCH") || at(")"))
     fail("expected a SQL Server row-count/offset expression");
   const auto root=expression(51);
+  if (context_.options.extension == SqlExtension::None) {
+    requireScalar(root);
+    return root;
+  }
   std::vector<ExprId> work{root};
   while (!work.empty()) {
     checkStop(context_);
@@ -805,12 +870,12 @@ ExprId SQLServerParser::limitValue() {
 }
 void SQLServerParser::pagination(SelectStatement &s) {
   if (s.limit.syntax == LimitSyntax::Top && (at("OFFSET") || at("FETCH")))
-    // ScriptDOM recognizes both clauses; SQL Server rejects their combination
-    // during analysis (10741). The single-bound owning model cannot retain both.
-    fail("combined TOP and OFFSET/FETCH requires separate bounds and is rejected by SQL Server analysis",
-         DiagnosticCode::UnsupportedSyntax);
+    fail("TOP and OFFSET/FETCH cannot appear in the same SQL Server query",
+         context_.options.extension == SqlExtension::None ? DiagnosticCode::InvalidQueryShape : DiagnosticCode::UnsupportedSyntax);
+  if (context_.options.extension == SqlExtension::None && !context_.options.sqlServerAtLeast(11) && at("OFFSET"))
+    fail("OFFSET/FETCH requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
   offsetFetch(s, true);
-  if (s.limit.syntax==LimitSyntax::Fetch) {
+  if (context_.options.extension != SqlExtension::None && s.limit.syntax==LimitSyntax::Fetch) {
     std::vector<ExprId> work;
     if (s.limit.count) work.push_back(s.limit.count);
     if (s.limit.offset) work.push_back(s.limit.offset);

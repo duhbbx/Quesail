@@ -1,6 +1,7 @@
 #include "cockroach_explain.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
+#include "sqlserver_partition_ddl.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "conversion_internal.hpp"
 #include "mysql_online_ddl.hpp"
@@ -696,6 +697,21 @@ class Printer {
         }
         break;
       }
+      case ExprKind::SqlServerPartitionValue:
+        if (!mssql() || targetExtension != SqlExtension::None ||
+            program.sourceProfile() != DialectProfile{Dialect::SQLServer} ||
+            e.name.empty() || e.name.size() > 2 || e.operands.size() != 1)
+          fail("$PARTITION requires native SQL Server partition semantics");
+        if (e.name.size() == 2) {
+          identifier(e.name.front());
+          put(".");
+        }
+        put("$PARTITION.");
+        identifier(e.name.back());
+        put("(");
+        expr(q, e.operands.front());
+        put(")");
+        break;
       case ExprKind::MergeAction:
         if (pg() && program.sourceDialect == dialect && e.value == "MERGE_ACTION")
           put("MERGE_ACTION()");
@@ -4246,8 +4262,11 @@ class Printer {
       put(" ");
     } else if (mssql() && q.limit && !q.offset) {
       put("TOP (");
-      expr(q, q.limit);
-      put(q.limitWithTies ? ") WITH TIES " : ") ");
+      expr(q, q.limit, ExpressionRoot::Delimited);
+      put(")");
+      if (q.limitUnit == RowLimitUnit::Percent) put(" PERCENT");
+      if (q.limitWithTies) put(" WITH TIES");
+      put(" ");
     }
   }
   int setPriority(SetKind kind) const {
@@ -5349,6 +5368,7 @@ public:
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert ||
            q.kind == StatementKind::Update || q.kind == StatementKind::Delete ||
            q.kind == StatementKind::Transaction || q.kind == StatementKind::Call || q.damengIdentityInsert ||
+           (q.oracleRoutineAlter && q.oracleRoutineAlter->object == OracleRoutineObject::Trigger) ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
@@ -5432,11 +5452,16 @@ public:
         (firebird() && !q.context.firebirdPsql) ||
         (!pg() && !oracle() && !mysql() && !firebird())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
-    if (q.limitUnit == RowLimitUnit::Percent &&
-        (!oracle() || program.sourceDialect != Dialect::Oracle || q.kind != StatementKind::Select ||
-         !q.limit || (q.limitSyntax != LimitSyntax::Fetch &&
-          !(dameng() && q.limitSyntax == LimitSyntax::Top))))
-      fail("percentage pagination requires native row-limit semantics");
+    if (q.limitUnit == RowLimitUnit::Percent) {
+      const bool oraclePercentage = oracle() && program.sourceDialect == Dialect::Oracle &&
+          q.kind == StatementKind::Select && (q.limitSyntax == LimitSyntax::Fetch ||
+          (dameng() && q.limitSyntax == LimitSyntax::Top));
+      const bool sqlServerPercentage = mssql() && targetExtension == SqlExtension::None &&
+          program.sourceProfile() == DialectProfile{Dialect::SQLServer} && q.limitSyntax == LimitSyntax::Top &&
+          !q.offset;
+      if (!q.limit || (!oraclePercentage && !sqlServerPercentage))
+        fail("percentage pagination requires native row-limit semantics");
+    }
     if (q.limitWithTies && (q.kind != StatementKind::Select || !q.limit ||
         (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() && !trino() &&
          (!mssql() || q.offset || q.setOperation))))
@@ -5961,9 +5986,11 @@ public:
     case StatementKind::InformixDatabaseSession:
       fail("Informix database session commands require native database selection");
     case StatementKind::UseSchema:
-      if (program.sourceDialect != Dialect::MonetDb || dialect != Dialect::MonetDb || !q.useSchema)
+      if (program.sourceDialect != dialect || !q.useSchema ||
+          (dialect != Dialect::MonetDb && (dialect != Dialect::MySQL ||
+           program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None)))
         fail("schema selection requires native session semantics");
-      put("SET SCHEMA ");
+      put(dialect == Dialect::MySQL ? "USE " : "SET SCHEMA ");
       identifier(*q.useSchema);
       break;
     case StatementKind::MySqlDo:
@@ -6151,6 +6178,25 @@ public:
     case StatementKind::PostgresReindex:
       postgresReindex(q);
       break;
+    case StatementKind::PostgresCluster: {
+      if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+          dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None || !q.postgresCluster)
+        fail("CLUSTER requires PostgreSQL physical maintenance semantics");
+      const auto &cluster = *q.postgresCluster;
+      put("CLUSTER");
+      if (cluster.parenthesizedOptions)
+        put(cluster.verbose.value_or(true) ? " (VERBOSE TRUE)" : " (VERBOSE FALSE)");
+      else if (cluster.verbose.value_or(false)) put(" VERBOSE");
+      if (!cluster.table.empty()) {
+        put(" ");
+        name(cluster.table);
+      }
+      if (cluster.index) {
+        put(" USING ");
+        identifier(*cluster.index);
+      }
+      break;
+    }
     case StatementKind::PostgresPublication:
       postgresPublication(q);
       break;
@@ -6845,17 +6891,33 @@ public:
       }
       break;
     }
+    case StatementKind::PostgresCheckpoint:
+      if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+          dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None)
+        fail("CHECKPOINT requires native PostgreSQL server semantics");
+      put("CHECKPOINT");
+      break;
+    case StatementKind::PostgresAnalyze:
     case StatementKind::Vacuum: {
-      if (!pg() || program.sourceDialect != dialect || !q.vacuum)
-        fail("VACUUM requires the original PostgreSQL dialect");
-      put("VACUUM");
-      if (!q.vacuum->options.empty()) {
+      const bool analyze = q.kind == StatementKind::PostgresAnalyze;
+      if (!pg() || program.sourceDialect != dialect || !q.vacuum ||
+          (analyze && (targetExtension != SqlExtension::None || program.sourceExtension != SqlExtension::None)))
+        fail("maintenance statement requires the original PostgreSQL dialect");
+      put(analyze ? "ANALYZE" : "VACUUM");
+      if (analyze && q.vacuum->legacyAnalyzeOptions) put(" VERBOSE");
+      else if (!q.vacuum->options.empty()) {
         put(" (");
         separated(q.vacuum->options, [&](const auto &option) {
           const auto *spelling = vacuumOptionName(option.kind);
           if (!*spelling) fail("invalid VACUUM option", DiagnosticCode::InvalidQueryShape);
           put(spelling);
-          if (option.kind == VacuumOptionKind::Parallel) {
+          if (option.kind == VacuumOptionKind::BufferUsageLimit) {
+            const auto size = std::get_if<std::string>(&option.argument);
+            if (!analyze || !size)
+              fail("invalid ANALYZE buffer size", DiagnosticCode::InvalidQueryShape);
+            put(" ");
+            literal(*size);
+          } else if (option.kind == VacuumOptionKind::Parallel) {
             const auto workers = std::get_if<int>(&option.argument);
             if (!workers || *workers < 0 || *workers > 1024)
               fail("invalid VACUUM PARALLEL value", DiagnosticCode::InvalidQueryShape);
@@ -6880,8 +6942,10 @@ public:
         put(" ");
         separated(q.vacuum->targets, [&](const auto &target) {
           if (target.name.empty() || target.name.size() > 3)
-            fail("invalid VACUUM relation name", DiagnosticCode::InvalidQueryShape);
+            fail("invalid PostgreSQL maintenance relation name", DiagnosticCode::InvalidQueryShape);
+          if (target.only) put("ONLY ");
           name(target.name);
+          if (target.descendants) put(" *");
           if (!target.columns.empty()) {
             put(" (");
             separated(target.columns, [&](const auto &column) { identifier(column); });
@@ -7744,6 +7808,11 @@ void Printer::constraint(
     put("CHECK (");
     expr(q, k.check);
     put(")");
+    if (program.sourceProfile() == DialectProfile{Dialect::MySQL} && k.notEnforced) {
+      if (dialect != Dialect::MySQL || targetExtension != SqlExtension::None)
+        fail("target cannot preserve MySQL CHECK NOT ENFORCED");
+      put(" NOT ENFORCED");
+    }
     break;
   }
   if (mssql() && k.clustering != PrimaryKeyClustering::Unspecified) {
@@ -8122,6 +8191,9 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
     else fail("invalid table storage option", DiagnosticCode::InvalidQueryShape);
   }
   if (!d.tablespace.empty()) {
+    if (program.sourceProfile() == DialectProfile{Dialect::MySQL} &&
+        (dialect != Dialect::MySQL || targetExtension != SqlExtension::None))
+      fail("InnoDB table placement requires the native MySQL storage model");
     put(" TABLESPACE ");
     identifier(d.tablespace);
   }
@@ -9726,6 +9798,54 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
 }
 
 void Printer::ddl(const ModelStatement &q) {
+  if (const auto &partition = q.sqlServerPartitionDdl) {
+    if (!mssql() || targetExtension != SqlExtension::None ||
+        program.sourceProfile() != DialectProfile{Dialect::SQLServer})
+      fail("partition functions and schemes require native SQL Server storage semantics");
+    using Action = SqlServerPartitionAction;
+    put(q.kind == StatementKind::Create ? "CREATE " : q.kind == StatementKind::Alter ? "ALTER " : "DROP ");
+    put(sqlServerPartitionSchemeAction(partition->action) ? "PARTITION SCHEME " : "PARTITION FUNCTION ");
+    identifier(partition->name);
+    switch (partition->action) {
+      case Action::CreateFunction:
+        put(" (");
+        type(*partition->parameterType);
+        if (partition->collation) {
+          put(" COLLATE ");
+          identifier(*partition->collation);
+        }
+        put(") AS RANGE");
+        if (partition->rangeRight) put(*partition->rangeRight ? " RIGHT" : " LEFT");
+        put(" FOR VALUES (");
+        separated(partition->boundaries, [&](auto boundary) { expr(q, boundary); });
+        put(")");
+        break;
+      case Action::CreateScheme:
+        put(" AS PARTITION ");
+        identifier(*partition->function);
+        put(partition->allFilegroups ? " ALL TO (" : " TO (");
+        separated(partition->filegroups, [&](const auto &filegroup) { identifier(filegroup); });
+        put(")");
+        break;
+      case Action::SplitFunction:
+      case Action::MergeFunction:
+        put(partition->action == Action::SplitFunction ? "() SPLIT RANGE (" : "() MERGE RANGE (");
+        expr(q, partition->boundaries.front());
+        put(")");
+        break;
+      case Action::NextUsed:
+        put(" NEXT USED");
+        if (!partition->filegroups.empty()) {
+          put(" ");
+          identifier(partition->filegroups.front());
+        }
+        break;
+      case Action::DropFunction:
+      case Action::DropScheme:
+        break;
+    }
+    return;
+  }
   if (q.ddl && q.ddl->teradataCtas)
     fail("Teradata CTAS requires native table-copy semantics");
   if (q.ddl && (q.ddl->trino ||
@@ -9737,12 +9857,31 @@ void Printer::ddl(const ModelStatement &q) {
     duckDbMacro(q, *q.ddl);
     return;
   }
+  if (q.sqlServerTriggerMode) {
+    if (!mssql() || targetExtension != SqlExtension::None ||
+        program.sourceProfile() != DialectProfile{Dialect::SQLServer})
+      fail("trigger control requires native Transact-SQL");
+    const auto &mode = *q.sqlServerTriggerMode;
+    put(mode.enabled ? "ENABLE TRIGGER " : "DISABLE TRIGGER ");
+    if (mode.names.empty()) put("ALL");
+    else separated(mode.names, [&](const auto &trigger) { name(trigger); });
+    put(" ON ");
+    switch (mode.scope) {
+    case SqlServerTriggerScope::Database: put("DATABASE"); break;
+    case SqlServerTriggerScope::Server: put("ALL SERVER"); break;
+    case SqlServerTriggerScope::Relation: name(mode.relation); break;
+    }
+    return;
+  }
   if (q.oracleRoutineAlter) {
     const auto &alter = *q.oracleRoutineAlter;
-    if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
+    const bool dmTrigger = program.sourceExtension == SqlExtension::Dameng && alter.object == OracleRoutineObject::Trigger;
+    if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension ||
+        (program.sourceExtension != SqlExtension::None && !dmTrigger))
       fail("Oracle routine compilation requires its native target");
     if (q.kind != StatementKind::Alter || alter.name.empty() || alter.name.size() > 2 ||
-        alter.compile == alter.editionable.has_value() ||
+        (int(alter.compile) + int(alter.editionable.has_value()) + int(alter.triggerEnabled.has_value())) != 1 ||
+        (alter.triggerEnabled && alter.object != OracleRoutineObject::Trigger) ||
         (alter.part != OraclePackageCompilePart::Default && alter.object != OracleRoutineObject::Package) ||
         (!alter.compile && (alter.debug || alter.reuseSettings || !alter.settings.empty())))
       fail("invalid Oracle routine ALTER model", DiagnosticCode::InvalidQueryShape);
@@ -9750,6 +9889,10 @@ void Printer::ddl(const ModelStatement &q) {
     put(oracleRoutineObjectName(alter.object));
     put(alter.ifExists ? " IF EXISTS " : " ");
     name(alter.name);
+    if (alter.triggerEnabled) {
+      put(*alter.triggerEnabled ? " ENABLE" : " DISABLE");
+      return;
+    }
     if (alter.editionable) {
       put(*alter.editionable ? " EDITIONABLE" : " NONEDITIONABLE");
       return;
@@ -9790,6 +9933,43 @@ void Printer::ddl(const ModelStatement &q) {
     postgresNamespace(q, d);
     return;
   }
+  if (const auto &space = d.mySqlTablespace) {
+    if (program.sourceProfile() != DialectProfile{Dialect::MySQL} ||
+        dialect != Dialect::MySQL || targetExtension != SqlExtension::None)
+      fail("InnoDB tablespace DDL requires the native MySQL storage model");
+    put(q.kind == StatementKind::Create ? "CREATE " : q.kind == StatementKind::Alter ? "ALTER " : "DROP ");
+    if (space->undo) put("UNDO ");
+    put("TABLESPACE ");
+    identifier(d.name.front());
+    if (space->file) { put(" ADD DATAFILE "); literal(*space->file); }
+    if (space->renamed) { put(" RENAME TO "); identifier(*space->renamed); }
+    if (space->active) put(*space->active ? " SET ACTIVE" : " SET INACTIVE");
+    if (space->autoextend) put(" AUTOEXTEND_SIZE=" + std::to_string(*space->autoextend));
+    if (space->blockSize) put(" FILE_BLOCK_SIZE=" + std::to_string(*space->blockSize));
+    if (space->encrypted) put(*space->encrypted ? " ENCRYPTION='Y'" : " ENCRYPTION='N'");
+    if (space->comment) { put(" COMMENT="); literal(*space->comment); }
+    if (space->engineAttribute) { put(" ENGINE_ATTRIBUTE="); literal(*space->engineAttribute); }
+    if (space->waitWritten) put(" WAIT");
+    if (space->engineWritten) put(" ENGINE=InnoDB");
+    return;
+  }
+  if (const auto &move = d.postgresTablespaceMove) {
+    if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} || !pg() || targetExtension != SqlExtension::None)
+      fail("moving tables in a tablespace requires native PostgreSQL");
+    put("ALTER TABLE ALL IN TABLESPACE ");
+    identifier(move->from);
+    if (!move->owners.empty()) {
+      put(" OWNED BY ");
+      separated(move->owners, [&](const auto &role) {
+        if (role.name) identifier(*role.name);
+        else put(postgresRoleReferenceName(role.kind));
+      });
+    }
+    put(" SET TABLESPACE ");
+    identifier(move->to);
+    if (move->nowait) put(" NOWAIT");
+    return;
+  }
   if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
     fail("Oracle has no existence guard for this object");
   if (d.oracleView && (!oracle() || program.sourceDialect != Dialect::Oracle ||
@@ -9818,6 +9998,36 @@ void Printer::ddl(const ModelStatement &q) {
       return;
     }
   }
+  const auto waitAtLowPriority = [&](const SqlServerIndexWait &value) {
+    put("WAIT_AT_LOW_PRIORITY (MAX_DURATION = " + std::to_string(value.duration));
+    if (value.minutes) put(" MINUTES");
+    put(", ABORT_AFTER_WAIT = ");
+    put(sqlServerIndexWaitAbortName(value.abort));
+    put(")");
+  };
+  if (const auto &action = d.sqlServerTableSwitch) {
+    if (!mssql() || targetExtension != SqlExtension::None ||
+        program.sourceProfile() != DialectProfile{Dialect::SQLServer})
+      fail("ALTER TABLE SWITCH requires native SQL Server partition semantics");
+    put("ALTER TABLE ");
+    name(d.name, true);
+    if (action->sourcePartition) {
+      put(" SWITCH PARTITION ");
+      expr(q, action->sourcePartition);
+      put(" TO ");
+    } else put(" SWITCH TO ");
+    name(action->target, true);
+    if (action->targetPartition) {
+      put(" PARTITION ");
+      expr(q, action->targetPartition);
+    }
+    if (action->wait) {
+      put(" WITH (");
+      waitAtLowPriority(*action->wait);
+      put(")");
+    }
+    return;
+  }
   if (d.sqlServerAlterIndex) {
     if (!mssql() || program.sourceDialect != Dialect::SQLServer)
       fail("SQL Server index maintenance requires an explicit target deployment policy");
@@ -9825,13 +10035,6 @@ void Printer::ddl(const ModelStatement &q) {
         d.name.size() > 1 || d.indexedTable.empty() || d.indexedTable.size() > 3)
       fail("invalid SQL Server ALTER INDEX model", DiagnosticCode::InvalidQueryShape);
     const auto &action = *d.sqlServerAlterIndex;
-    const auto wait = [&](const SqlServerIndexWait &value) {
-      put("WAIT_AT_LOW_PRIORITY (MAX_DURATION = " + std::to_string(value.duration));
-      if (value.minutes) put(" MINUTES");
-      put(", ABORT_AFTER_WAIT = ");
-      put(sqlServerIndexWaitAbortName(value.abort));
-      put(")");
-    };
     put("ALTER INDEX ");
     if (d.name.empty()) put("ALL");
     else name(d.name);
@@ -9850,7 +10053,7 @@ void Printer::ddl(const ModelStatement &q) {
         poll();
         if (option.kind == SqlServerIndexOptionKind::WaitAtLowPriority) {
           if (!option.wait) fail("missing index wait options", DiagnosticCode::InvalidQueryShape);
-          wait(*option.wait);
+          waitAtLowPriority(*option.wait);
           return;
         }
         put(sqlServerIndexOptionName(option.kind));
@@ -9861,7 +10064,7 @@ void Printer::ddl(const ModelStatement &q) {
         if (option.minutes) put(" MINUTES");
         if (option.wait) {
           put(" (");
-          wait(*option.wait);
+          waitAtLowPriority(*option.wait);
           put(")");
         }
         if (!option.partitions.empty()) {
@@ -10136,6 +10339,13 @@ void Printer::ddl(const ModelStatement &q) {
         identifier(*foreign.server);
         postgresForeignOptions(foreign.options);
       }
+      if (d.postgresInheritance) {
+        if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} || !pg() || targetExtension != SqlExtension::None)
+          fail("traditional table inheritance requires the native PostgreSQL target");
+        put(" INHERITS (");
+        separated(d.postgresInheritance->parents, [&](const auto &parent) { name(parent.name); });
+        put(")");
+      }
       if (d.postgresPartition) {
         if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("table partition keys require the native PostgreSQL partitioning strategy");
@@ -10163,6 +10373,18 @@ void Printer::ddl(const ModelStatement &q) {
           }
         });
         put(")");
+      }
+      if (const auto &placement = d.sqlServerTablePlacement) {
+        if (!mssql() || targetExtension != SqlExtension::None ||
+            program.sourceProfile() != DialectProfile{Dialect::SQLServer})
+          fail("table filegroup or partition scheme placement requires native SQL Server");
+        put(" ON ");
+        identifier(placement->dataSpace);
+        if (placement->partitionColumn) {
+          put(" (");
+          identifier(*placement->partitionColumn);
+          put(")");
+        }
       }
       tableOptions(q, d);
       if (q.source) {
@@ -10397,6 +10619,7 @@ void Printer::ddl(const ModelStatement &q) {
     case ObjectKind::Macro:
     case ObjectKind::Timeseries:
     case ObjectKind::Projection:
+    case ObjectKind::Tablespace:
     case ObjectKind::IgniteZone:
       fail("invalid CREATE object dispatch", DiagnosticCode::InvalidQueryShape);
     }
@@ -10534,7 +10757,48 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.object != ObjectKind::Table ||
         (d.actions.empty() && !d.partition && !d.partitionOperation && d.mysqlAlterDirectives.empty()))
       fail("unsupported ALTER shape");
+    if (!d.actions.empty() && d.actions.front().tableConstraintMode &&
+        d.actions.front().kind != AlterKind::TableConstraintMode) {
+      if (program.sourceProfile() != DialectProfile{Dialect::SQLServer} ||
+          dialect != Dialect::SQLServer || targetExtension != SqlExtension::None)
+        fail("ADD constraint validation controls require native SQL Server");
+      const auto validate = d.actions.front().tableConstraintMode->validateExisting;
+      if (!validate) fail("ADD requires an explicit validation option here", DiagnosticCode::InvalidQueryShape);
+      put(*validate ? " WITH CHECK ADD " : " WITH NOCHECK ADD ");
+      separated(d.actions, [&](const auto &action) {
+        if (!action.tableConstraintMode || action.tableConstraintMode->validateExisting != validate)
+          fail("inconsistent SQL Server ADD validation options", DiagnosticCode::InvalidQueryShape);
+        if (action.kind == AlterKind::AddConstraint && action.constraint) constraint(q, *action.constraint);
+        else if (action.kind == AlterKind::AddColumn && action.column) column(q, *action.column);
+        else fail("invalid SQL Server guarded ADD action", DiagnosticCode::InvalidQueryShape);
+      });
+      return;
+    }
+    if (!d.actions.empty() && mssql() && targetExtension == SqlExtension::None &&
+        std::all_of(d.actions.begin(), d.actions.end(), [](const auto &action) {
+          return action.name && !action.constraint &&
+                 (action.kind == AlterKind::DropColumn || action.kind == AlterKind::DropConstraint);
+        })) {
+      put(" DROP ");
+      separated(d.actions, [&](const auto &action) {
+        if (action.dropBehavior != DropBehavior::Default)
+          fail("SQL Server cannot preserve this ALTER TABLE DROP behavior");
+        put(action.kind == AlterKind::DropColumn ? "COLUMN " : "CONSTRAINT ");
+        if (action.ifExists) put("IF EXISTS ");
+        identifier(*action.name);
+      });
+      return;
+    }
     if (!d.actions.empty()) put(" ");
+    if (dameng() && program.sourceExtension == SqlExtension::Dameng && d.actions.size() > 1 &&
+        std::all_of(d.actions.begin(), d.actions.end(), [](const auto &action) {
+          return action.kind == AlterKind::AddColumn && action.column && action.ifNotExists;
+        })) {
+      put("ADD COLUMN IF NOT EXISTS (");
+      separated(d.actions, [&](const auto &action) { column(q, *action.column); });
+      put(")");
+      return;
+    }
     if (oracle() && d.actions.size() > 1 &&
         std::all_of(d.actions.begin(), d.actions.end(), [](const auto &action) {
           return action.kind == AlterKind::ModifyColumn && action.column;
@@ -10547,7 +10811,23 @@ void Printer::ddl(const ModelStatement &q) {
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
       case AlterKind::ValidateConstraint:
-      case AlterKind::RenameConstraint:
+      case AlterKind::RenameConstraint: {
+        const bool rename = a.kind == AlterKind::RenameConstraint;
+        const bool native = dialect == program.sourceDialect && targetExtension == program.sourceExtension;
+        const bool postgres = dialect == Dialect::PostgreSQL && targetExtension == SqlExtension::None;
+        const bool oracleStyle = rename && oracle() && (targetExtension == SqlExtension::None || dameng());
+        if (!native || (!postgres && !oracleStyle))
+          fail("constraint maintenance requires original dialect semantics");
+        if (!a.name || (rename && (!a.newName || d.actions.size() != 1)))
+          fail("invalid PostgreSQL constraint action", DiagnosticCode::InvalidQueryShape);
+        put(rename ? "RENAME CONSTRAINT " : "VALIDATE CONSTRAINT ");
+        identifier(*a.name);
+        if (rename) {
+          put(" TO ");
+          identifier(*a.newName);
+        }
+        break;
+      }
       case AlterKind::SetConstraintTiming:
       case AlterKind::SetColumnStorage:
         fail("Aurora DSQL ALTER TABLE action is available for local analysis");
@@ -10578,6 +10858,22 @@ void Printer::ddl(const ModelStatement &q) {
           identifier(*a.name);
         }
         break;
+      case AlterKind::PostgresSetLogged:
+      case AlterKind::PostgresSetUnlogged:
+        if (dialect != Dialect::PostgreSQL || program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+            targetExtension != SqlExtension::None)
+          fail("SET LOGGED and SET UNLOGGED require native PostgreSQL storage semantics");
+        put(a.kind == AlterKind::PostgresSetLogged ? "SET LOGGED" : "SET UNLOGGED");
+        break;
+      case AlterKind::PostgresClusterIndex:
+        if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+            dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None)
+          fail("clustering index selection requires native PostgreSQL");
+        if (a.name) {
+          put("CLUSTER ON ");
+          identifier(*a.name);
+        } else put("SET WITHOUT CLUSTER");
+        break;
       case AlterKind::PostgresReplicaIdentity:
         if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("replica identity requires the PostgreSQL logical replication protocol");
@@ -10607,7 +10903,7 @@ void Printer::ddl(const ModelStatement &q) {
       case AlterKind::AddColumn:
         if (!a.column)
           fail("ADD missing column", DiagnosticCode::InvalidQueryShape);
-        if (a.ifNotExists && !pg() && !maria && !tidb)
+        if (a.ifNotExists && !pg() && !maria && !tidb && !dameng())
           fail("target cannot preserve ADD COLUMN IF NOT EXISTS");
         put(a.ifNotExists ? "ADD COLUMN IF NOT EXISTS " : "ADD ");
         column(q, *a.column);
@@ -10652,19 +10948,101 @@ void Printer::ddl(const ModelStatement &q) {
           fail("DROP missing column");
         put("DROP COLUMN ");
         if (a.ifExists) {
-          if (!pg() && !mssql() && !maria && !tidb)
+          if (!pg() && !mssql() && !maria && !tidb && !dameng())
             fail("target cannot preserve DROP COLUMN IF EXISTS");
           put("IF EXISTS ");
         }
         identifier(*a.name);
         break;
+      case AlterKind::MySqlTableRebuild:
+      case AlterKind::MySqlTableCharacterSet: {
+        if (program.sourceProfile() != DialectProfile{Dialect::MySQL} ||
+            dialect != Dialect::MySQL || targetExtension != SqlExtension::None)
+          fail("table rebuild and character set changes require native MySQL storage semantics");
+        if (a.kind == AlterKind::MySqlTableRebuild) {
+          put("FORCE");
+          break;
+        }
+        if (!a.mysqlTableCharacterSet)
+          fail("missing MySQL character set action", DiagnosticCode::InvalidQueryShape);
+        const auto &change = *a.mysqlTableCharacterSet;
+        if (change.convertsColumns) put("CONVERT TO CHARACTER SET ");
+        else if (change.characterSet) put("DEFAULT CHARACTER SET ");
+        if (change.databaseDefault) put("DEFAULT");
+        else if (change.characterSet) identifier(*change.characterSet);
+        if (change.collation) {
+          put(change.characterSet || change.databaseDefault ? " COLLATE " : "DEFAULT COLLATE ");
+          identifier(*change.collation);
+        }
+        break;
+      }
+      case AlterKind::MySqlIndexKeysMode:
+        if (program.sourceProfile() != DialectProfile{Dialect::MySQL} ||
+            dialect != Dialect::MySQL || targetExtension != SqlExtension::None || !a.mysqlIndexKeysEnabled)
+          fail("KEYS index control requires the native MySQL storage engine");
+        put(*a.mysqlIndexKeysEnabled ? "ENABLE KEYS" : "DISABLE KEYS");
+        break;
+      case AlterKind::TableConstraintMode: {
+        const bool native = dialect == program.sourceDialect && targetExtension == program.sourceExtension;
+        const bool oracleStyle = oracle() && (targetExtension == SqlExtension::None || dameng());
+        const bool sqlServerStyle = mssql() && targetExtension == SqlExtension::None;
+        if (!native || (!oracleStyle && !sqlServerStyle))
+          fail("constraint state changes require the source dialect");
+        if (!a.tableConstraintMode || d.actions.size() != 1 ||
+            (oracleStyle && a.tableConstraintMode->names.size() != 1))
+          fail("invalid ALTER TABLE constraint control", DiagnosticCode::InvalidQueryShape);
+        const auto &mode = *a.tableConstraintMode;
+        if (sqlServerStyle) {
+          if (mode.validateExisting) put(*mode.validateExisting ? "WITH CHECK " : "WITH NOCHECK ");
+          put(mode.enabled ? "CHECK CONSTRAINT " : "NOCHECK CONSTRAINT ");
+        } else {
+          put(mode.enabled ? "ENABLE " : "DISABLE ");
+          if (!dameng() && mode.validateExisting) put(*mode.validateExisting ? "VALIDATE " : "NOVALIDATE ");
+          put("CONSTRAINT ");
+        }
+        if (mode.names.empty()) put("ALL");
+        else separated(mode.names, [&](const auto &constraint) { identifier(constraint); });
+        if (dameng() && mode.validateExisting) put(*mode.validateExisting ? " VALIDATE" : " NOVALIDATE");
+        break;
+      }
+      case AlterKind::TableTriggerMode: {
+        const bool native = dialect == program.sourceDialect && targetExtension == program.sourceExtension;
+        const bool oracleStyle = oracle() && (targetExtension == SqlExtension::None || dameng());
+        const bool sqlServerStyle = mssql() && targetExtension == SqlExtension::None;
+        if (!native || (!oracleStyle && !sqlServerStyle))
+          fail("table trigger control requires native trigger semantics");
+        if (!a.tableTriggerMode || d.actions.size() != 1 ||
+            (oracleStyle && !a.tableTriggerMode->names.empty()))
+          fail("invalid ALTER TABLE trigger control", DiagnosticCode::InvalidQueryShape);
+        put(a.tableTriggerMode->enabled ? "ENABLE " : "DISABLE ");
+        if (oracleStyle) put("ALL TRIGGERS");
+        else {
+          put("TRIGGER ");
+          if (a.tableTriggerMode->names.empty()) put("ALL");
+          else separated(a.tableTriggerMode->names, [&](const auto &trigger) { identifier(trigger); });
+        }
+        break;
+      }
+      case AlterKind::MySqlSetCheckEnforcement:
+      case AlterKind::MySqlSetConstraintEnforcement:
+      case AlterKind::MySqlDropCheck:
+        if (program.sourceProfile() != DialectProfile{Dialect::MySQL} ||
+            dialect != Dialect::MySQL || targetExtension != SqlExtension::None)
+          fail("CHECK maintenance requires native MySQL");
+        if (!a.name || a.checkEnforced.has_value() != (a.kind != AlterKind::MySqlDropCheck))
+          fail("invalid MySQL constraint maintenance action", DiagnosticCode::InvalidQueryShape);
+        put(a.kind == AlterKind::MySqlSetConstraintEnforcement ? "ALTER CONSTRAINT " :
+            a.checkEnforced ? "ALTER CHECK " : "DROP CHECK ");
+        identifier(*a.name);
+        if (a.checkEnforced) put(*a.checkEnforced ? " ENFORCED" : " NOT ENFORCED");
+        break;
       case AlterKind::SetColumnVisibility:
-        if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
-            !a.name || !a.columnVisibility)
-          fail("column visibility alteration requires native MySQL");
+        if ((dialect != Dialect::MySQL && !dameng()) || program.sourceDialect != dialect ||
+            (dameng() && program.sourceExtension != SqlExtension::Dameng) || !a.name || !a.columnVisibility)
+          fail("column visibility alteration requires native MySQL or Dameng");
         put("ALTER COLUMN ");
         identifier(*a.name);
-        put(a.columnVisibility->visible ? " SET VISIBLE" : " SET INVISIBLE");
+        put(a.columnVisibility->visible ? " SET VISIBLE" : dameng() ? " SET NOT VISIBLE" : " SET INVISIBLE");
         break;
       case AlterKind::RenameColumn:
         if (!a.name || !a.newName)
@@ -10728,7 +11106,9 @@ void Printer::ddl(const ModelStatement &q) {
               (value.value=="+" || value.value=="-") && expression(q,value.operands.front()).kind==ExprKind::Number;
             if (!literal && !signedNumber) fail("TiDB ALTER DEFAULT expressions require parentheses");
           }
-          put(" SET DEFAULT ");
+          if (a.defaultOnNull && (!dameng() || program.sourceExtension != SqlExtension::Dameng))
+            fail("ON NULL defaults require a proven native target mapping");
+          put(a.defaultOnNull ? " SET DEFAULT ON NULL " : " SET DEFAULT ");
           if (a.defaultParenthesized) put("(");
           expr(q, a.value);
           if (a.defaultParenthesized) put(")");
@@ -10740,7 +11120,7 @@ void Printer::ddl(const ModelStatement &q) {
           put(" SET NOT NULL");
           break;
         default:
-          put(" DROP NOT NULL");
+          put(dameng() ? " SET NULL" : " DROP NOT NULL");
         }
         break;
       case AlterKind::AddConstraint:
@@ -10748,17 +11128,99 @@ void Printer::ddl(const ModelStatement &q) {
           fail("ADD missing constraint");
         put("ADD ");
         constraint(q, *a.constraint);
+        if (a.postgresNotValid) {
+          if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+              dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::None)
+            fail("deferred validation requires native PostgreSQL constraint semantics");
+          put(" NOT VALID");
+        }
         break;
       case AlterKind::DropConstraint:
         if (a.constraint && a.constraint->kind == ConstraintKind::PrimaryKey) {
+          if (oracle() && (program.sourceDialect != dialect || program.sourceExtension != targetExtension))
+            fail("DROP PRIMARY KEY requires original Oracle-style semantics");
+          if (!mysql() && !oracle())
+            fail("target requires a constraint name to drop a primary key");
           put("DROP PRIMARY KEY");
+        } else if (a.constraint && a.constraint->kind == ConstraintKind::Unique) {
+          if (!oracle() || program.sourceProfile() != DialectProfile{Dialect::Oracle} || targetExtension != SqlExtension::None)
+            fail("DROP UNIQUE by column list requires Oracle");
+          put("DROP UNIQUE ");
+          put("(");
+          separated(a.constraint->columns, [&](const auto &column) { identifier(column); });
+          put(")");
+        } else if (a.constraint && a.constraint->kind == ConstraintKind::ForeignKey) {
+          if (program.sourceProfile() != DialectProfile{Dialect::MySQL} ||
+              dialect != Dialect::MySQL || targetExtension != SqlExtension::None || !a.name)
+            fail("DROP FOREIGN KEY requires native MySQL");
+          put("DROP FOREIGN KEY ");
+          identifier(*a.name);
         } else {
           if (!a.name)
             fail("DROP missing constraint");
           put("DROP CONSTRAINT ");
+          if (a.ifExists) {
+            if (!pg() && !mssql()) fail("target cannot preserve DROP CONSTRAINT IF EXISTS");
+            put("IF EXISTS ");
+          }
           identifier(*a.name);
         }
+        if (a.oracleConstraintDropOnline &&
+            (dialect != Dialect::Oracle || targetExtension != SqlExtension::None ||
+             program.sourceProfile() != DialectProfile{Dialect::Oracle}))
+          fail("online constraint drops require native Oracle semantics");
+        if (a.constraintIndexDrop != ConstraintIndexDrop::Default) {
+          if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+              (targetExtension != SqlExtension::None && !dameng()))
+            fail("constraint index disposition requires native Oracle or Dameng");
+          behavior(a.dropBehavior);
+          put(a.constraintIndexDrop == ConstraintIndexDrop::Keep ? " KEEP INDEX" : " DROP INDEX");
+        } else if (a.oracleConstraintDropOnline) {
+          behavior(a.dropBehavior);
+        } else break;
+        if (a.oracleConstraintDropOnline) put(" ONLINE");
+        return;
+      case AlterKind::MySqlSetTablespace:
+        if (program.sourceProfile() != DialectProfile{Dialect::MySQL} || !a.name ||
+            dialect != Dialect::MySQL || targetExtension != SqlExtension::None)
+          fail("InnoDB table placement requires the native MySQL storage model");
+        put("TABLESPACE ");
+        identifier(*a.name);
         break;
+      case AlterKind::PostgresSetAccessMethod:
+      case AlterKind::PostgresSetTablespace: {
+        if (program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} || !pg() || targetExtension != SqlExtension::None)
+          fail("table storage changes require native PostgreSQL");
+        const bool accessMethod = a.kind == AlterKind::PostgresSetAccessMethod;
+        put(accessMethod ? "SET ACCESS METHOD " : "SET TABLESPACE ");
+        if (a.name) identifier(*a.name);
+        else if (accessMethod) put("DEFAULT");
+        else fail("missing TABLESPACE name", DiagnosticCode::InvalidQueryShape);
+        break;
+      }
+      case AlterKind::ModifyConstraint: {
+        const bool native = dialect == program.sourceDialect && targetExtension == program.sourceExtension;
+        if (!native || !oracle() || (targetExtension != SqlExtension::None && !dameng()))
+          fail("constraint changes require original Oracle or Dameng semantics");
+        if ((!a.name && (!a.constraint || dameng())) || !a.constraintModification)
+          fail("missing constraint state to modify", DiagnosticCode::InvalidQueryShape);
+        const auto &state = *a.constraintModification;
+        put("MODIFY ");
+        if (a.name) {
+          put("CONSTRAINT ");
+          identifier(*a.name);
+        }
+        if (a.constraint) {
+          if (dameng()) put(" TO ");
+          if (!dameng() && a.constraint->kind == ConstraintKind::PrimaryKey) put("PRIMARY KEY");
+          else constraint(q, *a.constraint);
+        }
+        if (state.initiallyDeferred) put(*state.initiallyDeferred ? " INITIALLY DEFERRED" : " INITIALLY IMMEDIATE");
+        if (state.rely) put(*state.rely ? " RELY" : " NORELY");
+        if (state.enabled) put(*state.enabled ? " ENABLE" : " DISABLE");
+        if (state.validateExisting) put(*state.validateExisting ? " VALIDATE" : " NOVALIDATE");
+        break;
+      }
       case AlterKind::ModifyColumn:
         if (!a.column)
           fail("MODIFY missing column");
@@ -10864,6 +11326,12 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.temporary)
       put("TEMPORARY ");
     object();
+    if (d.postgresIndexConcurrently) {
+      if (!pg() || targetExtension != SqlExtension::None || program.sourceProfile() != DialectProfile{Dialect::PostgreSQL} ||
+          d.object != ObjectKind::Index || d.names.size() != 1 || d.dropBehavior == DropBehavior::Cascade)
+        fail("concurrent index removal requires native PostgreSQL and a single non-cascading target");
+      put(" CONCURRENTLY");
+    }
     put(" ");
     if (d.ifExists)
       put("IF EXISTS ");

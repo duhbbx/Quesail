@@ -1,0 +1,34 @@
+case checks-on-columns-and-tables valid version=8.0.16 <<SQL
+CREATE TABLE invoices (id INT CHECK (id > 0) ENFORCED, total INT,
+  CONSTRAINT nonnegative_total CHECK (total >= 0) NOT ENFORCED);
+SQL
+
+case check-maintenance valid version=8.0.16 <<SQL
+ALTER TABLE invoices ALTER CHECK nonnegative_total NOT ENFORCED;
+ALTER TABLE invoices ALTER CHECK nonnegative_total ENFORCED, DROP CHECK positive_id;
+SQL
+
+case enforcement-old-version syntax-error UnsupportedVersion version=8.0.15 <<SQL
+CREATE TABLE invoices (total INT CHECK (total >= 0) NOT ENFORCED);
+SQL
+
+case maintenance-old-version syntax-error UnsupportedVersion version=8.0.15 <<SQL
+ALTER TABLE invoices DROP CHECK nonnegative_total;
+SQL
+
+case alter-check-requires-enforced syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices ALTER CHECK nonnegative_total NOT;
+SQL
+
+case generic-constraint-maintenance valid version=8.0.19 <<SQL
+ALTER TABLE invoices ALTER CONSTRAINT nonnegative_total NOT ENFORCED;
+ALTER TABLE invoices ALTER CONSTRAINT positive_id ENFORCED, DROP CONSTRAINT nonnegative_total;
+SQL
+
+case generic-constraint-needs-8-0-19 syntax-error UnsupportedVersion version=8.0.18 <<SQL
+ALTER TABLE invoices ALTER CONSTRAINT nonnegative_total NOT ENFORCED;
+SQL
+
+case generic-drop-needs-8-0-19 syntax-error UnsupportedVersion version=8.0.18 <<SQL
+ALTER TABLE invoices DROP CONSTRAINT nonnegative_total;
+SQL

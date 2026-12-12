@@ -1,0 +1,28 @@
+case alter-table-default-character-set-and-collation valid <<SQL
+ALTER TABLE blog.posts DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+ALTER TABLE blog.posts CHARSET latin1, ADD COLUMN subtitle VARCHAR(24);
+ALTER TABLE blog.posts DEFAULT COLLATE latin1_bin;
+SQL
+
+case convert-characters-with-native-charset-forms valid <<SQL
+ALTER TABLE blog.posts CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  ADD COLUMN subtitle VARCHAR(24);
+ALTER TABLE blog.posts CONVERT TO CHARACTER SET DEFAULT;
+ALTER TABLE blog.posts CONVERT TO CHARACTER SET BINARY;
+SQL
+
+case physical-table-rebuild-with-native-alter-directives valid <<SQL
+ALTER TABLE blog.posts FORCE, ALGORITHM=INPLACE, LOCK=NONE;
+SQL
+
+case rebuild-cannot-execute-instantly semantic-error InvalidQueryShape <<SQL
+ALTER TABLE posts FORCE, ALGORITHM=INSTANT;
+SQL
+
+case convert-requires-a-character-set syntax-error ExpectedToken <<SQL
+ALTER TABLE posts CONVERT TO CHARACTER SET;
+SQL
+
+case default-table-charset-requires-a-name syntax-error ExpectedToken <<SQL
+ALTER TABLE posts DEFAULT CHARSET = DEFAULT;
+SQL

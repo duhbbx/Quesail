@@ -737,6 +737,18 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   if (postgres.temporal() || postgres.nullsNotDistinct || !postgres.includedColumns.empty() ||
       postgres.match != PgForeignKeyMatch::Default)
     constraint.postgres = std::make_shared<const BasicPgConstraintDetails<NamePart>>(std::move(postgres));
+  const bool mysqlCheck = context_.dialect == Dialect::MySQL &&
+      context_.options.extension == SqlExtension::None && constraint.kind == ConstraintKind::Check;
+  if (mysqlCheck) {
+    if (context_.options.mySqlAtLeast(8, 0, 16) && completionNameAhead())
+      nameCompletionProbe_->keywords = {"ENFORCED", "NOT ENFORCED"};
+    if (at("ENFORCED") || (at("NOT") && at("ENFORCED", 1))) {
+      if (!context_.options.mySqlAtLeast(8, 0, 16))
+        fail("CHECK enforcement requires MySQL 8.0.16 or later", DiagnosticCode::UnsupportedVersion);
+      constraint.notEnforced = eat("NOT");
+      expect("ENFORCED");
+    }
+  }
   customConstraintTail(constraint);
   constraint.origin.end = previous().range.end;
   return constraint;
@@ -1361,7 +1373,13 @@ void Parser::tableOptions(DdlSyntax &d) {
         auto n = namePart();
         d.characterSet = context_.ast.identifier(n.identifier);
       }
-    } else if ((g.oracle || g.postgres) && eat("TABLESPACE")) {
+    } else if ((g.oracle || g.postgres ||
+                (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+                 d.object == ObjectKind::Table)) && eat("TABLESPACE")) {
+      if (context_.dialect == Dialect::MySQL) {
+        eat("=");
+        if (completionNameAhead()) nameCompletionProbe_->mySqlTablespace = true;
+      }
       auto n = namePart();
       d.tablespace = context_.ast.identifier(n.identifier);
     } else if ((g.oracle || g.postgres) && eat("ON")) {
@@ -1964,11 +1982,23 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       expect(")");
     }
     if (nativePg) {
-      if (completionNameAhead()) nameCompletionProbe_->keywords = {partitionChild || definitionList ? "PARTITION BY" : "PARTITION OF"};
+      if (completionNameAhead()) {
+        auto &keywords = nameCompletionProbe_->keywords;
+        keywords = {partitionChild || definitionList ? "PARTITION BY" : "PARTITION OF"};
+        if (definitionList && context_.options.extension == SqlExtension::None) keywords.push_back("INHERITS");
+      }
+      if (definitionList && context_.options.extension == SqlExtension::None && at("INHERITS"))
+        postgresInheritanceClause(d);
       if (at("PARTITION")) {
+        if (d.postgresInheritance)
+          fail("a PostgreSQL partitioned table cannot use traditional inheritance", DiagnosticCode::InvalidQueryShape);
         if (!definitionList && !partitionChild) fail("a PostgreSQL partitioned table needs a column definition list");
         postgresPartitionSpec(d);
       }
+    }
+    if (definitionList && context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
+      if (at("ON")) sqlServerTablePlacement(d);
     }
     tableOptions(d);
     if (context_.dialect == Dialect::Oracle && definitionList) {
@@ -2204,6 +2234,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
   d.object = objectKind();
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      d.object == ObjectKind::Table && !foreignTable && at("ALL")) {
+    postgresMoveAllTables(d);
+    return;
+  }
   alterDialectPrefix(d);
   ifExists(d);
   if ((g.sqlite &&
@@ -2285,6 +2320,75 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     }
     return;
   }
+  const bool damengTableMaintenance = g.oracle && context_.options.extension == SqlExtension::Dameng;
+  const bool oracleTableMaintenance = g.oracle && (context_.options.extension == SqlExtension::None ||
+                                                  damengTableMaintenance);
+  if (oracleTableMaintenance && completionNameAhead()) {
+    auto &choices = nameCompletionProbe_->keywords;
+    choices.insert(choices.end(), {"MODIFY", "MODIFY CONSTRAINT", "ENABLE CONSTRAINT", "DISABLE CONSTRAINT"});
+    if (damengTableMaintenance) choices.emplace_back("ALTER COLUMN");
+    else choices.insert(choices.end(), {"MODIFY PRIMARY KEY", "MODIFY UNIQUE"});
+  }
+  const bool postgresTableMaintenance = context_.dialect == Dialect::PostgreSQL &&
+      context_.options.extension == SqlExtension::None;
+  const bool sqlServerTableMaintenance = g.sqlserver && context_.options.extension == SqlExtension::None;
+  const bool nativeMySql = context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None;
+  if (sqlServerTableMaintenance && at("SWITCH")) {
+    sqlServerTableSwitch(d);
+    return;
+  }
+  if (sqlServerTableMaintenance && at("WITH") && (at("CHECK", 1) || at("NOCHECK", 1)) && at("ADD", 2)) {
+    take();
+    const bool validate = eat("CHECK");
+    if (!validate) expect("NOCHECK");
+    expect("ADD");
+    do {
+      syntaxNode();
+      auto &added = d.actions.emplace_back();
+      added.origin.begin = current().range.begin;
+      auto &mode = added.tableConstraintMode.emplace();
+      mode.enabled = true;
+      mode.validateExisting = validate;
+      if (constraintStart()) {
+        added.kind = AlterKind::AddConstraint;
+        added.constraint = constraintSpec();
+      } else {
+        added.kind = AlterKind::AddColumn;
+        added.column = columnSpec();
+      }
+      added.origin.end = previous().range.end;
+    } while (eat(","));
+    return;
+  }
+  if (sqlServerTableMaintenance && at("DROP") &&
+      !at("INDEX", 1) && !at("PERIOD", 1) && !at("PRIMARY", 1)) {
+    take();
+    auto kind = AlterKind::DropConstraint;
+    do {
+      syntaxNode();
+      auto &item = d.actions.emplace_back();
+      item.origin.begin = current().range.begin;
+      const bool column = eat("COLUMN");
+      const bool constraint = !column && eat("CONSTRAINT");
+      if (column) kind = AlterKind::DropColumn;
+      else if (constraint) kind = AlterKind::DropConstraint;
+      item.kind = kind;
+      if (at("IF")) {
+        if (!column && !constraint)
+          fail("IF EXISTS requires an explicit COLUMN or CONSTRAINT");
+        if (!context_.options.sqlServerAtLeast(13))
+          fail("guarded ALTER TABLE DROP requires SQL Server 2016 or later", DiagnosticCode::UnsupportedVersion);
+        take();
+        expect("EXISTS");
+        item.ifExists = true;
+      }
+      if (completionNameAhead() && kind == AlterKind::DropColumn) noteTableColumn(d.name);
+      item.name = namePart();
+      if (at(".")) fail("ALTER TABLE DROP names must be unqualified");
+      item.origin.end = previous().range.end;
+    } while (eat(","));
+    return;
+  }
   do {
     if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
@@ -2315,6 +2419,110 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect("SECURITY");
     } else if (alterDialectTableAction(d, action) || postgresTableControl(d, action)) {
       // The dialect owns the native action and has recorded its details.
+    } else if (nativeMySql && mysqlTableMaintenance(action)) {
+      // The MySQL frontend recorded a table-wide storage action.
+    } else if (nativeMySql && (at("ALTER") || at("DROP")) && (at("CHECK", 1) || at("CONSTRAINT", 1))) {
+      const bool generic = at("CONSTRAINT", 1);
+      if (!context_.options.mySqlAtLeast(8, 0, generic ? 19 : 16))
+        fail(generic ? "generic constraint maintenance requires MySQL 8.0.19 or later" :
+                       "CHECK maintenance requires MySQL 8.0.16 or later", DiagnosticCode::UnsupportedVersion);
+      const bool setEnforcement = eat("ALTER");
+      if (!setEnforcement) expect("DROP");
+      expect(generic ? "CONSTRAINT" : "CHECK");
+      if (generic) action.kind = setEnforcement ? AlterKind::MySqlSetConstraintEnforcement : AlterKind::DropConstraint;
+      else action.kind = setEnforcement ? AlterKind::MySqlSetCheckEnforcement : AlterKind::MySqlDropCheck;
+      action.name = namePart();
+      if (setEnforcement) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENFORCED", "NOT ENFORCED"};
+        const bool enforced = !eat("NOT");
+        expect("ENFORCED");
+        action.checkEnforced = enforced;
+      }
+    } else if (oracleTableMaintenance && at("MODIFY") &&
+               (at("CONSTRAINT", 1) || (!damengTableMaintenance && (at("PRIMARY", 1) || at("UNIQUE", 1))))) {
+      oracleModifyConstraint(d, action);
+      if (!d.actions.empty() || at(","))
+        fail("MODIFY CONSTRAINT must be a separate statement", DiagnosticCode::InvalidQueryShape);
+    } else if ((oracleTableMaintenance || postgresTableMaintenance) && at("RENAME") && at("CONSTRAINT", 1)) {
+      take();
+      take();
+      action.kind = AlterKind::RenameConstraint;
+      action.name = namePart();
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+      expect("TO");
+      action.newName = namePart();
+      if (!d.actions.empty() || at(","))
+        fail("RENAME CONSTRAINT must be a separate statement", DiagnosticCode::InvalidQueryShape);
+    } else if (sqlServerTableMaintenance &&
+               (((at("CHECK") || at("NOCHECK")) && at("CONSTRAINT", 1)) ||
+                (at("WITH") && (at("CHECK", 1) || at("NOCHECK", 1)) && !at("ADD", 2)))) {
+      action.kind = AlterKind::TableConstraintMode;
+      auto &mode = action.tableConstraintMode.emplace();
+      if (eat("WITH")) {
+        mode.validateExisting = eat("CHECK");
+        if (!*mode.validateExisting) expect("NOCHECK");
+      }
+      mode.enabled = eat("CHECK");
+      if (!mode.enabled) expect("NOCHECK");
+      expect("CONSTRAINT");
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"ALL"};
+      if (!eat("ALL")) do {
+        syntaxNode();
+        mode.names.push_back(namePart());
+        if (at(".")) fail("ALTER TABLE constraint names must be unqualified");
+      } while (eat(","));
+      if (!d.actions.empty() || at(","))
+        fail("ALTER TABLE constraint control must be a separate statement", DiagnosticCode::InvalidQueryShape);
+    } else if (oracleTableMaintenance && (at("ENABLE") || at("DISABLE")) &&
+               (at("CONSTRAINT", 1) || at("VALIDATE", 1) || at("NOVALIDATE", 1))) {
+      action.kind = AlterKind::TableConstraintMode;
+      auto &mode = action.tableConstraintMode.emplace();
+      const bool dameng = context_.options.extension == SqlExtension::Dameng;
+      mode.enabled = eat("ENABLE");
+      if (!mode.enabled) expect("DISABLE");
+      const auto validation = [&]() -> std::optional<bool> {
+        if (eat("VALIDATE")) return true;
+        if (eat("NOVALIDATE")) return false;
+        return {};
+      };
+      if (!dameng) mode.validateExisting = validation();
+      expect("CONSTRAINT");
+      mode.names.push_back(namePart());
+      if (dameng) {
+        mode.validateExisting = validation();
+        if (!mode.enabled && mode.validateExisting == true)
+          fail("Dameng does not support disabling a constraint with VALIDATE", DiagnosticCode::InvalidQueryShape);
+      }
+      if (!mode.enabled && eat("CASCADE")) action.dropBehavior = DropBehavior::Cascade;
+      else if (!mode.enabled && dameng && eat("RESTRICT")) action.dropBehavior = DropBehavior::Restrict;
+      if (!d.actions.empty() || at(","))
+        fail("ALTER TABLE constraint control must be a separate statement", DiagnosticCode::InvalidQueryShape);
+    } else if (nativeMySql && (at("ENABLE") || at("DISABLE")) && at("KEYS", 1)) {
+      action.kind = AlterKind::MySqlIndexKeysMode;
+      action.mysqlIndexKeysEnabled = eat("ENABLE");
+      if (!*action.mysqlIndexKeysEnabled) expect("DISABLE");
+      expect("KEYS");
+    } else if ((at("ENABLE") || at("DISABLE")) &&
+               ((oracleTableMaintenance && (at("ALL", 1) || at("TRIGGER", 1))) ||
+                (sqlServerTableMaintenance && at("TRIGGER", 1)))) {
+      action.kind = AlterKind::TableTriggerMode;
+      auto &mode = action.tableTriggerMode.emplace();
+      mode.enabled = eat("ENABLE");
+      if (!mode.enabled) expect("DISABLE");
+      if (g.oracle) {
+        expect("ALL");
+        expect("TRIGGERS");
+      } else {
+        expect("TRIGGER");
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"ALL"};
+        if (!eat("ALL")) do {
+          syntaxNode();
+          mode.names.push_back(namePart());
+          if (at(".")) fail("ALTER TABLE trigger names must be unqualified");
+        } while (eat(","));
+      }
+      if (!d.actions.empty() || at(","))
+        fail("ALTER TABLE trigger control must be a separate statement", DiagnosticCode::InvalidQueryShape);
     } else if (g.mysql && at("ADD") && (at("FULLTEXT", 1) || at("SPATIAL", 1))) {
       take();
       action.kind = AlterKind::AddIndex;
@@ -2361,14 +2569,14 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {
-        if (!g.postgres && !maria && !g.h2 && !(g.tidb && columnKeyword))
+        if (!g.postgres && !maria && !g.h2 && !damengTableMaintenance && !(g.tidb && columnKeyword))
           fail("ADD COLUMN IF NOT EXISTS is unavailable here in this dialect");
         expect("NOT");
         expect("EXISTS");
         action.ifNotExists = true;
       }
       if (eat("(")) {
-        if (action.ifNotExists)
+        if (action.ifNotExists && !damengTableMaintenance)
           fail("guarded grouped ADD columns are not implemented",
                DiagnosticCode::UnsupportedSyntax);
         if (!g.oracle && !g.mysql)
@@ -2377,7 +2585,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           syntaxNode();
           BasicAlterAction<NamePart, QualifiedName> grouped;
           grouped.origin.begin = current().range.begin;
+          grouped.ifNotExists = action.ifNotExists;
           if (constraintStart()) {
+            if (grouped.ifNotExists) fail("guarded ADD only accepts column definitions");
             grouped.kind = AlterKind::AddConstraint;
             grouped.constraint = constraintSpec();
           } else {
@@ -2395,6 +2605,16 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           fail("ADD COLUMN IF NOT EXISTS requires a column declaration");
         action.kind = AlterKind::AddConstraint;
         action.constraint = constraintSpec();
+        if (postgresTableMaintenance && at("NOT") && at("VALID", 1)) {
+          const auto kind = action.constraint->kind;
+          if (kind != ConstraintKind::Check && kind != ConstraintKind::ForeignKey)
+            fail("NOT VALID requires a CHECK or FOREIGN KEY constraint", DiagnosticCode::InvalidQueryShape);
+          if (!context_.options.postgresAtLeast(9))
+            fail("NOT VALID requires PostgreSQL 9 or later", DiagnosticCode::UnsupportedVersion);
+          const auto begin = take().range.begin;
+          expect("VALID");
+          action.postgresNotValid = SourceRange{begin, previous().range.end};
+        }
       } else {
         action.kind = AlterKind::AddColumn;
         action.column = columnSpec(false, foreignTable);
@@ -2402,25 +2622,35 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("DROP")) {
       if (eat("CONSTRAINT")) {
         action.kind = AlterKind::DropConstraint;
-        if (context_.options.extension == SqlExtension::AuroraDsql && eat("IF")) {
+        if ((postgresTableMaintenance || context_.options.extension == SqlExtension::AuroraDsql) && eat("IF")) {
           expect("EXISTS");
           action.ifExists = true;
         }
         action.name = namePart();
-      } else if (eat("PRIMARY")) {
-        if (!g.mysql)
-          fail("DROP PRIMARY KEY is MySQL-specific");
-        expect("KEY");
+      } else if (at("PRIMARY") || (nativeMySql && at("FOREIGN")) ||
+                 (oracleTableMaintenance && context_.options.extension == SqlExtension::None && at("UNIQUE"))) {
         action.kind = AlterKind::DropConstraint;
-        BasicConstraint<NamePart, QualifiedName> key;
-        key.kind = ConstraintKind::PrimaryKey;
-        action.constraint = key;
+        auto &key = action.constraint.emplace();
+        if (eat("PRIMARY")) {
+          if (!g.mysql && !oracleTableMaintenance)
+            fail("DROP PRIMARY KEY is unavailable in this dialect");
+          expect("KEY");
+          key.kind = ConstraintKind::PrimaryKey;
+        } else if (eat("FOREIGN")) {
+          expect("KEY");
+          key.kind = ConstraintKind::ForeignKey;
+          action.name = namePart();
+        } else {
+          expect("UNIQUE");
+          key.kind = ConstraintKind::Unique;
+          columnList(key.columns);
+        }
       } else {
         eat("COLUMN");
         action.kind = AlterKind::DropColumn;
         if (eat("IF")) {
           expect("EXISTS");
-          if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2)
+          if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2 && !damengTableMaintenance)
             fail("DROP COLUMN IF EXISTS is unavailable in this dialect");
           action.ifExists = true;
         }
@@ -2441,6 +2671,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.newName = namePart();
       }
     } else if (eat("MODIFY")) {
+      if (oracleTableMaintenance && completionNameAhead()) {
+        auto &choices = nameCompletionProbe_->keywords;
+        choices.emplace_back("CONSTRAINT");
+        if (!damengTableMaintenance) choices.insert(choices.end(), {"PRIMARY KEY", "UNIQUE"});
+      }
       if (!g.mysql && !g.oracle)
         fail("MODIFY COLUMN is unavailable in this dialect");
       eat("COLUMN");
@@ -2474,7 +2709,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect("EXISTS");
         action.ifExists = true;
       }
-      if (foreignTable || g.h2 || hsql || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
+      if (foreignTable || damengTableMaintenance || g.h2 || hsql ||
+          (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
         noteTableColumn(d.name);
       action.name = namePart();
       if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
@@ -2502,7 +2738,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           if (hsql) fail("HyperSQL SET DATA TYPE does not accept USING");
           action.value = expression();
         }
-      } else if ((g.h2 || hsql) && eat("RENAME")) {
+      } else if ((g.h2 || hsql || damengTableMaintenance) && eat("RENAME")) {
         action.kind = AlterKind::RenameColumn;
         expect("TO");
         action.newName = namePart();
@@ -2511,13 +2747,27 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (setVisibility && completionNameAhead() &&
             featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns) == FeatureStatus::Available)
           nameCompletionProbe_->columnVisibility = true;
+        if (damengTableMaintenance && completionNameAhead())
+          nameCompletionProbe_->keywords = {"DEFAULT", "DEFAULT ON NULL", "NULL", "NOT NULL", "VISIBLE", "NOT VISIBLE"};
         if (alterColumnTypeOption(action)) {
           // The dialect has recorded its native ALTER COLUMN SET option.
+        } else if (damengTableMaintenance && (at("VISIBLE") || (at("NOT") && at("VISIBLE", 1)))) {
+          const auto begin = current().range.begin;
+          const bool visible = !eat("NOT");
+          expect("VISIBLE");
+          action.kind = AlterKind::SetColumnVisibility;
+          action.columnVisibility = ColumnVisibility{visible, {begin, previous().range.end}};
         } else if (setVisibility && (at("VISIBLE") || at("INVISIBLE"))) {
           action.kind = AlterKind::SetColumnVisibility;
           action.columnVisibility = columnVisibility();
         } else if (eat("DEFAULT")) {
           action.kind = AlterKind::SetDefault;
+          if (damengTableMaintenance && completionNameAhead())
+            nameCompletionProbe_->keywords = {"ON NULL"};
+          if (damengTableMaintenance && eat("ON")) {
+            expect("NULL");
+            action.defaultOnNull = true;
+          }
           action.defaultParenthesized = (context_.dialect == Dialect::MySQL || g.tidb) && eat("(");
           action.value = expression();
           if (action.defaultParenthesized) expect(")");
@@ -2542,12 +2792,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.value = expression();
           requireScalar(action.value);
           expect(")");
-        } else if (g.h2 && eat("NULL")) {
+        } else if ((g.h2 || damengTableMaintenance) && eat("NULL")) {
           action.kind = AlterKind::DropNotNull;
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres && !g.h2 && !hsql)
+          if (!g.postgres && !g.h2 && !hsql && !damengTableMaintenance)
             fail("SET NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::SetNotNull;
         }
@@ -2604,19 +2854,44 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       case AlterKind::SetNotNull:
       case AlterKind::DropNotNull:
       case AlterKind::DropConstraint:
+      case AlterKind::ValidateConstraint:
       case AlterKind::PostgresTriggerMode:
       case AlterKind::PostgresForeignOptions: break;
       default: fail("ALTER action is not supported for PostgreSQL foreign tables", DiagnosticCode::UnsupportedSyntax);
       }
     }
-    if (eat("CASCADE")) {
-      if (!g.postgres || (action.kind != AlterKind::DropColumn &&
-                          action.kind != AlterKind::DropConstraint))
+    if (oracleTableMaintenance && action.kind == AlterKind::DropConstraint) {
+      const bool dameng = context_.options.extension == SqlExtension::Dameng;
+      if (eat("CASCADE")) action.dropBehavior = DropBehavior::Cascade;
+      else if (at("RESTRICT")) {
+        if (!dameng) fail("Oracle DROP CONSTRAINT does not accept RESTRICT");
+        take();
+        action.dropBehavior = DropBehavior::Restrict;
+      }
+      const bool hasIndexDisposition = at("KEEP") || (at("DROP") && at("INDEX", 1));
+      if (hasIndexDisposition && (!dameng || action.name)) {
+        if (action.dropBehavior == DropBehavior::Restrict)
+          fail("RESTRICT cannot be combined with an index disposition", DiagnosticCode::InvalidQueryShape);
+        action.constraintIndexDrop = eat("KEEP") ? ConstraintIndexDrop::Keep : ConstraintIndexDrop::Drop;
+        if (action.constraintIndexDrop == ConstraintIndexDrop::Drop) expect("DROP");
+        expect("INDEX");
+      }
+      if (!dameng && at("ONLINE")) {
+        if (!context_.options.oracleAtLeast(12))
+          fail("online constraint drops require Oracle Database 12c or later", DiagnosticCode::UnsupportedVersion);
+        if (!d.actions.empty() || at(",", 1) || at("DROP", 1))
+          fail("an online constraint drop must be a separate statement", DiagnosticCode::InvalidQueryShape);
+        take();
+        action.oracleConstraintDropOnline = true;
+      }
+    } else if (eat("CASCADE")) {
+      if (!(g.postgres && (action.kind == AlterKind::DropColumn || action.kind == AlterKind::DropConstraint)) &&
+          !(damengTableMaintenance && action.kind == AlterKind::DropColumn))
         fail("CASCADE is unavailable for this ALTER action");
       action.dropBehavior = DropBehavior::Cascade;
     } else if (eat("RESTRICT")) {
-      if (!g.postgres || (action.kind != AlterKind::DropColumn &&
-                          action.kind != AlterKind::DropConstraint))
+      if (!(g.postgres && (action.kind == AlterKind::DropColumn || action.kind == AlterKind::DropConstraint)) &&
+          !(damengTableMaintenance && action.kind == AlterKind::DropColumn))
         fail("RESTRICT is unavailable for this ALTER action");
       action.dropBehavior = DropBehavior::Restrict;
     }
@@ -2733,6 +3008,12 @@ void Parser::dropDdl(DdlSyntax &d) {
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
   d.object = objectKind();
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      d.object == ObjectKind::Index) {
+    if (at("CONCURRENTLY") && !context_.options.postgresAtLeast(9))
+      fail("concurrent index removal requires PostgreSQL 9.2 or later", DiagnosticCode::UnsupportedVersion);
+    d.postgresIndexConcurrently = eat("CONCURRENTLY");
+  }
   ifExists(d);
   if (g.sqlserver && d.object == ObjectKind::Type) {
     if (d.temporary) fail("DROP TEMPORARY requires TABLE");
@@ -2787,6 +3068,8 @@ void Parser::dropDdl(DdlSyntax &d) {
       fail("a foreign table allows at most one schema qualifier");
     if ((g.oracle || g.sqlite) && at(","))
       fail("multiple DROP targets are unavailable in this dialect");
+    if (d.postgresIndexConcurrently && at(","))
+      fail("DROP INDEX CONCURRENTLY accepts one index", DiagnosticCode::InvalidQueryShape);
   } while (eat(","));
   d.name = d.names.front();
   if (d.object == ObjectKind::View && (context_.options.extension == SqlExtension::SpannerPostgres ||
@@ -2834,6 +3117,8 @@ void Parser::dropDdl(DdlSyntax &d) {
     d.indexedTable = referencedName(NameCompletionKind::Table);
   }
   if (eat("CASCADE")) {
+    if (d.postgresIndexConcurrently)
+      fail("DROP INDEX CONCURRENTLY does not accept CASCADE", DiagnosticCode::InvalidQueryShape);
     if (g.oracle) {
       expect("CONSTRAINTS");
       d.dropBehavior = DropBehavior::CascadeConstraints;
@@ -2923,8 +3208,17 @@ void Parser::renameDdl(DdlSyntax &d) {
 Statement Parser::ddl() {
   syntaxNode();
   const auto grammar=ddlGrammar();
+  if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+      (at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("TABLESPACE", 1) || (at("UNDO", 1) && at("TABLESPACE", 2))))
+    return mySqlInnoDbTablespace();
+  if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None &&
+      (at("CREATE") || at("ALTER") || at("DROP")) && at("PARTITION", 1))
+    return sqlServerPartitionDdl();
   if(grammar.oracle) {
-    if (at("ALTER") && (at("FUNCTION", 1) || at("PROCEDURE", 1) || at("PACKAGE", 1)))
+    if (at("ALTER") && (at("FUNCTION", 1) || at("PROCEDURE", 1) || at("PACKAGE", 1) ||
+        (at("TRIGGER", 1) && (context_.options.extension == SqlExtension::None ||
+                              context_.options.extension == SqlExtension::Dameng))))
       return oracleRoutineAlter();
     if(at("DROP") && at("PACKAGE",1))return packageStatement();
     if(at("CREATE")) {

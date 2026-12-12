@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.90 累计 14,503 条 SQL 回归用例。0.57.86 至 0.57.90 新增 260 条，覆盖 QuestDB 时间序列连接与采样、Exasol 输出别名、CnosDB 库表管理与元数据查询，以及 MonetDB 索引、事务和模式作用域。各方言的用例数、原生服务端对照和待接入语法见下文。桌面驱动验收另见 [驱动验收记录](native-driver-validation.md)。
+2026-12-12 · 0.59.50 累计 14,786 条 SQL 回归用例。当前优先补 MySQL、PostgreSQL、Oracle、达梦和 SQL Server 的语法、绑定及 IR。各方言的最新验证范围见「最近完成」，桌面驱动验收见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -151,15 +151,15 @@
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 963 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
+| MySQL | 1,002 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值、会话切库、InnoDB 普通与 undo 表空间 |
 | Dolt | 10 | MySQL 查询基线、表级 `AS OF` 的分支与时间表达式、同一查询的不同快照、CTE 引用和历史表写入诊断 |
 | GreatSQL | 3 | MySQL 模式的带引号标识符、窗口查询、UPSERT 和目录绑定 |
 | PolarDB MySQL | 4 | MySQL 基线、参数、库表目录绑定，5.7 和 8.0 的锁定语法边界 |
-| PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
+| PostgreSQL | 1,229 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM`、表持久性、表空间和访问方法、传统表继承 |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | TimescaleDB | 12 | PostgreSQL 基线、连续聚合选项、`WITH NO DATA`、按表达式、别名或列位置分组的语义校验，以及两实参 `time_bucket` 的返回类型推导 |
-| Oracle | 987 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
-| SQL Server | 902 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引、BULK INSERT 的选项及版本边界 |
+| Oracle | 1,017 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组、约束时机、校验及启用状态 |
+| SQL Server | 980 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引、BULK INSERT 的选项及版本边界、分区函数和方案、表分区切换、百分比与表达式分页 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | Turso / libSQL | 4 | SQLite 基线、具名参数、`RETURNING`、向量构造、提取和距离函数的类型 |
 | Cloudflare D1 | 8 | SQLite 基线、`?` 和 `?NNN`，按 D1 接口限制诊断具名参数与 SQL 事务控制 |
@@ -169,7 +169,7 @@
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
-| 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
+| 达梦 DM8 | 142 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器、约束替换、列可见性和默认值策略 |
 | Trino | 226 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句、ROW 命名成员、位置下标、星号展开与输出列别名 |
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
@@ -301,6 +301,30 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-12 · 0.59.50 新增 23 条回归，正式套件 14,786 条全部通过。PostgreSQL `CREATE TABLE ... INHERITS` 支持多父表、继承列的类型与顺序、补全、SQL 导航和同方言生成。脚本上下文跟踪父子表重命名、限制删除及事务回滚，父表结构变更时会使子表的旧列信息失效。已与 PostgreSQL 15.17 实库对照。下一步补 `ALTER TABLE ... INHERIT / NO INHERIT`、继承默认值和 CHECK 约束的合并。 [PostgreSQL CREATE TABLE](https://www.postgresql.org/docs/19/sql-createtable.html) [PostgreSQL 表继承](https://www.postgresql.org/docs/19/ddl-inherit.html)
+
+- 2026-12-12 · 0.59.49 新增 21 条回归，正式套件 14,763 条全部通过。MySQL 原生 `USE` 更新脚本中的默认数据库，切换状态在事务回滚后保留。普通 InnoDB 与 undo 表空间各自解析和降级为 IR，跟踪表空间重命名、表迁移、跨库依赖以及 undo 状态。已对照 MySQL 9.5.0。下一批处理 PostgreSQL 传统表继承。 [MySQL USE](https://dev.mysql.com/doc/refman/8.4/en/use.html) [表空间创建](https://dev.mysql.com/doc/refman/8.4/en/create-tablespace.html) [表空间修改](https://dev.mysql.com/doc/refman/8.4/en/alter-tablespace.html)
+
+- 2026-12-12 · 0.59.48 新增 14 条回归，正式套件 14,742 条全部通过。SQL Server 的 TOP 支持百分比、标量函数和独立子查询，OFFSET/FETCH 支持带类型的整数表达式与标量子查询。本地检查行数类型、NULL、bigint 界限、百分比范围和查询作用域。已按 SQL Server 2022 的实测结果更新原先误收的小数行数用例，原生 SQL 生成保留百分比选项。下一步补 MySQL InnoDB 表空间。 [SQL Server TOP](https://learn.microsoft.com/en-us/sql/t-sql/queries/top-transact-sql) [SQL Server ORDER BY](https://learn.microsoft.com/en-us/sql/t-sql/queries/select-order-by-clause-transact-sql)
+
+- 2026-12-12 · 0.59.47 新增 18 条回归，正式套件 14,728 条全部通过。PostgreSQL 支持修改表访问方法、迁移单表和按角色筛选批量迁移表空间。访问方法有 PostgreSQL 15 和 17 两级版本门槛。达梦补字段重命名、可空性、可见性和 `DEFAULT ON NULL`。已实测 PostgreSQL 15.17、19.0 与 DM8。下一批处理 SQL Server 的 TOP 和 OFFSET/FETCH，包括实库验证过的表达式、子查询和类型约束。 [PostgreSQL ALTER TABLE](https://www.postgresql.org/docs/19/sql-altertable.html) [PostgreSQL 17 发行说明](https://www.postgresql.org/docs/17/release-17.html) [达梦表修改](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html)
+
+- 2026-12-12 · 0.59.46 新增 17 条回归，正式套件 14,710 条全部通过。Oracle 可按名称、主键或唯一键列修改约束状态，脚本可跟踪已知约束的可延迟性与重命名。达梦支持替换约束定义，以及启用、禁用和校验选项，校验替换字段和 CHECK 表达式。代表性语句已对照 Oracle 26ai Free 与 DM8。Oracle PRECHECK、USING INDEX 和 EXCEPTIONS INTO 有待接入。下一步补 PostgreSQL 表存储和达梦列属性。 [Oracle ALTER TABLE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-TABLE.html) [达梦表修改](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html)
+
+- 2026-12-12 · 0.59.45 新增 12 条回归，正式套件 14,693 条全部通过。SQL Server 建表的文件组与分区方案进入 AST 和 IR，脚本检查分区字段、参数类型和方案删除依赖。已知分区表使用 SWITCH 时会检查分区编号，`$PARTITION` 支持限定名、参数绑定、32 位整数类型与补全。代表性语句已对照 SQL Server 2022。连接现有表的分区目录同步仍待接入。下一步补 Oracle 与达梦修改约束。 [SQL Server 建表](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql) [分区函数表达式](https://learn.microsoft.com/en-us/sql/t-sql/functions/partition-transact-sql)
+
+- 2026-12-12 · 0.59.44 新增 21 条回归，正式套件 14,681 条全部通过。SQL Server 支持分区函数和分区方案的创建、变更与删除，脚本分析保留分区数量、文件组依赖及事务回滚。MySQL 区分默认字符集和已有字符列数据转换，也支持 `ALTER TABLE … FORCE`。代表性语句已对照 SQL Server 2022 和 MySQL 9.5.0。锁定版 ANTLR 对照 3,113 条，标记 542 条待归因，其中部分是 ANTLR 与服务器版本或语法范围的差异。下一步是 SQL Server 表的分区方案绑定与 `$PARTITION` 表达式。 [SQL Server 分区函数](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-partition-function-transact-sql) [SQL Server 分区方案](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-partition-scheme-transact-sql) [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)
+
+- 2026-12-12 · 0.59.43 新增 28 条回归，正式套件 14,660 条全部通过。补 PostgreSQL `ALTER TABLE … SET LOGGED/UNLOGGED` 和脚本中的发布校验，Oracle `DROP CONSTRAINT … ONLINE`，以及 SQL Server `ALTER TABLE … SWITCH` 的分区表达式和等待选项。达梦支持按存在条件新增或删除列，分组加列按列跳过。PostgreSQL 19.0 对 `FOR PORTION OF` 的拒绝与官方撤回记录一致，历史语料中的测试版语法继续作为差异记录。下一批继续补 MySQL 字符集维护和 SQL Server 分区函数、分区方案。 [PostgreSQL 19 Beta 4](https://www.postgresql.org/about/news/postgresql-19-beta-4-released-3386/) [PostgreSQL ALTER TABLE](https://www.postgresql.org/docs/19/sql-altertable.html) [Oracle ALTER TABLE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-TABLE.html) [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql)
+
+- 2026-12-12 · 0.59.42 新增 23 条回归，正式套件 14,632 条全部通过。补齐五种数据库的表维护语法。PostgreSQL `ALTER TABLE … CLUSTER ON` 和 `SET WITHOUT CLUSTER` 支持当前表索引补全，也支持 `DROP CONSTRAINT IF EXISTS`。SQL Server 的同一条 `DROP` 可以混合列和约束，条件守卫逐项生效，脚本上下文移除已删除的列。Oracle 支持 `DROP UNIQUE (列列表)` 和主键删除，或与达梦一样按名称删除约束并保留各自的索引处置语法。MySQL 支持按外键名删除，可和其他 ALTER 动作合用。代表性用例已对照 PostgreSQL 15.17、SQL Server 2022、Oracle 26ai Free、DM8 和 MySQL 9.5.0。达梦的 `KEEP INDEX` 保留在解析与 IR 中，关联索引的约束能否删除仍由服务端判断。下一批继续补 PostgreSQL 时态写入、Oracle 在线删除约束及 SQL Server 的聚簇约束删除选项和分区维护。 [PostgreSQL ALTER TABLE](https://www.postgresql.org/docs/19/sql-altertable.html) [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql) [Oracle ALTER TABLE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-TABLE.html) [达梦表修改](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html) [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)
+
+- 2026-12-12 · 0.59.41 新增 25 条回归，正式语法套件 14,609 条全部通过。同一批历史样本已有 1,915 / 2,421 条通过。本轮增加 PostgreSQL `CLUSTER`，包括传统索引语法、版本化选项、分区表和脚本事务边界。SQL Server 增加 `CHECK/NOCHECK CONSTRAINT` 及添加约束时的历史数据校验选项。Oracle 与达梦增加命名约束的启停和对应校验选项。MySQL 增加 MyISAM 非唯一索引的 `ENABLE/DISABLE KEYS`。已用 PostgreSQL 15.17 和 19.0、SQL Server 2022、Oracle 26ai Free、DM8、MySQL 9.5.0 临时实例对照代表性用例。后续待接 PostgreSQL `ALTER TABLE … CLUSTER ON`、时态写入与逻辑复制，Oracle 和达梦的更多约束变体及 SQL Server 的分区维护。 [PostgreSQL CLUSTER](https://www.postgresql.org/docs/19/sql-cluster.html) [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql) [Oracle ALTER TABLE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-TABLE.html) [达梦表修改](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html) [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)
+
+- 2026-12-12 · 0.59.40 新增 33 条回归，正式语法套件 14,584 条通过。相同的 2,421 条历史样本从 1,906 条通过提高到 1,914 条。本轮增加 PostgreSQL `ANALYZE`、`CHECKPOINT`、`ADD CONSTRAINT … NOT VALID`，MySQL 通用约束管理，以及 Oracle、达梦和 SQL Server 的表级触发器启停。Oracle 和达梦也接入了表约束重命名。PostgreSQL 19.0 实测拒绝独立的 `GROUP BY ALL` 和省略方向的 `RANGE BETWEEN 100 AND 200`。MySQL 9.5.0 实测拒绝在 JSON 字面量后直接使用 `->` 或 `->>`，也拒绝用函数调用定义 `ENUM`、`SET` 的成员。历史样本中 66 条曾报“例程后还有语句”的用例改用脚本入口复测，63 条通过。余下三条涉及 PostgreSQL 的时态写入和触发顺序，以及 Oracle 的 SQL*Plus `SHOW ERRORS`，后者需要客户端命令支持。后续继续按语法簇验收 PostgreSQL `CLUSTER`、时态写入与逻辑复制选项，Oracle 按需补物化视图日志与外部表。 [PostgreSQL ANALYZE](https://www.postgresql.org/docs/19/sql-analyze.html) [PostgreSQL ALTER TABLE](https://www.postgresql.org/docs/18/sql-altertable.html) [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.0/en/alter-table.html) [Oracle 触发器](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/trigger-enabling-and-disabling.html) [达梦表修改](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html) [SQL Server ALTER TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql)
+
+- 2026-12-12 · MySQL 增加 `CHECK` 强制执行选项、`ALTER CHECK` 和 `DROP CHECK`，版本门槛为 8.0.16。PostgreSQL 增加 `DROP INDEX CONCURRENTLY`、事务限制、表约束校验和重命名。Oracle 和 DM8 增加触发器启用、禁用及编译。SQL Server 增加三个作用域的触发器管理，并在目录完整时检查目标表或视图。已在临时实例对照 MySQL 9.5.0、PostgreSQL 15.17、Oracle 26ai Free、DM8 和 SQL Server 2022，覆盖约束维护、并发索引和触发器启停。历史导入语料中，筛出的 2,421 条无版本标记的预期成功用例已有 1,906 条可通过本地解析，其中并发删索引是本轮补齐的用例。后续继续补 PostgreSQL 的 `ADD CONSTRAINT … NOT VALID`、Oracle 和达梦的批量触发器管理，以及 SQL Server 的触发器名称目录绑定。 [MySQL ALTER TABLE](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html) [PostgreSQL DROP INDEX](https://www.postgresql.org/docs/18/sql-dropindex.html) [PostgreSQL ALTER TABLE](https://www.postgresql.org/docs/18/sql-altertable.html) [Oracle ALTER TRIGGER](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-TRIGGER.html) [DM8 触发器](https://eco.dameng.com/document/dm/zh-cn/pm/trigger.html) [SQL Server ENABLE TRIGGER](https://learn.microsoft.com/en-us/sql/t-sql/statements/enable-trigger-transact-sql)
 
 - 2026-12-06 · H2 MySQL 和 MariaDB 模式新增 58 条测试，全部与原生 H2 2.5.252 的接受和报错行为对照。整数显示宽度和 UNSIGNED 保留语法来源，存储类型仍使用 H2 的有符号规则。 [H2 兼容模式](https://h2database.com/html/features.html#compatibility)
 - 2026-12-06 · EDB SPL 支持 AS 和 IS 原生过程体、引号体的 LANGUAGE edbspl、参数只读和嵌套作用域、显式游标与 SQL 游标属性、精确单行 SELECT INTO、动态 SQL 绑定与权限模式。过程体模型和补全保留 SPL 上下文，新增 28 条用例。EPAS 商业实例验证待做。 [SPL 过程](https://www.enterprisedb.com/docs/epas/17/application_programming/epas_compat_spl/02_spl_programs/04_procedures_overview/01_creating_a_procedure/) [参数模式](https://www.enterprisedb.com/docs/epas/latest/application_programming/epas_compat_spl/02_spl_programs/06_procedure_and_function_parameters/02_parameter_modes/)

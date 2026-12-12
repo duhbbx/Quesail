@@ -102,3 +102,16 @@ BEGIN
 END;
 $body$ LANGUAGE plpgsql;
 SQL
+
+case check-routine-and-trigger-in-one-script script-valid <<SQL
+CREATE TABLE invoices (id integer, total integer);
+CREATE FUNCTION invoice_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.total := greatest(NEW.total, 0);
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER invoice_guard BEFORE INSERT ON invoices
+FOR EACH ROW EXECUTE FUNCTION invoice_guard();
+INSERT INTO invoices VALUES (1, -1);
+SQL

@@ -1,0 +1,42 @@
+case alter-persistence-and-other-table-actions valid <<SQL
+ALTER TABLE IF EXISTS public.events SET UNLOGGED, ADD COLUMN arrived_at timestamp;
+ALTER TABLE public.events SET LOGGED;
+SQL
+
+case explicitly-logged-table-can-be-published script-valid version=19 <<SQL
+CREATE UNLOGGED TABLE events (id int);
+ALTER TABLE events SET LOGGED;
+CREATE PUBLICATION data_update FOR TABLE events;
+SQL
+
+case explicitly-unlogged-table-cannot-be-published script-error InvalidQueryShape version=19 <<SQL
+CREATE TABLE events (id int);
+ALTER TABLE events SET UNLOGGED;
+CREATE PUBLICATION data_update FOR TABLE events;
+SQL
+
+case persistence-rollback-restores-table-kind script-valid version=19 <<SQL
+CREATE TABLE events (id int PRIMARY KEY);
+BEGIN;
+ALTER TABLE events SET UNLOGGED;
+ROLLBACK;
+CREATE PUBLICATION data_update FOR TABLE events;
+SQL
+
+case reject-persistence-on-temporary-table script-error InvalidQueryShape version=19 <<SQL
+CREATE TEMPORARY TABLE events (id int);
+ALTER TABLE events SET LOGGED;
+SQL
+
+case reject-persistence-on-partitioned-parent script-error InvalidQueryShape version=19 <<SQL
+CREATE TABLE events (id int) PARTITION BY RANGE (id);
+ALTER TABLE events SET UNLOGGED;
+SQL
+
+case released-postgresql-19-lacks-temporal-update unsupported version=19 <<SQL
+UPDATE policies FOR PORTION OF valid_during FROM DATE '2026-01-01' TO DATE '2026-02-01' SET paid = true;
+SQL
+
+case released-postgresql-19-lacks-temporal-delete unsupported version=19 <<SQL
+DELETE FROM policies FOR PORTION OF valid_during FROM DATE '2026-01-01' TO DATE '2026-02-01';
+SQL

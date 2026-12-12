@@ -2,6 +2,78 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "../mysql_variables.hpp"
 namespace quesail::sql::compiler {
+std::optional<Statement> MySQLParser::dialectStatement() {
+  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None || !eat("USE"))
+    return {};
+  Statement statement;
+  statement.kind = StatementKind::UseSchema;
+  const auto database = referencedName(NameCompletionKind::Database);
+  if (database.size() != 1) fail("MySQL USE requires one database name");
+  statement.useSchema = database.front();
+  return statement;
+}
+
+bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &action) {
+  if (eat("TABLESPACE")) {
+    eat("=");
+    if (completionNameAhead()) nameCompletionProbe_->mySqlTablespace = true;
+    action.kind = AlterKind::MySqlSetTablespace;
+    action.name = namePart();
+    if (at(".")) fail("tablespace names are not qualified");
+    return true;
+  }
+  if (eat("FORCE")) {
+    action.kind = AlterKind::MySqlTableRebuild;
+    return true;
+  }
+  const bool convert = at("CONVERT");
+  const auto option = at("DEFAULT") ? 1u : 0u;
+  if (!convert && !at("CHARACTER", option) && !at("CHARSET", option) &&
+      !at("COLLATE", option)) return false;
+  action.kind = AlterKind::MySqlTableCharacterSet;
+  auto &change = action.mysqlTableCharacterSet.emplace();
+  change.convertsColumns = convert;
+  const auto suggest = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  const auto characterSetName = [&]() {
+    if (!at("BINARY")) return namePart();
+    const auto token = take();
+    context_.identifierRanges.push_back(token.range);
+    return NamePart{context_.ast.intern(token.value), false, token.range};
+  };
+  if (convert) {
+    expect("CONVERT");
+    suggest({"TO CHARACTER SET"});
+    expect("TO");
+    suggest({"CHARACTER SET"});
+    expect("CHARACTER");
+    expect("SET");
+    suggest({"DEFAULT", "BINARY"});
+    change.databaseDefault = eat("DEFAULT");
+    if (!change.databaseDefault) change.characterSet = characterSetName();
+    suggest({"COLLATE"});
+    if (eat("COLLATE")) change.collation = namePart();
+  } else {
+    eat("DEFAULT");
+    if (!at("COLLATE")) {
+      if (!eat("CHARSET")) {
+        expect("CHARACTER");
+        expect("SET");
+      }
+      eat("=");
+      suggest({"BINARY"});
+      change.characterSet = characterSetName();
+    }
+    suggest({"COLLATE"});
+    if (eat("COLLATE")) {
+      eat("=");
+      change.collation = namePart();
+    }
+  }
+  return true;
+}
+
 namespace {
 MySqlSetScope mySqlSetScope(std::string_view value) {
   const auto word = asciiUpper(std::string(value));

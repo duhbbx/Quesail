@@ -200,6 +200,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.insert(work.end(), d.monetDbLink->values.begin(), d.monetDbLink->values.end());
   }
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
+  if (d.sqlServerTableSwitch) {
+    work.push_back(d.sqlServerTableSwitch->sourcePartition);
+    work.push_back(d.sqlServerTableSwitch->targetPartition);
+  }
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
   if (d.duckDbMacro)
@@ -392,6 +396,23 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.postgresForeignTable = std::move(table);
   }
   out.indexedTable = qualified(in.indexedTable);
+  if (const auto &placement = in.sqlServerTablePlacement) {
+    auto &target = out.sqlServerTablePlacement.emplace();
+    target.dataSpace = name(placement->dataSpace);
+    if (placement->partitionColumn) target.partitionColumn = name(*placement->partitionColumn);
+    target.origin = placement->origin;
+  }
+  if (in.sqlServerTableSwitch) {
+    const auto &source = *in.sqlServerTableSwitch;
+    auto action = std::make_shared<BasicSqlServerTableSwitch<std::vector<std::string>>>();
+    action->target = qualified(source.target);
+    action->sourcePartition = id(source.sourcePartition);
+    action->targetPartition = id(source.targetPartition);
+    action->wait = source.wait;
+    action->origin = source.origin;
+    action->targetOrigin = source.targetOrigin;
+    out.sqlServerTableSwitch = std::move(action);
+  }
   if (in.sqlServerAlterIndex) {
     auto alteration = std::make_shared<SqlServerAlterIndex>(*in.sqlServerAlterIndex);
     alteration->partition = id(alteration->partition);
@@ -588,6 +609,29 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (a.index)
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
+    action.checkEnforced = a.checkEnforced;
+    action.postgresNotValid = a.postgresNotValid;
+    action.mysqlIndexKeysEnabled = a.mysqlIndexKeysEnabled;
+    if (const auto &source = a.mysqlTableCharacterSet) {
+      auto &change = action.mysqlTableCharacterSet.emplace();
+      change.convertsColumns = source->convertsColumns;
+      change.databaseDefault = source->databaseDefault;
+      if (source->characterSet) change.characterSet = name(*source->characterSet);
+      if (source->collation) change.collation = name(*source->collation);
+    }
+    if (a.tableConstraintMode) {
+      auto &mode = action.tableConstraintMode.emplace();
+      mode.enabled = a.tableConstraintMode->enabled;
+      mode.validateExisting = a.tableConstraintMode->validateExisting;
+      for (const auto &constraint : a.tableConstraintMode->names)
+        mode.names.push_back(name(constraint));
+    }
+    if (a.tableTriggerMode) {
+      auto &mode = action.tableTriggerMode.emplace();
+      mode.enabled = a.tableTriggerMode->enabled;
+      for (const auto &trigger : a.tableTriggerMode->names)
+        mode.names.push_back(name(trigger));
+    }
     action.cnosDbCodec = a.cnosDbCodec;
     action.columnVisibility = a.columnVisibility;
     action.auroraDsqlStorage = a.auroraDsqlStorage;
@@ -599,8 +643,12 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     action.postgresForeignOptions = a.postgresForeignOptions;
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
+    action.defaultOnNull = a.defaultOnNull;
     action.nullable = a.nullable;
     action.dropBehavior = a.dropBehavior;
+    action.constraintIndexDrop = a.constraintIndexDrop;
+    action.oracleConstraintDropOnline = a.oracleConstraintDropOnline;
+    action.constraintModification = a.constraintModification;
     action.ifExists = a.ifExists;
     action.ifNotExists = a.ifNotExists;
     action.origin = a.origin;
@@ -626,6 +674,27 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresAlterScope = in.postgresAlterScope;
+  if (const auto &inheritance = in.postgresInheritance) {
+    auto lowered = std::make_shared<BasicPgInheritance<std::vector<std::string>>>();
+    for (const auto &parent : inheritance->parents)
+      lowered->parents.push_back({qualified(parent.name), parent.origin});
+    lowered->origin = inheritance->origin;
+    out.postgresInheritance = std::move(lowered);
+  }
+  if (const auto &move = in.postgresTablespaceMove) {
+    auto lowered = std::make_shared<BasicPgTablespaceMove<std::string>>();
+    lowered->from = name(move->from);
+    lowered->to = name(move->to);
+    lowered->nowait = move->nowait;
+    lowered->origin = move->origin;
+    for (const auto &role : move->owners) {
+      auto &owner = lowered->owners.emplace_back();
+      owner.kind = role.kind;
+      owner.origin = role.origin;
+      if (role.name) owner.name = name(*role.name);
+    }
+    out.postgresTablespaceMove = std::move(lowered);
+  }
   out.postgresRefresh = in.postgresRefresh;
   const auto lowerOraclePartitionDescriptor = [&](const auto &input) {
     OraclePartitionDescriptor<std::string> result;
@@ -837,6 +906,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.characterSet = in.characterSet;
   out.collation = in.collation;
   out.tablespace = in.tablespace;
+  if (const auto &original = in.mySqlTablespace) {
+    auto space = std::make_shared<BasicMySqlInnoDbTablespace<std::string>>();
+    space->undo = original->undo;
+    space->engineWritten = original->engineWritten;
+    space->waitWritten = original->waitWritten;
+    if (original->renamed) space->renamed = name(*original->renamed);
+    space->file = original->file;
+    space->comment = original->comment;
+    space->engineAttribute = original->engineAttribute;
+    space->autoextend = original->autoextend;
+    space->blockSize = original->blockSize;
+    space->encrypted = original->encrypted;
+    space->active = original->active;
+    space->origin = original->origin;
+    out.mySqlTablespace = std::move(space);
+  }
   out.postgresAccessMethod = in.postgresAccessMethod;
   out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.onCommit = in.onCommit;

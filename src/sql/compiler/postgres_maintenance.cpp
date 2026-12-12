@@ -49,7 +49,9 @@ std::optional<std::int64_t> maintenanceInteger(std::string_view text) {
   return negative ? -value : value;
 }
 
-std::optional<int> durationMilliseconds(const std::string &text) {
+template<std::size_t N>
+std::optional<int> maintenanceQuantity(const std::string &text,
+    const std::pair<std::string_view, double> (&units)[N]) {
   if (text.find('\0') != std::string::npos) return {};
   char *end = nullptr;
   errno = 0;
@@ -64,12 +66,10 @@ std::optional<int> durationMilliseconds(const std::string &text) {
   const auto start = unit.find_first_not_of(whitespace);
   if (start != unit.npos) {
     unit = unit.substr(start, unit.find_last_not_of(whitespace) - start + 1);
-    constexpr std::pair<std::string_view, double> units[]{
-        {"d", 86400000}, {"h", 3600000}, {"min", 60000}, {"s", 1000}, {"ms", 1}, {"us", 0.001}};
     const auto found = std::find_if(std::begin(units), std::end(units), [&](const auto &u) { return u.first == unit; });
     if (found == std::end(units)) return {};
     value *= found->second;
-    // PostgreSQL rounds fractional units to the next smaller unit, then to milliseconds.
+    // PostgreSQL rounds fractions to the next smaller unit before rounding to an integer.
     if (std::next(found) != std::end(units)) {
       const auto smaller = std::next(found)->second;
       value = std::nearbyint(value / smaller) * smaller;
@@ -93,7 +93,18 @@ std::string pgWalPositionText(std::uint64_t value) {
 }
 
 std::optional<int> parsePgDurationMilliseconds(const std::string &text) {
-  return durationMilliseconds(text);
+  constexpr std::pair<std::string_view, double> units[]{
+      {"d", 86400000}, {"h", 3600000}, {"min", 60000}, {"s", 1000}, {"ms", 1}, {"us", 0.001}};
+  return maintenanceQuantity(text, units);
+}
+
+bool validPgAnalyzeBufferUsageLimit(const std::string &text) {
+  constexpr double kibPerMiB = 1024;
+  constexpr double kibPerGiB = kibPerMiB * 1024;
+  constexpr std::pair<std::string_view, double> units[]{
+      {"TB", kibPerGiB * 1024}, {"GB", kibPerGiB}, {"MB", kibPerMiB}, {"kB", 1}, {"B", 1.0 / 1024}};
+  const auto size = maintenanceQuantity(text, units);
+  return size && (*size == 0 || (*size >= 128 && *size <= 16 * kibPerGiB));
 }
 
 std::string_view pgWalWaitModeName(PgWalWaitMode mode) {
@@ -162,6 +173,7 @@ Statement Parser::postgresMaintenanceStatement() {
 }
 Statement PostgreSQLParser::postgresMaintenanceStatement() {
   if (at("REINDEX")) return reindexStatement();
+  if (at("CLUSTER")) return clusterStatement();
   const bool repack = at("REPACK");
   const auto feature = repack ? SqlFeature::PostgresRepack : SqlFeature::PostgresWalWait;
   if (featureStatus(context_.dialect, context_.options, feature) != FeatureStatus::Available)
@@ -219,6 +231,52 @@ bool PostgreSQLParser::maintenanceBoolean() {
   }
   maintenanceError(value.range, "invalid PostgreSQL Boolean option");
   return false;
+}
+
+Statement PostgreSQLParser::clusterStatement() {
+  expect("CLUSTER");
+  Statement statement;
+  statement.kind = StatementKind::PostgresCluster;
+  auto cluster = std::make_shared<PgClusterSyntax>();
+  statement.postgresCluster = cluster;
+  if (at("(") && !context_.options.postgresAtLeast(14))
+    fail("parenthesized CLUSTER options require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+  cluster->parenthesizedOptions = eat("(");
+  if (cluster->parenthesizedOptions) {
+    do {
+      syntaxNode();
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"VERBOSE"};
+      if (maintenanceOptionName() != "verbose") fail("unrecognized CLUSTER option");
+      cluster->verbose = maintenanceBoolean();
+    } while (eat(","));
+    expect(")");
+  } else if (eat("VERBOSE")) {
+    cluster->verbose = true;
+  }
+  if (at(";") || current().kind == TokenKind::End) {
+    if (cluster->parenthesizedOptions && !context_.options.postgresAtLeast(17))
+      fail("CLUSTER with options and no table requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+    return statement;
+  }
+  auto object = referencedName(NameCompletionKind::Relation);
+  if (!cluster->parenthesizedOptions && eat("ON")) {
+    if (object.size() != 1) fail("CLUSTER index names must be unqualified");
+    cluster->index = object.front();
+    cluster->table = referencedName(NameCompletionKind::Relation);
+  } else {
+    cluster->table = std::move(object);
+    if (eat("USING")) {
+      if (completionNameAhead()) {
+        noteTableColumn(cluster->table);
+        nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
+      }
+      cluster->index = namePart();
+      if (at(".")) fail("CLUSTER index names must be unqualified");
+    }
+  }
+  if (cluster->table.size() > 3) fail("CLUSTER relation name has too many qualifiers");
+  cluster->tableOrigin = {cluster->table.front().range.begin, cluster->table.back().range.end};
+  return statement;
 }
 
 Statement PostgreSQLParser::reindexStatement() {

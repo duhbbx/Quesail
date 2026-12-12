@@ -1,6 +1,7 @@
 #include "frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "../postgres_maintenance.hpp"
 #include "../postgresql_keywords.hpp"
 #include "../polardb_postgres.hpp"
 #include <algorithm>
@@ -818,16 +819,25 @@ Statement Parser::vacuumStatement() {
   fail("VACUUM syntax is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::vacuumStatement() {
-  expect("VACUUM");
+  const bool analyze = eat("ANALYZE") || eat("ANALYSE");
+  if (!analyze) expect("VACUUM");
   Statement statement;
-  statement.kind = StatementKind::Vacuum;
+  statement.kind = analyze ? StatementKind::PostgresAnalyze : StatementKind::Vacuum;
   auto vacuum = std::make_shared<VacuumSyntax>();
   using Kind = VacuumOptionKind;
+  if (analyze && at("(") && !context_.options.postgresAtLeast(11))
+    fail("parenthesized ANALYZE options require PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
   if (eat("(")) {
     do {
       syntaxNode();
+      if (analyze && completionNameAhead()) {
+        auto &keywords = nameCompletionProbe_->keywords;
+        keywords = {"VERBOSE"};
+        if (context_.options.postgresAtLeast(12)) keywords.emplace_back("SKIP_LOCKED");
+        if (context_.options.postgresAtLeast(16)) keywords.emplace_back("BUFFER_USAGE_LIMIT");
+      }
       if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
-        fail("expected a VACUUM option");
+        fail(analyze ? "expected an ANALYZE option" : "expected a VACUUM option");
       const auto begin = current().range.begin;
       if (current().kind == TokenKind::Identifier &&
           current().value != canonicalIdentifier(Dialect::PostgreSQL, current().value, false))
@@ -835,11 +845,18 @@ Statement PostgreSQLParser::vacuumStatement() {
       const auto option = asciiUpper(current().value);
       constexpr std::array kinds{Kind::Full, Kind::Freeze, Kind::Verbose, Kind::Analyze,
           Kind::DisablePageSkipping, Kind::SkipLocked, Kind::IndexCleanup, Kind::ProcessToast,
-          Kind::Truncate, Kind::Parallel};
+          Kind::Truncate, Kind::Parallel, Kind::BufferUsageLimit};
       const auto kind = std::find_if(kinds.begin(), kinds.end(), [&](auto k) {
         return option == vacuumOptionName(k);
       });
-      if (kind == kinds.end()) {
+      if (analyze) {
+        if (kind == kinds.end() ||
+            (*kind != Kind::Verbose && *kind != Kind::SkipLocked && *kind != Kind::BufferUsageLimit))
+          fail("unrecognized PostgreSQL ANALYZE option", DiagnosticCode::InvalidQueryShape);
+        if ((*kind == Kind::SkipLocked && !context_.options.postgresAtLeast(12)) ||
+            (*kind == Kind::BufferUsageLimit && !context_.options.postgresAtLeast(16)))
+          fail("ANALYZE option is unavailable in this PostgreSQL version", DiagnosticCode::UnsupportedVersion);
+      } else if (kind == kinds.end() || *kind == Kind::BufferUsageLimit) {
         const bool newer = option == "PROCESS_MAIN" || option == "BUFFER_USAGE_LIMIT" ||
             option == "SKIP_DATABASE_STATS" || option == "ONLY_DATABASE_STATS";
         fail("unrecognized PostgreSQL 15 VACUUM option", newer ? DiagnosticCode::UnsupportedSyntax
@@ -847,7 +864,14 @@ Statement PostgreSQLParser::vacuumStatement() {
       }
       take();
       VacuumOption out{*kind, {}, {begin, 0}};
-      if (*kind == Kind::Parallel) {
+      if (*kind == Kind::BufferUsageLimit) {
+        if (current().kind != TokenKind::Number && current().kind != TokenKind::String && !at("+") && !at("-"))
+          fail("ANALYZE BUFFER_USAGE_LIMIT requires a size");
+        const auto size = maintenanceValue();
+        if (!validPgAnalyzeBufferUsageLimit(size.value))
+          maintenanceError(size.range, "ANALYZE BUFFER_USAGE_LIMIT must be 0 or between 128 kB and 16 GB");
+        out.argument = size.value;
+      } else if (*kind == Kind::Parallel) {
         out.argument = optionInteger(1024);
       } else if (!at(",") && !at(")")) {
         const auto value = asciiUpper(current().value);
@@ -867,6 +891,11 @@ Statement PostgreSQLParser::vacuumStatement() {
       vacuum->options.push_back(out);
     } while (eat(","));
     expect(")");
+  } else if (analyze) {
+    if (eat("VERBOSE")) {
+      vacuum->legacyAnalyzeOptions = true;
+      vacuum->options.push_back({Kind::Verbose, {}, previous().range});
+    }
   } else {
     for (auto kind : {Kind::Full, Kind::Freeze, Kind::Verbose, Kind::Analyze}) {
       if (eat(vacuumOptionName(kind)) || (kind == Kind::Analyze && eat("ANALYSE")))
@@ -877,11 +906,23 @@ Statement PostgreSQLParser::vacuumStatement() {
     do {
       syntaxNode();
       const auto begin = current().range.begin;
-      if (at("ONLY")) fail("VACUUM ONLY requires PostgreSQL syntax newer than version 15", DiagnosticCode::UnsupportedSyntax);
       auto &target = vacuum->targets.emplace_back();
-      target.name = referencedName(NameCompletionKind::Table);
-      if (at("*")) fail("explicit VACUUM inheritance requires PostgreSQL syntax newer than version 15", DiagnosticCode::UnsupportedSyntax);
-      if (target.name.size() > 3) fail("VACUUM table name has too many qualifiers");
+      if (at("ONLY") && (!analyze || !context_.options.postgresAtLeast(18)))
+        fail(analyze ? "ANALYZE ONLY requires PostgreSQL 18 or later" :
+                       "VACUUM ONLY requires PostgreSQL syntax newer than version 15",
+             analyze ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
+      target.only = analyze && eat("ONLY");
+      const bool wrapped = target.only && eat("(");
+      target.name = referencedName(analyze ? NameCompletionKind::Relation : NameCompletionKind::Table);
+      if (wrapped) expect(")");
+      if (at("*") && (!analyze || !context_.options.postgresAtLeast(18)))
+        fail(analyze ? "explicit ANALYZE inheritance requires PostgreSQL 18 or later" :
+                       "explicit VACUUM inheritance requires PostgreSQL syntax newer than version 15",
+             analyze ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
+      target.descendants = analyze && eat("*");
+      if (target.only && target.descendants)
+        fail("ANALYZE ONLY cannot include descendants", DiagnosticCode::InvalidQueryShape);
+      if (target.name.size() > 3) fail("maintenance target has too many qualifiers");
       if (eat("(")) {
         do {
           syntaxNode();
@@ -891,6 +932,8 @@ Statement PostgreSQLParser::vacuumStatement() {
         expect(")");
       }
       target.origin = {begin, previous().range.end};
+      if (analyze && at(",") && !context_.options.postgresAtLeast(11))
+        fail("multiple ANALYZE targets require PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
     } while (eat(","));
   }
   statement.vacuum = std::move(vacuum);

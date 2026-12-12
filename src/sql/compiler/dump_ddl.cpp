@@ -1126,6 +1126,30 @@ public:
       }
       out << ']';
     }
+    if (const auto &placement = d.sqlServerTablePlacement) {
+      key("sqlServerTablePlacement"); out << '{';
+      out << "\"dataSpace\":";
+      value(placement->dataSpace);
+      key("partitionColumn"); value(placement->partitionColumn);
+      key("range"); range(placement->origin);
+      out << '}';
+    }
+    if (d.sqlServerTableSwitch) {
+      const auto &command = *d.sqlServerTableSwitch;
+      key("sqlServerTableSwitch"); out << '{';
+      out << "\"target\":";
+      list(command.target);
+      key("sourcePartition"); out << command.sourcePartition;
+      key("targetPartition"); out << command.targetPartition;
+      key("range"); range(command.origin);
+      if (command.wait) {
+        key("wait"); out << "{\"duration\":" << command.wait->duration;
+        key("minutes"); value(command.wait->minutes);
+        key("abort"); value(std::string(sqlServerIndexWaitAbortName(command.wait->abort)));
+        out << '}';
+      }
+      out << '}';
+    }
     if (d.sqlServerAlterIndex) {
       const auto &action = *d.sqlServerAlterIndex;
       key("sqlServerAlterIndex");
@@ -1289,10 +1313,34 @@ public:
       out << a.value;
       key("defaultParenthesized");
       value(a.defaultParenthesized);
+      if (a.defaultOnNull) { key("defaultOnNull"); value(true); }
       key("nullable");
       value(a.nullable);
       key("dropBehavior");
       out << int(a.dropBehavior);
+      if (a.oracleConstraintDropOnline) { key("oracleConstraintDropOnline"); value(true); }
+      if (const auto &state = a.constraintModification) {
+        key("constraintModification");
+        out << "{\"initiallyDeferred\":";
+        value(state->initiallyDeferred);
+        key("rely"); value(state->rely);
+        key("enabled"); value(state->enabled);
+        key("validateExisting"); value(state->validateExisting);
+        out << '}';
+      }
+      if (const auto &change = a.mysqlTableCharacterSet) {
+        key("mysqlTableCharacterSet");
+        out << "{\"convertsColumns\":";
+        value(change->convertsColumns);
+        key("databaseDefault"); value(change->databaseDefault);
+        key("characterSet"); value(change->characterSet);
+        key("collation"); value(change->collation);
+        out << '}';
+      }
+      if (a.constraintIndexDrop != ConstraintIndexDrop::Default) {
+        key("constraintIndexDrop");
+        value(std::string(a.constraintIndexDrop == ConstraintIndexDrop::Keep ? "keep" : "drop"));
+      }
       key("ifExists");
       value(a.ifExists);
       key("ifNotExists");
@@ -1302,6 +1350,34 @@ public:
         tableIndex(*a.index);
       }
       if (a.indexVisibility) mysqlIndexVisibility(*a.indexVisibility);
+      if (a.postgresNotValid) {
+        key("notValid");
+        range(*a.postgresNotValid);
+      }
+      if (a.mysqlIndexKeysEnabled) {
+        key("mysqlIndexKeysEnabled");
+        value(*a.mysqlIndexKeysEnabled);
+      }
+      if (a.tableConstraintMode) {
+        key("tableConstraintMode");
+        out << "{\"enabled\":" << (a.tableConstraintMode->enabled ? "true" : "false") << ",\"names\":";
+        list(a.tableConstraintMode->names);
+        if (a.tableConstraintMode->validateExisting) {
+          key("validateExisting");
+          value(*a.tableConstraintMode->validateExisting);
+        }
+        out << '}';
+      }
+      if (a.tableTriggerMode) {
+        key("tableTriggerMode");
+        out << "{\"enabled\":" << (a.tableTriggerMode->enabled ? "true" : "false") << ",\"names\":";
+        list(a.tableTriggerMode->names);
+        out << '}';
+      }
+      if (a.checkEnforced) {
+        key("checkEnforced");
+        value(*a.checkEnforced);
+      }
       key("origin");
       range(a.origin);
       out << '}';
@@ -1419,6 +1495,57 @@ public:
         endpoint("upper", bounds.upper);
         out << '}';
       }
+      out << '}';
+    }
+    if (const auto &space = d.mySqlTablespace) {
+      key("mySqlInnoDbTablespace");
+      out << "{\"undo\":";
+      value(space->undo);
+      key("renamed"); value(space->renamed);
+      key("file"); value(space->file);
+      key("comment"); value(space->comment);
+      key("engineAttribute"); value(space->engineAttribute);
+      key("engineWritten"); value(space->engineWritten);
+      key("waitWritten"); value(space->waitWritten);
+      key("autoextend"); if (space->autoextend) out << *space->autoextend; else out << "null";
+      key("blockSize"); if (space->blockSize) out << *space->blockSize; else out << "null";
+      key("encrypted"); value(space->encrypted);
+      key("active"); value(space->active);
+      key("range"); range(space->origin);
+      out << '}';
+    }
+    if (const auto &inheritance = d.postgresInheritance) {
+      key("postgresInheritance");
+      out << '[';
+      bool separator = false;
+      for (const auto &parent : inheritance->parents) {
+        if (separator) out << ',';
+        separator = true;
+        out << "{\"relation\":";
+        list(parent.name);
+        key("range"); range(parent.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (const auto &move = d.postgresTablespaceMove) {
+      key("postgresTablespaceMove");
+      out << "{\"from\":";
+      value(move->from);
+      key("to"); value(move->to);
+      key("nowait"); value(move->nowait);
+      key("owners");
+      out << '[';
+      bool separator = false;
+      for (const auto &role : move->owners) {
+        if (separator) out << ',';
+        separator = true;
+        out << "{\"kind\":" << int(role.kind);
+        key("name"); value(role.name);
+        out << '}';
+      }
+      out << ']';
+      key("range"); range(move->origin);
       out << '}';
     }
     if (d.postgresAlterScope != PgAlterTableScope::Implicit)

@@ -1,0 +1,80 @@
+case partition-function-accepts-empty-ranges-and-implicit-left valid <<SQL
+CREATE PARTITION FUNCTION pf_empty(int) AS RANGE FOR VALUES ();
+CREATE PARTITION FUNCTION pf_batch(int) AS RANGE LEFT FOR VALUES (30, 5, NULL, 10 + 1);
+SQL
+
+case partition-function-has-a-typed-input-and-collation valid <<SQL
+CREATE PARTITION FUNCTION pf_name (varchar(25) COLLATE Latin1_General_100_CI_AS)
+AS RANGE RIGHT FOR VALUES ('alpha', 'beta');
+SQL
+
+case partition-scheme-accepts-delimited-filegroup-names valid <<SQL
+CREATE PARTITION SCHEME ps_today AS PARTITION pf_day ALL TO ([PRIMARY]);
+CREATE PARTITION SCHEME ps_history AS PARTITION pf_day TO ('PRIMARY', [archive files]);
+ALTER PARTITION SCHEME ps_today NEXT USED [PRIMARY];
+ALTER PARTITION SCHEME ps_today NEXT USED;
+SQL
+
+case partition-lifecycle-updates-the-script-catalog script-valid <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+ALTER PARTITION SCHEME ps_day NEXT USED [PRIMARY];
+ALTER PARTITION FUNCTION pf_day() SPLIT RANGE (150);
+ALTER PARTITION FUNCTION pf_day() MERGE RANGE (150);
+DROP PARTITION SCHEME ps_day;
+DROP PARTITION FUNCTION pf_day;
+SQL
+
+case dropping-a-function-used-by-a-known-scheme-fails script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_days (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_days AS PARTITION pf_days ALL TO ([PRIMARY]);
+DROP PARTITION FUNCTION pf_days;
+SQL
+
+case scheme-for-a-dropped-function-fails script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE LEFT FOR VALUES (100);
+DROP PARTITION FUNCTION pf_day;
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+SQL
+
+case split-increases-filegroup-count-needed-for-explicit-scheme script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+ALTER PARTITION FUNCTION pf_day() SPLIT RANGE (150);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day TO ([PRIMARY], [PRIMARY], [PRIMARY]);
+SQL
+
+case rollback-restores-partition-count script-valid <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+BEGIN TRANSACTION;
+ALTER PARTITION FUNCTION pf_day() SPLIT RANGE (150);
+ROLLBACK TRANSACTION;
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day TO ([PRIMARY], [PRIMARY], [PRIMARY]);
+SQL
+
+case partition-keys-are-database-scoped syntax-error ExpectedToken <<SQL
+CREATE PARTITION FUNCTION dbo.pf (int) AS RANGE FOR VALUES (100);
+SQL
+
+case partition-function-requires-a-range-value-for-split syntax-error ExpectedToken <<SQL
+ALTER PARTITION FUNCTION pf_day() SPLIT;
+SQL
+
+case all-scheme-accepts-one-destination semantic-error InvalidQueryShape <<SQL
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY], [fast]);
+SQL
+
+case partition-function-rejects-duplicate-boundaries semantic-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 100);
+SQL
+
+case partition-functions-reject-large-value-types semantic-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_notes (nvarchar(max)) AS RANGE FOR VALUES (N'a');
+SQL
+
+case partition-boundaries-cannot-use-subqueries semantic-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_notes (int) AS RANGE FOR VALUES ((SELECT 1));
+SQL
+
+case partition-boundaries-cannot-use-row-columns semantic-error UnknownColumn <<SQL
+ALTER PARTITION FUNCTION pf_day() MERGE RANGE (event_id);
+SQL

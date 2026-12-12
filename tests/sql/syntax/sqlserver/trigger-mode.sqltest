@@ -1,0 +1,48 @@
+case relation-trigger-modes valid <<SQL
+DISABLE TRIGGER dbo.invoice_audit, dbo.invoice_notify ON dbo.invoices;
+ENABLE TRIGGER ALL ON billing.dbo.invoices;
+SQL
+
+case ddl-trigger-modes valid version=10 <<SQL
+DISABLE TRIGGER audit_ddl ON DATABASE;
+ENABLE TRIGGER ALL ON ALL SERVER;
+SQL
+
+case server-trigger-old-version syntax-error UnsupportedVersion version=9 <<SQL
+ENABLE TRIGGER audit_ddl ON ALL SERVER;
+SQL
+
+case ddl-trigger-cannot-have-schema syntax-error InvalidQueryShape <<SQL
+DISABLE TRIGGER dbo.audit_ddl ON DATABASE;
+SQL
+
+case all-cannot-mix-with-trigger-names syntax-error ExpectedToken <<SQL
+ENABLE TRIGGER ALL, dbo.invoice_audit ON dbo.invoices;
+SQL
+
+catalog billing <<SQL
+CREATE TABLE invoices (id int);
+SQL
+
+case row-trigger-may-target-view script-valid catalog=billing <<SQL
+CREATE VIEW invoice_summary AS SELECT id FROM invoices;
+GO
+ENABLE TRIGGER ALL ON invoice_summary;
+SQL
+
+case unknown-trigger-target semantic-error UnknownTable catalog=billing <<SQL
+ENABLE TRIGGER ALL ON missing_invoices;
+SQL
+
+case alter-table-named-trigger-list valid catalog=billing <<SQL
+ALTER TABLE invoices DISABLE TRIGGER invoice_audit, invoice_notify;
+ALTER TABLE invoices ENABLE TRIGGER ALL;
+SQL
+
+case alter-table-trigger-list-does-not-allow-qualified-names syntax-error <<SQL
+ALTER TABLE invoices ENABLE TRIGGER dbo.invoice_audit;
+SQL
+
+case alter-table-trigger-control-cannot-combine-all-and-names syntax-error InvalidQueryShape <<SQL
+ALTER TABLE invoices ENABLE TRIGGER ALL, invoice_audit;
+SQL

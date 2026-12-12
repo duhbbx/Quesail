@@ -17,6 +17,7 @@ std::string_view oracleRoutineObjectName(OracleRoutineObject object) {
     case OracleRoutineObject::Function: return "FUNCTION";
     case OracleRoutineObject::Procedure: return "PROCEDURE";
     case OracleRoutineObject::Package: return "PACKAGE";
+    case OracleRoutineObject::Trigger: return "TRIGGER";
   }
   return {};
 }
@@ -59,7 +60,8 @@ std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSett
   return "unsupported Oracle PL/SQL compiler parameter: " + parameter;
 }
 Statement Parser::oracleRoutineAlter() {
-  if (context_.options.extension != SqlExtension::None)
+  const bool damengTrigger = context_.options.extension == SqlExtension::Dameng && at("TRIGGER", 1);
+  if (context_.options.extension != SqlExtension::None && !damengTrigger)
     fail("Oracle routine compilation requires a native Oracle connection profile", DiagnosticCode::UnsupportedSyntax);
   Statement statement;
   statement.kind = StatementKind::Alter;
@@ -67,6 +69,7 @@ Statement Parser::oracleRoutineAlter() {
   expect("ALTER");
   if (eat("FUNCTION")) alter.object = OracleRoutineObject::Function;
   else if (eat("PROCEDURE")) alter.object = OracleRoutineObject::Procedure;
+  else if (eat("TRIGGER")) alter.object = OracleRoutineObject::Trigger;
   else {
     expect("PACKAGE");
     alter.object = OracleRoutineObject::Package;
@@ -83,12 +86,31 @@ Statement Parser::oracleRoutineAlter() {
     alter.ifExists = true;
   }
   const bool package = alter.object == OracleRoutineObject::Package;
+  const bool trigger = alter.object == OracleRoutineObject::Trigger;
   const auto nameKind = package ? NameCompletionKind::Package :
+      trigger ? NameCompletionKind::None :
       alter.object == OracleRoutineObject::Procedure ? NameCompletionKind::ProcedureObject : NameCompletionKind::FunctionObject;
   alter.name = referencedName(nameKind);
   alter.nameOrigin = {alter.name.front().range.begin, alter.name.back().range.end};
   if (alter.name.size() > 2) fail("standalone Oracle objects accept at most one schema qualifier");
-  offer({"COMPILE", "EDITIONABLE", "NONEDITIONABLE"});
+  if (trigger) {
+    offer(damengTrigger ? std::vector<std::string>{"ENABLE", "DISABLE", "COMPILE"} :
+                         std::vector<std::string>{"ENABLE", "DISABLE", "COMPILE", "EDITIONABLE", "NONEDITIONABLE"});
+    if (at("ENABLE") || at("DISABLE")) {
+      alter.triggerEnabled = eat("ENABLE");
+      if (!*alter.triggerEnabled) expect("DISABLE");
+      return statement;
+    }
+    if (damengTrigger) {
+      expect("COMPILE");
+      alter.compile = true;
+      offer({"DEBUG"});
+      alter.debug = eat("DEBUG");
+      return statement;
+    }
+  } else {
+    offer({"COMPILE", "EDITIONABLE", "NONEDITIONABLE"});
+  }
   if (!eat("COMPILE")) {
     alter.editionable = eat("EDITIONABLE");
     if (!*alter.editionable) expect("NONEDITIONABLE");
@@ -114,6 +136,8 @@ Statement Parser::oracleRoutineAlter() {
     else if (eat("SPECIFICATION")) alter.part = OraclePackageCompilePart::Specification;
     else if (eat("BODY")) alter.part = OraclePackageCompilePart::Body;
     if (alter.part != OraclePackageCompilePart::Default) compileChoices(false, false);
+  } else if (trigger && (at("PACKAGE") || at("SPECIFICATION") || at("BODY"))) {
+    fail("ALTER TRIGGER COMPILE does not accept a package part");
   }
   while (current().kind == TokenKind::Word && compilerParameter(asciiUpper(current().value))) {
     syntaxNode();

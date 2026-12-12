@@ -1,0 +1,39 @@
+case alter-trigger-modes valid <<SQL
+ALTER TRIGGER billing.invoice_audit ENABLE;
+ALTER TRIGGER billing.invoice_audit DISABLE;
+SQL
+
+case alter-trigger-compile-with-settings valid <<SQL
+ALTER TRIGGER billing.invoice_audit COMPILE DEBUG PLSQL_OPTIMIZE_LEVEL = 1 REUSE SETTINGS;
+SQL
+
+case alter-trigger-editionability valid version=19 <<SQL
+ALTER TRIGGER billing.invoice_audit NONEDITIONABLE;
+SQL
+
+case trigger-compile-has-no-body-selector syntax-error ExpectedToken <<SQL
+ALTER TRIGGER billing.invoice_audit COMPILE BODY;
+SQL
+
+case disable-is-trigger-specific syntax-error ExpectedToken <<SQL
+ALTER FUNCTION billing.invoice_value DISABLE;
+SQL
+
+case alter-table-all-trigger-modes valid <<SQL
+ALTER TABLE billing.invoices DISABLE ALL TRIGGERS;
+ALTER TABLE billing.invoices ENABLE ALL TRIGGERS;
+SQL
+
+case alter-table-can-only-control-all-triggers syntax-error <<SQL
+ALTER TABLE billing.invoices ENABLE TRIGGER invoice_audit;
+SQL
+
+case check-routine-call-in-a-script script-valid <<SQL
+CREATE PROCEDURE qsd_update_invoice AS BEGIN NULL; END;
+/
+CALL qsd_update_invoice();
+SQL
+
+case rename-a-table-constraint valid <<SQL
+ALTER TABLE billing.invoices RENAME CONSTRAINT invoice_total_check TO nonnegative_total;
+SQL

@@ -73,6 +73,8 @@ void validatePostgresConstraints(Compilation &c, const ModelStatement &q, const 
   };
   std::optional<TableDefinition> existing;
   bool lookedUp = false;
+  const TableDefinition *inheritedShape = ddl.postgresInheritance && !q.tables.empty() ?
+      q.tables.back().definition.get() : nullptr;
   const auto localType = [&](const std::string &name) -> std::optional<SqlType> {
     const auto written = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
                                        [&](const auto &column) { return column.name == name; });
@@ -80,6 +82,7 @@ void validatePostgresConstraints(Compilation &c, const ModelStatement &q, const 
     for (const auto &action : ddl.actions)
       if (action.kind == AlterKind::AddColumn && action.column && action.column->name == name)
         return resolveDeclaredType(action.column->type, c.dialect).type;
+    if (inheritedShape) return columnType(*inheritedShape, name);
     if (!creating && !lookedUp) {
       existing = knownTable(ddl.name);
       lookedUp = true;
@@ -96,7 +99,7 @@ void validatePostgresConstraints(Compilation &c, const ModelStatement &q, const 
     const bool referencedPeriod = options && options->referencedPeriod;
     if (options && !options->includedColumns.empty() && creating && ddl.likeTable.empty())
       for (const auto &name : options->includedColumns)
-        if (!localType(name) && !ddl.definitions.empty())
+        if (!localType(name) && (inheritedShape ? inheritedShape->complete : !ddl.definitions.empty()))
           c.report(DiagnosticCode::UnknownColumn, key.origin, "constraint INCLUDE column is not declared: " + name);
     if (postgresWithoutOverlaps(key)) {
       const auto origin = *options->withoutOverlaps;

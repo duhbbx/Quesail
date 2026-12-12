@@ -4888,6 +4888,252 @@ void openGaussProfileAndCompatibility() {
   CHECK(emitted.ok() && emitted.sql.find("WAIT 0") != std::string::npos);
   CHECK(!compile(Dialect::PostgreSQL, "SELECT * FROM sales FOR UPDATE WAIT 0;")->ok());
 }
+void alterTableMaintenanceModel() {
+  struct Example {
+    DialectProfile profile;
+    std::string_view source;
+    std::string_view expectedClause;
+  };
+  const Example examples[] = {
+      {{Dialect::PostgreSQL}, "ALTER TABLE items CLUSTER ON items_idx, DROP CONSTRAINT IF EXISTS unused",
+       "CLUSTER ON \"items_idx\", DROP CONSTRAINT IF EXISTS \"unused\""},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET WITHOUT CLUSTER", "SET WITHOUT CLUSTER"},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET UNLOGGED", "SET UNLOGGED"},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET LOGGED", "SET LOGGED"},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET ACCESS METHOD heap", "SET ACCESS METHOD \"heap\""},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET ACCESS METHOD DEFAULT", "SET ACCESS METHOD DEFAULT"},
+      {{Dialect::PostgreSQL}, "ALTER TABLE items SET TABLESPACE pg_default", "SET TABLESPACE \"pg_default\""},
+      {{Dialect::Oracle}, "ALTER TABLE items DROP CONSTRAINT item_ck ONLINE", "DROP CONSTRAINT \"ITEM_CK\" ONLINE"},
+      {{Dialect::MySQL}, "ALTER TABLE items DROP FOREIGN KEY parent_fk", "DROP FOREIGN KEY `parent_fk`"},
+      {{Dialect::Oracle}, "ALTER TABLE items DROP UNIQUE (tenant_id, item_id) CASCADE KEEP INDEX",
+       "DROP UNIQUE (\"TENANT_ID\", \"ITEM_ID\") CASCADE KEEP INDEX"},
+      {{Dialect::Oracle}, "ALTER TABLE items MODIFY CONSTRAINT item_ck INITIALLY IMMEDIATE NORELY DISABLE NOVALIDATE",
+       "MODIFY CONSTRAINT \"ITEM_CK\" INITIALLY IMMEDIATE NORELY DISABLE NOVALIDATE"},
+      {{Dialect::Oracle}, "ALTER TABLE items MODIFY PRIMARY KEY INITIALLY DEFERRED",
+       "MODIFY PRIMARY KEY INITIALLY DEFERRED"},
+      {{Dialect::Oracle}, "ALTER TABLE items MODIFY UNIQUE (item_id) DISABLE NOVALIDATE CASCADE",
+       "MODIFY UNIQUE (\"ITEM_ID\") DISABLE NOVALIDATE CASCADE"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items MODIFY CONSTRAINT item_key TO UNIQUE (item_id) RESTRICT",
+       "MODIFY CONSTRAINT \"ITEM_KEY\" TO UNIQUE (\"ITEM_ID\") RESTRICT"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items ALTER COLUMN item_key SET DEFAULT ON NULL 17",
+       "ALTER COLUMN \"ITEM_KEY\" SET DEFAULT ON NULL 17"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items ALTER COLUMN note SET NOT VISIBLE",
+       "ALTER COLUMN \"NOTE\" SET NOT VISIBLE"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items ALTER COLUMN note SET NULL",
+       "ALTER COLUMN \"NOTE\" SET NULL"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items MODIFY CONSTRAINT item_key ENABLE VALIDATE",
+       "MODIFY CONSTRAINT \"ITEM_KEY\" ENABLE VALIDATE"},
+      {{Dialect::Oracle, SqlExtension::Dameng}, "ALTER TABLE items DROP CONSTRAINT item_key CASCADE DROP INDEX",
+       "DROP CONSTRAINT \"ITEM_KEY\" CASCADE DROP INDEX"},
+      {{Dialect::SQLServer}, "ALTER TABLE items DROP CONSTRAINT IF EXISTS ck, ck_required, COLUMN old_id, old_name",
+       "DROP CONSTRAINT IF EXISTS [ck], CONSTRAINT [ck_required], COLUMN [old_id], COLUMN [old_name]"},
+  };
+  for (const auto &example : examples) {
+    LanguageOptions language;
+    language.extension = example.profile.extension;
+    const auto original = compile(example.profile.dialect, std::string(example.source), language);
+    success(*original);
+    const auto sql = generateSql(original->model, example.profile);
+    CHECK(sql.ok() && sql.sql.find(example.expectedClause) != std::string::npos);
+    const auto reread = compile(example.profile.dialect, sql.sql, language);
+    success(*reread);
+    const auto &before = original->model.front().ddl->actions;
+    const auto &after = reread->model.front().ddl->actions;
+    CHECK(before.size() == after.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      CHECK(before[i].kind == after[i].kind && before[i].name == after[i].name);
+      CHECK(before[i].dropBehavior == after[i].dropBehavior && before[i].ifExists == after[i].ifExists);
+      CHECK(before[i].constraintIndexDrop == after[i].constraintIndexDrop);
+      CHECK(before[i].oracleConstraintDropOnline == after[i].oracleConstraintDropOnline);
+      CHECK(before[i].defaultOnNull == after[i].defaultOnNull);
+      if (before[i].defaultOnNull) CHECK(!generateSql(original->model, Dialect::PostgreSQL).ok());
+      CHECK(bool(before[i].constraintModification) == bool(after[i].constraintModification));
+      if (before[i].constraintModification) {
+        const auto &state = *before[i].constraintModification;
+        const auto &actual = *after[i].constraintModification;
+        CHECK(state.initiallyDeferred == actual.initiallyDeferred && state.rely == actual.rely);
+        CHECK(state.enabled == actual.enabled && state.validateExisting == actual.validateExisting);
+        CHECK(!generateSql(original->model, Dialect::PostgreSQL).ok());
+      }
+      CHECK(bool(before[i].constraint) == bool(after[i].constraint));
+      if (before[i].constraint) {
+        CHECK(before[i].constraint->kind == after[i].constraint->kind);
+        CHECK(before[i].constraint->columns == after[i].constraint->columns);
+      }
+    }
+  }
+}
+void postgresTableInheritance() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const NameResolutionContext names{"app", "public", pg};
+  ScriptContext session(pg, nullptr, names);
+  const auto apply = [&](std::string sql) {
+    auto compilation = compile(pg, std::move(sql), {}, &session, names);
+    success(*compilation);
+    for (const auto root : compilation->model.roots) CHECK(!session.observe(compilation->model, root));
+    return compilation;
+  };
+  apply("CREATE TABLE public.entry_base (entry_id INTEGER NOT NULL, tag TEXT);");
+  const auto child = apply("CREATE TABLE entry_child (own_id BIGINT) INHERITS (public.entry_base);");
+  const auto &inheritance = *child->model.front().ddl->postgresInheritance;
+  CHECK(inheritance.parents.size() == 1);
+  CHECK((inheritance.parents.front().name == std::vector<std::string>{"public", "entry_base"}));
+  CHECK(child->source.slice(inheritance.parents.front().origin) == "public.entry_base");
+  const auto shape = session.findTable(names, {"entry_child"});
+  CHECK(shape && shape->complete && shape->arityKnown);
+  CHECK(shape->columns.size() == 3 && shape->columns[0].name == "entry_id" && shape->columns[2].name == "own_id");
+  CHECK(shape->columns[0].nonNullKnown && shape->columns[0].sqlType->bits == 32);
+  CHECK(shape->postgresInheritedParents && shape->postgresInheritedParents->size() == 1);
+  const auto parent = session.findTable(names, {"entry_base"});
+  CHECK(parent && !parent->noDescendantsKnown);
+  CHECK(shape->postgresInheritedParents->front() == parent->postgresTableIdentity);
+  CHECK(dumpAST(*child).find("\"postgresInheritance\"") != std::string::npos);
+  CHECK(dumpModel(*child).find("\"postgresInheritance\"") != std::string::npos);
+  const auto emitted = generateSql(child->model, pg);
+  CHECK(emitted.ok());
+  CHECK(emitted.sql.find("INHERITS (") != std::string::npos);
+  success(*compile(pg, emitted.sql, {}, &session, names));
+  CHECK(!generateSql(child->model, Dialect::MySQL).ok());
+}
+void postgresBulkTablespaceMove() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto original = compile(pg, "ALTER TABLE ALL IN TABLESPACE archive OWNED BY analyst, CURRENT_USER "
+                                    "SET TABLESPACE pg_default NOWAIT;");
+  success(*original);
+  const auto &move = *original->model.front().ddl->postgresTablespaceMove;
+  CHECK(move.from == "archive" && move.to == "pg_default" && move.nowait);
+  CHECK(move.owners.size() == 2 && move.owners[0].name == "analyst");
+  CHECK(move.owners[1].kind == PgRoleReferenceKind::CurrentUser);
+  CHECK(dumpModel(*original).find("\"postgresTablespaceMove\"") != std::string::npos);
+  const auto emitted = generateSql(original->model, pg);
+  CHECK(emitted.ok());
+  success(*compile(pg, emitted.sql));
+  CHECK(!generateSql(original->model, Dialect::MySQL).ok());
+}
+void mySqlInnoDbTablespaces() {
+  constexpr auto mysql = Dialect::MySQL;
+  const auto original = compile(mysql,
+      "CREATE TABLESPACE shop_space ADD DATAFILE 'shop_space.ibd' AUTOEXTEND_SIZE=4M "
+      "FILE_BLOCK_SIZE=16384 ENGINE=InnoDB; "
+      "CREATE UNDO TABLESPACE shop_undo ADD DATAFILE 'shop_undo.ibu'; "
+      "ALTER UNDO TABLESPACE shop_undo SET INACTIVE;");
+  success(*original);
+  CHECK(original->model.roots.size() == 3);
+  const auto &general = *original->model.front().ddl->mySqlTablespace;
+  CHECK(!general.undo && general.file == "shop_space.ibd" && general.engineWritten);
+  CHECK(general.autoextend == 4 * 1024 * 1024 && general.blockSize == 16384);
+  const auto &mark = *original->model.at(original->model.roots.back() - 1).ddl->mySqlTablespace;
+  CHECK(mark.undo && mark.active == false);
+  CHECK(original->model.front().transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(dumpModel(*original).find("\"mySqlInnoDbTablespace\"") != std::string::npos);
+  const auto formatted = formatSql(mysql, original->source.text());
+  CHECK(formatted.ok());
+  success(*compile(mysql, formatted.sql));
+  const auto emitted = generateSql(original->model, mysql);
+  CHECK(emitted.ok());
+  success(*compile(mysql, emitted.sql));
+  CHECK(!generateSql(original->model, Dialect::PostgreSQL).ok());
+  const auto selection = compile(mysql, "USE `shop records`;");
+  success(*selection);
+  CHECK(selection->model.front().useSchema == "shop records");
+  CHECK(selection->model.front().transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  const auto regenerated = generateSql(selection->model, mysql);
+  CHECK(regenerated.ok() && regenerated.sql.find("USE `shop records`") != std::string::npos);
+  CHECK(!generateSql(selection->model, Dialect::PostgreSQL).ok());
+}
+void sqlServerTopExpressions() {
+  constexpr auto ms = Dialect::SQLServer;
+  const auto source = compile(ms, "SELECT TOP (SELECT 25) PERCENT 17; "
+                                  "DELETE TOP (40.5) PERCENT FROM orders WHERE id = 1;");
+  success(*source);
+  CHECK(source->model.roots.size() == 2);
+  const auto &select = source->model.at(source->model.roots.front() - 1);
+  CHECK(select.limitSyntax == LimitSyntax::Top && select.limitUnit == RowLimitUnit::Percent);
+  CHECK(select.expressions.at(select.limit).kind == ExprKind::Subquery);
+  const auto sql = generateSql(source->model, ms);
+  CHECK(sql.ok() && sql.sql.find(" PERCENT") != std::string::npos);
+  success(*compile(ms, sql.sql));
+  CHECK(!generateSql(source->model, Dialect::PostgreSQL).ok());
+}
+void sqlServerPartitionSwitchModel() {
+  constexpr auto ms = Dialect::SQLServer;
+  const auto source = compile(ms, "ALTER TABLE dbo.staging SWITCH PARTITION 1 + 2 TO dbo.history PARTITION 4 "
+                                  "WITH (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 5 MINUTES, ABORT_AFTER_WAIT = SELF));");
+  success(*source);
+  const auto &statement = source->model.front();
+  CHECK(statement.ddl && statement.ddl->sqlServerTableSwitch);
+  CHECK(statement.transactionEffect == TransactionEffect::TransactionalDdl);
+  const auto &action = *statement.ddl->sqlServerTableSwitch;
+  const std::vector<std::string> target{"dbo", "history"};
+  CHECK(action.target == target && action.sourcePartition && action.targetPartition);
+  CHECK(action.wait && action.wait->duration == 5 && action.wait->abort == SqlServerIndexWaitAbort::Self);
+  CHECK(source->source.slice(action.targetOrigin) == "dbo.history");
+  const auto sql = generateSql(source->model, ms);
+  CHECK(sql.ok());
+  CHECK(sql.sql.find("TO [dbo].[history] PARTITION 4") != std::string::npos);
+  const auto reread = compile(ms, sql.sql);
+  success(*reread);
+  CHECK(reread->model.front().ddl->sqlServerTableSwitch->target == action.target);
+  CHECK(!generateSql(source->model, Dialect::PostgreSQL).ok());
+}
+void mysqlTableStorageModel() {
+  constexpr auto dialect = Dialect::MySQL;
+  const auto script = compile(dialect,
+      "CREATE TABLE labels (caption VARCHAR(20)); "
+      "ALTER TABLE labels DEFAULT CHARACTER SET latin1; "
+      "SELECT caption FROM labels; "
+      "ALTER TABLE labels CONVERT TO CHARACTER SET BINARY; "
+      "SELECT caption FROM labels;");
+  success(*script);
+  const auto columnTypeAt = [&](std::size_t root) {
+    const auto &query = script->model.at(script->model.roots.at(root) - 1);
+    return query.expressions.at(query.projections.front().expression).type;
+  };
+  CHECK(columnTypeAt(2) == ValueType::String);
+  CHECK(columnTypeAt(4) == ValueType::Binary);
+  const auto conversion = compile(dialect, "ALTER TABLE labels CONVERT TO CHARACTER SET DEFAULT COLLATE latin1_bin;");
+  success(*conversion);
+  const auto &options = *conversion->model.front().ddl->actions.front().mysqlTableCharacterSet;
+  CHECK(options.convertsColumns && options.databaseDefault && options.collation == "latin1_bin");
+  const auto emitted = generateSql(conversion->model, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("CONVERT TO CHARACTER SET DEFAULT COLLATE `latin1_bin`") != std::string::npos);
+  success(*compile(dialect, emitted.sql));
+}
+void sqlServerPartitionDdlModel() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const auto source = compile(dialect, "CREATE PARTITION FUNCTION events_by_id (int) AS RANGE RIGHT FOR VALUES (10, 20); "
+                                      "CREATE PARTITION SCHEME events_by_id_ps AS PARTITION events_by_id ALL TO ([PRIMARY]);");
+  success(*source);
+  const auto &function = *source->model.front().sqlServerPartitionDdl;
+  CHECK(function.name == "events_by_id" && function.rangeRight == true && function.boundaries.size() == 2);
+  CHECK(function.parameterType && function.parameterType->name == std::vector<std::string>{"int"});
+  const auto &scheme = *source->model.at(source->model.roots.back() - 1).sqlServerPartitionDdl;
+  CHECK(scheme.function == function.name && scheme.allFilegroups && scheme.filegroups == std::vector<std::string>{"PRIMARY"});
+  CHECK(dumpModel(*source).find("\"sqlServerPartitionDdl\"") != std::string::npos);
+  const auto emitted = generateSql(source->model, dialect);
+  CHECK(emitted.ok());
+  success(*compile(dialect, emitted.sql));
+  CHECK(!generateSql(source->model, Dialect::PostgreSQL).ok());
+}
+void sqlServerTablePlacementAndLookup() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const auto original = compile(dialect,
+      "CREATE TABLE dbo.events (id INT NOT NULL) ON [ps_day](id); "
+      "SELECT [master].$partition.[pf_day](id) AS part FROM dbo.events;");
+  success(*original);
+  const auto &placement = *original->model.front().ddl->sqlServerTablePlacement;
+  CHECK(placement.dataSpace == "ps_day" && placement.partitionColumn == "id");
+  const auto &query = original->model.at(original->model.roots.back() - 1);
+  const auto &value = query.expressions.at(query.projections.front().expression);
+  CHECK(value.kind == ExprKind::SqlServerPartitionValue && value.type == ValueType::Integer);
+  CHECK(original->model.types.get(value.sqlType).bits == 32);
+  const std::vector<std::string> name{"master", "pf_day"};
+  CHECK(value.name == name && value.operands.size() == 1);
+  const auto sql = generateSql(original->model, dialect);
+  CHECK(sql.ok() && sql.sql.find("[master].$PARTITION.[pf_day](") != std::string::npos);
+  success(*compile(dialect, sql.sql));
+  CHECK(!generateSql(original->model, Dialect::PostgreSQL).ok());
+}
 void openGaussDatabaseProperties() {
   constexpr auto dialect = Dialect::PostgreSQL;
   const DialectProfile profile{dialect, SqlExtension::OpenGauss};
@@ -6274,8 +6520,8 @@ void sqliteGlobPredicates() {
   CHECK(projection(*negated).value=="NOT GLOB" && projection(*negated).operands.size()==2);
 }
 void sqlServerPaginationExpressions() {
-  for (const auto sql:{"SELECT TOP(1+1) 17;","SELECT TOP 1 +1;","SELECT TOP 1.5 17;",
-                       "SELECT TOP(@take+1) 17;","SELECT TOP(9%2) 17;",
+  for (const auto sql:{"SELECT TOP(1+1) 17;","SELECT TOP 1 +1;","SELECT TOP((SELECT 1)) 17;",
+                       "SELECT TOP(ABS(-1)) 17;","SELECT TOP(@take+1) 17;","SELECT TOP(9%2) 17;",
                        "SELECT 17 ORDER BY 1 OFFSET @skip+1 ROWS FETCH NEXT @take+1 ROWS ONLY;",
                        "UPDATE TOP(1+1) audit_items SET item_id=17;",
                        "DELETE TOP(@take+1) FROM audit_items;"}) {
@@ -6292,13 +6538,13 @@ void sqlServerPaginationExpressions() {
   const auto bare=compile(Dialect::SQLServer,"SELECT TOP 1 +1;");
   CHECK(bare->model.front().expressions.at(bare->model.front().limit).kind==ExprKind::Number);
   CHECK(projection(*bare).kind==ExprKind::Unary);
-  for (const auto sql:{"SELECT TOP(-1) 17;",
+  for (const auto sql:{"SELECT TOP(-1) 17;","SELECT TOP 1.5 17;",
                        "SELECT 17 ORDER BY 1 OFFSET -1 ROWS;",
                        "SELECT 17 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 0 ROWS ONLY;"}) {
     const auto parsed=compile(Dialect::SQLServer,sql);
     CHECK(parsed->syntaxValid && has(*parsed,DiagnosticCode::InvalidQueryShape));
   }
-  CHECK(has(*compile(Dialect::SQLServer,"SELECT TOP((SELECT 1)) 17;"),DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(Dialect::SQLServer,"SELECT TOP(NULL) 17;"),DiagnosticCode::InvalidQueryShape));
 }
 void oraclePaginationLiterals() {
   for (const auto sql:{"SELECT 17 FROM dual OFFSET -1 ROWS;",
@@ -9382,7 +9628,7 @@ void sqlserver() {
       Dialect::SQLServer,
       "SELECT id FROM t ORDER BY id OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY"));
   CHECK(!compile(Dialect::SQLServer, "SELECT id FROM t OFFSET 2 ROWS")->ok());
-  CHECK(!compile(Dialect::SQLServer, "SELECT TOP 10 PERCENT id FROM t")->ok());
+  success(*compile(Dialect::SQLServer, "SELECT TOP 10 PERCENT id FROM t"));
   CHECK(!compile(Dialect::SQLServer,
                  "SELECT TOP 10 id FROM t ORDER BY id OFFSET 2 ROWS")
              ->ok());
@@ -14413,6 +14659,15 @@ int main() {
       {"operator catalog and resolved routine facts",operatorCatalogAndRoutineFacts},
       {"MySQL typed inspection statements",mysqlInspectionStatements},
       {"PostgreSQL and Oracle table lock model",tableLockStatements},
+      {"DDL maintenance actions round-trip through the IR", alterTableMaintenanceModel},
+      {"PostgreSQL inheritance lists lower with source ranges and typed inherited columns", postgresTableInheritance},
+      {"PostgreSQL bulk tablespace move retains its owner filters and lock mode", postgresBulkTablespaceMove},
+      {"InnoDB tablespaces retain numeric storage options and undo state", mySqlInnoDbTablespaces},
+      {"SQL Server TOP preserves percent and scalar expressions in SELECT and DML", sqlServerTopExpressions},
+      {"SQL Server partition switch retains target, expressions and locking", sqlServerPartitionSwitchModel},
+      {"SQL Server partition definitions retain data placement and boundaries", sqlServerPartitionDdlModel},
+      {"SQL Server table placement and partition lookup retain native semantics", sqlServerTablePlacementAndLookup},
+      {"MySQL table encoding changes preserve default and conversion semantics", mysqlTableStorageModel},
       {"PostgreSQL row security flags and transaction scope",rowSecurityFlagsStayInTheScriptTransaction},
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},

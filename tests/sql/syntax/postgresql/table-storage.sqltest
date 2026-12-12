@@ -1,0 +1,57 @@
+case change-access-method-on-ordinary-table valid version=15 <<SQL
+CREATE TABLE data (id INT);
+ALTER TABLE data SET ACCESS METHOD heap;
+ALTER TABLE data SET ACCESS METHOD heap, ADD COLUMN amount NUMERIC;
+SQL
+
+case change-access-method-requires-pg15 syntax-error UnsupportedVersion version=14 <<SQL
+ALTER TABLE data SET ACCESS METHOD heap;
+SQL
+
+case access-method-default-requires-pg17 syntax-error UnsupportedVersion version=16 <<SQL
+ALTER TABLE data SET ACCESS METHOD DEFAULT;
+SQL
+
+case partitioned-table-access-method-requires-pg17 script-error UnsupportedVersion version=16 <<SQL
+CREATE TABLE events (day INT) PARTITION BY RANGE (day);
+ALTER TABLE events SET ACCESS METHOD heap;
+SQL
+
+case partitioned-table-access-method-and-default valid version=17 <<SQL
+CREATE TABLE events (day INT) PARTITION BY RANGE (day);
+ALTER TABLE events SET ACCESS METHOD heap;
+ALTER TABLE events SET ACCESS METHOD DEFAULT;
+SQL
+
+case index-method-cannot-be-used-for-a-table semantic-error InvalidQueryShape version=19 <<SQL
+ALTER TABLE data SET ACCESS METHOD btree;
+SQL
+
+case quoted-access-method-is-an-identifier valid version=15 <<SQL
+ALTER TABLE data SET ACCESS METHOD "default";
+SQL
+
+case move-a-table-to-a-tablespace valid version=15 <<SQL
+ALTER TABLE IF EXISTS public.orders SET TABLESPACE pg_default;
+ALTER TABLE ONLY public.orders SET TABLESPACE "tablespace 2";
+SQL
+
+case move-all-tables-by-owners-nowait valid version=15 <<SQL
+ALTER TABLE ALL IN TABLESPACE archive_data OWNED BY report_user, CURRENT_USER SET TABLESPACE pg_default NOWAIT;
+SQL
+
+case move-all-tables-without-owner-filter valid version=15 <<SQL
+ALTER TABLE ALL IN TABLESPACE archive_data SET TABLESPACE pg_default;
+SQL
+
+case tablespace-is-not-schema-qualified syntax-error ExpectedToken version=15 <<SQL
+ALTER TABLE orders SET TABLESPACE public.archive_data;
+SQL
+
+case public-is-not-an-owner syntax-error ExpectedToken version=15 <<SQL
+ALTER TABLE ALL IN TABLESPACE archive_data OWNED BY PUBLIC SET TABLESPACE pg_default;
+SQL
+
+case nowait-is-only-for-bulk-move syntax-error ExpectedToken version=15 <<SQL
+ALTER TABLE orders SET TABLESPACE pg_default NOWAIT;
+SQL

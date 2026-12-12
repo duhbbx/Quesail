@@ -526,6 +526,7 @@ enum class ExprKind {
   CubridCollection, // Kind in value, plus scalar elements or a query whose cells become elements.
   CubridCollectionPredicate, // Native membership and set comparisons, with two operands.
   CrateObject, // The written keys are names, in the same order as the value operands.
+  SqlServerPartitionValue, // [database.]$PARTITION.function(value).
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1642,7 +1643,7 @@ enum class StatementKind {
   UseSchema,
   YdbDeclare,
   DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage,
-  SpannerChangeStream, InformixDatabaseSession
+  SpannerChangeStream, InformixDatabaseSession, PostgresAnalyze, PostgresCheckpoint, PostgresCluster
 };
 
 enum class SqlServerSetOption {
@@ -1699,6 +1700,16 @@ template<class Name, class Qualified> struct BasicPgReindex {
 };
 using PgReindexSyntax = BasicPgReindex<NamePart, QualifiedName>;
 using ModelPgReindex = BasicPgReindex<std::string, std::vector<std::string>>;
+template<class Name, class Qualified> struct BasicPgCluster {
+  Qualified table;
+  std::optional<Name> index;
+  std::optional<bool> verbose;
+  bool parenthesizedOptions = false;
+  bool partitioned = false;
+  SourceRange tableOrigin;
+};
+using PgClusterSyntax = BasicPgCluster<NamePart, QualifiedName>;
+using ModelPgCluster = BasicPgCluster<std::string, std::vector<std::string>>;
 
 enum class SqlServerSecurable {
   Implicit, Object, Schema, Database, Type, User, Role, ApplicationRole, Login, ServerRole, Assembly, Endpoint,
@@ -2503,23 +2514,25 @@ using SqliteMaintenanceSyntax = BasicSqliteMaintenance<QualifiedName>;
 using ModelSqliteMaintenance = BasicSqliteMaintenance<std::vector<std::string>>;
 
 enum class VacuumOptionKind { Full, Freeze, Verbose, Analyze, DisablePageSkipping,
-                              SkipLocked, IndexCleanup, ProcessToast, Truncate, Parallel };
+                              SkipLocked, IndexCleanup, ProcessToast, Truncate, Parallel, BufferUsageLimit };
 enum class VacuumIndexCleanup { Auto, Enabled, Disabled };
 const char *vacuumOptionName(VacuumOptionKind);
 const char *vacuumIndexCleanupName(VacuumIndexCleanup);
 struct VacuumOption {
   VacuumOptionKind kind;
-  std::variant<std::monostate, bool, VacuumIndexCleanup, int> argument;
+  std::variant<std::monostate, bool, VacuumIndexCleanup, int, std::string> argument;
   SourceRange origin;
 };
 template<class Name, class QName> struct BasicVacuumTarget {
   QName name;
   std::vector<Name> columns;
   SourceRange origin;
+  bool only = false, descendants = false;
 };
 template<class Name, class QName> struct BasicVacuum {
   std::vector<VacuumOption> options;
   std::vector<BasicVacuumTarget<Name, QName>> targets;
+  bool legacyAnalyzeOptions = false;
 };
 using VacuumSyntax = BasicVacuum<NamePart, QualifiedName>;
 using ModelVacuum = BasicVacuum<std::string, std::vector<std::string>>;
@@ -2732,9 +2745,9 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone, Projection
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone, Projection, Tablespace
 };
-enum class OracleRoutineObject { Function, Procedure, Package };
+enum class OracleRoutineObject { Function, Procedure, Package, Trigger };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
 template<class Qualified> struct BasicOracleRoutineAlter {
   OracleRoutineObject object = OracleRoutineObject::Function;
@@ -2743,10 +2756,18 @@ template<class Qualified> struct BasicOracleRoutineAlter {
   bool ifExists = false, compile = false, debug = false, reuseSettings = false;
   OraclePackageCompilePart part = OraclePackageCompilePart::Default;
   std::optional<bool> editionable;
+  std::optional<bool> triggerEnabled = {};
   std::vector<OracleSessionSetting> settings;
 };
 using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
 using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
+enum class SqlServerTriggerScope { Relation, Database, Server };
+template<class QName> struct BasicSqlServerTriggerMode {
+  bool enabled = false;
+  SqlServerTriggerScope scope = SqlServerTriggerScope::Relation;
+  std::vector<QName> names; // Empty denotes ALL.
+  QName relation;
+};
 enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop, SetOwner };
 enum class OracleSynonymSharing { Default, Metadata, None };
 template<class Qualified> struct BasicOracleSynonym {
@@ -2904,13 +2925,17 @@ enum class AlterKind {
   PostgresTriggerMode,
   PostgresRuleMode,
   PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility,
-  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage, CnosDbSetCodec
+  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage, CnosDbSetCodec,
+  MySqlSetCheckEnforcement, MySqlDropCheck, MySqlSetConstraintEnforcement, TableTriggerMode,
+  TableConstraintMode, MySqlIndexKeysMode, PostgresClusterIndex, PostgresSetLogged, PostgresSetUnlogged,
+  MySqlTableRebuild, MySqlTableCharacterSet, ModifyConstraint, PostgresSetAccessMethod, PostgresSetTablespace, MySqlSetTablespace
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
 enum class PgReplicaIdentity { Default, Index, Full, Nothing };
 enum class PgAlterTableScope { Implicit, Only, Descendants };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
+enum class ConstraintIndexDrop { Default, Keep, Drop };
 enum class RowPolicyAction { Create, Alter, Rename, Drop };
 enum class RowPolicyBehavior { Permissive, Restrictive };
 enum class RowPolicyCommand { All, Select, Insert, Update, Delete };
@@ -3393,6 +3418,14 @@ template<class Name> struct BasicMySqlNdbTableStorage {
   std::optional<MySqlNdbStorageSelection> storage;
   SourceRange tablespaceOrigin;
 };
+template<class Name> struct BasicMySqlInnoDbTablespace {
+  bool undo = false, engineWritten = false, waitWritten = false;
+  std::optional<Name> renamed;
+  std::optional<std::string> file, comment, engineAttribute;
+  std::optional<std::uint64_t> autoextend, blockSize;
+  std::optional<bool> encrypted, active;
+  SourceRange origin;
+};
 enum class MySqlNdbStorageObject { LogfileGroup, Tablespace, UndoFile, DataFile };
 enum class MySqlNdbStorageOption { InitialSize, UndoBufferSize, RedoBufferSize, ExtentSize, NodeGroup };
 std::string_view mySqlNdbStorageOptionName(MySqlNdbStorageOption);
@@ -3512,6 +3545,22 @@ template <class Name> struct BasicTableIndex {
   SourceRange origin;
   std::shared_ptr<const BasicYdbIndexOptions<Name>> ydb;
 };
+template<class Name> struct BasicTableTriggerMode {
+  bool enabled = false;
+  std::vector<Name> names; // Empty denotes ALL.
+};
+template<class Name> struct BasicTableConstraintMode {
+  std::vector<Name> names; // SQL Server can select ALL without listing names.
+  bool enabled = false;
+  std::optional<bool> validateExisting;
+};
+struct ConstraintModification {
+  std::optional<bool> initiallyDeferred, rely, enabled, validateExisting;
+};
+template<class Name> struct BasicMySqlTableCharacterSet {
+  std::optional<Name> characterSet, collation;
+  bool convertsColumns = false, databaseDefault = false;
+};
 template <class Name, class Qualified> struct BasicAlterAction {
   AlterKind kind = AlterKind::AddColumn;
   std::optional<Name> name, newName;
@@ -3519,6 +3568,13 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<BasicConstraint<Name, Qualified>> constraint;
   std::optional<BasicTableIndex<Name>> index;
   std::optional<MySqlIndexVisibility> indexVisibility;
+  std::optional<bool> checkEnforced;
+  std::optional<BasicTableTriggerMode<Name>> tableTriggerMode;
+  std::optional<BasicTableConstraintMode<Name>> tableConstraintMode;
+  std::optional<ConstraintModification> constraintModification;
+  std::optional<bool> mysqlIndexKeysEnabled;
+  std::optional<BasicMySqlTableCharacterSet<Name>> mysqlTableCharacterSet;
+  std::optional<SourceRange> postgresNotValid;
   PgTableFireMode fireMode = PgTableFireMode::Origin;
   PgTriggerSelector triggerSelector = PgTriggerSelector::Named;
   PgReplicaIdentity replicaIdentity = PgReplicaIdentity::Default;
@@ -3526,10 +3582,13 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<BasicTypeSpec<Qualified>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
+  bool defaultOnNull = false;
   std::optional<bool> nullable;
   bool ifExists = false, ifNotExists = false;
   bool indexCreationSkipped = false;
   DropBehavior dropBehavior = DropBehavior::Default;
+  ConstraintIndexDrop constraintIndexDrop = ConstraintIndexDrop::Default;
+  bool oracleConstraintDropOnline = false;
   SourceRange origin;
   std::optional<ColumnVisibility> columnVisibility = {};
   std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
@@ -3843,6 +3902,12 @@ enum class PgDatabaseOptionKind {
   ConnectionLimit, IsTemplate, Oid, OpenGaussCompatibility
 };
 template<class Name> struct PgDatabaseNameValue { Name name; };
+template<class Name> struct BasicPgTablespaceMove {
+  Name from, to;
+  std::vector<BasicPgRoleReference<Name>> owners;
+  bool nowait = false;
+  SourceRange origin;
+};
 template<class Name> struct BasicPgNamespace {
   struct Option {
     PgDatabaseOptionKind kind;
@@ -3945,6 +4010,33 @@ struct SqlServerIndexWait {
   unsigned duration = 0;
   bool minutes = false;
   SqlServerIndexWaitAbort abort = SqlServerIndexWaitAbort::None;
+};
+enum class SqlServerPartitionAction {
+  CreateFunction, SplitFunction, MergeFunction, DropFunction, CreateScheme, NextUsed, DropScheme
+};
+template<class Name, class Qualified> struct BasicSqlServerPartitionCommand {
+  SqlServerPartitionAction action;
+  Name name;
+  std::optional<Name> function, collation;
+  std::optional<BasicTypeSpec<Qualified>> parameterType;
+  std::optional<bool> rangeRight;
+  std::vector<ExprId> boundaries;
+  std::vector<Name> filegroups;
+  bool allFilegroups = false;
+  SourceRange origin, nameOrigin;
+};
+using SqlServerPartitionSyntax = BasicSqlServerPartitionCommand<NamePart, QualifiedName>;
+using ModelSqlServerPartition = BasicSqlServerPartitionCommand<std::string, std::vector<std::string>>;
+template<class Name> struct BasicSqlServerTablePlacement {
+  Name dataSpace;
+  std::optional<Name> partitionColumn;
+  SourceRange origin;
+};
+template<class Qualified> struct BasicSqlServerTableSwitch {
+  Qualified target;
+  ExprId sourcePartition = 0, targetPartition = 0;
+  std::optional<SqlServerIndexWait> wait;
+  SourceRange origin, targetOrigin;
 };
 struct SqlServerIndexOption {
   SqlServerIndexOptionKind kind = SqlServerIndexOptionKind::PadIndex;
@@ -4117,6 +4209,14 @@ template<class Name, class Qualified> struct BasicOraclePartitionOperation {
 struct PgRefreshMaterializedViewOptions {
   bool concurrently = false;
   std::optional<bool> withData;
+  SourceRange origin;
+};
+template<class Qualified> struct BasicPgInheritance {
+  struct Parent {
+    Qualified name;
+    SourceRange origin;
+  };
+  std::vector<Parent> parents;
   SourceRange origin;
 };
 enum class PgPartitionStrategy { Range, List, Hash, Unpartitioned };
@@ -5421,9 +5521,11 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::shared_ptr<const TimescaleContinuousAggregate> timescaleContinuousAggregate;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
+  std::shared_ptr<const BasicPgTablespaceMove<Name>> postgresTablespaceMove;
   std::shared_ptr<const std::vector<PostgresEnumLabel>> postgresEnumLabels;
   std::shared_ptr<const BasicPgTypeAlter<Name, Qualified>> postgresTypeAlter;
   std::shared_ptr<const BasicPgForeignTable<Name, Qualified>> postgresForeignTable;
+  std::shared_ptr<const BasicPgInheritance<Qualified>> postgresInheritance;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
@@ -5433,6 +5535,7 @@ template <class Name, class Qualified> struct BasicDdl {
   SourceRange tableCommentOrigin;
   std::shared_ptr<const MySqlNdbTableOptions> mysqlNdbTable;
   std::shared_ptr<const BasicMySqlNdbTableStorage<Name>> mysqlNdbStorage;
+  std::shared_ptr<const BasicMySqlInnoDbTablespace<Name>> mySqlTablespace;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
@@ -5484,6 +5587,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
+  std::shared_ptr<const BasicSqlServerTableSwitch<Qualified>> sqlServerTableSwitch;
+  std::optional<BasicSqlServerTablePlacement<Name>> sqlServerTablePlacement;
   SequenceOptions sequenceOptions;
   std::string postgresSequenceType;
   std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlSequence;
@@ -5716,6 +5821,7 @@ struct Statement {
   std::optional<PragmaSyntax> pragma;
   std::optional<SqliteMaintenanceSyntax> sqliteMaintenance;
   std::optional<SqlServerUpdateStatisticsSyntax> sqlServerUpdateStatistics;
+  std::shared_ptr<const SqlServerPartitionSyntax> sqlServerPartitionDdl;
   std::optional<SqlServerCreateStatisticsSyntax> sqlServerCreateStatistics;
   std::vector<SqlServerStatisticsTarget> sqlServerDropStatistics;
   std::optional<PostgresStatisticsSyntax> postgresStatistics;
@@ -5778,6 +5884,7 @@ struct Statement {
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const PgReindexSyntax> postgresReindex = {};
+  std::shared_ptr<const PgClusterSyntax> postgresCluster = {};
   std::shared_ptr<const PgPublicationSyntax> postgresPublication = {};
   std::shared_ptr<const SpannerStreamSyntax> spannerChangeStream = {};
   std::shared_ptr<const PgSubscriptionSyntax> postgresSubscription = {};
@@ -5805,6 +5912,7 @@ struct Statement {
   std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
+  std::optional<BasicSqlServerTriggerMode<QualifiedName>> sqlServerTriggerMode = {};
   std::optional<PreparedSyntax> prepared;
   std::optional<RoleControl> role;
   QualifiedName routine;
@@ -5980,6 +6088,13 @@ struct AuroraDsqlConstraintDefinition {
   std::optional<bool> validated;
 };
 
+struct OracleConstraintDefinition {
+  std::optional<std::string> name;
+  ConstraintKind kind = ConstraintKind::Check;
+  std::vector<std::string> columns;
+  bool deferrable = false;
+};
+
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -6016,6 +6131,7 @@ struct TableDefinition {
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
+  std::shared_ptr<const std::vector<OracleConstraintDefinition>> oracleConstraints;
   std::optional<bool> oracleEditioningView = {}, oracleViewReadOnly = {};
   std::optional<bool> postgresMaterializedViewPopulated = {};
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
@@ -6025,6 +6141,10 @@ struct TableDefinition {
   std::shared_ptr<const std::vector<AuroraDsqlConstraintDefinition>> auroraDsqlConstraints;
   bool auroraDsqlConstraintsComplete = false;
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
+  std::uint64_t postgresTableIdentity = 0;
+  std::shared_ptr<const std::vector<std::uint64_t>> postgresInheritedParents;
+  // Empty denotes known unpartitioned storage. Disengaged denotes unknown placement.
+  std::optional<std::string> sqlServerPartitionScheme;
   // An empty value identifies a foreign table whose server name is unknown.
   std::optional<std::string> postgresForeignServer;
   // Some servers report materialized views as base tables in the generic catalog.
@@ -6050,6 +6170,7 @@ struct TableDefinition {
   std::optional<bool> verticaProjectionEnabled, verticaProjectionHasRange;
   // True for an explicit NDB engine, false for another explicit engine.
   std::optional<bool> mysqlNdbEngine;
+  std::optional<std::string> mySqlTablespace;
   bool db2BusinessPeriodKnown = false;
   std::optional<BasicDb2BusinessPeriod<std::string>> db2BusinessPeriod;
   std::shared_ptr<const HsqlDbTemporalCatalog> hsqlDbTemporal;
@@ -6236,7 +6357,8 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup, ChangeStream, Projection };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup, ChangeStream, Projection,
+  PartitionFunction, PartitionScheme, Tablespace };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -6270,6 +6392,10 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const SqlType> h2SequenceType = {};
   std::shared_ptr<const std::vector<CnosDbDatabaseOption>> cnosDbDatabaseOptions;
   std::string comment;
+  std::optional<std::size_t> sqlServerPartitionCount;
+  std::shared_ptr<const SqlType> sqlServerPartitionParameterType;
+  // A value denotes an InnoDB undo tablespace and whether new undo is enabled.
+  std::optional<bool> mySqlUndoActive;
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -6668,6 +6794,7 @@ struct ModelStatement {
   std::optional<ModelPragma> pragma;
   std::optional<ModelSqliteMaintenance> sqliteMaintenance;
   std::optional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics;
+  std::shared_ptr<const ModelSqlServerPartition> sqlServerPartitionDdl;
   std::optional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics;
   std::vector<ModelSqlServerStatisticsTarget> sqlServerDropStatistics;
   std::optional<ModelPostgresStatistics> postgresStatistics;
@@ -6732,6 +6859,7 @@ struct ModelStatement {
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const ModelPgReindex> postgresReindex = {};
+  std::shared_ptr<const ModelPgCluster> postgresCluster = {};
   std::shared_ptr<const ModelPgPublication> postgresPublication = {};
   std::shared_ptr<const ModelSpannerStream> spannerChangeStream = {};
   std::shared_ptr<const ModelPgSubscription> postgresSubscription = {};
@@ -6760,6 +6888,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
+  std::optional<BasicSqlServerTriggerMode<std::vector<std::string>>> sqlServerTriggerMode = {};
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;
   std::vector<std::string> routine;

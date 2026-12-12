@@ -1,0 +1,74 @@
+case create-table-on-filegroup-or-partition-scheme valid <<SQL
+CREATE TABLE dbo.events (id int NOT NULL, description varchar(40)) ON ps_event_id(id);
+CREATE TABLE dbo.archive (id int NOT NULL) ON [PRIMARY];
+CREATE TABLE dbo.lookup (id int) ON 'default';
+SQL
+
+case table-placement-binds-the-partition-column script-valid <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+CREATE TABLE events (id int NOT NULL, description varchar(40)) ON ps_day(id);
+CREATE TABLE stage (id int NOT NULL, description varchar(40)) ON [PRIMARY];
+ALTER TABLE events SWITCH PARTITION 2 TO stage;
+ALTER TABLE stage SWITCH TO events PARTITION 2;
+SELECT $PARTITION.pf_day(id), COUNT(*) FROM events GROUP BY $PARTITION.pf_day(id);
+SQL
+
+case table-placement-requires-a-declared-partition-column script-error UnknownColumn <<SQL
+CREATE TABLE events (id int NOT NULL) ON ps_day(unknown_id);
+SQL
+
+case table-placement-checks-known-partition-type script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+CREATE TABLE events (id smallint NOT NULL) ON ps_day(id);
+SQL
+
+case a-partitioned-source-requires-an-explicit-partition script-error InvalidQueryShape <<SQL
+CREATE TABLE events (id int NOT NULL) ON ps_day(id);
+CREATE TABLE stage (id int NOT NULL);
+ALTER TABLE events SWITCH TO stage;
+SQL
+
+case a-partitioned-destination-requires-an-explicit-partition script-error InvalidQueryShape <<SQL
+CREATE TABLE events (id int NOT NULL) ON ps_day(id);
+CREATE TABLE stage (id int NOT NULL);
+ALTER TABLE stage SWITCH TO events;
+SQL
+
+case the-partition-of-an-unpartitioned-table-may-be-spelled-explicitly script-valid <<SQL
+CREATE TABLE stage (id int);
+CREATE TABLE archive (id int);
+ALTER TABLE stage SWITCH PARTITION 1 TO archive PARTITION 1;
+SQL
+
+case table-placement-rejects-a-dropped-scheme script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+DROP PARTITION SCHEME ps_day;
+CREATE TABLE events (id int) ON ps_day(id);
+SQL
+
+case a-scheme-in-use-cannot-be-dropped script-error InvalidQueryShape <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+CREATE TABLE events (id int) ON ps_day(id);
+DROP PARTITION SCHEME ps_day;
+SQL
+
+case table-drop-releases-the-scheme script-valid <<SQL
+CREATE PARTITION FUNCTION pf_day (int) AS RANGE RIGHT FOR VALUES (100, 200);
+CREATE PARTITION SCHEME ps_day AS PARTITION pf_day ALL TO ([PRIMARY]);
+CREATE TABLE events (id int) ON ps_day(id);
+DROP TABLE events;
+DROP PARTITION SCHEME ps_day;
+DROP PARTITION FUNCTION pf_day;
+SQL
+
+case partition-lookup-expressions-accept-database-qualification valid <<SQL
+SELECT $PARTITION.pf_day(12), master.$PARTITION.[pf_day](NULL), $partition.pf_day(12 + 2);
+SQL
+
+case partition-lookup-requires-one-expression syntax-error ExpectedToken <<SQL
+SELECT $PARTITION.pf_day(1, 2);
+SQL

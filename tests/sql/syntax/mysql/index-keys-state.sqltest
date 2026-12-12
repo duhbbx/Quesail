@@ -1,0 +1,5 @@
+case myisam-index-keys-control valid <<SQL
+CREATE TABLE invoices(id INT PRIMARY KEY, total INT, INDEX by_total (total)) ENGINE=MYISAM;
+ALTER TABLE invoices DISABLE KEYS;
+ALTER TABLE invoices ENABLE KEYS;
+SQL

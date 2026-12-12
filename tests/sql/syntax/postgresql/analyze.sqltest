@@ -1,0 +1,69 @@
+catalog billing <<SQL
+CREATE TABLE invoices (id int, total int, created_at timestamp);
+CREATE TABLE invoice_lines (invoice_id int, quantity int);
+SQL
+
+case database-wide-and-legacy-analyze valid version=10 <<SQL
+ANALYZE;
+ANALYSE VERBOSE billing.invoices (total);
+SQL
+
+case multi-table-analyze-valid-in-transaction script-valid version=15 catalog=billing <<SQL
+BEGIN;
+ANALYZE (VERBOSE FALSE, SKIP_LOCKED TRUE) invoices (id, total), invoice_lines (quantity);
+CHECKPOINT;
+ROLLBACK;
+SQL
+
+case postgres-10-did-not-have-parenthesized-analyze-options syntax-error UnsupportedVersion version=10 <<SQL
+ANALYZE (VERBOSE) invoices;
+SQL
+
+case postgres-10-did-not-have-multiple-analyze-relations syntax-error UnsupportedVersion version=10 <<SQL
+ANALYZE invoices, invoice_lines;
+SQL
+
+case skip-locked-version-boundary syntax-error UnsupportedVersion version=11 <<SQL
+ANALYZE (SKIP_LOCKED) invoices;
+SQL
+
+case analyze-buffer-size-and-zero valid version=16 <<SQL
+ANALYZE (BUFFER_USAGE_LIMIT '1.5 MB') invoices;
+ANALYZE (BUFFER_USAGE_LIMIT 0);
+SQL
+
+case buffer-size-version-boundary syntax-error UnsupportedVersion version=15 <<SQL
+ANALYZE (BUFFER_USAGE_LIMIT '1MB') invoices;
+SQL
+
+case analyze-buffer-size-lower-bound semantic-error InvalidQueryShape version=16 <<SQL
+ANALYZE (BUFFER_USAGE_LIMIT '64kB') invoices;
+SQL
+
+case analyze-buffer-size-upper-bound semantic-error InvalidQueryShape version=16 <<SQL
+ANALYZE (BUFFER_USAGE_LIMIT '17GB') invoices;
+SQL
+
+case analyze-inheritance valid version=18 <<SQL
+ANALYZE ONLY (billing.invoices) (total), invoice_lines *;
+SQL
+
+case analyze-inheritance-version-boundary syntax-error UnsupportedVersion version=17 <<SQL
+ANALYZE ONLY invoices;
+SQL
+
+case analyze-rejects-vacuum-only-options syntax-error InvalidQueryShape <<SQL
+ANALYZE (FULL) invoices;
+SQL
+
+case analyze-unknown-relation semantic-error UnknownTable catalog=billing <<SQL
+ANALYZE nonexistent;
+SQL
+
+case analyze-unknown-column semantic-error UnknownColumn catalog=billing <<SQL
+ANALYZE invoices (missing);
+SQL
+
+case checkpoint-no-arguments syntax-error <<SQL
+CHECKPOINT invoices;
+SQL

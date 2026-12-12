@@ -36,6 +36,8 @@
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sqlserver_table_switch.hpp"
+#include "sqlserver_partition_ddl.hpp"
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
 #include <algorithm>
@@ -267,6 +269,7 @@ ValueType literalType(const ModelExpression &e) {
   case ExprKind::Exists:
     return ValueType::Boolean;
   case ExprKind::VitessSequenceValue:
+  case ExprKind::SqlServerPartitionValue:
     return ValueType::Integer;
   case ExprKind::Db2iRelativeRecordNumber:
     return ValueType::Decimal;
@@ -592,7 +595,8 @@ public:
     if (m.informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     if (s.useSchema) {
       m.useSchema = identifier(c, *s.useSchema);
-      if (c.dialect == Dialect::H2 || c.dialect == Dialect::MonetDb)
+      if (c.dialect == Dialect::H2 || c.dialect == Dialect::MonetDb ||
+          (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None))
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (s.kind == StatementKind::UseSchema && c.dialect == Dialect::Derby)
@@ -775,6 +779,19 @@ public:
     if (m.firebirdSession)
       m.transactionEffect = std::holds_alternative<FirebirdSessionReset>(m.firebirdSession->action)
           ? TransactionEffect::Dynamic : TransactionEffect::NonTransactionalWithoutCommit;
+    if (s.sqlServerTriggerMode) {
+      const auto &syntax = *s.sqlServerTriggerMode;
+      auto &mode = m.sqlServerTriggerMode.emplace();
+      mode.enabled = syntax.enabled;
+      mode.scope = syntax.scope;
+      mode.relation = qualified(c, syntax.relation);
+      if (catalog && !mode.relation.empty() && catalog->current() &&
+          catalog->tableLookupComplete(names, mode.relation) && !catalog->findTable(names, mode.relation))
+        c.report(DiagnosticCode::UnknownTable, {syntax.relation.front().range.begin, syntax.relation.back().range.end},
+                 "SQL Server trigger target was not found in the supplied catalog");
+      for (const auto &name : syntax.names) mode.names.push_back(qualified(c, name));
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+    }
     if (s.oracleRoutineAlter) {
       const auto &syntax = *s.oracleRoutineAlter;
       auto &alter = m.oracleRoutineAlter.emplace();
@@ -787,9 +804,11 @@ public:
       alter.reuseSettings = syntax.reuseSettings;
       alter.part = syntax.part;
       alter.editionable = syntax.editionable;
+      alter.triggerEnabled = syntax.triggerEnabled;
       alter.settings = syntax.settings;
       m.transactionEffect = TransactionEffect::ImplicitCommit;
-      if (!alter.ifExists && alter.object != OracleRoutineObject::Package && catalog && catalog->current()) {
+      if (!alter.ifExists && (alter.object == OracleRoutineObject::Function || alter.object == OracleRoutineObject::Procedure) &&
+          catalog && catalog->current()) {
         const bool procedure = alter.object == OracleRoutineObject::Procedure;
         if (catalog->routineLookupComplete(names, alter.name, procedure) &&
             catalog->findRoutines(names, alter.name, procedure).empty())
@@ -1015,6 +1034,37 @@ public:
       m.transactionEffect = command.usesConcurrentRebuild() || command.partitionedTarget ||
           (target != PgReindexTarget::Index && target != PgReindexTarget::Table)
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
+    }
+    if (s.postgresCluster) {
+      const auto &syntax = *s.postgresCluster;
+      auto cluster = std::make_shared<ModelPgCluster>();
+      cluster->table = qualified(c, syntax.table);
+      cluster->tableOrigin = syntax.tableOrigin;
+      if (syntax.index) cluster->index = identifier(c, *syntax.index);
+      cluster->verbose = syntax.verbose;
+      cluster->parenthesizedOptions = syntax.parenthesizedOptions;
+      if (cluster->table.size() == 3 && !names.database.empty() && cluster->table.front() != names.database)
+        c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin, "CLUSTER can only target the current database");
+      if (!cluster->table.empty() && catalog && catalog->current()) {
+        const auto table = catalog->findTable(names, cluster->table);
+        if (!table && catalog->tableLookupComplete(names, cluster->table))
+          c.report(DiagnosticCode::UnknownTable, syntax.tableOrigin, "unknown PostgreSQL CLUSTER relation");
+        if (table && table->kindKnown && table->kind != ObjectKind::Table && table->kind != ObjectKind::MaterializedView)
+          c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin, "CLUSTER requires a table or materialized view");
+        cluster->partitioned = table && table->postgresPartitionStrategy &&
+            table->postgresPartitionStrategy != PgPartitionStrategy::Unpartitioned;
+        if (cluster->partitioned) {
+          if (!c.options.postgresAtLeast(15))
+            c.report(DiagnosticCode::UnsupportedVersion, syntax.tableOrigin,
+                     "CLUSTER on a partitioned table requires PostgreSQL 15 or later");
+          else if (!cluster->index)
+            c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin,
+                     "CLUSTER on a partitioned table requires USING an index");
+        }
+      }
+      m.transactionEffect = cluster->table.empty() || cluster->partitioned ?
+          TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
+      m.postgresCluster = std::move(cluster);
     }
     if (s.postgresRepack) {
       m.postgresRepack = lowerPgRepack(c, *s.postgresRepack, names, catalog);
@@ -3410,7 +3460,7 @@ public:
       const bool namedCtasShape = s.source &&
           (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable || ddl.teradataCtas);
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
-                            ddl.postgresPartitionLink || namedCtasShape)) ||
+                            ddl.postgresPartitionLink || ddl.postgresInheritance || namedCtasShape)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
         local.name =
@@ -3423,6 +3473,7 @@ public:
             else def.complete = def.arityKnown = false;
           }
           def.name = local.name.back();
+          if (ddl.postgresInheritance) def.sessionTemporary = ddl.temporary;
           const bool spannerPostgres = c.options.extension == SqlExtension::SpannerPostgres;
           for (const auto &col : ddl.definitions) {
             if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
@@ -3432,13 +3483,19 @@ public:
                 c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
                 c.options.extension == SqlExtension::GBase8c ||
                 isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
-                c.dialect == Dialect::Flink || spannerPostgres)
+                c.dialect == Dialect::Flink || spannerPostgres || ddl.postgresInheritance)
               def.columns.push_back(declaredColumn(col,
                   c.dialect == Dialect::H2 || spannerPostgres ? activeProfile() : DialectProfile{c.dialect}));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
                                                     : typeCategory(col.type.name, c.dialect)});
           }
+          if (ddl.postgresInheritance)
+            if (const auto error = mergePostgresInheritedColumns(def, *ddl.postgresInheritance,
+                  catalog, names, [&] { checkStop(c); })) {
+              c.report(error->code, error->range, error->message);
+              def.complete = def.arityKnown = false;
+            }
           chargeColumns(def.columns.size());
           local.definition =
               std::make_shared<const TableDefinition>(std::move(def));
@@ -3614,6 +3671,27 @@ public:
                  "UPDATE STATISTICS target not found in the supplied catalog");
       validateSqlServerStatisticsOptions(c, statistics.options, false);
     }
+    if (const auto &source = s.sqlServerPartitionDdl) {
+      auto command = std::make_shared<ModelSqlServerPartition>();
+      command->action = source->action;
+      command->name = identifier(c, source->name);
+      command->origin = source->origin;
+      command->nameOrigin = source->nameOrigin;
+      if (source->function) command->function = identifier(c, *source->function);
+      if (source->collation) command->collation = identifier(c, *source->collation);
+      if (source->parameterType) command->parameterType = lowerTypeSpec(c, *source->parameterType);
+      command->rangeRight = source->rangeRight;
+      command->allFilegroups = source->allFilegroups;
+      for (const auto &filegroup : source->filegroups) command->filegroups.push_back(identifier(c, filegroup));
+      for (const auto boundary : source->boundaries) {
+        const auto value = ids.at(boundary);
+        bind(m, value, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
+        command->boundaries.push_back(value);
+      }
+      m.sqlServerPartitionDdl = std::move(command);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+      validateSqlServerPartitionDdl(c, m);
+    }
     if (s.sqlServerCreateStatistics) {
       const auto &syntax = *s.sqlServerCreateStatistics;
       auto &statistics = m.sqlServerCreateStatistics.emplace();
@@ -3784,6 +3862,9 @@ public:
       using Kind = VacuumOptionKind;
       const auto &in = *s.vacuum;
       auto vacuum = std::make_shared<ModelVacuum>();
+      const bool analyzeStatement = s.kind == StatementKind::PostgresAnalyze;
+      const std::string command = analyzeStatement ? "ANALYZE" : "VACUUM";
+      vacuum->legacyAnalyzeOptions = in.legacyAnalyzeOptions;
       vacuum->options = in.options;
       const auto last = [&](Kind kind) -> const VacuumOption * {
         const auto option = std::find_if(in.options.rbegin(), in.options.rend(),
@@ -3806,7 +3887,7 @@ public:
           c.report(DiagnosticCode::InvalidQueryShape, last(Kind::ProcessToast)->origin,
                    "VACUUM FULL requires PROCESS_TOAST");
       }
-      const bool analyze = enabled(Kind::Analyze);
+      const bool analyze = analyzeStatement || enabled(Kind::Analyze);
       for (const auto &target : in.targets) {
         checkStop(c);
         auto name = qualified(c, target.name);
@@ -3818,20 +3899,22 @@ public:
           const auto table = catalog->findTable(names, name);
           if (!table && catalog->tableLookupComplete(names, name))
             c.report(DiagnosticCode::UnknownTable, {target.name.front().range.begin, target.name.back().range.end},
-                     "VACUUM target not found in supplied catalog snapshot");
+                     command + " target not found in supplied catalog snapshot");
           if (table && table->complete && table->arityKnown) for (std::size_t i = 0; i < columns.size(); ++i) {
             if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
                   return catalog->columnNameEquals(column.name, columns[i]);
                 }))
               c.report(DiagnosticCode::UnknownColumn, target.columns[i].range,
-                       "VACUUM column not found in supplied catalog snapshot");
+                       command + " column not found in supplied catalog snapshot");
           }
         }
-        vacuum->targets.push_back({std::move(name), std::move(columns), target.origin});
+        vacuum->targets.push_back({std::move(name), std::move(columns), target.origin, target.only, target.descendants});
       }
       m.vacuum = std::move(vacuum);
-      m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
+      m.transactionEffect = analyzeStatement ? TransactionEffect::TransactionalDdl : TransactionEffect::ForbiddenInTransaction;
     }
+    if (s.kind == StatementKind::PostgresCheckpoint)
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.mysqlHandler) {
       const auto &input = *s.mysqlHandler;
       auto command = std::make_shared<ModelMySqlHandler>();
@@ -5433,6 +5516,15 @@ public:
       else if (c.dialect == Dialect::TiDB)
         if (const auto error = tiDbIndexAlgorithmError(ddl))
           c.report(error->code, error->range, error->message);
+      if (c.dialect == Dialect::MySQL &&
+          std::any_of(ddl.mysqlAlterDirectives.begin(), ddl.mysqlAlterDirectives.end(), [](const auto &directive) {
+            const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value);
+            return algorithm && *algorithm == MySqlAlterAlgorithm::Instant;
+          }))
+        for (const auto &action : ddl.actions)
+          if (action.kind == AlterKind::MySqlTableRebuild)
+            c.report(DiagnosticCode::InvalidQueryShape, action.origin,
+                     "ALTER TABLE FORCE requires a rebuild and cannot use ALGORITHM=INSTANT");
       if (ddl.actions.size() == 1 && catalog && catalog->current()) {
         auto &action = ddl.actions.front();
         if (action.ifNotExists && action.index && action.index->name) {
@@ -5441,6 +5533,19 @@ public:
           action.indexCreationSkipped = std::any_of(indexes.begin(), indexes.end(), [&](const auto &index) {
             return asciiUpper(index) == wanted;
           });
+        }
+      }
+      if (activeProfile() == DialectProfile{Dialect::PostgreSQL}) {
+        const auto *table = visible.empty() ? nullptr : m.tables[visible.front()].definition.get();
+        for (const auto &action : ddl.actions) {
+          if (action.kind != AlterKind::PostgresSetAccessMethod) continue;
+          if (action.name && (*action.name == "btree" || *action.name == "hash" || *action.name == "gist" ||
+                              *action.name == "spgist" || *action.name == "gin" || *action.name == "brin"))
+            c.report(DiagnosticCode::InvalidQueryShape, action.origin, "an index access method cannot be used as a table access method");
+          if (table && table->postgresPartitionStrategy.value_or(PgPartitionStrategy::Unpartitioned) !=
+                           PgPartitionStrategy::Unpartitioned && !c.options.postgresAtLeast(17))
+            c.report(DiagnosticCode::UnsupportedVersion, action.origin,
+                     "changing a partitioned table's access method requires PostgreSQL 17 or later");
         }
       }
       if (ddl.transwarpSecondaryIndex && !visible.empty() && m.tables[visible.front()].definition) {
@@ -5809,6 +5914,12 @@ public:
       for (const auto &point : ddl.yugabyteSplitPoints)
         for (const auto &bound : point.bounds) bindDdl(bound.expression, false);
       if (ddl.sqlServerAlterIndex) bindDdl(ddl.sqlServerAlterIndex->partition, false);
+      if (const auto &action = ddl.sqlServerTableSwitch) {
+        bindDdl(action->sourcePartition, false);
+        bindDdl(action->targetPartition, false);
+        const auto &source = s.ddl->name;
+        validateSqlServerSwitchTables(c, m, {source.front().range.begin, source.back().range.end}, catalog);
+      }
       bindDdl(ddl.predicate, true);
       if (c.options.extension == SqlExtension::SpannerPostgres || c.options.extension == SqlExtension::Spanner)
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
@@ -5900,8 +6011,8 @@ public:
       }
       const bool tableType = c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type;
       if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
-          (ddl.object == ObjectKind::Table || tableType) && !ddl.definitions.empty()) {
-        if (std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
+          (ddl.object == ObjectKind::Table || tableType) && (!ddl.definitions.empty() || ddl.postgresInheritance)) {
+        if (!ddl.postgresInheritance && std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
               return column.visibility && !column.visibility->visible;
             }))
           c.report(DiagnosticCode::InvalidQueryShape, s.range, "a table must have a visible column");
@@ -5911,6 +6022,11 @@ public:
         const auto keyName = [&](const std::string &name) {
           return tableType && names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : name;
         };
+        const TableDefinition *inheritedShape = ddl.postgresInheritance && !m.tables.empty() ?
+            m.tables.back().definition.get() : nullptr;
+        std::unordered_set<std::string_view> inheritedColumns;
+        if (inheritedShape)
+          for (const auto &column : inheritedShape->columns) inheritedColumns.insert(column.name);
         std::size_t primaryKeys = 0;
         for (const auto &col : ddl.definitions)
           if (!columnsSeen.emplace(keyName(col.name), &col).second)
@@ -5926,6 +6042,7 @@ public:
           for (const auto &column : key.columns) {
             const auto entry = columnsSeen.find(keyName(column));
             if (entry == columnsSeen.end()) {
+              if (inheritedShape && (!inheritedShape->complete || inheritedColumns.count(column))) continue;
               if (!tableType || names.sqlServerScalarCaseSensitive.has_value() ||
                   std::none_of(ddl.definitions.begin(), ddl.definitions.end(), [&](const auto &field) {
                     return asciiUpper(field.name) == asciiUpper(column);
@@ -6659,6 +6776,8 @@ private:
   std::vector<ExprId> expressionInputs(const SelectStatement &s) {
     std::vector<ExprId> work = s.distinctOn;
     if (s.vitessRows) work.push_back(s.vitessRows);
+    if (s.sqlServerPartitionDdl)
+      work.insert(work.end(), s.sqlServerPartitionDdl->boundaries.begin(), s.sqlServerPartitionDdl->boundaries.end());
     if (s.sqlServerCreateStatistics)
       work.push_back(s.sqlServerCreateStatistics->filter);
     if (s.postgresStatistics)
@@ -12308,6 +12427,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::SQLServer) validateSqlServerSwitchPartitions(c);
   if (c.dialect == Dialect::QuestDb) validateQuestDbTimeJoins(c, bindingOrder);
   if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)
     validateDb2BusinessPortionTypes(c);

@@ -123,6 +123,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   auto query = [&](Node &parent, QueryId id, std::size_t skippedLocks = 0) {
     if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1, skippedLocks);
   };
+  if (sql.sqlServerPartitionDdl) {
+    const auto &partition = *sql.sqlServerPartitionDdl;
+    child(withName("PARTITION", ast.identifier(partition.name.identifier)), partition.origin);
+  }
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
     if (ddl.postgresNamespace)
@@ -158,6 +162,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
             key.origin);
     for (const auto &index : ddl.tableIndexes)
       child(withName("INDEX", index.name ? ast.identifier(index.name->identifier) : ""), index.origin);
+    if (ddl.sqlServerTableSwitch)
+      child(withName("SWITCH TO", nameOf(ast, ddl.sqlServerTableSwitch->target)), ddl.sqlServerTableSwitch->origin);
     if (ddl.sqlServerAlterIndex) {
       const auto &action = *ddl.sqlServerAlterIndex;
       if (!ddl.indexedTable.empty())
@@ -168,6 +174,9 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
           add(entry->children, std::string(sqlServerIndexOptionName(option.kind)),
               shifted(option.origin, shift), depth + 1);
     }
+    if (ddl.postgresInheritance)
+      for (const auto &parent : ddl.postgresInheritance->parents)
+        child(withName("INHERITS", nameOf(ast, parent.name)), parent.origin);
     for (const auto &action : ddl.actions)
       child(excerpt(shifted(action.origin, shift)), action.origin);
     if (ddl.tiDbTtl) child(excerpt(shifted(ddl.tiDbTtl->origin, shift)), ddl.tiDbTtl->origin);

@@ -214,11 +214,20 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       s = refreshMaterializedView();
     } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
-               (at("REPACK") || at("REINDEX") || at("WAIT"))) {
+               (at("REPACK") || at("REINDEX") || at("WAIT") ||
+                (context_.options.extension == SqlExtension::None && at("CLUSTER")))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
       s = postgresMaintenanceStatement();
-    } else if (at("VACUUM")) {
-      if (!ctes.empty()) fail("WITH cannot precede a VACUUM statement");
+    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+               at("CHECKPOINT")) {
+      if (!ctes.empty() || nested) fail("CHECKPOINT requires a standalone statement");
+      take();
+      if (!at(";") && current().kind != TokenKind::End)
+        fail("CHECKPOINT does not accept arguments");
+      s.kind = StatementKind::PostgresCheckpoint;
+    } else if (at("VACUUM") || (context_.dialect == Dialect::PostgreSQL &&
+               context_.options.extension == SqlExtension::None && (at("ANALYZE") || at("ANALYSE")))) {
+      if (!ctes.empty() || nested) fail("VACUUM and ANALYZE require standalone statements");
       s = vacuumStatement();
     } else if ((at("LOCK") || at("UNLOCK")) && !at("INSTANCE", 1) &&
                (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
@@ -1406,7 +1415,8 @@ Statement Parser::update() {
   } else
     s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
   if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
-      at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL UPDATE");
+      at("FOR") && at("PORTION", 1))
+    fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
   s.db2BusinessPortion = db2WritePortion();
   expect("SET");
   const bool oracle = context_.dialect == Dialect::Oracle;
@@ -1478,7 +1488,8 @@ Statement Parser::deleteStatement() {
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
     if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
-        at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL DELETE");
+        at("FOR") && at("PORTION", 1))
+      fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
     s.db2BusinessPortion = db2WritePortion();
     const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
     if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&

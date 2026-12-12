@@ -1,0 +1,11 @@
+case drop-foreign-key-by-constraint-symbol valid <<SQL
+ALTER TABLE billing.invoices DROP FOREIGN KEY `customer-fk`;
+SQL
+
+case drop-foreign-key-and-index-in-one-alter valid <<SQL
+ALTER TABLE invoices DROP FOREIGN KEY customer_fk, DROP INDEX customer_idx;
+SQL
+
+case drop-foreign-key-requires-a-symbol syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices DROP FOREIGN KEY;
+SQL

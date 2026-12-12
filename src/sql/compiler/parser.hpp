@@ -141,6 +141,11 @@ std::optional<Diagnostic> checkSpannerTtlColumnChange(
 std::optional<Diagnostic> checkSpannerGeneratedColumnChange(
     const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &);
 void updateSpannerGeneratedDependencies(TableDefinition &, const ModelStatement &);
+void rememberOracleTableConstraints(TableDefinition &, const ModelDdl &);
+std::optional<Diagnostic> mergePostgresInheritedColumns(TableDefinition &,
+    const BasicPgInheritance<std::vector<std::string>> &, const CatalogSnapshot *,
+    const NameResolutionContext &, const std::function<void()> &check = {});
+std::optional<Diagnostic> alterOracleTableConstraints(TableDefinition &, const ModelDdl &, bool dameng);
 void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateXuguPartitions(Compilation &);
@@ -378,6 +383,8 @@ struct NameCompletionProbe {
   bool postgresSystemParameter = false;
   std::optional<PgReindexTarget> postgresReindexTarget = {};
   std::optional<CatalogObjectKind> postgresReplicationObject = {};
+  std::optional<CatalogObjectKind> sqlServerPartitionObject = {};
+  bool mySqlTablespace = false;
   std::vector<std::string> postgresTypeAttributeTarget = {};
   std::optional<std::string> postgresSubscribedPublications = {};
   bool postgresPublicationFilter = false;
@@ -472,6 +479,7 @@ protected:
   const Token &current() const;
   void seek(std::size_t byteOffset);
   TriggerSyntax mySqlTriggerHeader(bool drop);
+  std::uint64_t mySqlStorageParameter(bool size);
   std::optional<Statement> spannerChangeStreamStatement();
   bool spannerChangeReadAhead() const;
   TableSource spannerChangeReadSource();
@@ -922,6 +930,7 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
+  void oracleModifyConstraint(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);
   std::optional<OracleIndexSyntax::Option> oracleIndexOption(OracleIndexOperation, bool subpartition);
   void oraclePartitionSpec(DdlSyntax &);
@@ -950,11 +959,13 @@ private:
   virtual bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
+  void postgresInheritanceClause(DdlSyntax &);
   virtual Statement refreshMaterializedView();
   Statement postgresExtensionStatement();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
+  void postgresMoveAllTables(DdlSyntax &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);
   void oracleViewHeader(DdlSyntax &);
   void oracleViewDefinition(Statement &, DdlSyntax &);
@@ -974,6 +985,13 @@ private:
   void spannerViewDefinition(Statement &, DdlSyntax &);
   virtual void materializedViewOptions(DdlSyntax &) {}
   void sqlServerAlterIndex(DdlSyntax &);
+  SqlServerIndexWait sqlServerLowPriorityWait();
+  void sqlServerTableSwitch(DdlSyntax &);
+  Statement sqlServerPartitionDdl();
+  void sqlServerTablePlacement(DdlSyntax &);
+  ExprId sqlServerPartitionValue();
+  bool mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &);
+  Statement mySqlInnoDbTablespace();
   void dropDdl(DdlSyntax &);
   std::optional<ObjectKind> routineDdlObject();
   void truncateDdl(DdlSyntax &);

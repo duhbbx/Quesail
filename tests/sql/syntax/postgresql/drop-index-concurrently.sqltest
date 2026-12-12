@@ -1,0 +1,27 @@
+case qualified-guarded-drop valid version=14 <<SQL
+DROP INDEX CONCURRENTLY IF EXISTS billing.invoices_idx RESTRICT;
+SQL
+
+case concurrent-drop-single-index syntax-error InvalidQueryShape <<SQL
+DROP INDEX CONCURRENTLY billing.invoices_idx, billing.invoice_line_idx;
+SQL
+
+case concurrent-drop-cannot-cascade syntax-error InvalidQueryShape <<SQL
+DROP INDEX CONCURRENTLY billing.invoices_idx CASCADE;
+SQL
+
+case concurrent-drop-old-version syntax-error UnsupportedVersion version=8 <<SQL
+DROP INDEX CONCURRENTLY billing.invoices_idx;
+SQL
+
+case concurrent-drop-in-transaction script-error InvalidQueryShape <<SQL
+BEGIN;
+DROP INDEX CONCURRENTLY billing.invoices_idx;
+ROLLBACK;
+SQL
+
+case ordinary-drop-in-transaction valid <<SQL
+BEGIN;
+DROP INDEX billing.invoices_idx;
+ROLLBACK;
+SQL

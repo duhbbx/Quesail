@@ -1,0 +1,24 @@
+case guarded-column-alterations valid <<SQL
+ALTER TABLE invoices ADD IF NOT EXISTS reference VARCHAR(30);
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS (status INT, created_at TIMESTAMP);
+ALTER TABLE invoices DROP COLUMN IF EXISTS legacy_code RESTRICT;
+ALTER TABLE invoices DROP IF EXISTS legacy_status CASCADE;
+SQL
+
+case grouped-guard-adds-remaining-columns script-valid <<SQL
+CREATE TABLE invoices (id INT PRIMARY KEY, legacy_id INT);
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS (id INT, reference VARCHAR(30));
+ALTER TABLE invoices DROP COLUMN IF EXISTS missing;
+ALTER TABLE invoices DROP COLUMN IF EXISTS legacy_id;
+SELECT id, reference FROM invoices;
+SQL
+
+case drop-removes-field-from-scope script-error UnknownColumn <<SQL
+CREATE TABLE invoices (id INT PRIMARY KEY, legacy_id INT);
+ALTER TABLE invoices DROP COLUMN IF EXISTS legacy_id CASCADE;
+SELECT legacy_id FROM invoices;
+SQL
+
+case guarded-add-cannot-add-table-constraints syntax-error ExpectedToken <<SQL
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS (CONSTRAINT id_positive CHECK (id > 0));
+SQL
