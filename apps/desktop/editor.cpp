@@ -1180,6 +1180,12 @@ void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
 }
 void SqlEditor::updateEditorSelections() {
   QList<QTextEdit::ExtraSelection> selections;
+  QTextEdit::ExtraSelection line;
+  line.format.setBackground(QColor("#f3f7fc"));
+  line.format.setProperty(QTextFormat::FullWidthSelection, true);
+  line.cursor = textCursor();
+  line.cursor.clearSelection();
+  selections << line;
   for (const auto &[blockNumber, color] : diffLineHighlights_) {
     const auto block = document()->findBlockByNumber(blockNumber);
     if (!block.isValid() || !color.isValid())
@@ -1190,12 +1196,6 @@ void SqlEditor::updateEditorSelections() {
     diffMark.format.setBackground(color);
     selections << diffMark;
   }
-  QTextEdit::ExtraSelection line;
-  line.format.setBackground(QColor("#f3f7fc"));
-  line.format.setProperty(QTextFormat::FullWidthSelection, true);
-  line.cursor = textCursor();
-  line.cursor.clearSelection();
-  selections << line;
   for (const auto &diagnostic : diagnostics_) {
     QTextEdit::ExtraSelection mark;
     mark.cursor = QTextCursor(document());

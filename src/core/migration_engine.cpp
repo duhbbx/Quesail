@@ -172,15 +172,19 @@ int objectKindOrderRank(MigrationObjectKind kind) {
     case MigrationObjectKind::Sequence: return 0;
     case MigrationObjectKind::Type: return 1;
     case MigrationObjectKind::Table: return 2;
-    case MigrationObjectKind::View: return 3;
-    case MigrationObjectKind::MaterializedView: return 4;
-    case MigrationObjectKind::Function: return 5;
-    case MigrationObjectKind::Procedure: return 6;
-    case MigrationObjectKind::Package: return 7;
-    case MigrationObjectKind::Trigger: return 8;
-    case MigrationObjectKind::DbLink: return 9;
+    case MigrationObjectKind::TableData: return 3;
+    case MigrationObjectKind::Index: return 4;
+    case MigrationObjectKind::Constraint: return 5;
+    case MigrationObjectKind::ForeignKey: return 6;
+    case MigrationObjectKind::View: return 7;
+    case MigrationObjectKind::MaterializedView: return 8;
+    case MigrationObjectKind::Function: return 9;
+    case MigrationObjectKind::Procedure: return 10;
+    case MigrationObjectKind::Package: return 11;
+    case MigrationObjectKind::Trigger: return 12;
+    case MigrationObjectKind::DbLink: return 13;
     }
-    return 10;
+    return 14;
 }
 
 QString suggestedActionForError(MigrationErrorCategory category, const QString &rawError) {
@@ -1057,6 +1061,12 @@ QString buildDropObjectSql(const ConnectionProfile &scopedDst, MigrationObjectKi
         return QStringLiteral("DROP PACKAGE ") + ifExists + qualified;
     case MigrationObjectKind::DbLink:
         return QStringLiteral("DROP DATABASE LINK ") + quoteIdentifier(name, k);
+    case MigrationObjectKind::Index:
+        return QStringLiteral("DROP INDEX ") + ifExists + qualified;
+    case MigrationObjectKind::TableData:
+    case MigrationObjectKind::Constraint:
+    case MigrationObjectKind::ForeignKey:
+        return {};
     }
     return {};
 }
@@ -1077,6 +1087,11 @@ QString rewriteObjectNameInDdl(const QString &ddl, MigrationObjectKind kind, con
         case MigrationObjectKind::Type: return QStringLiteral("TYPE");
         case MigrationObjectKind::Package: return QStringLiteral("PACKAGE(?:\\s+BODY)?");
         case MigrationObjectKind::DbLink: return QStringLiteral("(?:PUBLIC\\s+)?DATABASE\\s+LINK");
+        case MigrationObjectKind::Index: return QStringLiteral("(?:UNIQUE\\s+)?INDEX");
+        case MigrationObjectKind::TableData:
+        case MigrationObjectKind::Constraint:
+        case MigrationObjectKind::ForeignKey:
+            return QStringLiteral("TABLE");
         }
         return QStringLiteral("TABLE");
     }();
@@ -1776,9 +1791,12 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
     // Sync V3.1 case/matching policy from options when explicitly overridden.
     const bool effectiveCaseSensitive = plan.caseSensitiveMatching || options.caseSensitiveMatching;
-    const auto casePolicy = options.identifierCasePolicy == IdentifierCasePolicy::TargetDefault
-                                ? plan.identifierCasePolicy : options.identifierCasePolicy;
-    if (casePolicy != plan.identifierCasePolicy || source.driver != target.driver) {
+    const auto casePolicy = (options.identifierCasePolicy != IdentifierCasePolicy::Preserve)
+                                ? options.identifierCasePolicy
+                                : plan.identifierCasePolicy;
+    if (casePolicy != plan.identifierCasePolicy || effectiveCaseSensitive != plan.caseSensitiveMatching ||
+        source.driver != target.driver || target.driver == K::Dameng || target.driver == K::Db2 ||
+        isOracleFamily(target.driver) || isPostgresFamily(target.driver)) {
         applyIdentifierCaseAndSchemaPolicy(source, target, plan, casePolicy, effectiveCaseSensitive);
     } else {
         plan.caseSensitiveMatching = effectiveCaseSensitive;
@@ -1863,42 +1881,118 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         saveMigrationCheckpoint(options.checkpointDir, *checkpoint);
     };
 
+    auto makeTableDataKey = [](const QString &schema, const QString &tableName) {
+        return makeObjectKey(MigrationObjectKind::TableData, schema, tableName);
+    };
+
     MigrationProgressUpdate prog;
-    QVector<int> selectedIndices;
+    struct SelectedSlotConfig {
+        int planIndex = -1;
+        bool runSchema = true;
+        bool runData = false;
+        QVector<int> subIndices;
+    };
+    QVector<SelectedSlotConfig> slotConfigs;
     for (int i = 0; i < plan.objects.size(); ++i) {
         const auto &obj = plan.objects[i];
         if (!obj.selected)
             continue;
-        if (filterKeys && !filterKeys->contains(obj.objectKey))
-            continue;
-        selectedIndices.push_back(i);
-        ++prog.totalObjects;
-        if (obj.kind == MigrationObjectKind::Table) {
-            ++prog.totalTables;
-            prog.estimatedTotalRows += qMax<qint64>(0, obj.rowCount);
-        } else if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView) {
-            ++prog.totalViews;
-        } else if (obj.kind == MigrationObjectKind::Function || obj.kind == MigrationObjectKind::Procedure ||
-                   obj.kind == MigrationObjectKind::Package) {
-            ++prog.totalRoutines;
+        SelectedSlotConfig cfg;
+        cfg.planIndex = i;
+        if (!filterKeys) {
+            cfg.runSchema = true;
+            cfg.runData = (obj.kind == MigrationObjectKind::Table && obj.migrateData);
+            if (obj.kind == MigrationObjectKind::Table) {
+                for (int s = 0; s < obj.subObjects.size(); ++s) {
+                    if (obj.subObjects[s].selected)
+                        cfg.subIndices.push_back(s);
+                }
+            }
         } else {
-            ++prog.totalOther;
+            const bool directHit = filterKeys->contains(obj.objectKey);
+            const QString dataKey = makeTableDataKey(obj.schema, obj.name);
+            const bool dataHit = (obj.kind == MigrationObjectKind::Table && filterKeys->contains(dataKey));
+            QVector<int> matchingSubs;
+            if (obj.kind == MigrationObjectKind::Table) {
+                for (int s = 0; s < obj.subObjects.size(); ++s) {
+                    if (directHit || filterKeys->contains(obj.subObjects[s].objectKey)) {
+                        if (obj.subObjects[s].selected || filterKeys->contains(obj.subObjects[s].objectKey))
+                            matchingSubs.push_back(s);
+                    }
+                }
+            }
+            if (!directHit && !dataHit && matchingSubs.isEmpty())
+                continue;
+            cfg.runSchema = directHit;
+            cfg.runData = (obj.kind == MigrationObjectKind::Table) &&
+                          (dataHit || (directHit && obj.migrateData));
+            cfg.subIndices = std::move(matchingSubs);
         }
+
+        if (cfg.runSchema) {
+            ++prog.totalObjects;
+            if (obj.kind == MigrationObjectKind::Table) {
+                ++prog.totalTables;
+            } else if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView) {
+                ++prog.totalViews;
+            } else if (obj.kind == MigrationObjectKind::Function || obj.kind == MigrationObjectKind::Procedure ||
+                       obj.kind == MigrationObjectKind::Package) {
+                ++prog.totalRoutines;
+            } else {
+                ++prog.totalOther;
+            }
+        }
+        if (cfg.runData) {
+            ++prog.totalObjects;
+            prog.estimatedTotalRows += qMax<qint64>(0, obj.rowCount);
+        }
+        prog.totalObjects += cfg.subIndices.size();
+        prog.totalOther += cfg.subIndices.size();
+        slotConfigs.push_back(std::move(cfg));
     }
 
-    QVector<int> preTableSlots;
-    QVector<int> tableSlots;
-    QVector<int> postTableSlots;
-    QVector<MigrationObjectResult> objectResults(selectedIndices.size());
-    QVector<bool> slotProcessed(selectedIndices.size(), false);
-    QVector<bool> tableFailedInS4(selectedIndices.size(), false);
-    QVector<bool> tableSkippedInS4(selectedIndices.size(), false);
-    QVector<QString> slotEffectiveTargetNames(selectedIndices.size());
-    QSet<QString> s4NewlyCreatedTableKeys;
+    QVector<int> stage1Slots;
+    QVector<int> stage2TableSlots;
+    QVector<int> stage3DataSlots;
+    QVector<int> stage5ViewSlots;
+    QVector<int> stage6RoutineSlots;
+    QVector<int> stage7TriggerLinkSlots;
+
+    struct Stage4SubTask {
+        int slot = -1;
+        int subPlanIndex = -1;
+        int subResultIndex = -1;
+    };
+    QVector<Stage4SubTask> stage4SubTasks;
+
+    QVector<MigrationObjectResult> objectResults(slotConfigs.size());
+    QVector<MigrationObjectResult> dataResults(slotConfigs.size());
+    QVector<bool> hasDataResult(slotConfigs.size(), false);
+    QVector<MigrationObjectResult> subResults;
+
+    QVector<bool> slotSchemaDone(slotConfigs.size(), false);
+    QVector<bool> tableFailedInStage2(slotConfigs.size(), false);
+    QVector<bool> tableSkippedInStage2(slotConfigs.size(), false);
+    QVector<QString> slotEffectiveTargetNames(slotConfigs.size());
+    QSet<QString> stage2CreatedTableKeys;
 
     const Qt::CaseSensitivity matchCs = plan.caseSensitiveMatching ? Qt::CaseSensitive : Qt::CaseInsensitive;
-    for (int slot = 0; slot < selectedIndices.size(); ++slot) {
-        MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
+    const ConnectionProfile scopedDst = scopedProfileForSchema(target, plan.targetSchema);
+    const QString effTargetSchema = effectiveSchemaName(target, plan.targetSchema);
+
+    auto tableStage2Ddl = [&](const MigrationObjectPlan &obj, const TableSplitDdl &split) -> QString {
+        if (options.splitTableConstraints && !obj.manuallyEdited && !split.baseTableSql.trimmed().isEmpty()) {
+            QString combined = split.baseTableSql.trimmed();
+            if (!split.primaryKeySql.trimmed().isEmpty())
+                combined += QStringLiteral(";\n") + split.primaryKeySql.trimmed() + QLatin1Char(';');
+            return combined;
+        }
+        return obj.activeTargetDdl();
+    };
+
+    for (int slot = 0; slot < slotConfigs.size(); ++slot) {
+        const auto &cfg = slotConfigs[slot];
+        MigrationObjectPlan &obj = plan.objects[cfg.planIndex];
         QString effectiveTargetName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
         if (plan.objectConflict == ObjectConflictPolicy::Rename &&
             effectiveTargetName.compare(obj.name, matchCs) == 0) {
@@ -1914,20 +2008,90 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         res.objectName = obj.name;
         res.targetName = effectiveTargetName;
         res.kind = obj.kind;
+        res.stageOrder = migrationStageOrder(obj.kind);
+        res.status = QStringLiteral("pending");
         res.sourceRows = obj.rowCount;
-        report.sourceTotalBytes += qMax<qint64>(0, obj.sizeBytes);
+        res.sourceDdl = obj.sourceDdl;
+        res.targetDdl = (obj.kind == MigrationObjectKind::Table)
+                            ? tableStage2Ddl(obj, obj.splitDdl)
+                            : obj.activeTargetDdl();
+        if (cfg.runSchema)
+            report.sourceTotalBytes += qMax<qint64>(0, obj.sizeBytes);
 
-        if (obj.kind == MigrationObjectKind::Table) {
-            tableSlots.push_back(slot);
-        } else if (obj.kind == MigrationObjectKind::Sequence || obj.kind == MigrationObjectKind::Type) {
-            preTableSlots.push_back(slot);
+        if (obj.kind == MigrationObjectKind::Sequence || obj.kind == MigrationObjectKind::Type) {
+            if (cfg.runSchema)
+                stage1Slots.push_back(slot);
+        } else if (obj.kind == MigrationObjectKind::Table) {
+            if (cfg.runSchema)
+                stage2TableSlots.push_back(slot);
+            if (cfg.runData) {
+                hasDataResult[slot] = true;
+                MigrationObjectResult &dRes = dataResults[slot];
+                dRes.objectKey = makeTableDataKey(obj.schema, obj.name);
+                dRes.parentObjectKey = obj.objectKey;
+                dRes.schema = obj.schema;
+                dRes.objectName = obj.name + QStringLiteral(" [数据]");
+                dRes.targetName = effectiveTargetName + QStringLiteral(" [数据]");
+                dRes.kind = MigrationObjectKind::TableData;
+                dRes.stageOrder = static_cast<int>(MigrationStage::TableData);
+                dRes.status = QStringLiteral("pending");
+                dRes.sourceRows = obj.rowCount;
+                dRes.sourceDdl = obj.previewSelectSql;
+                dRes.targetDdl = obj.previewInsertSql;
+                stage3DataSlots.push_back(slot);
+            }
+            if (!cfg.subIndices.isEmpty()) {
+                for (int subPlanIdx : cfg.subIndices) {
+                    const TableSubObjectPlan &sub = obj.subObjects[subPlanIdx];
+                    const int resIdx = subResults.size();
+                    MigrationObjectResult sRes;
+                    sRes.objectKey = sub.objectKey;
+                    sRes.parentObjectKey = obj.objectKey;
+                    sRes.schema = obj.schema;
+                    sRes.objectName = obj.name + QLatin1Char('.') + sub.name;
+                    sRes.targetName = effectiveTargetName + QLatin1Char('.') +
+                                      (sub.targetName.isEmpty() ? sub.name : sub.targetName);
+                    sRes.kind = sub.kind;
+                    sRes.stageOrder = static_cast<int>(MigrationStage::ForeignKeysAndIndexes);
+                    sRes.status = QStringLiteral("pending");
+                    sRes.sourceDdl = sub.sourceDdl;
+                    sRes.targetDdl = sub.activeTargetDdl();
+                    subResults.push_back(std::move(sRes));
+                    stage4SubTasks.push_back({slot, subPlanIdx, resIdx});
+                }
+            }
+        } else if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView) {
+            if (cfg.runSchema)
+                stage5ViewSlots.push_back(slot);
+        } else if (obj.kind == MigrationObjectKind::Function || obj.kind == MigrationObjectKind::Procedure ||
+                   obj.kind == MigrationObjectKind::Package) {
+            if (cfg.runSchema)
+                stage6RoutineSlots.push_back(slot);
         } else {
-            postTableSlots.push_back(slot);
+            if (cfg.runSchema)
+                stage7TriggerLinkSlots.push_back(slot);
         }
     }
 
-    prog.s4Total = selectedIndices.size();
-    prog.s5TablesTotal = tableSlots.size();
+    // Order Stage 4 sub-tasks: Unique Index -> Normal Index -> Constraint -> Foreign Key
+    std::stable_sort(stage4SubTasks.begin(), stage4SubTasks.end(),
+                     [&](const Stage4SubTask &a, const Stage4SubTask &b) {
+                         const auto &subA = plan.objects[slotConfigs[a.slot].planIndex].subObjects[a.subPlanIndex];
+                         const auto &subB = plan.objects[slotConfigs[b.slot].planIndex].subObjects[b.subPlanIndex];
+                         auto rankSub = [](const TableSubObjectPlan &s) {
+                             if (s.kind == MigrationObjectKind::Index)
+                                 return s.unique ? 0 : 1;
+                             if (s.kind == MigrationObjectKind::Constraint)
+                                 return 2;
+                             return 3;
+                         };
+                         return rankSub(subA) < rankSub(subB);
+                     });
+
+    prog.s4Total = stage1Slots.size() + stage2TableSlots.size() + stage5ViewSlots.size() +
+                   stage6RoutineSlots.size() + stage7TriggerLinkSlots.size();
+    prog.s5TablesTotal = stage3DataSlots.size();
+    prog.s6Total = stage4SubTasks.size();
 
     const int boundedBatch = qBound(1, options.batchSize, 5000);
     QElapsedTimer throttleTimer;
@@ -1937,7 +2101,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     QMutex stateMutex;
     std::atomic_int activeWorkers{0};
 
-    const ConnectionProfile scopedDst = scopedProfileForSchema(target, plan.targetSchema);
     std::unique_ptr<Database> dstDbHandle;
     QHash<QString, std::shared_ptr<Database>> srcDbBySchema;
 
@@ -1971,9 +2134,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         } else if (prog.s5TablesTotal == 0) {
             prog.overallWeightedPercent = qBound(0, prog.completedObjects * 100 / prog.totalObjects, 100);
         } else {
-            const int s4W = 20;
+            const int s4W = prog.s4Total > 0 ? 20 : 0;
             const int s5W = 65;
-            const int s6W = (options.splitTableConstraints && prog.s6Total > 0) ? 10 : 0;
+            const int s6W = (prog.s6Total > 0) ? 10 : 0;
             const int s7W = 100 - s4W - s5W - s6W;
             const double s4Frac = prog.s4Total > 0 ? qMin(1.0, static_cast<double>(prog.s4Done) / prog.s4Total) : 1.0;
             const double tblFrac = prog.s5TablesTotal > 0
@@ -2029,7 +2192,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
     auto incrementKindCompletedLocked = [&](MigrationObjectKind kind) {
         ++prog.completedObjects;
-        if (kind == MigrationObjectKind::Table)
+        if (kind == MigrationObjectKind::Table || kind == MigrationObjectKind::TableData)
             ++prog.completedTables;
         else if (kind == MigrationObjectKind::View || kind == MigrationObjectKind::MaterializedView)
             ++prog.completedViews;
@@ -2052,14 +2215,14 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
     {
         qint64 estimatedBytes = 0;
-        for (int slot : tableSlots)
-            estimatedBytes += qMax<qint64>(0, plan.objects[selectedIndices[slot]].sizeBytes);
+        for (int slot : stage2TableSlots)
+            estimatedBytes += qMax<qint64>(0, plan.objects[slotConfigs[slot].planIndex].sizeBytes);
         const QString licenseStorageDir = options.checkpointDir.trimmed().isEmpty()
                                               ? QString{}
                                               : QDir(options.checkpointDir).filePath(QStringLiteral("../license"));
         QString limitErr;
         const QuesailProStatus limitStatus = ProRuntime::instance().checkMigrationPlanLimits(
-            tableSlots.size(), estimatedBytes, &limitErr, licenseStorageDir);
+            stage2TableSlots.size(), estimatedBytes, &limitErr, licenseStorageDir);
         if (limitStatus != QS_PRO_OK && limitStatus != QS_PRO_ERR_NOT_LOADED) {
             const QString errCodeStr = (limitStatus == QS_PRO_ERR_LICENSE_TABLE_LIMIT)
                                            ? QStringLiteral("QS_PRO_ERR_LICENSE_TABLE_LIMIT")
@@ -2084,9 +2247,14 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             return report;
         }
         quint64 startedId = 0;
-        if (ProRuntime::instance().beginMigrationMeter(tableSlots.size(), &startedId, &limitErr, licenseStorageDir) == QS_PRO_OK)
+        if (ProRuntime::instance().beginMigrationMeter(stage2TableSlots.size(), &startedId, &limitErr, licenseStorageDir) == QS_PRO_OK)
             liveMeterId.store(startedId);
     }
+
+    QElapsedTimer schemaStageTimer;
+    schemaStageTimer.start();
+    qint64 stage3ElapsedMs = 0;
+    qint64 stage4ElapsedMs = 0;
 
     try {
         dstDbHandle = connectDatabase(scopedDst);
@@ -2104,33 +2272,50 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             }
         }
 
-        // =========================================================================
-        // S4: Schema / Base Table + PK + Non-Table Objects + Trigger Disable
-        // =========================================================================
-        QElapsedTimer s4Timer;
-        s4Timer.start();
-        {
-            QMutexLocker lock(&stateMutex);
-            prog.currentStep = QStringLiteral("S4 结构创建");
-            emitProgressLocked({}, QStringLiteral("开始 S4 结构与对象定义创建"));
-        }
-
         auto isSlotSchemaInCheckpoint = [&](int slot) -> bool {
-            const MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
+            const MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
             return (checkpoint && checkpoint->completedObjects.contains(obj.objectKey)) ||
                    (skipSchemaKeys && skipSchemaKeys->contains(obj.objectKey));
         };
 
-        // Pre-drop Overwrite targets in reverse dependency order (views/triggers -> child tables -> parent tables -> sequences/types).
+        auto safeTargetExists = [&](MigrationObjectKind kind, const QString &name) -> bool {
+            try {
+                return targetObjectExists(dstDb, scopedDst, kind, plan.targetSchema, name, cancel, plan.caseSensitiveMatching);
+            } catch (const std::exception &) {
+                if (cancel && cancel->load())
+                    throw;
+                return false;
+            }
+        };
+
+        auto safeDropObject = [&](MigrationObjectKind kind, const QString &name) {
+            const QString dropSql = buildDropObjectSql(scopedDst, kind, plan.targetSchema, name);
+            if (dropSql.isEmpty())
+                return;
+            try {
+                const QueryResult dropRes = dstDb.executeDefinition(dropSql, {}, cancel);
+                if (dropRes.cancelled || isCancelled())
+                    report.cancelled = true;
+            } catch (const std::exception &) {
+                if (cancel && cancel->load())
+                    report.cancelled = true;
+            }
+        };
+
+        // Pre-drop Overwrite targets in reverse dependency order:
+        // Stage 7 -> Stage 6 -> Stage 5 -> Stage 2 reverse -> Stage 1 reverse
         if (plan.objectConflict == ObjectConflictPolicy::Overwrite) {
             QVector<int> dropOrder;
-            dropOrder.reserve(selectedIndices.size());
-            for (int i = postTableSlots.size() - 1; i >= 0; --i)
-                dropOrder.push_back(postTableSlots[i]);
-            for (int i = tableSlots.size() - 1; i >= 0; --i)
-                dropOrder.push_back(tableSlots[i]);
-            for (int i = preTableSlots.size() - 1; i >= 0; --i)
-                dropOrder.push_back(preTableSlots[i]);
+            for (int i = stage7TriggerLinkSlots.size() - 1; i >= 0; --i)
+                dropOrder.push_back(stage7TriggerLinkSlots[i]);
+            for (int i = stage6RoutineSlots.size() - 1; i >= 0; --i)
+                dropOrder.push_back(stage6RoutineSlots[i]);
+            for (int i = stage5ViewSlots.size() - 1; i >= 0; --i)
+                dropOrder.push_back(stage5ViewSlots[i]);
+            for (int i = stage2TableSlots.size() - 1; i >= 0; --i)
+                dropOrder.push_back(stage2TableSlots[i]);
+            for (int i = stage1Slots.size() - 1; i >= 0; --i)
+                dropOrder.push_back(stage1Slots[i]);
 
             for (int slot : dropOrder) {
                 if (isCancelled()) {
@@ -2144,84 +2329,72 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
                 if (isSlotSchemaInCheckpoint(slot))
                     continue;
-                const MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
+                const MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
                 if (source.driver != target.driver &&
                     obj.conversionStatus == DdlConversionStatus::ManualRequired && !obj.manuallyEdited)
                     continue;
                 const QString &effectiveTargetName = slotEffectiveTargetNames[slot];
-                if (targetObjectExists(dstDb, scopedDst, obj.kind, plan.targetSchema, effectiveTargetName, cancel,
-                                       plan.caseSensitiveMatching)) {
-                    const QString dropSql = buildDropObjectSql(scopedDst, obj.kind, plan.targetSchema, effectiveTargetName);
-                    if (!dropSql.isEmpty()) {
-                        QueryResult dropRes;
-                        try {
-                            dropRes = dstDb.executeDefinition(dropSql, {}, cancel);
-                        } catch (const std::exception &) {
-                        }
-                        if (dropRes.cancelled || isCancelled()) {
-                            report.cancelled = true;
-                            break;
-                        }
-                    }
+                if (safeTargetExists(obj.kind, effectiveTargetName)) {
+                    safeDropObject(obj.kind, effectiveTargetName);
+                    if (report.cancelled)
+                        break;
                 }
             }
         }
 
-        QVector<int> s4Order;
-        s4Order.reserve(selectedIndices.size());
-        s4Order += preTableSlots;
-        s4Order += tableSlots;
-        s4Order += postTableSlots;
-
-        for (int slot : s4Order) {
-            if (report.cancelled || report.paused || abortedFatal)
-                break;
-            if (isCancelled()) {
-                report.cancelled = true;
-                break;
-            }
-            if (isPaused()) {
-                report.paused = true;
-                persistCheckpoint();
-                break;
-            }
-
-            MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
-            MigrationObjectResult &objRes = objectResults[slot];
-            QString &effectiveTargetName = slotEffectiveTargetNames[slot];
-            QElapsedTimer objTimer;
-            objTimer.start();
-
-            const bool schemaAlreadyInCheckpoint = isSlotSchemaInCheckpoint(slot);
-            const bool dataAlreadyInCheckpoint =
-                (obj.kind != MigrationObjectKind::Table) ||
-                (checkpoint && checkpoint->dataCompletedTables.contains(obj.objectKey));
-
-            if (schemaAlreadyInCheckpoint && dataAlreadyInCheckpoint) {
-                objRes.status = QStringLiteral("success");
-                objRes.schemaApplied = true;
-                if (checkpoint && checkpoint->tables.contains(obj.objectKey))
-                    objRes.migratedRows = checkpoint->tables.value(obj.objectKey).migratedRows;
-                objRes.elapsedMs = objTimer.elapsed();
-                slotProcessed[slot] = true;
-                {
-                    QMutexLocker lock(&stateMutex);
-                    ++prog.s4Done;
-                    if (obj.kind == MigrationObjectKind::Table)
-                        ++prog.s5TablesDone;
-                    incrementKindCompletedLocked(obj.kind);
-                    emitObjectStatusLocked(objRes, QStringLiteral("断点续传跳过已完成对象 %1").arg(obj.name));
-                }
-                continue;
-            }
-
+        auto runSchemaStage = [&](const QVector<int> &stageSlots, MigrationStage stage) {
+            if (stageSlots.isEmpty() || report.cancelled || report.paused || abortedFatal)
+                return;
+            const QString stageTitle = migrationStageLabel(stage);
             {
                 QMutexLocker lock(&stateMutex);
-                objRes.status = QStringLiteral("running");
-                emitObjectStatusLocked(objRes, QStringLiteral("S4 正在创建 %1 %2").arg(migrationObjectKindLabel(obj.kind), obj.name));
+                prog.currentStep = stageTitle;
+                emitProgressLocked({}, QStringLiteral("开始 %1（共 %2 个对象）").arg(stageTitle).arg(stageSlots.size()));
             }
 
-            if (!schemaAlreadyInCheckpoint) {
+            for (int slot : stageSlots) {
+                if (report.cancelled || report.paused || abortedFatal)
+                    break;
+                if (isCancelled()) {
+                    report.cancelled = true;
+                    break;
+                }
+                if (isPaused()) {
+                    report.paused = true;
+                    persistCheckpoint();
+                    break;
+                }
+
+                MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
+                MigrationObjectResult &objRes = objectResults[slot];
+                QString &effectiveTargetName = slotEffectiveTargetNames[slot];
+                QElapsedTimer objTimer;
+                objTimer.start();
+
+                const bool schemaAlreadyInCheckpoint = isSlotSchemaInCheckpoint(slot);
+                if (schemaAlreadyInCheckpoint) {
+                    objRes.status = QStringLiteral("success");
+                    objRes.schemaApplied = true;
+                    if (checkpoint && checkpoint->tables.contains(obj.objectKey))
+                        objRes.migratedRows = checkpoint->tables.value(obj.objectKey).migratedRows;
+                    objRes.elapsedMs = objTimer.elapsed();
+                    slotSchemaDone[slot] = true;
+                    {
+                        QMutexLocker lock(&stateMutex);
+                        ++prog.s4Done;
+                        incrementKindCompletedLocked(obj.kind);
+                        emitObjectStatusLocked(objRes, QStringLiteral("断点续传跳过已建结构 %1").arg(obj.name));
+                    }
+                    continue;
+                }
+
+                {
+                    QMutexLocker lock(&stateMutex);
+                    objRes.status = QStringLiteral("running");
+                    emitObjectStatusLocked(objRes, QStringLiteral("[%1] 正在创建 %2 %3")
+                                                       .arg(migrationStageShortLabel(stage), migrationObjectKindLabel(obj.kind), obj.name));
+                }
+
                 if (source.driver != target.driver &&
                     obj.conversionStatus == DdlConversionStatus::ManualRequired && !obj.manuallyEdited) {
                     const QString message = QStringLiteral("目标 DDL 需人工调整：%1")
@@ -2238,52 +2411,46 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     error.rawMessage = message;
                     error.suggestedAction = suggestedActionForError(error.category, message);
                     error.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                    QMutexLocker lock(&stateMutex);
-                    report.errors.push_back(std::move(error));
-                    objRes.status = QStringLiteral("failed");
-                    objRes.errorSummary = message;
-                    objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
-                    ++prog.s4Done;
-                    emitObjectStatusLocked(objRes, message);
-                    abortedFatal = !options.continueOnError;
+                    {
+                        QMutexLocker lock(&stateMutex);
+                        report.errors.push_back(std::move(error));
+                        objRes.status = QStringLiteral("failed");
+                        objRes.errorSummary = message;
+                        objRes.elapsedMs = objTimer.elapsed();
+                        slotSchemaDone[slot] = true;
+                        if (obj.kind == MigrationObjectKind::Table)
+                            tableFailedInStage2[slot] = true;
+                        ++prog.s4Done;
+                        emitObjectStatusLocked(objRes, message);
+                        abortedFatal = !options.continueOnError;
+                    }
                     continue;
                 }
 
-                const bool existsOnTarget = targetObjectExists(
-                    dstDb, scopedDst, obj.kind, plan.targetSchema, effectiveTargetName, cancel, plan.caseSensitiveMatching);
+                const bool existsOnTarget = safeTargetExists(obj.kind, effectiveTargetName);
                 if (existsOnTarget) {
                     if (plan.objectConflict == ObjectConflictPolicy::Skip) {
                         objRes.status = QStringLiteral("skipped");
                         objRes.elapsedMs = objTimer.elapsed();
-                        slotProcessed[slot] = true;
+                        slotSchemaDone[slot] = true;
                         if (obj.kind == MigrationObjectKind::Table)
-                            tableSkippedInS4[slot] = true;
+                            tableSkippedInStage2[slot] = true;
                         {
                             QMutexLocker lock(&stateMutex);
                             ++prog.s4Done;
-                            if (obj.kind == MigrationObjectKind::Table)
-                                ++prog.s5TablesDone;
                             incrementKindCompletedLocked(obj.kind);
                             emitObjectStatusLocked(objRes, QStringLiteral("已跳过目标已存在对象 %1").arg(effectiveTargetName));
                         }
                         continue;
                     } else if (plan.objectConflict == ObjectConflictPolicy::Overwrite) {
-                        const QString dropSql = buildDropObjectSql(scopedDst, obj.kind, plan.targetSchema, effectiveTargetName);
-                        if (!dropSql.isEmpty()) {
-                            const QueryResult dropRes = dstDb.executeDefinition(dropSql, {}, cancel);
-                            if (dropRes.cancelled || isCancelled()) {
-                                report.cancelled = true;
-                                break;
-                            }
-                        }
+                        safeDropObject(obj.kind, effectiveTargetName);
+                        if (report.cancelled)
+                            break;
                     } else if (plan.objectConflict == ObjectConflictPolicy::Rename) {
                         int suffixNum = 2;
                         QString candidate = effectiveTargetName;
                         const QString baseTarget = transformIdentifierCase(obj.name, plan.identifierCasePolicy, target.driver);
-                        while (targetObjectExists(dstDb, scopedDst, obj.kind, plan.targetSchema, candidate, cancel,
-                                                  plan.caseSensitiveMatching) &&
-                               suffixNum < 100) {
+                        while (safeTargetExists(obj.kind, candidate) && suffixNum < 100) {
                             candidate = baseTarget + QStringLiteral("_migrated_%1").arg(suffixNum++);
                         }
                         effectiveTargetName = candidate;
@@ -2297,6 +2464,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
 
                 QStringList stmts;
+                QString executedTargetDdl;
                 if (obj.kind == MigrationObjectKind::Table && options.splitTableConstraints && !obj.manuallyEdited) {
                     TableSplitDdl splitToRun = obj.splitDdl;
                     if ((splitToRun.baseTableSql.trimmed().isEmpty() || effectiveTargetName != obj.name) &&
@@ -2305,15 +2473,16 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         renamedDef.node.kind = QStringLiteral("table");
                         renamedDef.node.object = renamedDef.node.name = effectiveTargetName;
                         if (isMySqlFamily(target.driver)) {
-                            renamedDef.node.database = effectiveSchemaName(target, plan.targetSchema);
+                            renamedDef.node.database = effTargetSchema;
                             renamedDef.node.schema.clear();
                         } else {
                             renamedDef.node.database = scopedDst.database;
-                            renamedDef.node.schema = effectiveSchemaName(target, plan.targetSchema);
+                            renamedDef.node.schema = effTargetSchema;
                         }
                         splitToRun = buildSplitTableDdl(scopedDst, renamedDef);
                         obj.splitDdl = splitToRun;
                     }
+                    executedTargetDdl = tableStage2Ddl(obj, splitToRun);
                     if (!splitToRun.baseTableSql.trimmed().isEmpty())
                         stmts.append(splitExecutableStatements(splitToRun.baseTableSql, obj.kind, target.driver));
                     if (!splitToRun.primaryKeySql.trimmed().isEmpty())
@@ -2327,10 +2496,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             TableDefinition renamedDef = obj.tablePlan.targetDefinition;
                             renamedDef.node.object = renamedDef.node.name = effectiveTargetName;
                             if (isMySqlFamily(target.driver)) {
-                                renamedDef.node.database = effectiveSchemaName(target, plan.targetSchema);
+                                renamedDef.node.database = effTargetSchema;
                                 renamedDef.node.schema.clear();
                             } else {
-                                renamedDef.node.schema = effectiveSchemaName(target, plan.targetSchema);
+                                renamedDef.node.schema = effTargetSchema;
                             }
                             try {
                                 ddl = createTableSql(scopedDst, renamedDef);
@@ -2344,8 +2513,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             ddl = rewriteObjectNameInDdl(ddl, obj.kind, obj.name, effectiveTargetName, target.driver);
                         }
                     }
+                    executedTargetDdl = ddl;
                     stmts = splitExecutableStatements(ddl, obj.kind, target.driver);
                 }
+                objRes.targetDdl = executedTargetDdl;
 
                 if (stmts.isEmpty()) {
                     const QString msg = QStringLiteral("目标 DDL 为空，无法创建 %1").arg(obj.name);
@@ -2371,9 +2542,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         objRes.status = QStringLiteral("failed");
                         objRes.errorSummary = msg;
                         objRes.elapsedMs = objTimer.elapsed();
-                        slotProcessed[slot] = true;
+                        slotSchemaDone[slot] = true;
                         if (obj.kind == MigrationObjectKind::Table)
-                            tableFailedInS4[slot] = true;
+                            tableFailedInStage2[slot] = true;
                         ++prog.s4Done;
                         emitObjectStatusLocked(objRes, msg);
                     }
@@ -2433,12 +2604,13 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     {
                         QMutexLocker lock(&stateMutex);
                         objRes.elapsedMs = objTimer.elapsed();
-                        slotProcessed[slot] = true;
+                        slotSchemaDone[slot] = true;
                         if (obj.kind == MigrationObjectKind::Table)
-                            tableFailedInS4[slot] = true;
+                            tableFailedInStage2[slot] = true;
                         ++prog.s4Done;
                         persistCheckpoint();
-                        emitObjectStatusLocked(objRes, QStringLiteral("S4 创建失败 %1: %2").arg(obj.name, objRes.errorSummary));
+                        emitObjectStatusLocked(objRes, QStringLiteral("[%1] 创建失败 %2: %3")
+                                                           .arg(migrationStageShortLabel(stage), obj.name, objRes.errorSummary));
                     }
                     if (!options.continueOnError) {
                         abortedFatal = true;
@@ -2449,19 +2621,15 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
                 objRes.schemaApplied = true;
                 if (obj.kind == MigrationObjectKind::Table)
-                    s4NewlyCreatedTableKeys.insert(obj.objectKey);
+                    stage2CreatedTableKeys.insert(obj.objectKey);
                 if (checkpoint) {
                     checkpoint->completedObjects.insert(obj.objectKey);
                     persistCheckpoint();
                 }
-            } else {
-                objRes.schemaApplied = true;
-            }
 
-            {
-                QMutexLocker lock(&stateMutex);
-                ++prog.s4Done;
-                if (obj.kind != MigrationObjectKind::Table) {
+                {
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s4Done;
                     objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
                                         ? QStringLiteral("warning")
                                         : QStringLiteral("success");
@@ -2470,18 +2638,23 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
                     }
                     objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
+                    slotSchemaDone[slot] = true;
                     incrementKindCompletedLocked(obj.kind);
-                    emitObjectStatusLocked(objRes, QStringLiteral("已完成 %1 %2").arg(migrationObjectKindLabel(obj.kind), obj.name));
+                    emitObjectStatusLocked(objRes, QStringLiteral("[%1] 已完成 %2 %3")
+                                                       .arg(migrationStageShortLabel(stage), migrationObjectKindLabel(obj.kind), obj.name));
                 }
             }
-        }
+        };
 
-        // Disable triggers on target tables before S5 data load when requested.
+        // Stage 1: Sequences & Custom Types
+        // Stage 2: Base Tables & Primary Keys
+        runSchemaStage(stage1Slots, MigrationStage::SequencesAndTypes);
+        runSchemaStage(stage2TableSlots, MigrationStage::TablesAndPrimaryKeys);
+
+        // Disable triggers on target tables before Stage 3 bulk data load.
         if (!report.cancelled && !report.paused && !abortedFatal && options.disableTriggersDuringDataLoad) {
-            const QString effTargetSchema = effectiveSchemaName(target, plan.targetSchema);
-            for (int slot : tableSlots) {
-                if (tableFailedInS4[slot] || tableSkippedInS4[slot])
+            for (int slot : stage2TableSlots) {
+                if (tableFailedInStage2[slot] || tableSkippedInStage2[slot])
                     continue;
                 const QStringList disableSqls = buildTriggerToggleSql(
                     target.driver, effTargetSchema, slotEffectiveTargetNames[slot], QString{}, false);
@@ -2493,26 +2666,51 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
             }
         }
-        report.stepElapsedMs[QStringLiteral("S4")] = s4Timer.elapsed();
+        report.stepElapsedMs[QStringLiteral("S4")] = schemaStageTimer.elapsed();
 
         // =========================================================================
-        // S5: Multi-Threaded Table Data Migration
+        // Stage 3: Table Data Batch Migration (Multi-Threaded)
         // =========================================================================
         QElapsedTimer s5Timer;
         s5Timer.start();
 
         QVector<int> s5Slots;
-        for (int slot : tableSlots) {
-            if (tableFailedInS4[slot] || tableSkippedInS4[slot] || slotProcessed[slot])
+        for (int slot : stage3DataSlots) {
+            if (tableFailedInStage2[slot] || tableSkippedInStage2[slot]) {
+                MigrationObjectResult &dRes = dataResults[slot];
+                dRes.status = QStringLiteral("skipped");
+                dRes.errorSummary = tableFailedInStage2[slot]
+                                        ? QStringLiteral("因基础表创建失败而跳过数据迁移")
+                                        : QStringLiteral("因父表已跳过而跳过数据迁移");
+                QMutexLocker lock(&stateMutex);
+                ++prog.s5TablesDone;
+                emitObjectStatusLocked(dRes, dRes.errorSummary);
                 continue;
+            }
+            const MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
+            if (checkpoint && checkpoint->dataCompletedTables.contains(obj.objectKey)) {
+                MigrationObjectResult &dRes = dataResults[slot];
+                dRes.status = QStringLiteral("success");
+                dRes.schemaApplied = true;
+                if (checkpoint->tables.contains(obj.objectKey))
+                    dRes.migratedRows = checkpoint->tables.value(obj.objectKey).migratedRows;
+                objectResults[slot].migratedRows = dRes.migratedRows;
+                QMutexLocker lock(&stateMutex);
+                ++prog.s5TablesDone;
+                incrementKindCompletedLocked(MigrationObjectKind::TableData);
+                emitObjectStatusLocked(dRes, QStringLiteral("断点续传跳过已完成数据表 %1").arg(obj.name));
+                continue;
+            }
             s5Slots.push_back(slot);
         }
 
         if (!report.cancelled && !report.paused && !abortedFatal && !s5Slots.isEmpty()) {
             {
                 QMutexLocker lock(&stateMutex);
-                prog.currentStep = QStringLiteral("S5 数据迁移");
-                emitProgressLocked({}, QStringLiteral("开始 S5 表数据迁移（待迁移 %1 张表）").arg(s5Slots.size()));
+                prog.currentStep = migrationStageLabel(MigrationStage::TableData);
+                emitProgressLocked({}, QStringLiteral("开始 %1（待迁移 %2 张表）")
+                                           .arg(migrationStageLabel(MigrationStage::TableData))
+                                           .arg(s5Slots.size()));
             }
 
             const int desiredThreads = qBound(1, options.workerThreads, 16);
@@ -2526,8 +2724,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             } else {
                 QVector<int> sortedSlots = s5Slots;
                 std::stable_sort(sortedSlots.begin(), sortedSlots.end(), [&](int a, int b) {
-                    const auto &oa = plan.objects[selectedIndices[a]];
-                    const auto &ob = plan.objects[selectedIndices[b]];
+                    const auto &oa = plan.objects[slotConfigs[a].planIndex];
+                    const auto &ob = plan.objects[slotConfigs[b].planIndex];
                     const qint64 wa = oa.sizeBytes > 0 ? oa.sizeBytes : qMax<qint64>(1, oa.rowCount);
                     const qint64 wb = ob.sizeBytes > 0 ? ob.sizeBytes : qMax<qint64>(1, ob.rowCount);
                     return wa > wb;
@@ -2540,7 +2738,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             bestBucket = b;
                     }
                     buckets[bestBucket].push_back(slot);
-                    const auto &o = plan.objects[selectedIndices[slot]];
+                    const auto &o = plan.objects[slotConfigs[slot].planIndex];
                     bucketWeights[bestBucket] += (o.sizeBytes > 0 ? o.sizeBytes : qMax<qint64>(1, o.rowCount));
                 }
             }
@@ -2562,11 +2760,18 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 if (workerAbort.load())
                     return;
 
-                MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
-                MigrationObjectResult &objRes = objectResults[slot];
+                MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
+                MigrationObjectResult &tblRes = objectResults[slot];
+                MigrationObjectResult &objRes = dataResults[slot];
                 const QString &effectiveTargetName = slotEffectiveTargetNames[slot];
                 QElapsedTimer objTimer;
                 objTimer.start();
+
+                {
+                    QMutexLocker lock(&stateMutex);
+                    objRes.status = QStringLiteral("running");
+                    emitObjectStatusLocked(objRes, QStringLiteral("[3. 表数据迁移] 正在迁移 %1 数据").arg(obj.name));
+                }
 
                 const ConnectionProfile scopedSrc = scopedProfileForSchema(source, effectiveSchemaName(source, obj.schema));
                 Database &srcDb = workerGetSrcDb(obj.schema);
@@ -2583,11 +2788,11 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 targetDef.node.kind = QStringLiteral("table");
                 targetDef.node.object = targetDef.node.name = effectiveTargetName;
                 if (isMySqlFamily(target.driver)) {
-                    targetDef.node.database = effectiveSchemaName(target, plan.targetSchema);
+                    targetDef.node.database = effTargetSchema;
                     targetDef.node.schema.clear();
                 } else {
                     targetDef.node.database = scopedDst.database;
-                    targetDef.node.schema = effectiveSchemaName(target, plan.targetSchema);
+                    targetDef.node.schema = effTargetSchema;
                 }
                 obj.tablePlan.targetTable = targetDef.node;
                 obj.tablePlan.targetDefinition.node = targetDef.node;
@@ -2615,10 +2820,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         persistCheckpoint();
                     }
                     objRes.status = QStringLiteral("success");
+                    objRes.schemaApplied = true;
                     objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
                     ++prog.s5TablesDone;
-                    incrementKindCompletedLocked(obj.kind);
+                    incrementKindCompletedLocked(MigrationObjectKind::TableData);
                     emitObjectStatusLocked(objRes, QStringLiteral("表 %1 无可迁移字段，已跳过数据写入").arg(obj.name));
                     return;
                 }
@@ -2654,10 +2859,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             QMutexLocker lock(&stateMutex);
                             MigrationErrorRecord err;
                             err.stepId = QStringLiteral("S5");
-                            err.objectKey = obj.objectKey;
+                            err.objectKey = objRes.objectKey;
                             err.schema = obj.schema;
-                            err.objectName = obj.name;
-                            err.kind = obj.kind;
+                            err.objectName = objRes.objectName;
+                            err.kind = MigrationObjectKind::TableData;
                             err.phase = MigrationPhase::DataInsert;
                             err.failedSql = QStringLiteral("DELETE FROM ") + qTarget;
                             err.errorCode = extractMigrationErrorCode(delRes.error);
@@ -2669,7 +2874,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             objRes.status = QStringLiteral("failed");
                             objRes.errorSummary = delRes.error;
                             objRes.elapsedMs = objTimer.elapsed();
-                            slotProcessed[slot] = true;
                             ++prog.s5TablesDone;
                             emitObjectStatusLocked(objRes, QStringLiteral("表 %1 清空目标数据失败: %2").arg(obj.name, delRes.error));
                             if (!options.continueOnError)
@@ -2680,7 +2884,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
 
                 try {
-                    objRes.sourceRows = queryTableRowCountSafe(srcDb, scopedSrc, srcTableNode, obj.whereFilter, cancel);
+                    const qint64 exactSrcRows = queryTableRowCountSafe(srcDb, scopedSrc, srcTableNode, obj.whereFilter, cancel);
+                    objRes.sourceRows = exactSrcRows;
+                    tblRes.sourceRows = exactSrcRows;
                 } catch (const std::exception &) {
                     if (isCancelled()) {
                         atomicCancelled.store(true);
@@ -2769,17 +2975,17 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             QMutexLocker lock(&stateMutex);
                             MigrationErrorRecord err;
                             err.stepId = QStringLiteral("S5");
-                            err.objectKey = obj.objectKey;
+                            err.objectKey = objRes.objectKey;
                             err.schema = obj.schema;
-                            err.objectName = obj.name;
-                            err.kind = obj.kind;
+                            err.objectName = objRes.objectName;
+                            err.kind = MigrationObjectKind::TableData;
                             err.phase = MigrationPhase::DataInsert;
                             err.failedSql = selectSql;
                             err.errorCode = extractMigrationErrorCode(page.error);
                             err.category = classifyMigrationError(page.error);
                             err.rawMessage = page.error;
                             err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(obj.objectKey, 0) + 1 : 0;
+                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(objRes.objectKey, 0) + 1 : 0;
                             err.suggestedAction = suggestedActionForError(err.category, page.error);
                             report.errors.push_back(std::move(err));
                             objRes.status = QStringLiteral("failed");
@@ -2828,17 +3034,17 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             QMutexLocker lock(&stateMutex);
                             MigrationErrorRecord err;
                             err.stepId = QStringLiteral("S5");
-                            err.objectKey = obj.objectKey;
+                            err.objectKey = objRes.objectKey;
                             err.schema = obj.schema;
-                            err.objectName = obj.name;
-                            err.kind = obj.kind;
+                            err.objectName = objRes.objectName;
+                            err.kind = MigrationObjectKind::TableData;
                             err.phase = MigrationPhase::DataInsert;
                             err.failedSql = lastSql;
                             err.errorCode = extractMigrationErrorCode(msg);
                             err.category = classifyMigrationError(msg);
                             err.rawMessage = msg;
                             err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(obj.objectKey, 0) + 1 : 0;
+                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(objRes.objectKey, 0) + 1 : 0;
                             err.suggestedAction = suggestedActionForError(err.category, msg);
                             report.errors.push_back(std::move(err));
                             objRes.status = QStringLiteral("failed");
@@ -2876,6 +3082,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             report.totalMigratedRows += batchCount;
                             objRes.status = QStringLiteral("running");
                             objRes.migratedRows = tblCp.migratedRows;
+                            tblRes.migratedRows = tblCp.migratedRows;
                             throttledRows += batchCount;
                             throttledBytes += batchBytes;
                             const quint64 mId = liveMeterId.load();
@@ -2892,10 +3099,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                     workerAbort.store(true);
                                     MigrationErrorRecord err;
                                     err.stepId = QStringLiteral("S5");
-                                    err.objectKey = obj.objectKey;
+                                    err.objectKey = objRes.objectKey;
                                     err.schema = obj.schema;
-                                    err.objectName = obj.name;
-                                    err.kind = obj.kind;
+                                    err.objectName = objRes.objectName;
+                                    err.kind = MigrationObjectKind::TableData;
                                     err.phase = MigrationPhase::DataInsert;
                                     err.errorCode = QStringLiteral("QS_PRO_ERR_LICENSE_DATA_LIMIT");
                                     err.category = MigrationErrorCategory::Permission;
@@ -2971,7 +3178,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 if (localPaused) {
                     atomicPaused.store(true);
                     objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
                     return;
                 }
                 if (tableFailed) {
@@ -2982,7 +3188,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         persistCheckpoint();
                     }
                     objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
                     ++prog.s5TablesDone;
                     if (!options.continueOnError)
                         workerAbort.store(true);
@@ -3002,17 +3207,12 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         persistCheckpoint();
                     }
                     objRes.migratedRows = tblCp.migratedRows;
-                    objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
-                                        ? QStringLiteral("warning")
-                                        : QStringLiteral("success");
-                    if (obj.conversionStatus == DdlConversionStatus::Warning &&
-                        objRes.errorSummary.trimmed().isEmpty() && !obj.conversionNotes.isEmpty()) {
-                        objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
-                    }
+                    tblRes.migratedRows = tblCp.migratedRows;
+                    objRes.status = QStringLiteral("success");
+                    objRes.schemaApplied = true;
                     objRes.elapsedMs = objTimer.elapsed();
-                    slotProcessed[slot] = true;
                     ++prog.s5TablesDone;
-                    incrementKindCompletedLocked(obj.kind);
+                    incrementKindCompletedLocked(MigrationObjectKind::TableData);
                     emitObjectStatusLocked(objRes,
                                            QStringLiteral("表 %1 数据迁移完成 (%2 行)").arg(obj.name).arg(tblCp.migratedRows));
                 }
@@ -3100,152 +3300,231 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             if (workerAbort.load() && !options.continueOnError)
                 abortedFatal = true;
         }
-        report.stepElapsedMs[QStringLiteral("S5")] = s5Timer.elapsed();
+        stage3ElapsedMs = s5Timer.elapsed();
+        report.stepElapsedMs[QStringLiteral("S5")] = stage3ElapsedMs;
 
         // =========================================================================
-        // S6: Unique/Normal Indexes, CHECK/UNIQUE Constraints, Foreign Keys & Trigger Enable
+        // Stage 4: Secondary Indexes, Constraints & Foreign Keys (Individual Tracking)
         // =========================================================================
         QElapsedTimer s6Timer;
         s6Timer.start();
-        if (!report.cancelled && !report.paused && !abortedFatal) {
-            if (options.splitTableConstraints) {
-                struct S6StmtItem {
-                    int slot = -1;
-                    QString stmt;
-                };
-                QVector<S6StmtItem> uniqueIdxItems;
-                QVector<S6StmtItem> normalIdxItems;
-                QVector<S6StmtItem> constraintItems;
-                QVector<S6StmtItem> fkItems;
+        if (!report.cancelled && !report.paused && !abortedFatal && !stage4SubTasks.isEmpty()) {
+            {
+                QMutexLocker lock(&stateMutex);
+                prog.currentStep = migrationStageLabel(MigrationStage::ForeignKeysAndIndexes);
+                emitProgressLocked({}, QStringLiteral("开始 %1（共 %2 项）")
+                                           .arg(migrationStageLabel(MigrationStage::ForeignKeysAndIndexes))
+                                           .arg(stage4SubTasks.size()));
+            }
 
-                for (int slot : tableSlots) {
-                    if (tableFailedInS4[slot] || tableSkippedInS4[slot])
-                        continue;
-                    if (objectResults[slot].status == QLatin1String("failed"))
-                        continue;
-                    const MigrationObjectPlan &obj = plan.objects[selectedIndices[slot]];
-                    if (obj.manuallyEdited || !s4NewlyCreatedTableKeys.contains(obj.objectKey))
-                        continue;
-                    for (const QString &s : obj.splitDdl.uniqueIndexSqls)
-                        uniqueIdxItems.push_back({slot, s});
-                    for (const QString &s : obj.splitDdl.normalIndexSqls)
-                        normalIdxItems.push_back({slot, s});
-                    for (const QString &s : obj.splitDdl.constraintSqls)
-                        constraintItems.push_back({slot, s});
-                    for (const QString &s : obj.splitDdl.foreignKeySqls)
-                        fkItems.push_back({slot, s});
+            for (const Stage4SubTask &taskItem : stage4SubTasks) {
+                if (report.cancelled || report.paused || abortedFatal)
+                    break;
+                if (isCancelled()) {
+                    report.cancelled = true;
+                    break;
+                }
+                if (isPaused()) {
+                    report.paused = true;
+                    persistCheckpoint();
+                    break;
                 }
 
-                QVector<S6StmtItem> allS6Items;
-                allS6Items.reserve(uniqueIdxItems.size() + normalIdxItems.size() +
-                                   constraintItems.size() + fkItems.size());
-                allS6Items += uniqueIdxItems;
-                allS6Items += normalIdxItems;
-                allS6Items += constraintItems;
-                allS6Items += fkItems;
+                const int slot = taskItem.slot;
+                const MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
+                const TableSubObjectPlan &sub = obj.subObjects[taskItem.subPlanIndex];
+                MigrationObjectResult &subRes = subResults[taskItem.subResultIndex];
+                QElapsedTimer subTimer;
+                subTimer.start();
 
-                QHash<int, int> lastS6IdxForSlot;
-                for (int idx = 0; idx < allS6Items.size(); ++idx)
-                    lastS6IdxForSlot.insert(allS6Items[idx].slot, idx);
+                if (tableFailedInStage2[slot] || tableSkippedInStage2[slot]) {
+                    subRes.status = QStringLiteral("skipped");
+                    subRes.errorSummary = tableFailedInStage2[slot]
+                                              ? QStringLiteral("因父表结构创建失败而跳过")
+                                              : QStringLiteral("因父表已跳过而跳过");
+                    subRes.elapsedMs = subTimer.elapsed();
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    emitObjectStatusLocked(subRes, QStringLiteral("[%1] 跳过 %2: %3")
+                                                       .arg(migrationObjectKindLabel(sub.kind), subRes.objectName, subRes.errorSummary));
+                    continue;
+                }
+
+                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
+                    subRes.status = QStringLiteral("skipped");
+                    subRes.schemaApplied = true;
+                    subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
+                    subRes.elapsedMs = subTimer.elapsed();
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    incrementKindCompletedLocked(sub.kind);
+                    emitObjectStatusLocked(subRes, QStringLiteral("%1 已随基础表建表语句执行").arg(subRes.objectName));
+                    continue;
+                }
+
+                if (sub.conversionStatus == DdlConversionStatus::ManualRequired && !sub.manuallyEdited) {
+                    const QString message = QStringLiteral("目标 DDL 需人工调整：%1")
+                                                .arg(sub.conversionNotes.join(QStringLiteral("；")));
+                    MigrationErrorRecord err;
+                    err.stepId = QStringLiteral("S6");
+                    err.objectKey = sub.objectKey;
+                    err.schema = obj.schema;
+                    err.objectName = subRes.objectName;
+                    err.kind = sub.kind;
+                    err.phase = phaseForStatement(sub.kind, sub.activeTargetDdl());
+                    err.category = MigrationErrorCategory::Syntax;
+                    err.failedSql = sub.activeTargetDdl();
+                    err.rawMessage = message;
+                    err.suggestedAction = suggestedActionForError(err.category, message);
+                    err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+                    {
+                        QMutexLocker lock(&stateMutex);
+                        report.errors.push_back(std::move(err));
+                        subRes.status = QStringLiteral("failed");
+                        subRes.errorSummary = message;
+                        subRes.elapsedMs = subTimer.elapsed();
+                        ++prog.s6Done;
+                        emitObjectStatusLocked(subRes, message);
+                        if (!options.continueOnError)
+                            abortedFatal = true;
+                    }
+                    continue;
+                }
 
                 {
                     QMutexLocker lock(&stateMutex);
-                    prog.currentStep = QStringLiteral("S6 索引与约束");
-                    prog.s6Total = allS6Items.size();
-                    prog.s6Done = 0;
-                    if (!allS6Items.isEmpty())
-                        emitProgressLocked({}, QStringLiteral("开始 S6 索引与外键约束重建（共 %1 条）").arg(allS6Items.size()));
+                    subRes.status = QStringLiteral("running");
+                    emitObjectStatusLocked(subRes, QStringLiteral("[4. 外键与索引] 正在创建 %1 %2")
+                                                       .arg(migrationObjectKindLabel(sub.kind), subRes.objectName));
                 }
 
-                for (int idx = 0; idx < allS6Items.size(); ++idx) {
-                    const auto &item = allS6Items[idx];
-                    if (isCancelled()) {
-                        report.cancelled = true;
-                        break;
-                    }
-                    if (isPaused()) {
-                        report.paused = true;
-                        persistCheckpoint();
-                        break;
-                    }
-                    const MigrationObjectPlan &obj = plan.objects[selectedIndices[item.slot]];
-                    MigrationObjectResult &objRes = objectResults[item.slot];
-                    const QStringList subStmts = splitExecutableStatements(item.stmt, MigrationObjectKind::Table, target.driver);
+                if (plan.objectConflict == ObjectConflictPolicy::Overwrite && sub.kind == MigrationObjectKind::Index) {
+                    const QString effIdxName = sub.targetName.trimmed().isEmpty() ? sub.name : sub.targetName.trimmed();
+                    safeDropObject(MigrationObjectKind::Index, effIdxName);
+                }
+
+                const QString activeSql = sub.activeTargetDdl();
+                subRes.targetDdl = activeSql;
+                const QStringList subStmts = splitExecutableStatements(activeSql, MigrationObjectKind::Table, target.driver);
+                bool subFailed = false;
+                if (subStmts.isEmpty()) {
+                    const QString msg = QStringLiteral("目标 SQL 为空，无法应用 %1").arg(subRes.objectName);
+                    QMutexLocker lock(&stateMutex);
+                    MigrationErrorRecord err;
+                    err.stepId = QStringLiteral("S6");
+                    err.objectKey = sub.objectKey;
+                    err.schema = obj.schema;
+                    err.objectName = subRes.objectName;
+                    err.kind = sub.kind;
+                    err.phase = (sub.kind == MigrationObjectKind::Index) ? MigrationPhase::IndexCreate : MigrationPhase::ConstraintAdd;
+                    err.category = MigrationErrorCategory::Syntax;
+                    err.rawMessage = msg;
+                    err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+                    err.retryCount = prevRetryCounts ? prevRetryCounts->value(sub.objectKey, 0) + 1 : 0;
+                    err.suggestedAction = suggestedActionForError(err.category, msg);
+                    report.errors.push_back(std::move(err));
+                    subRes.status = QStringLiteral("failed");
+                    subRes.errorSummary = msg;
+                    subFailed = true;
+                } else {
                     for (const QString &stmt : subStmts) {
-                        const QueryResult execRes = dstDb.executeDefinition(stmt, {}, cancel);
+                        if (isCancelled()) {
+                            report.cancelled = true;
+                            subFailed = true;
+                            break;
+                        }
+                        QueryResult execRes;
+                        try {
+                            execRes = dstDb.executeDefinition(stmt, {}, cancel);
+                        } catch (const std::exception &e) {
+                            execRes.error = QString::fromUtf8(e.what());
+                        }
                         if (execRes.cancelled || isCancelled()) {
                             report.cancelled = true;
+                            subFailed = true;
                             break;
                         }
                         if (!execRes.error.isEmpty()) {
                             QMutexLocker lock(&stateMutex);
                             MigrationErrorRecord err;
                             err.stepId = QStringLiteral("S6");
-                            err.objectKey = obj.objectKey;
+                            err.objectKey = sub.objectKey;
                             err.schema = obj.schema;
-                            err.objectName = obj.name;
-                            err.kind = obj.kind;
-                            err.phase = phaseForStatement(MigrationObjectKind::Table, stmt);
+                            err.objectName = subRes.objectName;
+                            err.kind = sub.kind;
+                            err.phase = (sub.kind == MigrationObjectKind::Index)
+                                            ? MigrationPhase::IndexCreate
+                                            : MigrationPhase::ConstraintAdd;
                             err.failedSql = stmt;
                             err.errorCode = extractMigrationErrorCode(execRes.error);
                             err.category = classifyMigrationError(execRes.error);
                             err.rawMessage = execRes.error;
                             err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(obj.objectKey, 0) + 1 : 0;
+                            err.retryCount = prevRetryCounts ? prevRetryCounts->value(sub.objectKey, 0) + 1 : 0;
                             err.suggestedAction = suggestedActionForError(err.category, execRes.error);
                             report.errors.push_back(std::move(err));
 
-                            objRes.status = QStringLiteral("failed");
-                            if (!objRes.errorSummary.isEmpty())
-                                objRes.errorSummary += QStringLiteral("; ");
-                            objRes.errorSummary += execRes.error;
-                            emitObjectStatusLocked(objRes, QStringLiteral("S6 约束/索引失败 %1: %2").arg(obj.name, execRes.error));
-                            if (!options.continueOnError) {
-                                abortedFatal = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (report.cancelled || abortedFatal)
-                        break;
-                    {
-                        QMutexLocker lock(&stateMutex);
-                        ++prog.s6Done;
-                        if (idx == lastS6IdxForSlot.value(item.slot, -1)) {
-                            if (objRes.status != QLatin1String("failed")) {
-                                objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
-                                                    ? QStringLiteral("warning")
-                                                    : QStringLiteral("success");
-                                if (obj.conversionStatus == DdlConversionStatus::Warning &&
-                                    objRes.errorSummary.trimmed().isEmpty() && !obj.conversionNotes.isEmpty()) {
-                                    objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
-                                }
-                            }
-                            emitObjectStatusLocked(objRes, QStringLiteral("S6 已完成 %1 索引与约束重建").arg(obj.name));
-                        } else {
-                            emitProgressLocked(obj.objectKey, QStringLiteral("S6 已应用 %1 索引/约束").arg(obj.name));
+                            subRes.status = QStringLiteral("failed");
+                            subRes.errorSummary = execRes.error;
+                            subFailed = true;
+                            break;
                         }
                     }
                 }
-            }
 
-            if (!report.cancelled && !report.paused && !abortedFatal && options.disableTriggersDuringDataLoad) {
-                const QString effTargetSchema = effectiveSchemaName(target, plan.targetSchema);
-                for (int slot : tableSlots) {
-                    if (tableFailedInS4[slot] || tableSkippedInS4[slot])
-                        continue;
-                    const QStringList enableSqls = buildTriggerToggleSql(
-                        target.driver, effTargetSchema, slotEffectiveTargetNames[slot], QString{}, true);
-                    for (const QString &sql : enableSqls) {
-                        try {
-                            dstDb.executeDefinition(sql, {}, cancel);
-                        } catch (const std::exception &) {
+                if (report.cancelled)
+                    break;
+                {
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    subRes.elapsedMs = subTimer.elapsed();
+                    if (!subFailed) {
+                        subRes.schemaApplied = true;
+                        subRes.status = (sub.conversionStatus == DdlConversionStatus::Warning)
+                                            ? QStringLiteral("warning")
+                                            : QStringLiteral("success");
+                        if (sub.conversionStatus == DdlConversionStatus::Warning &&
+                            subRes.errorSummary.trimmed().isEmpty() && !sub.conversionNotes.isEmpty()) {
+                            subRes.errorSummary = sub.conversionNotes.join(QStringLiteral("；"));
                         }
+                        incrementKindCompletedLocked(sub.kind);
+                        emitObjectStatusLocked(subRes, QStringLiteral("[4. 外键与索引] 已完成 %1 %2")
+                                                           .arg(migrationObjectKindLabel(sub.kind), subRes.objectName));
+                    } else {
+                        emitObjectStatusLocked(subRes, QStringLiteral("[4. 外键与索引] 失败 %1: %2")
+                                                           .arg(subRes.objectName, subRes.errorSummary));
+                        if (!options.continueOnError)
+                            abortedFatal = true;
                     }
                 }
             }
         }
-        report.stepElapsedMs[QStringLiteral("S6")] = s6Timer.elapsed();
+
+        // Re-enable pre-existing triggers on target tables after Stage 3 & Stage 4.
+        if (!report.cancelled && !report.paused && !abortedFatal && options.disableTriggersDuringDataLoad) {
+            for (int slot : stage2TableSlots) {
+                if (tableFailedInStage2[slot] || tableSkippedInStage2[slot])
+                    continue;
+                const QStringList enableSqls = buildTriggerToggleSql(
+                    target.driver, effTargetSchema, slotEffectiveTargetNames[slot], QString{}, true);
+                for (const QString &sql : enableSqls) {
+                    try {
+                        dstDb.executeDefinition(sql, {}, cancel);
+                    } catch (const std::exception &) {
+                    }
+                }
+            }
+        }
+        stage4ElapsedMs = s6Timer.elapsed();
+        report.stepElapsedMs[QStringLiteral("S6")] = stage4ElapsedMs;
+
+        // Stage 5: Views & Materialized Views
+        // Stage 6: Functions, Procedures & Packages
+        // Stage 7: Triggers & DBLinks
+        runSchemaStage(stage5ViewSlots, MigrationStage::ViewsAndMaterialized);
+        runSchemaStage(stage6RoutineSlots, MigrationStage::RoutinesAndPackages);
+        runSchemaStage(stage7TriggerLinkSlots, MigrationStage::TriggersAndDbLinks);
+        report.stepElapsedMs[QStringLiteral("S4")] = qMax<qint64>(0, schemaStageTimer.elapsed() - stage3ElapsedMs - stage4ElapsedMs);
 
         if (sqliteRestoreFk) {
             try {
@@ -3279,22 +3558,73 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         }
     }
 
-    for (int slot = 0; slot < objectResults.size(); ++slot) {
-        if (slotProcessed[slot] || !objectResults[slot].status.isEmpty())
-            report.objects.push_back(std::move(objectResults[slot]));
+    auto normalizeResultState = [&](MigrationObjectResult &r) {
+        if (r.status == QLatin1String("running")) {
+            if (report.cancelled) {
+                r.status = QStringLiteral("cancelled");
+                if (r.errorSummary.isEmpty())
+                    r.errorSummary = QStringLiteral("任务已取消");
+            } else if (report.paused) {
+                r.status = QStringLiteral("paused");
+                if (r.errorSummary.isEmpty())
+                    r.errorSummary = QStringLiteral("任务已暂停，可断点续传");
+            } else {
+                r.status = QStringLiteral("failed");
+                if (r.errorSummary.isEmpty() && !report.errors.isEmpty())
+                    r.errorSummary = report.errors.last().rawMessage;
+            }
+        } else if (r.status.isEmpty() || r.status == QLatin1String("pending")) {
+            if (report.cancelled)
+                r.status = QStringLiteral("cancelled");
+            else if (report.paused)
+                r.status = QStringLiteral("paused");
+            else
+                r.status = QStringLiteral("pending");
+        }
+    };
+
+    for (int slot : stage1Slots) {
+        normalizeResultState(objectResults[slot]);
+        report.objects.push_back(std::move(objectResults[slot]));
+    }
+    for (int slot : stage2TableSlots) {
+        normalizeResultState(objectResults[slot]);
+        report.objects.push_back(std::move(objectResults[slot]));
+    }
+    for (int slot : stage3DataSlots) {
+        normalizeResultState(dataResults[slot]);
+        report.objects.push_back(std::move(dataResults[slot]));
+    }
+    for (const Stage4SubTask &st : stage4SubTasks) {
+        normalizeResultState(subResults[st.subResultIndex]);
+        report.objects.push_back(std::move(subResults[st.subResultIndex]));
+    }
+    for (int slot : stage5ViewSlots) {
+        normalizeResultState(objectResults[slot]);
+        report.objects.push_back(std::move(objectResults[slot]));
+    }
+    for (int slot : stage6RoutineSlots) {
+        normalizeResultState(objectResults[slot]);
+        report.objects.push_back(std::move(objectResults[slot]));
+    }
+    for (int slot : stage7TriggerLinkSlots) {
+        normalizeResultState(objectResults[slot]);
+        report.objects.push_back(std::move(objectResults[slot]));
     }
 
     // =========================================================================
     // S7: Post-Migration Verification
     // =========================================================================
-    if (!report.cancelled && !report.paused && !selectedIndices.isEmpty()) {
+    if (!report.cancelled && !report.paused && !slotConfigs.isEmpty()) {
         QElapsedTimer s7Timer;
         s7Timer.start();
         try {
             MigrationTaskPlan verifyPlan = plan;
             if (filterKeys) {
                 for (auto &obj : verifyPlan.objects) {
-                    if (!filterKeys->contains(obj.objectKey))
+                    const bool tableHit = filterKeys->contains(obj.objectKey) ||
+                                          filterKeys->contains(makeTableDataKey(obj.schema, obj.name));
+                    if (!tableHit)
                         obj.selected = false;
                 }
             }
@@ -3305,9 +3635,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 targetCountsByTable.insert(rcKey, rc.targetRows);
             }
             for (auto &objRes : report.objects) {
-                if (objRes.kind == MigrationObjectKind::Table) {
-                    const QString rawKey = objRes.targetName.isEmpty() ? objRes.objectName : objRes.targetName;
-                    const QString key = plan.caseSensitiveMatching ? rawKey : rawKey.toCaseFolded();
+                if (objRes.kind == MigrationObjectKind::Table || objRes.kind == MigrationObjectKind::TableData) {
+                    QString rawName = objRes.targetName.isEmpty() ? objRes.objectName : objRes.targetName;
+                    rawName.remove(QStringLiteral(" [数据]"));
+                    const QString key = plan.caseSensitiveMatching ? rawName : rawName.toCaseFolded();
                     if (targetCountsByTable.contains(key))
                         objRes.targetRows = targetCountsByTable.value(key);
                 }
@@ -3749,6 +4080,14 @@ static QString foldDamengDdlIdentifiers(const QString &ddl, const QString &schem
     return QString::fromUtf8(result);
 }
 
+void populateTableSubObjects(const ConnectionProfile &source,
+                             const ConnectionProfile &target,
+                             MigrationObjectPlan &tableObj,
+                             const QStringList &srcQualifiers,
+                             const QString &targetSchema,
+                             bool caseSensitive,
+                             const TableDefinition *sourceDefOpt);
+
 void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                                         const ConnectionProfile &target,
                                         MigrationTaskPlan &plan,
@@ -3969,6 +4308,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 obj.splitDdl = buildSplitTableDdl(scopedDst, tp.targetDefinition);
                 rewriteSplitDdlQualifiers(obj.splitDdl, objQuals, effTargetSchema,
                                           source.driver, target.driver, caseSensitiveMatching);
+                populateTableSubObjects(source, target, obj, objQuals, plan.targetSchema, caseSensitiveMatching, nullptr);
 
                 if (!obj.manuallyEdited) {
                     QString fullTargetDdl = tp.createTableDdl;
@@ -4609,6 +4949,226 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
     return split;
 }
 
+void populateTableSubObjects(const ConnectionProfile &source,
+                             const ConnectionProfile &target,
+                             MigrationObjectPlan &tableObj,
+                             const QStringList &srcQualifiers,
+                             const QString &targetSchema,
+                             bool caseSensitive,
+                             const TableDefinition *sourceDefOpt = nullptr) {
+    if (tableObj.kind != MigrationObjectKind::Table)
+        return;
+
+    struct PreservedSubState {
+        bool selected = true;
+        bool manuallyEdited = false;
+        QString editedDdl;
+        QString sourceDdl;
+    };
+    QHash<QString, PreservedSubState> prevByKey;
+    for (const auto &oldSub : tableObj.subObjects) {
+        PreservedSubState ps;
+        ps.selected = oldSub.selected;
+        ps.manuallyEdited = oldSub.manuallyEdited;
+        ps.editedDdl = oldSub.editedDdl;
+        ps.sourceDdl = oldSub.sourceDdl;
+        prevByKey.insert(oldSub.objectKey, ps);
+    }
+
+    TableDefinition workDef = tableObj.tablePlan.targetDefinition;
+    if (workDef.node.object.isEmpty() && !workDef.node.name.isEmpty())
+        workDef.node.object = workDef.node.name;
+    if (workDef.node.name.isEmpty() && !workDef.node.object.isEmpty())
+        workDef.node.name = workDef.node.object;
+    if (workDef.node.object.isEmpty())
+        workDef.node.object = workDef.node.name = tableObj.targetName.trimmed().isEmpty() ? tableObj.name : tableObj.targetName.trimmed();
+    workDef.node.kind = QStringLiteral("table");
+
+    const ConnectionProfile scopedDst = scopedProfileForSchema(target, targetSchema);
+    const QString effTargetSchema = effectiveSchemaName(target, targetSchema);
+    if (isMySqlFamily(target.driver)) {
+        workDef.node.database = effTargetSchema;
+        workDef.node.schema.clear();
+    } else {
+        workDef.node.database = scopedDst.database;
+        workDef.node.schema = effTargetSchema;
+    }
+
+    const K dstKind = target.driver;
+    const bool inlineConstraintsOnly = isSqliteFamily(dstKind) || dstKind == K::DuckDb;
+
+    TableDefinition existingDstStub = workDef;
+    existingDstStub.exists = true;
+    existingDstStub.objects.clear();
+
+    TableDefinition srcWorkDef;
+    if (sourceDefOpt && !sourceDefOpt->columns.isEmpty()) {
+        srcWorkDef = *sourceDefOpt;
+    } else {
+        srcWorkDef = workDef;
+        srcWorkDef.node = tableObj.tablePlan.sourceTable;
+        if (srcWorkDef.node.object.isEmpty())
+            srcWorkDef.node.object = srcWorkDef.node.name = tableObj.name;
+        srcWorkDef.node.kind = QStringLiteral("table");
+        if (isMySqlFamily(source.driver)) {
+            srcWorkDef.node.database = tableObj.schema;
+            srcWorkDef.node.schema.clear();
+        } else {
+            srcWorkDef.node.database = source.database;
+            srcWorkDef.node.schema = effectiveSchemaName(source, tableObj.schema);
+        }
+    }
+    TableDefinition existingSrcStub = srcWorkDef;
+    existingSrcStub.exists = true;
+    existingSrcStub.objects.clear();
+
+    auto renderSingleObjectSql = [](const ConnectionProfile &prof,
+                                    const TableDefinition &stub,
+                                    const TableDefinition &fullDef,
+                                    const TableObject &obj) -> QString {
+        TableObject normObj = obj;
+        normObj.originalName.clear();
+        if (normObj.kind == TableObjectKind::Index &&
+            normObj.expression.trimmed().isEmpty() && !normObj.columns.isEmpty()) {
+            normObj.expression = formatIdentifierList(normObj.columns, prof.driver);
+        }
+        QStringList stmts;
+        try {
+            TableDefinition singleDef = stub;
+            singleDef.objects = {normObj};
+            stmts = tableObjectCreates(prof, stub, singleDef);
+        } catch (const std::exception &) {
+        }
+        if (stmts.isEmpty()) {
+            const QString fb = fallbackSplitObjectSql(prof, fullDef, normObj);
+            if (!fb.trimmed().isEmpty())
+                stmts.append(fb.trimmed());
+        }
+        return stmts.join(QStringLiteral(";\n")).trimmed();
+    };
+
+    auto findMatchingSourceObj = [&](const TableObject &targetObj, int fallbackIdx) -> std::optional<TableObject> {
+        if (!sourceDefOpt)
+            return std::nullopt;
+        const QString wantOrig = targetObj.originalName.trimmed().isEmpty() ? targetObj.name : targetObj.originalName;
+        for (const auto &so : sourceDefOpt->objects) {
+            if (so.kind == targetObj.kind && !wantOrig.isEmpty() &&
+                so.name.compare(wantOrig, Qt::CaseInsensitive) == 0) {
+                return so;
+            }
+        }
+        if (fallbackIdx >= 0 && fallbackIdx < sourceDefOpt->objects.size() &&
+            sourceDefOpt->objects[fallbackIdx].kind == targetObj.kind) {
+            return sourceDefOpt->objects[fallbackIdx];
+        }
+        return std::nullopt;
+    };
+
+    QVector<TableSubObjectPlan> uniqueIndexes;
+    QVector<TableSubObjectPlan> normalIndexes;
+    QVector<TableSubObjectPlan> constraints;
+    QVector<TableSubObjectPlan> foreignKeys;
+    QSet<QString> seenSubKeys;
+
+    for (int i = 0; i < workDef.objects.size(); ++i) {
+        const TableObject &rawObj = workDef.objects[i];
+        if (rawObj.kind == TableObjectKind::Trigger)
+            continue;
+
+        const bool isSecondaryIndex = (rawObj.kind == TableObjectKind::Index && !rawObj.constraint);
+        if (inlineConstraintsOnly && !isSecondaryIndex)
+            continue;
+
+        MigrationObjectKind subKind = MigrationObjectKind::Index;
+        if (rawObj.kind == TableObjectKind::ForeignKey)
+            subKind = MigrationObjectKind::ForeignKey;
+        else if (!isSecondaryIndex)
+            subKind = MigrationObjectKind::Constraint;
+
+        const QString srcObjName = !rawObj.originalName.trimmed().isEmpty()
+                                       ? rawObj.originalName.trimmed()
+                                       : (!rawObj.name.trimmed().isEmpty()
+                                              ? rawObj.name.trimmed()
+                                              : QStringLiteral("%1_%2").arg(migrationObjectKindKey(subKind)).arg(i + 1));
+        const QString tgtObjName = !rawObj.name.trimmed().isEmpty() ? rawObj.name.trimmed() : srcObjName;
+
+        QString subKey = makeObjectKey(subKind, tableObj.schema, tableObj.name + QLatin1Char('.') + srcObjName);
+        if (seenSubKeys.contains(subKey))
+            subKey += QStringLiteral("_%1").arg(i + 1);
+        seenSubKeys.insert(subKey);
+
+        QString dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj);
+        if (dstSql.isEmpty())
+            continue;
+        dstSql = rewriteSchemaAndDatabaseReferences(
+            dstSql, srcQualifiers, effTargetSchema, source.driver, target.driver, caseSensitive);
+
+        QString srcSql;
+        if (const auto srcMatch = findMatchingSourceObj(rawObj, i)) {
+            srcSql = renderSingleObjectSql(source, existingSrcStub, srcWorkDef, *srcMatch);
+        }
+
+        TableSubObjectPlan sub;
+        sub.objectKey = subKey;
+        sub.parentTableKey = tableObj.objectKey;
+        sub.schema = tableObj.schema;
+        sub.tableName = tableObj.name;
+        sub.name = srcObjName;
+        sub.targetName = tgtObjName;
+        sub.kind = subKind;
+        sub.unique = (subKind == MigrationObjectKind::Index && rawObj.unique);
+        sub.convertedDdl = dstSql;
+
+        if (prevByKey.contains(subKey)) {
+            const auto &prev = prevByKey.value(subKey);
+            sub.selected = prev.selected;
+            sub.manuallyEdited = prev.manuallyEdited;
+            sub.editedDdl = prev.editedDdl;
+            sub.sourceDdl = !srcSql.isEmpty() ? srcSql : prev.sourceDdl;
+            if (sub.manuallyEdited && !sub.editedDdl.trimmed().isEmpty())
+                sub.conversionStatus = DdlConversionStatus::ManuallyEdited;
+        } else {
+            sub.sourceDdl = srcSql;
+        }
+
+        if (subKind == MigrationObjectKind::ForeignKey)
+            foreignKeys.push_back(std::move(sub));
+        else if (subKind == MigrationObjectKind::Constraint)
+            constraints.push_back(std::move(sub));
+        else if (sub.unique)
+            uniqueIndexes.push_back(std::move(sub));
+        else
+            normalIndexes.push_back(std::move(sub));
+    }
+
+    QVector<TableSubObjectPlan> allSubs;
+    allSubs.reserve(uniqueIndexes.size() + normalIndexes.size() + constraints.size() + foreignKeys.size());
+    allSubs += uniqueIndexes;
+    allSubs += normalIndexes;
+    allSubs += constraints;
+    allSubs += foreignKeys;
+    tableObj.subObjects = std::move(allSubs);
+
+    // Keep splitDdl synchronized with active sub-object DDLs (including manual edits)
+    tableObj.splitDdl.uniqueIndexSqls.clear();
+    tableObj.splitDdl.normalIndexSqls.clear();
+    tableObj.splitDdl.constraintSqls.clear();
+    tableObj.splitDdl.foreignKeySqls.clear();
+    for (const auto &sub : tableObj.subObjects) {
+        const QString activeSql = sub.activeTargetDdl().trimmed();
+        if (activeSql.isEmpty())
+            continue;
+        if (sub.kind == MigrationObjectKind::ForeignKey)
+            tableObj.splitDdl.foreignKeySqls.append(activeSql);
+        else if (sub.kind == MigrationObjectKind::Constraint)
+            tableObj.splitDdl.constraintSqls.append(activeSql);
+        else if (sub.unique)
+            tableObj.splitDdl.uniqueIndexSqls.append(activeSql);
+        else
+            tableObj.splitDdl.normalIndexSqls.append(activeSql);
+    }
+}
+
 void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPlan &plan,
                                const ColumnLengthPolicy &policy) {
     const ConnectionProfile scopedDst = scopedProfileForSchema(target, plan.targetSchema);
@@ -4690,6 +5250,8 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
         }
 
         obj.splitDdl = buildSplitTableDdl(scopedDst, defForDdl);
+        populateTableSubObjects(target, target, obj, collectSourceQualifiers(target, {plan.targetSchema}, effSchema),
+                                plan.targetSchema, plan.caseSensitiveMatching, nullptr);
 
         if (!obj.manuallyEdited) {
             QString fullTargetDdl = tp.createTableDdl;
@@ -5243,6 +5805,8 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 obj.dependsOn.append(makeObjectKey(MigrationObjectKind::Table, effSrcSchema, fkTarget));
 
             // Source DDL
+            TableDefinition srcDefStorage;
+            const TableDefinition *srcDefPtr = nullptr;
             try {
                 if (isSqliteFamily(source.driver)) {
                     const QString q = QStringLiteral("SELECT sql FROM %1.sqlite_schema WHERE type='table' AND name=%2")
@@ -5252,11 +5816,12 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                     if (r.error.isEmpty() && !r.rows.isEmpty())
                         obj.sourceDdl = r.rows.front().value(0).toString().trimmed();
                 } else {
-                    const TableDefinition srcDef = readTableDefinition(*srcDb, scopedSrc, tp.sourceTable, cancel, true);
-                    if (!srcDef.rawSql.trimmed().isEmpty())
-                        obj.sourceDdl = srcDef.rawSql.trimmed();
+                    srcDefStorage = readTableDefinition(*srcDb, scopedSrc, tp.sourceTable, cancel, true);
+                    srcDefPtr = &srcDefStorage;
+                    if (!srcDefStorage.rawSql.trimmed().isEmpty())
+                        obj.sourceDdl = srcDefStorage.rawSql.trimmed();
                     else
-                        obj.sourceDdl = createTableSql(scopedSrc, srcDef);
+                        obj.sourceDdl = createTableSql(scopedSrc, srcDefStorage);
                 }
             } catch (const std::exception &) {
             }
@@ -5350,6 +5915,8 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
             obj.splitDdl = buildSplitTableDdl(scopedDst, targetDefForDdl);
             rewriteSplitDdlQualifiers(obj.splitDdl, objSrcQuals, plan.targetSchema,
                                       source.driver, target.driver, plan.caseSensitiveMatching);
+            populateTableSubObjects(source, target, obj, objSrcQuals, plan.targetSchema,
+                                    plan.caseSensitiveMatching, srcDefPtr);
             const auto preview = buildTableDataSqlPreview(source, scopedDst, obj, dataConflict);
             obj.previewSelectSql = preview.first;
             obj.previewInsertSql = preview.second;
@@ -5874,11 +6441,30 @@ MigrationTaskReport retryFailedMigrationObjects(const ConnectionProfile &source,
     std::unique_ptr<Database> dstDbHandle;
 
     for (auto &obj : plan.objects) {
-        if (!targetKeys.contains(obj.objectKey))
+        const QString dataKey = makeObjectKey(MigrationObjectKind::TableData, obj.schema, obj.name);
+        const bool directHit = targetKeys.contains(obj.objectKey);
+        const bool dataHit = (obj.kind == MigrationObjectKind::Table && targetKeys.contains(dataKey));
+        bool subHit = false;
+        if (obj.kind == MigrationObjectKind::Table) {
+            for (auto &sub : obj.subObjects) {
+                if (targetKeys.contains(sub.objectKey)) {
+                    sub.selected = true;
+                    subHit = true;
+                }
+            }
+        }
+        if (!directHit && !dataHit && !subHit)
             continue;
+
         obj.selected = true;
-        const MigrationPhase failPhase = prevFailurePhases.value(obj.objectKey, MigrationPhase::SchemaCreate);
-        if (failPhase == MigrationPhase::DataInsert && obj.kind == MigrationObjectKind::Table) {
+        if (dataHit)
+            obj.migrateData = true;
+
+        MigrationPhase failPhase = prevFailurePhases.value(obj.objectKey, MigrationPhase::SchemaCreate);
+        if (dataHit || (!prevFailurePhases.contains(obj.objectKey) && prevFailurePhases.contains(dataKey)))
+            failPhase = prevFailurePhases.value(dataKey, MigrationPhase::DataInsert);
+
+        if (failPhase == MigrationPhase::DataInsert && obj.kind == MigrationObjectKind::Table && (directHit || dataHit)) {
             // Yashan-style recovery: clear target table data without dropping/recreating schema.
             skipSchemaKeys.insert(obj.objectKey);
             if (checkpoint) {
@@ -5905,7 +6491,7 @@ MigrationTaskReport retryFailedMigrationObjects(const ConnectionProfile &source,
                 dstDbHandle->execute(QStringLiteral("DELETE FROM ") + qTarget, {}, cancel);
             } catch (const std::exception &) {
             }
-        } else {
+        } else if (directHit) {
             if (checkpoint) {
                 checkpoint->completedObjects.remove(obj.objectKey);
                 checkpoint->dataCompletedTables.remove(obj.objectKey);
@@ -5932,22 +6518,39 @@ QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<Migr
     QStringList blocks;
     QSet<QString> exported;
     for (const auto &obj : plan.objects) {
-        if (!errorByKey.contains(obj.objectKey) || exported.contains(obj.objectKey))
-            continue;
-        exported.insert(obj.objectKey);
-        const auto &err = errorByKey.value(obj.objectKey);
-        QString ddl = obj.activeTargetDdl().trimmed();
-        if (!ddl.isEmpty() && !ddl.endsWith(QLatin1Char(';')))
-            ddl.append(QLatin1Char(';'));
-        QString block = QStringLiteral("-- Object: %1.%2 (%3)\n-- Phase: %4 | Category: %5\n-- Error: %6\n%7")
-                            .arg(obj.schema,
-                                 obj.targetName.isEmpty() ? obj.name : obj.targetName,
-                                 migrationObjectKindLabel(obj.kind),
-                                 migrationPhaseLabel(err.phase),
-                                 migrationErrorCategoryLabel(err.category),
-                                 err.rawMessage.simplified(),
-                                 ddl);
-        blocks.append(block);
+        if (errorByKey.contains(obj.objectKey) && !exported.contains(obj.objectKey)) {
+            exported.insert(obj.objectKey);
+            const auto &err = errorByKey.value(obj.objectKey);
+            QString ddl = obj.activeTargetDdl().trimmed();
+            if (!ddl.isEmpty() && !ddl.endsWith(QLatin1Char(';')))
+                ddl.append(QLatin1Char(';'));
+            QString block = QStringLiteral("-- Object: %1.%2 (%3)\n-- Phase: %4 | Category: %5\n-- Error: %6\n%7")
+                                .arg(obj.schema,
+                                     obj.targetName.isEmpty() ? obj.name : obj.targetName,
+                                     migrationObjectKindLabel(obj.kind),
+                                     migrationPhaseLabel(err.phase),
+                                     migrationErrorCategoryLabel(err.category),
+                                     err.rawMessage.simplified(),
+                                     ddl);
+            blocks.append(block);
+        }
+        for (const auto &sub : obj.subObjects) {
+            if (!errorByKey.contains(sub.objectKey) || exported.contains(sub.objectKey))
+                continue;
+            exported.insert(sub.objectKey);
+            const auto &err = errorByKey.value(sub.objectKey);
+            QString ddl = sub.activeTargetDdl().trimmed();
+            if (!ddl.isEmpty() && !ddl.endsWith(QLatin1Char(';')))
+                ddl.append(QLatin1Char(';'));
+            QString block = QStringLiteral("-- Object: %1.%2.%3 (%4)\n-- Phase: %5 | Category: %6\n-- Error: %7\n%8")
+                                .arg(obj.schema, obj.name, sub.targetName.isEmpty() ? sub.name : sub.targetName,
+                                     migrationObjectKindLabel(sub.kind),
+                                     migrationPhaseLabel(err.phase),
+                                     migrationErrorCategoryLabel(err.category),
+                                     err.rawMessage.simplified(),
+                                     ddl);
+            blocks.append(block);
+        }
     }
 
     for (auto it = errorByKey.cbegin(); it != errorByKey.cend(); ++it) {
@@ -6637,18 +7240,23 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
 
     if (!report.objects.isEmpty()) {
         html += QStringLiteral("<h2>对象迁移明细</h2><table><thead><tr>"
-                               "<th>对象</th><th>类型</th><th>源 → 目标</th><th>状态</th>"
+                               "<th>执行阶段</th><th>对象</th><th>类型</th><th>源 → 目标</th><th>状态</th>"
                                "<th>源行数</th><th>写入行数</th><th>目标行数</th><th>耗时(ms)</th><th>备注</th>"
                                "</tr></thead><tbody>");
         for (const auto &obj : report.objects) {
+            const MigrationStage st = obj.stageOrder > 0
+                                          ? static_cast<MigrationStage>(qBound(1, obj.stageOrder, 7))
+                                          : migrationStageForKind(obj.kind);
             const QString cls = (obj.status == QLatin1String("failed"))
                                     ? QStringLiteral("err")
-                                    : (obj.status == QLatin1String("warning") || obj.status == QLatin1String("skipped")
+                                    : (obj.status == QLatin1String("warning") || obj.status == QLatin1String("skipped") ||
+                                               obj.status == QLatin1String("pending") || obj.status == QLatin1String("cancelled")
                                            ? QStringLiteral("warn")
                                            : QStringLiteral("ok"));
-            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3 → %4</td><td class=\"%5\">%6</td>"
-                                   "<td>%7</td><td>%8</td><td>%9</td><td>%10</td><td>%11</td></tr>")
-                        .arg(esc(obj.schema + QLatin1Char('.') + obj.objectName),
+            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4 → %5</td><td class=\"%6\">%7</td>"
+                                   "<td>%8</td><td>%9</td><td>%10</td><td>%11</td><td>%12</td></tr>")
+                        .arg(esc(migrationStageShortLabel(st)),
+                             esc(obj.schema + QLatin1Char('.') + obj.objectName),
                              esc(migrationObjectKindLabel(obj.kind)),
                              esc(obj.objectName),
                              esc(obj.targetName.isEmpty() ? obj.objectName : obj.targetName),
@@ -6762,9 +7370,13 @@ bool exportMigrationReportCsv(const MigrationTaskReport &report, const QString &
     QByteArray utf8;
     utf8.append("\xEF\xBB\xBF");
     QStringList lines;
-    lines.append(QStringLiteral("ObjectKey,Schema,SourceName,TargetName,Kind,Status,SourceRows,MigratedRows,TargetRows,ElapsedMs,SchemaApplied,ErrorSummary"));
+    lines.append(QStringLiteral("Stage,ObjectKey,Schema,SourceName,TargetName,Kind,Status,SourceRows,MigratedRows,TargetRows,ElapsedMs,SchemaApplied,ErrorSummary"));
     for (const auto &obj : report.objects) {
+        const MigrationStage st = obj.stageOrder > 0
+                                      ? static_cast<MigrationStage>(qBound(1, obj.stageOrder, 7))
+                                      : migrationStageForKind(obj.kind);
         const QStringList cols{
+            csvField(migrationStageLabel(st)),
             csvField(obj.objectKey),
             csvField(obj.schema),
             csvField(obj.objectName),

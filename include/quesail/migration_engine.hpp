@@ -2,7 +2,7 @@
 
 #include "data_transfer.hpp"
 #include "migration_assessment.hpp"
-#include "migration_ir.hpp"
+#include "quesail/migration_ir.hpp"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -62,6 +62,28 @@ struct TableSplitDdl {
     QStringList foreignKeySqls;  // S6: FOREIGN KEY constraints (applied last to break cycles)
 };
 
+struct TableSubObjectPlan {
+    QString objectKey;
+    QString parentTableKey;
+    QString schema;
+    QString tableName;
+    QString name;
+    QString targetName;
+    MigrationObjectKind kind = MigrationObjectKind::Index; // Index / Constraint / ForeignKey
+    bool selected = true;
+    bool unique = false;
+    QString sourceDdl;
+    QString convertedDdl;
+    QString editedDdl;
+    bool manuallyEdited = false;
+    DdlConversionStatus conversionStatus = DdlConversionStatus::AutoSuccess;
+    QStringList conversionNotes;
+
+    QString activeTargetDdl() const {
+        return manuallyEdited && !editedDdl.trimmed().isEmpty() ? editedDdl : convertedDdl;
+    }
+};
+
 struct MigrationObjectPlan {
     QString objectKey;
     QString schema;
@@ -69,6 +91,7 @@ struct MigrationObjectPlan {
     QString targetName;
     MigrationObjectKind kind = MigrationObjectKind::Table;
     bool selected = true;
+    bool migrateData = true;
     qint64 rowCount = 0;
     qint64 sizeBytes = 0;
     bool hasPrimaryKey = false;
@@ -83,6 +106,7 @@ struct MigrationObjectPlan {
     QStringList conversionNotes;
     DataTransferTablePlan tablePlan;
     TableSplitDdl splitDdl;
+    QVector<TableSubObjectPlan> subObjects;
     QString whereFilter;
     QString splitColumn;
     QString splitRangeStart;
@@ -107,7 +131,7 @@ struct MigrationTaskPlan {
     ObjectSelectionMode selectionMode = ObjectSelectionMode::AllLive;
     ObjectConflictPolicy objectConflict = ObjectConflictPolicy::Overwrite;
     DataConflictPolicy dataConflict = DataConflictPolicy::TruncateAndInsert;
-    IdentifierCasePolicy identifierCasePolicy = IdentifierCasePolicy::TargetDefault;
+    IdentifierCasePolicy identifierCasePolicy = IdentifierCasePolicy::Preserve;
     bool caseSensitiveMatching = false;
     QVector<MigrationObjectPlan> objects;
     QStringList warnings;
@@ -122,7 +146,7 @@ struct MigrationExecutionOptions {
     bool continueOnError = true;
     bool splitTableConstraints = true;
     bool disableTriggersDuringDataLoad = true;
-    IdentifierCasePolicy identifierCasePolicy = IdentifierCasePolicy::TargetDefault;
+    IdentifierCasePolicy identifierCasePolicy = IdentifierCasePolicy::Preserve;
     bool caseSensitiveMatching = false;
     qint64 maxRowsPerSecond = 0;
     qint64 maxBytesPerSecond = 0;
@@ -180,16 +204,20 @@ struct MigrationErrorRecord {
 
 struct MigrationObjectResult {
     QString objectKey;
+    QString parentObjectKey;
     QString schema;
     QString objectName;
     QString targetName;
     MigrationObjectKind kind = MigrationObjectKind::Table;
-    QString status; // "success" / "warning" / "failed" / "skipped" / "resolved"
+    int stageOrder = 0;
+    QString status; // "success" / "warning" / "failed" / "skipped" / "resolved" / "pending" / "running" / "paused" / "cancelled"
     qint64 sourceRows = 0;
     qint64 migratedRows = 0;
     qint64 targetRows = 0;
     qint64 elapsedMs = 0;
     bool schemaApplied = false;
+    QString sourceDdl;
+    QString targetDdl;
     QString errorSummary;
 };
 

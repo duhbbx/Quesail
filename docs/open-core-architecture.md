@@ -6,13 +6,14 @@ Quesail adopts a **single private monorepo (`pro/` isolation) + public mirror & 
 
 All proprietary logic compiles behind hidden-visibility shared libraries exporting **only one C bootstrap function** each (`quesail_*_bootstrap`):
 
-| Library | Bootstrap Symbol | Capabilities & Commercial Enforcement |
+| Library | Bootstrap Symbol / Role | Capabilities & Commercial Enforcement |
 | :--- | :--- | :--- |
 | `quesail_doc_export` | `quesail_doc_export_bootstrap` | Renders A4 PDF and Word `.docx` reports. Automatically embeds a diagonal watermark when unlicensed **and** page count exceeds `max_free_pages` (100 pages for general documents/reports; 50 pages for migration assessment reports). |
 | `quesail_sql_engine` | `quesail_sql_engine_bootstrap` | Pure C++17 (zero Qt) wrapper over `quesail_sql_frontend` + `quesail_sql_optimizer`. Exposes JSON/text C ABI for script diagnostics, smart completion, SQL outline, formatting, and cross-dialect SQL conversion without exposing AST or semantic IR classes. |
 | `quesail_migration_pro` | `quesail_migration_pro_bootstrap` | Provides Ed25519 offline/online license management, pre-flight & live S5 migration metering (**>100 tables** returns `4001`; **>500 MB** returns `4002`), and commercial collaboration gating (`"collab"` returns `4000` when unlicensed). |
+| `pro/sql/*` & `quesail_migration_ir` | Proprietary compiler, IR & optimizer SDK | Houses all SQL grammar parsers, AST/IR, semantic analyzers, Calcite-style optimizer, SQL dialect converters, cross-database migration IR, grammar audit/probe scripts (`pro/scripts/`), and SQL compiler CLI/tests (`pro/tools/sql_cli/`, `pro/tests/sql/`) inside `pro/`. Compiled privately and shipped as prebuilt binaries in `PREBUILT` SDK archives. |
 
-Lexical highlighting, basic script statement splitting, database drivers, UI views, and pure C ABI headers remain in the open-source tree so `-DQUESAIL_PRO_MODE=OFF` and external `PREBUILT` builds work smoothly.
+Lightweight lexical highlighting (`src/sql/lexer.cpp`), basic script statement splitting (`src/sql/script.cpp`), database drivers, UI views, and pure C ABI headers remain in the open-source tree.
 
 ## 2. Host Attestation & Standalone Reuse Mitigation (`pro/common/host_guard.*`)
 

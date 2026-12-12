@@ -21,7 +21,7 @@ import tempfile
 
 def diagnostic_codes():
     """Resolve the CLI's numeric codes from the declared stable C++ enum."""
-    header=(Path(__file__).resolve().parents[1]/'include/quesail/sql/compiler/compiler.hpp').read_text()
+    header=(Path(__file__).resolve().parents[1]/'sql/include/quesail/sql/compiler/compiler.hpp').read_text()
     match=re.search(r'enum class DiagnosticCode\s*\{([^}]+)\}',header,re.S)
     if not match:raise ValueError('diagnostic enum not found')
     names=[part.strip() for part in match[1].split(',') if part.strip()]

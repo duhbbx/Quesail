@@ -151,6 +151,7 @@ private:
     void saveManualDdlEdit();
     void revertDdlEdit();
     void copyTargetDdl();
+    void copyPreviewDiagnosticBundle();
     void exportAllObjectsSql();
     void requestAiSuggestion(bool iterativeAutoRetry = false,
                              const QString &compileError = {},
@@ -196,6 +197,8 @@ private:
     void jumpToPendingFixForObject(const QString &schema, const QString &name);
     void jumpToSelectedReportObjectError(bool onlyIfFailed = false);
     void onReportObjectSelected();
+    void copyReportDiagnosticBundle();
+    void copyPendingDiagnosticBundle();
     void resolveSelectedReportWarning();
     void applyReportFilters();
     void exportMigrationPdfReport();
@@ -231,6 +234,9 @@ private:
     std::optional<quesail::ConnectionProfile> findProfile(const QString &profileId) const;
     std::optional<quesail::ConnectionProfile> authenticateProfile(const QString &profileId);
     QString currentProfileId(Side side) const;
+    QString buildDiagnosticCopyBundle(const QString &objectKey,
+                                      const quesail::MigrationObjectResult *res = nullptr,
+                                      const quesail::MigrationErrorRecord *err = nullptr) const;
     QString checkpointDirectory() const;
     quesail::MigrationTaskPlan buildTaskSnapshotFromUi() const;
 
@@ -330,6 +336,7 @@ private:
     ObjectPlanModel *objectModel_ = nullptr;
     QString activeTreeKindFilter_;
     QString activeTreeSchemaFilter_;
+    int activeTreeStageFilter_ = 0;
 
     quesail::ui::TextInput *tableWhereInput_ = nullptr;
     quesail::ui::TextInput *splitColumnInput_ = nullptr;
@@ -363,6 +370,7 @@ private:
     quesail::ui::Button *saveDdlEditButton_ = nullptr;
     quesail::ui::Button *revertDdlButton_ = nullptr;
     quesail::ui::Button *copyDdlButton_ = nullptr;
+    quesail::ui::Button *copyPreviewDiagnosticButton_ = nullptr;
     quesail::ui::Button *aiSuggestButton_ = nullptr;
     quesail::ui::Button *testCompileButton_ = nullptr;
     QTabWidget *previewRightTabs_ = nullptr;
@@ -465,6 +473,7 @@ private:
     SqlEditor *pendingSourceDdlView_ = nullptr;
     SqlEditor *pendingFixDdlEditor_ = nullptr;
     quesail::ui::Button *copyPendingSqlButton_ = nullptr;
+    quesail::ui::Button *copyPendingDiagnosticButton_ = nullptr;
     quesail::ui::Button *savePendingFixButton_ = nullptr;
     quesail::ui::Button *aiFixPendingButton_ = nullptr;
     quesail::ui::Button *retrySingleButton_ = nullptr;
@@ -491,6 +500,7 @@ private:
     ReportObjectModel *reportModel_ = nullptr;
     quesail::ui::Button *reportJumpErrorButton_ = nullptr;
     quesail::ui::Button *reportResolveWarningButton_ = nullptr;
+    quesail::ui::Button *copyReportDiagnosticButton_ = nullptr;
     quesail::ui::Button *exportReportPdfButton_ = nullptr;
     quesail::ui::Button *exportReportDocxButton_ = nullptr;
     quesail::ui::Button *exportReportCsvButton_ = nullptr;

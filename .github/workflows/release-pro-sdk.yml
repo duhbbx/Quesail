@@ -56,20 +56,24 @@ jobs:
             -DQUESAIL_PRO_MODE=LOCAL \
             -DQUESAIL_PRO_STRICT_HOST_SIGNATURE=ON \
             ${{ matrix.cmake_args }}
-          cmake --build build-pro --target quesail_doc_export quesail_sql_engine quesail_migration_pro --parallel
+          cmake --build build-pro --target \
+            quesail_doc_export quesail_sql_engine quesail_migration_pro \
+            quesail_sql_frontend quesail_sql_optimizer quesail_migration_ir --parallel
 
       - name: Strip and archive SDK binaries
         shell: bash
         run: |
           ver="${{ github.event.inputs.tag || github.ref_name }}"
           ver="${ver#pro-sdk-}"
-          mkdir -p dist-sdk
+          mkdir -p dist-sdk build-pro/pro_libs/lib build-pro/pro_libs/include
           if [[ "${{ runner.os }}" != "Windows" ]]; then
             for f in build-pro/pro_libs/*; do
-              strip -x "$f" || strip --strip-unneeded "$f" || true
+              [[ -f "$f" ]] && (strip -x "$f" || strip --strip-unneeded "$f" || true)
             done
           fi
           cp include/quesail/pro_abi/quesail_pro_abi.h build-pro/pro_libs/
+          cp -R pro/sql/include/* build-pro/pro_libs/include/
+          find build-pro/quesail_pro_build -maxdepth 4 \( -name '*quesail_sql_frontend.*' -o -name '*quesail_sql_optimizer.*' -o -name '*quesail_migration_ir.*' \) -exec cp {} build-pro/pro_libs/lib/ \;
           if [[ "${{ matrix.archive_ext }}" == "tar.gz" ]]; then
             tar -C build-pro/pro_libs -czf "dist-sdk/quesail-pro-sdk-${ver}-${{ matrix.sdk_platform }}.tar.gz" .
           else

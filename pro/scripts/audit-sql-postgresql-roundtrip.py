@@ -56,7 +56,7 @@ def main():
             expected='valid' if case['expect']=='accept' else 'semantic-error' if case.get('stage')=='semantic' else 'syntax-error'
             rows.append(dict(name=case['id'],path=str(source),sql=case['sql'],expected=expected,
                 authored=True,sql_sha256=hashlib.sha256(case['sql'].encode()).hexdigest()))
-    command=[args.python,'-I','-B',str(Path('scripts/sql-grammar/postgresql-native/probe.py').resolve())]
+    command=[args.python,'-I','-B',str(Path('pro/scripts/sql-grammar/postgresql-native/probe.py').resolve())]
     identity=json.loads(subprocess.run(command+['--version'],capture_output=True,text=True,check=True,timeout=10).stdout)
     reviews,ledger={},{}
     if args.reviews.is_file():

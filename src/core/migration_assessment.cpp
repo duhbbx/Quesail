@@ -609,6 +609,14 @@ QString migrationObjectKindKey(MigrationObjectKind kind) {
         return QStringLiteral("package");
     case MigrationObjectKind::DbLink:
         return QStringLiteral("dbLink");
+    case MigrationObjectKind::TableData:
+        return QStringLiteral("table_data");
+    case MigrationObjectKind::Index:
+        return QStringLiteral("index");
+    case MigrationObjectKind::Constraint:
+        return QStringLiteral("constraint");
+    case MigrationObjectKind::ForeignKey:
+        return QStringLiteral("foreign_key");
     }
     return QStringLiteral("table");
 }
@@ -635,6 +643,14 @@ QString migrationObjectKindLabel(MigrationObjectKind kind) {
         return QStringLiteral("包");
     case MigrationObjectKind::DbLink:
         return QStringLiteral("DBLink");
+    case MigrationObjectKind::TableData:
+        return QStringLiteral("表数据");
+    case MigrationObjectKind::Index:
+        return QStringLiteral("二级索引");
+    case MigrationObjectKind::Constraint:
+        return QStringLiteral("表约束");
+    case MigrationObjectKind::ForeignKey:
+        return QStringLiteral("外键约束");
     }
     return QStringLiteral("表");
 }
@@ -659,7 +675,86 @@ MigrationObjectKind migrationObjectKindFromKey(const QString &key) {
         return MigrationObjectKind::Package;
     if (k == QLatin1String("dblink") || k == QLatin1String("db_link"))
         return MigrationObjectKind::DbLink;
+    if (k == QLatin1String("tabledata") || k == QLatin1String("table_data"))
+        return MigrationObjectKind::TableData;
+    if (k == QLatin1String("index"))
+        return MigrationObjectKind::Index;
+    if (k == QLatin1String("constraint"))
+        return MigrationObjectKind::Constraint;
+    if (k == QLatin1String("foreignkey") || k == QLatin1String("foreign_key"))
+        return MigrationObjectKind::ForeignKey;
     return MigrationObjectKind::Table;
+}
+
+MigrationStage migrationStageForKind(MigrationObjectKind kind) {
+    switch (kind) {
+    case MigrationObjectKind::Sequence:
+    case MigrationObjectKind::Type:
+        return MigrationStage::SequencesAndTypes;
+    case MigrationObjectKind::Table:
+        return MigrationStage::TablesAndPrimaryKeys;
+    case MigrationObjectKind::TableData:
+        return MigrationStage::TableData;
+    case MigrationObjectKind::ForeignKey:
+    case MigrationObjectKind::Index:
+    case MigrationObjectKind::Constraint:
+        return MigrationStage::ForeignKeysAndIndexes;
+    case MigrationObjectKind::View:
+    case MigrationObjectKind::MaterializedView:
+        return MigrationStage::ViewsAndMaterialized;
+    case MigrationObjectKind::Function:
+    case MigrationObjectKind::Procedure:
+    case MigrationObjectKind::Package:
+        return MigrationStage::RoutinesAndPackages;
+    case MigrationObjectKind::Trigger:
+    case MigrationObjectKind::DbLink:
+        return MigrationStage::TriggersAndDbLinks;
+    }
+    return MigrationStage::TablesAndPrimaryKeys;
+}
+
+int migrationStageOrder(MigrationObjectKind kind) {
+    return static_cast<int>(migrationStageForKind(kind));
+}
+
+QString migrationStageLabel(MigrationStage stage) {
+    switch (stage) {
+    case MigrationStage::SequencesAndTypes:
+        return QStringLiteral("1. 序列与自定义类型");
+    case MigrationStage::TablesAndPrimaryKeys:
+        return QStringLiteral("2. 基础表结构与主键");
+    case MigrationStage::TableData:
+        return QStringLiteral("3. 表数据批量迁移");
+    case MigrationStage::ForeignKeysAndIndexes:
+        return QStringLiteral("4. 外键约束与二级索引");
+    case MigrationStage::ViewsAndMaterialized:
+        return QStringLiteral("5. 视图与物化视图");
+    case MigrationStage::RoutinesAndPackages:
+        return QStringLiteral("6. 函数、存储过程与程序包");
+    case MigrationStage::TriggersAndDbLinks:
+        return QStringLiteral("7. 触发器与 DBLink");
+    }
+    return QStringLiteral("2. 基础表结构与主键");
+}
+
+QString migrationStageShortLabel(MigrationStage stage) {
+    switch (stage) {
+    case MigrationStage::SequencesAndTypes:
+        return QStringLiteral("1. 序列与类型");
+    case MigrationStage::TablesAndPrimaryKeys:
+        return QStringLiteral("2. 基础表与主键");
+    case MigrationStage::TableData:
+        return QStringLiteral("3. 表数据迁移");
+    case MigrationStage::ForeignKeysAndIndexes:
+        return QStringLiteral("4. 外键与索引");
+    case MigrationStage::ViewsAndMaterialized:
+        return QStringLiteral("5. 视图与物化视图");
+    case MigrationStage::RoutinesAndPackages:
+        return QStringLiteral("6. 例程与程序包");
+    case MigrationStage::TriggersAndDbLinks:
+        return QStringLiteral("7. 触发器与链接");
+    }
+    return QStringLiteral("2. 基础表与主键");
 }
 
 bool isTargetSqlReservedWord(const QString &identifier, DatabaseKind targetKind) {
