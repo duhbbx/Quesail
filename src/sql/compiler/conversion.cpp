@@ -3032,6 +3032,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if (e.kind == ExprKind::SequenceValue) {
+        if (source == Dialect::SQLServer) {
+          if (source != target || targetLanguage.extension != SqlExtension::None)
+            issue(errors, e.origin, "SQL Server sequence allocation requires an explicit target migration policy");
+          else if (featureStatus(target, targetLanguage, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              "NEXT VALUE FOR requires SQL Server 2012 or later"});
+          else
+            mappedName(e.name, e.origin);
+          continue;
+        }
         if (source != target) {
           issue(errors, e.origin, "MariaDB sequence operations require equivalent target session and evaluation order");
           continue;

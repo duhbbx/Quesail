@@ -6091,6 +6091,8 @@ public:
     auto id = m.id;
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
+    if (activeProfile() == DialectProfile{Dialect::SQLServer})
+      validateSqlServerSequenceDefaults(m);
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
     inferModelTypes(m, {c.dialect, c.options.extension});
@@ -6406,6 +6408,34 @@ private:
     c.report(DiagnosticCode::InvalidQueryShape, origin, "undeclared SQL Server scalar variable: " + std::string(name));
     return {};
   }
+  void validateSqlServerSequenceDefaults(const ModelStatement &query) {
+    if (std::none_of(query.expressions.begin(), query.expressions.end(), [](const auto &value) {
+          return value.kind == ExprKind::SequenceValue;
+        })) return;
+
+    // Standalone defaults have a different allocation scope from projections,
+    // variable assignments and other statement expressions.
+    std::set<ExprId> defaults;
+    if (query.ddl && query.ddl->object == ObjectKind::Table) {
+      for (const auto &column : query.ddl->definitions)
+        defaults.insert(column.defaultValue);
+      for (const auto &action : query.ddl->actions)
+        if (action.column) defaults.insert(action.column->defaultValue);
+    }
+    for (ExprId id = 1; id < query.expressions.size(); ++id) {
+      checkStop(c);
+      const auto &value = query.expressions[id];
+      if (value.kind != ExprKind::SequenceValue) continue;
+      if (!defaults.count(id))
+        c.report(DiagnosticCode::UnsupportedSyntax, value.origin,
+                 "this SQL Server sequence expression requires a statement-level allocation model");
+      else if (value.name.size() == 3 && !names.database.empty() &&
+               !columnEquals(value.name.front(), names.database))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "a column default must reference a SQL Server sequence in the same database");
+    }
+  }
+
   void validateOracleSequenceUse(const ModelStatement &query, bool allowProjection) {
     if (std::none_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
           return expression.kind == ExprKind::OracleSequenceValue;

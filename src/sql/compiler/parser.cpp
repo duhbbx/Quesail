@@ -1421,6 +1421,8 @@ ExprId Parser::primary() {
       fail("separated native-function names require IGNORE_SPACE or generic routine binding",DiagnosticCode::UnsupportedSyntax);
   }
   if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None) {
+    if (at("NEXT") && at("VALUE", 1) && at("FOR", 2))
+      return sqlServerSequenceValue();
     const auto partitionSymbol = [&](std::size_t offset) {
       const auto &symbol = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
       return symbol.kind == TokenKind::Symbol && asciiUpper(symbol.value) == "$PARTITION";

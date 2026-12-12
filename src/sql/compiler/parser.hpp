@@ -990,6 +990,7 @@ private:
   Statement sqlServerPartitionDdl();
   void sqlServerTablePlacement(DdlSyntax &);
   ExprId sqlServerPartitionValue();
+  ExprId sqlServerSequenceValue();
   bool mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &);
   Statement mySqlInnoDbTablespace();
   void dropDdl(DdlSyntax &);

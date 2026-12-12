@@ -980,4 +980,19 @@ int SQLServerParser::precedence(std::string_view op) const {
     return 81;
   return Parser::precedence(op);
 }
+ExprId Parser::sqlServerSequenceValue() {
+  if (featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+    fail("NEXT VALUE FOR requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+  const auto begin = take().range.begin;
+  expect("VALUE");
+  expect("FOR");
+  auto sequence = referencedName(NameCompletionKind::Sequence);
+  if (sequence.size() > 3)
+    fail("NEXT VALUE FOR allows at most a database and schema qualifier");
+  if (at("OVER"))
+    fail("ordered NEXT VALUE FOR requires a sequence ordering model", DiagnosticCode::UnsupportedSyntax);
+  return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
+               std::move(sequence), {}});
+}
+
 } // namespace quesail::sql::compiler

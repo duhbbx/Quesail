@@ -1022,6 +1022,14 @@ class Printer {
         }
         break;
       case ExprKind::SequenceValue: {
+        if (mssql() && program.sourceDialect == dialect && program.sourceExtension == SqlExtension::None) {
+          if (e.value != "NEXT VALUE FOR" || e.name.empty() || e.name.size() > 3 ||
+              !e.operands.empty() || e.window)
+            fail("invalid SQL Server sequence value", DiagnosticCode::InvalidQueryShape);
+          put("NEXT VALUE FOR ");
+          name(e.name);
+          break;
+        }
         if (dialect != Dialect::MariaDB || program.sourceDialect != dialect || e.name.empty() || e.name.size() > 2)
           fail("sequence evaluation requires native MariaDB statement and session semantics");
         const bool keyword = e.value == "NEXT VALUE FOR" || e.value == "PREVIOUS VALUE FOR";
