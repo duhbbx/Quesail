@@ -1539,6 +1539,8 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     updateSql();
 }
 quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (profile.driver == K::Dameng)
+        d.damengVarcharUnit = damengVarcharUnit_;
     if (profile.driver==K::Ignite3 && !d.exists && options.contains("ignite3Zone")) {
         d.node.tableProperties["ignite3Zone"]=options.value("ignite3Zone")->text().trimmed();
         d.node.tableProperties["ignite3StorageProfile"]=options.value("ignite3StorageProfile")->text().trimmed();
@@ -1717,6 +1719,17 @@ void TablePane::updateDraftTriggerContext(const quesail::TableDefinition& draft)
         metadata->objects << table;
     }
     triggerSql->setMetadataSnapshot(metadata);
+}
+
+void TablePane::setDamengVarcharUnit(const QString &unit) {
+    const QString upper = unit.trimmed().toUpper();
+    const QString normalized = (upper == QLatin1String("CHAR") || upper == QLatin1String("BYTE"))
+        ? upper : QStringLiteral("auto");
+    if (damengVarcharUnit_ == normalized)
+        return;
+    damengVarcharUnit_ = normalized;
+    if (profile.driver == quesail::DatabaseKind::Dameng && loaded)
+        updateSql();
 }
 
 void TablePane::updateSql() {

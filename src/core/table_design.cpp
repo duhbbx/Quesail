@@ -106,12 +106,15 @@ void validate(const TableColumn& c,K k) {
     }
     if(depth)fail("默认值括号不匹配");
 }
-QString columnSql(const TableColumn& c,K k,bool attributes=true) {
+QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& damengVarcharUnit={}) {
     static const QRegularExpression invalidLength(R"(^\s*(?:CHAR|VARCHAR|NCHAR|NVARCHAR|VARCHAR2|NVARCHAR2|BINARY|VARBINARY)\s*\(\s*(?:[0-9]+|MAX)\s*,)",
                                                   QRegularExpression::CaseInsensitiveOption);
     if (invalidLength.match(c.type).hasMatch())
         fail(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。").arg(c.name));
-    auto out=tableDdlIdentifier(c.name,k)+" "+c.type.trimmed();
+    const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
+        ? applyDamengVarcharUnitPreference(c.type.trimmed(), damengVarcharUnit)
+        : c.type.trimmed();
+    auto out=tableDdlIdentifier(c.name,k)+" "+effectiveType;
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
     if(k==K::SQLite && c.autoIncrement){if(c.type.compare("INTEGER",Qt::CaseInsensitive)!=0 || !c.primaryKey)fail("SQLite 自增字段必须为 INTEGER 主键");out+=" PRIMARY KEY AUTOINCREMENT";}
@@ -553,6 +556,28 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
         auto table = readJdbcTable(db, target, cancel);
+        if (p.driver == K::Dameng && node.kind == "table") {
+            const auto dmCols = db.executeBound(
+                "SELECT column_name, data_type, char_used, char_length, data_length "
+                "FROM SYS.ALL_TAB_COLUMNS WHERE owner=? AND table_name=?",
+                {target.schema, target.object}, {2048, 2 * 1024 * 1024, 8192}, cancel);
+            if (!dmCols.cancelled && dmCols.error.isEmpty()) {
+                struct DamengColMeta { QString charUsed; int charLen = 0, byteLen = 0; };
+                QHash<QString, DamengColMeta> byCol;
+                for (const auto &row : dmCols.rows) {
+                    byCol.insert(row.value(0).toString(),
+                        {row.value(2).toString(), row.value(3).toInt(), row.value(4).toInt()});
+                }
+                for (auto &column : table.columns) {
+                    const auto found = byCol.constFind(column.name);
+                    if (found != byCol.cend()) {
+                        column.type = normalizeDamengCharacterType(
+                            column.type, found->charUsed, found->charLen, found->byteLen,
+                            QStringLiteral("auto"));
+                    }
+                }
+            }
+        }
         if (p.driver == K::YashanDb && node.kind == "table") {
             const auto identities = db.executeBound("SELECT column_name,generation_type FROM SYS.ALL_TAB_IDENTITY_COLS "
                 "WHERE owner=? AND table_name=? ORDER BY column_name", {target.schema,target.object},
@@ -737,7 +762,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
     if (p.driver == K::GoldenDb) validateGoldenDbTableDesign({},after);
     int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
-    QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
+    QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver,true,after.damengVarcharUnit);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=tableDdlIdentifier(key,p.driver);
     const bool argoRowKey=p.driver==K::ArgoDb && (after.engine.isEmpty() || after.engine=="HOLODESK");
     if(!keys.isEmpty() && !inlineKey && !argoRowKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+tableDdlIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")"+
@@ -971,6 +996,53 @@ TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,
     }
     return result;
 }
+
+QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit) {
+    const QString pref = preferredUnit.trimmed().toUpper();
+    if (pref != QLatin1String("CHAR") && pref != QLatin1String("BYTE"))
+        return columnType;
+    static const QRegularExpression bareCharType(
+        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*\(\s*(\d+)\s*\)\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = bareCharType.match(columnType);
+    if (!m.hasMatch())
+        return columnType;
+    return QStringLiteral("%1(%2 %3)").arg(m.captured(1).toUpper(), m.captured(2), pref);
+}
+
+QString normalizeDamengCharacterType(const QString &rawType, const QString &charUsed,
+                                     int charLength, int byteLength,
+                                     const QString &preferredUnit) {
+    static const QRegularExpression damengCharRe(
+        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*(?:\(\s*(\d+)\s*(CHAR|BYTE)?\s*\))?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = damengCharRe.match(rawType);
+    if (!m.hasMatch())
+        return rawType;
+    const QString base = m.captured(1).toUpper();
+    const QString existingLen = m.captured(2);
+    const QString existingUnit = m.captured(3).toUpper();
+    const QString cu = charUsed.trimmed().toUpper();
+    const QString pref = preferredUnit.trimmed().toUpper();
+    if (cu == QLatin1String("C") && charLength > 0)
+        return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
+    if (cu == QLatin1String("B") && byteLength > 0) {
+        if (pref == QLatin1String("CHAR") && charLength > 0)
+            return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
+        return QStringLiteral("%1(%2 BYTE)").arg(base).arg(byteLength);
+    }
+    if (!existingLen.isEmpty() && !existingUnit.isEmpty())
+        return QStringLiteral("%1(%2 %3)").arg(base, existingLen, existingUnit);
+    return applyDamengVarcharUnitPreference(rawType, pref);
+}
+
+bool isValidOracleRowId(const QString &rowId) {
+    if (rowId.isEmpty() || rowId.size() > 64)
+        return false;
+    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9+/=]+$"));
+    return pattern.match(rowId).hasMatch();
+}
+
 }
 
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
@@ -1659,7 +1731,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(k==K::Dameng && old.autoIncrement!=now->autoIncrement)
                 fail("请通过 SQL 修改达梦已有字段的自增方式");
             QStringList changes;
-            if(old.type!=now->type)changes<<now->type;
+            if(old.type!=now->type)
+                changes << (k == K::Dameng ? applyDamengVarcharUnitPreference(now->type, after.damengVarcharUnit) : now->type);
             const bool removeDefault = k==K::Dameng && !old.defaultExpression.isEmpty() && now->defaultExpression.isEmpty();
             if(removeDefault)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" DROP DEFAULT";
             else if(old.defaultExpression!=now->defaultExpression)changes<<"DEFAULT "+(now->defaultExpression.isEmpty()?QString("NULL"):now->defaultExpression);
@@ -1696,7 +1769,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if (!c.defaultExpression.isEmpty())
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+tableDdlIdentifier(c.name,k)+" SET DEFAULT "+c.defaultExpression;
         }
-        else statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
+        else statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false,after.damengVarcharUnit)+(usesOracleSql(k)?")":"");
     }
     if (cockroachImplicitKey) {
         const auto keyName=tableDdlIdentifier(before.primaryKeyName,k);
@@ -1720,8 +1793,12 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         else if (oceanBaseReplaceKey)
             statements << "ALTER TABLE " + table + " MODIFY PRIMARY KEY (" + keys.join(", ") + ")";
         else {
-            const auto keyName = k==K::TiDB || (k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName)) ?
-                QString{} : before.primaryKeyName;
+            static const QRegularExpression oracleSysConstraint(QStringLiteral("^SYS_C\\d+$"),
+                                                                QRegularExpression::CaseInsensitiveOption);
+            const bool dropSysName = k == K::TiDB ||
+                (k == K::Dameng && design::damengSystemConstraintName(before.primaryKeyName)) ||
+                (usesOracleSql(k) && oracleSysConstraint.match(before.primaryKeyName).hasMatch());
+            const auto keyName = dropSysName ? QString{} : before.primaryKeyName;
             auto& targetStatements = tiDbReplacePrimary ? afterPrimaryChange : statements;
             targetStatements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+tableDdlIdentifier(keyName,k)+" ")+
                 (k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")" +
@@ -2183,4 +2260,51 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     }
     return result;
 }
+
+QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit) {
+    const QString pref = preferredUnit.trimmed().toUpper();
+    if (pref != QLatin1String("CHAR") && pref != QLatin1String("BYTE"))
+        return columnType;
+    static const QRegularExpression bareCharType(
+        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*\(\s*(\d+)\s*\)\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = bareCharType.match(columnType);
+    if (!m.hasMatch())
+        return columnType;
+    return QStringLiteral("%1(%2 %3)").arg(m.captured(1).toUpper(), m.captured(2), pref);
+}
+
+QString normalizeDamengCharacterType(const QString &rawType, const QString &charUsed,
+                                     int charLength, int byteLength,
+                                     const QString &preferredUnit) {
+    static const QRegularExpression damengCharRe(
+        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*(?:\(\s*(\d+)\s*(CHAR|BYTE)?\s*\))?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = damengCharRe.match(rawType);
+    if (!m.hasMatch())
+        return rawType;
+    const QString base = m.captured(1).toUpper();
+    const QString existingLen = m.captured(2);
+    const QString existingUnit = m.captured(3).toUpper();
+    const QString cu = charUsed.trimmed().toUpper();
+    const QString pref = preferredUnit.trimmed().toUpper();
+    if (cu == QLatin1String("C") && charLength > 0)
+        return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
+    if (cu == QLatin1String("B") && byteLength > 0) {
+        if (pref == QLatin1String("CHAR") && charLength > 0)
+            return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
+        return QStringLiteral("%1(%2 BYTE)").arg(base).arg(byteLength);
+    }
+    if (!existingLen.isEmpty() && !existingUnit.isEmpty())
+        return QStringLiteral("%1(%2 %3)").arg(base, existingLen, existingUnit);
+    return applyDamengVarcharUnitPreference(rawType, pref);
+}
+
+bool isValidOracleRowId(const QString &rowId) {
+    if (rowId.isEmpty() || rowId.size() > 64)
+        return false;
+    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9+/=]+$"));
+    return pattern.match(rowId).hasMatch();
+}
+
 }

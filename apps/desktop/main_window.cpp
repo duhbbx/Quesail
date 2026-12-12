@@ -1813,6 +1813,7 @@ TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile
                                        const quesail::CatalogNode &node,
                                        bool existing) {
     auto *pane = new TablePane(profile, node, existing);
+    pane->setDamengVarcharUnit(preferences_.damengVarcharUnit);
     if (profile.driver==quesail::DatabaseKind::Dameng && !existing) {
         QStringList schemas;
         for (const auto &scope : navigation_->namespaces(profile.id))
@@ -3274,6 +3275,9 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
     }
         applyEditorSettings();
+        for (int i = 0; i < tabs_->count(); ++i)
+            if (auto *tbl = dynamic_cast<TablePane *>(tabs_->widget(i)))
+                tbl->setDamengVarcharUnit(preferences_.damengVarcharUnit);
         metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
         status_->setText("设置已保存。");
     }

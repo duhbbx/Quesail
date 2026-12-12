@@ -59,6 +59,7 @@ public:
     using ReferenceLoader = std::function<void(QObject*, const quesail::CatalogNode&, ReferenceChoices)>;
     void setReferenceLoader(ReferenceLoader loader) { referenceLoader_ = std::move(loader); }
     void setSchemaChoices(const QStringList &);
+    void setDamengVarcharUnit(const QString &unit);
     void focusName();
     void commitEditor();
     explicit TablePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -92,6 +93,7 @@ private:
     void setFeedback(const QString&, Feedback = Feedback::Info);
     quesail::ConnectionProfile profile;
     quesail::TableDefinition baseline;
+    QString damengVarcharUnit_ = QStringLiteral("auto");
     quesail::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     quesail::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
     quesail::ui::ContextSelect *snowflakeTableType_ = nullptr;

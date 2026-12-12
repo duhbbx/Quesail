@@ -523,6 +523,11 @@ QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVec
             fail("缺少可核对的 InterSystems RowID。");
         return "%ID = "+bind(args,rowId,k);
     }
+    if (k == K::Oracle && primaryKeyColumns(d).isEmpty()) {
+        if (!isValidOracleRowId(rowId))
+            fail("缺少可核对的 Oracle ROWID。");
+        return "ROWID = CHARTOROWID(" + bind(args, rowId, k) + ")";
+    }
     if (k==K::Phoenix) return phoenixKeyPredicate(d, original);
     if(original.size()!=d.columns.size())fail("原始行不完整");QStringList clauses;
     for(auto index:primaryKeyColumns(d)){if(isNull(original[index]))fail("主键含 NULL，无法唯一定位记录");clauses<<quoteIdentifier(d.columns[index].name,k)+" = "+bindColumn(args,original[index],k,d.columns[index]);}
@@ -2697,6 +2702,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 return field.name.compare(interSystemsIdAlias,Qt::CaseInsensitive)==0;
             })) interSystemsIdAlias+='_';
         }
+        const bool oracleRowId = k == K::Oracle && keys.isEmpty() &&
+            request.node.kind == "table" && !p.readOnly && cached.editRestriction.isEmpty() && !p.http.enabled;
+        QString oracleRowIdAlias;
+        if (oracleRowId) {
+            oracleRowIdAlias = "__QUESAIL_ROWID";
+            while (std::any_of(out.schema.columns.cbegin(), out.schema.columns.cend(), [&](const auto& field) {
+                return field.name.compare(oracleRowIdAlias, Qt::CaseInsensitive) == 0;
+            })) oracleRowIdAlias += '_';
+            select << "ROWIDTOCHAR(ROWID) AS " + quoteIdentifier(oracleRowIdAlias, k);
+        }
         if (!trinoVersion.isEmpty() || prestoDelete) select<<quoteIdentifier("$path",k);
         if (hiveVersioned) select<<hiveRowIdentitySql();
         if (sparkVersioned) select<<sparkRowIdentitySql();
@@ -2785,6 +2800,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (k==K::KwDb && kwdbTimeSeries(out.schema.node) && order.isEmpty()) order << columns.front() + " ASC";
         if (isStreamingSql(k) && order.isEmpty())
             for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
+        if (oracleRowId && order.isEmpty())
+            order << (request.descending ? QStringLiteral("ROWID DESC") : QStringLiteral("ROWID ASC"));
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
@@ -2863,7 +2880,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
-        if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete || interSystemsRowId){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
+        if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete || interSystemsRowId || oracleRowId){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
         if (k==K::Materialize) {
             out.canInsertSingleRow=canEditMaterializeRows(p,out.schema);
@@ -2893,7 +2910,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
-            request.node.kind == "table" && (warehouseVersioned || interSystemsRowId || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
+            request.node.kind == "table" && (warehouseVersioned || interSystemsRowId || oracleRowId || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
         if (k==K::PrestoSql && !prestoDdl.isEmpty()) {
             out.schema.node.tableProperties["prestoDataDdl"]=prestoDdl;
             const auto safeDelete=prestoDelete && !out.result.truncated && !out.result.cellTruncated;
@@ -2944,7 +2961,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
         else if (p.readOnly) out.readOnlyReason = "只读连接";
         else if (request.node.kind != "table") out.readOnlyReason = "视图仅供查看";
-        else if (keys.isEmpty() && !warehouseVersioned && !interSystemsRowId) {
+        else if (keys.isEmpty() && !warehouseVersioned && !interSystemsRowId && !oracleRowId) {
             out.canInsertSingleRow = (k==K::KwDb || isInterSystems(k)) && !out.schema.node.key.isEmpty();
             out.readOnlyReason = out.canInsertSingleRow ? "可以新增记录。修改或删除已有记录需要可见主键。" :
                 "未找到主键，数据只读";
@@ -2961,6 +2978,17 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 if (id.isEmpty() || identities.contains(id)) {
                     out.editable=false;
                     out.readOnlyReason="RowID 缺失或重复，当前页仅供查看。";
+                    break;
+                }
+                identities.insert(id);
+            }
+        }
+        if (oracleRowId) {
+            QSet<QString> identities;
+            for (const auto& id : out.versions) {
+                if (!isValidOracleRowId(id) || identities.contains(id)) {
+                    out.editable = false;
+                    out.readOnlyReason = "Oracle ROWID 缺失或不可用于唯一行定位，当前页仅供查看。";
                     break;
                 }
                 identities.insert(id);
@@ -3158,8 +3186,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             std::all_of(changes.cbegin(),changes.cend(),[](const auto& change) {
                 return change.state==DataRowState::Inserted || change.state==DataRowState::Clean || !change.version.isEmpty();
             });
+        const bool oracleRowId = p.driver == K::Oracle && primaryKeyColumns(schema).isEmpty() &&
+            std::all_of(changes.cbegin(), changes.cend(), [](const auto& change) {
+                return change.state == DataRowState::Inserted || change.state == DataRowState::Clean ||
+                       isValidOracleRowId(change.version);
+            });
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" ||
-           (primaryKeyColumns(schema).isEmpty() && !appendWithoutKey && !interSystemsRowId)) fail("当前表不允许数据写入");
+           (primaryKeyColumns(schema).isEmpty() && !appendWithoutKey && !interSystemsRowId && !oracleRowId)) fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,schema.node) : p;
         if (usesInformixObjectCatalog(p.driver) && !std::all_of(schema.columns.cbegin(),schema.columns.cend(),informixScalarColumn))
