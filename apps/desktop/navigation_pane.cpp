@@ -2002,10 +2002,12 @@ void NavigationPane::prefetchNextCounts() {
 
         QVector<QPersistentModelIndex> targets;
         QVector<quesail::CatalogNode> folders;
-        for (int i = 0; i < parent->childCount(); ++i) {
+        constexpr int maxPrefetchBatch = 16;
+        for (int i = 0; i < parent->childCount() && folders.size() < maxPrefetchBatch; ++i) {
             auto *child = parent->child(i);
             const auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
             if (child->isHidden() || child->isExpanded() || child->data(0, LoadedRole).toBool() ||
+                !child->data(0, PrefetchedCountRole).isNull() ||
                 !isCountableCatalogFolder(node.kind))
                 continue;
             folders << node;

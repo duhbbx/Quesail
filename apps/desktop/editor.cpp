@@ -563,7 +563,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this,
-          &SqlEditor::updateEditorSelections);
+          &SqlEditor::scheduleEditorSelections);
   diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
@@ -1169,7 +1169,8 @@ void SqlEditor::scheduleEditorSelections() {
   if (selectionUpdatePending_)
     return;
   selectionUpdatePending_ = true;
-  QTimer::singleShot(0, this, [this] {
+  const int delayMs = (largeDocument_ || document()->characterCount() > 65536) ? 40 : 0;
+  QTimer::singleShot(delayMs, this, [this] {
     selectionUpdatePending_ = false;
     updateEditorSelections();
   });

@@ -42,6 +42,8 @@ public:
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
     void rebuildView();
+    void rebuildColumnCache();
+    bool isDarkPalette() const;
     quesail::QueryResult result_;
     std::optional<Filter> filter_;
     QString whereFilter_;
@@ -49,5 +51,9 @@ private:
     QVector<SortColumn> sort_;
     QVector<int> displayRows_;
     QHash<QString, ColumnDisplayFormat> columnFormats_;
+    QVector<ColumnDisplayFormat> indexedColumnFormats_;
+    QVector<bool> columnTypeIsTemporal_;
+    mutable qint64 cachedPaletteKey_ = -1;
+    mutable bool cachedDark_ = false;
     bool typeColorCoding_ = true;
 };

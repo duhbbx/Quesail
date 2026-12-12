@@ -4,7 +4,6 @@
 #include <QDate>
 #include <QDateTime>
 #include <QPalette>
-#include <QRegularExpression>
 #include <QTime>
 #include <algorithm>
 #include <cmath>
@@ -130,19 +129,57 @@ std::optional<QString> formatUnixTimestamp(const QVariant& value, ResultModel::C
     return QDateTime::fromMSecsSinceEpoch(raw).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
 }
 
-bool looksLikeTemporalValue(const QVariant& value, const QString& columnType) {
+bool looksLikeIsoDatePrefix(QStringView sv) {
+    if (sv.size() < 10)
+        return false;
+    const auto isDig = [](QChar c) { return c >= QLatin1Char('0') && c <= QLatin1Char('9'); };
+    if (!isDig(sv[0]) || !isDig(sv[1]) || !isDig(sv[2]) || !isDig(sv[3]) ||
+        sv[4] != QLatin1Char('-') ||
+        !isDig(sv[5]) || !isDig(sv[6]) ||
+        sv[7] != QLatin1Char('-') ||
+        !isDig(sv[8]) || !isDig(sv[9]))
+        return false;
+    if (sv.size() == 10)
+        return true;
+    const QChar sep = sv[10];
+    return sep == QLatin1Char(' ') || sep == QLatin1Char('T');
+}
+
+bool looksLikeTemporalValue(const QVariant& value, bool columnIsTemporal) {
+    if (columnIsTemporal)
+        return true;
     const auto t = value.userType();
     if (t == QMetaType::QDate || t == QMetaType::QTime || t == QMetaType::QDateTime)
         return true;
-    if (t == QMetaType::QString) {
-        static const QRegularExpression isoDate(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}:\\d{2}.*)?$"));
-        if (isoDate.match(value.toString().trimmed()).hasMatch())
-            return true;
-    }
-    const auto upperType = columnType.toUpper();
-    return upperType.contains(QLatin1String("DATE")) || upperType.contains(QLatin1String("TIME"));
+    if (t == QMetaType::QString)
+        return looksLikeIsoDatePrefix(value.toString().trimmed());
+    return false;
 }
 } // namespace
+
+bool ResultModel::isDarkPalette() const {
+    if (!QApplication::instance())
+        return false;
+    const auto &pal = QApplication::palette();
+    const qint64 key = pal.cacheKey();
+    if (key != cachedPaletteKey_) {
+        cachedPaletteKey_ = key;
+        cachedDark_ = pal.color(QPalette::Window).lightness() < 128;
+    }
+    return cachedDark_;
+}
+
+void ResultModel::rebuildColumnCache() {
+    const int cols = result_.columns.size();
+    indexedColumnFormats_.resize(cols);
+    columnTypeIsTemporal_.resize(cols);
+    for (int c = 0; c < cols; ++c) {
+        indexedColumnFormats_[c] = columnFormats_.value(result_.columns.at(c), ColumnDisplayFormat::Default);
+        const QString colType = result_.columnTypes.value(c);
+        columnTypeIsTemporal_[c] = colType.contains(QLatin1String("DATE"), Qt::CaseInsensitive) ||
+                                   colType.contains(QLatin1String("TIME"), Qt::CaseInsensitive);
+    }
+}
 
 QVariant ResultModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() >= rowCount() || index.column() >= columnCount()) return {};
@@ -150,10 +187,10 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     const auto value = result_.rows[row].value(index.column());
     if(role==Qt::UserRole)return value;
     const bool null = !value.isValid() || value.isNull();
-    const auto fmt = columnFormat(index.column());
+    const auto fmt = indexedColumnFormats_.value(index.column(), ColumnDisplayFormat::Default);
     const auto tsText = formatUnixTimestamp(value, fmt);
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
-        if (null) return QString("NULL");
+        if (null) return QStringLiteral("NULL");
         if (tsText) {
             if (role == Qt::ToolTipRole)
                 return *tsText + QStringLiteral("\n原始值: ") + value.toString();
@@ -165,19 +202,23 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         return text.size() > max ? text.left(max) + "…" : text;
     }
     if (role == Qt::ForegroundRole) {
-        const bool dark = QApplication::instance() &&
-            QApplication::palette().color(QPalette::Window).lightness() < 128;
-        if (null) return QColor(dark ? "#8b9bb0" : "#8291a1");
+        static const QColor lightNull("#8291a1"), darkNull("#8b9bb0");
+        static const QColor lightTemporal("#1f6e43"), darkTemporal("#7ee2a8");
+        static const QColor lightBool("#6d28d9"), darkBool("#c4b5fd");
+        static const QColor lightBlob("#8a5a18"), darkBlob("#f5c26b");
+        static const QColor lightNum("#0f5c7a"), darkNum("#67c6e3");
+        const bool dark = isDarkPalette();
+        if (null) return dark ? darkNull : lightNull;
         if (!typeColorCoding_) return {};
-        if (tsText || looksLikeTemporalValue(value, result_.columnTypes.value(index.column())))
-            return QColor(dark ? "#7ee2a8" : "#1f6e43");
+        if (tsText || looksLikeTemporalValue(value, columnTypeIsTemporal_.value(index.column(), false)))
+            return dark ? darkTemporal : lightTemporal;
         const auto type = value.userType();
         if (type == QMetaType::Bool)
-            return QColor(dark ? "#c4b5fd" : "#6d28d9");
+            return dark ? darkBool : lightBool;
         if (type == QMetaType::QByteArray)
-            return QColor(dark ? "#f5c26b" : "#8a5a18");
+            return dark ? darkBlob : lightBlob;
         if (number(value))
-            return QColor(dark ? "#67c6e3" : "#0f5c7a");
+            return dark ? darkNum : lightNum;
         return {};
     }
     if (role == Qt::TextAlignmentRole) {
@@ -202,6 +243,7 @@ void ResultModel::setResult(quesail::QueryResult result) {
     whereRows_.clear();
     sort_.clear();
     displayRows_.clear();
+    rebuildColumnCache();
     endResetModel();
 }
 
@@ -214,6 +256,7 @@ void ResultModel::setResultPreservingView(quesail::QueryResult result) {
     result_ = std::move(result);
     whereFilter_.clear();
     whereRows_.clear();
+    rebuildColumnCache();
     rebuildView();
     endResetModel();
 }
@@ -226,6 +269,8 @@ void ResultModel::setColumnFormat(int column, ColumnDisplayFormat format) {
         columnFormats_.remove(name);
     else
         columnFormats_.insert(name, format);
+    if (column < indexedColumnFormats_.size())
+        indexedColumnFormats_[column] = format;
     if (rowCount() > 0)
         emit dataChanged(index(0, column), index(rowCount() - 1, column),
                          {Qt::DisplayRole, Qt::ToolTipRole, Qt::ForegroundRole, Qt::TextAlignmentRole});
@@ -234,7 +279,7 @@ void ResultModel::setColumnFormat(int column, ColumnDisplayFormat format) {
 ResultModel::ColumnDisplayFormat ResultModel::columnFormat(int column) const {
     if (column < 0 || column >= result_.columns.size())
         return ColumnDisplayFormat::Default;
-    return columnFormats_.value(result_.columns.at(column), ColumnDisplayFormat::Default);
+    return indexedColumnFormats_.value(column, ColumnDisplayFormat::Default);
 }
 
 void ResultModel::setTypeColorCodingEnabled(bool enabled) {
@@ -341,6 +386,7 @@ void ResultModel::finishPreview(const quesail::QueryResult &result) {
         result_ = result;
         whereFilter_.clear();
         whereRows_.clear();
+        rebuildColumnCache();
         rebuildView();
         endResetModel();
         return;
@@ -348,6 +394,7 @@ void ResultModel::finishPreview(const quesail::QueryResult &result) {
     if (oldCount < result.rows.size())
         beginInsertRows({}, oldCount, int(result.rows.size()) - 1);
     result_ = result;
+    rebuildColumnCache();
     if (oldCount < result.rows.size())
         endInsertRows();
 }
