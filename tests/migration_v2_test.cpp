@@ -18,6 +18,7 @@
 #include <QAbstractItemModel>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
@@ -2648,6 +2649,233 @@ private slots:
         (void)quesail::renderSequenceIr(tinySeqIr, quesail::DatabaseKind::Dameng, tinyNotes, tinyStatus);
         QCOMPARE(tinyStatus, quesail::DdlConversionStatus::Warning);
         QVERIFY(!tinyNotes.isEmpty());
+    }
+
+    void sevenStageSplitOrderAndDefaultPreserveCase() {
+        // 1. Default identifierCasePolicy is Preserve across both task plan and execution options.
+        const quesail::MigrationTaskPlan defaultPlan;
+        const quesail::MigrationExecutionOptions defaultOpts;
+        QCOMPARE(defaultPlan.identifierCasePolicy, quesail::IdentifierCasePolicy::Preserve);
+        QCOMPARE(defaultOpts.identifierCasePolicy, quesail::IdentifierCasePolicy::Preserve);
+
+        // 2. Verify 7-stage dependency ordering mapping for every object kind.
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Sequence), 1);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Type), 1);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Table), 2);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::TableData), 3);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Index), 4);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Constraint), 4);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::ForeignKey), 4);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::View), 5);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::MaterializedView), 5);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Function), 6);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Procedure), 6);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Package), 6);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::Trigger), 7);
+        QCOMPARE(quesail::migrationStageOrder(quesail::MigrationObjectKind::DbLink), 7);
+
+        // 3. End-to-end 7-stage SQLite migration with mixed-case table, index, view, trigger, and broken view.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("stage7-src"), QStringLiteral("Stage7Src"), dir.filePath(QStringLiteral("s7_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("stage7-dst"), QStringLiteral("Stage7Dst"), dir.filePath(QStringLiteral("s7_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral(
+                "CREATE TABLE OrderItems (ItemId INTEGER PRIMARY KEY, OrderId INTEGER NOT NULL, Note TEXT)"));
+            execDef(*sDb, QStringLiteral("CREATE TABLE AuditLog (Id INTEGER PRIMARY KEY, ItemId INTEGER)"));
+            execDef(*sDb, QStringLiteral("CREATE INDEX idx_OrderItems_OrderId ON OrderItems(OrderId)"));
+            execDef(*sDb, QStringLiteral("CREATE VIEW v_OrderItems AS SELECT ItemId, OrderId FROM OrderItems"));
+            execDef(*sDb, QStringLiteral("CREATE VIEW v_BrokenView AS SELECT ItemId FROM OrderItems"));
+            execDef(*sDb, QStringLiteral(
+                "CREATE TRIGGER trg_OrderItems_Audit AFTER INSERT ON OrderItems "
+                "BEGIN INSERT INTO AuditLog(ItemId) VALUES (NEW.ItemId); END"));
+            execSql(*sDb, QStringLiteral("INSERT INTO OrderItems VALUES (1, 100, 'ok'), (2, 101, 'ok2')"));
+        }
+
+        quesail::MigrationTaskPlan plan = quesail::planMigrationTask(
+            srcProfile, {QStringLiteral("main")}, dstProfile, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        QCOMPARE(plan.identifierCasePolicy, quesail::IdentifierCasePolicy::Preserve);
+
+        bool foundIdxSub = false;
+        bool brokeView = false;
+        for (auto &obj : plan.objects) {
+            if (obj.kind == quesail::MigrationObjectKind::Table && obj.name == QStringLiteral("OrderItems")) {
+                QCOMPARE(obj.targetName, QStringLiteral("OrderItems"));
+                for (const auto &sub : obj.subObjects) {
+                    if (sub.kind == quesail::MigrationObjectKind::Index &&
+                        sub.name.contains(QStringLiteral("idx_OrderItems_OrderId"), Qt::CaseInsensitive)) {
+                        foundIdxSub = true;
+                    }
+                }
+            }
+            if (obj.kind == quesail::MigrationObjectKind::View && obj.name == QStringLiteral("v_BrokenView")) {
+                obj.manuallyEdited = true;
+                obj.editedDdl = QStringLiteral("CREATE VIEW v_BrokenView AS SELECT FROM SYNTAX_ERROR (((");
+                brokeView = true;
+            }
+        }
+        QVERIFY(foundIdxSub);
+        QVERIFY(brokeView);
+
+        // Run A: continueOnError = true -> all stages present, ordered 1..7, zero "running" items.
+        // Note: trg_OrderItems_Audit populates 2 rows in AuditLog on insert, so 2 + 2 = 4 rows migrate.
+        quesail::MigrationExecutionOptions opts;
+        opts.continueOnError = true;
+        opts.workerThreads = 2;
+        const auto report = quesail::runMigrationTask(srcProfile, dstProfile, plan, opts);
+
+        QCOMPARE(report.totalMigratedRows, qint64(4));
+        QVERIFY(!report.errors.isEmpty());
+
+        int prevStage = 0;
+        bool seenTable = false;
+        bool seenData = false;
+        bool seenIndex = false;
+        bool seenGoodView = false;
+        bool seenBrokenView = false;
+        bool seenTrigger = false;
+        for (const auto &r : report.objects) {
+            QVERIFY2(r.status != QLatin1String("running"),
+                     qPrintable(QStringLiteral("Unexpected running status on %1").arg(r.objectKey)));
+            QVERIFY2(!r.status.trimmed().isEmpty(), qPrintable(r.objectKey));
+            QVERIFY2(r.stageOrder >= prevStage,
+                     qPrintable(QStringLiteral("Stage order regressed at %1").arg(r.objectKey)));
+            prevStage = r.stageOrder;
+
+            if (r.kind == quesail::MigrationObjectKind::Table && r.objectName == QStringLiteral("OrderItems")) {
+                seenTable = true;
+                QCOMPARE(r.stageOrder, 2);
+                QCOMPARE(r.targetName, QStringLiteral("OrderItems"));
+            } else if (r.kind == quesail::MigrationObjectKind::TableData &&
+                       r.objectName.startsWith(QStringLiteral("OrderItems"))) {
+                seenData = true;
+                QCOMPARE(r.stageOrder, 3);
+                QCOMPARE(r.migratedRows, qint64(2));
+                QCOMPARE(r.status, QStringLiteral("success"));
+            } else if (r.kind == quesail::MigrationObjectKind::Index &&
+                       r.objectName.contains(QStringLiteral("idx_OrderItems_OrderId"), Qt::CaseInsensitive)) {
+                seenIndex = true;
+                QCOMPARE(r.stageOrder, 4);
+                QCOMPARE(r.status, QStringLiteral("success"));
+            } else if (r.kind == quesail::MigrationObjectKind::View && r.objectName == QStringLiteral("v_OrderItems")) {
+                seenGoodView = true;
+                QCOMPARE(r.stageOrder, 5);
+                QCOMPARE(r.status, QStringLiteral("success"));
+            } else if (r.kind == quesail::MigrationObjectKind::View && r.objectName == QStringLiteral("v_BrokenView")) {
+                seenBrokenView = true;
+                QCOMPARE(r.stageOrder, 5);
+                QCOMPARE(r.status, QStringLiteral("failed"));
+            } else if (r.kind == quesail::MigrationObjectKind::Trigger &&
+                       r.objectName == QStringLiteral("trg_OrderItems_Audit")) {
+                seenTrigger = true;
+                QCOMPARE(r.stageOrder, 7);
+                QCOMPARE(r.status, QStringLiteral("success"));
+            }
+        }
+        QVERIFY(seenTable);
+        QVERIFY(seenData);
+        QVERIFY(seenIndex);
+        QVERIFY(seenGoodView);
+        QVERIFY(seenBrokenView);
+        QVERIFY(seenTrigger);
+
+        // Run B: continueOnError = false -> failure stops remaining stages, yet ALL selected items remain in report.objects as skipped/failed.
+        opts.continueOnError = false;
+        const auto dstProfile2 = makeSqliteProfile(
+            QStringLiteral("stage7-dst2"), QStringLiteral("Stage7Dst2"), dir.filePath(QStringLiteral("s7_dst2.sqlite")));
+        const auto abortReport = quesail::runMigrationTask(srcProfile, dstProfile2, plan, opts);
+        QCOMPARE(abortReport.objects.size(), report.objects.size());
+        bool foundTriggerInAbort = false;
+        for (const auto &r : abortReport.objects) {
+            QVERIFY2(r.status != QLatin1String("running"), qPrintable(r.objectKey));
+            if (r.kind == quesail::MigrationObjectKind::Trigger) {
+                foundTriggerInAbort = true;
+                QCOMPARE(r.status, QStringLiteral("skipped"));
+            }
+        }
+        QVERIFY(foundTriggerInAbort);
+    }
+
+    void previewSwitchingAndDiagnosticCopyBundle() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("prev-src"), QStringLiteral("PrevSrc"), dir.filePath(QStringLiteral("p_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("prev-dst"), QStringLiteral("PrevDst"), dir.filePath(QStringLiteral("p_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral("CREATE TABLE AlphaTbl (Id INTEGER PRIMARY KEY, Name TEXT)"));
+            execDef(*sDb, QStringLiteral("CREATE INDEX idx_Alpha_Name ON AlphaTbl(Name)"));
+            execDef(*sDb, QStringLiteral("CREATE VIEW v_Alpha AS SELECT Id, Name FROM AlphaTbl"));
+        }
+
+        QVector<quesail::ConnectionProfile> profiles = {srcProfile, dstProfile};
+        auto authenticate = [&profiles](const QString &id) -> std::optional<quesail::ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id)
+                    return p;
+            }
+            return std::nullopt;
+        };
+
+        DataTransferPane pane(&profiles, authenticate, dir.path());
+        pane.openTaskDetailById({});
+        pane.setSourceSelection(srcProfile.id, QStringLiteral("main"));
+        pane.setTargetSelection(dstProfile.id, QStringLiteral("main"));
+
+        // Verify default identifier case policy combobox selects Preserve.
+        auto *caseCombo = pane.findChild<QComboBox *>(QStringLiteral("transferIdentifierCasePolicy"));
+        QVERIFY(caseCombo != nullptr);
+        QCOMPARE(caseCombo->currentData().toInt(), static_cast<int>(quesail::IdentifierCasePolicy::Preserve));
+
+        auto *planBtn = pane.findChild<QToolButton *>(QStringLiteral("transferPlanObjects"));
+        QVERIFY(planBtn != nullptr);
+        planBtn->click();
+
+        auto *previewList = pane.findChild<QTableView *>(QStringLiteral("transferPreviewObjectList"));
+        QVERIFY(previewList != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(previewList->model() && previewList->model()->rowCount() >= 3, 5000);
+
+        auto *targetEditor = pane.findChild<SqlEditor *>(QStringLiteral("transferTargetDdlEditor"));
+        auto *sourceEditor = pane.findChild<SqlEditor *>(QStringLiteral("transferSourceDdlEditor"));
+        auto *copyDiagBtn = pane.findChild<QToolButton *>(QStringLiteral("transferCopyPreviewDiagnostic"));
+        QVERIFY(targetEditor != nullptr);
+        QVERIFY(sourceEditor != nullptr);
+        QVERIFY(copyDiagBtn != nullptr);
+
+        QSet<QString> distinctDdls;
+        const int rowCount = previewList->model()->rowCount();
+        for (int r = 0; r < rowCount; ++r) {
+            previewList->selectRow(r);
+            QCoreApplication::processEvents();
+            const QString ddlText = targetEditor->textSnapshot().trimmed();
+            if (!ddlText.isEmpty())
+                distinctDdls.insert(ddlText);
+            // Column 2 is status text; switching through objects must NOT falsely set "已人工编辑".
+            const QString statusText = previewList->model()->data(previewList->model()->index(r, 2)).toString();
+            QVERIFY2(statusText != QLatin1String("已人工编辑"),
+                     qPrintable(QStringLiteral("Row %1 spuriously flagged ManuallyEdited").arg(r)));
+        }
+        // Switching objects updated targetDdlEditor_ across distinct objects rather than staying stuck on row 0.
+        QVERIFY2(distinctDdls.size() >= 3, qPrintable(QString::number(distinctDdls.size())));
+
+        // Verify one-click diagnostic copy bundle captures object, reason, Source DDL, and Target DDL.
+        previewList->selectRow(0);
+        QCoreApplication::processEvents();
+        QApplication::clipboard()->clear();
+        copyDiagBtn->click();
+        const QString copied = QApplication::clipboard()->text();
+        QVERIFY2(copied.contains(QStringLiteral("=== Quesail 跨库迁移诊断信息 ===")), qPrintable(copied));
+        QVERIFY2(copied.contains(QStringLiteral("--- 源库 DDL ---")), qPrintable(copied));
+        QVERIFY2(copied.contains(QStringLiteral("--- 目标库 DDL ---")), qPrintable(copied));
+        QVERIFY2(copied.contains(QStringLiteral("原因：")), qPrintable(copied));
     }
 };
 

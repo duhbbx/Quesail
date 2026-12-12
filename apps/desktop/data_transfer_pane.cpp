@@ -33,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
@@ -72,6 +73,7 @@ QString objectIconKeyForKind(quesail::MigrationObjectKind kind) {
     using K = quesail::MigrationObjectKind;
     switch (kind) {
     case K::Table:
+    case K::TableData:
         return QStringLiteral("table");
     case K::View:
         return QStringLiteral("view");
@@ -91,6 +93,12 @@ QString objectIconKeyForKind(quesail::MigrationObjectKind kind) {
         return QStringLiteral("columns");
     case K::DbLink:
         return QStringLiteral("link");
+    case K::Index:
+        return QStringLiteral("index");
+    case K::Constraint:
+        return QStringLiteral("check");
+    case K::ForeignKey:
+        return QStringLiteral("foreignKey");
     }
     return QStringLiteral("document");
 }
@@ -202,9 +210,13 @@ QString errorStatusDisplay(const quesail::MigrationErrorRecord &err) {
 
 QString resultStatusLabel(const QString &status) {
     if (status == QLatin1String("pending"))
-        return QStringLiteral("待处理");
+        return QStringLiteral("等待执行");
     if (status == QLatin1String("running"))
         return QStringLiteral("迁移中");
+    if (status == QLatin1String("paused"))
+        return QStringLiteral("已暂停");
+    if (status == QLatin1String("cancelled"))
+        return QStringLiteral("已取消");
     if (status == QLatin1String("success"))
         return QStringLiteral("成功");
     if (status == QLatin1String("warning"))
@@ -241,6 +253,11 @@ std::optional<quesail::AiModelRequest> resolveRemoteAiRequest(const QString &dat
     }
 }
 
+QString makeTableDataObjectKey(const QString &schema, const QString &tableName) {
+    return quesail::migrationObjectKindKey(quesail::MigrationObjectKind::TableData) +
+           QLatin1Char(':') + schema + QLatin1Char(':') + tableName;
+}
+
 quesail::MigrationObjectPlan *findObjectPlanMutable(quesail::MigrationTaskPlan &plan, const QString &objectKey) {
     for (auto &obj : plan.objects) {
         if (obj.objectKey == objectKey)
@@ -254,6 +271,92 @@ const quesail::MigrationObjectPlan *findObjectPlanConst(const quesail::Migration
     for (const auto &obj : plan.objects) {
         if (obj.objectKey == objectKey)
             return &obj;
+    }
+    return nullptr;
+}
+
+quesail::MigrationObjectPlan *findTablePlanForDataKey(quesail::MigrationTaskPlan &plan, const QString &objectKey) {
+    for (auto &obj : plan.objects) {
+        if (obj.kind == quesail::MigrationObjectKind::Table &&
+            makeTableDataObjectKey(obj.schema, obj.name) == objectKey) {
+            return &obj;
+        }
+    }
+    return nullptr;
+}
+
+const quesail::MigrationObjectPlan *findTablePlanForDataKeyConst(const quesail::MigrationTaskPlan &plan,
+                                                                  const QString &objectKey) {
+    for (const auto &obj : plan.objects) {
+        if (obj.kind == quesail::MigrationObjectKind::Table &&
+            makeTableDataObjectKey(obj.schema, obj.name) == objectKey) {
+            return &obj;
+        }
+    }
+    return nullptr;
+}
+
+quesail::TableSubObjectPlan *findSubObjectPlanMutable(quesail::MigrationTaskPlan &plan,
+                                                      const QString &subKey,
+                                                      quesail::MigrationObjectPlan **parentOut = nullptr) {
+    for (auto &obj : plan.objects) {
+        if (obj.kind != quesail::MigrationObjectKind::Table)
+            continue;
+        for (auto &sub : obj.subObjects) {
+            if (sub.objectKey == subKey) {
+                if (parentOut)
+                    *parentOut = &obj;
+                return &sub;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const quesail::TableSubObjectPlan *findSubObjectPlanConst(const quesail::MigrationTaskPlan &plan,
+                                                          const QString &subKey,
+                                                          const quesail::MigrationObjectPlan **parentOut = nullptr) {
+    for (const auto &obj : plan.objects) {
+        if (obj.kind != quesail::MigrationObjectKind::Table)
+            continue;
+        for (const auto &sub : obj.subObjects) {
+            if (sub.objectKey == subKey) {
+                if (parentOut)
+                    *parentOut = &obj;
+                return &sub;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void syncTableSplitDdlFromSubObjects(quesail::MigrationObjectPlan &tableObj) {
+    tableObj.splitDdl.uniqueIndexSqls.clear();
+    tableObj.splitDdl.normalIndexSqls.clear();
+    tableObj.splitDdl.constraintSqls.clear();
+    tableObj.splitDdl.foreignKeySqls.clear();
+    for (const auto &sub : tableObj.subObjects) {
+        const QString sql = sub.activeTargetDdl().trimmed();
+        if (sql.isEmpty())
+            continue;
+        if (sub.kind == quesail::MigrationObjectKind::ForeignKey)
+            tableObj.splitDdl.foreignKeySqls.append(sql);
+        else if (sub.kind == quesail::MigrationObjectKind::Constraint)
+            tableObj.splitDdl.constraintSqls.append(sql);
+        else if (sub.unique)
+            tableObj.splitDdl.uniqueIndexSqls.append(sql);
+        else
+            tableObj.splitDdl.normalIndexSqls.append(sql);
+    }
+}
+
+const quesail::MigrationObjectResult *findReportResultByKey(const quesail::MigrationTaskReport &report,
+                                                             const QString &objectKey) {
+    if (objectKey.isEmpty())
+        return nullptr;
+    for (const auto &r : report.objects) {
+        if (r.objectKey == objectKey)
+            return &r;
     }
     return nullptr;
 }
@@ -633,6 +736,13 @@ private:
 // ============================================================================
 class DataTransferPane::ObjectPlanModel final : public QAbstractTableModel {
 public:
+    struct RowEntry {
+        int planIndex = -1;
+        int subIndex = -1;    // >= 0 for Stage 4 sub-objects
+        bool isDataRow = false; // true for Stage 3 TableData
+        int stageOrder = 2;
+    };
+
     explicit ObjectPlanModel(bool compactPreview = false, QObject *parent = nullptr)
         : QAbstractTableModel(parent), compactPreview_(compactPreview) {}
 
@@ -642,23 +752,39 @@ public:
     }
 
     void setFilters(const QString &kindKey, const QString &schemaFilter, const QString &searchText,
-                    bool onlySelected = false, const QString &previewCategory = {}) {
+                    bool onlySelected = false, const QString &previewCategory = {}, int stageFilter = 0) {
         kindFilter_ = kindKey.trimmed();
         schemaFilter_ = schemaFilter.trimmed();
         searchFilter_ = searchText.trimmed();
         onlySelected_ = onlySelected;
         previewCategory_ = previewCategory.trimmed();
+        stageFilter_ = stageFilter;
         rebuildFilter();
     }
 
     void setAllVisibleChecked(bool checked) {
-        if (!plan_ || visibleIndices_.isEmpty())
+        if (!plan_ || visibleEntries_.isEmpty())
             return;
-        for (const int idx : visibleIndices_) {
-            if (idx >= 0 && idx < plan_->objects.size())
-                plan_->objects[idx].selected = checked;
+        for (const auto &entry : visibleEntries_) {
+            if (entry.planIndex < 0 || entry.planIndex >= plan_->objects.size())
+                continue;
+            auto &obj = plan_->objects[entry.planIndex];
+            if (entry.isDataRow) {
+                obj.migrateData = checked;
+            } else if (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size()) {
+                obj.subObjects[entry.subIndex].selected = checked;
+            } else {
+                obj.selected = checked;
+                if (obj.kind == quesail::MigrationObjectKind::Table) {
+                    obj.migrateData = checked;
+                    for (auto &sub : obj.subObjects)
+                        sub.selected = checked;
+                }
+            }
         }
-        emit dataChanged(index(0, 0), index(visibleIndices_.size() - 1, 0), {Qt::CheckStateRole});
+        rebuildFilter();
+        if (!visibleEntries_.isEmpty())
+            emit dataChanged(index(0, 0), index(visibleEntries_.size() - 1, columnCount() - 1), {Qt::CheckStateRole});
     }
 
     void refreshObjectByKey(const QString &objectKey) {
@@ -667,33 +793,77 @@ public:
             emit dataChanged(index(row, 0), index(row, columnCount() - 1));
     }
 
+    QString entryKey(const RowEntry &entry) const {
+        if (!plan_ || entry.planIndex < 0 || entry.planIndex >= plan_->objects.size())
+            return {};
+        const auto &obj = plan_->objects[entry.planIndex];
+        if (entry.isDataRow)
+            return makeTableDataObjectKey(obj.schema, obj.name);
+        if (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size())
+            return obj.subObjects[entry.subIndex].objectKey;
+        return obj.objectKey;
+    }
+
+    QString entryKeyAtVisibleRow(int row) const {
+        if (row < 0 || row >= visibleEntries_.size())
+            return {};
+        return entryKey(visibleEntries_[row]);
+    }
+
     int visibleRowForKey(const QString &objectKey) const {
-        if (!plan_)
+        if (!plan_ || objectKey.isEmpty())
             return -1;
-        for (int row = 0; row < visibleIndices_.size(); ++row) {
-            const int idx = visibleIndices_[row];
-            if (idx >= 0 && idx < plan_->objects.size() && plan_->objects[idx].objectKey == objectKey)
+        for (int row = 0; row < visibleEntries_.size(); ++row) {
+            if (entryKey(visibleEntries_[row]) == objectKey)
                 return row;
         }
         return -1;
     }
 
-    quesail::MigrationObjectPlan *objectAtVisibleRow(int row) {
-        if (!plan_ || row < 0 || row >= visibleIndices_.size())
+    bool isDataRowAtVisibleRow(int row) const {
+        return row >= 0 && row < visibleEntries_.size() && visibleEntries_[row].isDataRow;
+    }
+
+    quesail::TableSubObjectPlan *subObjectAtVisibleRow(int row) {
+        if (!plan_ || row < 0 || row >= visibleEntries_.size())
             return nullptr;
-        const int idx = visibleIndices_[row];
+        const auto &entry = visibleEntries_[row];
+        if (entry.subIndex < 0 || entry.planIndex < 0 || entry.planIndex >= plan_->objects.size())
+            return nullptr;
+        auto &subs = plan_->objects[entry.planIndex].subObjects;
+        return (entry.subIndex < subs.size()) ? &subs[entry.subIndex] : nullptr;
+    }
+
+    const quesail::TableSubObjectPlan *subObjectAtVisibleRow(int row) const {
+        if (!plan_ || row < 0 || row >= visibleEntries_.size())
+            return nullptr;
+        const auto &entry = visibleEntries_[row];
+        if (entry.subIndex < 0 || entry.planIndex < 0 || entry.planIndex >= plan_->objects.size())
+            return nullptr;
+        const auto &subs = plan_->objects[entry.planIndex].subObjects;
+        return (entry.subIndex < subs.size()) ? &subs[entry.subIndex] : nullptr;
+    }
+
+    quesail::MigrationObjectPlan *objectAtVisibleRow(int row) {
+        if (!plan_ || row < 0 || row >= visibleEntries_.size())
+            return nullptr;
+        const int idx = visibleEntries_[row].planIndex;
         if (idx < 0 || idx >= plan_->objects.size())
             return nullptr;
         return &plan_->objects[idx];
     }
 
     const quesail::MigrationObjectPlan *objectAtVisibleRow(int row) const {
-        if (!plan_ || row < 0 || row >= visibleIndices_.size())
+        if (!plan_ || row < 0 || row >= visibleEntries_.size())
             return nullptr;
-        const int idx = visibleIndices_[row];
+        const int idx = visibleEntries_[row].planIndex;
         if (idx < 0 || idx >= plan_->objects.size())
             return nullptr;
         return &plan_->objects[idx];
+    }
+
+    int totalFlattenedCount() const {
+        return allEntriesCount_;
     }
 
     int selectedCount() const {
@@ -701,8 +871,17 @@ public:
             return 0;
         int count = 0;
         for (const auto &obj : plan_->objects) {
-            if (obj.selected)
-                ++count;
+            if (!obj.selected)
+                continue;
+            ++count;
+            if (obj.kind == quesail::MigrationObjectKind::Table) {
+                if (obj.migrateData)
+                    ++count;
+                for (const auto &sub : obj.subObjects) {
+                    if (sub.selected)
+                        ++count;
+                }
+            }
         }
         return count;
     }
@@ -712,7 +891,7 @@ public:
             return 0;
         qint64 bytes = 0;
         for (const auto &obj : plan_->objects) {
-            if (obj.selected)
+            if (obj.selected && (obj.kind != quesail::MigrationObjectKind::Table || obj.migrateData))
                 bytes += qMax<qint64>(0, obj.sizeBytes);
         }
         return bytes;
@@ -723,20 +902,20 @@ public:
             return 0;
         qint64 rows = 0;
         for (const auto &obj : plan_->objects) {
-            if (obj.selected)
+            if (obj.selected && (obj.kind != quesail::MigrationObjectKind::Table || obj.migrateData))
                 rows += qMax<qint64>(0, obj.rowCount);
         }
         return rows;
     }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : visibleIndices_.size();
+        return parent.isValid() ? 0 : visibleEntries_.size();
     }
 
     int columnCount(const QModelIndex &parent = QModelIndex()) const override {
         if (parent.isValid())
             return 0;
-        return compactPreview_ ? 3 : 7;
+        return compactPreview_ ? 3 : 8;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
@@ -747,7 +926,7 @@ public:
             case 0:
                 return QStringLiteral("对象");
             case 1:
-                return QStringLiteral("类型");
+                return QStringLiteral("阶段 · 类型");
             case 2:
                 return QStringLiteral("状态");
             default:
@@ -758,16 +937,18 @@ public:
         case 0:
             return QStringLiteral("迁移");
         case 1:
-            return QStringLiteral("Schema");
+            return QStringLiteral("执行阶段");
         case 2:
-            return QStringLiteral("源对象名");
+            return QStringLiteral("Schema");
         case 3:
-            return QStringLiteral("类型");
+            return QStringLiteral("源对象名");
         case 4:
-            return QStringLiteral("目标名称");
+            return QStringLiteral("类型");
         case 5:
-            return QStringLiteral("规模 / 分片");
+            return QStringLiteral("目标名称");
         case 6:
+            return QStringLiteral("规模 / 归属 / 分片");
+        case 7:
             return QStringLiteral("DDL 状态");
         default:
             return {};
@@ -779,37 +960,63 @@ public:
             return Qt::NoItemFlags;
         auto base = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
         if (!compactPreview_) {
+            const auto &entry = visibleEntries_[index.row()];
             if (index.column() == 0)
                 base |= Qt::ItemIsUserCheckable;
-            else if (index.column() == 4)
+            else if (index.column() == 5 && !entry.isDataRow)
                 base |= Qt::ItemIsEditable;
         }
         return base;
     }
 
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
-        const auto *obj = objectAtVisibleRow(index.row());
-        if (!obj)
+        if (!plan_ || !index.isValid() || index.row() < 0 || index.row() >= visibleEntries_.size())
             return {};
+        const RowEntry &entry = visibleEntries_[index.row()];
+        const auto &obj = plan_->objects[entry.planIndex];
+        const auto *sub = (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size())
+                              ? &obj.subObjects[entry.subIndex]
+                              : nullptr;
+
+        const quesail::MigrationObjectKind effKind =
+            entry.isDataRow ? quesail::MigrationObjectKind::TableData
+                            : (sub ? sub->kind : obj.kind);
+        const QString stageText = quesail::migrationStageShortLabel(
+            static_cast<quesail::MigrationStage>(qBound(1, entry.stageOrder, 7)));
+        const quesail::DdlConversionStatus convStatus =
+            sub ? sub->conversionStatus
+                : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
+        const QString srcName = entry.isDataRow
+                                    ? (obj.name + QStringLiteral(" [数据]"))
+                                    : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
+        const QString effTargetObjName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
+        const QString tgtName = entry.isDataRow
+                                    ? (effTargetObjName + QStringLiteral(" [数据]"))
+                                    : (sub ? (effTargetObjName + QLatin1Char('.') +
+                                              (sub->targetName.trimmed().isEmpty() ? sub->name : sub->targetName.trimmed()))
+                                           : effTargetObjName);
+        const bool isChecked = entry.isDataRow
+                                   ? (obj.selected && obj.migrateData)
+                                   : (sub ? (obj.selected && sub->selected) : obj.selected);
 
         if (compactPreview_) {
             if (role == Qt::DecorationRole && index.column() == 0)
-                return quesail::ui::objectIcon(objectIconKeyForKind(obj->kind));
+                return quesail::ui::objectIcon(objectIconKeyForKind(effKind));
             if (role == Qt::DisplayRole) {
                 switch (index.column()) {
                 case 0:
-                    return obj->schema.isEmpty() ? obj->name : (obj->schema + QLatin1Char('.') + obj->name);
+                    return obj.schema.isEmpty() ? srcName : (obj.schema + QLatin1Char('.') + srcName);
                 case 1:
-                    return quesail::migrationObjectKindLabel(obj->kind);
+                    return QStringLiteral("[%1] %2").arg(entry.stageOrder).arg(quesail::migrationObjectKindLabel(effKind));
                 case 2:
-                    return quesail::ddlConversionStatusLabel(obj->conversionStatus);
+                    return quesail::ddlConversionStatusLabel(convStatus);
                 default:
                     return {};
                 }
             }
             if (role == Qt::ForegroundRole && index.column() == 2) {
                 const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-                switch (obj->conversionStatus) {
+                switch (convStatus) {
                 case quesail::DdlConversionStatus::AutoSuccess:
                     return QColor(p.success);
                 case quesail::DdlConversionStatus::Warning:
@@ -821,9 +1028,9 @@ public:
                 }
             }
             if (role == Qt::ToolTipRole) {
-                return truncateBounded(QStringLiteral("%1 (%2) · %3")
-                                           .arg(obj->name, quesail::migrationObjectKindLabel(obj->kind),
-                                                quesail::ddlConversionStatusLabel(obj->conversionStatus)),
+                return truncateBounded(QStringLiteral("%1 · %2 (%3) · %4")
+                                           .arg(stageText, srcName, quesail::migrationObjectKindLabel(effKind),
+                                                quesail::ddlConversionStatusLabel(convStatus)),
                                        kMaxTooltipChars);
             }
             return {};
@@ -831,45 +1038,55 @@ public:
 
         if (index.column() == 0) {
             if (role == Qt::CheckStateRole)
-                return obj->selected ? Qt::Checked : Qt::Unchecked;
+                return isChecked ? Qt::Checked : Qt::Unchecked;
             return {};
         }
-        if (role == Qt::DecorationRole && index.column() == 2)
-            return quesail::ui::objectIcon(objectIconKeyForKind(obj->kind));
+        if (role == Qt::DecorationRole && index.column() == 3)
+            return quesail::ui::objectIcon(objectIconKeyForKind(effKind));
 
-        const QString effectiveTarget = obj->targetName.trimmed().isEmpty() ? obj->name : obj->targetName.trimmed();
-        if (role == Qt::DisplayRole || (role == Qt::EditRole && index.column() == 4)) {
+        if (role == Qt::DisplayRole || (role == Qt::EditRole && index.column() == 5)) {
             switch (index.column()) {
             case 1:
-                return obj->schema;
+                return stageText;
             case 2:
-                return obj->name;
+                return obj.schema;
             case 3:
-                return quesail::migrationObjectKindLabel(obj->kind);
+                return srcName;
             case 4:
-                return effectiveTarget;
-            case 5: {
-                QStringList parts;
-                if (obj->kind == quesail::MigrationObjectKind::Table) {
+                return quesail::migrationObjectKindLabel(effKind);
+            case 5:
+                return (sub && role == Qt::EditRole)
+                           ? (sub->targetName.trimmed().isEmpty() ? sub->name : sub->targetName.trimmed())
+                           : tgtName;
+            case 6: {
+                if (entry.isDataRow) {
+                    QStringList parts;
                     parts << QStringLiteral("%1 行 · %2")
-                                 .arg(obj->rowCount)
-                                 .arg(quesail::formatMigrationBytes(obj->sizeBytes));
+                                 .arg(obj.rowCount)
+                                 .arg(quesail::formatMigrationBytes(obj.sizeBytes));
+                    if (!obj.whereFilter.trimmed().isEmpty())
+                        parts << QStringLiteral("WHERE 过滤");
+                    if (obj.splitChunkCount > 1 && !obj.splitColumn.trimmed().isEmpty())
+                        parts << QStringLiteral("%1 分片").arg(obj.splitChunkCount);
+                    return parts.join(QStringLiteral(" · "));
                 }
-                if (!obj->whereFilter.trimmed().isEmpty())
-                    parts << QStringLiteral("WHERE 过滤");
-                if (obj->splitChunkCount > 1 && !obj->splitColumn.trimmed().isEmpty())
-                    parts << QStringLiteral("%1 分片").arg(obj->splitChunkCount);
-                return parts.isEmpty() ? QStringLiteral("-") : parts.join(QStringLiteral(" · "));
+                if (sub)
+                    return QStringLiteral("所属表：%1").arg(obj.name);
+                if (obj.kind == quesail::MigrationObjectKind::Table)
+                    return obj.hasPrimaryKey ? QStringLiteral("含主键（基础结构与主键）") : QStringLiteral("无主键表");
+                if (!obj.dependsOn.isEmpty())
+                    return QStringLiteral("依赖 %1 项").arg(obj.dependsOn.size());
+                return QStringLiteral("-");
             }
-            case 6:
-                return quesail::ddlConversionStatusLabel(obj->conversionStatus);
+            case 7:
+                return quesail::ddlConversionStatusLabel(convStatus);
             default:
                 return {};
             }
         }
-        if (role == Qt::ForegroundRole && index.column() == 6) {
+        if (role == Qt::ForegroundRole && index.column() == 7) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            switch (obj->conversionStatus) {
+            switch (convStatus) {
             case quesail::DdlConversionStatus::AutoSuccess:
                 return QColor(p.success);
             case quesail::DdlConversionStatus::Warning:
@@ -881,41 +1098,76 @@ public:
             }
         }
         if (role == Qt::ToolTipRole) {
-            QString tip = QStringLiteral("%1.%2 → %3 (%4)")
-                              .arg(obj->schema, obj->name, effectiveTarget,
-                                   quesail::migrationObjectKindLabel(obj->kind));
-            if (!obj->dependsOn.isEmpty())
-                tip += QStringLiteral("\n依赖：%1").arg(obj->dependsOn.join(QStringLiteral(", ")));
-            if (!obj->conversionNotes.isEmpty())
-                tip += QStringLiteral("\n说明：%1").arg(obj->conversionNotes.join(QStringLiteral("；")));
+            QString tip = QStringLiteral("[%1] %2.%3 → %4 (%5)")
+                              .arg(stageText, obj.schema, srcName, tgtName,
+                                   quesail::migrationObjectKindLabel(effKind));
+            if (!sub && !entry.isDataRow && !obj.dependsOn.isEmpty())
+                tip += QStringLiteral("\n依赖：%1").arg(obj.dependsOn.join(QStringLiteral(", ")));
+            const QStringList &notes = sub ? sub->conversionNotes : obj.conversionNotes;
+            if (!notes.isEmpty())
+                tip += QStringLiteral("\n说明：%1").arg(notes.join(QStringLiteral("；")));
             return truncateBounded(tip, kMaxTooltipChars);
         }
         return {};
     }
 
     bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override {
-        if (compactPreview_)
+        if (compactPreview_ || !plan_ || !index.isValid() ||
+            index.row() < 0 || index.row() >= visibleEntries_.size())
             return false;
-        auto *obj = objectAtVisibleRow(index.row());
-        if (!obj)
-            return false;
+        const RowEntry entry = visibleEntries_[index.row()];
+        auto &obj = plan_->objects[entry.planIndex];
+
         if (index.column() == 0 && role == Qt::CheckStateRole) {
             const bool checked = (value.toInt() == Qt::Checked);
-            if (obj->selected == checked)
-                return false;
-            obj->selected = checked;
+            if (entry.isDataRow) {
+                if (checked && !obj.selected)
+                    obj.selected = true;
+                if (obj.migrateData == checked)
+                    return false;
+                obj.migrateData = checked;
+            } else if (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size()) {
+                if (checked && !obj.selected)
+                    obj.selected = true;
+                if (obj.subObjects[entry.subIndex].selected == checked)
+                    return false;
+                obj.subObjects[entry.subIndex].selected = checked;
+            } else {
+                if (obj.selected == checked)
+                    return false;
+                obj.selected = checked;
+                if (obj.kind == quesail::MigrationObjectKind::Table) {
+                    obj.migrateData = checked;
+                    for (auto &sub : obj.subObjects)
+                        sub.selected = checked;
+                }
+            }
             emit dataChanged(index, index, {Qt::CheckStateRole});
+            if (entry.subIndex < 0 && !entry.isDataRow && obj.kind == quesail::MigrationObjectKind::Table) {
+                if (!visibleEntries_.isEmpty())
+                    emit dataChanged(this->index(0, 0), this->index(visibleEntries_.size() - 1, 0), {Qt::CheckStateRole});
+            }
             return true;
         }
-        if (index.column() == 4 && role == Qt::EditRole) {
+        if (index.column() == 5 && role == Qt::EditRole && !entry.isDataRow) {
             const QString updated = value.toString().trimmed();
-            if (updated.isEmpty() || updated == obj->targetName)
+            if (updated.isEmpty())
                 return false;
-            obj->targetName = updated;
-            obj->tablePlan.targetTable.object = updated;
-            obj->tablePlan.targetTable.name = updated;
-            obj->tablePlan.targetDefinition.node.object = updated;
-            obj->tablePlan.targetDefinition.node.name = updated;
+            if (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size()) {
+                auto &sub = obj.subObjects[entry.subIndex];
+                if (updated == sub.targetName)
+                    return false;
+                sub.targetName = updated;
+                emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+                return true;
+            }
+            if (updated == obj.targetName)
+                return false;
+            obj.targetName = updated;
+            obj.tablePlan.targetTable.object = updated;
+            obj.tablePlan.targetTable.name = updated;
+            obj.tablePlan.targetDefinition.node.object = updated;
+            obj.tablePlan.targetDefinition.node.name = updated;
             emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
             return true;
         }
@@ -925,40 +1177,88 @@ public:
 private:
     void rebuildFilter() {
         beginResetModel();
-        visibleIndices_.clear();
+        visibleEntries_.clear();
+        allEntriesCount_ = 0;
         if (plan_) {
+            QVector<RowEntry> allRows;
+            allRows.reserve(plan_->objects.size() * 3);
             for (int i = 0; i < plan_->objects.size(); ++i) {
                 const auto &obj = plan_->objects[i];
-                if (onlySelected_ && !obj.selected)
+                allRows.push_back({i, -1, false, quesail::migrationStageOrder(obj.kind)});
+                if (obj.kind == quesail::MigrationObjectKind::Table) {
+                    allRows.push_back({i, -1, true, static_cast<int>(quesail::MigrationStage::TableData)});
+                    for (int s = 0; s < obj.subObjects.size(); ++s) {
+                        allRows.push_back({i, s, false, static_cast<int>(quesail::MigrationStage::ForeignKeysAndIndexes)});
+                    }
+                }
+            }
+            allEntriesCount_ = allRows.size();
+            std::stable_sort(allRows.begin(), allRows.end(), [&](const RowEntry &a, const RowEntry &b) {
+                if (a.stageOrder != b.stageOrder)
+                    return a.stageOrder < b.stageOrder;
+                if (a.stageOrder == static_cast<int>(quesail::MigrationStage::ForeignKeysAndIndexes) &&
+                    a.subIndex >= 0 && b.subIndex >= 0) {
+                    const auto &subA = plan_->objects[a.planIndex].subObjects[a.subIndex];
+                    const auto &subB = plan_->objects[b.planIndex].subObjects[b.subIndex];
+                    auto rankSub = [](const quesail::TableSubObjectPlan &s) {
+                        if (s.kind == quesail::MigrationObjectKind::Index)
+                            return s.unique ? 0 : 1;
+                        if (s.kind == quesail::MigrationObjectKind::Constraint)
+                            return 2;
+                        return 3;
+                    };
+                    if (rankSub(subA) != rankSub(subB))
+                        return rankSub(subA) < rankSub(subB);
+                }
+                return false;
+            });
+
+            for (const RowEntry &entry : allRows) {
+                const auto &obj = plan_->objects[entry.planIndex];
+                const auto *sub = (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size())
+                                      ? &obj.subObjects[entry.subIndex]
+                                      : nullptr;
+                const bool effSelected = entry.isDataRow
+                                             ? (obj.selected && obj.migrateData)
+                                             : (sub ? (obj.selected && sub->selected) : obj.selected);
+                const quesail::MigrationObjectKind effKind =
+                    entry.isDataRow ? quesail::MigrationObjectKind::TableData
+                                    : (sub ? sub->kind : obj.kind);
+                const quesail::DdlConversionStatus convStatus =
+                    sub ? sub->conversionStatus
+                        : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
+                const QString effName = entry.isDataRow
+                                            ? (obj.name + QStringLiteral(" [数据]"))
+                                            : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
+                const QString effTgt = sub ? sub->targetName : obj.targetName;
+
+                if (onlySelected_ && !effSelected)
+                    continue;
+                if (stageFilter_ > 0 && entry.stageOrder != stageFilter_)
                     continue;
                 if (!schemaFilter_.isEmpty() && obj.schema.compare(schemaFilter_, Qt::CaseInsensitive) != 0)
                     continue;
-                if (!kindFilter_.isEmpty() && quesail::migrationObjectKindKey(obj.kind) != kindFilter_)
+                if (!kindFilter_.isEmpty() && quesail::migrationObjectKindKey(effKind) != kindFilter_)
                     continue;
                 if (!previewCategory_.isEmpty()) {
-                    using K = quesail::MigrationObjectKind;
-                    if (previewCategory_ == QLatin1String("table") && obj.kind != K::Table)
-                        continue;
-                    if (previewCategory_ == QLatin1String("view") &&
-                        obj.kind != K::View && obj.kind != K::MaterializedView)
-                        continue;
-                    if (previewCategory_ == QLatin1String("routine") &&
-                        obj.kind != K::Function && obj.kind != K::Procedure &&
-                        obj.kind != K::Trigger && obj.kind != K::Package)
-                        continue;
-                    if (previewCategory_ == QLatin1String("attention") &&
-                        obj.conversionStatus != quesail::DdlConversionStatus::Warning &&
-                        obj.conversionStatus != quesail::DdlConversionStatus::ManualRequired)
-                        continue;
+                    if (previewCategory_.startsWith(QLatin1String("stage"))) {
+                        const int wantStage = previewCategory_.mid(5).toInt();
+                        if (wantStage > 0 && entry.stageOrder != wantStage)
+                            continue;
+                    } else if (previewCategory_ == QLatin1String("attention")) {
+                        if (convStatus != quesail::DdlConversionStatus::Warning &&
+                            convStatus != quesail::DdlConversionStatus::ManualRequired)
+                            continue;
+                    }
                 }
                 if (!searchFilter_.isEmpty()) {
-                    const bool hit = obj.name.contains(searchFilter_, Qt::CaseInsensitive) ||
-                                     obj.targetName.contains(searchFilter_, Qt::CaseInsensitive) ||
+                    const bool hit = effName.contains(searchFilter_, Qt::CaseInsensitive) ||
+                                     effTgt.contains(searchFilter_, Qt::CaseInsensitive) ||
                                      obj.schema.contains(searchFilter_, Qt::CaseInsensitive);
                     if (!hit)
                         continue;
                 }
-                visibleIndices_.push_back(i);
+                visibleEntries_.push_back(entry);
             }
         }
         endResetModel();
@@ -970,8 +1270,10 @@ private:
     QString schemaFilter_;
     QString searchFilter_;
     QString previewCategory_;
+    int stageFilter_ = 0;
     bool onlySelected_ = false;
-    QVector<int> visibleIndices_;
+    int allEntriesCount_ = 0;
+    QVector<RowEntry> visibleEntries_;
 };
 
 // ============================================================================
@@ -1780,7 +2082,7 @@ public:
     }
 
     int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : 7;
+        return parent.isValid() ? 0 : 8;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
@@ -1788,18 +2090,20 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("Schema");
+            return QStringLiteral("执行阶段");
         case 1:
-            return QStringLiteral("源对象");
+            return QStringLiteral("Schema");
         case 2:
-            return QStringLiteral("目标对象");
+            return QStringLiteral("源对象");
         case 3:
-            return QStringLiteral("类型");
+            return QStringLiteral("目标对象");
         case 4:
-            return QStringLiteral("状态");
+            return QStringLiteral("类型");
         case 5:
-            return QStringLiteral("源 / 迁移 / 目标行数");
+            return QStringLiteral("状态");
         case 6:
+            return QStringLiteral("源 / 迁移 / 目标行数");
+        case 7:
             return QStringLiteral("耗时 / 说明");
         default:
             return {};
@@ -1810,28 +2114,35 @@ public:
         if (!index.isValid() || index.row() < 0 || index.row() >= visibleIndices_.size())
             return {};
         const auto &item = objects_[visibleIndices_[index.row()]];
-        if (role == Qt::DecorationRole && index.column() == 1)
+        const quesail::MigrationStage effStage =
+            item.stageOrder > 0
+                ? static_cast<quesail::MigrationStage>(qBound(1, item.stageOrder, 7))
+                : quesail::migrationStageForKind(item.kind);
+        if (role == Qt::DecorationRole && index.column() == 2)
             return quesail::ui::objectIcon(objectIconKeyForKind(item.kind));
         if (role == Qt::DisplayRole) {
             switch (index.column()) {
             case 0:
-                return item.schema;
+                return quesail::migrationStageShortLabel(effStage);
             case 1:
-                return item.objectName;
+                return item.schema;
             case 2:
-                return item.targetName.isEmpty() ? item.objectName : item.targetName;
+                return item.objectName;
             case 3:
-                return quesail::migrationObjectKindLabel(item.kind);
+                return item.targetName.isEmpty() ? item.objectName : item.targetName;
             case 4:
-                return resultStatusLabel(item.status);
+                return quesail::migrationObjectKindLabel(item.kind);
             case 5:
-                return item.kind == quesail::MigrationObjectKind::Table
+                return resultStatusLabel(item.status);
+            case 6:
+                return (item.kind == quesail::MigrationObjectKind::Table ||
+                        item.kind == quesail::MigrationObjectKind::TableData)
                            ? QStringLiteral("%1 / %2 / %3")
                                  .arg(item.sourceRows)
                                  .arg(item.migratedRows)
                                  .arg(item.targetRows)
                            : (item.schemaApplied ? QStringLiteral("DDL 已应用") : QStringLiteral("-"));
-            case 6: {
+            case 7: {
                 QString note;
                 if (item.status == QLatin1String("pending") && item.elapsedMs == 0)
                     note = QStringLiteral("等待执行");
@@ -1847,21 +2158,23 @@ public:
                 return {};
             }
         }
-        if (role == Qt::ForegroundRole && index.column() == 4) {
+        if (role == Qt::ForegroundRole && index.column() == 5) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
             if (item.status == QLatin1String("success") || item.status == QLatin1String("resolved"))
                 return QColor(p.success);
             if (item.status == QLatin1String("running"))
                 return QColor(p.accent);
-            if (item.status == QLatin1String("warning"))
+            if (item.status == QLatin1String("warning") || item.status == QLatin1String("paused") ||
+                item.status == QLatin1String("cancelled"))
                 return QColor(p.warning);
             if (item.status == QLatin1String("failed"))
                 return QColor(p.danger);
             return QColor(p.textMuted);
         }
         if (role == Qt::ToolTipRole) {
-            return truncateBounded(QStringLiteral("%1.%2 → %3 [%4] · %5")
-                                       .arg(item.schema, item.objectName,
+            return truncateBounded(QStringLiteral("[%1] %2.%3 → %4 [%5] · %6")
+                                       .arg(quesail::migrationStageLabel(effStage),
+                                            item.schema, item.objectName,
                                             item.targetName.isEmpty() ? item.objectName : item.targetName,
                                             resultStatusLabel(item.status), item.errorSummary),
                                    kMaxTooltipChars);
@@ -2965,10 +3278,10 @@ void DataTransferPane::buildPageObjectsPolicy() {
     structRow->setSpacing(10);
     identifierCaseSelect_ = new quesail::ui::Select(lengthPolicyCard);
     identifierCaseSelect_->setObjectName(QStringLiteral("transferIdentifierCasePolicy"));
-    identifierCaseSelect_->addItem(QStringLiteral("按目标库默认"),
-                                   static_cast<int>(quesail::IdentifierCasePolicy::TargetDefault));
     identifierCaseSelect_->addItem(QStringLiteral("保持源库原样"),
                                    static_cast<int>(quesail::IdentifierCasePolicy::Preserve));
+    identifierCaseSelect_->addItem(QStringLiteral("按目标库默认"),
+                                   static_cast<int>(quesail::IdentifierCasePolicy::TargetDefault));
     identifierCaseSelect_->addItem(QStringLiteral("目标标识全小写"),
                                    static_cast<int>(quesail::IdentifierCasePolicy::LowerCase));
     identifierCaseSelect_->addItem(QStringLiteral("目标标识全大写"),
@@ -3029,12 +3342,13 @@ void DataTransferPane::buildPageObjectsPolicy() {
     objectTableView_->setSelectionMode(QAbstractItemView::SingleSelection);
     objectTableView_->verticalHeader()->setVisible(false);
     objectTableView_->horizontalHeader()->setStretchLastSection(true);
-    objectTableView_->setColumnWidth(0, 48);
-    objectTableView_->setColumnWidth(1, 100);
-    objectTableView_->setColumnWidth(2, 160);
-    objectTableView_->setColumnWidth(3, 86);
-    objectTableView_->setColumnWidth(4, 150);
-    objectTableView_->setColumnWidth(5, 140);
+    objectTableView_->setColumnWidth(0, 46);
+    objectTableView_->setColumnWidth(1, 128);
+    objectTableView_->setColumnWidth(2, 92);
+    objectTableView_->setColumnWidth(3, 170);
+    objectTableView_->setColumnWidth(4, 86);
+    objectTableView_->setColumnWidth(5, 150);
+    objectTableView_->setColumnWidth(6, 130);
     tableLayout->addWidget(objectTableView_, 1);
     rightLayout->addWidget(tableCard, 1);
 
@@ -3171,9 +3485,13 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     previewFilterSelect_ = new quesail::ui::Select(leftCard);
     previewFilterSelect_->setObjectName(QStringLiteral("transferPreviewFilter"));
     previewFilterSelect_->addItem(QStringLiteral("全部已选对象"), QStringLiteral(""));
-    previewFilterSelect_->addItem(QStringLiteral("仅表 (Table)"), QStringLiteral("table"));
-    previewFilterSelect_->addItem(QStringLiteral("视图与物化视图"), QStringLiteral("view"));
-    previewFilterSelect_->addItem(QStringLiteral("函数 / 过程 / 触发器 / 包"), QStringLiteral("routine"));
+    previewFilterSelect_->addItem(QStringLiteral("1. 序列与自定义类型"), QStringLiteral("stage1"));
+    previewFilterSelect_->addItem(QStringLiteral("2. 基础表结构与主键"), QStringLiteral("stage2"));
+    previewFilterSelect_->addItem(QStringLiteral("3. 表数据批量迁移"), QStringLiteral("stage3"));
+    previewFilterSelect_->addItem(QStringLiteral("4. 外键约束与二级索引"), QStringLiteral("stage4"));
+    previewFilterSelect_->addItem(QStringLiteral("5. 视图与物化视图"), QStringLiteral("stage5"));
+    previewFilterSelect_->addItem(QStringLiteral("6. 函数、存储过程与程序包"), QStringLiteral("stage6"));
+    previewFilterSelect_->addItem(QStringLiteral("7. 触发器与 DBLink"), QStringLiteral("stage7"));
     previewFilterSelect_->addItem(QStringLiteral("警告或需人工处理"), QStringLiteral("attention"));
 
     previewObjectModel_ = new ObjectPlanModel(true, this);
@@ -3210,6 +3528,9 @@ void DataTransferPane::buildPageSqlPreviewAi() {
                                                quesail::ui::QuickActionIcon::Undo, toolbarCard);
     copyDdlButton_ = new quesail::ui::Button(QStringLiteral("复制目标 DDL"), QStringLiteral("transferCopyDdl"),
                                              quesail::ui::QuickActionIcon::Copy, toolbarCard);
+    copyPreviewDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制完整诊断"),
+                                                           QStringLiteral("transferCopyPreviewDiagnostic"),
+                                                           quesail::ui::QuickActionIcon::Copy, toolbarCard);
     aiSuggestButton_ = new quesail::ui::Button(QStringLiteral("获取 AI 建议"), QStringLiteral("transferAiSuggest"),
                                                quesail::ui::QuickActionIcon::Repair, toolbarCard);
     testCompileButton_ = new quesail::ui::Button(QStringLiteral("在目标库执行测试"), QStringLiteral("transferTestCompile"),
@@ -3223,6 +3544,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     tbLayout->addWidget(saveDdlEditButton_);
     tbLayout->addWidget(revertDdlButton_);
     tbLayout->addWidget(copyDdlButton_);
+    tbLayout->addWidget(copyPreviewDiagnosticButton_);
     tbLayout->addWidget(aiSuggestButton_);
     tbLayout->addWidget(testCompileButton_);
     tbLayout->addWidget(toggleAiPanelButton_);
@@ -3425,8 +3747,9 @@ void DataTransferPane::buildPageSqlPreviewAi() {
             this, [this](int) { refreshPreviewObjectList(); });
     connect(previewObjectListView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
             this, [this](const QModelIndex &current, const QModelIndex &) {
-        const auto *obj = current.isValid() ? previewObjectModel_->objectAtVisibleRow(current.row()) : nullptr;
-        activePreviewObjectKey_ = obj ? obj->objectKey : QString{};
+        activePreviewObjectKey_ = current.isValid()
+                                      ? previewObjectModel_->entryKeyAtVisibleRow(current.row())
+                                      : QString{};
         refreshSqlAndDiffPreview();
         updateActionStates();
     });
@@ -3437,6 +3760,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     connect(saveDdlEditButton_, &QToolButton::clicked, this, &DataTransferPane::saveManualDdlEdit);
     connect(revertDdlButton_, &QToolButton::clicked, this, &DataTransferPane::revertDdlEdit);
     connect(copyDdlButton_, &QToolButton::clicked, this, &DataTransferPane::copyTargetDdl);
+    connect(copyPreviewDiagnosticButton_, &QToolButton::clicked, this, &DataTransferPane::copyPreviewDiagnosticBundle);
     connect(aiSuggestButton_, &QToolButton::clicked, this, [this] {
         requestAiSuggestion(false, {}, {}, 0);
     });
@@ -3866,7 +4190,7 @@ void DataTransferPane::buildPageResultPending() {
     reportKindFilter_ = new quesail::ui::Select(reportTab);
     reportKindFilter_->addItem(QStringLiteral("全部对象类型"), QStringLiteral(""));
     for (int k = static_cast<int>(quesail::MigrationObjectKind::Table);
-         k <= static_cast<int>(quesail::MigrationObjectKind::DbLink); ++k) {
+         k <= static_cast<int>(quesail::MigrationObjectKind::ForeignKey); ++k) {
         const auto kindVal = static_cast<quesail::MigrationObjectKind>(k);
         reportKindFilter_->addItem(quesail::migrationObjectKindLabel(kindVal),
                                    quesail::migrationObjectKindKey(kindVal));
@@ -3879,6 +4203,9 @@ void DataTransferPane::buildPageResultPending() {
     reportStatusFilter_->addItem(QStringLiteral("失败"), QStringLiteral("failed"));
     reportStatusFilter_->addItem(QStringLiteral("跳过"), QStringLiteral("skipped"));
     reportStatusFilter_->addItem(QStringLiteral("已解决"), QStringLiteral("resolved"));
+    reportStatusFilter_->addItem(QStringLiteral("等待执行"), QStringLiteral("pending"));
+    reportStatusFilter_->addItem(QStringLiteral("已暂停"), QStringLiteral("paused"));
+    reportStatusFilter_->addItem(QStringLiteral("已取消"), QStringLiteral("cancelled"));
 
     reportSearchInput_ = new quesail::ui::TextInput(reportTab);
     reportSearchInput_->setPlaceholderText(QStringLiteral("搜索源对象、目标对象或备注"));
@@ -3890,6 +4217,9 @@ void DataTransferPane::buildPageResultPending() {
     reportResolveWarningButton_ = new quesail::ui::Button(QStringLiteral("确认告警已处理"),
                                                           QStringLiteral("transferReportResolveWarning"),
                                                           quesail::ui::QuickActionIcon::Check, reportTab);
+    copyReportDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制 DDL 与原因"),
+                                                          QStringLiteral("transferCopyReportDiagnostic"),
+                                                          quesail::ui::QuickActionIcon::Copy, reportTab);
     exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
                                                      QStringLiteral("transferExportReportPdf"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
@@ -3905,6 +4235,7 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(reportSearchInput_, 1);
     reportFilterRow->addWidget(reportJumpErrorButton_);
     reportFilterRow->addWidget(reportResolveWarningButton_);
+    reportFilterRow->addWidget(copyReportDiagnosticButton_);
     reportFilterRow->addWidget(exportReportPdfButton_);
     reportFilterRow->addWidget(exportReportDocxButton_);
     reportFilterRow->addWidget(exportReportCsvButton_);
@@ -3927,11 +4258,11 @@ void DataTransferPane::buildPageResultPending() {
     reportObjectDetailView_->setObjectName(QStringLiteral("transferReportObjectDetailView"));
     reportObjectDetailView_->setReadOnly(true);
     reportObjectDetailView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    reportObjectDetailView_->setMaximumHeight(96);
-    reportObjectDetailView_->setPlaceholderText(QStringLiteral("选择上方对象查看完整迁移状态、转换警告说明或错误信息（支持鼠标拖选复制）"));
+    reportObjectDetailView_->setMaximumHeight(160);
+    reportObjectDetailView_->setPlaceholderText(QStringLiteral("选择上方对象查看完整迁移状态、转换警告说明、源/目标 DDL 与原因（支持鼠标拖选复制）"));
 
-    reportSplitter->setStretchFactor(0, 4);
-    reportSplitter->setStretchFactor(1, 1);
+    reportSplitter->setStretchFactor(0, 3);
+    reportSplitter->setStretchFactor(1, 2);
     reportLayout->addWidget(reportSplitter, 1);
     resultSubTabs_->addTab(reportTab, QStringLiteral("全部对象处理情况"));
 
@@ -3954,7 +4285,7 @@ void DataTransferPane::buildPageResultPending() {
     pendingKindFilter_ = new quesail::ui::Select(pendingTab);
     pendingKindFilter_->addItem(QStringLiteral("全部对象类型"), QStringLiteral(""));
     for (int k = static_cast<int>(quesail::MigrationObjectKind::Table);
-         k <= static_cast<int>(quesail::MigrationObjectKind::DbLink); ++k) {
+         k <= static_cast<int>(quesail::MigrationObjectKind::ForeignKey); ++k) {
         const auto kindVal = static_cast<quesail::MigrationObjectKind>(k);
         pendingKindFilter_->addItem(quesail::migrationObjectKindLabel(kindVal),
                                     quesail::migrationObjectKindKey(kindVal));
@@ -4054,6 +4385,9 @@ void DataTransferPane::buildPageResultPending() {
     copyPendingSqlButton_ = new quesail::ui::Button(QStringLiteral("复制失败 SQL"),
                                                     QStringLiteral("transferCopyPendingSql"),
                                                     quesail::ui::QuickActionIcon::Copy, pendingRight);
+    copyPendingDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制完整诊断"),
+                                                           QStringLiteral("transferCopyPendingDiagnostic"),
+                                                           quesail::ui::QuickActionIcon::Copy, pendingRight);
     savePendingFixButton_ = new quesail::ui::Button(QStringLiteral("保存改写 DDL"),
                                                     QStringLiteral("transferSavePendingFix"),
                                                     quesail::ui::QuickActionIcon::Save, pendingRight);
@@ -4065,6 +4399,7 @@ void DataTransferPane::buildPageResultPending() {
                                                  quesail::ui::QuickActionIcon::Run, pendingRight);
 
     pendingEditActions->addWidget(copyPendingSqlButton_);
+    pendingEditActions->addWidget(copyPendingDiagnosticButton_);
     pendingEditActions->addStretch();
     pendingEditActions->addWidget(savePendingFixButton_);
     pendingEditActions->addWidget(aiFixPendingButton_);
@@ -4152,6 +4487,7 @@ void DataTransferPane::buildPageResultPending() {
         if (!text.isEmpty())
             QApplication::clipboard()->setText(text);
     });
+    connect(copyPendingDiagnosticButton_, &QToolButton::clicked, this, &DataTransferPane::copyPendingDiagnosticBundle);
     connect(savePendingFixButton_, &QToolButton::clicked, this, &DataTransferPane::savePendingDdlRewrite);
     connect(aiFixPendingButton_, &QToolButton::clicked, this, &DataTransferPane::triggerAiFixForPendingError);
     connect(retrySingleButton_, &QToolButton::clicked, this, &DataTransferPane::retrySinglePendingError);
@@ -4193,6 +4529,8 @@ void DataTransferPane::buildPageResultPending() {
             this, [this] { jumpToSelectedReportObjectError(false); });
     connect(reportResolveWarningButton_, &QToolButton::clicked,
             this, &DataTransferPane::resolveSelectedReportWarning);
+    connect(copyReportDiagnosticButton_, &QToolButton::clicked,
+            this, &DataTransferPane::copyReportDiagnosticBundle);
     connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
     connect(exportReportDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationDocxReport);
     connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
@@ -5304,36 +5642,84 @@ void DataTransferPane::deleteSelectedCheckpoint() {
 // ============================================================================
 void DataTransferPane::rebuildObjectTree() {
     objectTree_->clear();
-    auto *rootItem = new QTreeWidgetItem(objectTree_, {QStringLiteral("全部对象 (%1)").arg(currentPlan_.objects.size())});
+
+    auto countObjectEntries = [](const quesail::MigrationObjectPlan &obj) -> int {
+        int n = 1;
+        if (obj.kind == quesail::MigrationObjectKind::Table) {
+            if (obj.migrateData)
+                ++n;
+            n += obj.subObjects.size();
+        }
+        return n;
+    };
+
+    int grandTotal = 0;
+    QMap<QString, QMap<int, QMap<quesail::MigrationObjectKind, int>>> counts;
+    for (const auto &obj : currentPlan_.objects) {
+        const QString sc = obj.schema.isEmpty() ? QStringLiteral("默认") : obj.schema;
+        const int st = quesail::migrationStageOrder(obj.kind);
+        counts[sc][st][obj.kind] += 1;
+        grandTotal += countObjectEntries(obj);
+        if (obj.kind == quesail::MigrationObjectKind::Table) {
+            if (obj.migrateData) {
+                counts[sc][quesail::migrationStageOrder(quesail::MigrationObjectKind::TableData)]
+                      [quesail::MigrationObjectKind::TableData] += 1;
+            }
+            for (const auto &sub : obj.subObjects) {
+                counts[sc][quesail::migrationStageOrder(sub.kind)][sub.kind] += 1;
+            }
+        }
+    }
+
+    auto *rootItem = new QTreeWidgetItem(objectTree_, {QStringLiteral("全部对象 (%1)").arg(grandTotal)});
     rootItem->setIcon(0, quesail::ui::objectIcon(QStringLiteral("database")));
     rootItem->setData(0, Qt::UserRole, QString{});
     rootItem->setData(0, Qt::UserRole + 1, QString{});
+    rootItem->setData(0, Qt::UserRole + 2, 0);
 
-    QMap<QString, QMap<quesail::MigrationObjectKind, int>> countsBySchema;
-    for (const auto &obj : currentPlan_.objects) {
-        const QString sc = obj.schema.isEmpty() ? QStringLiteral("默认") : obj.schema;
-        countsBySchema[sc][obj.kind] += 1;
-    }
-
-    for (auto scIt = countsBySchema.cbegin(); scIt != countsBySchema.cend(); ++scIt) {
+    for (auto scIt = counts.cbegin(); scIt != counts.cend(); ++scIt) {
+        const QString schemaFilter = (scIt.key() == QStringLiteral("默认")) ? QString{} : scIt.key();
         int schemaTotal = 0;
-        for (const int cnt : scIt.value())
-            schemaTotal += cnt;
+        for (const auto &stageMap : scIt.value()) {
+            for (const int cnt : stageMap)
+                schemaTotal += cnt;
+        }
         auto *schemaItem = new QTreeWidgetItem(
             rootItem, {QStringLiteral("%1 (%2)").arg(scIt.key()).arg(schemaTotal)});
         schemaItem->setIcon(0, quesail::ui::objectIcon(QStringLiteral("schema")));
-        schemaItem->setData(0, Qt::UserRole, scIt.key() == QStringLiteral("默认") ? QString{} : scIt.key());
+        schemaItem->setData(0, Qt::UserRole, schemaFilter);
         schemaItem->setData(0, Qt::UserRole + 1, QString{});
+        schemaItem->setData(0, Qt::UserRole + 2, 0);
 
-        for (auto kindIt = scIt.value().cbegin(); kindIt != scIt.value().cend(); ++kindIt) {
-            const QString kindKey = quesail::migrationObjectKindKey(kindIt.key());
-            auto *kindItem = new QTreeWidgetItem(
+        for (int s = 1; s <= 7; ++s) {
+            const auto stIt = scIt.value().constFind(s);
+            if (stIt == scIt.value().cend() || stIt.value().isEmpty())
+                continue;
+            int stageTotal = 0;
+            for (const int cnt : stIt.value())
+                stageTotal += cnt;
+            const auto stageEnum = static_cast<quesail::MigrationStage>(s);
+            auto *stageItem = new QTreeWidgetItem(
                 schemaItem, {QStringLiteral("%1 (%2)")
-                                 .arg(quesail::migrationObjectKindLabel(kindIt.key()))
-                                 .arg(kindIt.value())});
-            kindItem->setIcon(0, quesail::ui::objectIcon(objectIconKeyForKind(kindIt.key())));
-            kindItem->setData(0, Qt::UserRole, scIt.key() == QStringLiteral("默认") ? QString{} : scIt.key());
-            kindItem->setData(0, Qt::UserRole + 1, kindKey);
+                                 .arg(quesail::migrationStageLabel(stageEnum))
+                                 .arg(stageTotal)});
+            const auto firstKind = stIt.value().cbegin().key();
+            stageItem->setIcon(0, quesail::ui::objectIcon(objectIconKeyForKind(firstKind)));
+            stageItem->setData(0, Qt::UserRole, schemaFilter);
+            stageItem->setData(0, Qt::UserRole + 1, QString{});
+            stageItem->setData(0, Qt::UserRole + 2, s);
+
+            for (auto kindIt = stIt.value().cbegin(); kindIt != stIt.value().cend(); ++kindIt) {
+                const QString kindKey = quesail::migrationObjectKindKey(kindIt.key());
+                auto *kindItem = new QTreeWidgetItem(
+                    stageItem, {QStringLiteral("%1 (%2)")
+                                    .arg(quesail::migrationObjectKindLabel(kindIt.key()))
+                                    .arg(kindIt.value())});
+                kindItem->setIcon(0, quesail::ui::objectIcon(objectIconKeyForKind(kindIt.key())));
+                kindItem->setData(0, Qt::UserRole, schemaFilter);
+                kindItem->setData(0, Qt::UserRole + 1, kindKey);
+                kindItem->setData(0, Qt::UserRole + 2, s);
+            }
         }
     }
     objectTree_->expandAll();
@@ -5341,7 +5727,8 @@ void DataTransferPane::rebuildObjectTree() {
 }
 
 void DataTransferPane::applyObjectFilters() {
-    objectModel_->setFilters(activeTreeKindFilter_, activeTreeSchemaFilter_, objectSearchInput_->text());
+    objectModel_->setFilters(activeTreeKindFilter_, activeTreeSchemaFilter_,
+                             objectSearchInput_->text(), false, {}, activeTreeStageFilter_);
     updatePage2SummaryBadges();
     updateActionStates();
 }
@@ -5351,6 +5738,7 @@ void DataTransferPane::onObjectTreeClicked(QTreeWidgetItem *item) {
         return;
     activeTreeSchemaFilter_ = item->data(0, Qt::UserRole).toString();
     activeTreeKindFilter_ = item->data(0, Qt::UserRole + 1).toString();
+    activeTreeStageFilter_ = item->data(0, Qt::UserRole + 2).toInt();
     applyObjectFilters();
 }
 
@@ -5505,6 +5893,7 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
         }
         activeTreeKindFilter_.clear();
         activeTreeSchemaFilter_.clear();
+        activeTreeStageFilter_ = 0;
         objectModel_->setPlan(&currentPlan_);
         rebuildObjectTree();
         applyObjectFilters();
@@ -5525,7 +5914,8 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
 void DataTransferPane::onSelectedObjectChanged() {
     const auto idx = objectTableView_->currentIndex();
     const auto *obj = idx.isValid() ? objectModel_->objectAtVisibleRow(idx.row()) : nullptr;
-    const bool isTable = obj && obj->kind == quesail::MigrationObjectKind::Table;
+    const bool isSubObj = idx.isValid() && objectModel_->subObjectAtVisibleRow(idx.row()) != nullptr;
+    const bool isTable = obj && obj->kind == quesail::MigrationObjectKind::Table && !isSubObj;
     const bool canEdit = isTable && !busy_ && !externalBusy_ && !isTaskArchived();
     tableWhereInput_->setEnabled(canEdit);
     splitColumnInput_->setEnabled(canEdit);
@@ -5554,8 +5944,10 @@ void DataTransferPane::applySelectedTableFilterConfig() {
         return;
     const auto idx = objectTableView_->currentIndex();
     auto *obj = idx.isValid() ? objectModel_->objectAtVisibleRow(idx.row()) : nullptr;
-    if (!obj || obj->kind != quesail::MigrationObjectKind::Table)
+    if (!obj || obj->kind != quesail::MigrationObjectKind::Table ||
+        objectModel_->subObjectAtVisibleRow(idx.row()) != nullptr) {
         return;
+    }
 
     obj->whereFilter = tableWhereInput_->text().trimmed();
     obj->splitColumn = splitColumnInput_->text().trimmed();
@@ -5571,7 +5963,9 @@ void DataTransferPane::applySelectedTableFilterConfig() {
     }
 
     objectModel_->refreshObjectByKey(obj->objectKey);
-    if (obj->objectKey == activePreviewObjectKey_)
+    const QString dataKey = makeTableDataObjectKey(obj->schema, obj->name);
+    objectModel_->refreshObjectByKey(dataKey);
+    if (obj->objectKey == activePreviewObjectKey_ || dataKey == activePreviewObjectKey_)
         refreshSqlAndDiffPreview();
 }
 
@@ -5633,8 +6027,9 @@ void DataTransferPane::refreshPreviewObjectList() {
 
     if (targetRow >= 0) {
         previewObjectListView_->selectRow(targetRow);
-        if (const auto *obj = previewObjectModel_->objectAtVisibleRow(targetRow))
-            activePreviewObjectKey_ = obj->objectKey;
+        const QString key = previewObjectModel_->entryKeyAtVisibleRow(targetRow);
+        if (!key.isEmpty())
+            activePreviewObjectKey_ = key;
     } else {
         activePreviewObjectKey_.clear();
     }
@@ -5651,6 +6046,9 @@ void DataTransferPane::selectPreviewObjectByKey(const QString &objectKey) {
 }
 
 void DataTransferPane::refreshSqlAndDiffPreview() {
+    QScopedValueRollback<bool> guard(updatingDdlProgrammatically_, true);
+    QSignalBlocker blockTarget(targetDdlEditor_);
+
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
     const auto srcDialect = srcOpt ? highlightDialectForDriver(srcOpt->driver)
@@ -5675,15 +6073,108 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
         applyBadgeStyle(previewDialectBadge_, QStringLiteral("方言待定"), QStringLiteral("neutral"));
     }
 
+    auto applyBadgeForConversionStatus = [this](quesail::DdlConversionStatus st) {
+        QString statusKind = QStringLiteral("success");
+        switch (st) {
+        case quesail::DdlConversionStatus::AutoSuccess:
+            statusKind = QStringLiteral("success");
+            break;
+        case quesail::DdlConversionStatus::Warning:
+            statusKind = QStringLiteral("warning");
+            break;
+        case quesail::DdlConversionStatus::ManualRequired:
+            statusKind = QStringLiteral("danger");
+            break;
+        case quesail::DdlConversionStatus::ManuallyEdited:
+            statusKind = QStringLiteral("staging");
+            break;
+        }
+        applyBadgeStyle(previewStatusBadge_, quesail::ddlConversionStatusLabel(st), statusKind);
+    };
+
+    quesail::MigrationObjectPlan *parentTable = nullptr;
+    if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        if (previewNotesView_) {
+            if (sub->conversionNotes.isEmpty()) {
+                previewNotesView_->clear();
+                previewNotesView_->hide();
+            } else {
+                previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
+                                                    .arg(sub->conversionNotes.join(QStringLiteral("\n"))));
+                previewNotesView_->show();
+            }
+        }
+        const QString srcDdl = sub->sourceDdl;
+        const QString dstDdl = sub->activeTargetDdl();
+        sourceDdlEditor_->setPlainText(truncateBounded(srcDdl, kMaxDdlPreviewChars));
+        targetDdlEditor_->setPlainText(truncateBounded(dstDdl, kMaxDdlPreviewChars));
+        targetDdlEditor_->setReadOnly(isTaskArchived());
+
+        applyDiffHighlightsToEditors(quesail::computeDdlLineDiff(srcDdl, dstDdl));
+
+        if (splitDdlEditor_) {
+            const QString parentName = parentTable ? (parentTable->schema.isEmpty()
+                                                          ? parentTable->name
+                                                          : QStringLiteral("%1.%2").arg(parentTable->schema, parentTable->name))
+                                                   : QString{};
+            splitDdlEditor_->setPlainText(truncateBounded(
+                QStringLiteral("-- 阶段 4：外键约束与二级索引 (S6)\n-- 所属表：%1 · 对象：%2 (%3)\n%4")
+                    .arg(parentName, sub->name, quesail::migrationObjectKindLabel(sub->kind), dstDdl),
+                kMaxDdlPreviewChars));
+        }
+        previewSelectEditor_->setPlainText(QStringLiteral("-- 当前选中为第 4 阶段（外键约束与二级索引），数据抽取 SQL 请查看第 3 阶段（表数据）"));
+        previewInsertEditor_->setPlainText({});
+        mappingModel_->setObjectPlan(nullptr, nullptr);
+        applyBadgeForConversionStatus(sub->conversionStatus);
+        return;
+    }
+
+    if (auto *dataTable = findTablePlanForDataKey(currentPlan_, activePreviewObjectKey_)) {
+        QStringList dataNotes;
+        if (!dataTable->whereFilter.trimmed().isEmpty())
+            dataNotes << QStringLiteral("WHERE 过滤：%1").arg(dataTable->whereFilter.trimmed());
+        if (!dataTable->splitColumn.trimmed().isEmpty())
+            dataNotes << QStringLiteral("分片列：%1（%2 段）").arg(dataTable->splitColumn.trimmed()).arg(dataTable->splitChunkCount);
+        if (previewNotesView_) {
+            if (dataNotes.isEmpty()) {
+                previewNotesView_->clear();
+                previewNotesView_->hide();
+            } else {
+                previewNotesView_->setPlainText(QStringLiteral("数据迁移配置说明：\n%1").arg(dataNotes.join(QStringLiteral("\n"))));
+                previewNotesView_->show();
+            }
+        }
+        QString srcSql = dataTable->previewSelectSql;
+        QString dstSql = dataTable->previewInsertSql;
+        if (srcOpt && dstOpt) {
+            const auto pair = quesail::buildTableDataSqlPreview(*srcOpt, *dstOpt, *dataTable, currentPlan_.dataConflict);
+            dataTable->previewSelectSql = pair.first;
+            dataTable->previewInsertSql = pair.second;
+            srcSql = pair.first;
+            dstSql = pair.second;
+        }
+        sourceDdlEditor_->setPlainText(truncateBounded(srcSql, kMaxDdlPreviewChars));
+        targetDdlEditor_->setPlainText(truncateBounded(dstSql, kMaxDdlPreviewChars));
+        targetDdlEditor_->setReadOnly(true);
+        applyDiffHighlightsToEditors(quesail::computeDdlLineDiff(srcSql, dstSql));
+
+        if (splitDdlEditor_) {
+            splitDdlEditor_->setPlainText(truncateBounded(
+                QStringLiteral("-- 阶段 3：表数据批量迁移 (S5)\n-- 抽取 SQL：\n%1\n\n-- 写入 SQL：\n%2")
+                    .arg(srcSql, dstSql),
+                kMaxDdlPreviewChars));
+        }
+        previewSelectEditor_->setPlainText(srcSql);
+        previewInsertEditor_->setPlainText(dstSql);
+        mappingModel_->setObjectPlan(dataTable, dstOpt ? &(*dstOpt) : nullptr);
+        applyBadgeStyle(previewStatusBadge_, QStringLiteral("数据模板就绪"), QStringLiteral("success"));
+        return;
+    }
+
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
     if (!obj) {
-        updatingDdlProgrammatically_ = true;
-        {
-            QSignalBlocker blockTarget(targetDdlEditor_);
-            sourceDdlEditor_->setPlainText({});
-            targetDdlEditor_->setPlainText({});
-        }
-        updatingDdlProgrammatically_ = false;
+        sourceDdlEditor_->setPlainText({});
+        targetDdlEditor_->setPlainText({});
         sourceDdlEditor_->setDiffLineHighlights({});
         targetDdlEditor_->setDiffLineHighlights({});
         if (splitDdlEditor_)
@@ -5713,13 +6204,8 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     const QString srcDdl = obj->sourceDdl;
     const QString dstDdl = obj->activeTargetDdl();
 
-    updatingDdlProgrammatically_ = true;
-    {
-        QSignalBlocker blockTarget(targetDdlEditor_);
-        sourceDdlEditor_->setPlainText(truncateBounded(srcDdl, kMaxDdlPreviewChars));
-        targetDdlEditor_->setPlainText(truncateBounded(dstDdl, kMaxDdlPreviewChars));
-    }
-    updatingDdlProgrammatically_ = false;
+    sourceDdlEditor_->setPlainText(truncateBounded(srcDdl, kMaxDdlPreviewChars));
+    targetDdlEditor_->setPlainText(truncateBounded(dstDdl, kMaxDdlPreviewChars));
     targetDdlEditor_->setReadOnly(isTaskArchived());
 
     const auto diff = quesail::computeDdlLineDiff(srcDdl, dstDdl);
@@ -5766,22 +6252,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
         mappingModel_->setObjectPlan(nullptr, nullptr);
     }
 
-    QString statusKind = QStringLiteral("success");
-    switch (obj->conversionStatus) {
-    case quesail::DdlConversionStatus::AutoSuccess:
-        statusKind = QStringLiteral("success");
-        break;
-    case quesail::DdlConversionStatus::Warning:
-        statusKind = QStringLiteral("warning");
-        break;
-    case quesail::DdlConversionStatus::ManualRequired:
-        statusKind = QStringLiteral("danger");
-        break;
-    case quesail::DdlConversionStatus::ManuallyEdited:
-        statusKind = QStringLiteral("staging");
-        break;
-    }
-    applyBadgeStyle(previewStatusBadge_, quesail::ddlConversionStatusLabel(obj->conversionStatus), statusKind);
+    applyBadgeForConversionStatus(obj->conversionStatus);
 }
 
 void DataTransferPane::applyDiffHighlightsToEditors(const QVector<quesail::DdlDiffLine> &diff) {
@@ -5819,10 +6290,36 @@ void DataTransferPane::applyDiffHighlightsToEditors(const QVector<quesail::DdlDi
 void DataTransferPane::onTargetDdlEdited() {
     if (updatingDdlProgrammatically_)
         return;
+    quesail::MigrationObjectPlan *parentTable = nullptr;
+    if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        const QString edited = targetDdlEditor_->textSnapshot();
+        if (edited == sub->activeTargetDdl())
+            return;
+        sub->editedDdl = edited;
+        sub->manuallyEdited = true;
+        sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+        if (parentTable)
+            syncTableSplitDdlFromSubObjects(*parentTable);
+
+        applyDiffHighlightsToEditors(quesail::computeDdlLineDiff(sub->sourceDdl, edited));
+        applyBadgeStyle(previewStatusBadge_, QStringLiteral("已手动编辑"), QStringLiteral("staging"));
+        previewObjectModel_->refreshObjectByKey(sub->objectKey);
+        objectModel_->refreshObjectByKey(sub->objectKey);
+        if (parentTable) {
+            previewObjectModel_->refreshObjectByKey(parentTable->objectKey);
+            objectModel_->refreshObjectByKey(parentTable->objectKey);
+        }
+        updateActionStates();
+        return;
+    }
+    if (findTablePlanForDataKeyConst(currentPlan_, activePreviewObjectKey_))
+        return;
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
     if (!obj)
         return;
     const QString edited = targetDdlEditor_->textSnapshot();
+    if (edited == obj->activeTargetDdl())
+        return;
     obj->editedDdl = edited;
     obj->manuallyEdited = true;
     obj->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
@@ -5838,6 +6335,21 @@ void DataTransferPane::onTargetDdlEdited() {
 void DataTransferPane::saveManualDdlEdit() {
     if (isTaskArchived())
         return;
+    quesail::MigrationObjectPlan *parentTable = nullptr;
+    if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        sub->editedDdl = targetDdlEditor_->textSnapshot();
+        sub->manuallyEdited = true;
+        sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+        if (parentTable)
+            syncTableSplitDdlFromSubObjects(*parentTable);
+        previewObjectModel_->refreshObjectByKey(sub->objectKey);
+        objectModel_->refreshObjectByKey(sub->objectKey);
+        applyBadgeStyle(previewStatusBadge_, QStringLiteral("已手动编辑"), QStringLiteral("staging"));
+        updateActionStates();
+        return;
+    }
+    if (findTablePlanForDataKeyConst(currentPlan_, activePreviewObjectKey_))
+        return;
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
     if (!obj)
         return;
@@ -5852,6 +6364,23 @@ void DataTransferPane::saveManualDdlEdit() {
 
 void DataTransferPane::revertDdlEdit() {
     if (isTaskArchived())
+        return;
+    quesail::MigrationObjectPlan *parentTable = nullptr;
+    if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        sub->editedDdl.clear();
+        sub->manuallyEdited = false;
+        sub->conversionStatus = sub->conversionNotes.isEmpty()
+                                    ? quesail::DdlConversionStatus::AutoSuccess
+                                    : quesail::DdlConversionStatus::Warning;
+        if (parentTable)
+            syncTableSplitDdlFromSubObjects(*parentTable);
+        refreshSqlAndDiffPreview();
+        previewObjectModel_->refreshObjectByKey(sub->objectKey);
+        objectModel_->refreshObjectByKey(sub->objectKey);
+        updateActionStates();
+        return;
+    }
+    if (findTablePlanForDataKeyConst(currentPlan_, activePreviewObjectKey_))
         return;
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
     if (!obj)
@@ -5875,14 +6404,63 @@ void DataTransferPane::copyTargetDdl() {
 
 void DataTransferPane::exportAllObjectsSql() {
     QString script;
-    for (const auto &obj : currentPlan_.objects) {
-        if (!obj.selected)
+    auto appendStmt = [&script](const QString &header, const QString &sql) {
+        const QString trimmed = sql.trimmed();
+        if (trimmed.isEmpty())
+            return;
+        script += header;
+        script += QLatin1Char('\n');
+        script += trimmed;
+        if (!trimmed.endsWith(QLatin1Char(';')))
+            script += QLatin1Char(';');
+        script += QStringLiteral("\n\n");
+    };
+
+    // 1..7 阶段按依赖顺序导出
+    const int stages[] = {1, 2, 4, 5, 6, 7};
+    for (const int s : stages) {
+        if (s == 4) {
+            QVector<QPair<int, QString>> stage4Entries;
+            for (const auto &obj : currentPlan_.objects) {
+                if (!obj.selected || obj.kind != quesail::MigrationObjectKind::Table)
+                    continue;
+                for (const auto &sub : obj.subObjects) {
+                    if (!sub.selected)
+                        continue;
+                    int subRank = 3;
+                    if (sub.kind == quesail::MigrationObjectKind::Index)
+                        subRank = sub.unique ? 0 : 1;
+                    else if (sub.kind == quesail::MigrationObjectKind::Constraint)
+                        subRank = 2;
+                    stage4Entries.push_back(
+                        {subRank, QStringLiteral("-- [阶段 4] %1.%2 · %3 (%4)\n%5")
+                                      .arg(obj.schema, obj.name, sub.name,
+                                           quesail::migrationObjectKindLabel(sub.kind),
+                                           sub.activeTargetDdl().trimmed())});
+                }
+            }
+            std::stable_sort(stage4Entries.begin(), stage4Entries.end(),
+                             [](const auto &a, const auto &b) { return a.first < b.first; });
+            for (const auto &entry : stage4Entries) {
+                const int nl = entry.second.indexOf(QLatin1Char('\n'));
+                appendStmt(entry.second.left(nl), entry.second.mid(nl + 1));
+            }
             continue;
-        const QString ddl = obj.activeTargetDdl().trimmed();
-        if (ddl.isEmpty())
-            continue;
-        script += QStringLiteral("-- %1.%2 (%3)\n%4;\n\n")
-                      .arg(obj.schema, obj.name, quesail::migrationObjectKindLabel(obj.kind), ddl);
+        }
+        for (const auto &obj : currentPlan_.objects) {
+            if (!obj.selected || quesail::migrationStageOrder(obj.kind) != s)
+                continue;
+            QString ddl = obj.activeTargetDdl().trimmed();
+            if (s == 2 && !obj.manuallyEdited && !obj.splitDdl.baseTableSql.trimmed().isEmpty()) {
+                ddl = obj.splitDdl.baseTableSql.trimmed();
+                if (!obj.splitDdl.primaryKeySql.trimmed().isEmpty())
+                    ddl += QStringLiteral(";\n") + obj.splitDdl.primaryKeySql.trimmed();
+            }
+            appendStmt(QStringLiteral("-- [阶段 %1] %2.%3 (%4)")
+                           .arg(s)
+                           .arg(obj.schema, obj.name, quesail::migrationObjectKindLabel(obj.kind)),
+                       ddl);
+        }
     }
     if (script.trimmed().isEmpty()) {
         quesail::ui::MessageDialog::information(this, QStringLiteral("导出 SQL 脚本"),
@@ -5915,25 +6493,31 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
                                            int remainingAutoRounds) {
     if (isTaskArchived())
         return;
-    auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
-    if (!obj)
+    quesail::AiConversionContext ctx;
+    if (auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_)) {
+        ctx.schema = obj->schema;
+        ctx.objectName = obj->name;
+        ctx.kind = obj->kind;
+        ctx.sourceDdl = obj->sourceDdl;
+        ctx.callsObjects = obj->dependsOn;
+        ctx.calledByObjects = obj->referencedBy;
+        ctx.knownRuleNotes = obj->conversionNotes;
+    } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, nullptr)) {
+        ctx.schema = sub->schema;
+        ctx.objectName = sub->name;
+        ctx.kind = sub->kind;
+        ctx.sourceDdl = sub->sourceDdl;
+        ctx.knownRuleNotes = sub->conversionNotes;
+    } else {
         return;
+    }
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
-
-    quesail::AiConversionContext ctx;
-    ctx.schema = obj->schema;
-    ctx.objectName = obj->name;
-    ctx.kind = obj->kind;
     ctx.sourceKind = srcOpt ? srcOpt->driver : quesail::DatabaseKind::Unknown;
     ctx.sourceVersion = srcOpt ? srcOpt->serverVersion : QString{};
     ctx.targetKind = dstOpt ? dstOpt->driver : quesail::DatabaseKind::Unknown;
     ctx.targetVersion = dstOpt ? dstOpt->serverVersion : QString{};
-    ctx.sourceDdl = obj->sourceDdl;
-    ctx.callsObjects = obj->dependsOn;
-    ctx.calledByObjects = obj->referencedBy;
-    ctx.knownRuleNotes = obj->conversionNotes;
     ctx.previousCompileError = compileError;
     ctx.previousAttemptDdl = previousAttemptDdl;
 
@@ -6040,6 +6624,7 @@ void DataTransferPane::finishAiSuggestion(const quesail::AiConversionSuggestion 
     }
 
     if (iterativeAutoRetry && !suggestion.convertedCode.trimmed().isEmpty()) {
+        quesail::MigrationObjectPlan *parentTable = nullptr;
         if (auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_)) {
             obj->editedDdl = suggestion.convertedCode;
             obj->manuallyEdited = true;
@@ -6047,6 +6632,15 @@ void DataTransferPane::finishAiSuggestion(const quesail::AiConversionSuggestion 
             refreshSqlAndDiffPreview();
             previewObjectModel_->refreshObjectByKey(obj->objectKey);
             objectModel_->refreshObjectByKey(obj->objectKey);
+        } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+            sub->editedDdl = suggestion.convertedCode;
+            sub->manuallyEdited = true;
+            sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+            if (parentTable)
+                syncTableSplitDdlFromSubObjects(*parentTable);
+            refreshSqlAndDiffPreview();
+            previewObjectModel_->refreshObjectByKey(sub->objectKey);
+            objectModel_->refreshObjectByKey(sub->objectKey);
         }
         setProperty("pendingAutoCompileRounds", remainingAutoRounds);
         testExecuteTargetObjectDdl();
@@ -6055,8 +6649,10 @@ void DataTransferPane::finishAiSuggestion(const quesail::AiConversionSuggestion 
 }
 
 void DataTransferPane::applyAcceptedAiChanges() {
+    quesail::MigrationObjectPlan *parentTable = nullptr;
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
-    if (!obj)
+    auto *sub = obj ? nullptr : findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable);
+    if (!obj && !sub)
         return;
 
     QString updatedDdl = currentAiSuggestion_.convertedCode.trimmed();
@@ -6065,7 +6661,7 @@ void DataTransferPane::applyAcceptedAiChanges() {
         [](const quesail::AiConversionChange &ch) { return ch.accepted; });
 
     if (!allAccepted && !currentAiSuggestion_.changes.isEmpty()) {
-        updatedDdl = obj->activeTargetDdl();
+        updatedDdl = obj ? obj->activeTargetDdl() : sub->activeTargetDdl();
         for (const auto &ch : currentAiSuggestion_.changes) {
             if (ch.accepted && !ch.sourceSnippet.isEmpty()) {
                 const QString replacement = (ch.targetSnippet == QStringLiteral("<移除>")) ? QString{} : ch.targetSnippet;
@@ -6077,12 +6673,23 @@ void DataTransferPane::applyAcceptedAiChanges() {
     if (updatedDdl.trimmed().isEmpty())
         return;
 
-    obj->editedDdl = updatedDdl;
-    obj->manuallyEdited = true;
-    obj->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
-    refreshSqlAndDiffPreview();
-    previewObjectModel_->refreshObjectByKey(obj->objectKey);
-    objectModel_->refreshObjectByKey(obj->objectKey);
+    if (obj) {
+        obj->editedDdl = updatedDdl;
+        obj->manuallyEdited = true;
+        obj->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+        refreshSqlAndDiffPreview();
+        previewObjectModel_->refreshObjectByKey(obj->objectKey);
+        objectModel_->refreshObjectByKey(obj->objectKey);
+    } else if (sub) {
+        sub->editedDdl = updatedDdl;
+        sub->manuallyEdited = true;
+        sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+        if (parentTable)
+            syncTableSplitDdlFromSubObjects(*parentTable);
+        refreshSqlAndDiffPreview();
+        previewObjectModel_->refreshObjectByKey(sub->objectKey);
+        objectModel_->refreshObjectByKey(sub->objectKey);
+    }
     updateActionStates();
 }
 
@@ -6128,7 +6735,8 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
                                         : (aiAutoRetryCheck_->isChecked() ? aiMaxRoundsInput_->value() : 0);
 
     const auto *obj = findObjectPlanConst(currentPlan_, activePreviewObjectKey_);
-    if (!obj)
+    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, activePreviewObjectKey_, nullptr);
+    if (!obj && !sub)
         return;
     const QString ddl = targetDdlEditor_->textSnapshot().trimmed();
     if (ddl.isEmpty())
@@ -6139,7 +6747,10 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         return;
 
     const QString targetSchema = selectedTargetSchema();
-    const QString targetName = obj->targetName.trimmed().isEmpty() ? obj->name : obj->targetName.trimmed();
+    const auto execKind = obj ? obj->kind : sub->kind;
+    const QString rawTargetName = obj ? obj->targetName : sub->targetName;
+    const QString fallbackName = obj ? obj->name : sub->name;
+    const QString targetName = rawTargetName.trimmed().isEmpty() ? fallbackName : rawTargetName.trimmed();
     const auto conflict = static_cast<quesail::ObjectConflictPolicy>(objectConflictSelect_->currentData().toInt());
 
     setTaskBusy(true);
@@ -6148,10 +6759,10 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     auto out = std::make_shared<quesail::SingleObjectExecutionResult>();
     QPointer<DataTransferPane> guarded(this);
 
-    auto *thread = QThread::create([dst = *dstProfile, targetSchema, ddl, kind = obj->kind,
+    auto *thread = QThread::create([dst = *dstProfile, targetSchema, ddl, execKind,
                                     targetName, conflict, cancel, out] {
         try {
-            *out = quesail::executeSingleObjectDdl(dst, targetSchema, ddl, kind, targetName, conflict, cancel);
+            *out = quesail::executeSingleObjectDdl(dst, targetSchema, ddl, execKind, targetName, conflict, cancel);
         } catch (const std::exception &e) {
             out->ok = false;
             out->errorMessage = QString::fromUtf8(e.what());
@@ -6264,27 +6875,89 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     currentTaskLogs_.clear();
     execLogView_->clear();
     if (liveObjectModel_) {
-        QVector<quesail::MigrationObjectResult> seeded;
-        seeded.reserve(snapshot.objects.size());
+        struct SeedEntry {
+            int stageOrder = 99;
+            int subRank = 0;
+            int origIndex = 0;
+            quesail::MigrationObjectResult item;
+        };
+        QVector<SeedEntry> seedList;
+        seedList.reserve(snapshot.objects.size() * 2);
+        int seq = 0;
         for (const auto &obj : snapshot.objects) {
             if (!obj.selected)
                 continue;
+            const int st = quesail::migrationStageOrder(obj.kind);
             quesail::MigrationObjectResult item;
             item.objectKey = obj.objectKey;
             item.schema = obj.schema;
             item.objectName = obj.name;
             item.targetName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
             item.kind = obj.kind;
+            item.stageOrder = st;
             item.status = QStringLiteral("pending");
             item.sourceRows = (obj.kind == quesail::MigrationObjectKind::Table) ? obj.rowCount : 0;
-            seeded.push_back(std::move(item));
+            item.sourceDdl = obj.sourceDdl;
+            item.targetDdl = obj.activeTargetDdl();
+            seedList.push_back({st, 0, seq++, std::move(item)});
+
+            if (obj.kind == quesail::MigrationObjectKind::Table) {
+                if (obj.migrateData) {
+                    quesail::MigrationObjectResult dataItem;
+                    dataItem.objectKey = makeTableDataObjectKey(obj.schema, obj.name);
+                    dataItem.parentObjectKey = obj.objectKey;
+                    dataItem.schema = obj.schema;
+                    dataItem.objectName = obj.name;
+                    dataItem.targetName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
+                    dataItem.kind = quesail::MigrationObjectKind::TableData;
+                    dataItem.stageOrder = 3;
+                    dataItem.status = QStringLiteral("pending");
+                    dataItem.sourceRows = obj.rowCount;
+                    dataItem.sourceDdl = obj.previewSelectSql;
+                    dataItem.targetDdl = obj.previewInsertSql;
+                    seedList.push_back({3, 0, seq++, std::move(dataItem)});
+                }
+                for (const auto &sub : obj.subObjects) {
+                    if (!sub.selected)
+                        continue;
+                    int subRank = 3;
+                    if (sub.kind == quesail::MigrationObjectKind::Index)
+                        subRank = sub.unique ? 0 : 1;
+                    else if (sub.kind == quesail::MigrationObjectKind::Constraint)
+                        subRank = 2;
+                    quesail::MigrationObjectResult subItem;
+                    subItem.objectKey = sub.objectKey;
+                    subItem.parentObjectKey = obj.objectKey;
+                    subItem.schema = sub.schema;
+                    subItem.objectName = QStringLiteral("%1.%2").arg(obj.name, sub.name);
+                    subItem.targetName = sub.targetName.trimmed().isEmpty() ? sub.name : sub.targetName.trimmed();
+                    subItem.kind = sub.kind;
+                    subItem.stageOrder = 4;
+                    subItem.status = QStringLiteral("pending");
+                    subItem.sourceDdl = sub.sourceDdl;
+                    subItem.targetDdl = sub.activeTargetDdl();
+                    seedList.push_back({4, subRank, seq++, std::move(subItem)});
+                }
+            }
         }
+        std::sort(seedList.begin(), seedList.end(), [](const SeedEntry &a, const SeedEntry &b) {
+            if (a.stageOrder != b.stageOrder)
+                return a.stageOrder < b.stageOrder;
+            if (a.subRank != b.subRank)
+                return a.subRank < b.subRank;
+            return a.origIndex < b.origIndex;
+        });
+        QVector<quesail::MigrationObjectResult> seeded;
+        seeded.reserve(seedList.size());
+        for (auto &entry : seedList)
+            seeded.push_back(std::move(entry.item));
+        const int totalSeeded = seeded.size();
         liveObjectModel_->setAllObjects(std::move(seeded));
         applyLiveObjectFilters();
+        updateLiveProgressTabTitle(totalSeeded);
     }
     if (execBottomTabs_) {
         execBottomTabs_->setCurrentIndex(0);
-        updateLiveProgressTabTitle();
     }
     appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), snapshot.taskId,
                   QStringLiteral("准备开始迁移任务 %1（线程数 %2）").arg(snapshot.taskId).arg(opts.workerThreads));
@@ -6756,6 +7429,7 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
         if (!err.resolvedManually)
             ++unresolvedErrors;
     }
+    failCount = qMax(failCount, unresolvedErrors);
 
     applyBadgeStyle(sumSuccessBadge_, QStringLiteral("成功 %1").arg(okCount), QStringLiteral("success"));
     applyBadgeStyle(sumFailedBadge_, QStringLiteral("失败 %1").arg(failCount),
@@ -6909,14 +7583,34 @@ void DataTransferPane::onPendingErrorSelected() {
                  err->rawMessage,
                  err->suggestedAction));
     const auto *obj = findObjectPlanConst(currentPlan_, err->objectKey);
+    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, err->objectKey, nullptr);
+    const auto *dataTable = (!obj && !sub) ? findTablePlanForDataKeyConst(currentPlan_, err->objectKey) : nullptr;
+    const auto *repObj = findReportResultByKey(lastReport_, err->objectKey);
+
+    QString sourceDdl;
+    if (sub)
+        sourceDdl = sub->sourceDdl;
+    else if (obj)
+        sourceDdl = obj->sourceDdl;
+    else if (dataTable)
+        sourceDdl = dataTable->previewSelectSql;
+    else if (repObj)
+        sourceDdl = repObj->sourceDdl;
+
+    QString fixDdl = err->failedSql;
+    if (sub && !sub->activeTargetDdl().trimmed().isEmpty())
+        fixDdl = sub->activeTargetDdl();
+    else if (obj && !obj->activeTargetDdl().trimmed().isEmpty())
+        fixDdl = obj->activeTargetDdl();
+    else if (dataTable && !dataTable->previewInsertSql.trimmed().isEmpty())
+        fixDdl = dataTable->previewInsertSql;
+    else if (repObj && !repObj->targetDdl.trimmed().isEmpty())
+        fixDdl = repObj->targetDdl;
+
     if (pendingFailedSqlView_)
         pendingFailedSqlView_->setPlainText(err->failedSql);
     if (pendingSourceDdlView_)
-        pendingSourceDdlView_->setPlainText(obj ? obj->sourceDdl : QString{});
-
-    const QString fixDdl = (obj && !obj->activeTargetDdl().trimmed().isEmpty())
-                               ? obj->activeTargetDdl()
-                               : err->failedSql;
+        pendingSourceDdlView_->setPlainText(sourceDdl);
     pendingFixDdlEditor_->setPlainText(fixDdl);
     updateActionStates();
 }
@@ -6933,6 +7627,7 @@ void DataTransferPane::savePendingDdlRewrite() {
     if (edited.isEmpty())
         return;
 
+    quesail::MigrationObjectPlan *subParent = nullptr;
     if (auto *obj = findObjectPlanMutable(currentPlan_, err->objectKey)) {
         obj->editedDdl = edited;
         obj->manuallyEdited = true;
@@ -6941,6 +7636,22 @@ void DataTransferPane::savePendingDdlRewrite() {
             refreshSqlAndDiffPreview();
         previewObjectModel_->refreshObjectByKey(obj->objectKey);
         objectModel_->refreshObjectByKey(obj->objectKey);
+    } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, err->objectKey, &subParent)) {
+        sub->editedDdl = edited;
+        sub->manuallyEdited = true;
+        sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+        if (subParent)
+            syncTableSplitDdlFromSubObjects(*subParent);
+        if (sub->objectKey == activePreviewObjectKey_)
+            refreshSqlAndDiffPreview();
+        previewObjectModel_->refreshObjectByKey(sub->objectKey);
+        objectModel_->refreshObjectByKey(sub->objectKey);
+    }
+    for (auto &rep : lastReport_.objects) {
+        if (rep.objectKey == err->objectKey) {
+            rep.targetDdl = edited;
+            break;
+        }
     }
     err->failedSql = edited;
     if (pendingFailedSqlView_)
@@ -6955,6 +7666,8 @@ void DataTransferPane::triggerAiFixForPendingError() {
         return;
 
     const auto *obj = findObjectPlanConst(currentPlan_, err->objectKey);
+    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, err->objectKey, nullptr);
+    const auto *repObj = findReportResultByKey(lastReport_, err->objectKey);
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
 
@@ -6966,13 +7679,22 @@ void DataTransferPane::triggerAiFixForPendingError() {
     ctx.sourceVersion = srcOpt ? srcOpt->serverVersion : QString{};
     ctx.targetKind = dstOpt ? dstOpt->driver : quesail::DatabaseKind::Unknown;
     ctx.targetVersion = dstOpt ? dstOpt->serverVersion : QString{};
-    ctx.sourceDdl = (obj && !obj->sourceDdl.isEmpty()) ? obj->sourceDdl : err->failedSql;
+    if (obj && !obj->sourceDdl.isEmpty())
+        ctx.sourceDdl = obj->sourceDdl;
+    else if (sub && !sub->sourceDdl.isEmpty())
+        ctx.sourceDdl = sub->sourceDdl;
+    else if (repObj && !repObj->sourceDdl.isEmpty())
+        ctx.sourceDdl = repObj->sourceDdl;
+    else
+        ctx.sourceDdl = err->failedSql;
     ctx.previousAttemptDdl = pendingFixDdlEditor_->textSnapshot();
     ctx.previousCompileError = err->rawMessage;
     if (obj) {
         ctx.callsObjects = obj->dependsOn;
         ctx.calledByObjects = obj->referencedBy;
         ctx.knownRuleNotes = obj->conversionNotes;
+    } else if (sub) {
+        ctx.knownRuleNotes = sub->conversionNotes;
     }
 
     const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
@@ -7378,6 +8100,24 @@ void DataTransferPane::jumpToSelectedReportObjectError(bool onlyIfFailed) {
                 targetKey = planObj.objectKey;
                 break;
             }
+            if (obj->kind == quesail::MigrationObjectKind::TableData &&
+                planObj.kind == quesail::MigrationObjectKind::Table &&
+                planObj.schema.compare(obj->schema, Qt::CaseInsensitive) == 0 &&
+                planObj.name.compare(obj->objectName, Qt::CaseInsensitive) == 0) {
+                targetKey = makeTableDataObjectKey(planObj.schema, planObj.name);
+                break;
+            }
+            for (const auto &sub : planObj.subObjects) {
+                if (sub.kind == obj->kind &&
+                    sub.schema.compare(obj->schema, Qt::CaseInsensitive) == 0 &&
+                    (QStringLiteral("%1.%2").arg(planObj.name, sub.name).compare(obj->objectName, Qt::CaseInsensitive) == 0 ||
+                     sub.name.compare(obj->objectName, Qt::CaseInsensitive) == 0)) {
+                    targetKey = sub.objectKey;
+                    break;
+                }
+            }
+            if (!targetKey.isEmpty())
+                break;
         }
     }
     setCurrentPageIndex(PageSqlPreviewAi);
@@ -7397,23 +8137,199 @@ void DataTransferPane::onReportObjectSelected() {
             reportObjectDetailView_->clear();
         } else {
             const auto *planObj = findObjectPlanConst(currentPlan_, obj->objectKey);
+            const auto *sub = planObj ? nullptr : findSubObjectPlanConst(currentPlan_, obj->objectKey, nullptr);
+            const auto *dataTable = (!planObj && !sub) ? findTablePlanForDataKeyConst(currentPlan_, obj->objectKey) : nullptr;
+            const int stageNum = obj->stageOrder > 0 ? obj->stageOrder : quesail::migrationStageOrder(obj->kind);
+            const QString stageLabel = quesail::migrationStageLabel(static_cast<quesail::MigrationStage>(stageNum));
+            const QString srcName = obj->schema.isEmpty() ? obj->objectName : QStringLiteral("%1.%2").arg(obj->schema, obj->objectName);
+            const QString tgtName = obj->targetName.isEmpty() ? obj->objectName : obj->targetName;
             QStringList detailLines;
-            detailLines << QStringLiteral("[%1] %2 → %3 · 状态：%4")
-                               .arg(quesail::migrationObjectKindLabel(obj->kind),
-                                    obj->schema.isEmpty() ? obj->objectName : QStringLiteral("%1.%2").arg(obj->schema, obj->objectName),
-                                    obj->targetName.isEmpty() ? obj->objectName : obj->targetName,
+            detailLines << QStringLiteral("[%1 · %2] %3 → %4 · 状态：%5")
+                               .arg(stageLabel,
+                                    quesail::migrationObjectKindLabel(obj->kind),
+                                    srcName,
+                                    tgtName,
                                     resultStatusLabel(obj->status));
             if (!obj->errorSummary.trimmed().isEmpty())
-                detailLines << QStringLiteral("详情：%1").arg(obj->errorSummary.trimmed());
-            if (planObj && !planObj->conversionNotes.isEmpty()) {
-                const QString joinedNotes = planObj->conversionNotes.join(QStringLiteral("；"));
+                detailLines << QStringLiteral("原因/说明：%1").arg(obj->errorSummary.trimmed());
+            const QStringList notes = sub ? sub->conversionNotes : (planObj ? planObj->conversionNotes : QStringList{});
+            if (!notes.isEmpty()) {
+                const QString joinedNotes = notes.join(QStringLiteral("；"));
                 if (!obj->errorSummary.contains(joinedNotes))
                     detailLines << QStringLiteral("转换说明：%1").arg(joinedNotes);
             }
+            const QString srcDdl = !obj->sourceDdl.trimmed().isEmpty()
+                                       ? obj->sourceDdl.trimmed()
+                                       : (sub ? sub->sourceDdl.trimmed()
+                                              : (planObj ? planObj->sourceDdl.trimmed()
+                                                         : (dataTable ? dataTable->previewSelectSql.trimmed() : QString{})));
+            const QString dstDdl = !obj->targetDdl.trimmed().isEmpty()
+                                       ? obj->targetDdl.trimmed()
+                                       : (sub ? sub->activeTargetDdl().trimmed()
+                                              : (planObj ? planObj->activeTargetDdl().trimmed()
+                                                         : (dataTable ? dataTable->previewInsertSql.trimmed() : QString{})));
+            if (!srcDdl.isEmpty())
+                detailLines << QStringLiteral("--- 源库 DDL ---\n%1").arg(truncateBounded(srcDdl, 2000));
+            if (!dstDdl.isEmpty())
+                detailLines << QStringLiteral("--- 目标库 DDL ---\n%1").arg(truncateBounded(dstDdl, 2000));
             reportObjectDetailView_->setPlainText(detailLines.join(QLatin1Char('\n')));
         }
     }
     updateActionStates();
+}
+
+QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
+                                                   const quesail::MigrationObjectResult *res,
+                                                   const quesail::MigrationErrorRecord *err) const {
+    const auto *planObj = findObjectPlanConst(currentPlan_, objectKey);
+    const quesail::MigrationObjectPlan *subParent = nullptr;
+    const auto *sub = planObj ? nullptr : findSubObjectPlanConst(currentPlan_, objectKey, &subParent);
+    const auto *dataTable = (!planObj && !sub) ? findTablePlanForDataKeyConst(currentPlan_, objectKey) : nullptr;
+    const auto *repRes = res ? res : findReportResultByKey(lastReport_, objectKey);
+    const quesail::MigrationErrorRecord *repErr = err;
+    if (!repErr && !objectKey.isEmpty()) {
+        for (const auto &candidate : lastReport_.errors) {
+            if (candidate.objectKey == objectKey) {
+                repErr = &candidate;
+                break;
+            }
+        }
+    }
+
+    auto kind = quesail::MigrationObjectKind::Table;
+    int stageNum = 2;
+    QString schema;
+    QString srcName;
+    QString tgtName;
+    QString statusText;
+    QStringList reasons;
+    QString srcDdl;
+    QString dstDdl;
+
+    if (sub) {
+        kind = sub->kind;
+        stageNum = 4;
+        schema = sub->schema;
+        srcName = subParent ? QStringLiteral("%1.%2").arg(subParent->name, sub->name) : sub->name;
+        tgtName = sub->targetName.trimmed().isEmpty() ? sub->name : sub->targetName.trimmed();
+        statusText = repRes ? resultStatusLabel(repRes->status) : quesail::ddlConversionStatusLabel(sub->conversionStatus);
+        if (!sub->conversionNotes.isEmpty())
+            reasons << sub->conversionNotes.join(QStringLiteral("；"));
+        srcDdl = sub->sourceDdl;
+        dstDdl = sub->activeTargetDdl();
+    } else if (dataTable) {
+        kind = quesail::MigrationObjectKind::TableData;
+        stageNum = 3;
+        schema = dataTable->schema;
+        srcName = dataTable->name;
+        tgtName = dataTable->targetName.trimmed().isEmpty() ? dataTable->name : dataTable->targetName.trimmed();
+        statusText = repRes ? resultStatusLabel(repRes->status) : QStringLiteral("数据模板");
+        srcDdl = dataTable->previewSelectSql;
+        dstDdl = dataTable->previewInsertSql;
+    } else if (planObj) {
+        kind = planObj->kind;
+        stageNum = quesail::migrationStageOrder(kind);
+        schema = planObj->schema;
+        srcName = planObj->name;
+        tgtName = planObj->targetName.trimmed().isEmpty() ? planObj->name : planObj->targetName.trimmed();
+        statusText = repRes ? resultStatusLabel(repRes->status) : quesail::ddlConversionStatusLabel(planObj->conversionStatus);
+        if (!planObj->conversionNotes.isEmpty())
+            reasons << planObj->conversionNotes.join(QStringLiteral("；"));
+        srcDdl = planObj->sourceDdl;
+        dstDdl = planObj->activeTargetDdl();
+    }
+
+    if (repRes) {
+        kind = repRes->kind;
+        stageNum = repRes->stageOrder > 0 ? repRes->stageOrder : quesail::migrationStageOrder(kind);
+        if (schema.isEmpty())
+            schema = repRes->schema;
+        if (srcName.isEmpty())
+            srcName = repRes->objectName;
+        if (tgtName.isEmpty())
+            tgtName = repRes->targetName.trimmed().isEmpty() ? repRes->objectName : repRes->targetName.trimmed();
+        statusText = resultStatusLabel(repRes->status);
+        if (!repRes->errorSummary.trimmed().isEmpty())
+            reasons << repRes->errorSummary.trimmed();
+        if (srcDdl.trimmed().isEmpty())
+            srcDdl = repRes->sourceDdl;
+        if (dstDdl.trimmed().isEmpty())
+            dstDdl = repRes->targetDdl;
+    }
+
+    if (repErr) {
+        kind = repErr->kind;
+        if (stageNum <= 0)
+            stageNum = quesail::migrationStageOrder(kind);
+        if (schema.isEmpty())
+            schema = repErr->schema;
+        if (srcName.isEmpty())
+            srcName = repErr->objectName;
+        if (tgtName.isEmpty())
+            tgtName = repErr->objectName;
+        if (!repErr->rawMessage.trimmed().isEmpty()) {
+            reasons << QStringLiteral("[%1 · %2%3] %4")
+                           .arg(quesail::migrationPhaseLabel(repErr->phase),
+                                quesail::migrationErrorCategoryLabel(repErr->category),
+                                repErr->errorCode.isEmpty() ? QString{} : QStringLiteral(" · ") + repErr->errorCode,
+                                repErr->rawMessage.trimmed());
+        }
+        if (!repErr->suggestedAction.trimmed().isEmpty())
+            reasons << QStringLiteral("建议：%1").arg(repErr->suggestedAction.trimmed());
+        if (dstDdl.trimmed().isEmpty())
+            dstDdl = repErr->failedSql;
+    }
+
+    reasons.removeDuplicates();
+    const QString stageLabel = quesail::migrationStageLabel(static_cast<quesail::MigrationStage>(qBound(1, stageNum, 7)));
+    const QString fullSrcName = schema.isEmpty() ? srcName : QStringLiteral("%1.%2").arg(schema, srcName);
+    const QString reasonText = reasons.isEmpty() ? QStringLiteral("无失败或告警记录") : reasons.join(QStringLiteral("\n"));
+
+    QStringList out;
+    out << QStringLiteral("=== Quesail 跨库迁移诊断信息 ===");
+    out << QStringLiteral("对象：%1 → %2").arg(fullSrcName, tgtName);
+    out << QStringLiteral("阶段：%1 | 类型：%2 | 状态：%3")
+               .arg(stageLabel, quesail::migrationObjectKindLabel(kind), statusText);
+    out << QStringLiteral("原因：\n%1").arg(reasonText);
+    out << QString();
+    out << QStringLiteral("--- 源库 DDL ---");
+    out << (srcDdl.trimmed().isEmpty() ? QStringLiteral("-- (无源库 DDL)") : srcDdl.trimmed());
+    out << QString();
+    out << QStringLiteral("--- 目标库 DDL ---");
+    out << (dstDdl.trimmed().isEmpty() ? QStringLiteral("-- (无目标库 DDL)") : dstDdl.trimmed());
+    return out.join(QLatin1Char('\n'));
+}
+
+void DataTransferPane::copyPreviewDiagnosticBundle() {
+    if (activePreviewObjectKey_.isEmpty())
+        return;
+    const QString bundle = buildDiagnosticCopyBundle(activePreviewObjectKey_, nullptr, nullptr);
+    if (!bundle.trimmed().isEmpty())
+        QApplication::clipboard()->setText(bundle);
+}
+
+void DataTransferPane::copyReportDiagnosticBundle() {
+    if (!reportTableView_ || !reportModel_)
+        return;
+    const auto idx = reportTableView_->currentIndex();
+    const auto *obj = idx.isValid() ? reportModel_->objectAtVisibleRow(idx.row()) : nullptr;
+    if (!obj)
+        return;
+    const QString bundle = buildDiagnosticCopyBundle(obj->objectKey, obj, nullptr);
+    if (!bundle.trimmed().isEmpty())
+        QApplication::clipboard()->setText(bundle);
+}
+
+void DataTransferPane::copyPendingDiagnosticBundle() {
+    if (!pendingErrorTableView_ || !pendingErrorModel_)
+        return;
+    const auto idx = pendingErrorTableView_->currentIndex();
+    const auto *err = idx.isValid() ? pendingErrorModel_->errorAtVisibleRow(idx.row()) : nullptr;
+    if (!err)
+        return;
+    const QString bundle = buildDiagnosticCopyBundle(err->objectKey, nullptr, err);
+    if (!bundle.trimmed().isEmpty())
+        QApplication::clipboard()->setText(bundle);
 }
 
 void DataTransferPane::resolveSelectedReportWarning() {
@@ -7643,7 +8559,8 @@ void DataTransferPane::updateActionStates() {
     {
         const auto objIdx = objectTableView_->currentIndex();
         const auto *selObj = objIdx.isValid() ? objectModel_->objectAtVisibleRow(objIdx.row()) : nullptr;
-        const bool canEditSlice = editable && selObj && selObj->kind == quesail::MigrationObjectKind::Table;
+        const bool isSubObj = objIdx.isValid() && objectModel_->subObjectAtVisibleRow(objIdx.row()) != nullptr;
+        const bool canEditSlice = editable && selObj && selObj->kind == quesail::MigrationObjectKind::Table && !isSubObj;
         tableWhereInput_->setEnabled(canEditSlice);
         splitColumnInput_->setEnabled(canEditSlice);
         splitStartInput_->setEnabled(canEditSlice);
@@ -7654,13 +8571,17 @@ void DataTransferPane::updateActionStates() {
     toPreviewButton_->setEnabled(editable && hasEndpoints);
 
     // Page 3
+    const bool isPreviewDataRow = !activePreviewObjectKey_.isEmpty() &&
+                                  findTablePlanForDataKeyConst(currentPlan_, activePreviewObjectKey_) != nullptr;
     previewFilterSelect_->setEnabled(!locked);
-    targetDdlEditor_->setReadOnly(archived);
-    saveDdlEditButton_->setEnabled(editable && hasActivePreview);
-    revertDdlButton_->setEnabled(editable && hasActivePreview);
+    targetDdlEditor_->setReadOnly(archived || isPreviewDataRow);
+    saveDdlEditButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
+    revertDdlButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
     copyDdlButton_->setEnabled(hasActivePreview && !targetDdlEditor_->textSnapshot().trimmed().isEmpty());
-    aiSuggestButton_->setEnabled(editable && hasActivePreview);
-    testCompileButton_->setEnabled(editable && hasActivePreview && hasTarget);
+    if (copyPreviewDiagnosticButton_)
+        copyPreviewDiagnosticButton_->setEnabled(hasActivePreview);
+    aiSuggestButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
+    testCompileButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && hasTarget);
     applyAiChangesButton_->setEnabled(editable && hasActivePreview && !currentAiSuggestion_.changes.isEmpty());
     copyAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
     exportAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
@@ -7704,6 +8625,8 @@ void DataTransferPane::updateActionStates() {
     batchRetryButton_->setEnabled(editable && hasErrors && hasEndpoints);
     markResolvedButton_->setEnabled(editable && hasErrors);
     savePendingFixButton_->setEnabled(editable && hasPendingSelected);
+    if (copyPendingDiagnosticButton_)
+        copyPendingDiagnosticButton_->setEnabled(hasPendingSelected);
     aiFixPendingButton_->setEnabled(editable && hasPendingSelected);
     retrySingleButton_->setEnabled(editable && hasPendingSelected && hasEndpoints);
     runVerifyButton_->setEnabled(editable && hasEndpoints);
@@ -7719,6 +8642,10 @@ void DataTransferPane::updateActionStates() {
             reportResolveWarningButton_->setEnabled(!locked && editable && repObj &&
                                                     repObj->status == QLatin1String("warning"));
         }
+    }
+    if (copyReportDiagnosticButton_) {
+        const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
+        copyReportDiagnosticButton_->setEnabled(repIdx.isValid());
     }
     exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     if (exportReportDocxButton_)
@@ -7769,7 +8696,7 @@ quesail::ColumnLengthPolicy DataTransferPane::currentLengthPolicyFromUi() const 
 
 quesail::IdentifierCasePolicy DataTransferPane::currentIdentifierCasePolicyFromUi() const {
     if (!identifierCaseSelect_)
-        return quesail::IdentifierCasePolicy::TargetDefault;
+        return quesail::IdentifierCasePolicy::Preserve;
     return static_cast<quesail::IdentifierCasePolicy>(identifierCaseSelect_->currentData().toInt());
 }
 

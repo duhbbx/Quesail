@@ -511,7 +511,55 @@ void SqlTextView::changeEvent(QEvent *event) {
 
 void SqlTextView::paintEvent(QPaintEvent *event) {
     QPlainTextEdit::paintEvent(event);
+
+    const auto extras = extraSelections();
     const auto selection = textCursor();
+    const bool hasExtraFullWidth = std::any_of(extras.begin(), extras.end(), [](const QTextEdit::ExtraSelection &es) {
+        return es.format.boolProperty(QTextFormat::FullWidthSelection) &&
+               es.format.background().style() != Qt::NoBrush;
+    });
+    if (!hasExtraFullWidth && !selection.hasSelection())
+        return;
+
+    QPainter painter(viewport());
+    painter.setClipRegion(event->region());
+
+    // Fill the CJK extra-descent gap beneath full-width ExtraSelections (e.g. DDL diff highlights)
+    // so adjacent highlighted lines form a continuous color band without white strips.
+    if (hasExtraFullWidth) {
+        for (auto block = firstVisibleBlock(); block.isValid(); block = nextVisibleBlock(block)) {
+            const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
+            if (bounds.top() > event->rect().bottom())
+                break;
+            if (bounds.bottom() < event->rect().top() || !block.layout() || !block.layout()->lineCount())
+                continue;
+            const auto line = block.layout()->lineAt(block.layout()->lineCount() - 1);
+            const auto bottom = qCeil(bounds.top() + line.y() + line.height());
+            const auto nextTop = qCeil(bounds.bottom());
+            if (nextTop <= bottom)
+                continue;
+
+            const int blockStart = block.position();
+            const int blockEnd = blockStart + block.length();
+            QBrush gapBrush;
+            for (const auto &es : extras) {
+                if (!es.format.boolProperty(QTextFormat::FullWidthSelection) ||
+                    es.format.background().style() == Qt::NoBrush)
+                    continue;
+                const int selStart = es.cursor.selectionStart();
+                const int selEnd = es.cursor.selectionEnd();
+                const bool hitsBlock = es.cursor.hasSelection()
+                                           ? (selStart < blockEnd && selEnd >= blockStart)
+                                           : (es.cursor.blockNumber() == block.blockNumber());
+                if (hitsBlock)
+                    gapBrush = es.format.background();
+            }
+            if (gapBrush.style() != Qt::NoBrush) {
+                painter.fillRect(QRectF(0, bottom, viewport()->width(), nextTop - bottom), gapBrush);
+            }
+        }
+    }
+
     if (!selection.hasSelection())
         return;
     const int start = selection.selectionStart();
@@ -521,8 +569,6 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
         return;
     const auto &format = context.selections.back().format;
     const bool fullWidth = format.boolProperty(QTextFormat::FullWidthSelection);
-    QPainter painter(viewport());
-    painter.setClipRegion(event->region());
 
     for (auto block = firstVisibleBlock(); block.isValid() && block.position() < end;
          block = nextVisibleBlock(block)) {

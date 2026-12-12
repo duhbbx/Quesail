@@ -57,7 +57,7 @@ def main():
     raw=args.input.read_bytes()
     candidates=[row for row in map(json.loads,raw.decode().splitlines())
                 if row.get('native_ast_equal') is False and not row.get('reviewed_representation_difference')]
-    command=[args.python,'-I','-B',str(Path('scripts/sql-grammar/postgresql-native/probe.py').resolve())]
+    command=[args.python,'-I','-B',str(Path('pro/scripts/sql-grammar/postgresql-native/probe.py').resolve())]
     identity=json.loads(subprocess.run(command+['--version'],capture_output=True,text=True,check=True,timeout=10).stdout)
     algorithm='postgresql-raw-tree-parseloc-v4'
     rows=[]

@@ -133,6 +133,40 @@ elseif(_quesail_resolved_pro_mode STREQUAL "PREBUILT")
 
     file(ARCHIVE_EXTRACT INPUT "${_sdk_archive}" DESTINATION "${QUESAIL_PRO_OUTPUT_DIR}")
     set(QUESAIL_PRO_TARGETS "")
+    if(WIN32)
+        set(_static_ext ".lib")
+        set(_static_prefix "")
+        if(MINGW)
+            set(_static_ext ".a")
+            set(_static_prefix "lib")
+        endif()
+    else()
+        set(_static_ext ".a")
+        set(_static_prefix "lib")
+    endif()
+    if(EXISTS "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_sql_frontend${_static_ext}")
+        add_library(quesail_sql_frontend STATIC IMPORTED GLOBAL)
+        set_target_properties(quesail_sql_frontend PROPERTIES
+            IMPORTED_LOCATION "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_sql_frontend${_static_ext}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QUESAIL_PRO_OUTPUT_DIR}/include;${CMAKE_CURRENT_SOURCE_DIR}/include"
+        )
+    endif()
+    if(EXISTS "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_sql_optimizer${_static_ext}")
+        add_library(quesail_sql_optimizer STATIC IMPORTED GLOBAL)
+        set_target_properties(quesail_sql_optimizer PROPERTIES
+            IMPORTED_LOCATION "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_sql_optimizer${_static_ext}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QUESAIL_PRO_OUTPUT_DIR}/include;${CMAKE_CURRENT_SOURCE_DIR}/include"
+            INTERFACE_LINK_LIBRARIES "quesail_sql_frontend"
+        )
+    endif()
+    if(EXISTS "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_migration_ir${_static_ext}")
+        add_library(quesail_migration_ir STATIC IMPORTED GLOBAL)
+        set_target_properties(quesail_migration_ir PROPERTIES
+            IMPORTED_LOCATION "${QUESAIL_PRO_OUTPUT_DIR}/lib/${_static_prefix}quesail_migration_ir${_static_ext}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QUESAIL_PRO_OUTPUT_DIR}/include;${CMAKE_CURRENT_SOURCE_DIR}/include"
+            INTERFACE_LINK_LIBRARIES "${QUESAIL_QT}::Core;quesail_sql_frontend"
+        )
+    endif()
     message(STATUS "Quesail Pro SDK: PREBUILT (${_sdk_archive})")
 else()
     set(QUESAIL_PRO_TARGETS "")

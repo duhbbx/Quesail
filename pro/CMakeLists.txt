@@ -4,8 +4,28 @@
 set(_pro_common_includes
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sql/include"
     "${QUESAIL_ROOT_DIR}/include"
 )
+
+add_subdirectory(sql/compiler)
+add_subdirectory(sql/optimizer)
+
+if(TARGET ${QUESAIL_QT}::Core)
+    add_library(quesail_migration_ir STATIC sql/migration_ir.cpp)
+    target_include_directories(quesail_migration_ir PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/sql/include"
+        "${QUESAIL_ROOT_DIR}/include"
+    )
+    target_link_libraries(quesail_migration_ir PUBLIC ${QUESAIL_QT}::Core quesail_sql_frontend)
+    set_target_properties(quesail_migration_ir PROPERTIES
+        CXX_STANDARD ${CMAKE_CXX_STANDARD}
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        POSITION_INDEPENDENT_CODE ON
+        AUTOMOC OFF
+    )
+endif()
 
 add_library(quesail_pro_guard STATIC
     common/host_guard.cpp

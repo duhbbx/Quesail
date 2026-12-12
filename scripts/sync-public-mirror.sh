@@ -19,8 +19,15 @@ mkdir -p "$OUT_DIR"
 rsync -a --delete \
   --exclude '.git/' \
   --exclude 'build*/' \
+  --exclude '__pycache__/' \
+  --exclude '*.pyc' \
   --exclude 'pro/' \
+  --exclude 'scripts/sql-grammar/' \
+  --exclude 'scripts/*sql-grammar*' \
+  --exclude 'scripts/probe-sql-native.py' \
+  --exclude 'scripts/audit-sqlite-operator-roundtrip.py' \
   --exclude 'local-vms.md' \
+  --exclude 'local-pro-architecture.md' \
   --exclude '.github/workflows/release-pro-sdk.yml' \
   "$ROOT_DIR/" "$OUT_DIR/"
 

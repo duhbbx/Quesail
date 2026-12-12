@@ -521,7 +521,10 @@ MigrationExecutionOptions executionOptionsFromJson(const QJsonObject &obj) {
     options.continueOnError = obj.value(QStringLiteral("continueOnError")).toBool(true);
     options.splitTableConstraints = obj.value(QStringLiteral("splitTableConstraints")).toBool(true);
     options.disableTriggersDuringDataLoad = obj.value(QStringLiteral("disableTriggersDuringDataLoad")).toBool(true);
-    options.identifierCasePolicy = identifierCasePolicyFromKey(obj.value(QStringLiteral("identifierCasePolicy")).toString());
+    const QString caseKey = obj.value(QStringLiteral("identifierCasePolicy")).toString().trimmed();
+    options.identifierCasePolicy = caseKey.isEmpty()
+                                       ? IdentifierCasePolicy::Preserve
+                                       : identifierCasePolicyFromKey(caseKey);
     options.caseSensitiveMatching = obj.value(QStringLiteral("caseSensitiveMatching")).toBool(false);
     options.maxRowsPerSecond = obj.value(QStringLiteral("maxRowsPerSecond")).toVariant().toLongLong();
     options.maxBytesPerSecond = obj.value(QStringLiteral("maxBytesPerSecond")).toVariant().toLongLong();
@@ -688,16 +691,22 @@ QJsonObject reportToJson(const MigrationTaskReport &report) {
     for (const MigrationObjectResult &o : report.objects) {
         QJsonObject oObj;
         oObj.insert(QStringLiteral("objectKey"), o.objectKey);
+        oObj.insert(QStringLiteral("parentObjectKey"), o.parentObjectKey);
         oObj.insert(QStringLiteral("schema"), o.schema);
         oObj.insert(QStringLiteral("objectName"), o.objectName);
         oObj.insert(QStringLiteral("targetName"), o.targetName);
         oObj.insert(QStringLiteral("kind"), migrationObjectKindKey(o.kind));
+        oObj.insert(QStringLiteral("stageOrder"), o.stageOrder);
         oObj.insert(QStringLiteral("status"), o.status);
         oObj.insert(QStringLiteral("sourceRows"), o.sourceRows);
         oObj.insert(QStringLiteral("migratedRows"), o.migratedRows);
         oObj.insert(QStringLiteral("targetRows"), o.targetRows);
         oObj.insert(QStringLiteral("elapsedMs"), o.elapsedMs);
         oObj.insert(QStringLiteral("schemaApplied"), o.schemaApplied);
+        if (!o.sourceDdl.isEmpty())
+            oObj.insert(QStringLiteral("sourceDdl"), o.sourceDdl);
+        if (!o.targetDdl.isEmpty())
+            oObj.insert(QStringLiteral("targetDdl"), o.targetDdl);
         oObj.insert(QStringLiteral("errorSummary"), o.errorSummary);
         objectsArr.append(oObj);
     }
@@ -762,16 +771,20 @@ MigrationTaskReport reportFromJson(const QJsonObject &obj) {
         const QJsonObject oObj = val.toObject();
         MigrationObjectResult o;
         o.objectKey = oObj.value(QStringLiteral("objectKey")).toString();
+        o.parentObjectKey = oObj.value(QStringLiteral("parentObjectKey")).toString();
         o.schema = oObj.value(QStringLiteral("schema")).toString();
         o.objectName = oObj.value(QStringLiteral("objectName")).toString();
         o.targetName = oObj.value(QStringLiteral("targetName")).toString();
         o.kind = migrationObjectKindFromKey(oObj.value(QStringLiteral("kind")).toString());
+        o.stageOrder = oObj.value(QStringLiteral("stageOrder")).toInt(migrationStageOrder(o.kind));
         o.status = oObj.value(QStringLiteral("status")).toString();
         o.sourceRows = oObj.value(QStringLiteral("sourceRows")).toVariant().toLongLong();
         o.migratedRows = oObj.value(QStringLiteral("migratedRows")).toVariant().toLongLong();
         o.targetRows = oObj.value(QStringLiteral("targetRows")).toVariant().toLongLong();
         o.elapsedMs = oObj.value(QStringLiteral("elapsedMs")).toVariant().toLongLong();
         o.schemaApplied = oObj.value(QStringLiteral("schemaApplied")).toBool(false);
+        o.sourceDdl = oObj.value(QStringLiteral("sourceDdl")).toString();
+        o.targetDdl = oObj.value(QStringLiteral("targetDdl")).toString();
         o.errorSummary = oObj.value(QStringLiteral("errorSummary")).toString();
         report.objects.append(std::move(o));
     }

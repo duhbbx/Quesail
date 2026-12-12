@@ -23,12 +23,31 @@ enum class MigrationObjectKind {
     Sequence,
     Type,
     Package,
-    DbLink
+    DbLink,
+    TableData,
+    Index,
+    Constraint,
+    ForeignKey
+};
+
+enum class MigrationStage {
+    SequencesAndTypes = 1,
+    TablesAndPrimaryKeys = 2,
+    TableData = 3,
+    ForeignKeysAndIndexes = 4,
+    ViewsAndMaterialized = 5,
+    RoutinesAndPackages = 6,
+    TriggersAndDbLinks = 7
 };
 
 QString migrationObjectKindKey(MigrationObjectKind kind);
 QString migrationObjectKindLabel(MigrationObjectKind kind);
 MigrationObjectKind migrationObjectKindFromKey(const QString &key);
+
+MigrationStage migrationStageForKind(MigrationObjectKind kind);
+int migrationStageOrder(MigrationObjectKind kind);
+QString migrationStageLabel(MigrationStage stage);
+QString migrationStageShortLabel(MigrationStage stage);
 
 struct MigrationSchemaSummary {
     QString name;
