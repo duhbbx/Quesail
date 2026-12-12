@@ -3221,6 +3221,15 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     tbLayout->addWidget(toggleAiPanelButton_);
     rightLayout->addWidget(toolbarCard);
 
+    previewNotesView_ = new QPlainTextEdit(rightPane);
+    previewNotesView_->setObjectName(QStringLiteral("transferPreviewNotesView"));
+    previewNotesView_->setReadOnly(true);
+    previewNotesView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    previewNotesView_->setMaximumHeight(58);
+    previewNotesView_->setFrameShape(QFrame::StyledPanel);
+    previewNotesView_->hide();
+    rightLayout->addWidget(previewNotesView_);
+
     auto *rightVSplitter = new QSplitter(Qt::Vertical, rightPane);
     rightVSplitter->setChildrenCollapsible(false);
 
@@ -3868,9 +3877,12 @@ void DataTransferPane::buildPageResultPending() {
     reportSearchInput_->setPlaceholderText(QStringLiteral("搜索源对象、目标对象或备注"));
     reportSearchInput_->setClearButtonEnabled(true);
 
-    reportJumpErrorButton_ = new quesail::ui::Button(QStringLiteral("查看/修复失败详情"),
+    reportJumpErrorButton_ = new quesail::ui::Button(QStringLiteral("查看与处理详情"),
                                                      QStringLiteral("transferReportJumpError"),
                                                      quesail::ui::QuickActionIcon::Repair, reportTab);
+    reportResolveWarningButton_ = new quesail::ui::Button(QStringLiteral("确认告警已处理"),
+                                                          QStringLiteral("transferReportResolveWarning"),
+                                                          quesail::ui::QuickActionIcon::Check, reportTab);
     exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
                                                      QStringLiteral("transferExportReportPdf"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
@@ -3882,12 +3894,16 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(reportStatusFilter_);
     reportFilterRow->addWidget(reportSearchInput_, 1);
     reportFilterRow->addWidget(reportJumpErrorButton_);
+    reportFilterRow->addWidget(reportResolveWarningButton_);
     reportFilterRow->addWidget(exportReportPdfButton_);
     reportFilterRow->addWidget(exportReportCsvButton_);
     reportLayout->addLayout(reportFilterRow);
 
+    auto *reportSplitter = new QSplitter(Qt::Vertical, reportTab);
+    reportSplitter->setChildrenCollapsible(false);
+
     reportModel_ = new ReportObjectModel(this);
-    reportTableView_ = new QTableView(reportTab);
+    reportTableView_ = new QTableView(reportSplitter);
     reportTableView_->setObjectName(QStringLiteral("transferReportTable"));
     reportTableView_->setModel(reportModel_);
     reportTableView_->setAlternatingRowColors(true);
@@ -3895,7 +3911,17 @@ void DataTransferPane::buildPageResultPending() {
     reportTableView_->setSelectionMode(QAbstractItemView::SingleSelection);
     reportTableView_->verticalHeader()->setVisible(false);
     reportTableView_->horizontalHeader()->setStretchLastSection(true);
-    reportLayout->addWidget(reportTableView_, 1);
+
+    reportObjectDetailView_ = new QPlainTextEdit(reportSplitter);
+    reportObjectDetailView_->setObjectName(QStringLiteral("transferReportObjectDetailView"));
+    reportObjectDetailView_->setReadOnly(true);
+    reportObjectDetailView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    reportObjectDetailView_->setMaximumHeight(96);
+    reportObjectDetailView_->setPlaceholderText(QStringLiteral("选择上方对象查看完整迁移状态、转换警告说明或错误信息（支持鼠标拖选复制）"));
+
+    reportSplitter->setStretchFactor(0, 4);
+    reportSplitter->setStretchFactor(1, 1);
+    reportLayout->addWidget(reportSplitter, 1);
     resultSubTabs_->addTab(reportTab, QStringLiteral("全部对象处理情况"));
 
     // Sub-tab 1: Pending Error Queue
@@ -3964,17 +3990,53 @@ void DataTransferPane::buildPageResultPending() {
     pendingRightLayout->setContentsMargins(6, 0, 0, 0);
     pendingRightLayout->setSpacing(6);
 
-    pendingRawErrorLabel_ = new QLabel(QStringLiteral("选择左侧失败对象查看报错详情、原始 SQL 与在线修复编辑器"), pendingRight);
-    pendingRawErrorLabel_->setWordWrap(true);
-    pendingFailedSqlView_ = new QPlainTextEdit(pendingRight);
-    pendingFailedSqlView_->setReadOnly(true);
-    pendingFailedSqlView_->setMaximumHeight(110);
-    pendingFailedSqlView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    pendingFailedSqlView_->setPlaceholderText(QStringLiteral("失败执行 SQL"));
+    auto *pendingRightSplitter = new QSplitter(Qt::Vertical, pendingRight);
+    pendingRightSplitter->setObjectName(QStringLiteral("transferPendingVerticalSplitter"));
+    pendingRightSplitter->setChildrenCollapsible(false);
 
-    pendingFixDdlEditor_ = new SqlEditor(pendingRight, this);
+    pendingRawErrorView_ = new QPlainTextEdit(pendingRightSplitter);
+    pendingRawErrorView_->setObjectName(QStringLiteral("transferPendingRawErrorView"));
+    pendingRawErrorView_->setReadOnly(true);
+    pendingRawErrorView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    pendingRawErrorView_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    pendingRawErrorView_->setMinimumHeight(64);
+    pendingRawErrorView_->setPlaceholderText(
+        QStringLiteral("选择左侧失败对象查看完整报错详情、源对象/失败 SQL 与在线修复编辑器（支持鼠标拖选复制）"));
+
+    auto *refSqlContainer = new QWidget(pendingRightSplitter);
+    auto *refSqlLayout = new QVBoxLayout(refSqlContainer);
+    refSqlLayout->setContentsMargins(0, 0, 0, 0);
+    refSqlLayout->setSpacing(4);
+    pendingReferenceSqlTabs_ = new QTabWidget(refSqlContainer);
+    pendingReferenceSqlTabs_->setObjectName(QStringLiteral("transferPendingReferenceSqlTabs"));
+
+    pendingFailedSqlView_ = new SqlEditor(pendingReferenceSqlTabs_, this);
+    pendingFailedSqlView_->setObjectName(QStringLiteral("transferPendingFailedSqlEditor"));
+    pendingFailedSqlView_->setReadOnly(true);
+    pendingFailedSqlView_->setSqlToolsEnabled(false, false);
+    pendingReferenceSqlTabs_->addTab(pendingFailedSqlView_, QStringLiteral("失败执行 SQL"));
+
+    pendingSourceDdlView_ = new SqlEditor(pendingReferenceSqlTabs_, this);
+    pendingSourceDdlView_->setObjectName(QStringLiteral("transferPendingSourceDdlEditor"));
+    pendingSourceDdlView_->setReadOnly(true);
+    pendingSourceDdlView_->setSqlToolsEnabled(false, false);
+    pendingReferenceSqlTabs_->addTab(pendingSourceDdlView_, QStringLiteral("源对象 DDL"));
+    refSqlLayout->addWidget(pendingReferenceSqlTabs_, 1);
+
+    auto *fixDdlContainer = new QWidget(pendingRightSplitter);
+    auto *fixDdlLayout = new QVBoxLayout(fixDdlContainer);
+    fixDdlLayout->setContentsMargins(0, 0, 0, 0);
+    fixDdlLayout->setSpacing(4);
+    fixDdlLayout->addWidget(new QLabel(QStringLiteral("修复目标 DDL (编辑后可直接保存或重试)"), fixDdlContainer));
+    pendingFixDdlEditor_ = new SqlEditor(fixDdlContainer, this);
     pendingFixDdlEditor_->setObjectName(QStringLiteral("transferPendingFixDdlEditor"));
     pendingFixDdlEditor_->setSqlToolsEnabled(false, false);
+    fixDdlLayout->addWidget(pendingFixDdlEditor_, 1);
+
+    pendingRightSplitter->setStretchFactor(0, 1);
+    pendingRightSplitter->setStretchFactor(1, 2);
+    pendingRightSplitter->setStretchFactor(2, 3);
+    pendingRightSplitter->setSizes({95, 165, 240});
 
     auto *pendingEditActions = new QHBoxLayout;
     pendingEditActions->setSpacing(6);
@@ -3997,10 +4059,7 @@ void DataTransferPane::buildPageResultPending() {
     pendingEditActions->addWidget(aiFixPendingButton_);
     pendingEditActions->addWidget(retrySingleButton_);
 
-    pendingRightLayout->addWidget(pendingRawErrorLabel_);
-    pendingRightLayout->addWidget(pendingFailedSqlView_);
-    pendingRightLayout->addWidget(new QLabel(QStringLiteral("修复目标 DDL (编辑后可直接保存或重试)"), pendingRight));
-    pendingRightLayout->addWidget(pendingFixDdlEditor_, 1);
+    pendingRightLayout->addWidget(pendingRightSplitter, 1);
     pendingRightLayout->addLayout(pendingEditActions);
 
     pendingSplitter->setStretchFactor(0, 3);
@@ -4076,7 +4135,9 @@ void DataTransferPane::buildPageResultPending() {
     connect(pendingErrorTableView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
             this, [this](const QModelIndex &, const QModelIndex &) { onPendingErrorSelected(); });
     connect(copyPendingSqlButton_, &QToolButton::clicked, this, [this] {
-        const QString text = pendingFailedSqlView_->toPlainText().trimmed();
+        const QString text = (pendingReferenceSqlTabs_ && pendingReferenceSqlTabs_->currentIndex() == 1 && pendingSourceDdlView_)
+                                 ? pendingSourceDdlView_->textSnapshot().trimmed()
+                                 : (pendingFailedSqlView_ ? pendingFailedSqlView_->textSnapshot().trimmed() : QString{});
         if (!text.isEmpty())
             QApplication::clipboard()->setText(text);
     });
@@ -4114,11 +4175,13 @@ void DataTransferPane::buildPageResultPending() {
     connect(reportSearchInput_, &QLineEdit::textChanged,
             this, [this](const QString &) { applyReportFilters(); });
     connect(reportTableView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
-            this, [this](const QModelIndex &, const QModelIndex &) { updateActionStates(); });
+            this, [this](const QModelIndex &, const QModelIndex &) { onReportObjectSelected(); });
     connect(reportTableView_, &QTableView::doubleClicked,
             this, [this](const QModelIndex &) { jumpToSelectedReportObjectError(true); });
     connect(reportJumpErrorButton_, &QToolButton::clicked,
             this, [this] { jumpToSelectedReportObjectError(false); });
+    connect(reportResolveWarningButton_, &QToolButton::clicked,
+            this, &DataTransferPane::resolveSelectedReportWarning);
     connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
     connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
 }
@@ -5563,8 +5626,23 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
         previewSelectEditor_->setPlainText({});
         previewInsertEditor_->setPlainText({});
         mappingModel_->setObjectPlan(nullptr, nullptr);
+        if (previewNotesView_) {
+            previewNotesView_->clear();
+            previewNotesView_->hide();
+        }
         applyBadgeStyle(previewStatusBadge_, QStringLiteral("未选择对象"), QStringLiteral("neutral"));
         return;
+    }
+
+    if (previewNotesView_) {
+        if (obj->conversionNotes.isEmpty()) {
+            previewNotesView_->clear();
+            previewNotesView_->hide();
+        } else {
+            previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
+                                                .arg(obj->conversionNotes.join(QStringLiteral("\n"))));
+            previewNotesView_->show();
+        }
     }
 
     const QString srcDdl = obj->sourceDdl;
@@ -6648,9 +6726,16 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
             resultSubTabs_->setCurrentIndex(0);
     }
 
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
-    if (dstOpt)
+    if (srcOpt && pendingSourceDdlView_)
+        pendingSourceDdlView_->setHighlightDialect(highlightDialectForDriver(srcOpt->driver));
+    if (dstOpt) {
+        if (pendingFailedSqlView_)
+            pendingFailedSqlView_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
         pendingFixDdlEditor_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
+    }
+    onReportObjectSelected();
 
     updateActionStates();
 }
@@ -6731,23 +6816,39 @@ void DataTransferPane::onPendingErrorSelected() {
     const auto idx = pendingErrorTableView_->currentIndex();
     const auto *err = idx.isValid() ? pendingErrorModel_->errorAtVisibleRow(idx.row()) : nullptr;
     if (!err) {
-        pendingRawErrorLabel_->setText(QStringLiteral("选择左侧失败对象查看报错详情、原始 SQL 与在线修复编辑器"));
-        pendingFailedSqlView_->clear();
+        pendingRawErrorView_->clear();
+        if (pendingFailedSqlView_)
+            pendingFailedSqlView_->setPlainText({});
+        if (pendingSourceDdlView_)
+            pendingSourceDdlView_->setPlainText({});
         pendingFixDdlEditor_->setPlainText({});
         updateActionStates();
         return;
     }
 
-    pendingRawErrorLabel_->setText(
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
+    if (srcOpt && pendingSourceDdlView_)
+        pendingSourceDdlView_->setHighlightDialect(highlightDialectForDriver(srcOpt->driver));
+    if (dstOpt) {
+        if (pendingFailedSqlView_)
+            pendingFailedSqlView_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
+        pendingFixDdlEditor_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
+    }
+
+    pendingRawErrorView_->setPlainText(
         QStringLiteral("[%1 · %2%3] %4\n建议：%5")
             .arg(quesail::migrationPhaseLabel(err->phase),
                  quesail::migrationErrorCategoryLabel(err->category),
                  err->errorCode.isEmpty() ? QString{} : QStringLiteral(" · ") + err->errorCode,
                  err->rawMessage,
                  err->suggestedAction));
-    pendingFailedSqlView_->setPlainText(err->failedSql);
-
     const auto *obj = findObjectPlanConst(currentPlan_, err->objectKey);
+    if (pendingFailedSqlView_)
+        pendingFailedSqlView_->setPlainText(err->failedSql);
+    if (pendingSourceDdlView_)
+        pendingSourceDdlView_->setPlainText(obj ? obj->sourceDdl : QString{});
+
     const QString fixDdl = (obj && !obj->activeTargetDdl().trimmed().isEmpty())
                                ? obj->activeTargetDdl()
                                : err->failedSql;
@@ -6777,7 +6878,8 @@ void DataTransferPane::savePendingDdlRewrite() {
         objectModel_->refreshObjectByKey(obj->objectKey);
     }
     err->failedSql = edited;
-    pendingFailedSqlView_->setPlainText(edited);
+    if (pendingFailedSqlView_)
+        pendingFailedSqlView_->setPlainText(edited);
     updateActionStates();
 }
 
@@ -7195,9 +7297,93 @@ void DataTransferPane::jumpToSelectedReportObjectError(bool onlyIfFailed) {
     const auto *obj = idx.isValid() ? reportModel_->objectAtVisibleRow(idx.row()) : nullptr;
     if (!obj)
         return;
-    if (onlyIfFailed && obj->status != QLatin1String("failed"))
+    if (obj->status == QLatin1String("failed")) {
+        jumpToPendingFixForObject(obj->schema, obj->objectName);
         return;
-    jumpToPendingFixForObject(obj->schema, obj->objectName);
+    }
+    if (onlyIfFailed && obj->status != QLatin1String("warning"))
+        return;
+
+    QString targetKey = obj->objectKey;
+    if (targetKey.isEmpty()) {
+        for (const auto &planObj : currentPlan_.objects) {
+            if (planObj.kind == obj->kind &&
+                planObj.schema.compare(obj->schema, Qt::CaseInsensitive) == 0 &&
+                planObj.name.compare(obj->objectName, Qt::CaseInsensitive) == 0) {
+                targetKey = planObj.objectKey;
+                break;
+            }
+        }
+    }
+    setCurrentPageIndex(PageSqlPreviewAi);
+    if (!targetKey.isEmpty()) {
+        if (previewObjectModel_ && previewObjectModel_->visibleRowForKey(targetKey) < 0 && previewFilterSelect_) {
+            previewFilterSelect_->setCurrentIndex(0);
+        }
+        selectPreviewObjectByKey(targetKey);
+    }
+}
+
+void DataTransferPane::onReportObjectSelected() {
+    if (reportObjectDetailView_) {
+        const auto idx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
+        const auto *obj = (idx.isValid() && reportModel_) ? reportModel_->objectAtVisibleRow(idx.row()) : nullptr;
+        if (!obj) {
+            reportObjectDetailView_->clear();
+        } else {
+            const auto *planObj = findObjectPlanConst(currentPlan_, obj->objectKey);
+            QStringList detailLines;
+            detailLines << QStringLiteral("[%1] %2 → %3 · 状态：%4")
+                               .arg(quesail::migrationObjectKindLabel(obj->kind),
+                                    obj->schema.isEmpty() ? obj->objectName : QStringLiteral("%1.%2").arg(obj->schema, obj->objectName),
+                                    obj->targetName.isEmpty() ? obj->objectName : obj->targetName,
+                                    resultStatusLabel(obj->status));
+            if (!obj->errorSummary.trimmed().isEmpty())
+                detailLines << QStringLiteral("详情：%1").arg(obj->errorSummary.trimmed());
+            if (planObj && !planObj->conversionNotes.isEmpty()) {
+                const QString joinedNotes = planObj->conversionNotes.join(QStringLiteral("；"));
+                if (!obj->errorSummary.contains(joinedNotes))
+                    detailLines << QStringLiteral("转换说明：%1").arg(joinedNotes);
+            }
+            reportObjectDetailView_->setPlainText(detailLines.join(QLatin1Char('\n')));
+        }
+    }
+    updateActionStates();
+}
+
+void DataTransferPane::resolveSelectedReportWarning() {
+    if (isTaskArchived() || !reportTableView_ || !reportModel_)
+        return;
+    const auto idx = reportTableView_->currentIndex();
+    const auto *selObj = idx.isValid() ? reportModel_->objectAtVisibleRow(idx.row()) : nullptr;
+    if (!selObj || selObj->status != QLatin1String("warning"))
+        return;
+
+    bool changed = false;
+    for (auto &obj : lastReport_.objects) {
+        const bool sameKey = !selObj->objectKey.isEmpty() && obj.objectKey == selObj->objectKey;
+        const bool sameName = selObj->objectKey.isEmpty() && obj.kind == selObj->kind &&
+                              obj.schema.compare(selObj->schema, Qt::CaseInsensitive) == 0 &&
+                              obj.objectName.compare(selObj->objectName, Qt::CaseInsensitive) == 0;
+        if ((sameKey || sameName) && obj.status == QLatin1String("warning")) {
+            obj.status = QStringLiteral("resolved");
+            if (!obj.errorSummary.contains(QStringLiteral("已人工确认"))) {
+                obj.errorSummary = obj.errorSummary.trimmed().isEmpty()
+                                       ? QStringLiteral("已人工确认告警")
+                                       : QStringLiteral("%1（已人工确认）").arg(obj.errorSummary.trimmed());
+            }
+            changed = true;
+            break;
+        }
+    }
+    if (!changed)
+        return;
+
+    populateResultViews(lastReport_, false);
+    syncCurrentTaskSnapshot();
+    persistCurrentTask();
+    refreshTaskSelector();
+    updateTaskStatusBadge();
 }
 
 void DataTransferPane::applyReportFilters() {
@@ -7431,8 +7617,14 @@ void DataTransferPane::updateActionStates() {
     if (reportJumpErrorButton_) {
         const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
         const auto *repObj = (repIdx.isValid() && reportModel_) ? reportModel_->objectAtVisibleRow(repIdx.row()) : nullptr;
-        const bool canJumpReportErr = !locked && repObj && repObj->status == QLatin1String("failed");
+        const bool canJumpReportErr = !locked && repObj &&
+                                      (repObj->status == QLatin1String("failed") ||
+                                       repObj->status == QLatin1String("warning"));
         reportJumpErrorButton_->setEnabled(canJumpReportErr);
+        if (reportResolveWarningButton_) {
+            reportResolveWarningButton_->setEnabled(!locked && editable && repObj &&
+                                                    repObj->status == QLatin1String("warning"));
+        }
     }
     exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     exportReportCsvButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());

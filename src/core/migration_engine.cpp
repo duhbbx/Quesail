@@ -2416,6 +2416,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
                                         ? QStringLiteral("warning")
                                         : QStringLiteral("success");
+                    if (obj.conversionStatus == DdlConversionStatus::Warning &&
+                        objRes.errorSummary.trimmed().isEmpty() && !obj.conversionNotes.isEmpty()) {
+                        objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
+                    }
                     objRes.elapsedMs = objTimer.elapsed();
                     slotProcessed[slot] = true;
                     incrementKindCompletedLocked(obj.kind);
@@ -2913,6 +2917,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
                                         ? QStringLiteral("warning")
                                         : QStringLiteral("success");
+                    if (obj.conversionStatus == DdlConversionStatus::Warning &&
+                        objRes.errorSummary.trimmed().isEmpty() && !obj.conversionNotes.isEmpty()) {
+                        objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
+                    }
                     objRes.elapsedMs = objTimer.elapsed();
                     slotProcessed[slot] = true;
                     ++prog.s5TablesDone;
@@ -3120,6 +3128,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                 objRes.status = (obj.conversionStatus == DdlConversionStatus::Warning)
                                                     ? QStringLiteral("warning")
                                                     : QStringLiteral("success");
+                                if (obj.conversionStatus == DdlConversionStatus::Warning &&
+                                    objRes.errorSummary.trimmed().isEmpty() && !obj.conversionNotes.isEmpty()) {
+                                    objRes.errorSummary = obj.conversionNotes.join(QStringLiteral("；"));
+                                }
                             }
                             emitObjectStatusLocked(objRes, QStringLiteral("S6 已完成 %1 索引与约束重建").arg(obj.name));
                         } else {
@@ -3634,8 +3646,13 @@ static QString foldDamengDdlIdentifiers(const QString &ddl, const QString &schem
         const int length = static_cast<int>(token.end - token.begin);
         QString ident = QString::fromUtf8(bytes.constData() + pos + 1, length - 2);
         ident.replace(QStringLiteral("\"\""), QStringLiteral("\""));
-        if (ident == schema && i + 1 < lexed.tokens.size() && bytes.at(lexed.tokens[i + 1].begin) == '.')
+        if (!schema.isEmpty() && ident.compare(schema, Qt::CaseInsensitive) == 0 &&
+            i + 1 < lexed.tokens.size() && bytes.at(lexed.tokens[i + 1].begin) == '.') {
+            result.append(bytes.constData() + start, pos - start);
+            result.append(quoteIdentifier(schema, K::Dameng).toUtf8());
+            start = pos + length;
             continue;
+        }
         result.append(bytes.constData() + start, pos - start);
         result.append(quoteIdentifier(transformIdentifierCase(ident, casePolicy, K::Dameng), K::Dameng).toUtf8());
         start = pos + length;
@@ -3790,7 +3807,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     }
                     if (defIr.kind == DefaultExprKind::SequenceNextVal) {
                         if (!effTargetSchema.trimmed().isEmpty())
-                            defIr.sequenceSchema = transformIdentifierCase(effTargetSchema, casePolicy, target.driver);
+                            defIr.sequenceSchema = effTargetSchema.trimmed();
                         defIr.sequenceName = transformIdentifierCase(defIr.sequenceName, casePolicy, target.driver);
                         col.defaultExpression = renderDefaultExprFromIr(defIr, target.driver);
                     } else if (!obj.manuallyEdited && source.driver != target.driver &&
@@ -4171,12 +4188,21 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         compilerSucceeded = convertThroughCompilerIr(trimmed);
         if (!compilerSucceeded && kind == MigrationObjectKind::View) {
             const auto view = parseViewDdlToIr(trimmed);
-            if (!view.name.isEmpty() && convertThroughCompilerIr(view.query)) {
-                candidate = renderViewFromIr(view, candidate, targetKind);
-                compilerSucceeded = !candidate.isEmpty();
-                if (view.schemaBound) {
-                    addUniqueNote(notes, QStringLiteral("视图迁移后需核验源库的 SCHEMABINDING 依赖限制"));
-                    escalateStatus(status, DdlConversionStatus::Warning);
+            if (!view.name.isEmpty()) {
+                bool queryOk = convertThroughCompilerIr(view.query);
+                if (!queryOk) {
+                    const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
+                        view.query, sourceKind, targetKind, notes, status);
+                    if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed())
+                        queryOk = convertThroughCompilerIr(normalizedQuery);
+                }
+                if (queryOk) {
+                    candidate = renderViewFromIr(view, candidate, targetKind);
+                    compilerSucceeded = !candidate.isEmpty();
+                    if (view.schemaBound) {
+                        addUniqueNote(notes, QStringLiteral("视图迁移后需核验源库的 SCHEMABINDING 依赖限制"));
+                        escalateStatus(status, DdlConversionStatus::Warning);
+                    }
                 }
             }
         }

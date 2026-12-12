@@ -477,7 +477,7 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
         });
     }
     body.sql = text.trimmed();
-    if (sourceKind != K::SQLServer && !usesOracleStyleDdl(sourceKind))
+    if (sourceKind != K::SQLServer && !usesOracleStyleDdl(sourceKind) && !usesPostgresStyleDdl(sourceKind))
         return body;
 
     static const QRegularExpression tsqlTimeCallRx(
@@ -485,22 +485,71 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression oracleTimeCallRx(
         QStringLiteral(R"(\b(?:SYSDATE|SYSTIMESTAMP)\b)"), QRegularExpression::CaseInsensitiveOption);
-    // Leave literal text intact while locating functions within executable SQL.
-    static const QRegularExpression quotedTokenRx(
-        QStringLiteral(R"sql('(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:[^\]]|\]\])*\]|--[^\r\n]*|/\*[\s\S]*?\*/)sql"));
+    static const QRegularExpression nonExecLiteralRx(
+        QStringLiteral(R"sql('(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/)sql"));
+    static const QRegularExpression quotedIdentRx(
+        QStringLiteral(R"sql("(?:""|[^"])*"|\[(?:[^\]]|\]\])*\])sql"));
+
+    QVector<QPair<int, int>> nonExecSpans;
     QString mask = body.sql;
-    auto quotes = quotedTokenRx.globalMatch(body.sql);
-    while (quotes.hasNext()) {
-        const auto token = quotes.next();
-        mask.replace(token.capturedStart(), token.capturedLength(), QString(token.capturedLength(), QLatin1Char(' ')));
+    for (auto it = nonExecLiteralRx.globalMatch(body.sql); it.hasNext();) {
+        const auto m = it.next();
+        nonExecSpans.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedEnd())});
+        mask.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), QLatin1Char(' ')));
     }
-    const auto &timeCallRx = sourceKind == K::SQLServer ? tsqlTimeCallRx : oracleTimeCallRx;
-    auto calls = timeCallRx.globalMatch(mask);
-    while (calls.hasNext()) {
-        const auto call = calls.next();
-        body.temporalCalls.append({call.capturedStart(), call.capturedLength(),
-                                  parseDefaultExprToIr(call.captured(), sourceKind)});
+    for (auto it = quotedIdentRx.globalMatch(mask); it.hasNext();) {
+        const auto m = it.next();
+        mask.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), QLatin1Char(' ')));
     }
+
+    auto insideNonExec = [&](int pos) {
+        for (const auto &span : nonExecSpans) {
+            if (pos >= span.first && pos < span.second)
+                return true;
+        }
+        return false;
+    };
+    auto overlapsExisting = [&](int start, int length) {
+        const int end = start + length;
+        for (const auto &c : body.temporalCalls) {
+            if (start < c.offset + c.length && end > c.offset)
+                return true;
+        }
+        return false;
+    };
+
+    // Sequence expressions inside routine bodies (NEXT VALUE FOR / nextval('...') / qual.NEXTVAL)
+    static const QRegularExpression routineSeqRx(
+        QStringLiteral(
+            R"sql((?:\bNEXT\s+VALUE\s+FOR\s+(?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)|\bnextval\s*\(\s*\(*\s*'(?:''|[^'])*'(?:\s*::[A-Za-z_][A-Za-z0-9_ ()\[\]"]*)?\s*\)*\s*\)|(?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*){1,2}"?NEXTVAL"?\b))sql"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (auto it = routineSeqRx.globalMatch(body.sql); it.hasNext();) {
+        const auto m = it.next();
+        const int start = static_cast<int>(m.capturedStart());
+        const int len = static_cast<int>(m.capturedLength());
+        if (insideNonExec(start) || overlapsExisting(start, len))
+            continue;
+        const QString rawExpr = body.sql.mid(start, len);
+        const DefaultExprIR ir = parseDefaultExprToIr(rawExpr, sourceKind);
+        if (ir.kind == DefaultExprKind::SequenceNextVal)
+            body.temporalCalls.append({start, len, ir});
+    }
+
+    if (sourceKind == K::SQLServer || usesOracleStyleDdl(sourceKind)) {
+        const auto &timeCallRx = sourceKind == K::SQLServer ? tsqlTimeCallRx : oracleTimeCallRx;
+        auto calls = timeCallRx.globalMatch(mask);
+        while (calls.hasNext()) {
+            const auto call = calls.next();
+            const int start = static_cast<int>(call.capturedStart());
+            const int len = static_cast<int>(call.capturedLength());
+            if (overlapsExisting(start, len))
+                continue;
+            body.temporalCalls.append({start, len, parseDefaultExprToIr(call.captured(), sourceKind)});
+        }
+    }
+
+    std::sort(body.temporalCalls.begin(), body.temporalCalls.end(),
+              [](const auto &a, const auto &b) { return a.offset < b.offset; });
     return body;
 }
 
@@ -543,7 +592,8 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
     QString work = ir.rawSource;
 
     // Strip PostgreSQL explicit type casts on literals/sequences (e.g. 'active'::character varying, nextval('s'::regclass)).
-    static const QRegularExpression pgCastRx(QStringLiteral("::[A-Za-z_][A-Za-z0-9_ ()\\[\\]\"]*"));
+    static const QRegularExpression pgCastRx(
+        QStringLiteral(R"(::[A-Za-z_][A-Za-z0-9_ ]*(?:\([^)]*\))?(?:\[\])*)"));
     if (isPostgresFamily(sourceKind) || work.contains(QStringLiteral("::")))
         work.remove(pgCastRx);
     work = stripOuterBalancedParens(work);
@@ -562,7 +612,8 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
     }
 
     static const QRegularExpression pgNextValRx(
-        QStringLiteral("^nextval\\s*\\(\\s*'((?:''|[^'])*)'\\s*\\)$"), QRegularExpression::CaseInsensitiveOption);
+        QStringLiteral(R"(^nextval\s*\(\s*\(*\s*'((?:''|[^'])*)'\s*\)*\s*\)$)"),
+        QRegularExpression::CaseInsensitiveOption);
     if (const auto m = pgNextValRx.match(work); m.hasMatch()) {
         QString seqText = m.captured(1);
         seqText.replace(QStringLiteral("''"), QStringLiteral("'"));
@@ -576,7 +627,7 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
     }
 
     static const QRegularExpression oraNextValRx(
-        QStringLiteral("^(.+)\\.NEXTVAL$"), QRegularExpression::CaseInsensitiveOption);
+        QStringLiteral(R"(^(.+)\."?NEXTVAL"?$)"), QRegularExpression::CaseInsensitiveOption);
     if (const auto m = oraNextValRx.match(work); m.hasMatch()) {
         const auto [sch, seq] = splitQualifiedNameParts(m.captured(1));
         if (!seq.isEmpty()) {
@@ -589,7 +640,7 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
 
     // 2. UUID generation functions
     const QString upper = work.toUpper();
-    if (upper.contains(QStringLiteral("NEXTVAL(")) || upper.contains(QStringLiteral("SYS_GUID")) ||
+    if (upper.contains(QStringLiteral("SYS_GUID")) ||
         upper.contains(QStringLiteral("NEWID(")) || upper.contains(QStringLiteral("NEWSEQUENTIALID(")) ||
         upper.contains(QStringLiteral("GEN_RANDOM_UUID")) || upper.contains(QStringLiteral("UUID("))) {
         ir.kind = DefaultExprKind::Uuid;
@@ -802,8 +853,17 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
             parts << (*spec.ordered ? QStringLiteral("  ORDER") : QStringLiteral("  NOORDER"));
 
         if (spec.sourceKind != targetKind && !spec.dataType.isEmpty()) {
-            addIrNote(notes, QStringLiteral("已通过序列 IR 适配为达梦/Oracle 标准 CREATE SEQUENCE 语法"));
-            escalateIrStatus(status, DdlConversionStatus::Warning);
+            const QString upperDt = spec.dataType.trimmed().toUpper();
+            const bool narrowerThanInt64 = upperDt.contains(QStringLiteral("TINYINT")) ||
+                                           upperDt.contains(QStringLiteral("SMALLINT"));
+            const bool missingBounds = !spec.minValue.has_value() || !spec.maxValue.has_value();
+            if (narrowerThanInt64 && missingBounds) {
+                addIrNote(notes, QStringLiteral("序列原数据类型 %1 在目标库已按 64 位整数序列创建，请核验上下限")
+                                     .arg(spec.dataType.trimmed()));
+                escalateIrStatus(status, DdlConversionStatus::Warning);
+            } else {
+                addIrNote(notes, QStringLiteral("已通过序列 IR 无损转换为目标方言 CREATE SEQUENCE 语法"));
+            }
         }
     } else if (usesPostgresStyleDdl(targetKind)) {
         if (!spec.dataType.isEmpty()) {
@@ -1481,6 +1541,32 @@ QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
         return QStringLiteral("CREATE OR ALTER %1 %2%3%4\nAS\n%5").arg(kindWord, qName, paramBlock, retClause, body);
     }
     return QStringLiteral("CREATE %1 %2%3\n%4").arg(kindWord, qName, paramBlock, body);
+}
+
+QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,
+                                                 DatabaseKind sourceKind,
+                                                 DatabaseKind targetKind,
+                                                 QStringList &notes,
+                                                 DdlConversionStatus &status) {
+    Q_UNUSED(status);
+    QString sql = querySql.trimmed();
+    if (sql.isEmpty())
+        return {};
+    if (isMySqlFamily(sourceKind) || isSqliteFamily(sourceKind)) {
+        static const QRegularExpression ifNullRx(
+            QStringLiteral(R"(\bIFNULL\s*\()"), QRegularExpression::CaseInsensitiveOption);
+        sql = replaceRegexOutsideStrings(sql, ifNullRx, [](const QRegularExpressionMatch &) {
+            return QStringLiteral("COALESCE(");
+        });
+    }
+    const RoutineBodyIR body = lowerRoutineBody(sql, sourceKind);
+    sql = body.sql;
+    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it)
+        sql.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+    if (sql.trimmed() != querySql.trimmed()) {
+        addIrNote(notes, QStringLiteral("已通过查询函数 IR 规范化可移植函数调用后交由 SQL 编译器降级"));
+    }
+    return sql.trimmed();
 }
 
 } // namespace quesail

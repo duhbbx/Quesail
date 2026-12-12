@@ -194,6 +194,8 @@ private:
     void populateVerificationTables(const quesail::PostMigrationVerification &ver);
     void jumpToPendingFixForObject(const QString &schema, const QString &name);
     void jumpToSelectedReportObjectError(bool onlyIfFailed = false);
+    void onReportObjectSelected();
+    void resolveSelectedReportWarning();
     void applyReportFilters();
     void exportMigrationPdfReport();
     void exportMigrationCsvReport();
@@ -364,6 +366,7 @@ private:
     SqlEditor *sourceDdlEditor_ = nullptr;
     SqlEditor *targetDdlEditor_ = nullptr;
     SqlEditor *splitDdlEditor_ = nullptr;
+    QPlainTextEdit *previewNotesView_ = nullptr;
     bool updatingDdlProgrammatically_ = false;
     SqlEditor *previewSelectEditor_ = nullptr;
     SqlEditor *previewInsertEditor_ = nullptr;
@@ -453,8 +456,10 @@ private:
     quesail::ui::Button *exportFailedSqlButton_ = nullptr;
     quesail::ui::Button *batchRetryButton_ = nullptr;
     quesail::ui::Button *markResolvedButton_ = nullptr;
-    QPlainTextEdit *pendingFailedSqlView_ = nullptr;
-    QLabel *pendingRawErrorLabel_ = nullptr;
+    QPlainTextEdit *pendingRawErrorView_ = nullptr;
+    QTabWidget *pendingReferenceSqlTabs_ = nullptr;
+    SqlEditor *pendingFailedSqlView_ = nullptr;
+    SqlEditor *pendingSourceDdlView_ = nullptr;
     SqlEditor *pendingFixDdlEditor_ = nullptr;
     quesail::ui::Button *copyPendingSqlButton_ = nullptr;
     quesail::ui::Button *savePendingFixButton_ = nullptr;
@@ -479,8 +484,10 @@ private:
     quesail::ui::Select *reportStatusFilter_ = nullptr;
     quesail::ui::TextInput *reportSearchInput_ = nullptr;
     QTableView *reportTableView_ = nullptr;
+    QPlainTextEdit *reportObjectDetailView_ = nullptr;
     ReportObjectModel *reportModel_ = nullptr;
     quesail::ui::Button *reportJumpErrorButton_ = nullptr;
+    quesail::ui::Button *reportResolveWarningButton_ = nullptr;
     quesail::ui::Button *exportReportPdfButton_ = nullptr;
     quesail::ui::Button *exportReportCsvButton_ = nullptr;
 

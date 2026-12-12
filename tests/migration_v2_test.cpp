@@ -28,6 +28,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QSplitter>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -1258,6 +1259,24 @@ private slots:
             barRowYs.insert(bar->mapTo(page4, QPoint(0, 0)).y());
         }
         QCOMPARE(barRowYs.size(), bars.size());
+
+        // Verify Page 5 pending error queue uses selectable text, highlighted SqlEditors,
+        // vertical drag splitter, and Page 5 report provides warning detail & resolve controls.
+        pane.setCurrentPageIndex(4);
+        QCoreApplication::processEvents();
+        QWidget *page5 = pageStack->widget(4);
+        QVERIFY(page5 != nullptr);
+        auto *pendingRawView = page5->findChild<QPlainTextEdit *>(QStringLiteral("transferPendingRawErrorView"));
+        QVERIFY(pendingRawView != nullptr);
+        QVERIFY(pendingRawView->isReadOnly());
+        QVERIFY(pendingRawView->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+        QVERIFY(page5->findChild<SqlEditor *>(QStringLiteral("transferPendingFailedSqlEditor")) != nullptr);
+        QVERIFY(page5->findChild<SqlEditor *>(QStringLiteral("transferPendingSourceDdlEditor")) != nullptr);
+        auto *pendingVSplit = page5->findChild<QSplitter *>(QStringLiteral("transferPendingVerticalSplitter"));
+        QVERIFY(pendingVSplit != nullptr);
+        QCOMPARE(pendingVSplit->orientation(), Qt::Vertical);
+        QVERIFY(page5->findChild<QWidget *>(QStringLiteral("transferReportResolveWarning")) != nullptr);
+        QVERIFY(page5->findChild<QPlainTextEdit *>(QStringLiteral("transferReportObjectDetailView")) != nullptr);
     }
 
     void columnLengthExpansionAndAutoPromotion() {
@@ -2510,6 +2529,125 @@ private slots:
             QVERIFY(converted.contains(QStringLiteral("VIEW"), Qt::CaseInsensitive));
             QVERIFY(!converted.contains(QStringLiteral("[sales]")));
         }
+    }
+
+    void sequenceNextvalSchemaCaseAndWarnings() {
+        // 1. Lowercase target schema ("testaaa") stays consistent across table, sequence, NEXTVAL default, and FK refs.
+        quesail::ConnectionProfile source;
+        source.id = QStringLiteral("src_ss");
+        source.driver = quesail::DatabaseKind::SQLServer;
+        source.database = QStringLiteral("ShopDb");
+
+        quesail::ConnectionProfile target;
+        target.id = QStringLiteral("dst_dm");
+        target.driver = quesail::DatabaseKind::Dameng;
+        target.database = QStringLiteral("DAMENG");
+
+        quesail::MigrationTaskPlan plan;
+        plan.sourceSchemas = {QStringLiteral("sales")};
+        plan.targetSchema = QStringLiteral("testaaa");
+
+        quesail::MigrationObjectPlan seqObj;
+        seqObj.kind = quesail::MigrationObjectKind::Sequence;
+        seqObj.schema = QStringLiteral("sales");
+        seqObj.name = QStringLiteral("shipment_number_seq");
+        seqObj.targetName = QStringLiteral("shipment_number_seq");
+        seqObj.objectKey = QStringLiteral("sequence:sales:shipment_number_seq");
+        seqObj.sourceDdl = QStringLiteral(
+            "CREATE SEQUENCE [sales].[shipment_number_seq] AS BIGINT START WITH 100 INCREMENT BY 1 NO CYCLE NO CACHE;");
+        seqObj.convertedDdl = quesail::convertObjectDdl(
+            seqObj.sourceDdl, seqObj.kind, source.driver, target.driver,
+            seqObj.conversionNotes, seqObj.conversionStatus);
+        QCOMPARE(seqObj.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+        quesail::MigrationObjectPlan tblObj;
+        tblObj.kind = quesail::MigrationObjectKind::Table;
+        tblObj.schema = QStringLiteral("sales");
+        tblObj.name = QStringLiteral("shipments");
+        tblObj.targetName = QStringLiteral("shipments");
+        tblObj.objectKey = QStringLiteral("table:sales:shipments");
+
+        quesail::TableColumn cId;
+        cId.name = QStringLiteral("shipment_id");
+        cId.originalName = cId.name;
+        cId.type = QStringLiteral("INT");
+        cId.nullable = false;
+        cId.primaryKey = 1;
+        cId.autoIncrement = true;
+
+        quesail::TableColumn cNo;
+        cNo.name = QStringLiteral("shipment_no");
+        cNo.originalName = cNo.name;
+        cNo.type = QStringLiteral("INT");
+        cNo.nullable = false;
+        cNo.defaultExpression = QStringLiteral("\"TESTAAA\".\"SHIPMENT_NUMBER_SEQ\".NEXTVAL");
+
+        quesail::TableColumn cOrd;
+        cOrd.name = QStringLiteral("order_id");
+        cOrd.originalName = cOrd.name;
+        cOrd.type = QStringLiteral("INT");
+        cOrd.nullable = false;
+        tblObj.tablePlan.targetDefinition.columns = {cId, cNo, cOrd};
+        quesail::TableObject fk;
+        fk.kind = quesail::TableObjectKind::ForeignKey;
+        fk.name = QStringLiteral("FK_SHIPMENTS_ORDER");
+        fk.columns = {QStringLiteral("order_id")};
+        fk.referenceSchema = QStringLiteral("sales");
+        fk.referenceTable = QStringLiteral("orders");
+        fk.referenceColumns = {QStringLiteral("order_id")};
+        tblObj.tablePlan.targetDefinition.objects = {fk};
+
+        plan.objects = {seqObj, tblObj};
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            source, target, plan, quesail::IdentifierCasePolicy::TargetDefault, false);
+
+        const QString seqDdl = plan.objects[0].activeTargetDdl();
+        QVERIFY2(seqDdl.contains(QStringLiteral("\"testaaa\".\"SHIPMENT_NUMBER_SEQ\"")), qPrintable(seqDdl));
+        QVERIFY2(!seqDdl.contains(QStringLiteral("\"TESTAAA\"")), qPrintable(seqDdl));
+
+        const QString tblDdl = plan.objects[1].activeTargetDdl();
+        QVERIFY2(tblDdl.contains(QStringLiteral("CREATE TABLE \"testaaa\".\"SHIPMENTS\"")), qPrintable(tblDdl));
+        QVERIFY2(tblDdl.contains(QStringLiteral("DEFAULT \"testaaa\".\"SHIPMENT_NUMBER_SEQ\".NEXTVAL")),
+                 qPrintable(tblDdl));
+        QVERIFY2(tblDdl.contains(QStringLiteral("REFERENCES \"testaaa\".\"ORDERS\"")), qPrintable(tblDdl));
+        QVERIFY2(!tblDdl.contains(QStringLiteral("\"TESTAAA\"")), qPrintable(tblDdl));
+
+        // 2. Sequence NEXTVAL IR handles quoted ."NEXTVAL", nested PG nextval(('...')), and routine body lowering.
+        const auto quotedOra = quesail::parseDefaultExprToIr(
+            QStringLiteral("\"testaaa\".\"MY_SEQ\".\"NEXTVAL\""), quesail::DatabaseKind::Dameng);
+        QCOMPARE(quotedOra.kind, quesail::DefaultExprKind::SequenceNextVal);
+        QCOMPARE(quotedOra.sequenceSchema, QStringLiteral("testaaa"));
+        QCOMPARE(quotedOra.sequenceName, QStringLiteral("MY_SEQ"));
+
+        const auto nestedPg = quesail::parseDefaultExprToIr(
+            QStringLiteral("nextval(('\"sales\".\"shipment_number_seq\"'::regclass))"),
+            quesail::DatabaseKind::PostgreSQL);
+        QCOMPARE(nestedPg.kind, quesail::DefaultExprKind::SequenceNextVal);
+        QCOMPARE(nestedPg.sequenceSchema, QStringLiteral("sales"));
+        QCOMPARE(nestedPg.sequenceName, QStringLiteral("shipment_number_seq"));
+
+        const QString procSql = QStringLiteral(
+            "CREATE PROCEDURE [sales].[usp_next_num] @out_no INT OUTPUT AS BEGIN\n"
+            "  SET @out_no = NEXT VALUE FOR [sales].[shipment_number_seq];\n"
+            "END;");
+        const auto procIr = quesail::parseRoutineHeaderToIr(procSql, quesail::DatabaseKind::SQLServer, false);
+        QVERIFY(procIr.parsed);
+        QStringList procNotes;
+        auto procStatus = quesail::DdlConversionStatus::AutoSuccess;
+        const QString dmProc = quesail::renderRoutineFromIr(procIr, quesail::DatabaseKind::Dameng, procNotes, procStatus);
+        QVERIFY2(dmProc.contains(QStringLiteral("\"sales\".\"shipment_number_seq\".NEXTVAL")), qPrintable(dmProc));
+        const QString pgProc = quesail::renderRoutineFromIr(procIr, quesail::DatabaseKind::PostgreSQL, procNotes, procStatus);
+        QVERIFY2(pgProc.contains(QStringLiteral("nextval('\"sales\".\"shipment_number_seq\"')")), qPrintable(pgProc));
+
+        // 3. Narrow TINYINT sequence without bounds still raises Warning cleanly.
+        const auto tinySeqIr = quesail::parseSequenceDdlToIr(
+            QStringLiteral("CREATE SEQUENCE [sales].[tiny_seq] AS TINYINT START WITH 1 INCREMENT BY 1;"),
+            quesail::DatabaseKind::SQLServer);
+        QStringList tinyNotes;
+        auto tinyStatus = quesail::DdlConversionStatus::AutoSuccess;
+        (void)quesail::renderSequenceIr(tinySeqIr, quesail::DatabaseKind::Dameng, tinyNotes, tinyStatus);
+        QCOMPARE(tinyStatus, quesail::DdlConversionStatus::Warning);
+        QVERIFY(!tinyNotes.isEmpty());
     }
 };
 

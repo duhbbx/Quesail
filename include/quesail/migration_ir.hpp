@@ -156,4 +156,10 @@ RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKi
 QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
                             QStringList &notes, DdlConversionStatus &status);
 
+QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,
+                                                 DatabaseKind sourceKind,
+                                                 DatabaseKind targetKind,
+                                                 QStringList &notes,
+                                                 DdlConversionStatus &status);
+
 } // namespace quesail
