@@ -53,6 +53,7 @@ public:
 
 private:
     void showAbout();
+    void showLicenseDialog();
     void showTimingLog(bool operations);
     void showUpdateResult(const ReleaseCheckResult &result);
 

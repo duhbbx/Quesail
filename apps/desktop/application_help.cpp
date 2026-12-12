@@ -1,6 +1,7 @@
 #include "application_help.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
+#include "license_dialog.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/version.hpp"
@@ -351,6 +352,9 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     })->setObjectName("menuOperationLog");
     menu->addSeparator();
     using Icon = quesail::ui::QuickActionIcon;
+    auto *licenseAct = quesail::ui::addIconAction(*menu, Icon::Key, "许可证与商业版激活", this, &ApplicationHelp::showLicenseDialog);
+    licenseAct->setObjectName("menuLicenseActivation");
+    licenseAct->setMenuRole(QAction::NoRole);
     auto *about = quesail::ui::addIconAction(*menu, Icon::Help, "关于 Quesail", this, &ApplicationHelp::showAbout);
     about->setObjectName("menuAboutQuesail");
     about->setMenuRole(QAction::NoRole);
@@ -361,6 +365,11 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     });
     copy->setObjectName("menuCopySystemInfo");
     copy->setMenuRole(QAction::NoRole);
+}
+
+void ApplicationHelp::showLicenseDialog() {
+    LicenseDialog dialog(owner_);
+    dialog.exec();
 }
 
 void ApplicationHelp::showAbout() {

@@ -1,7 +1,7 @@
 add_library(quesail_sql_optimizer STATIC optimizer.cpp logical.cpp memo.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp)
 target_include_directories(quesail_sql_optimizer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_frontend)
-set_target_properties(quesail_sql_optimizer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+set_target_properties(quesail_sql_optimizer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
 if(MSVC)
  target_compile_options(quesail_sql_optimizer PRIVATE /W4 /utf-8)
 else()

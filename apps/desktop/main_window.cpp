@@ -33,6 +33,8 @@
 #include "import_wizard_dialog.hpp"
 #include "data_transfer_pane.hpp"
 #include "db_monitor_pane.hpp"
+#include "license_dialog.hpp"
+#include "quesail/pro_runtime.hpp"
 #include "file_analytics_pane.hpp"
 #include "lineage_plan_pane.hpp"
 #include "federated_query_pane.hpp"
@@ -2293,6 +2295,21 @@ void MainWindow::openPiiMaskingDialog() {
 }
 
 void MainWindow::openTeamSyncDialog() {
+    QString collabErr;
+    const QuesailProStatus collabSt = quesail::ProRuntime::instance().checkCollaborationAccess(&collabErr);
+    if (collabSt != QS_PRO_OK) {
+        quesail::ui::MessageDialog::warning(
+            this,
+            QStringLiteral("需要商业版授权"),
+            collabErr.isEmpty()
+                ? QStringLiteral("团队工作区同步与协作功能需要商业版授权（collab 权限），即将打开激活窗口。")
+                : collabErr);
+        LicenseDialog dlg(this);
+        dlg.exec();
+        if (quesail::ProRuntime::instance().checkCollaborationAccess(&collabErr) != QS_PRO_OK)
+            return;
+    }
+
     QVector<quesail::TeamSnippetSpec> snippets;
     const auto &lib = snippets_->library();
     snippets.reserve(lib.snippets.size());

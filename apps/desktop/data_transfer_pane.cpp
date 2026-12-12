@@ -5,6 +5,7 @@
 #include "message_dialog.hpp"
 #include "migration_report_pdf.hpp"
 #include "quesail/ai_profiles.hpp"
+#include "quesail/pro_runtime.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/table_design.hpp"
@@ -2761,6 +2762,10 @@ void DataTransferPane::buildPageConnectAssess() {
                                                          QStringLiteral("transferExportAssessPdf"),
                                                          quesail::ui::QuickActionIcon::Export,
                                                          page);
+    exportAssessmentDocxButton_ = new quesail::ui::Button(QStringLiteral("导出评估报告 Word"),
+                                                          QStringLiteral("transferExportAssessDocx"),
+                                                          quesail::ui::QuickActionIcon::Export,
+                                                          page);
     skipAssessButton_ = new quesail::ui::Button(QStringLiteral("跳过评估进入选表"),
                                                 QStringLiteral("transferSkipAssess"),
                                                 quesail::ui::QuickActionIcon::Next,
@@ -2772,6 +2777,7 @@ void DataTransferPane::buildPageConnectAssess() {
     actionRow->addWidget(collectPortraitButton_);
     actionRow->addWidget(preCheckButton_);
     actionRow->addWidget(exportAssessmentPdfButton_);
+    actionRow->addWidget(exportAssessmentDocxButton_);
     actionRow->addStretch();
     actionRow->addWidget(skipAssessButton_);
     actionRow->addWidget(assessNextButton_);
@@ -2837,6 +2843,7 @@ void DataTransferPane::buildPageConnectAssess() {
     connect(collectPortraitButton_, &QToolButton::clicked, this, [this] { collectPortraitAndStrategy(false); });
     connect(preCheckButton_, &QToolButton::clicked, this, &DataTransferPane::runPreChecksAsync);
     connect(exportAssessmentPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentPdf);
+    connect(exportAssessmentDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentDocx);
     connect(skipAssessButton_, &QToolButton::clicked, this, [this] {
         setCurrentPageIndex(PageObjectsPolicy);
         if (currentPlan_.objects.isEmpty())
@@ -3886,6 +3893,9 @@ void DataTransferPane::buildPageResultPending() {
     exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
                                                      QStringLiteral("transferExportReportPdf"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
+    exportReportDocxButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 Word"),
+                                                      QStringLiteral("transferExportReportDocx"),
+                                                      quesail::ui::QuickActionIcon::Export, reportTab);
     exportReportCsvButton_ = new quesail::ui::Button(QStringLiteral("导出明细 CSV"),
                                                      QStringLiteral("transferExportReportCsv"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
@@ -3896,6 +3906,7 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(reportJumpErrorButton_);
     reportFilterRow->addWidget(reportResolveWarningButton_);
     reportFilterRow->addWidget(exportReportPdfButton_);
+    reportFilterRow->addWidget(exportReportDocxButton_);
     reportFilterRow->addWidget(exportReportCsvButton_);
     reportLayout->addLayout(reportFilterRow);
 
@@ -4183,6 +4194,7 @@ void DataTransferPane::buildPageResultPending() {
     connect(reportResolveWarningButton_, &QToolButton::clicked,
             this, &DataTransferPane::resolveSelectedReportWarning);
     connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
+    connect(exportReportDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationDocxReport);
     connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
 }
 
@@ -5185,12 +5197,47 @@ void DataTransferPane::exportAssessmentPdf() {
     const QString html = quesail::renderAssessmentReportHtml(
         currentPortrait_, currentStrategy_, currentPreChecks_, srcName, dstName);
     QString err;
-    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("数据库迁移评估报告"), &err)) {
+    bool watermarked = false;
+    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("数据库迁移评估报告"),
+                                            &err, 50, &watermarked)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出评估报告失败"), err);
         return;
     }
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"),
-                                            QStringLiteral("评估报告已导出至：\n%1").arg(path));
+    const QString msg = watermarked
+                            ? QStringLiteral("评估报告已导出至：\n%1\n（页数超过免费版 50 页限制，已自动添加水印；激活商业版可移除水印）").arg(path)
+                            : QStringLiteral("评估报告已导出至：\n%1").arg(path);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"), msg);
+}
+
+void DataTransferPane::exportAssessmentDocx() {
+    const auto srcOpt = findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = findProfile(currentProfileId(Side::Target));
+    const QString srcName = srcOpt ? (srcOpt->name.isEmpty() ? srcOpt->database : srcOpt->name) : QStringLiteral("源库");
+    const QString dstName = dstOpt ? (dstOpt->name.isEmpty() ? dstOpt->database : dstOpt->name) : QStringLiteral("目标库");
+
+    const quesail::ui::ExportContext ctx = srcOpt
+                                               ? quesail::ui::exportContext(*srcOpt, srcOpt->database,
+                                                                            selectedSourceSchemas().value(0))
+                                               : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出迁前评估报告 Word"), ctx,
+        QStringLiteral("迁移评估报告"), QStringLiteral("Word 文档 (*.docx)"));
+    if (path.isEmpty())
+        return;
+
+    const QString html = quesail::renderAssessmentReportHtml(
+        currentPortrait_, currentStrategy_, currentPreChecks_, srcName, dstName);
+    QString err;
+    bool watermarked = false;
+    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("数据库迁移评估报告"),
+                                             &err, 50, &watermarked)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出评估 Word 报告失败"), err);
+        return;
+    }
+    const QString msg = watermarked
+                            ? QStringLiteral("评估 Word 报告已导出至：\n%1\n（页数超过免费版 50 页限制，已自动添加水印；激活商业版可移除水印）").arg(path)
+                            : QStringLiteral("评估 Word 报告已导出至：\n%1").arg(path);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"), msg);
 }
 
 void DataTransferPane::refreshCheckpointSelector() {
@@ -5532,15 +5579,33 @@ void DataTransferPane::updatePage2SummaryBadges() {
     const int selected = objectModel_->selectedCount();
     const qint64 bytes = objectModel_->selectedBytes();
     const qint64 rows = objectModel_->selectedRows();
+    int selectedTables = 0;
+    for (const auto &obj : currentPlan_.objects) {
+        if (obj.selected && obj.kind == quesail::MigrationObjectKind::Table)
+            ++selectedTables;
+    }
     applyBadgeStyle(page2SelectedBadge_,
                     QStringLiteral("已选 %1 / %2 个对象 (%3 行)")
                         .arg(selected)
                         .arg(currentPlan_.objects.size())
                         .arg(rows),
                     selected > 0 ? QStringLiteral("dev") : QStringLiteral("neutral"));
-    applyBadgeStyle(page2SizeBadge_,
-                    QStringLiteral("预计数据量：%1").arg(quesail::formatMigrationBytes(bytes)),
-                    QStringLiteral("neutral"));
+
+    const auto licStatus = quesail::ProRuntime::instance().licenseStatus(
+        quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_));
+    const bool overTableCap = !licStatus.migrationUnlimited && selectedTables > licStatus.migrationMaxTables;
+    const bool overBytesCap = !licStatus.migrationUnlimited && bytes > licStatus.migrationMaxBytes;
+    if (overTableCap || overBytesCap) {
+        applyBadgeStyle(page2SizeBadge_,
+                        QStringLiteral("预计 %1 / %2 张表 · 超出免费额度 (100表 / 500MB)，需商业版")
+                            .arg(quesail::formatMigrationBytes(bytes))
+                            .arg(selectedTables),
+                        QStringLiteral("warning"));
+    } else {
+        applyBadgeStyle(page2SizeBadge_,
+                        QStringLiteral("预计数据量：%1").arg(quesail::formatMigrationBytes(bytes)),
+                        QStringLiteral("neutral"));
+    }
     if (currentStrategy_.estimatedMaxSeconds > 0) {
         applyBadgeStyle(page2EstimateBadge_,
                         QStringLiteral("预估耗时：%1 ~ %2 秒")
@@ -7405,12 +7470,41 @@ void DataTransferPane::exportMigrationPdfReport() {
 
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
-    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
+    bool watermarked = false;
+    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"),
+                                            &err, 100, &watermarked)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), err);
         return;
     }
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            QStringLiteral("迁移报告已导出至：\n%1").arg(path));
+    const QString msg = watermarked
+                            ? QStringLiteral("迁移报告已导出至：\n%1\n（超出免费版 100 页限制，已自动添加水印）").arg(path)
+                            : QStringLiteral("迁移报告已导出至：\n%1").arg(path);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), msg);
+}
+
+void DataTransferPane::exportMigrationDocxReport() {
+    const auto dstOpt = findProfile(currentProfileId(Side::Target));
+    const quesail::ui::ExportContext ctx = dstOpt
+                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
+                                               : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出跨库迁移总结报告 Word"), ctx,
+        QStringLiteral("迁移报告"), QStringLiteral("Word 文档 (*.docx)"));
+    if (path.isEmpty())
+        return;
+
+    const QString html = quesail::renderMigrationReportHtml(lastReport_);
+    QString err;
+    bool watermarked = false;
+    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("跨库迁移任务报告"),
+                                             &err, 100, &watermarked)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出 Word 报告失败"), err);
+        return;
+    }
+    const QString msg = watermarked
+                            ? QStringLiteral("迁移 Word 报告已导出至：\n%1\n（超出免费版 100 页限制，已自动添加水印）").arg(path)
+                            : QStringLiteral("迁移 Word 报告已导出至：\n%1").arg(path);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), msg);
 }
 
 void DataTransferPane::exportMigrationCsvReport() {
@@ -7627,6 +7721,8 @@ void DataTransferPane::updateActionStates() {
         }
     }
     exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
+    if (exportReportDocxButton_)
+        exportReportDocxButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     exportReportCsvButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
 }
 

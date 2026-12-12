@@ -1,0 +1,109 @@
+name: Publish Quesail Pro SDK Binaries
+
+on:
+  push:
+    tags:
+      - 'pro-sdk-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.59.52)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-sdk:
+    name: Build Pro SDK (${{ matrix.sdk_platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk_platform: macos-arm64
+            runner: macos-15
+            cmake_args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+            archive_ext: tar.gz
+          - sdk_platform: macos-x86_64
+            runner: macos-15-intel
+            cmake_args: -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+            archive_ext: tar.gz
+          - sdk_platform: linux-x64
+            runner: ubuntu-24.04
+            cmake_args: ""
+            archive_ext: tar.gz
+          - sdk_platform: windows-x64
+            runner: windows-2022
+            cmake_args: ""
+            archive_ext: zip
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.3'
+
+      - name: Configure and build Pro shared libraries only
+        shell: bash
+        run: |
+          cmake -S . -B build-pro -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DBUILD_TESTING=OFF \
+            -DQUESAIL_PRO_MODE=LOCAL \
+            -DQUESAIL_PRO_STRICT_HOST_SIGNATURE=ON \
+            ${{ matrix.cmake_args }}
+          cmake --build build-pro --target quesail_doc_export quesail_sql_engine quesail_migration_pro --parallel
+
+      - name: Strip and archive SDK binaries
+        shell: bash
+        run: |
+          ver="${{ github.event.inputs.tag || github.ref_name }}"
+          ver="${ver#pro-sdk-}"
+          mkdir -p dist-sdk
+          if [[ "${{ runner.os }}" != "Windows" ]]; then
+            for f in build-pro/pro_libs/*; do
+              strip -x "$f" || strip --strip-unneeded "$f" || true
+            done
+          fi
+          cp include/quesail/pro_abi/quesail_pro_abi.h build-pro/pro_libs/
+          if [[ "${{ matrix.archive_ext }}" == "tar.gz" ]]; then
+            tar -C build-pro/pro_libs -czf "dist-sdk/quesail-pro-sdk-${ver}-${{ matrix.sdk_platform }}.tar.gz" .
+          else
+            (cd build-pro/pro_libs && 7z a -tzip "../../dist-sdk/quesail-pro-sdk-${ver}-${{ matrix.sdk_platform }}.zip" *)
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-${{ matrix.sdk_platform }}
+          path: dist-sdk/*
+
+  publish-public-sdk:
+    needs: build-sdk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and push binary release to public SDK repo
+        env:
+          GH_TOKEN: ${{ secrets.PRO_SDK_PUBLISH_TOKEN }}
+          PUBLIC_SDK_REPO: ${{ vars.QUESAIL_PUBLIC_SDK_REPO || 'quesail/quesail-pro-sdk' }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          TAG="${TAG#pro-sdk-}"
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if [[ -n "$GH_TOKEN" ]]; then
+            gh release create "$TAG" * --repo "$PUBLIC_SDK_REPO" \
+              --title "Quesail Pro SDK $TAG" \
+              --notes "Prebuilt binary libraries for Quesail Open-Core build ($TAG). No proprietary source included."
+          else
+            echo "PRO_SDK_PUBLISH_TOKEN secret not set; skipping remote upload cleanly."
+          fi

@@ -124,6 +124,7 @@ private:
     void refreshPortraitView();
     void refreshTargetPortraitView();
     void exportAssessmentPdf();
+    void exportAssessmentDocx();
     void refreshCheckpointSelector();
     void resumeSelectedCheckpoint();
     void deleteSelectedCheckpoint();
@@ -198,6 +199,7 @@ private:
     void resolveSelectedReportWarning();
     void applyReportFilters();
     void exportMigrationPdfReport();
+    void exportMigrationDocxReport();
     void exportMigrationCsvReport();
 
     // Task Center & Persistence
@@ -313,6 +315,7 @@ private:
     quesail::ui::Button *collectPortraitButton_ = nullptr;
     quesail::ui::Button *preCheckButton_ = nullptr;
     quesail::ui::Button *exportAssessmentPdfButton_ = nullptr;
+    quesail::ui::Button *exportAssessmentDocxButton_ = nullptr;
     quesail::ui::Button *skipAssessButton_ = nullptr;
     quesail::ui::PushButton *assessNextButton_ = nullptr;
 
@@ -489,6 +492,7 @@ private:
     quesail::ui::Button *reportJumpErrorButton_ = nullptr;
     quesail::ui::Button *reportResolveWarningButton_ = nullptr;
     quesail::ui::Button *exportReportPdfButton_ = nullptr;
+    quesail::ui::Button *exportReportDocxButton_ = nullptr;
     quesail::ui::Button *exportReportCsvButton_ = nullptr;
 
     // Runtime & State
