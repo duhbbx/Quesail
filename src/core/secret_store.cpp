@@ -96,7 +96,7 @@ bool remembering(const ConnectionProfile &p) {
   return (p.credentialSource == CredentialSource::LocalEncrypted ||
           p.credentialSource == CredentialSource::Passwordless) &&
          (p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase ||
-          p.http.savePassword || p.ssl.saveDamengKeystorePassword);
+          p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword);
 }
 } // namespace
 bool systemSecretStoreAvailable() { return false; }
@@ -119,7 +119,8 @@ void saveConnectionSecrets(const ConnectionProfile &p,
     return;
   }
   if (!p.secretsLoaded && p.password.isEmpty() && p.ssh.password.isEmpty() &&
-      p.ssh.passphrase.isEmpty() && p.http.password.isEmpty() && p.ssl.damengKeystorePassword.isEmpty()) {
+      p.ssh.passphrase.isEmpty() && p.http.password.isEmpty() &&
+      p.proxy.password.isEmpty() && p.ssl.damengKeystorePassword.isEmpty()) {
     if (transaction->secret(p.id))
       return;
     throw std::runtime_error("请先输入要记住的密码");
@@ -133,7 +134,9 @@ void saveConnectionSecrets(const ConnectionProfile &p,
       {"damengKeystorePassword", p.ssl.saveDamengKeystorePassword ? p.ssl.damengKeystorePassword : QString{}},
       {"httpPassword", p.http.savePassword ? p.http.password : QString{}},
       {"proxyPassword",
-       p.http.savePassword ? p.http.proxyPassword : QString{}}};
+       p.http.savePassword ? p.http.proxyPassword : QString{}},
+      {"connectionProxyPassword",
+       p.proxy.savePassword ? p.proxy.password : QString{}}};
   auto plain = QJsonDocument(root).toJson(QJsonDocument::Compact);
   if (plain.size() > 60000)
     throw std::runtime_error("凭据长度超过上限");
@@ -173,6 +176,8 @@ void loadConnectionSecrets(ConnectionProfile &p) {
     p.http.password = root["httpPassword"].toString();
     p.http.proxyPassword = root["proxyPassword"].toString();
   }
+  if (p.proxy.savePassword)
+    p.proxy.password = root["connectionProxyPassword"].toString();
   p.secretsLoaded = true;
 }
 QByteArray readWorkspaceSecret(const QString &workspace, const QString &name) {

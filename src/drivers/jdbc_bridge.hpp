@@ -27,6 +27,7 @@ struct JdbcConnectionSpec {
 };
 
 bool bundledJdbcAvailable();
+void applyJdbcProxyOptions(JdbcConnectionSpec& spec, const ConnectionProfile& profile);
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec&);
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&,bool isolatedProcess=false);
 std::unique_ptr<Database> connectDameng(const ConnectionProfile&);

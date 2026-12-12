@@ -450,8 +450,7 @@ void QuerySessionController::checkLiveSafety() {
     auto target = *profile; // Only reuse available credentials; never prompt during typing.
     if (target.driver != quesail::DatabaseKind::SQLite && target.password.isEmpty() &&
         target.credentialSource != quesail::CredentialSource::Passwordless &&
-        !target.oracle.externalAuthentication &&
-        !quesail::sqlServerUsesExternalAuth(target)) return;
+        !quesail::usesExternalDatabaseAuth(target)) return;
     const auto database = pane->database;
     const auto schema = pane->schema;
     if (!database.isEmpty() && !quesail::isFileDatabase(target.driver) && !quesail::usesOracleSql(target.driver))

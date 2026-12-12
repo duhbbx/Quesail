@@ -30,6 +30,10 @@ quesail::SqlServerAuthMode ConnectionOptionsEditor::sqlServerAuthMode() const {
     auto *box = select_.value("sqlServerAuthMode", nullptr);
     return box ? quesail::SqlServerAuthMode(qBound(0, box->currentIndex(), 4)) : quesail::SqlServerAuthMode::SqlPassword;
 }
+quesail::SnowflakeAuthMode ConnectionOptionsEditor::snowflakeAuthMode() const {
+    auto *box = select_.value("snowflakeAuthMode", nullptr);
+    return box ? quesail::SnowflakeAuthMode(qBound(0, box->currentIndex(), 2)) : quesail::SnowflakeAuthMode::Password;
+}
 void ConnectionOptionsEditor::notify(){if(changed)changed();}
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
@@ -129,6 +133,12 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
         "Azure Entra ID 交互登录",
         "Azure Entra ID 默认凭据"})
         ->setToolTip("选择 SQL Server 登录认证方式；Windows 集成认证或交互式/默认 Entra ID 无需本地保存密码。");
+    select(advancedForm, "snowflakeAuthMode", "Snowflake 认证", {
+        "密码认证",
+        "浏览器 SSO (externalbrowser)",
+        "密钥对 (Key Pair)"})
+        ->setToolTip("选择 Snowflake 认证方式；浏览器 SSO 无需本地密码，密钥对认证需指定 PEM/P8 私钥文件。");
+    file(advancedForm, "snowflakePrivateKeyFile", "Snowflake 私钥文件")->setPlaceholderText("选择 RSA PKCS#8 PEM 或 P8 私钥文件");
     file(advancedForm,"cacheJava","Caché 运行时")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
     auto* atelier=number(advancedForm,"atelierPort","Atelier 源码 API 端口",0,65535);
     atelier->setSpecialValueText("关闭");
@@ -299,6 +309,20 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(proxy, "proxyUser", "代理用户名");
     input(proxy, "proxyPassword", "代理密码", true);
 
+    QVBoxLayout* proxyColumn;
+    proxyPage = page(proxyColumn, parent);
+    auto* netProxy = section(proxyColumn, "应用级网络代理", "network");
+    select(netProxy, "netProxyType", "代理类型", {"不使用代理", "HTTP 代理", "SOCKS5 代理"});
+    input(netProxy, "netProxyHost", "代理主机")->setPlaceholderText("例如 127.0.0.1 或 proxy.corp.local");
+    number(netProxy, "netProxyPort", "代理端口", 1, 65535);
+    input(netProxy, "netProxyUser", "用户名")->setPlaceholderText("可选");
+    input(netProxy, "netProxyPassword", "密码", true)->setPlaceholderText("可选");
+    check(netProxy, "saveNetProxyPassword", "记住代理密码（本机加密）");
+    auto* netProxyHelp = new QLabel("用于 HTTP 服务和 JDBC 驱动连接代理。开启 SSH 隧道或 HTTP 隧道时将禁用此代理。");
+    netProxyHelp->setWordWrap(true);
+    netProxyHelp->setObjectName("connectionHint");
+    netProxy->addRow(netProxyHelp);
+
     QVBoxLayout* notesColumn;
     notesPage = page(notesColumn, parent);
     notesColumn->setAlignment({});
@@ -344,6 +368,8 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
     select_["sqlServerOdbcDriver"]->setCurrentIndex(int(p.advanced.sqlServerOdbcDriver));
     select_["sqlServerAuthMode"]->setCurrentIndex(int(p.advanced.sqlServerAuthMode));
+    select_["snowflakeAuthMode"]->setCurrentIndex(int(p.advanced.snowflakeAuthMode));
+    text_["snowflakePrivateKeyFile"]->setText(p.advanced.snowflakePrivateKeyFile);
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
@@ -376,6 +402,12 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
     check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && quesail::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && quesail::hasRememberedSecrets(p));hostKey=t.hostKey;
     check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && quesail::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
+    select_["netProxyType"]->setCurrentIndex(int(p.proxy.type));
+    text_["netProxyHost"]->setText(p.proxy.host);
+    number_["netProxyPort"]->setValue(p.proxy.port > 0 ? p.proxy.port : 8080);
+    text_["netProxyUser"]->setText(p.proxy.user);
+    text_["netProxyPassword"]->setText(p.proxy.password);
+    check_["saveNetProxyPassword"]->setChecked(p.proxy.savePassword && quesail::hasRememberedSecrets(p));
     text_["serviceBusToken"]->setText(p.driver==K::ServiceBus?h.password:QString{});
     check_["saveServiceBusToken"]->setChecked(p.driver==K::ServiceBus && h.savePassword && quesail::hasRememberedSecrets(p));
     oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
@@ -398,6 +430,8 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     auto& a=p.advanced;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
     a.sqlServerAuthMode=kind_==K::SQLServer?sqlServerAuthMode():quesail::SqlServerAuthMode::SqlPassword;
+    a.snowflakeAuthMode=kind_==K::Snowflake?snowflakeAuthMode():quesail::SnowflakeAuthMode::Password;
+    a.snowflakePrivateKeyFile=kind_==K::Snowflake?text_["snowflakePrivateKeyFile"]->text().trimmed():QString{};
     a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();a.extraOptions=extraOptions_->toPlainText();
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
@@ -439,6 +473,16 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         h={};
         h.password=text_["serviceBusToken"]->text();
         h.savePassword=check_["saveServiceBusToken"]->isChecked();
+    }
+    if (quesail::supportsConnectionProxy(kind_)) {
+        p.proxy.type = quesail::ConnectionProxyType(qBound(0, select_["netProxyType"]->currentIndex(), 2));
+        p.proxy.host = text_["netProxyHost"]->text().trimmed();
+        p.proxy.port = number_["netProxyPort"]->value();
+        p.proxy.user = text_["netProxyUser"]->text();
+        p.proxy.password = text_["netProxyPassword"]->text();
+        p.proxy.savePassword = check_["saveNetProxyPassword"]->isChecked();
+    } else {
+        p.proxy = {};
     }
     p.oracle.addressKind=oracleAddress->currentIndex()==1?quesail::OracleAddressKind::TNS:sid->isChecked()?quesail::OracleAddressKind::SID:quesail::OracleAddressKind::ServiceName;p.oracle.role=quesail::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
@@ -488,6 +532,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
     showRow(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
     showRow(advancedForm,select_["sqlServerAuthMode"],kind==K::SQLServer);
+    showRow(advancedForm,select_["snowflakeAuthMode"],kind==K::Snowflake);
+    showRow(advancedForm,rows_["snowflakePrivateKeyFile"],kind==K::Snowflake);
     showRow(advancedForm,text_["hiveHttpPath"],quesail::isHiveThrift(kind));
     showRow(advancedForm,text_["hivePrincipal"],quesail::isHiveThrift(kind));
     showRow(advancedForm,rows_["hiveJava"],quesail::isHiveThrift(kind));
@@ -551,4 +597,14 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     showAuth(text_["sshPassphrase"], !standalone || key);
     showAuth(check_["saveSshPassphrase"], !standalone || key);
     text_["httpUrl"]->setEnabled(http);check_["httpAuthentication"]->setEnabled(http);check_["httpBase64"]->setEnabled(http);bool auth=http && check_["httpAuthentication"]->isChecked();text_["httpUser"]->setEnabled(auth);text_["httpPassword"]->setEnabled(auth);check_["saveHttpPassword"]->setEnabled(auth && quesail::localSecretStoreAvailable());check_["useProxy"]->setEnabled(http);bool proxy=http && check_["useProxy"]->isChecked();for(auto key:{"proxyHost","proxyUser","proxyPassword"})text_[key]->setEnabled(proxy);number_["proxyPort"]->setEnabled(proxy);
+    const bool snowflakeKeyPair = kind_ == K::Snowflake && snowflakeAuthMode() == quesail::SnowflakeAuthMode::KeyPair;
+    rows_["snowflakePrivateKeyFile"]->setEnabled(snowflakeKeyPair);
+    const bool netProxySupported = quesail::supportsConnectionProxy(kind_);
+    const bool netProxyAllowed = netProxySupported && !ssh && !http;
+    const bool netProxyOn = netProxyAllowed && select_["netProxyType"]->currentIndex() != 0;
+    select_["netProxyType"]->setEnabled(netProxyAllowed);
+    for (auto key : {"netProxyHost", "netProxyUser", "netProxyPassword"})
+        text_[key]->setEnabled(netProxyOn);
+    number_["netProxyPort"]->setEnabled(netProxyOn);
+    check_["saveNetProxyPassword"]->setEnabled(netProxyOn && quesail::localSecretStoreAvailable());
 }

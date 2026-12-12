@@ -46,6 +46,7 @@ bool isForbiddenSecretKey(const QString &key) {
         QStringLiteral("credentials"),
         QStringLiteral("keystorepassword"),
         QStringLiteral("proxypassword"),
+        QStringLiteral("connectionproxypassword"),
         QStringLiteral("sentinelpassword"),
     };
     return kForbidden.contains(normalizeKeyToken(key));
@@ -400,6 +401,8 @@ ConnectionProfile toLocalConnectionProfile(const TeamConnectionSpec &spec) {
     profile.readOnly = spec.readOnly;
     profile.credentialSource = CredentialSource::Prompt;
     profile.savePassword = false;
+    profile.proxy.savePassword = false;
+    profile.proxy.password.clear();
     profile.secretsLoaded = false;
     profile.password.clear();
 

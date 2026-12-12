@@ -345,6 +345,15 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
             return false;
         p.http.password = password;
     }
+    if (p.proxy.type != quesail::ConnectionProxyType::None &&
+        !p.proxy.user.trimmed().isEmpty() && p.proxy.password.isEmpty()) {
+        bool ok = false;
+        auto password = QInputDialog::getText(owner_, "网络代理密码", p.proxy.user,
+                                              QLineEdit::Password, {}, &ok);
+        if (!ok)
+            return false;
+        p.proxy.password = password;
+    }
     if (p.driver == quesail::DatabaseKind::Dameng && p.tls && p.ssl.damengKeystorePassword.isEmpty()) {
         bool ok = false;
         const auto password = QInputDialog::getText(owner_, "达梦 SSL 密钥库",
@@ -363,9 +372,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     }
     if (p.driver == quesail::DatabaseKind::Ssh || p.driver == quesail::DatabaseKind::SQLite ||
         p.credentialSource == quesail::CredentialSource::Passwordless ||
-        (p.driver == quesail::DatabaseKind::Oracle &&
-         p.oracle.externalAuthentication) ||
-        quesail::sqlServerUsesExternalAuth(p) ||
+        quesail::usesExternalDatabaseAuth(p) ||
         !p.password.isEmpty())
         return true;
     bool ok = false;

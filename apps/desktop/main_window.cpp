@@ -712,9 +712,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     profile->savePassword ||
                     profile->credentialSource ==
                         quesail::CredentialSource::Passwordless ||
-                    (profile->driver == quesail::DatabaseKind::Oracle &&
-                     profile->oracle.externalAuthentication) ||
-                    quesail::sqlServerUsesExternalAuth(*profile);
+                    quesail::usesExternalDatabaseAuth(*profile);
                 if (!credentials ||
                     (profile->ssh.enabled && !profile->ssh.savePassword &&
                      (profile->ssh.authentication ==

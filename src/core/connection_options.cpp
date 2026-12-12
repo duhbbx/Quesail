@@ -42,11 +42,14 @@ QString sshEnvironmentLabel(SshEnvironment environment){
     return {};
 }
 QString connectionCharset(const ConnectionProfile& p){if(!p.advanced.charset.isEmpty())return p.advanced.charset;return (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver))?"utf8mb4":"UTF8";}
-QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;const auto& o=p.oracle;
-    return {{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"jdbcDriverClass",p.jdbcDriverClass},{"jdbcConnectionUrl",p.jdbcConnectionUrl},{"cacheJava",p.cacheJava},{"bigQueryLocation",p.bigQueryLocation},{"bigQueryMaxBilled",p.bigQueryMaxBilled},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"cnosTenant",p.cnosTenant},{"tdWsLibrary",p.tdWsLibrary},{"hiveHttpPath",p.hiveHttpPath},{"hivePrincipal",p.hivePrincipal},{"hiveJava",p.hiveJava},{"hiveKrb5Config",p.hiveKrb5Config},{"cassandraConsistency",p.cassandraConsistency},{"h2File",p.h2File},{"iotdbTable",p.iotdbTable},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName},{"extraOptions",a.extraOptions},{"sqlServerOdbcDriver",int(a.sqlServerOdbcDriver)},{"sqlServerAuthMode",int(a.sqlServerAuthMode)}}},
+QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;const auto& px=p.proxy;const auto& o=p.oracle;
+    return {{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"jdbcDriverClass",p.jdbcDriverClass},{"jdbcConnectionUrl",p.jdbcConnectionUrl},{"cacheJava",p.cacheJava},{"bigQueryLocation",p.bigQueryLocation},{"bigQueryMaxBilled",p.bigQueryMaxBilled},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"cnosTenant",p.cnosTenant},{"tdWsLibrary",p.tdWsLibrary},{"hiveHttpPath",p.hiveHttpPath},{"hivePrincipal",p.hivePrincipal},{"hiveJava",p.hiveJava},{"hiveKrb5Config",p.hiveKrb5Config},{"cassandraConsistency",p.cassandraConsistency},{"h2File",p.h2File},{"iotdbTable",p.iotdbTable},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName},{"extraOptions",a.extraOptions},{"sqlServerOdbcDriver",int(a.sqlServerOdbcDriver)},{"sqlServerAuthMode",int(a.sqlServerAuthMode)},{"snowflakeAuthMode",int(a.snowflakeAuthMode)},{"snowflakePrivateKeyFile",a.snowflakePrivateKeyFile}}},
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
     {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase},{"jumpIds",QJsonArray::fromStringList(t.jumpIds)},{"environment",int(t.environment)},{"sessionOptions",t.sessionOptions ? QJsonValue(sshSessionOptionsJson(*t.sessionOptions)) : QJsonValue(QJsonValue::Null)},{"startupCommand",t.startupCommand},{"runStartupCommand",t.runStartupCommand}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
+    {"proxy",QJsonObject{{"type",int(px.type)},{"host",px.host},{"port",px.port},{"user",px.user},{"savePassword",px.savePassword}}},
+    {"cloudAuth",cloudAuthSpecToJson(p.cloudAuth)},
+    {"secretReference",secretReferenceToJson(p.secretReference)},
     {"interSystemsAtelierPort",p.interSystemsAtelierPort},{"interSystemsAtelierTls",p.interSystemsAtelierTls},
     {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},
                          {"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},
@@ -64,7 +67,7 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.redis.sentinelMaster = redis["sentinelMaster"].toString();
     p.redis.sentinelUser = redis["sentinelUser"].toString();
     p.redis.sentinelAuthentication = redis["sentinelAuthentication"].toBool();
-    p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Quesail");p.advanced.extraOptions=a["extraOptions"].toString();p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());p.advanced.sqlServerAuthMode=SqlServerAuthMode(qBound(0,a["sqlServerAuthMode"].toInt(),4));
+    p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Quesail");p.advanced.extraOptions=a["extraOptions"].toString();p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());p.advanced.sqlServerAuthMode=SqlServerAuthMode(qBound(0,a["sqlServerAuthMode"].toInt(),4));p.advanced.snowflakeAuthMode=SnowflakeAuthMode(qBound(0,a["snowflakeAuthMode"].toInt(),2));p.advanced.snowflakePrivateKeyFile=a["snowflakePrivateKeyFile"].toString();
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
     p.ssh.jumpIds.clear();
@@ -81,6 +84,15 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.ssh.startupCommand=t["startupCommand"].toString();
     p.ssh.runStartupCommand=t["runStartupCommand"].toBool();
     p.http.enabled=h["enabled"].toBool();p.http.url=h["url"].toString();p.http.authentication=h["authentication"].toBool();p.http.user=h["user"].toString();p.http.savePassword=h["savePassword"].toBool();p.http.base64=h["base64"].toBool();p.http.proxyEnabled=h["proxyEnabled"].toBool();p.http.proxyHost=h["proxyHost"].toString();p.http.proxyPort=qBound(1,h["proxyPort"].toInt(8080),65535);p.http.proxyUser=h["proxyUser"].toString();
+    const auto px=value["proxy"].toObject();
+    p.proxy={};
+    p.proxy.type=ConnectionProxyType(qBound(0,px["type"].toInt(0),2));
+    p.proxy.host=px["host"].toString();
+    p.proxy.port=qBound(1,px["port"].toInt(8080),65535);
+    p.proxy.user=px["user"].toString();
+    p.proxy.savePassword=px["savePassword"].toBool();
+    p.cloudAuth=cloudAuthSpecFromJson(value["cloudAuth"].toObject());
+    p.secretReference=secretReferenceFromJson(value["secretReference"].toObject());
     p.oracle.addressKind=OracleAddressKind(qBound(0,o["addressKind"].toInt(),2));p.oracle.role=OracleRole(qBound(0,o["role"].toInt(),2));p.oracle.clientDirectory=o["clientDirectory"].toString();p.oracle.configDirectory=o["configDirectory"].toString();p.oracle.externalAuthentication=o["externalAuthentication"].toBool();
 }
 QVector<QPair<QString, QString>> parseConnectionExtraOptions(const QString &text) {
@@ -349,6 +361,12 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("请使用服务端授权的只读账号");
     }
     if(isManualJdbc(p.driver)) validateManualJdbc(p);
+    if (p.driver == DatabaseKind::Snowflake && p.advanced.snowflakeAuthMode == SnowflakeAuthMode::KeyPair) {
+        const QFileInfo keyFile(p.advanced.snowflakePrivateKeyFile);
+        if (p.advanced.snowflakePrivateKeyFile.trimmed().isEmpty() || !keyFile.isFile() || !keyFile.isReadable())
+            fail("Snowflake 密钥对认证需要选择可读取的私钥文件");
+    }
+    validateConnectionProxy(p);
     if(usesJdbcDriver(p.driver)) {
         const QFileInfo jar(jdbcJarPath(p.driver,p.jdbcDriverJar));
         if(!jar.isFile() || !jar.isReadable() || jar.suffix().compare("jar",Qt::CaseInsensitive)!=0)
@@ -574,6 +592,71 @@ QString buildSqlServerOdbcConnectionString(const ConnectionProfile& p, const QSt
         text += "HostNameInCertificate=" + escaped(p.ssl.serverName) + ";";
     }
     return text;
+}
+
+bool usesDynamicCredentials(const ConnectionProfile& p) {
+    return p.cloudAuth.provider != CloudAuthProvider::None ||
+           p.secretReference.kind != SecretManagerKind::None;
+}
+
+bool snowflakeUsesExternalAuth(const ConnectionProfile& p) {
+    return p.driver == DatabaseKind::Snowflake &&
+           (p.advanced.snowflakeAuthMode == SnowflakeAuthMode::ExternalBrowserSso ||
+            p.advanced.snowflakeAuthMode == SnowflakeAuthMode::KeyPair);
+}
+
+bool usesExternalDatabaseAuth(const ConnectionProfile& p) {
+    return sqlServerUsesExternalAuth(p) ||
+           snowflakeUsesExternalAuth(p) ||
+           usesDynamicCredentials(p) ||
+           (p.driver == DatabaseKind::Oracle && p.oracle.externalAuthentication);
+}
+
+QVector<QPair<QString, QString>> buildSnowflakeJdbcAuthProperties(const ConnectionProfile& p) {
+    if (p.driver != DatabaseKind::Snowflake)
+        return {};
+    switch (p.advanced.snowflakeAuthMode) {
+    case SnowflakeAuthMode::Password:
+        return {};
+    case SnowflakeAuthMode::ExternalBrowserSso:
+        return {{QStringLiteral("authenticator"), QStringLiteral("externalbrowser")}};
+    case SnowflakeAuthMode::KeyPair: {
+        QVector<QPair<QString, QString>> props{
+            {QStringLiteral("authenticator"), QStringLiteral("SNOWFLAKE_JWT")},
+            {QStringLiteral("private_key_file"), p.advanced.snowflakePrivateKeyFile},
+        };
+        if (!p.password.isEmpty())
+            props.append({QStringLiteral("private_key_file_pwd"), p.password});
+        return props;
+    }
+    }
+    return {};
+}
+
+bool supportsConnectionProxy(DatabaseKind kind) {
+    return isHttpMetadataService(kind) ||
+           kind == DatabaseKind::Databend ||
+           kind == DatabaseKind::CnosDb ||
+           isEtcd(kind) ||
+           kind == DatabaseKind::RabbitMq ||
+           kind == DatabaseKind::BigQuery ||
+           (usesJdbcDriver(kind) && kind != DatabaseKind::Access);
+}
+
+void validateConnectionProxy(const ConnectionProfile& p) {
+    if (p.proxy.type == ConnectionProxyType::None)
+        return;
+    if (!supportsConnectionProxy(p.driver))
+        fail("当前数据库类型不支持应用级网络代理，请使用 SSH 隧道");
+    if (p.ssh.enabled || p.http.enabled)
+        fail("网络代理不能与 SSH 隧道或 HTTP 隧道同时启用");
+    const QString host = p.proxy.host.trimmed();
+    if (host.isEmpty() || host.contains(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f]"))))
+        fail("请填写有效的代理服务器主机地址");
+    if (p.proxy.port < 1 || p.proxy.port > 65535)
+        fail("代理服务器端口须在 1 至 65535 之间");
+    if (p.proxy.user.contains(QChar::Null) || p.proxy.password.contains(QChar::Null))
+        fail("代理认证凭据包含无效字符");
 }
 
 }

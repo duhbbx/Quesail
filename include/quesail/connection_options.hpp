@@ -1,4 +1,5 @@
 #pragma once
+#include "database_types.hpp"
 #include <QPair>
 #include <QString>
 #include <QStringList>
@@ -45,13 +46,36 @@ enum class SqlServerAuthMode {
     AzureEntraInteractive,
     AzureEntraDefault,
 };
+enum class SnowflakeAuthMode {
+    Password,
+    ExternalBrowserSso,
+    KeyPair,
+};
+enum class ConnectionProxyType {
+    None,
+    Http,
+    Socks5,
+};
+struct ConnectionProxyOptions {
+    ConnectionProxyType type = ConnectionProxyType::None;
+    QString host;
+    int port = 8080;
+    QString user, password; // password is session-only; persisted only via secret_store when savePassword=true.
+    bool savePassword = false;
+    bool operator==(const ConnectionProxyOptions &p) const {
+        return std::tie(type, host, port, user, password, savePassword) ==
+               std::tie(p.type, p.host, p.port, p.user, p.password, p.savePassword);
+    }
+};
 struct AdvancedConnectionOptions {
     int connectTimeout=5,readTimeout=0,writeTimeout=30,keepAliveSeconds=240,maxSessions=0;
     bool keepAlive=false,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Quesail",extraOptions;
     SqlServerOdbcDriver sqlServerOdbcDriver=SqlServerOdbcDriver::Automatic;
     SqlServerAuthMode sqlServerAuthMode=SqlServerAuthMode::SqlPassword;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode);}
+    SnowflakeAuthMode snowflakeAuthMode=SnowflakeAuthMode::Password;
+    QString snowflakePrivateKeyFile;
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;
@@ -95,4 +119,10 @@ QString connectionCharset(const ConnectionProfile&);
 QString oracleConnectDescriptor(const ConnectionProfile&);
 bool sqlServerUsesExternalAuth(const ConnectionProfile &profile);
 QString buildSqlServerOdbcConnectionString(const ConnectionProfile &profile, const QString &driver);
+bool usesDynamicCredentials(const ConnectionProfile &profile);
+bool snowflakeUsesExternalAuth(const ConnectionProfile &profile);
+bool usesExternalDatabaseAuth(const ConnectionProfile &profile);
+QVector<QPair<QString, QString>> buildSnowflakeJdbcAuthProperties(const ConnectionProfile &profile);
+bool supportsConnectionProxy(DatabaseKind kind);
+void validateConnectionProxy(const ConnectionProfile &profile);
 }

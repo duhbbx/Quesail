@@ -510,6 +510,12 @@ std::shared_ptr<Bridge> sharedBridge() {
 // Keep each H2 version in its own helper JVM, with that jar on both the Java
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
+    const bool isolated = spec.isolatedProcess || !spec.vmOptions.isEmpty();
+    auto appendVmOptions = [&](auto& bundle) {
+        for (const auto& opt : spec.vmOptions)
+            if (!bundle.vmOptions.contains(opt))
+                bundle.vmOptions << opt;
+    };
     if (!spec.javaExecutable.isEmpty()) {
         auto bundle = requiredJdbcBundle(spec.javaExecutable);
         const auto java = QFileInfo(spec.javaExecutable).canonicalFilePath();
@@ -521,7 +527,7 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
             return property.startsWith("JAVA_VERSION=\"17.") || property == "JAVA_VERSION=\"17\"";
         });
         if (!java17) fail("自选 JDBC 运行时需要 Java 17");
-        bundle.vmOptions = spec.vmOptions;
+        appendVmOptions(bundle);
         auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
         return bridge;
@@ -529,6 +535,7 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
         auto bundle=requiredJdbcBundle();
         bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
+        appendVmOptions(bundle);
         auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
         return bridge;
@@ -536,13 +543,16 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     if (spec.driverClass == "com.google.cloud.spanner.jdbc.JdbcDriver") {
         auto bundle = requiredJdbcBundle();
         bundle.ignoreSpannerEmulator = true;
+        appendVmOptions(bundle);
         auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
         return bridge;
     }
     if (spec.driverClass != "org.h2.Driver") {
-        if (!spec.isolatedProcess) return sharedBridge();
-        auto bridge = std::make_shared<Bridge>(requiredJdbcBundle());
+        if (!isolated) return sharedBridge();
+        auto bundle = requiredJdbcBundle();
+        appendVmOptions(bundle);
+        auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
         return bridge;
     }
@@ -550,7 +560,8 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     bundle.compilerJar = QFileInfo(spec.driverJar).canonicalFilePath();
     if (bundle.compilerJar.isEmpty() || bundle.compilerJar.contains(QDir::listSeparator()))
         fail("H2 驱动路径无效或含 Java 类路径分隔符");
-    if (spec.isolatedProcess) {
+    appendVmOptions(bundle);
+    if (isolated) {
         auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
         return bridge;

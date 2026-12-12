@@ -1,6 +1,6 @@
 #pragma once
 
-#include "quesail/types.hpp"
+#include "quesail/cancellation.hpp"
 
 #include <QJsonObject>
 #include <QString>

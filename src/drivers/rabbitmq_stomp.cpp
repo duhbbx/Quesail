@@ -138,7 +138,7 @@ QueryResult rabbitMqStream(HttpJsonTransport& transport,const QByteArray& author
     const auto destinationPath=rabbitMqStreamDestination(command.name);
     auto request=transport.webSocketRequest("/ws",{{"Authorization",authorization}});
     QWebSocket socket;
-    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.setProxy(transport.proxy());
     socket.setSslConfiguration(request.sslConfiguration());
     socket.setMaxAllowedIncomingFrameSize(maximumStompFrame);
     socket.setMaxAllowedIncomingMessageSize(maximumStompFrame);

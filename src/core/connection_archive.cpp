@@ -61,7 +61,7 @@ void useManualCredentials(ConnectionProfile& profile) {
     profile.credentialContainer.clear();
     profile.credentialVariable.clear();
     profile.savePassword = profile.ssh.savePassword = profile.ssh.savePassphrase = false;
-    profile.http.savePassword = profile.ssl.saveDamengKeystorePassword = false;
+    profile.http.savePassword = profile.proxy.savePassword = profile.ssl.saveDamengKeystorePassword = false;
 }
 
 QJsonObject collectedSecrets(const ConnectionProfile& profile) {
@@ -86,6 +86,8 @@ QJsonObject collectedSecrets(const ConnectionProfile& profile) {
     add("httpPassword", profile.http.password, saved.http.password, hasRememberedSecrets(profile) && profile.http.savePassword);
     add("httpProxyPassword", profile.http.proxyPassword, saved.http.proxyPassword,
         hasRememberedSecrets(profile) && profile.http.savePassword);
+    add("connectionProxyPassword", profile.proxy.password, saved.proxy.password,
+        hasRememberedSecrets(profile) && profile.proxy.savePassword);
     add("sslKeystorePassword", profile.ssl.damengKeystorePassword, saved.ssl.damengKeystorePassword,
         hasRememberedSecrets(profile) && profile.ssl.saveDamengKeystorePassword);
     return secrets;
@@ -105,6 +107,7 @@ void restoreSecrets(ConnectionProfile& profile, const QJsonObject& secrets) {
     const bool http = read("httpPassword", profile.http.password);
     const bool proxy = read("httpProxyPassword", profile.http.proxyPassword);
     profile.http.savePassword = http || proxy;
+    profile.proxy.savePassword = read("connectionProxyPassword", profile.proxy.password);
     profile.ssl.saveDamengKeystorePassword = read("sslKeystorePassword", profile.ssl.damengKeystorePassword);
     profile.secretsLoaded = !secrets.isEmpty();
     if (profile.secretsLoaded && profile.credentialSource != CredentialSource::Passwordless)
