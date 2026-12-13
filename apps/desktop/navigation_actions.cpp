@@ -1715,7 +1715,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                       [this, id, node, item] {
                         quesail::togglePinnedNacosConfig(id, node.database, node.schema, node.object);
                         if (item && item->parent())
-                          refreshCatalogItem(item->parent());
+                          navigation_->expandCatalog(item->parent(), true, false);
                       });
         edit(Icon::Edit,"编辑配置","updateConfig");
         edit(Icon::Edit,"重命名配置","renameConfig");

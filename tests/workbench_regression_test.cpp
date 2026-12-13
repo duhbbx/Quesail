@@ -4471,7 +4471,7 @@ void WorkbenchRegressionTest::testSprintUFeatures() {
         c1.primaryKey = 1;
         c2.name = QStringLiteral("name");
         c2.type = QStringLiteral("TEXT");
-        page.columns = {c1, c2};
+        page.schema.columns = {c1, c2};
         page.editable = true;
         page.canInsertSingleRow = true;
         page.canUpdateSingleRow = true;

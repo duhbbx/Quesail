@@ -95,24 +95,29 @@ NSEvent* syntheticMouseEvent(NSEventType type, NSPoint windowPoint, NSWindow* wi
     (void)buttonNumber;
 }
 
-void dispatchStaleReleases(NSView* view) {
+bool dispatchStaleReleases(NSView* view) {
     if (!view || ![view window])
-        return;
+        return false;
+    bool dispatched = false;
     const NSPoint offBounds = NSMakePoint(-10000.0, -10000.0);
     const NSUInteger osButtons = [NSEvent pressedMouseButtons];
     const Qt::MouseButtons qtButtons = QGuiApplication::mouseButtons();
     if (qtButtons.testFlag(Qt::RightButton) && !(osButtons & (1u << 1)) &&
         [view respondsToSelector:@selector(rightMouseUp:)]) {
         [view rightMouseUp:syntheticMouseEvent(NSEventTypeRightMouseUp, offBounds, [view window])];
+        dispatched = true;
     }
     if (QGuiApplication::mouseButtons().testFlag(Qt::LeftButton) && !(osButtons & (1u << 0)) &&
         [view respondsToSelector:@selector(mouseUp:)]) {
         [view mouseUp:syntheticMouseEvent(NSEventTypeLeftMouseUp, offBounds, [view window])];
+        dispatched = true;
     }
     if (QGuiApplication::mouseButtons().testFlag(Qt::MiddleButton) && !(osButtons & (1u << 2)) &&
         [view respondsToSelector:@selector(otherMouseUp:)]) {
         [view otherMouseUp:syntheticMouseEvent(NSEventTypeOtherMouseUp, offBounds, [view window])];
+        dispatched = true;
     }
+    return dispatched;
 }
 
 class NativeMouseSyncFilter final : public QObject {
@@ -130,7 +135,7 @@ protected:
         case QEvent::Wheel:
         case QEvent::ApplicationActivate:
         case QEvent::WindowActivate:
-            syncNativeMouseButtons(qobject_cast<QWidget*>(watched));
+            syncNativeMouseButtons(qobject_cast<QWidget*>(watched), false);
             break;
         default:
             break;
@@ -140,7 +145,7 @@ protected:
 };
 } // namespace
 
-void syncNativeMouseButtons(QWidget* anchor) {
+void syncNativeMouseButtons(QWidget* anchor, bool flushEvents) {
     static bool syncing = false;
     if (syncing)
         return;
@@ -164,13 +169,16 @@ void syncNativeMouseButtons(QWidget* anchor) {
         else if (NSWindow* keyOrMain = [NSApp keyWindow] ?: [NSApp mainWindow])
             targetView = [keyOrMain contentView];
 
-        dispatchStaleReleases(targetView);
+        const bool dispatchedPrimary = dispatchStaleReleases(targetView);
+        if (dispatchedPrimary && flushEvents)
+            QCoreApplication::processEvents();
 
         if (hasStaleNativeButtons([NSEvent pressedMouseButtons])) {
             for (NSWindow* window in [NSApp windows]) {
                 if (![window isVisible])
                     continue;
-                dispatchStaleReleases([window contentView]);
+                if (dispatchStaleReleases([window contentView]) && flushEvents)
+                    QCoreApplication::processEvents();
                 if (!hasStaleNativeButtons([NSEvent pressedMouseButtons]))
                     break;
             }

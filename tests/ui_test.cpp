@@ -17070,19 +17070,19 @@ a
             QSignalSpy clickedSpy(button, &QPushButton::clicked);
 
             quesail::ui::injectNativeRightMouseDownForTest(table, QPoint(20, 20));
-            QVERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
+            QTRY_VERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
             quesail::ui::syncNativeMouseButtons(table);
             QCOMPARE(QGuiApplication::mouseButtons(), Qt::NoButton);
             QTest::mouseClick(button, Qt::LeftButton);
             QCOMPARE(clickedSpy.count(), 1);
 
-            quesail::ui::installNativeMouseSyncFilter(QCoreApplication::instance());
             quesail::ui::injectNativeRightMouseDownForTest(table, QPoint(20, 20));
-            QVERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
+            QTRY_VERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
+            quesail::ui::installNativeMouseSyncFilter(QCoreApplication::instance());
             QWheelEvent wheel(QPointF(20, 20), table->viewport()->mapToGlobal(QPointF(20, 20)),
                               {}, QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
             QApplication::sendEvent(table->viewport(), &wheel);
-            QCOMPARE(QGuiApplication::mouseButtons(), Qt::NoButton);
+            QTRY_COMPARE(QGuiApplication::mouseButtons(), Qt::NoButton);
             QTest::mouseClick(button, Qt::LeftButton);
             QCOMPARE(clickedSpy.count(), 2);
         }

@@ -399,7 +399,7 @@ protected:
 };
 #ifdef Q_OS_MACOS
 bool showNativeContextMenu(QMenu *, QWidget *, const QPoint &);
-void syncNativeMouseButtons(QWidget *anchor = nullptr);
+void syncNativeMouseButtons(QWidget *anchor = nullptr, bool flushEvents = true);
 void installNativeMouseSyncFilter(QCoreApplication *app);
 void injectNativeRightMouseDownForTest(QWidget *target, const QPoint &localPos);
 #endif

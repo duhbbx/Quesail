@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "components.hpp"
 #include "message_dialog.hpp"
 #include "operation_monitor.hpp"
 #include "popup_surface.hpp"
