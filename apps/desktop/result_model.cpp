@@ -16,6 +16,12 @@ bool isNull(const QVariant& cell) { return !cell.isValid() || cell.isNull(); }
 bool matches(const QVariant& value, const ResultModel::Filter& filter) {
     if (filter.op == Operator::IsNull) return isNull(value);
     if (filter.op == Operator::IsNotNull) return !isNull(value);
+    if (filter.op == Operator::NotEquals) {
+        if (isNull(value)) return true;
+        const auto text = value.userType() == QMetaType::QByteArray
+            ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
+        return text.compare(filter.text, Qt::CaseInsensitive) != 0;
+    }
     if (isNull(value)) return false;
     const auto text = value.userType() == QMetaType::QByteArray
         ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
@@ -96,37 +102,6 @@ int compareValues(const QVariant& a, const QVariant& b, Qt::SortOrder direction)
     }
     return direction == Qt::AscendingOrder ? (order < 0 ? -1 : order > 0 ? 1 : 0) :
         (order < 0 ? 1 : order > 0 ? -1 : 0);
-}
-
-std::optional<QString> formatUnixTimestamp(const QVariant& value, ResultModel::ColumnDisplayFormat format) {
-    if (format == ResultModel::ColumnDisplayFormat::Default || isNull(value))
-        return {};
-    bool ok = false;
-    qint64 raw = 0;
-    if (value.userType() == QMetaType::LongLong || value.userType() == QMetaType::Int ||
-        value.userType() == QMetaType::UInt || value.userType() == QMetaType::ULongLong) {
-        raw = value.toLongLong(&ok);
-    } else if (value.userType() == QMetaType::Double) {
-        const double d = value.toDouble(&ok);
-        if (ok && std::isfinite(d) && std::abs(d) < 9e15)
-            raw = static_cast<qint64>(d);
-        else
-            ok = false;
-    } else if (value.userType() == QMetaType::QString) {
-        raw = value.toString().trimmed().toLongLong(&ok);
-    }
-    if (!ok)
-        return {};
-    constexpr qint64 minSec = -62135596800LL;
-    constexpr qint64 maxSec = 253402300799LL;
-    if (format == ResultModel::ColumnDisplayFormat::UnixSeconds) {
-        if (raw < minSec || raw > maxSec)
-            return {};
-        return QDateTime::fromSecsSinceEpoch(raw).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
-    if (raw < minSec * 1000LL || raw > maxSec * 1000LL)
-        return {};
-    return QDateTime::fromMSecsSinceEpoch(raw).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
 }
 
 bool looksLikeIsoDatePrefix(QStringView sv) {
@@ -221,6 +196,12 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
             return dark ? darkNum : lightNum;
         return {};
     }
+    if (role == Qt::BackgroundRole) {
+        if (highlightMatchingValues_ && highlightedMatchValue_.has_value() && !null &&
+            sameHighlightValue(value, *highlightedMatchValue_))
+            return matchingCellBackground(isDarkPalette());
+        return {};
+    }
     if (role == Qt::TextAlignmentRole) {
         const auto type = value.userType();
         const bool numeric = !tsText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
@@ -243,6 +224,7 @@ void ResultModel::setResult(quesail::QueryResult result) {
     whereRows_.clear();
     sort_.clear();
     displayRows_.clear();
+    highlightedMatchValue_.reset();
     rebuildColumnCache();
     endResetModel();
 }
@@ -288,6 +270,80 @@ void ResultModel::setTypeColorCodingEnabled(bool enabled) {
     typeColorCoding_ = enabled;
     if (rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::ForegroundRole});
+}
+
+std::optional<QString> ResultModel::formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format) {
+    if (format == ColumnDisplayFormat::Default || isNull(value))
+        return {};
+    bool ok = false;
+    qint64 raw = 0;
+    if (value.userType() == QMetaType::LongLong || value.userType() == QMetaType::Int ||
+        value.userType() == QMetaType::UInt || value.userType() == QMetaType::ULongLong) {
+        raw = value.toLongLong(&ok);
+    } else if (value.userType() == QMetaType::Double) {
+        const double d = value.toDouble(&ok);
+        if (ok && std::isfinite(d) && std::abs(d) < 9e15)
+            raw = static_cast<qint64>(d);
+        else
+            ok = false;
+    } else if (value.userType() == QMetaType::QString) {
+        raw = value.toString().trimmed().toLongLong(&ok);
+    }
+    if (!ok)
+        return {};
+    constexpr qint64 minSec = -62135596800LL;
+    constexpr qint64 maxSec = 253402300799LL;
+    if (format == ColumnDisplayFormat::UnixSeconds || format == ColumnDisplayFormat::UnixSecondsUtc) {
+        if (raw < minSec || raw > maxSec)
+            return {};
+        const auto dt = QDateTime::fromSecsSinceEpoch(raw);
+        return format == ColumnDisplayFormat::UnixSecondsUtc
+            ? dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss 'UTC'"))
+            : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    }
+    if (raw < minSec * 1000LL || raw > maxSec * 1000LL)
+        return {};
+    const auto dt = QDateTime::fromMSecsSinceEpoch(raw);
+    return format == ColumnDisplayFormat::UnixMillisecondsUtc
+        ? dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz 'UTC'"))
+        : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
+
+bool ResultModel::sameHighlightValue(const QVariant& a, const QVariant& b) {
+    if (isNull(a) || isNull(b))
+        return false;
+    if (a.userType() == QMetaType::QByteArray && b.userType() == QMetaType::QByteArray)
+        return a.toByteArray() == b.toByteArray();
+    if (number(a) && number(b))
+        return compareValues(a, b, Qt::AscendingOrder) == 0;
+    if (a.userType() == b.userType())
+        return a == b;
+    return a.toString() == b.toString();
+}
+
+QColor ResultModel::matchingCellBackground(bool dark) {
+    return dark ? QColor(180, 140, 20, 90) : QColor(254, 240, 138, 125);
+}
+
+void ResultModel::setHighlightMatchingValues(bool enabled) {
+    if (highlightMatchingValues_ == enabled)
+        return;
+    highlightMatchingValues_ = enabled;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+}
+
+void ResultModel::setHighlightedMatchValue(std::optional<QVariant> value) {
+    if (value && isNull(*value))
+        value.reset();
+    const bool unchanged = (!value.has_value() && !highlightedMatchValue_.has_value()) ||
+        (value.has_value() && highlightedMatchValue_.has_value() &&
+         sameHighlightValue(*value, *highlightedMatchValue_));
+    if (unchanged)
+        return;
+    highlightedMatchValue_ = std::move(value);
+    if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
 }
 
 quesail::QueryResult ResultModel::displayedResult() const {

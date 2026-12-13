@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/cql_table_design.hpp"
 #include "export_paths.hpp"
+#include "result_model.hpp"
 #include "workspace_pane.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/table_actions.hpp"
@@ -18,7 +19,6 @@ class QToolButton;
 class QTimer;
 class QLabel;
 class QMenu;
-class ResultModel;
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -44,8 +44,19 @@ public:
     int pendingCount()const;
     QVector<quesail::DataRowChange> changes()const;
     quesail::QueryResult exportResult()const;
+    void setColumnFormat(int column, ResultModel::ColumnDisplayFormat format);
+    ResultModel::ColumnDisplayFormat columnFormat(int column) const;
+    void setHighlightMatchingValues(bool enabled);
+    bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
+    void setHighlightedMatchValue(std::optional<QVariant> value);
 signals:
     void pendingChanged();
+private:
+    QHash<QString, ResultModel::ColumnDisplayFormat> columnFormats_;
+    QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
+    bool highlightMatchingValues_ = false;
+    std::optional<QVariant> highlightedMatchValue_;
+    void rebuildColumnFormatCache();
 };
 
 class CachedQueryRowsEditor final : public QWidget {
@@ -177,4 +188,6 @@ private:
     bool confirmDiscard();
     quesail::DataPageRequest controlsRequest()const;
     void queue(const quesail::DataPageRequest&,QVector<quesail::DataPageRequest>);
+    void applyQuickCellFilter(int column, quesail::DataFilter op, const QVariant &value);
+    void clearQuickFilter();
 };

@@ -1,13 +1,15 @@
 #pragma once
 #include "quesail/types.hpp"
 #include <QAbstractTableModel>
+#include <QColor>
 #include <QHash>
+#include <optional>
 
 class ResultModel final : public QAbstractTableModel {
 public:
     using QAbstractTableModel::QAbstractTableModel;
-    enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds };
-    enum class FilterOperator { Contains, Equals, StartsWith, IsNull, IsNotNull };
+    enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds, UnixSecondsUtc, UnixMillisecondsUtc };
+    enum class FilterOperator { Contains, Equals, NotEquals, StartsWith, IsNull, IsNotNull };
     struct Filter {
         int column = -1;
         FilterOperator op = FilterOperator::Contains;
@@ -29,6 +31,12 @@ public:
     ColumnDisplayFormat columnFormat(int column) const;
     void setTypeColorCodingEnabled(bool enabled);
     bool typeColorCodingEnabled() const { return typeColorCoding_; }
+    void setHighlightMatchingValues(bool enabled);
+    bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
+    void setHighlightedMatchValue(std::optional<QVariant> value);
+    static std::optional<QString> formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format);
+    static bool sameHighlightValue(const QVariant& a, const QVariant& b);
+    static QColor matchingCellBackground(bool dark);
     const quesail::QueryResult& result() const { return result_; }
     int sourceRow(int row) const { return hasView() ? displayRows_.at(row) : row; }
     quesail::QueryResult displayedResult() const;
@@ -56,4 +64,6 @@ private:
     mutable qint64 cachedPaletteKey_ = -1;
     mutable bool cachedDark_ = false;
     bool typeColorCoding_ = true;
+    bool highlightMatchingValues_ = false;
+    std::optional<QVariant> highlightedMatchValue_;
 };

@@ -468,6 +468,17 @@ QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
 }
 void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QModelIndex&)> appendActions){
     retainResultColumnVisibility(*grid);
+    if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+        if (auto* selection = grid->selectionModel()) {
+            QObject::connect(selection, &QItemSelectionModel::currentChanged, grid,
+                             [resultModel](const QModelIndex& current, const QModelIndex&) {
+                                 resultModel->setHighlightedMatchValue(
+                                     current.isValid()
+                                         ? std::optional<QVariant>(resultModel->data(current, Qt::UserRole))
+                                         : std::nullopt);
+                             });
+        }
+    }
     grid->setAlternatingRowColors(true);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->setWordWrap(false);
     grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumWidth(38);auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
@@ -515,8 +526,38 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addFilterOp("复制 IS NULL", quesail::QuickFilterOp::IsNull);
             addFilterOp("复制 IS NOT NULL", quesail::QuickFilterOp::IsNotNull);
             if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
-                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
                 const int col = index.column();
+                const QVariant val = resultModel->data(index, Qt::UserRole);
+                const bool isNullVal = !val.isValid() || val.isNull();
+                const QString valText = val.userType() == QMetaType::QByteArray
+                    ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
+                auto* filterMenu = addIconMenu(menu, Icon::Filter, "按当前值筛选结果");
+                if (!isNullVal) {
+                    addIconAction(*filterMenu, Icon::Filter, "等于当前值", grid, [resultModel, col, valText] {
+                        resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::Equals, valText});
+                    });
+                    addIconAction(*filterMenu, Icon::Filter, "不等于当前值", grid, [resultModel, col, valText] {
+                        resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::NotEquals, valText});
+                    });
+                    if (!valText.isEmpty()) {
+                        addIconAction(*filterMenu, Icon::Filter, "包含当前值", grid, [resultModel, col, valText] {
+                            resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::Contains, valText});
+                        });
+                    }
+                }
+                addIconAction(*filterMenu, Icon::Filter, "为 NULL", grid, [resultModel, col] {
+                    resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::IsNull, {}});
+                });
+                addIconAction(*filterMenu, Icon::Filter, "非 NULL", grid, [resultModel, col] {
+                    resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::IsNotNull, {}});
+                });
+                filterMenu->addSeparator();
+                auto* clearAct = addIconAction(*filterMenu, Icon::Undo, "清除结果筛选", grid, [resultModel] {
+                    resultModel->setFilter(std::nullopt);
+                });
+                clearAct->setEnabled(resultModel->hasFilter());
+
+                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
                 const auto currentFmt = resultModel->columnFormat(col);
                 const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
                     auto* act = formatMenu->addAction(label, grid, [resultModel, col, fmt] {
@@ -526,14 +567,23 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                     act->setChecked(currentFmt == fmt);
                 };
                 addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
-                addFmt("Unix 时间戳 (秒)", ResultModel::ColumnDisplayFormat::UnixSeconds);
-                addFmt("Unix 时间戳 (毫秒)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                addFmt("Unix 时间戳 (秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixSeconds);
+                addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
+                addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
                 formatMenu->addSeparator();
                 auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
                     resultModel->setTypeColorCodingEnabled(checked);
                 });
                 colorAct->setCheckable(true);
                 colorAct->setChecked(resultModel->typeColorCodingEnabled());
+                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [resultModel, val](bool checked) {
+                    resultModel->setHighlightMatchingValues(checked);
+                    if (checked)
+                        resultModel->setHighlightedMatchValue(val);
+                });
+                highlightAct->setCheckable(true);
+                highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

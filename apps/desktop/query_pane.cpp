@@ -1082,6 +1082,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     operations->setObjectName("queryResultFilterOperator");
     operations->addItem("包含文本", int(Op::Contains));
     operations->addItem("文本等于", int(Op::Equals));
+    operations->addItem("文本不等于", int(Op::NotEquals));
     operations->addItem("以文本开头", int(Op::StartsWith));
     operations->addItem("为 NULL", int(Op::IsNull));
     operations->addItem("非 NULL", int(Op::IsNotNull));
@@ -1122,7 +1123,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         }
         const auto op = Op(operations->currentData().toInt());
         value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
-        apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
+        apply->setEnabled(!value->isEnabled() || op == Op::Equals || op == Op::NotEquals || !value->text().isEmpty());
     };
     connect(operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     connect(value, &QLineEdit::textChanged, &dialog, update);

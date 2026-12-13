@@ -1,8 +1,11 @@
 #include "connection_controller.hpp"
+#include "data_pane.hpp"
 #include "editor.hpp"
 #include "result_model.hpp"
+#include "quesail/ai_profiles.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/navigation_display.hpp"
 #include "quesail/result_export.hpp"
@@ -12,12 +15,14 @@
 #include "quesail/table_design.hpp"
 #include "quesail/types.hpp"
 #include "quesail/xlsx_codec.hpp"
+#include "../src/core/ai_protocol.hpp"
 
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -43,6 +48,7 @@ private slots:
     void testSprintB1NavigationDisplayAndClone();
     void testSprintB2SqlEditorHelpers();
     void testSprintCDamengVarcharAndOracleRowId();
+    void testSprintDAiTemperatureAndGridEnhancements();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -551,6 +557,141 @@ void WorkbenchRegressionTest::testSprintCDamengVarcharAndOracleRowId() {
     const QStringList sysStmts = quesail::tableChangeSql(ora, before, after);
     QVERIFY(sysStmts.contains(QStringLiteral("ALTER TABLE \"APP\".\"ITEMS\" DROP CONSTRAINT \"SYS_C0012345\"")));
     QVERIFY(sysStmts.contains(QStringLiteral("ALTER TABLE \"APP\".\"ITEMS\" ADD PRIMARY KEY (\"ID\", \"CODE\")")));
+}
+
+void WorkbenchRegressionTest::testSprintDAiTemperatureAndGridEnhancements() {
+    // 1. AI sampling temperature persistence, clamping, and protocol omission rules
+    QTemporaryDir aiDir;
+    QVERIFY(aiDir.isValid());
+    const QString workspace = quesail::localStorePath(aiDir.path());
+
+    quesail::AiProfile pLow;
+    pLow.id = QStringLiteral("temp-low");
+    pLow.name = QStringLiteral("Low Temp");
+    pLow.endpoint = QStringLiteral("https://api.example.com/v1/chat/completions");
+    pLow.model = QStringLiteral("gpt-4o");
+    pLow.temperature = 0.2;
+
+    quesail::AiProfile pDefault;
+    pDefault.id = QStringLiteral("temp-default");
+    pDefault.name = QStringLiteral("Default Temp");
+    pDefault.endpoint = QStringLiteral("https://api.example.com/v1/responses");
+    pDefault.api = quesail::AiApi::OpenAiResponses;
+    pDefault.model = QStringLiteral("gpt-4o");
+
+    quesail::AiProfile pClamped;
+    pClamped.id = QStringLiteral("temp-clamped");
+    pClamped.name = QStringLiteral("Clamped Temp");
+    pClamped.endpoint = QStringLiteral("https://api.anthropic.com/v1/messages");
+    pClamped.api = quesail::AiApi::AnthropicMessages;
+    pClamped.model = QStringLiteral("claude-sonnet");
+    pClamped.temperature = 3.5;
+
+    quesail::saveAiProfiles(workspace, {{pLow, pDefault, pClamped}, pLow.id});
+    const auto reloaded = quesail::loadAiProfiles(workspace);
+    QCOMPARE(reloaded.entries.size(), 3);
+    QVERIFY(reloaded.entries[0].temperature.has_value());
+    QCOMPARE(*reloaded.entries[0].temperature, 0.2);
+    QVERIFY(!reloaded.entries[1].temperature.has_value());
+    QVERIFY(reloaded.entries[2].temperature.has_value());
+    QCOMPARE(*reloaded.entries[2].temperature, 2.0);
+
+    const auto chatReq = quesail::aiModelRequest(reloaded.entries[0], {});
+    QVERIFY(chatReq.temperature.has_value());
+    QCOMPARE(*chatReq.temperature, 0.2);
+    const QJsonArray msgs{QJsonObject{{"role", "user"}, {"content", "SELECT 1"}}};
+    const QJsonObject chatBody = quesail::aiProviderBody(chatReq, msgs, {});
+    QVERIFY(chatBody.contains(QStringLiteral("temperature")));
+    QCOMPARE(chatBody.value(QStringLiteral("temperature")).toDouble(), 0.2);
+
+    auto chatReasoning = chatReq;
+    chatReasoning.reasoning = QStringLiteral("medium");
+    QVERIFY(!quesail::aiProviderBody(chatReasoning, msgs, {}).contains(QStringLiteral("temperature")));
+
+    auto respReq = quesail::aiModelRequest(reloaded.entries[1], {});
+    QVERIFY(!quesail::aiProviderBody(respReq, msgs, {}).contains(QStringLiteral("temperature")));
+    respReq.temperature = 0.2;
+    QCOMPARE(quesail::aiProviderBody(respReq, msgs, {}).value(QStringLiteral("temperature")).toDouble(), 0.2);
+    respReq.reasoning = QStringLiteral("high");
+    QVERIFY(!quesail::aiProviderBody(respReq, msgs, {}).contains(QStringLiteral("temperature")));
+
+    auto anthropicReq = quesail::aiModelRequest(reloaded.entries[2], {});
+    anthropicReq.temperature = 1.6;
+    const QJsonObject anthropicBody = quesail::aiProviderBody(anthropicReq, msgs, {});
+    QCOMPARE(anthropicBody.value(QStringLiteral("temperature")).toDouble(), 1.0);
+    anthropicReq.temperature.reset();
+    QVERIFY(!quesail::aiProviderBody(anthropicReq, msgs, {}).contains(QStringLiteral("temperature")));
+
+    // 2. ResultModel UTC timestamp formatting, NotEquals filter (including NULL preservation), and matching-cell highlight
+    ResultModel resModel;
+    quesail::QueryResult qr;
+    qr.columns = {QStringLiteral("ts"), QStringLiteral("val"), QStringLiteral("tag")};
+    qr.columnTypes = {QStringLiteral("bigint"), QStringLiteral("int"), QStringLiteral("varchar")};
+    qr.rows = {
+        {QVariant(1700000000LL), QVariant(42), QVariant(QStringLiteral("Alpha"))},
+        {QVariant(1700000000123LL), QVariant(42LL), QVariant(QStringLiteral("beta"))},
+        {QVariant(1700000000LL), QVariant(99), QVariant()}
+    };
+    resModel.setResult(qr);
+
+    resModel.setColumnFormat(0, ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
+    QCOMPARE(resModel.data(resModel.index(0, 0), Qt::DisplayRole).toString(),
+             QStringLiteral("2023-11-14 22:13:20 UTC"));
+    resModel.setColumnFormat(0, ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+    QCOMPARE(resModel.data(resModel.index(1, 0), Qt::DisplayRole).toString(),
+             QStringLiteral("2023-11-14 22:13:20.123 UTC"));
+
+    resModel.setFilter(ResultModel::Filter{2, ResultModel::FilterOperator::NotEquals, QStringLiteral("alpha")});
+    QCOMPARE(resModel.rowCount(), 2);
+    QCOMPARE(resModel.data(resModel.index(0, 2), Qt::DisplayRole).toString(), QStringLiteral("beta"));
+    QCOMPARE(resModel.data(resModel.index(1, 2), Qt::DisplayRole).toString(), QStringLiteral("NULL"));
+    resModel.setFilter(std::nullopt);
+    QCOMPARE(resModel.rowCount(), 3);
+
+    resModel.setHighlightMatchingValues(true);
+    resModel.setHighlightedMatchValue(QVariant(42));
+    QVERIFY(resModel.data(resModel.index(0, 1), Qt::BackgroundRole).value<QColor>().isValid());
+    QVERIFY(resModel.data(resModel.index(1, 1), Qt::BackgroundRole).value<QColor>().isValid());
+    QVERIFY(!resModel.data(resModel.index(2, 1), Qt::BackgroundRole).isValid());
+    QVERIFY(!resModel.data(resModel.index(2, 2), Qt::BackgroundRole).isValid());
+    resModel.setHighlightMatchingValues(false);
+    QVERIFY(!resModel.data(resModel.index(0, 1), Qt::BackgroundRole).isValid());
+
+    // 3. DataGridModel Unix timestamp display vs raw EditRole, and matching-cell highlight vs dirty/deleted precedence
+    DataGridModel gridModel;
+    quesail::DataPageResult page;
+    page.editable = true;
+    quesail::TableColumn cTs;
+    cTs.name = QStringLiteral("created_at");
+    cTs.type = QStringLiteral("bigint");
+    quesail::TableColumn cState;
+    cState.name = QStringLiteral("status");
+    cState.type = QStringLiteral("varchar(32)");
+    page.schema.columns = {cTs, cState};
+    page.result.columns = {cTs.name, cState.name};
+    page.result.rows = {
+        {QVariant(1700000000LL), QVariant(QStringLiteral("active"))},
+        {QVariant(1700000005LL), QVariant(QStringLiteral("active"))},
+        {QVariant(1700000010LL), QVariant(QStringLiteral("active"))}
+    };
+    gridModel.setPage(page);
+    gridModel.setColumnFormat(0, ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
+    QCOMPARE(gridModel.data(gridModel.index(0, 0), Qt::DisplayRole).toString(),
+             QStringLiteral("2023-11-14 22:13:20 UTC"));
+    QCOMPARE(gridModel.data(gridModel.index(0, 0), Qt::EditRole).toLongLong(), 1700000000LL);
+
+    gridModel.setHighlightMatchingValues(true);
+    gridModel.setHighlightedMatchValue(QVariant(QStringLiteral("active")));
+    const QColor matchColor = gridModel.data(gridModel.index(0, 1), Qt::BackgroundRole).value<QColor>();
+    QVERIFY(matchColor.isValid());
+
+    QVERIFY(gridModel.setData(gridModel.index(1, 1), QVariant(QStringLiteral("active")), Qt::EditRole));
+    gridModel.rows[1].touched.insert(1);
+    QCOMPARE(gridModel.data(gridModel.index(1, 1), Qt::BackgroundRole).value<QColor>(), QColor("#fff2ce"));
+
+    gridModel.deleteRows({2});
+    QCOMPARE(gridModel.data(gridModel.index(2, 1), Qt::BackgroundRole).value<QColor>(), QColor("#fbe8e6"));
+    QCOMPARE(gridModel.data(gridModel.index(0, 1), Qt::BackgroundRole).value<QColor>(), matchColor);
 }
 
 QTEST_MAIN(WorkbenchRegressionTest)

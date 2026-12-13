@@ -2,8 +2,10 @@
 #include "components.hpp"
 #include "preferences_widgets.hpp"
 #include <QCloseEvent>
+#include <QDoubleValidator>
 #include <QElapsedTimer>
 #include <QIntValidator>
+#include <QLocale>
 #include <QTabWidget>
 #include <QTimer>
 #include <QFileDialog>
@@ -15,6 +17,9 @@
 #include <QSignalBlocker>
 #include <QTreeWidget>
 #include <QUuid>
+#include <algorithm>
+#include <cmath>
+#include <optional>
 
 using namespace quesail;
 using namespace quesail::ui;
@@ -103,6 +108,65 @@ public:
 
 private:
     int minimum_ = 0, maximum_ = 0;
+};
+
+class TemperatureInput final : public Select {
+public:
+    void configure(const QString &defaultLabel) {
+        setEditable(true);
+        setInsertPolicy(QComboBox::NoInsert);
+        auto *validator = new QDoubleValidator(aiMinTemperature, aiMaxTemperature, 2, lineEdit());
+        validator->setNotation(QDoubleValidator::StandardNotation);
+        validator->setLocale(QLocale::c());
+        lineEdit()->setValidator(validator);
+        lineEdit()->setPlaceholderText(defaultLabel);
+        addItem(defaultLabel);
+        for (const char *preset : {"0.0", "0.2", "0.5", "0.7", "1.0", "1.2", "1.5", "2.0"})
+            addItem(QString::fromLatin1(preset));
+    }
+
+    bool isValidInput(AiApi api) const {
+        const auto text = currentText().trimmed();
+        if (text.isEmpty() || text == itemText(0))
+            return true;
+        bool ok = false;
+        double val = QLocale::c().toDouble(text, &ok);
+        if (!ok)
+            val = text.toDouble(&ok);
+        const double limit = api == AiApi::AnthropicMessages ? aiMaxAnthropicTemperature : aiMaxTemperature;
+        return ok && std::isfinite(val) && val >= aiMinTemperature && val <= limit;
+    }
+
+    std::optional<double> value() const {
+        const auto text = currentText().trimmed();
+        if (text.isEmpty() || text == itemText(0))
+            return std::nullopt;
+        bool ok = false;
+        double val = QLocale::c().toDouble(text, &ok);
+        if (!ok)
+            val = text.toDouble(&ok);
+        if (!ok || !std::isfinite(val))
+            return std::nullopt;
+        return std::round(std::clamp(val, aiMinTemperature, aiMaxTemperature) * 100.0) / 100.0;
+    }
+
+    void setValue(std::optional<double> val) {
+        if (!val.has_value() || !std::isfinite(*val)) {
+            setCurrentIndex(0);
+            return;
+        }
+        const double clamped = std::round(std::clamp(*val, aiMinTemperature, aiMaxTemperature) * 100.0) / 100.0;
+        QString formatted = QString::number(clamped, 'f', 2);
+        if (formatted.endsWith(QLatin1Char('0')) && !formatted.endsWith(QLatin1String(".0")))
+            formatted.chop(1);
+        const int idx = findText(formatted);
+        if (idx >= 0)
+            setCurrentIndex(idx);
+        else {
+            setCurrentIndex(-1);
+            setEditText(formatted);
+        }
+    }
 };
 
 int presetFor(const AiProfile &entry) {
@@ -268,6 +332,11 @@ public:
         budgetForm.addRow("最大输出 Token", &outputLimit);
         configureHelp(outputHelp, "可选的单配置输出上限，会发送给服务商。范围为 256–1,000,000 token。配置推理强度时，发送的上限至少为 8,192 token。");
         budgetForm.addRow(QString{}, &outputHelp);
+        temperature.configure("接口默认");
+        temperature.setObjectName("aiTemperature");
+        budgetForm.addRow("采样温度", &temperature);
+        configureHelp(temperatureHelp, "留空或选择接口默认则不发送。较低值（如 0.0–0.2）更适合严谨 SQL 生成；Anthropic 上限为 1.0；启用推理强度时自动忽略。");
+        budgetForm.addRow(QString{}, &temperatureHelp);
         section(budgetForm, "执行与重试", Icon::Refresh);
         budgetForm.addRow("Agent 工具轮数", &rounds);
         budgetForm.addRow("模型 API 重试次数", &retries);
@@ -562,7 +631,8 @@ private:
     PushButton browseSkillDirectory{quickActionIcon(Icon::Folder, false), "选择目录"};
     NumberInput rounds, retries, defaultRetries, sqlStatements, sqlBytes;
     TokenBudgetInput contextLimit, outputLimit;
-    QLabel headersHelp, contextHelp, outputHelp;
+    TemperatureInput temperature;
+    QLabel headersHelp, contextHelp, outputHelp, temperatureHelp;
     QTimer discoveryTimer;
     MultiLineInput globalPrompt;
     QLabel promptCount, hint, feedback, listFeedback, empty;
@@ -973,6 +1043,10 @@ private:
             feedback.setText("推理强度应为模型支持的标识或留空。");
             return false;
         }
+        if (entry.provider == AiProviderKind::Api && !temperature.isValidInput(entry.api)) {
+            feedback.setText("采样温度请输入 0.0–2.0（Anthropic 为 0.0–1.0），或选择接口默认。");
+            return false;
+        }
         const QUrl address(entry.proxy, QUrl::StrictMode);
         if (entry.provider == AiProviderKind::Api && !entry.proxy.isEmpty() &&
             (!address.isValid() || address.host().isEmpty() || address.port() <= 0 || !address.userInfo().isEmpty() ||
@@ -1054,6 +1128,7 @@ private:
         retries.setValue(entry.maxRetries);
         contextLimit.setValue(entry.contextTokens);
         outputLimit.setValue(entry.outputTokens);
+        temperature.setValue(entry.temperature);
         authentication.setCurrentIndex(authentication.findData(entry.sendApiKey));
         appliedPreset = presetFor(entry);
         presetChoice.setCurrentIndex(appliedPreset);
@@ -1101,6 +1176,7 @@ private:
         result.maxRetries = retries.value();
         result.contextTokens = contextLimit.value();
         result.outputTokens = outputLimit.value();
+        result.temperature = kind() == AiProviderKind::Api ? temperature.value() : std::nullopt;
         result.discoveredContextTokens = discoveredBudgets.value(result.model,
             previousModel == result.model && previousEndpoint == result.endpoint ? result.discoveredContextTokens : 0);
         result.sendApiKey = authentication.currentData().toBool();
