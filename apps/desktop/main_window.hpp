@@ -253,6 +253,7 @@ class MainWindow final : public QMainWindow {
     void refreshObjectsPanes();
     void generateStatement(QTreeWidgetItem *, quesail::StatementTemplate);
     void openSqlFile();
+    void openQuickJump();
     void saveCurrentDocument(bool saveAs = false);
     ErPane *createErPane();
     void newErProject();

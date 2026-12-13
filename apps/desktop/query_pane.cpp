@@ -1614,6 +1614,7 @@ void QueryPane::finishScriptLoad() {
     editor->setReadOnly(false);
     editor->setPlaceholderText({});
     emit documentChanged();
+    emit scriptLoaded();
     updateScriptPolicy();
     updateWorkspaceActivity(activity_);
     emit statusRequested("已打开 SQL 文件，尚未执行");

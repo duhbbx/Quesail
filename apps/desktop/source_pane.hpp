@@ -1,6 +1,7 @@
 #pragma once
 #include "workspace_pane.hpp"
 #include "quesail/source_design.hpp"
+#include <QList>
 class SqlEditor;
 class SqlEditorArea;
 class QLineEdit;
@@ -42,6 +43,7 @@ public:
     void setPackageBodyNameEditable(bool);
     quesail::CatalogNode desiredNode()const;
     void acceptDefinition(const quesail::SourceDefinition&);
+    void showCompileErrors(const QList<quesail::SourceCompileError> &errors);
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();
     void setBusy(bool) override;

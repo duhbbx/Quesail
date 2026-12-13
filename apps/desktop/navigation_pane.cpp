@@ -1,6 +1,9 @@
 #include "navigation_pane.hpp"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <memory>
+#include <sqlite3.h>
 #include "components.hpp"
 #include "hover_details.hpp"
 #include "database_job.hpp"
@@ -2921,31 +2924,222 @@ void NavigationPane::searchCachedObjects() {
         connections.push_back({profile.id, quesail::metadataIdentity(profile), profile.driver});
 
     constexpr int displayLimit = 200;
-    using Matches = QVector<QPair<QString, QVector<quesail::CachedObjectName>>>;
+    struct ScoredCachedMatch {
+        quesail::CachedObjectName match;
+        int score = 0;
+        QVector<QPoint> ranges;
+    };
+    using Matches = QVector<QPair<QString, QVector<ScoredCachedMatch>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
     runDatabaseJob(this, [path = metadataPath_, term, settings = objectNavigation_,
                           connections = std::move(connections)] {
         quesail::MetadataStore store(path);
-        Matches result;
-        int remaining = displayLimit + 1;
-        for (const auto &connection : connections) {
-            QVector<quesail::CachedObjectName> visible;
-            for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1)) {
-                if (!settings.showColumns && match.kind == "column")
-                    continue;
-                if (!settings.showSystemObjects &&
-                    quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
-                        match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
-                    continue;
-                visible.push_back(std::move(match));
-                if (--remaining == 0)
-                    break;
+        const int lastDot = term.lastIndexOf(QLatin1Char('.'));
+        const bool qualified = lastDot >= 0;
+        const QString beforeDot = qualified ? term.left(lastDot).trimmed() : QString();
+        const QString afterDot = qualified ? term.mid(lastDot + 1).trimmed() : QString();
+        const QString matchTerm = (qualified && !afterDot.isEmpty()) ? afterDot : term;
+
+        const auto isVisible = [&](const Connection &connection, const quesail::CachedObjectName &match) {
+            if (!settings.showColumns && match.kind == QLatin1String("column"))
+                return false;
+            if (!settings.showSystemObjects &&
+                quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
+                    match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
+                return false;
+            return true;
+        };
+
+        const auto matchesQualifier = [&](const quesail::CachedObjectName &match) {
+            if (!qualified || beforeDot.isEmpty())
+                return true;
+            auto matchPart = [&](const QString &value) {
+                if (value.isEmpty())
+                    return false;
+                return value.contains(beforeDot, Qt::CaseInsensitive) ||
+                       quesail::fuzzyMatchObjectName(beforeDot, value).matched;
+            };
+            if (matchPart(match.schema) || matchPart(match.database) || matchPart(match.parent))
+                return true;
+            if (!match.database.isEmpty() && !match.schema.isEmpty() &&
+                matchPart(match.database + QLatin1Char('.') + match.schema))
+                return true;
+            if (!match.schema.isEmpty() && !match.parent.isEmpty() &&
+                matchPart(match.schema + QLatin1Char('.') + match.parent))
+                return true;
+            if (!match.database.isEmpty() && !match.schema.isEmpty() && !match.parent.isEmpty() &&
+                matchPart(match.database + QLatin1Char('.') + match.schema + QLatin1Char('.') + match.parent))
+                return true;
+            return false;
+        };
+
+        const auto dedupKey = [](const quesail::CachedObjectName &match) {
+            const QChar sep(0x1f);
+            return match.database + sep + match.schema + sep + match.kind + sep +
+                   match.name + sep + match.parent + sep + match.parentKind + sep + match.fingerprint;
+        };
+
+        const auto buildSubsequenceLikePattern = [](const QString &needle) {
+            QString pattern(1, QLatin1Char('%'));
+            int asciiCount = 0;
+            for (const QChar ch : needle) {
+                if (ch.unicode() < 128) {
+                    if (ch == QLatin1Char('\\') || ch == QLatin1Char('%') || ch == QLatin1Char('_'))
+                        pattern.append(QLatin1Char('\\'));
+                    pattern.append(ch);
+                    pattern.append(QLatin1Char('%'));
+                    if (++asciiCount >= 16)
+                        break;
+                }
             }
-            if (!visible.isEmpty())
-                result.push_back({connection.id, std::move(visible)});
-            if (remaining == 0)
-                break;
+            return pattern;
+        };
+
+        sqlite3 *rawDb = nullptr;
+        const QByteArray encodedPath = QFile::encodeName(path);
+        const int openRc = sqlite3_open_v2(encodedPath.constData(), &rawDb,
+                                           SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> readDb(
+            openRc == SQLITE_OK ? rawDb : nullptr, &sqlite3_close);
+        if (openRc != SQLITE_OK && rawDb)
+            sqlite3_close(rawDb);
+        if (readDb)
+            sqlite3_busy_timeout(readDb.get(), 2000);
+
+        struct StmtGuard {
+            sqlite3_stmt *stmt = nullptr;
+            ~StmtGuard() {
+                if (stmt)
+                    sqlite3_finalize(stmt);
+            }
+        };
+
+        const auto readText = [](sqlite3_stmt *stmt, int col) {
+            const auto *raw = reinterpret_cast<const char *>(sqlite3_column_text(stmt, col));
+            const int bytes = sqlite3_column_bytes(stmt, col);
+            return (raw && bytes > 0 && bytes <= 65536) ? QString::fromUtf8(raw, bytes) : QString();
+        };
+
+        const auto bindText = [](sqlite3_stmt *stmt, int idx, const QString &value) {
+            const QByteArray utf8 = value.toUtf8();
+            sqlite3_bind_text(stmt, idx, utf8.constData(), utf8.size(), SQLITE_TRANSIENT);
+        };
+
+        struct RankedMatch {
+            int connectionIndex = 0;
+            quesail::CachedObjectName match;
+            int score = 0;
+            QVector<QPoint> ranges;
+        };
+        QVector<RankedMatch> ranked;
+
+        const QString likePattern = buildSubsequenceLikePattern(matchTerm);
+        const bool runFuzzySql = readDb && !(qualified && afterDot.isEmpty());
+
+        for (int ci = 0; ci < connections.size(); ++ci) {
+            const auto &connection = connections[ci];
+            QSet<QString> seen;
+
+            auto consider = [&](quesail::CachedObjectName match, bool fromStore) {
+                if (!isVisible(connection, match))
+                    return;
+                const QString key = dedupKey(match);
+                if (seen.contains(key))
+                    return;
+                seen.insert(key);
+
+                if (qualified && afterDot.isEmpty()) {
+                    ranked.push_back({ci, std::move(match), 1, {}});
+                    return;
+                }
+                auto fuzzy = quesail::fuzzyMatchObjectName(matchTerm, match.name);
+                if (!fuzzy.matched) {
+                    if (qualified && fromStore)
+                        ranked.push_back({ci, std::move(match), 1, {}});
+                    return;
+                }
+                if (qualified && !fromStore && !matchesQualifier(match))
+                    return;
+                ranked.push_back({ci, std::move(match), fuzzy.score, std::move(fuzzy.ranges)});
+            };
+
+            for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1))
+                consider(std::move(match), true);
+
+            if (runFuzzySql) {
+                auto runQuery = [&](const char *sql) {
+                    StmtGuard query;
+                    if (sqlite3_prepare_v2(readDb.get(), sql, -1, &query.stmt, nullptr) != SQLITE_OK)
+                        return;
+                    bindText(query.stmt, 1, connection.id);
+                    bindText(query.stmt, 2, connection.identity);
+                    bindText(query.stmt, 3, likePattern);
+                    while (sqlite3_step(query.stmt) == SQLITE_ROW) {
+                        quesail::CachedObjectName item{
+                            readText(query.stmt, 0), readText(query.stmt, 1),
+                            readText(query.stmt, 2), readText(query.stmt, 3),
+                            readText(query.stmt, 4), readText(query.stmt, 5),
+                            readText(query.stmt, 6)
+                        };
+                        consider(std::move(item), false);
+                    }
+                };
+                runQuery(
+                    "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
+                    " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
+                    " o.kind, o.name,"
+                    " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
+                    " '',"
+                    " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
+                    " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
+                    " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                    " AND o.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                if (settings.showColumns) {
+                    runQuery(
+                        "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
+                        " FROM scopes s"
+                        " JOIN objects o ON o.scope=s.cache_key"
+                        " JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key"
+                        " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                        " AND o.kind IN ('table','view','materializedView')"
+                        " AND m.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                }
+            }
+        }
+
+        std::sort(ranked.begin(), ranked.end(), [](const RankedMatch &a, const RankedMatch &b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            if (a.connectionIndex != b.connectionIndex)
+                return a.connectionIndex < b.connectionIndex;
+            const int nameCmp = a.match.name.compare(b.match.name, Qt::CaseInsensitive);
+            if (nameCmp != 0)
+                return nameCmp < 0;
+            if (a.match.name != b.match.name)
+                return a.match.name < b.match.name;
+            return std::tie(a.match.database, a.match.schema, a.match.kind,
+                            a.match.parent, a.match.parentKind, a.match.fingerprint) <
+                   std::tie(b.match.database, b.match.schema, b.match.kind,
+                            b.match.parent, b.match.parentKind, b.match.fingerprint);
+        });
+
+        if (ranked.size() > displayLimit + 1)
+            ranked.resize(displayLimit + 1);
+
+        QHash<int, int> groupSlot;
+        Matches result;
+        for (auto &item : ranked) {
+            auto it = groupSlot.constFind(item.connectionIndex);
+            int slot = -1;
+            if (it == groupSlot.cend()) {
+                slot = result.size();
+                groupSlot.insert(item.connectionIndex, slot);
+                result.push_back({connections[item.connectionIndex].id, {}});
+            } else {
+                slot = *it;
+            }
+            result[slot].second.push_back({std::move(item.match), item.score, std::move(item.ranges)});
         }
         return result;
     }, [this, revision, term](std::optional<Matches> result, const QString &) {
@@ -2959,6 +3153,10 @@ void NavigationPane::searchCachedObjects() {
             cachedResultsTitle_->setText("无法读取本地元数据缓存");
             return;
         }
+
+        const int lastDot = term.lastIndexOf(QLatin1Char('.'));
+        const QString afterDot = lastDot >= 0 ? term.mid(lastDot + 1).trimmed() : QString();
+        const QString matchTerm = (lastDot >= 0 && !afterDot.isEmpty()) ? afterDot : term;
 
         const auto root = cachedTree_->invisibleRootItem();
         int count = 0;
@@ -2993,7 +3191,8 @@ void NavigationPane::searchCachedObjects() {
             branch->setData(0, DatabaseArtworkRole, true);
             branch->setData(0, ProfileRole, entry.first);
             branch->setData(0, CatalogRole, connection->data(0, CatalogRole));
-            for (const auto &match : entry.second) {
+            for (const auto &scored : entry.second) {
+                const auto &match = scored.match;
                 if (count == displayLimit) {
                     more = true;
                     break;
@@ -3020,12 +3219,13 @@ void NavigationPane::searchCachedObjects() {
                     cursor = child;
                 }
                 const auto name = cursor->text(0);
+                const QVector<QPoint> ranges = (name == match.name)
+                    ? scored.ranges
+                    : quesail::fuzzyMatchObjectName(matchTerm, name).ranges;
                 QVariantList highlights;
-                auto offset = name.indexOf(term, 0, Qt::CaseInsensitive);
-                while (offset >= 0) {
-                    highlights << QPoint(int(offset), int(term.size()));
-                    offset = name.indexOf(term, offset + term.size(), Qt::CaseInsensitive);
-                }
+                highlights.reserve(ranges.size());
+                for (const QPoint &range : ranges)
+                    highlights << range;
                 if (!highlights.isEmpty())
                     cursor->setData(0, quesail::ui::searchHighlightRole, highlights);
                 auto font = cursor->font(0);

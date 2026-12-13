@@ -1024,6 +1024,25 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  const int navPosition = event->reason() == QContextMenuEvent::Mouse
+      ? cursorForPosition(event->pos()).position()
+      : textCursor().position();
+  QString navSchema, navObject;
+  if (!largeDocument_ && resolveNavigationTarget(navPosition, navSchema, navObject)) {
+    menu.addSeparator();
+    auto *browseData = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Tables, "浏览表数据", this,
+        [this, navSchema, navObject] {
+          emit objectNavigationRequested(navSchema, navObject, false);
+        });
+    browseData->setObjectName("editorBrowseTableData");
+    auto *inspectStructure = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::EditTable, "查看表结构", this,
+        [this, navSchema, navObject] {
+          emit objectNavigationRequested(navSchema, navObject, true);
+        });
+    inspectStructure->setObjectName("editorInspectTableStructure");
+  }
   if (!isReadOnly() && !largeDocument_) {
     menu.addSeparator();
     auto *complete = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Outline, "补全 SQL",

@@ -394,6 +394,16 @@ void MetadataController::refreshCurrent() {
     context.editor->setMetadataSyncState("正在后台校验对象");
 }
 
+QVector<quesail::MetadataSnapshotPtr> MetadataController::cachedSnapshots() const {
+  QVector<quesail::MetadataSnapshotPtr> snapshots;
+  snapshots.reserve(cache_.size());
+  for (auto it = cache_.cbegin(); it != cache_.cend(); ++it) {
+    if (it->snapshot)
+      snapshots.push_back(it->snapshot);
+  }
+  return snapshots;
+}
+
 MetadataController::MemoryStats MetadataController::memoryStats() const {
   MemoryStats stats;
   for (auto it = cache_.cbegin(); it != cache_.cend(); ++it) {

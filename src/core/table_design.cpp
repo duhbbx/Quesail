@@ -577,6 +577,38 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
                     }
                 }
             }
+            const auto dmComments = db.executeBound(
+                "SELECT column_name, comments "
+                "FROM SYS.ALL_COL_COMMENTS WHERE owner=? AND table_name=?",
+                {target.schema, target.object}, {2048, 2 * 1024 * 1024, 16384}, cancel);
+            if (dmComments.cancelled || cancel->load())
+                fail("操作已停止");
+            if (dmComments.error.isEmpty()) {
+                QHash<QString, QString> commentByCol;
+                QHash<QString, QString> commentByUpperCol;
+                for (const auto &row : dmComments.rows) {
+                    const QString colName = row.value(0).toString();
+                    const QString comment = row.value(1).toString();
+                    if (!colName.isEmpty() && !comment.isEmpty()) {
+                        commentByCol.insert(colName, comment);
+                        const QString upper = colName.toUpper();
+                        if (!commentByUpperCol.contains(upper))
+                            commentByUpperCol.insert(upper, comment);
+                    }
+                }
+                for (auto &column : table.columns) {
+                    if (!column.comment.isEmpty())
+                        continue;
+                    const auto exact = commentByCol.constFind(column.name);
+                    if (exact != commentByCol.cend()) {
+                        column.comment = exact.value();
+                    } else {
+                        const auto folded = commentByUpperCol.constFind(column.name.toUpper());
+                        if (folded != commentByUpperCol.cend())
+                            column.comment = folded.value();
+                    }
+                }
+            }
         }
         if (p.driver == K::YashanDb && node.kind == "table") {
             const auto identities = db.executeBound("SELECT column_name,generation_type FROM SYS.ALL_TAB_IDENTITY_COLS "
@@ -995,52 +1027,6 @@ TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,
         if (result.partial) result.definition.detailsLoaded=false;
     }
     return result;
-}
-
-QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit) {
-    const QString pref = preferredUnit.trimmed().toUpper();
-    if (pref != QLatin1String("CHAR") && pref != QLatin1String("BYTE"))
-        return columnType;
-    static const QRegularExpression bareCharType(
-        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*\(\s*(\d+)\s*\)\s*$)"),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto m = bareCharType.match(columnType);
-    if (!m.hasMatch())
-        return columnType;
-    return QStringLiteral("%1(%2 %3)").arg(m.captured(1).toUpper(), m.captured(2), pref);
-}
-
-QString normalizeDamengCharacterType(const QString &rawType, const QString &charUsed,
-                                     int charLength, int byteLength,
-                                     const QString &preferredUnit) {
-    static const QRegularExpression damengCharRe(
-        QStringLiteral(R"(^\s*(VARCHAR2?|CHAR)\s*(?:\(\s*(\d+)\s*(CHAR|BYTE)?\s*\))?\s*$)"),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto m = damengCharRe.match(rawType);
-    if (!m.hasMatch())
-        return rawType;
-    const QString base = m.captured(1).toUpper();
-    const QString existingLen = m.captured(2);
-    const QString existingUnit = m.captured(3).toUpper();
-    const QString cu = charUsed.trimmed().toUpper();
-    const QString pref = preferredUnit.trimmed().toUpper();
-    if (cu == QLatin1String("C") && charLength > 0)
-        return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
-    if (cu == QLatin1String("B") && byteLength > 0) {
-        if (pref == QLatin1String("CHAR") && charLength > 0)
-            return QStringLiteral("%1(%2 CHAR)").arg(base).arg(charLength);
-        return QStringLiteral("%1(%2 BYTE)").arg(base).arg(byteLength);
-    }
-    if (!existingLen.isEmpty() && !existingUnit.isEmpty())
-        return QStringLiteral("%1(%2 %3)").arg(base, existingLen, existingUnit);
-    return applyDamengVarcharUnitPreference(rawType, pref);
-}
-
-bool isValidOracleRowId(const QString &rowId) {
-    if (rowId.isEmpty() || rowId.size() > 64)
-        return false;
-    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9+/=]+$"));
-    return pattern.match(rowId).hasMatch();
 }
 
 }

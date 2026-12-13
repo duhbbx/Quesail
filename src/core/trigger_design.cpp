@@ -1306,7 +1306,24 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 if(statement==sql.back())triggerCreated=true;
                 changed = true;
             }
-            if (usesOracleTriggers(k)) {
+            if (supportsOracleCompileErrors(p.driver)) {
+                out.compileErrors = readOracleCompileErrors(
+                    *db, p.driver, n.schema, n.object,
+                    oracleErrorObjectType(SourceObjectKind::Trigger));
+                const bool hasFatalError = std::any_of(
+                    out.compileErrors.cbegin(), out.compileErrors.cend(),
+                    [](const SourceCompileError &err) {
+                        return err.attribute.isEmpty() ||
+                               err.attribute.compare(QLatin1String("ERROR"), Qt::CaseInsensitive) == 0;
+                    });
+                if (hasFatalError)
+                    fail("触发器编译失败：\n" + formatCompileErrors(out.compileErrors));
+                if (p.driver == K::Dameng && out.compileErrors.isEmpty()) {
+                    const auto errors = oracleErrors(*db, p, n, c);
+                    if (!errors.isEmpty())
+                        fail("触发器编译失败：\n" + errors);
+                }
+            } else if (usesOracleTriggers(k)) {
                 const auto errors = oracleErrors(*db, p, n, c);
                 if (!errors.isEmpty())
                     fail("触发器编译失败：\n" + errors);
@@ -1332,7 +1349,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         out.deleted = remove;
         out.definition.node = n;
         out.definition.exists = !remove;
-        if (!remove)
+        if (!remove) {
             try {
                 if (generic) run(*db,"SET search_path = pg_catalog",c);
                 out.definition = readTriggerDefinition(*db, syntax, n, c);
@@ -1341,10 +1358,25 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 out.refreshError = QString::fromUtf8(e.what());
                 out.definition.sql = sql.back();
             }
+            if (!out.compileErrors.isEmpty()) {
+                const QString formatted = formatCompileErrors(out.compileErrors);
+                if (!formatted.isEmpty() && !out.warning.contains(formatted))
+                    out.warning = out.warning.isEmpty() ? formatted : (out.warning + "\n" + formatted);
+            }
+        }
     } catch (const std::exception &e) {
         out.error = QString::fromUtf8(e.what());
         out.cancelled = c->load();
-        if (usesOracleTriggers(k) && attempted && !remove && db && db->healthy()) {
+        if (supportsOracleCompileErrors(p.driver) && attempted && !remove && !out.cancelled && db && db->healthy()) {
+            if (out.compileErrors.isEmpty()) {
+                out.compileErrors = readOracleCompileErrors(
+                    *db, p.driver, n.schema, n.object,
+                    oracleErrorObjectType(SourceObjectKind::Trigger));
+            }
+            const QString diagnostics = formatCompileErrors(out.compileErrors);
+            if (!diagnostics.isEmpty() && !out.error.contains(diagnostics))
+                out.error += "\n" + diagnostics;
+        } else if (usesOracleTriggers(k) && attempted && !remove && db && db->healthy()) {
             try {
                 const auto diagnostics = oracleErrors(*db, p, n, cancellation());
                 if (!diagnostics.isEmpty() && !out.error.contains(diagnostics))

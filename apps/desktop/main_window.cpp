@@ -67,6 +67,7 @@
 #include "query_session_controller.hpp"
 #include "quick_action_icons.hpp"
 #include "quick_entry_bar.hpp"
+#include "quick_jump_dialog.hpp"
 #include "result_model.hpp"
 #include "source_pane.hpp"
 #include "ssh_pane.hpp"
@@ -804,6 +805,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     message += "\n" + result.warning;
                 pane->message->setText(message);
                 pane->setBusy(false);
+                if (!result.compileErrors.isEmpty())
+                    pane->showCompileErrors(result.compileErrors);
                 if (saved && !result.cancelled)
                     showError("对象操作失败", message);
                 else
@@ -849,6 +852,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if(result.definition.creationContext["wrapped"].toBool())
                     pane->message->setText(pane->message->text()+"\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。");
                 if(result.definition.creationContext["readOnlyDefinition"].toBool() && !result.definition.creationContext["readOnlyReason"].toString().isEmpty())pane->message->setText(result.definition.creationContext["readOnlyReason"].toString());
+                if (!result.compileErrors.isEmpty())
+                    pane->showCompileErrors(result.compileErrors);
                 pane->setBusy(false);
                 status_->setText(saved ? "对象已保存" : "定义已读取");
             }
@@ -1593,6 +1598,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     auto index = addWorkspaceTab(pane, label);
     pane->setProperty("queryBaseTitle", label);
     connect(pane, &QueryPane::openSqlRequested, this, &MainWindow::openSqlFile);
+    connect(pane, &QueryPane::scriptLoaded, this, [this, pane] {
+        if (metadata_)
+            metadata_->updateContext(*pane);
+    });
     connect(pane, &QueryPane::statusRequested, status_, &QLabel::setText);
     connect(pane, &QueryPane::errorRequested, this, &MainWindow::showError);
     connect(pane, &QueryPane::documentChanged, this, [this, pane] {
@@ -2188,6 +2197,11 @@ void MainWindow::openImportWizard() {
         return;
     if (existingDef) {
         ImportWizardDialog dialog(*profile, node, *existingDef, this);
+        connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, this,
+                [this, id = profile->id, node](const QString &sql) {
+                    newQuery(sql, id, node.database, quesail::WorkspaceTabKind::Query,
+                             node.schema, true, false);
+                });
         dialog.exec();
         return;
     }
@@ -2215,6 +2229,13 @@ void MainWindow::openImportWizard() {
                     return;
                 }
                 ImportWizardDialog dialog(resolved, node, def, guarded);
+                connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, guarded,
+                        [guarded, id = resolved.id, node](const QString &sql) {
+                            if (guarded)
+                                guarded->newQuery(sql, id, node.database,
+                                                  quesail::WorkspaceTabKind::Query,
+                                                  node.schema, true, false);
+                        });
                 dialog.exec();
             }, Qt::QueuedConnection);
         }
@@ -3746,6 +3767,9 @@ void MainWindow::setupMenus() {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });
     refreshAction_->setShortcut(QKeySequence("Ctrl+R"));
+    auto *quickJump = addIconAction(*view, Icon::Query, "快速跳转", this, &MainWindow::openQuickJump);
+    quickJump->setObjectName("menuQuickJump");
+    quickJump->setShortcut(QKeySequence("Ctrl+K"));
     view->addSeparator();
     auto *darkTheme = addIconAction(*view, Icon::Settings, "深色主题");
     darkTheme->setObjectName("menuDarkTheme");
@@ -4468,6 +4492,158 @@ void MainWindow::reloadSharedConnectionsIfChanged() {
         lastConnectionsDigest_ = digest;
     } catch (...) {
         // Keep current in-memory workspace intact if another instance is mid-save.
+    }
+}
+
+void MainWindow::openQuickJump() {
+    QList<quesail::QuickJumpEntry> entries;
+    QHash<QString, QPair<QString, quesail::CatalogNode>> jumpTargets;
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        quesail::QuickJumpEntry entry;
+        entry.kind = quesail::QuickJumpKind::Tab;
+        entry.id = QStringLiteral("tab:%1").arg(i);
+        entry.title = tabs_->tabText(i);
+        entry.subtitle = tabs_->tabToolTip(i);
+        entry.tabIndex = i;
+        if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i)))
+            entry.connectionId = pane->profileId;
+        entries.push_back(std::move(entry));
+    }
+
+    QHash<QString, const quesail::ConnectionProfile *> profileById;
+    profileById.reserve(profiles_.size());
+    for (const auto &profile : profiles_) {
+        profileById.insert(profile.id, &profile);
+        quesail::QuickJumpEntry entry;
+        entry.kind = quesail::QuickJumpKind::Connection;
+        entry.id = QStringLiteral("conn:%1").arg(profile.id);
+        entry.title = profile.name;
+        entry.subtitle = quesail::databaseKindName(profile.driver);
+        if (!profile.database.isEmpty())
+            entry.subtitle += QStringLiteral(" · ") + profile.database;
+        entry.connectionId = profile.id;
+        entries.push_back(std::move(entry));
+    }
+
+    if (metadata_) {
+        constexpr int maxCachedJumpObjects = 5000;
+        int cachedCount = 0;
+        QSet<QString> seenObjects;
+        const auto snapshots = metadata_->cachedSnapshots();
+        for (const auto &snapshot : snapshots) {
+            if (!snapshot)
+                continue;
+            const auto *profile = profileById.value(snapshot->profileId, nullptr);
+            const QString connName = profile ? profile->name : snapshot->profileId;
+            for (const auto &obj : snapshot->objects) {
+                std::optional<quesail::QuickJumpKind> kind;
+                if (obj.kind == QLatin1String("table") || obj.kind == QLatin1String("materializedView"))
+                    kind = quesail::QuickJumpKind::Table;
+                else if (obj.kind == QLatin1String("view"))
+                    kind = quesail::QuickJumpKind::View;
+                else if (obj.kind == QLatin1String("procedure") || obj.kind == QLatin1String("function") ||
+                         obj.kind == QLatin1String("package") || obj.kind == QLatin1String("packageBody") ||
+                         obj.kind == QLatin1String("trigger"))
+                    kind = quesail::QuickJumpKind::Routine;
+                if (!kind)
+                    continue;
+
+                const QString objDatabase = obj.database.isEmpty() ? snapshot->database : obj.database;
+                const QString objSchema = obj.schema.isEmpty() ? snapshot->schema : obj.schema;
+                const QString dedup = snapshot->profileId + QChar('\x1f') + obj.kind + QChar('\x1f') +
+                                      objDatabase + QChar('\x1f') + objSchema + QChar('\x1f') + obj.name;
+                if (seenObjects.contains(dedup))
+                    continue;
+                seenObjects.insert(dedup);
+
+                quesail::CatalogNode node;
+                node.kind = obj.kind;
+                node.name = obj.name;
+                node.object = obj.name;
+                node.database = objDatabase;
+                node.schema = objSchema;
+                node.key = obj.key;
+
+                const QString targetId = QStringLiteral("obj:%1").arg(cachedCount);
+                jumpTargets.insert(targetId, {snapshot->profileId, std::move(node)});
+
+                quesail::QuickJumpEntry entry;
+                entry.kind = *kind;
+                entry.id = targetId;
+                entry.title = obj.name;
+                QStringList parts;
+                if (!connName.isEmpty())
+                    parts << connName;
+                if (!objDatabase.isEmpty())
+                    parts << objDatabase;
+                if (!objSchema.isEmpty())
+                    parts << objSchema;
+                entry.subtitle = parts.join(QStringLiteral(" · "));
+                entry.connectionId = snapshot->profileId;
+                entry.schema = objSchema;
+                entry.objectName = obj.name;
+                entries.push_back(std::move(entry));
+
+                if (++cachedCount >= maxCachedJumpObjects)
+                    break;
+            }
+            if (cachedCount >= maxCachedJumpObjects)
+                break;
+        }
+    }
+
+    quesail::QuickJumpDialog dialog(entries, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto chosen = dialog.selectedEntry();
+    if (!chosen)
+        return;
+
+    switch (chosen->kind) {
+    case quesail::QuickJumpKind::Tab:
+        if (chosen->tabIndex >= 0 && chosen->tabIndex < tabs_->count())
+            tabs_->setCurrentIndex(chosen->tabIndex);
+        break;
+    case quesail::QuickJumpKind::Connection:
+        if (auto *item = navigation_->connectionItem(chosen->connectionId)) {
+            navigation_->selectItem(item, true);
+            if (!service_.isConnected(chosen->connectionId))
+                navigation_->openConnection(item);
+        }
+        break;
+    case quesail::QuickJumpKind::Table:
+    case quesail::QuickJumpKind::View:
+    case quesail::QuickJumpKind::Routine: {
+        const auto targetIt = jumpTargets.constFind(chosen->id);
+        if (targetIt == jumpTargets.cend())
+            break;
+        const QString &profileId = targetIt->first;
+        const quesail::CatalogNode &node = targetIt->second;
+        const auto *profile = profileById.value(profileId, nullptr);
+        if (!profile)
+            break;
+        if (chosen->kind == quesail::QuickJumpKind::Routine) {
+            if (quesail::supportsSourceDesign(profile->driver, node))
+                openSource(profileId, node, true);
+            else
+                showObjectProperties(profileId, node);
+            break;
+        }
+        if (quesail::supportsDataBrowsing(profile->driver)) {
+            if (service_.operationBusy()) {
+                status_->setText(QStringLiteral("请等待当前操作完成"));
+                break;
+            }
+            createDataPane(*profile, node)->requestRefresh();
+        } else if (chosen->kind == quesail::QuickJumpKind::View &&
+                   quesail::supportsSourceDesign(profile->driver, node)) {
+            openSource(profileId, node, true);
+        } else {
+            openTableDesigner(profileId, node, true);
+        }
+        break;
+    }
     }
 }
 

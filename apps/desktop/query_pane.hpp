@@ -388,6 +388,7 @@ protected:
     void showEvent(QShowEvent *) override;
 signals:
     void documentChanged();
+    void scriptLoaded();
     void openSqlRequested();
     void saveInLibraryRequested();
     void explainRequested(const QString &sql, int documentStart);

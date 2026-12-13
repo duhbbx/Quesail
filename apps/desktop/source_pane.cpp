@@ -30,6 +30,7 @@
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
@@ -415,6 +416,33 @@ void SourcePane::jumpToRoutineOutline(int index) {
     editor->centerCursor();
     editor->ensureCursorVisible();
     editor->setFocus();
+}
+
+void SourcePane::showCompileErrors(const QList<quesail::SourceCompileError> &errors) {
+    if (errors.isEmpty())
+        return;
+    const QString formatted = quesail::formatCompileErrors(errors);
+    if (!formatted.isEmpty() && message)
+        message->setText(formatted);
+    const auto &first = errors.first();
+    if (editor && editor->document() && first.line > 0) {
+        if (sections_ && editorArea_)
+            sections_->setCurrentWidget(editorArea_);
+        const int maxLine = qMax(0, editor->document()->blockCount() - 1);
+        const int targetLine = qBound(0, first.line - 1, maxLine);
+        const QTextBlock block = editor->document()->findBlockByLineNumber(targetLine);
+        if (block.isValid()) {
+            const int col = first.position > 0
+                ? qBound(0, first.position - 1, block.text().size())
+                : 0;
+            QTextCursor cursor(block);
+            cursor.setPosition(block.position() + col);
+            editor->setTextCursor(cursor);
+            editor->centerCursor();
+            editor->ensureCursorVisible();
+            editor->setFocus();
+        }
+    }
 }
 
 void SourcePane::toggleTrigger(bool enable) {
