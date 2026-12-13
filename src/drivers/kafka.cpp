@@ -181,8 +181,35 @@ class KafkaDatabase final : public Database {
         if (const auto *err=rd_kafka_group_result_error(groupResults[0]); err && rd_kafka_error_code(err))
             fail(QString::fromUtf8(rd_kafka_error_string(err)));
         const auto *parts = rd_kafka_group_result_partitions(groupResults[0]);
-        c.result.columns = QStringList{"Topic","Partition","已提交位点","最新位点","积压"};
+        c.result.columns = QStringList{"Topic","Partition","Leader Broker","已提交位点","最新位点","积压"};
         if (!parts) return;
+        QHash<int, QString> brokerEndpoints;
+        QHash<QPair<QString, int>, int> partitionLeaders;
+        try {
+            const auto metadata = clusterMetadata(cancel);
+            if (metadata) {
+                for (int b = 0; b < metadata->broker_cnt; ++b) {
+                    const auto &broker = metadata->brokers[b];
+                    const QString endpoint = formatKafkaBrokerEndpoint(
+                        QString::fromUtf8(broker.host), broker.port, broker.id);
+                    if (!endpoint.isEmpty())
+                        brokerEndpoints.insert(broker.id, endpoint);
+                }
+                for (int t = 0; t < metadata->topic_cnt; ++t) {
+                    const auto &topicMeta = metadata->topics[t];
+                    if (topicMeta.err || !topicMeta.topic)
+                        continue;
+                    const QString topicName = QString::fromUtf8(topicMeta.topic);
+                    for (int p = 0; p < topicMeta.partition_cnt; ++p) {
+                        const auto &partMeta = topicMeta.partitions[p];
+                        partitionLeaders.insert({topicName, partMeta.id}, partMeta.leader);
+                    }
+                }
+            }
+        } catch (...) {
+            if (cancel->load())
+                throw;
+        }
         for (int i=0; i<parts->cnt && !cancel->load(); ++i) {
             if (c.result.rows.size() >= c.limits.maxRows) { c.result.truncated=true; break; }
             const auto &part = parts->elems[i];
@@ -191,7 +218,12 @@ class KafkaDatabase final : public Database {
             check(part.err);
             check(rd_kafka_query_watermark_offsets(admin_.get(),part.topic,part.partition,&low,&high,
                                                  int(deadline.remainingTime())));
-            if (!c.add({QString::fromUtf8(part.topic),part.partition,QVariant::fromValue<qlonglong>(part.offset),
+            const QString topicName = QString::fromUtf8(part.topic);
+            const int leaderId = partitionLeaders.value({topicName, part.partition}, -1);
+            const QString leaderEndpoint = leaderId >= 0
+                ? brokerEndpoints.value(leaderId, formatKafkaBrokerEndpoint({}, -1, leaderId))
+                : QString{};
+            if (!c.add({topicName,part.partition,leaderEndpoint,QVariant::fromValue<qlonglong>(part.offset),
                         QVariant::fromValue<qlonglong>(high),
                         part.offset < 0 ? QVariant{} : QVariant::fromValue<qlonglong>(qMax<int64_t>(0,high-part.offset))})) break;
         }

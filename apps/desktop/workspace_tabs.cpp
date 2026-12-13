@@ -154,6 +154,21 @@ private:
     std::optional<QPoint> dragOrigin_;
 };
 
+bool matchesTab(const QString& title, const QString& context, const QString& needle) {
+    if (needle.isEmpty() || title.contains(needle, Qt::CaseInsensitive) ||
+        context.contains(needle, Qt::CaseInsensitive))
+        return true;
+    qsizetype from = 0;
+    for (QChar character : needle.toCaseFolded()) {
+        const auto next = title.indexOf(character, from, Qt::CaseInsensitive);
+        if (next < 0)
+            return false;
+        from = next + 1;
+    }
+    return true;
+}
+} // namespace
+
 bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event) {
     if (!bar || !event || bar->count() <= 1)
         return false;
@@ -187,21 +202,6 @@ bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event) {
     event->accept();
     return true;
 }
-
-bool matchesTab(const QString& title, const QString& context, const QString& needle) {
-    if (needle.isEmpty() || title.contains(needle, Qt::CaseInsensitive) ||
-        context.contains(needle, Qt::CaseInsensitive))
-        return true;
-    qsizetype from = 0;
-    for (QChar character : needle.toCaseFolded()) {
-        const auto next = title.indexOf(character, from, Qt::CaseInsensitive);
-        if (next < 0)
-            return false;
-        from = next + 1;
-    }
-    return true;
-}
-} // namespace
 
 WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     auto* bar = new WorkspaceTabBar(this);

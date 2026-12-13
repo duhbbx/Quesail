@@ -145,6 +145,9 @@ public:
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
     bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
+    static bool shouldAutoTriggerCompletionOnSpace(const QString &inserted,
+                                                   const QString &blockText,
+                                                   int columnInBlock);
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
 signals:

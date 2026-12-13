@@ -928,12 +928,19 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
     }else if(usesOracleSql(k) || k==K::YashanDb){
         const bool yashan = k == K::YashanDb;
         auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r = q((yashan ? "SELECT tablespace_name,partitioned,table_type FROM all_tables" :
-            k == K::OceanBaseOracle ? "SELECT tablespace_name,partitioned FROM all_tables" :
+            (k == K::OceanBaseOracle || k == K::Oracle) ? "SELECT tablespace_name,partitioned FROM all_tables" :
             "SELECT tablespace_name FROM all_tables") + where);
         if (!r.rows.isEmpty()) {
             d.tablespace = r.rows[0][0].toString();
-            if (k == K::OceanBaseOracle || yashan)
+            if (k == K::OceanBaseOracle || k == K::Oracle || yashan)
                 d.node.tableProperties["partitionedTable"] = QStringList{"YES","Y"}.contains(r.rows[0].value(1).toString());
+            if ((k == K::OceanBaseOracle || k == K::Oracle) && d.node.tableProperties.value("partitionedTable").toBool()) {
+                try {
+                    readOraclePartitionDetails(db, p, d, cancel);
+                } catch (const std::runtime_error&) {
+                    if (cancel->load()) throw;
+                }
+            }
             if (yashan) {
                 d.engine = r.rows[0].value(2).toString();
                 if (d.engine == "HEAP" || d.engine == "LSC")
@@ -1067,6 +1074,44 @@ QString oracleIndexMetadataSql(const QString& ownerLiteral, const QString& table
                "WHERE c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME AND c.CONSTRAINT_TYPE IN ('P','U')) "
                "ORDER BY i.INDEX_NAME")
         .arg(visibilityExpr, ownerLiteral, tableLiteral);
+}
+
+QString oceanBaseOraclePartitionMetadataSql(const QString& ownerLiteral, const QString& tableLiteral) {
+    return QStringLiteral(
+               "SELECT p.PARTITION_NAME,p.PARTITION_POSITION,t.PARTITIONING_TYPE,"
+               "t.SUBPARTITIONING_TYPE,p.HIGH_VALUE,p.TABLESPACE_NAME,p.NUM_ROWS "
+               "FROM ALL_TAB_PARTITIONS p "
+               "LEFT JOIN ALL_PART_TABLES t ON t.OWNER=p.TABLE_OWNER AND t.TABLE_NAME=p.TABLE_NAME "
+               "WHERE p.TABLE_OWNER=%1 AND p.TABLE_NAME=%2 "
+               "ORDER BY p.PARTITION_POSITION,p.PARTITION_NAME")
+        .arg(ownerLiteral, tableLiteral);
+}
+
+void readOraclePartitionDetails(Database& db, const ConnectionProfile& profile,
+                                TableDefinition& definition, const Cancellation& cancel) {
+    Q_UNUSED(profile);
+    const auto ownerLit = ddlLiteral(definition.node.schema, DatabaseKind::Oracle);
+    const auto tableLit = ddlLiteral(definition.node.object, DatabaseKind::Oracle);
+    const auto res = db.execute(oceanBaseOraclePartitionMetadataSql(ownerLit, tableLit), {2000, 8 * 1024 * 1024, 65536}, cancel);
+    if (res.cancelled)
+        throw std::runtime_error("读取分区信息已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    definition.partitions.clear();
+    definition.partitions.reserve(res.rows.size());
+    for (const auto& row : res.rows) {
+        TablePartitionInfo info;
+        info.name = row.value(0).toString();
+        info.position = row.value(1).toInt();
+        info.partitioningType = row.value(2).toString();
+        info.subpartitioningType = row.value(3).toString();
+        info.highValue = row.value(4).toString().trimmed();
+        info.tablespace = row.value(5).toString();
+        bool ok = false;
+        const qint64 numRows = row.value(6).toLongLong(&ok);
+        info.numRows = (row.value(6).isNull() || !ok) ? -1 : numRows;
+        definition.partitions.push_back(std::move(info));
+    }
 }
 
 void parseIndexDefinition(TableObject& object, const QString& ddl, DatabaseKind kind) {

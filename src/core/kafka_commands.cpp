@@ -132,4 +132,13 @@ KafkaCommand parseKafkaCommand(const ConnectionProfile& profile, const QString& 
     return out;
 }
 
+QString formatKafkaBrokerEndpoint(const QString &host, int port, int brokerId) {
+    const QString trimmedHost = host.trimmed();
+    if (!trimmedHost.isEmpty())
+        return port > 0 ? QStringLiteral("%1:%2").arg(trimmedHost).arg(port) : trimmedHost;
+    if (brokerId >= 0)
+        return QStringLiteral("broker#%1").arg(brokerId);
+    return {};
+}
+
 }

@@ -2,6 +2,7 @@
 
 #include "../drivers/collector.hpp"
 
+#include <QSettings>
 #include <QStringList>
 
 namespace quesail {
@@ -28,6 +29,28 @@ int bounded(const QJsonObject& object,const QString& field,int fallback,int maxi
     const auto number=value.toInt(-1);
     if (number<1 || number>maximum || value.toDouble()!=number) fail(field+" 超出允许范围。");
     return number;
+}
+
+QString mqttSettingsKey(const QString &profileId) {
+    return QStringLiteral("mqtt/savedTopics/") + profileId;
+}
+
+QStringList normalizeSavedTopics(const QStringList &topics) {
+    QStringList out;
+    out.reserve(qMin<int>(topics.size(), 200));
+    for (const QString &raw : topics) {
+        const QString trimmed = raw.trimmed();
+        const QByteArray wire = trimmed.toUtf8();
+        if (trimmed.isEmpty() || wire.size() > 1024 ||
+            wire.startsWith("$share/") || wire.startsWith("$queue/") ||
+            !validTopic(wire, true))
+            continue;
+        if (!out.contains(trimmed))
+            out << trimmed;
+        if (out.size() >= 200)
+            break;
+    }
+    return out;
 }
 }
 
@@ -129,6 +152,55 @@ MqttPublication parseMqttPublication(quint8 header,const QByteArray& body) {
     result.duplicate=header&8;
     result.retained=header&1;
     return result;
+}
+
+QStringList loadSavedMqttTopics(const QString &profileId) {
+    const QString trimmedId = profileId.trimmed();
+    if (trimmedId.isEmpty())
+        return {};
+    QSettings settings;
+    return normalizeSavedTopics(settings.value(mqttSettingsKey(trimmedId)).toStringList());
+}
+
+void saveMqttTopics(const QString &profileId, const QStringList &topics) {
+    const QString trimmedId = profileId.trimmed();
+    if (trimmedId.isEmpty())
+        return;
+    QSettings settings;
+    const QString key = mqttSettingsKey(trimmedId);
+    const QStringList normalized = normalizeSavedTopics(topics);
+    if (normalized.isEmpty())
+        settings.remove(key);
+    else
+        settings.setValue(key, normalized);
+}
+
+bool addSavedMqttTopic(const QString &profileId, const QString &topicFilter) {
+    const QString trimmedId = profileId.trimmed();
+    const QString trimmedFilter = topicFilter.trimmed();
+    const QByteArray wire = trimmedFilter.toUtf8();
+    if (trimmedId.isEmpty() || trimmedFilter.isEmpty() || wire.size() > 1024 ||
+        wire.startsWith("$share/") || wire.startsWith("$queue/") ||
+        !validTopic(wire, true))
+        return false;
+    QStringList current = loadSavedMqttTopics(trimmedId);
+    if (!current.contains(trimmedFilter)) {
+        current << trimmedFilter;
+        saveMqttTopics(trimmedId, current);
+    }
+    return true;
+}
+
+bool removeSavedMqttTopic(const QString &profileId, const QString &topicFilter) {
+    const QString trimmedId = profileId.trimmed();
+    const QString trimmedFilter = topicFilter.trimmed();
+    if (trimmedId.isEmpty() || trimmedFilter.isEmpty())
+        return false;
+    QStringList current = loadSavedMqttTopics(trimmedId);
+    const int removed = current.removeAll(trimmedFilter);
+    if (removed > 0)
+        saveMqttTopics(trimmedId, current);
+    return removed > 0;
 }
 
 }

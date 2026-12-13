@@ -47,6 +47,7 @@ struct AiModelRequest {
     int outputTokens = 0;
     bool stream = false;
     std::optional<double> temperature;
+    QString promptCacheKey;
 };
 
 int aiEffectiveOutputTokens(const AiModelRequest &model);

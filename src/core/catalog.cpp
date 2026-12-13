@@ -1789,6 +1789,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT datname FROM pg_database WHERE datallowconn AND "
             "has_database_privilege(datname, 'CONNECT') ORDER BY datname",
             "database");
+    if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
+        usesPostgresCoordinator(p.driver) || p.driver==DatabaseKind::Doltgres || usesNativePostgres(p.driver))
+      ensureConfiguredPostgresDatabaseListed(p, n, out.nodes);
     else if (p.driver == quesail::DatabaseKind::SQLServer)
       query("SELECT name FROM sys.databases WHERE HAS_DBACCESS(name)=1 ORDER "
             "BY name",
@@ -2525,5 +2528,34 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
     }
   }
   return counts;
+}
+QString effectivePostgresDatabaseName(const ConnectionProfile &profile, const QString &reportedDatabase) {
+  const QString configured = profile.database.trimmed();
+  if (!configured.isEmpty())
+    return configured;
+  return reportedDatabase.trimmed();
+}
+
+void ensureConfiguredPostgresDatabaseListed(const ConnectionProfile &profile,
+                                            const CatalogNode &parent,
+                                            QVector<CatalogNode> &nodes) {
+  const QString configured = profile.database.trimmed();
+  if (configured.isEmpty())
+    return;
+  for (const auto &existing : nodes) {
+    if (existing.kind == QLatin1String("database") &&
+        (existing.name == configured || existing.database == configured))
+      return;
+  }
+  CatalogNode logical = parent;
+  logical.kind = QStringLiteral("database");
+  logical.name = configured;
+  logical.database = configured;
+  logical.schema.clear();
+  logical.object.clear();
+  logical.key.clear();
+  logical.detail = QStringLiteral("已配置数据库");
+  logical.expandable = true;
+  nodes.prepend(std::move(logical));
 }
 } // namespace quesail

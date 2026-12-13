@@ -19,6 +19,12 @@ class ImportPreviewModel;
 class ImportWizardDialog final : public quesail::ui::Dialog {
     Q_OBJECT
 public:
+    enum class ImportConflictMode {
+        FailOnConflict,
+        IgnoreDuplicates,
+        UpsertByPrimaryKey
+    };
+
     ImportWizardDialog(const quesail::ConnectionProfile &profile,
                        const quesail::CatalogNode &tableNode,
                        const quesail::TableDefinition &tableDef,
@@ -40,6 +46,16 @@ public:
                                          bool useTransaction = true,
                                          int maxRows = 20,
                                          bool ignoreDuplicates = false);
+    static QString buildInsertPreviewSql(quesail::DatabaseKind kind,
+                                         const QString &schema,
+                                         const QString &table,
+                                         const QStringList &targetColumns,
+                                         const QList<QStringList> &sampleRows,
+                                         bool emptyAsNull,
+                                         bool useTransaction,
+                                         int maxRows,
+                                         ImportConflictMode conflictMode,
+                                         const QStringList &primaryKeyColumns = {});
 
 signals:
     void openSqlInNewQueryRequested(const QString &sql);
@@ -83,6 +99,7 @@ private:
     quesail::ui::CheckBox *useTransaction_ = nullptr;
     quesail::ui::CheckBox *stopOnError_ = nullptr;
     quesail::ui::CheckBox *ignoreDuplicates_ = nullptr;
+    quesail::ui::Select *conflictModeSelect_ = nullptr;
 
     QTabWidget *tabs_ = nullptr;
     QTableView *mappingView_ = nullptr;

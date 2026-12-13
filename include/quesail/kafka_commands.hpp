@@ -20,5 +20,6 @@ struct KafkaCommand {
 };
 
 KafkaCommand parseKafkaCommand(const ConnectionProfile&, const QString&);
+QString formatKafkaBrokerEndpoint(const QString &host, int port, int brokerId = -1);
 
 }

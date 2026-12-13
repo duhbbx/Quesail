@@ -45,6 +45,10 @@ int effectiveCatalogObjectLimit(const ConnectionProfile &profile, const CatalogN
                                 int fallbackLimit = 1000);
 QString previewSql(const ConnectionProfile &, const CatalogNode &);
 QString definitionSql(const ConnectionProfile &, const CatalogNode &);
+QString effectivePostgresDatabaseName(const ConnectionProfile &, const QString &reportedDatabase);
+void ensureConfiguredPostgresDatabaseListed(const ConnectionProfile &,
+                                            const CatalogNode &parent,
+                                            QVector<CatalogNode> &nodes);
 } // namespace quesail
 Q_DECLARE_METATYPE(quesail::CatalogNode)
 Q_DECLARE_METATYPE(quesail::CatalogResult)

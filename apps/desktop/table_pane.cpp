@@ -31,6 +31,7 @@
 #include <QFormLayout>
 #include <QCheckBox>
 #include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTimer>
@@ -1551,6 +1552,23 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     sql->setObjectName("tableSqlPreview");
     sections->addTab(sql->withActions(), formStyle::icon("file-code"), "SQL 预览");
 
+    partitionsPage_ = new QWidget(this);
+    partitionsPage_->setObjectName("tablePartitionsPage");
+    auto* partLayout = new QVBoxLayout(partitionsPage_);
+    partLayout->setContentsMargins(0, 0, 0, 0);
+    partLayout->setSpacing(0);
+    auto* partView = new quesail::ui::ObjectGrid;
+    partView->setObjectName("tablePartitionsGrid");
+    partView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    partView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    partitionsModel_ = new QStandardItemModel(0, 7, partView);
+    partitionsModel_->setHorizontalHeaderLabels(
+        {"分区名", "顺序", "分区策略", "子分区策略", "边界值 (HIGH_VALUE)", "表空间", "估计行数"});
+    partView->setModel(partitionsModel_);
+    partLayout->addWidget(partView, 1);
+    const int partTab = sections->addTab(partitionsPage_, quickActionIcon(Icon::Model, false), "分区");
+    sections->setTabVisible(partTab, false);
+
     auto* footer = new QVBoxLayout;
     footer->setContentsMargins(12, 8, 12, 9);
     feedbackBar_ = new QFrame;
@@ -2017,7 +2035,25 @@ QString TablePane::applyDesignResult(const quesail::TableDesignResult &result, b
     }
     return detail;
 }
-void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=quesail::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=quesail::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);
+    if (partitionsModel_ && partitionsPage_) {
+        partitionsModel_->removeRows(0, partitionsModel_->rowCount());
+        for (const auto& part : d.partitions) {
+            QList<QStandardItem*> row{
+                new QStandardItem(part.name),
+                new QStandardItem(part.position > 0 ? QString::number(part.position) : QString{}),
+                new QStandardItem(part.partitioningType),
+                new QStandardItem(part.subpartitioningType),
+                new QStandardItem(part.highValue),
+                new QStandardItem(part.tablespace),
+                new QStandardItem(part.numRows >= 0 ? QString::number(part.numRows) : QStringLiteral("—"))
+            };
+            partitionsModel_->appendRow(row);
+        }
+        const int partIdx = sections->indexOf(partitionsPage_);
+        if (partIdx >= 0)
+            sections->setTabVisible(partIdx, !d.partitions.isEmpty());
+    }{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
     if (profile.driver==K::Ignite3 && options.contains("ignite3Zone")) {
         for (const auto& key:QStringList{"ignite3Zone","ignite3StorageProfile","ignite3Colocate"}) {
             auto* input=options.value(key);

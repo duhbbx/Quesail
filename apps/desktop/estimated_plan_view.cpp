@@ -4,14 +4,19 @@
 #include "result_grid.hpp"
 #include <QAbstractTableModel>
 #include <QApplication>
+#include <QBuffer>
 #include <QButtonGroup>
 #include <QClipboard>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QHeaderView>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include "message_dialog.hpp"
+#include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QSaveFile>
 #include <QSet>
@@ -20,6 +25,7 @@
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+#include <cmath>
 #include <iterator>
 namespace {
 constexpr int nodeRole=Qt::UserRole+3;
@@ -167,13 +173,163 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   connect(table_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){if(pages_->currentIndex()==1)showNode(i.isValid()?i.data(nodeRole).toInt():-1);});
   connect(copy_,&QToolButton::clicked,this,[this]{try{QApplication::clipboard()->setText(QString::fromUtf8(quesail::estimatedPlanJson(plan_)));}catch(const std::exception &e){quesail::ui::MessageDialog::warning(this,"复制失败",QString::fromUtf8(e.what()));}});
   auto exportData=[this](bool raw){try{
-    auto bytes=raw?plan_.raw:quesail::estimatedPlanJson(plan_);const bool xml=raw && plan_.format.contains("xml");
+    const bool xml=raw && plan_.format.contains("xml");
     const bool text = raw && (plan_.format.endsWith("-text") || plan_.format.endsWith("-fragments"));
-    auto path=quesail::ui::chooseExportFile(this,"导出数据库估计计划",exportContext_,raw?"原始执行计划":"执行计划",
-        xml?"SQL Server 计划 (*.sqlplan);;XML (*.xml)":text?"文本 (*.txt)":"JSON (*.json)");
-    if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error(file.errorString().toStdString());
+    const QString filter = raw
+        ? (xml ? QStringLiteral("SQL Server 计划 (*.sqlplan);;XML (*.xml)")
+               : (text ? QStringLiteral("文本 (*.txt)") : QStringLiteral("JSON (*.json)")))
+        : QStringLiteral("JSON (*.json);;SVG 矢量图 (*.svg);;PNG 图片 (*.png);;HTML 报告 (*.html *.htm)");
+    auto path=quesail::ui::chooseExportFile(this,"导出数据库估计计划",exportContext_,raw?"原始执行计划":"执行计划",filter);
+    if(path.isEmpty())return;
+    QByteArray bytes;
+    if (raw) {
+      bytes = plan_.raw;
+    } else {
+      const QString ext = QFileInfo(path).suffix().toLower();
+      if (ext == QLatin1String("svg"))
+        bytes = quesail::estimatedPlanSvg(plan_);
+      else if (ext == QLatin1String("html") || ext == QLatin1String("htm"))
+        bytes = quesail::estimatedPlanHtml(plan_);
+      else if (ext == QLatin1String("png"))
+        bytes = renderPlanPng(plan_);
+      else
+        bytes = quesail::estimatedPlanJson(plan_);
+    }
+    QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error(file.errorString().toStdString());
   }catch(const std::exception &e){quesail::ui::MessageDialog::warning(this,"导出失败",QString::fromUtf8(e.what()));}};
   connect(save_,&QToolButton::clicked,this,[exportData]{exportData(false);});connect(raw_,&QToolButton::clicked,this,[exportData]{exportData(true);});setPlan({});
+}
+
+QByteArray EstimatedPlanView::renderPlanPng(const quesail::EstimatedPlan &plan) {
+  struct LayoutNode {
+    int id = -1;
+    double x = 0.0, y = 0.0;
+  };
+  QVector<LayoutNode> layoutNodes;
+  QVector<QPair<int, int>> edges;
+  constexpr double nodeW = 228.0, nodeH = 76.0, gapX = 28.0, gapY = 48.0, margin = 24.0;
+  QVector<int> roots = plan.roots;
+  if (roots.isEmpty() && !plan.nodes.isEmpty())
+    roots.append(0);
+  QSet<int> visited;
+  int leafSlot = 0;
+  auto dfs = [&](auto &self, int nodeId, int parentIdx, int depth) -> QPair<double, double> {
+    if (nodeId < 0 || nodeId >= plan.nodes.size() || depth > 128 || visited.size() >= 1000 ||
+        visited.contains(nodeId))
+      return {0.0, 0.0};
+    visited.insert(nodeId);
+    const int myIdx = layoutNodes.size();
+    layoutNodes.append({nodeId, 0.0, 0.0});
+    if (parentIdx >= 0)
+      edges.append({parentIdx, myIdx});
+    double minX = 0.0, maxX = 0.0;
+    bool hasChild = false;
+    for (int childId : plan.nodes[nodeId].children) {
+      if (visited.contains(childId) || childId < 0 || childId >= plan.nodes.size())
+        continue;
+      const auto span = self(self, childId, myIdx, depth + 1);
+      if (!hasChild) {
+        minX = span.first;
+        maxX = span.second;
+        hasChild = true;
+      } else {
+        minX = qMin(minX, span.first);
+        maxX = qMax(maxX, span.second);
+      }
+    }
+    double centerX = 0.0;
+    if (!hasChild) {
+      centerX = margin + leafSlot++ * (nodeW + gapX) + nodeW * 0.5;
+      minX = centerX;
+      maxX = centerX;
+    } else {
+      centerX = (minX + maxX) * 0.5;
+    }
+    layoutNodes[myIdx].x = centerX - nodeW * 0.5;
+    layoutNodes[myIdx].y = margin + depth * (nodeH + gapY);
+    return {minX, maxX};
+  };
+  for (int rootId : roots)
+    dfs(dfs, rootId, -1, 0);
+
+  double totalW = nodeW + margin * 2.0;
+  double totalH = nodeH + margin * 2.0;
+  for (const auto &ln : layoutNodes) {
+    totalW = qMax(totalW, ln.x + nodeW + margin);
+    totalH = qMax(totalH, ln.y + nodeH + margin);
+  }
+  const int imgW = qBound(320, int(std::ceil(totalW)), 8192);
+  const int imgH = qBound(180, int(std::ceil(totalH)), 8192);
+  QImage image(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
+  image.fill(QColor(QStringLiteral("#f7fafd")));
+
+  QPainter painter(&image);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setRenderHint(QPainter::TextAntialiasing, true);
+  QFont baseFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+  baseFont.setPointSize(10);
+  QFont opFont = baseFont;
+  opFont.setBold(true);
+  QFont metaFont = baseFont;
+  metaFont.setPointSize(9);
+
+  painter.setPen(QPen(QColor(QStringLiteral("#8da6bf")), 1.5));
+  painter.setBrush(Qt::NoBrush);
+  for (const auto &edge : edges) {
+    const auto &p = layoutNodes[edge.first];
+    const auto &c = layoutNodes[edge.second];
+    const QPointF p1(p.x + nodeW * 0.5, p.y + nodeH);
+    const QPointF p2(c.x + nodeW * 0.5, c.y);
+    const double midY = (p1.y() + p2.y()) * 0.5;
+    QPainterPath path(p1);
+    path.cubicTo(QPointF(p1.x(), midY), QPointF(p2.x(), midY), p2);
+    painter.drawPath(path);
+  }
+
+  if (layoutNodes.isEmpty()) {
+    painter.setFont(opFont);
+    painter.setPen(QColor(QStringLiteral("#132a40")));
+    painter.drawText(QRectF(24, 24, imgW - 48, 40), Qt::AlignLeft | Qt::AlignVCenter,
+                     QStringLiteral("暂无可导出的执行计划算子"));
+  } else {
+    for (const auto &ln : layoutNodes) {
+      const auto &n = plan.nodes[ln.id];
+      const QRectF box(ln.x, ln.y, nodeW, nodeH);
+      painter.setPen(QPen(QColor(QStringLiteral("#bfd1e2")), 1.2));
+      painter.setBrush(QColor(QStringLiteral("#ffffff")));
+      painter.drawRoundedRect(box, 8.0, 8.0);
+
+      painter.setFont(opFont);
+      painter.setPen(QColor(QStringLiteral("#132a40")));
+      painter.drawText(QRectF(ln.x + 12.0, ln.y + 8.0, nodeW - 24.0, 20.0),
+                       Qt::AlignLeft | Qt::AlignVCenter, n.operation.left(34));
+
+      QString sub = n.object;
+      if (!n.index.isEmpty())
+        sub += (sub.isEmpty() ? QString() : QStringLiteral(" / ")) + n.index;
+      if (sub.isEmpty())
+        sub = n.alias;
+      painter.setFont(baseFont);
+      painter.setPen(QColor(QStringLiteral("#435c74")));
+      painter.drawText(QRectF(ln.x + 12.0, ln.y + 29.0, nodeW - 24.0, 18.0),
+                       Qt::AlignLeft | Qt::AlignVCenter, sub.left(40));
+
+      const QString metrics = QStringLiteral("行数: %1  成本: %2")
+          .arg(number(n.rows), number(n.totalCost));
+      painter.setFont(metaFont);
+      painter.setPen(QColor(QStringLiteral("#5f7489")));
+      painter.drawText(QRectF(ln.x + 12.0, ln.y + 49.0, nodeW - 24.0, 18.0),
+                       Qt::AlignLeft | Qt::AlignVCenter, metrics);
+    }
+  }
+  painter.end();
+
+  QByteArray pngBytes;
+  QBuffer buffer(&pngBytes);
+  buffer.open(QIODevice::WriteOnly);
+  if (!image.save(&buffer, "PNG") || pngBytes.isEmpty())
+    throw std::runtime_error("执行计划 PNG 渲染失败");
+  return pngBytes;
 }
 void EstimatedPlanView::showNode(int id) {
   selected_=id;details_->clear();if(id<0 || id>=plan_.nodes.size())return;

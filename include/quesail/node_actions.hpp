@@ -494,7 +494,17 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="column") return {A::ObjectProperties,A::CopyName};
     }
     if (driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) {
-        if (kind=="schema") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="schema") {
+            QVector<A> actions{A::NewQuery,A::ServerAccounts};
+            if (driver==DatabaseKind::Oscar)
+                actions << A::NewTable << A::ImportTable << A::ExportTable;
+            return actions << A::Refresh << A::CopyName;
+        }
+        if (kind=="tables") {
+            if (driver==DatabaseKind::Oscar)
+                return {A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
+            return {A::Refresh,A::CopyName};
+        }
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
             actions << A::AlterTable << A::DeleteRows << A::ImportTable;
@@ -1029,7 +1039,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         auto actions=nodeActions(n.kind,opened,driver);
     if (driver==DatabaseKind::PrestoSql && n.kind=="builtin" && !n.tableProperties.value("invocationSql").toString().isEmpty())
         actions.prepend(NodeAction::CallSource);
-        for (const auto action:{NodeAction::AlterTable,NodeAction::DeleteRows,NodeAction::ImportTable,
+        for (const auto action:{NodeAction::AlterTable,NodeAction::NewTable,NodeAction::DeleteRows,NodeAction::ImportTable,
                 NodeAction::NewSource,NodeAction::EditSource,NodeAction::DropSource,NodeAction::CompileObject,
                 NodeAction::EditMaterializedViewSettings,NodeAction::RefreshMaterializedView,NodeAction::DebugSource})
             actions.removeAll(action);

@@ -3,6 +3,7 @@
 #include "quesail/types.hpp"
 
 #include <QJsonObject>
+#include <QStringList>
 
 namespace quesail {
 
@@ -25,5 +26,9 @@ bool mqttTopicMatches(const QByteArray& filter,const QByteArray& topic);
 QByteArray mqttPacket(quint8 header,const QByteArray& body);
 QByteArray mqttField(const QByteArray&);
 MqttPublication parseMqttPublication(quint8 header,const QByteArray&);
+QStringList loadSavedMqttTopics(const QString &profileId);
+void saveMqttTopics(const QString &profileId, const QStringList &topics);
+bool addSavedMqttTopic(const QString &profileId, const QString &topicFilter);
+bool removeSavedMqttTopic(const QString &profileId, const QString &topicFilter);
 
 }

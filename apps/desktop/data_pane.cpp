@@ -1214,7 +1214,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
     layout->addWidget(filter);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);layout->addWidget(grid,1);
+    grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
     quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
@@ -1896,6 +1897,17 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
         menu.addSeparator();
         quesail::ui::addIconAction(menu, Icon::Erase, "清除排序", this, [&] { applyOrder({}); });
     }
+    const QString colOrderKey = grid->property("quesailColumnOrderKey").toString().trimmed();
+    if (!colOrderKey.isEmpty() && header->count() > 1) {
+        menu.addSeparator();
+        quesail::ui::addIconAction(menu, Icon::Check, QStringLiteral("保存当前列顺序"), this, [this, colOrderKey] {
+            quesail::ui::saveGridColumnOrder(*grid, colOrderKey);
+        });
+        auto* resetColAct = quesail::ui::addIconAction(menu, Icon::Undo, QStringLiteral("重置列顺序"), this, [this, colOrderKey] {
+            quesail::ui::resetGridColumnOrder(*grid, colOrderKey);
+        });
+        resetColAct->setEnabled(!quesail::ui::loadSavedGridColumnOrder(colOrderKey).isEmpty());
+    }
     menu.execAt(header->viewport()->mapToGlobal(pos), header);
 }
 
@@ -2242,6 +2254,18 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
     direction->setCurrentIndex(page.request.descending ? 1 : 0);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
     model->setPage(result);
+    {
+        QStringList currentCols;
+        currentCols.reserve(result.schema.columns.size());
+        for (const auto& col : result.schema.columns)
+            currentCols << col.name;
+        const QString colOrderKey = grid->property("quesailColumnOrderKey").toString().trimmed();
+        if (grid->property("quesailColumnOrderSignature").toStringList() != currentCols) {
+            grid->setProperty("quesailColumnOrderSignature", currentCols);
+            if (!colOrderKey.isEmpty())
+                quesail::ui::applySavedGridColumnOrder(*grid, colOrderKey);
+        }
+    }
     updateSortIndicator();
     summary->setText(QString("第 %1–%2 行%3")
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)

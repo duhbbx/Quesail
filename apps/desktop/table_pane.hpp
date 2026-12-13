@@ -19,6 +19,7 @@ class QToolButton;
 class QCheckBox;
 class QSpinBox;
 class QFrame;
+class QStandardItemModel;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
     quesail::DatabaseKind driver_;
@@ -124,6 +125,8 @@ private:
     int pendingOperation = 0;
     void updateSql();
     QWidget* fieldPage_;
+    QWidget* partitionsPage_ = nullptr;
+    QStandardItemModel* partitionsModel_ = nullptr;
     QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr, *inlineColumnComments_ = nullptr;
     void addItem(bool insertAtCurrent=false);
     void removeItem();

@@ -42,4 +42,8 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind, const QueryResult &,
                                   PlanParseLimits = {});
 QByteArray estimatedPlanJson(const EstimatedPlan &,
                              int maxBytes = 4 * 1024 * 1024);
+QByteArray estimatedPlanSvg(const EstimatedPlan &,
+                            int maxBytes = 4 * 1024 * 1024);
+QByteArray estimatedPlanHtml(const EstimatedPlan &,
+                             int maxBytes = 4 * 1024 * 1024);
 } // namespace quesail

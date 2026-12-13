@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
@@ -61,7 +62,9 @@ struct ImportRequest {
     bool emptyAsNull = true;
     bool useTransaction = true;
     bool stopOnError = true;
-    bool ignoreDuplicates = false;
+    ImportWizardDialog::ImportConflictMode conflictMode =
+        ImportWizardDialog::ImportConflictMode::FailOnConflict;
+    QStringList primaryKeyColumns;
     QVector<ImportColumnMapping> mappings;
 };
 
@@ -248,42 +251,138 @@ QVariant normalizeImportValue(QVariant value, bool emptyAsNull) {
 struct InsertStatementTemplate {
     QString prefix;
     QString suffix;
-    bool nativeConflictIgnore = true;
+    bool nativeConflictSupported = true;
+    QString unsupportedReason;
 };
+
+QStringList mappedPrimaryKeys(const quesail::TableDefinition &tableDef,
+                              const QVector<ImportColumnMapping> &mappings) {
+    QList<QPair<int, QString>> pks;
+    for (const auto &col : tableDef.columns) {
+        if (col.primaryKey <= 0)
+            continue;
+        const bool mapped = std::any_of(mappings.cbegin(), mappings.cend(), [&](const auto &m) {
+            return m.targetColumn.name.compare(col.name, Qt::CaseInsensitive) == 0;
+        });
+        if (mapped)
+            pks.append({col.primaryKey, col.name});
+    }
+    std::stable_sort(pks.begin(), pks.end(), [](const auto &a, const auto &b) {
+        return a.first < b.first;
+    });
+    QStringList names;
+    names.reserve(pks.size());
+    for (const auto &entry : pks)
+        names << entry.second;
+    return names;
+}
 
 InsertStatementTemplate makeInsertTemplate(quesail::DatabaseKind kind,
                                            const QString &qualifiedTable,
-                                           const QStringList &quotedColumns,
-                                           bool ignoreDuplicates) {
+                                           const QStringList &targetColumns,
+                                           ImportWizardDialog::ImportConflictMode conflictMode,
+                                           const QStringList &primaryKeyColumns) {
+    QStringList quotedColumns;
+    quotedColumns.reserve(targetColumns.size());
+    for (const QString &col : targetColumns)
+        quotedColumns << quesail::quoteIdentifier(col, kind);
+
     const QString colList = quotedColumns.join(QStringLiteral(", "));
     const QString standardPrefix = QStringLiteral("INSERT INTO ") + qualifiedTable +
                                    QStringLiteral(" (") + colList + QStringLiteral(") VALUES (");
-    if (!ignoreDuplicates)
-        return {standardPrefix, QStringLiteral(")"), true};
+    if (conflictMode == ImportWizardDialog::ImportConflictMode::FailOnConflict)
+        return {standardPrefix, QStringLiteral(")"), true, {}};
 
-    if (quesail::isMySqlFamily(kind) || quesail::isAnalyticalMySql(kind) ||
-        kind == quesail::DatabaseKind::TiDB || kind == quesail::DatabaseKind::OceanBase) {
+    const bool mysqlUpsertFamily = quesail::isMySqlFamily(kind) || quesail::isAnalyticalMySql(kind) ||
+        kind == quesail::DatabaseKind::TiDB || kind == quesail::DatabaseKind::OceanBase;
+    const bool pgUpsertFamily = kind == quesail::DatabaseKind::SQLite ||
+        quesail::usesRemoteSqliteDialect(kind) || quesail::usesPostgresResultValues(kind) ||
+        quesail::usesPostgresCompatibleSql(kind) || quesail::isDistributedPostgres(kind) ||
+        kind == quesail::DatabaseKind::DuckDb || kind == quesail::DatabaseKind::Hologres;
+
+    if (conflictMode == ImportWizardDialog::ImportConflictMode::IgnoreDuplicates) {
+        if (mysqlUpsertFamily) {
+            return {
+                QStringLiteral("INSERT IGNORE INTO ") + qualifiedTable +
+                    QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
+                QStringLiteral(")"),
+                true,
+                {}
+            };
+        }
+        if (kind == quesail::DatabaseKind::SQLite || quesail::usesRemoteSqliteDialect(kind)) {
+            return {
+                QStringLiteral("INSERT OR IGNORE INTO ") + qualifiedTable +
+                    QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
+                QStringLiteral(")"),
+                true,
+                {}
+            };
+        }
+        if (pgUpsertFamily)
+            return {standardPrefix, QStringLiteral(") ON CONFLICT DO NOTHING"), true, {}};
+        return {standardPrefix, QStringLiteral(")"), false,
+                QStringLiteral("-- 当前数据库方言暂不支持原生冲突忽略 INSERT，已回退为标准 INSERT INTO")};
+    }
+
+    if (primaryKeyColumns.isEmpty()) {
+        return {standardPrefix, QStringLiteral(")"), false,
+                QStringLiteral("-- 未检测到已映射的主键列，无法生成按主键更新 (Upsert) 语句")};
+    }
+
+    QSet<QString> pkSet;
+    for (const QString &pk : primaryKeyColumns)
+        pkSet.insert(pk.toLower());
+
+    QStringList quotedPks;
+    quotedPks.reserve(primaryKeyColumns.size());
+    for (const QString &pk : primaryKeyColumns)
+        quotedPks << quesail::quoteIdentifier(pk, kind);
+
+    QStringList updateTargets;
+    for (const QString &col : targetColumns) {
+        if (!pkSet.contains(col.toLower()))
+            updateTargets << quesail::quoteIdentifier(col, kind);
+    }
+
+    if (mysqlUpsertFamily) {
+        const QStringList &assignCols = updateTargets.isEmpty() ? QStringList{quotedPks.front()} : updateTargets;
+        QStringList assignments;
+        assignments.reserve(assignCols.size());
+        for (const QString &qCol : assignCols)
+            assignments << qCol + QStringLiteral(" = VALUES(") + qCol + QLatin1Char(')');
         return {
-            QStringLiteral("INSERT IGNORE INTO ") + qualifiedTable +
-                QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
-            QStringLiteral(")"),
-            true
+            standardPrefix,
+            QStringLiteral(") ON DUPLICATE KEY UPDATE ") + assignments.join(QStringLiteral(", ")),
+            true,
+            {}
         };
     }
-    if (kind == quesail::DatabaseKind::SQLite || quesail::usesRemoteSqliteDialect(kind)) {
+
+    if (pgUpsertFamily) {
+        if (updateTargets.isEmpty()) {
+            return {
+                standardPrefix,
+                QStringLiteral(") ON CONFLICT (") + quotedPks.join(QStringLiteral(", ")) + QStringLiteral(") DO NOTHING"),
+                true,
+                {}
+            };
+        }
+        QStringList assignments;
+        assignments.reserve(updateTargets.size());
+        for (const QString &qCol : updateTargets)
+            assignments << qCol + QStringLiteral(" = EXCLUDED.") + qCol;
         return {
-            QStringLiteral("INSERT OR IGNORE INTO ") + qualifiedTable +
-                QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
-            QStringLiteral(")"),
-            true
+            standardPrefix,
+            QStringLiteral(") ON CONFLICT (") + quotedPks.join(QStringLiteral(", ")) +
+                QStringLiteral(") DO UPDATE SET ") + assignments.join(QStringLiteral(", ")),
+            true,
+            {}
         };
     }
-    if (quesail::usesPostgresResultValues(kind) || quesail::usesPostgresCompatibleSql(kind) ||
-        quesail::isDistributedPostgres(kind) || kind == quesail::DatabaseKind::DuckDb ||
-        kind == quesail::DatabaseKind::Hologres) {
-        return {standardPrefix, QStringLiteral(") ON CONFLICT DO NOTHING"), true};
-    }
-    return {standardPrefix, QStringLiteral(")"), false};
+
+    return {standardPrefix, QStringLiteral(")"), false,
+            QStringLiteral("-- 当前数据库方言暂不支持按主键更新 (Upsert) INSERT，已回退为标准 INSERT INTO")};
 }
 
 QString cellSummary(const QVariant &v) {
@@ -640,7 +739,14 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     ignoreDuplicates_ = new quesail::ui::CheckBox(QStringLiteral("冲突时忽略重复行"), sourceCard);
     ignoreDuplicates_->setObjectName(QStringLiteral("importIgnoreDuplicatesCheck"));
     ignoreDuplicates_->setChecked(false);
-    txRow->addWidget(ignoreDuplicates_);
+    ignoreDuplicates_->hide();
+    txRow->addWidget(new QLabel(QStringLiteral("冲突策略"), sourceCard));
+    conflictModeSelect_ = new quesail::ui::Select(sourceCard);
+    conflictModeSelect_->setObjectName(QStringLiteral("importConflictModeSelect"));
+    conflictModeSelect_->addItem(QStringLiteral("遇到重复报错"), static_cast<int>(ImportConflictMode::FailOnConflict));
+    conflictModeSelect_->addItem(QStringLiteral("忽略重复行"), static_cast<int>(ImportConflictMode::IgnoreDuplicates));
+    conflictModeSelect_->addItem(QStringLiteral("按主键更新 (Upsert)"), static_cast<int>(ImportConflictMode::UpsertByPrimaryKey));
+    txRow->addWidget(conflictModeSelect_);
     txRow->addStretch();
     summaryLabel_ = new QLabel(QStringLiteral("未加载文件"), sourceCard);
     summaryLabel_->setObjectName(QStringLiteral("muted"));
@@ -757,7 +863,23 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     connect(firstRowHeader_, &QCheckBox::toggled, this, [this](bool) { reloadPreview(); });
     connect(emptyAsNull_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
     connect(useTransaction_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
-    connect(ignoreDuplicates_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
+    connect(conflictModeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        const auto mode = static_cast<ImportConflictMode>(conflictModeSelect_->currentData().toInt());
+        {
+            const QSignalBlocker blocker(ignoreDuplicates_);
+            ignoreDuplicates_->setChecked(mode == ImportConflictMode::IgnoreDuplicates);
+        }
+        updateSqlPreview();
+    });
+    connect(ignoreDuplicates_, &QCheckBox::toggled, this, [this](bool checked) {
+        const int targetIdx = conflictModeSelect_->findData(
+            static_cast<int>(checked ? ImportConflictMode::IgnoreDuplicates : ImportConflictMode::FailOnConflict));
+        if (targetIdx >= 0 && conflictModeSelect_->currentIndex() != targetIdx) {
+            const QSignalBlocker blocker(conflictModeSelect_);
+            conflictModeSelect_->setCurrentIndex(targetIdx);
+        }
+        updateSqlPreview();
+    });
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
         if (tabs_->widget(index) == sqlPreviewPage_)
             updateSqlPreview();
@@ -1029,6 +1151,7 @@ void ImportWizardDialog::updateControls() {
     useTransaction_->setEnabled(!importing_);
     stopOnError_->setEnabled(!importing_);
     ignoreDuplicates_->setEnabled(!importing_);
+    conflictModeSelect_->setEnabled(!importing_);
     autoMapButton_->setEnabled(!importing_ && previewLoaded_);
     clearMapButton_->setEnabled(!importing_ && previewLoaded_);
     mappingView_->setEnabled(!importing_);
@@ -1052,6 +1175,22 @@ QString ImportWizardDialog::buildInsertPreviewSql(quesail::DatabaseKind kind,
                                                   bool useTransaction,
                                                   int maxRows,
                                                   bool ignoreDuplicates) {
+    return buildInsertPreviewSql(
+        kind, schema, table, targetColumns, sampleRows, emptyAsNull, useTransaction, maxRows,
+        ignoreDuplicates ? ImportConflictMode::IgnoreDuplicates : ImportConflictMode::FailOnConflict,
+        {});
+}
+
+QString ImportWizardDialog::buildInsertPreviewSql(quesail::DatabaseKind kind,
+                                                  const QString &schema,
+                                                  const QString &table,
+                                                  const QStringList &targetColumns,
+                                                  const QList<QStringList> &sampleRows,
+                                                  bool emptyAsNull,
+                                                  bool useTransaction,
+                                                  int maxRows,
+                                                  ImportConflictMode conflictMode,
+                                                  const QStringList &primaryKeyColumns) {
     const QString trimmedTable = table.trimmed();
     if (trimmedTable.isEmpty())
         return QStringLiteral("-- 目标表名为空，无法生成 SQL 预览\n");
@@ -1066,20 +1205,14 @@ QString ImportWizardDialog::buildInsertPreviewSql(quesail::DatabaseKind kind,
         : quesail::quoteIdentifier(trimmedSchema, kind) + QLatin1Char('.') +
               quesail::quoteIdentifier(trimmedTable, kind);
 
-    QStringList quotedColumns;
-    quotedColumns.reserve(targetColumns.size());
-    for (const QString &col : targetColumns)
-        quotedColumns << quesail::quoteIdentifier(col, kind);
-
     const InsertStatementTemplate insertTmpl =
-        makeInsertTemplate(kind, qualifiedTable, quotedColumns, ignoreDuplicates);
+        makeInsertTemplate(kind, qualifiedTable, targetColumns, conflictMode, primaryKeyColumns);
 
     const int rowCount = qMin(maxRows, int(sampleRows.size()));
     QStringList lines;
     lines.reserve(rowCount + 5);
-    if (ignoreDuplicates && !insertTmpl.nativeConflictIgnore) {
-        lines << QStringLiteral("-- 当前数据库方言暂不支持原生冲突忽略 INSERT，已回退为标准 INSERT INTO");
-    }
+    if (!insertTmpl.nativeConflictSupported && !insertTmpl.unsupportedReason.isEmpty())
+        lines << insertTmpl.unsupportedReason;
     if (sampleRows.size() > maxRows) {
         lines << QStringLiteral("-- 仅预览前 %1 行（共 %2 行样本数据）")
                      .arg(maxRows)
@@ -1143,6 +1276,8 @@ void ImportWizardDialog::updateSqlPreview() {
         const QString schema = tableNode_.schema.isEmpty() && quesail::isMySqlFamily(profile_.driver)
             ? tableNode_.database
             : tableNode_.schema;
+        const auto conflictMode = static_cast<ImportConflictMode>(conflictModeSelect_->currentData().toInt());
+        const QStringList pkCols = mappedPrimaryKeys(tableDef_, mappings);
         sql = buildInsertPreviewSql(
             profile_.driver,
             schema,
@@ -1152,7 +1287,8 @@ void ImportWizardDialog::updateSqlPreview() {
             emptyAsNull_->isChecked(),
             useTransaction_->isChecked(),
             kSqlPreviewMaxRows,
-            ignoreDuplicates_->isChecked());
+            conflictMode,
+            pkCols);
     }
 
     if (sqlPreviewEdit_->toPlainText() != sql)
@@ -1193,8 +1329,24 @@ void ImportWizardDialog::startImport() {
     req.emptyAsNull = emptyAsNull_->isChecked();
     req.useTransaction = useTransaction_->isChecked();
     req.stopOnError = stopOnError_->isChecked();
-    req.ignoreDuplicates = ignoreDuplicates_->isChecked();
+    req.conflictMode = static_cast<ImportConflictMode>(conflictModeSelect_->currentData().toInt());
+    req.primaryKeyColumns = mappedPrimaryKeys(tableDef_, mappings);
     req.mappings = mappings;
+    if (req.conflictMode == ImportConflictMode::UpsertByPrimaryKey) {
+        QStringList targetCols;
+        for (const auto &m : mappings)
+            targetCols << m.targetColumn.name;
+        const InsertStatementTemplate checkTmpl = makeInsertTemplate(
+            profile_.driver, QStringLiteral("tbl"), targetCols, req.conflictMode, req.primaryKeyColumns);
+        if (!checkTmpl.nativeConflictSupported) {
+            quesail::ui::MessageDialog::warning(
+                this, QStringLiteral("无法按主键更新"),
+                req.primaryKeyColumns.isEmpty()
+                    ? QStringLiteral("请确保目标表包含主键且已映射至少一个主键字段。")
+                    : QStringLiteral("当前数据库方言暂不支持导入向导按主键更新 (Upsert)。"));
+            return;
+        }
+    }
 
     importing_ = true;
     importedRows_ = 0;
@@ -1236,12 +1388,12 @@ void ImportWizardDialog::startImport() {
             auto db = quesail::connectDatabase(targetProfile);
 
             const QString tableSql = quesail::tableQualifiedName(req.profile, req.tableNode);
-            QStringList colSql;
-            colSql.reserve(req.mappings.size());
+            QStringList targetCols;
+            targetCols.reserve(req.mappings.size());
             for (const auto &m : req.mappings)
-                colSql << quesail::quoteIdentifier(m.targetColumn.name, req.profile.driver);
+                targetCols << m.targetColumn.name;
             const InsertStatementTemplate insertTmpl =
-                makeInsertTemplate(req.profile.driver, tableSql, colSql, req.ignoreDuplicates);
+                makeInsertTemplate(req.profile.driver, tableSql, targetCols, req.conflictMode, req.primaryKeyColumns);
 
             bool useFallbackLiterals = false;
             auto executeRow = [&](const QVector<QVariant> &rawRow) {

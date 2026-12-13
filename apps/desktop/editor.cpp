@@ -1247,6 +1247,29 @@ void SqlEditor::inputMethodEvent(QInputMethodEvent *event) {
   QPlainTextEdit::inputMethodEvent(event);
   requestCompletionForText(committed);
 }
+
+bool SqlEditor::shouldAutoTriggerCompletionOnSpace(const QString &inserted,
+                                                   const QString &blockText,
+                                                   int columnInBlock) {
+  if (inserted != QLatin1String(" ") || columnInBlock < 2 || columnInBlock > blockText.size())
+    return false;
+  const int end = columnInBlock - 1;
+  if (blockText.at(end - 1).isSpace())
+    return false;
+  int start = end;
+  while (start > 0) {
+    const QChar ch = blockText.at(start - 1);
+    if (ch.isLetterOrNumber() || ch == QLatin1Char('_'))
+      --start;
+    else
+      break;
+  }
+  const int tokenLen = end - start;
+  if (tokenLen == 1 && blockText.at(start).isLetter())
+    return false;
+  return true;
+}
+
 void SqlEditor::requestCompletionForText(const QString &inserted) {
   if (largeDocument_ || !completionEnabled_ || isReadOnly() || inserted.isEmpty() ||
       document()->characterCount() > sqlSelectionLimit + 1)
@@ -1262,8 +1285,8 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
   auto cursor = textCursor();
   cursor.select(QTextCursor::WordUnderCursor);
   const auto word = cursor.selectedText();
-  const auto spaceAfterToken = inserted == " " && caret.positionInBlock() >= 2 &&
-      !caret.block().text().at(caret.positionInBlock() - 2).isSpace();
+  const auto spaceAfterToken = shouldAutoTriggerCompletionOnSpace(
+      inserted, caret.block().text(), caret.positionInBlock());
   if (inserted == "." || inserted == "%" || inserted == "{" || inserted == ":" ||
       (word.size() >= completionPrefix_ &&
        (inserted.back().isLetterOrNumber() || inserted.back() == '_' ||

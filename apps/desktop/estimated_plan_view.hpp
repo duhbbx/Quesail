@@ -21,6 +21,7 @@ public:
   explicit EstimatedPlanView(QWidget *parent = nullptr);
   void setPlan(const quesail::EstimatedPlan &);
   void setExportContext(quesail::ui::ExportContext context) { exportContext_ = std::move(context); }
+  static QByteArray renderPlanPng(const quesail::EstimatedPlan &plan);
   static PlanNodeSeverity classifyPlanNode(const quesail::EstimatedPlanNode &node, double maxCost = 0.0);
   static QColor severityForeground(PlanNodeSeverity severity, bool dark);
   static QColor severityBackground(PlanNodeSeverity severity, bool dark);

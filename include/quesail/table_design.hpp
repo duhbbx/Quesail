@@ -29,10 +29,25 @@ struct TableObject {
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };
+struct TablePartitionInfo {
+    QString name;
+    QString partitioningType;
+    QString subpartitioningType;
+    QString highValue;
+    QString tablespace;
+    qint64 numRows = -1;
+    int position = 0;
+    bool operator==(const TablePartitionInfo& p) const {
+        return std::tie(name, partitioningType, subpartitioningType, highValue, tablespace, numRows, position) ==
+               std::tie(p.name, p.partitioningType, p.subpartitioningType, p.highValue, p.tablespace, p.numRows, p.position);
+    }
+    bool operator!=(const TablePartitionInfo& p) const { return !(*this == p); }
+};
 struct TableDefinition {
     CatalogNode node;
     QVector<TableColumn> columns;
     QVector<TableObject> objects;
+    QVector<TablePartitionInfo> partitions;
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
@@ -91,6 +106,10 @@ QString applyDamengVarcharUnitPreference(const QString &columnType, const QStrin
 bool isValidOracleRowId(const QString &rowId);
 QString oracleIndexMetadataSql(const QString &ownerLiteral, const QString &tableLiteral,
                                bool includeVisibility = true);
+QString oceanBaseOraclePartitionMetadataSql(const QString &ownerLiteral,
+                                            const QString &tableLiteral);
+void readOraclePartitionDetails(Database &db, const ConnectionProfile &profile,
+                                TableDefinition &definition, const Cancellation &cancel);
 void parseIndexDefinition(TableObject &object, const QString &ddl, DatabaseKind kind);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

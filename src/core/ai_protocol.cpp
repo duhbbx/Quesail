@@ -79,6 +79,8 @@ QJsonObject responsesBody(const AiModelRequest &model, const QJsonArray &message
     }
     if (!model.reasoning.isEmpty())
         body.insert("reasoning", QJsonObject{{"effort", model.reasoning}});
+    if (!model.promptCacheKey.trimmed().isEmpty())
+        body.insert("prompt_cache_key", model.promptCacheKey.trimmed());
     if (const auto limit = aiEffectiveOutputTokens(model); limit > 0)
         body.insert("max_output_tokens", limit);
     if (const auto temp = effectiveTemperature(model, aiMaxTemperature))

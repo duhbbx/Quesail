@@ -43,6 +43,7 @@ class MqttDatabase final : public Database {
     QSslSocket socket_;
     const int readMs_;
     const bool readOnly_;
+    const QString profileId_;
 
     struct Packet {
         quint8 header=0;
@@ -195,7 +196,9 @@ class MqttDatabase final : public Database {
 
 public:
     explicit MqttDatabase(const ConnectionProfile &profile)
-        : readMs_(1000 * qBound(1,profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 15,600)),readOnly_(profile.readOnly) {
+        : readMs_(1000 * qBound(1,profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 15,600)),
+          readOnly_(profile.readOnly),
+          profileId_(profile.id) {
         const auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
         const int port = profile.transportPort ? profile.transportPort : profile.port;
         const int connectMs = 1000 * profile.advanced.connectTimeout;
@@ -288,13 +291,27 @@ public:
             result.error=found.error;
             result.cancelled=found.cancelled;
             result.truncated=found.truncated || found.cellTruncated;
+            QSet<QString> seen;
             for (const auto& row:found.rows) {
                 if (found.cellTruncated) break;
                 auto node=parent;
                 node.kind="mqttTopic";
                 node.name=node.object=row.value(0).toString();
                 node.expandable=false;
+                if (!node.object.isEmpty())
+                    seen.insert(node.object);
                 result.nodes<<node;
+            }
+            for (const QString &saved : loadSavedMqttTopics(profileId_)) {
+                if (seen.contains(saved))
+                    continue;
+                seen.insert(saved);
+                auto node = parent;
+                node.kind = QStringLiteral("mqttTopic");
+                node.name = node.object = saved;
+                node.detail = QStringLiteral("已保存订阅");
+                node.expandable = false;
+                result.nodes << node;
             }
         }
         return result;

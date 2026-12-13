@@ -13,6 +13,11 @@ void configureResultGrid(ObjectGrid*, std::function<void(QMenu&, const QModelInd
 void retainResultColumnVisibility(QTableView&);
 void editResultColumns(QTableView&);
 void jumpToResultColumn(QTableView&);
+QStringList currentGridColumnOrder(const QTableView&);
+QStringList loadSavedGridColumnOrder(const QString& tableKey);
+bool applySavedGridColumnOrder(QTableView&, const QString& tableKey);
+void saveGridColumnOrder(const QTableView&, const QString& tableKey);
+void resetGridColumnOrder(QTableView&, const QString& tableKey);
 void showColumnValueFrequencyDialog(QTableView* grid, int column,
                                     const std::function<void(const QString&, bool)>& onFilter = {});
 // Throws before expanding very large selections; does not touch the clipboard.

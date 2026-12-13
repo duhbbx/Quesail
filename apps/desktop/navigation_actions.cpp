@@ -24,12 +24,15 @@
 #include "redis_browser_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
+#include "message_dialog.hpp"
 #include "quesail/rabbitmq_commands.hpp"
 #include "quesail/artemis_commands.hpp"
 #include "quesail/service_bus_commands.hpp"
+#include "quesail/mqtt_commands.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1479,6 +1482,29 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Query,"订阅消息",{{"operation","subscribe"},{"filter",filter},{"seconds",5}});
       draft(Icon::Export,"发布消息",{{"operation","publish"},{"topic",node.kind=="mqttTopic"?node.object:QString{}},
             {"confirm",""},{"body",""},{"retain",false}},true);
+      commands->addSeparator();
+      addIconAction(*commands, Icon::Add, QStringLiteral("添加持久订阅 Topic"), this, [this, id, item] {
+        bool ok = false;
+        const QString filter = QInputDialog::getText(
+            this, QStringLiteral("添加持久订阅 Topic"),
+            QStringLiteral("Topic Filter（支持 + 和 #）："),
+            QLineEdit::Normal, {}, &ok).trimmed();
+        if (!ok)
+          return;
+        if (!quesail::addSavedMqttTopic(id, filter)) {
+          quesail::ui::MessageDialog::warning(this, QStringLiteral("Topic 无效"),
+              QStringLiteral("请输入有效的 MQTT Topic Filter（不支持共享订阅前缀）。"));
+          return;
+        }
+        navigation_->expandCatalog(item, true);
+      });
+      if (node.kind == "mqttTopic" && quesail::loadSavedMqttTopics(id).contains(node.object)) {
+        addIconAction(*commands, Icon::Remove, QStringLiteral("移除已保存订阅"), this, [this, id, item, node] {
+          quesail::removeSavedMqttTopic(id, node.object);
+          if (auto *topicsNode = item ? item->parent() : nullptr)
+            navigation_->expandCatalog(topicsNode, true);
+        });
+      }
       added=commands->menuAction();
       added->setObjectName("contextMqttCommands");
       break;

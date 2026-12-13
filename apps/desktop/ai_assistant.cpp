@@ -4451,6 +4451,8 @@ void AiAssistant::send() {
 
     auto model = aiModelRequest(profile, secrets);
     model.stream = true;
+    if (!sessionId_.isEmpty())
+        model.promptCacheKey = QStringLiteral("quesail-") + sessionId_;
     if (chatPreferences_.maxRetries)
         model.maxRetries = *chatPreferences_.maxRetries;
     if (withTools) {

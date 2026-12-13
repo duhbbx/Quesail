@@ -20,6 +20,7 @@
 #include <QPlainTextEdit>
 #include <QSet>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QTableView>
@@ -509,6 +510,87 @@ void retainResultColumnVisibility(QTableView& grid) {
 void editResultColumns(QTableView& grid) { chooseColumns(grid, true); }
 void jumpToResultColumn(QTableView& grid) { chooseColumns(grid, false); }
 
+QStringList currentGridColumnOrder(const QTableView& grid) {
+    auto* model = grid.model();
+    auto* header = grid.horizontalHeader();
+    if (!model || !header || header->count() <= 0)
+        return {};
+    QStringList names;
+    names.reserve(header->count());
+    for (int visual = 0; visual < header->count(); ++visual) {
+        const int logical = header->logicalIndex(visual);
+        if (logical < 0 || logical >= model->columnCount())
+            continue;
+        QString colName = model->headerData(logical, Qt::Horizontal, Qt::UserRole).toString().trimmed();
+        if (colName.isEmpty())
+            colName = model->headerData(logical, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
+        names << colName;
+    }
+    return names;
+}
+
+QStringList loadSavedGridColumnOrder(const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QSettings settings;
+    return settings.value(QStringLiteral("grid/columnOrder/") + trimmed).toStringList();
+}
+
+bool applySavedGridColumnOrder(QTableView& grid, const QString& tableKey) {
+    const QStringList saved = loadSavedGridColumnOrder(tableKey);
+    auto* model = grid.model();
+    auto* header = grid.horizontalHeader();
+    if (saved.isEmpty() || !model || !header || model->columnCount() <= 1)
+        return false;
+    QHash<QString, int> logicalByName;
+    for (int col = 0; col < model->columnCount(); ++col) {
+        QString name = model->headerData(col, Qt::Horizontal, Qt::UserRole).toString().trimmed();
+        if (name.isEmpty())
+            name = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
+        if (!name.isEmpty() && !logicalByName.contains(name))
+            logicalByName.insert(name, col);
+    }
+    int targetVisual = 0;
+    for (const QString& name : saved) {
+        const auto it = logicalByName.constFind(name);
+        if (it == logicalByName.cend())
+            continue;
+        const int logical = it.value();
+        const int currentVisual = header->visualIndex(logical);
+        if (currentVisual >= 0 && currentVisual != targetVisual)
+            header->moveSection(currentVisual, targetVisual);
+        ++targetVisual;
+    }
+    return targetVisual > 0;
+}
+
+void saveGridColumnOrder(const QTableView& grid, const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const QStringList order = currentGridColumnOrder(grid);
+    if (order.isEmpty())
+        return;
+    QSettings settings;
+    settings.setValue(QStringLiteral("grid/columnOrder/") + trimmed, order);
+}
+
+void resetGridColumnOrder(QTableView& grid, const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (!trimmed.isEmpty()) {
+        QSettings settings;
+        settings.remove(QStringLiteral("grid/columnOrder/") + trimmed);
+    }
+    if (auto* header = grid.horizontalHeader()) {
+        for (int logical = 0; logical < header->count(); ++logical) {
+            const int currentVisual = header->visualIndex(logical);
+            if (currentVisual >= 0 && currentVisual != logical)
+                header->moveSection(currentVisual, logical);
+        }
+    }
+}
+
 QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
     const auto snapshot = extractSelection(grid, valueRole);
     if (snapshot.columns.isEmpty() || snapshot.rows.isEmpty())
@@ -680,6 +762,17 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);
+        }
+        const QString colOrderKey = grid->property("quesailColumnOrderKey").toString().trimmed();
+        if (!colOrderKey.isEmpty() && grid->horizontalHeader() && grid->horizontalHeader()->count() > 1) {
+            menu.addSeparator();
+            addIconAction(menu, Icon::Check, QStringLiteral("保存当前列顺序"), grid, [grid, colOrderKey] {
+                saveGridColumnOrder(*grid, colOrderKey);
+            });
+            auto* resetColAct = addIconAction(menu, Icon::Undo, QStringLiteral("重置列顺序"), grid, [grid, colOrderKey] {
+                resetGridColumnOrder(*grid, colOrderKey);
+            });
+            resetColAct->setEnabled(!loadSavedGridColumnOrder(colOrderKey).isEmpty());
         }
         if (appendActions) appendActions(menu,index);
         if (!menu.isEmpty()) menu.execAt(grid->viewport()->mapToGlobal(point),grid);

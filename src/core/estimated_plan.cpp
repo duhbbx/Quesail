@@ -940,4 +940,213 @@ QByteArray estimatedPlanJson(const EstimatedPlan &plan, int maxBytes) {
     throw std::runtime_error("执行计划报告超过导出字节限额");
   return bytes;
 }
+
+namespace {
+struct PlanLayoutNode {
+  int id = -1;
+  int parentId = -1;
+  int depth = 0;
+  int slot = 0;
+  double x = 0;
+  double y = 0;
+};
+
+struct PlanTreeLayout {
+  QVector<PlanLayoutNode> nodes;
+  QVector<QPair<int, int>> edges;
+  double width = 640.0;
+  double height = 280.0;
+};
+
+constexpr double kPlanNodeWidth = 228.0;
+constexpr double kPlanNodeHeight = 76.0;
+constexpr double kPlanGapX = 28.0;
+constexpr double kPlanGapY = 48.0;
+constexpr double kPlanMargin = 24.0;
+
+PlanTreeLayout computeEstimatedPlanLayout(const EstimatedPlan &plan) {
+  PlanTreeLayout layout;
+  QHash<int, int> nodeToLayoutIndex;
+  QVector<int> roots = plan.roots;
+  if (roots.isEmpty() && !plan.nodes.isEmpty())
+    roots.append(0);
+
+  QSet<int> visited;
+  int nextLeafSlot = 0;
+  auto dfs = [&](auto &self, int nodeId, int parentIdx, int depth) -> std::pair<double, double> {
+    if (nodeId < 0 || nodeId >= plan.nodes.size() || depth > 128 || visited.size() >= 1000 ||
+        visited.contains(nodeId))
+      return {0.0, 0.0};
+    visited.insert(nodeId);
+    const int myIdx = layout.nodes.size();
+    nodeToLayoutIndex.insert(nodeId, myIdx);
+    layout.nodes.append({nodeId, parentIdx, depth, 0, 0.0, 0.0});
+    if (parentIdx >= 0)
+      layout.edges.append({parentIdx, myIdx});
+
+    const auto &children = plan.nodes[nodeId].children;
+    double minX = 0.0;
+    double maxX = 0.0;
+    bool hasChild = false;
+    for (int childId : children) {
+      if (visited.contains(childId) || childId < 0 || childId >= plan.nodes.size())
+        continue;
+      const auto span = self(self, childId, myIdx, depth + 1);
+      if (!hasChild) {
+        minX = span.first;
+        maxX = span.second;
+        hasChild = true;
+      } else {
+        minX = qMin(minX, span.first);
+        maxX = qMax(maxX, span.second);
+      }
+    }
+
+    double centerX = 0.0;
+    if (!hasChild) {
+      const int slot = nextLeafSlot++;
+      centerX = kPlanMargin + slot * (kPlanNodeWidth + kPlanGapX) + kPlanNodeWidth * 0.5;
+      minX = centerX;
+      maxX = centerX;
+    } else {
+      centerX = (minX + maxX) * 0.5;
+    }
+    layout.nodes[myIdx].x = centerX - kPlanNodeWidth * 0.5;
+    layout.nodes[myIdx].y = kPlanMargin + depth * (kPlanNodeHeight + kPlanGapY);
+    return {minX, maxX};
+  };
+
+  for (int rootId : roots)
+    dfs(dfs, rootId, -1, 0);
+
+  double rightMost = kPlanNodeWidth + kPlanMargin * 2.0;
+  double bottomMost = kPlanNodeHeight + kPlanMargin * 2.0;
+  for (const auto &ln : layout.nodes) {
+    rightMost = qMax(rightMost, ln.x + kPlanNodeWidth + kPlanMargin);
+    bottomMost = qMax(bottomMost, ln.y + kPlanNodeHeight + kPlanMargin);
+  }
+  layout.width = rightMost;
+  layout.height = bottomMost;
+  return layout;
+}
+
+QString formatPlanMetric(const std::optional<double> &value) {
+  return value ? QString::number(*value, 'g', 8) : QStringLiteral("—");
+}
+
+QString planNodeSubtitle(const EstimatedPlanNode &n) {
+  QString sub = n.object;
+  if (!n.index.isEmpty())
+    sub += (sub.isEmpty() ? QString() : QStringLiteral(" / ")) + n.index;
+  if (sub.isEmpty())
+    sub = n.alias;
+  return sub.left(48);
+}
+} // namespace
+
+QByteArray estimatedPlanSvg(const EstimatedPlan &plan, int maxBytes) {
+  const auto layout = computeEstimatedPlanLayout(plan);
+  QString svg;
+  svg.reserve(4096);
+  svg += QStringLiteral(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%1\" height=\"%2\" viewBox=\"0 0 %1 %2\">\n"
+      "<defs><style>"
+      "text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}"
+      ".op{font-size:12px;font-weight:600;fill:#132a40;}"
+      ".obj{font-size:11px;fill:#435c74;}"
+      ".meta{font-size:10px;fill:#5f7489;}"
+      "</style></defs>\n"
+      "<rect x=\"0\" y=\"0\" width=\"%1\" height=\"%2\" fill=\"#f7fafd\"/>\n")
+      .arg(QString::number(layout.width, 'f', 0), QString::number(layout.height, 'f', 0));
+
+  for (const auto &edge : layout.edges) {
+    const auto &p = layout.nodes[edge.first];
+    const auto &c = layout.nodes[edge.second];
+    const double x1 = p.x + kPlanNodeWidth * 0.5;
+    const double y1 = p.y + kPlanNodeHeight;
+    const double x2 = c.x + kPlanNodeWidth * 0.5;
+    const double y2 = c.y;
+    const double midY = (y1 + y2) * 0.5;
+    svg += QStringLiteral(
+        "<path d=\"M %1 %2 C %1 %3, %4 %3, %4 %5\" fill=\"none\" stroke=\"#8da6bf\" stroke-width=\"1.5\"/>\n")
+        .arg(x1, 0, 'f', 1)
+        .arg(y1, 0, 'f', 1)
+        .arg(midY, 0, 'f', 1)
+        .arg(x2, 0, 'f', 1)
+        .arg(y2, 0, 'f', 1);
+  }
+
+  if (layout.nodes.isEmpty()) {
+    svg += QStringLiteral(
+        "<text x=\"24\" y=\"48\" class=\"op\">暂无可导出的执行计划算子</text>\n");
+  } else {
+    for (const auto &ln : layout.nodes) {
+      const auto &n = plan.nodes[ln.id];
+      const QString op = n.operation.left(34).toHtmlEscaped();
+      const QString sub = planNodeSubtitle(n).toHtmlEscaped();
+      const QString metrics = QStringLiteral("行数: %1  成本: %2")
+          .arg(formatPlanMetric(n.rows), formatPlanMetric(n.totalCost))
+          .toHtmlEscaped();
+      svg += QStringLiteral(
+          "<rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" rx=\"8\" fill=\"#ffffff\" stroke=\"#bfd1e2\" stroke-width=\"1.2\"/>\n"
+          "<text x=\"%5\" y=\"%6\" class=\"op\">%7</text>\n"
+          "<text x=\"%5\" y=\"%8\" class=\"obj\">%9</text>\n"
+          "<text x=\"%5\" y=\"%10\" class=\"meta\">%11</text>\n")
+          .arg(ln.x, 0, 'f', 1)
+          .arg(ln.y, 0, 'f', 1)
+          .arg(kPlanNodeWidth, 0, 'f', 0)
+          .arg(kPlanNodeHeight, 0, 'f', 0)
+          .arg(ln.x + 12.0, 0, 'f', 1)
+          .arg(ln.y + 23.0, 0, 'f', 1)
+          .arg(op)
+          .arg(ln.y + 43.0, 0, 'f', 1)
+          .arg(sub)
+          .arg(ln.y + 61.0, 0, 'f', 1)
+          .arg(metrics);
+    }
+  }
+  svg += QStringLiteral("</svg>\n");
+  const QByteArray bytes = svg.toUtf8();
+  if (bytes.size() > maxBytes)
+    throw std::runtime_error("执行计划 SVG 超过导出字节限额");
+  return bytes;
+}
+
+QByteArray estimatedPlanHtml(const EstimatedPlan &plan, int maxBytes) {
+  const QByteArray svgBytes = estimatedPlanSvg(plan, qMax(64 * 1024, maxBytes / 2));
+  QString html;
+  html.reserve(svgBytes.size() + 4096);
+  html += QStringLiteral(
+      "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\"/>\n"
+      "<title>执行计划报告</title>\n<style>"
+      "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;color:#172b3e;background:#f8fafc;}"
+      "h1{font-size:18px;margin:0 0 8px 0;}.meta{color:#4b6278;font-size:13px;margin-bottom:16px;}"
+      ".diagram{overflow:auto;border:1px solid #d5e1ed;border-radius:8px;background:#fff;padding:12px;margin-bottom:20px;}"
+      "table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;}"
+      "th,td{border:1px solid #dce6f0;padding:6px 10px;text-align:left;}th{background:#eef4fa;}"
+      "</style>\n</head>\n<body>\n<h1>数据库估计执行计划</h1>\n<div class=\"meta\">%1 · %2 个算子 · %3</div>\n"
+      "<div class=\"diagram\">%4</div>\n"
+      "<table><thead><tr><th>#</th><th>算子</th><th>对象 / 索引</th><th>估计行数</th><th>总成本</th><th>估计时间(μs)</th></tr></thead><tbody>\n")
+      .arg(databaseKindName(plan.driver).toHtmlEscaped())
+      .arg(plan.nodes.size())
+      .arg((plan.format.isEmpty() ? QStringLiteral("plan") : plan.format).toHtmlEscaped())
+      .arg(QString::fromUtf8(svgBytes));
+
+  for (int i = 0; i < plan.nodes.size() && i < 1000; ++i) {
+    const auto &n = plan.nodes[i];
+    html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>\n")
+        .arg(i)
+        .arg(n.operation.toHtmlEscaped())
+        .arg(planNodeSubtitle(n).toHtmlEscaped())
+        .arg(formatPlanMetric(n.rows).toHtmlEscaped())
+        .arg(formatPlanMetric(n.totalCost).toHtmlEscaped())
+        .arg(formatPlanMetric(n.estimatedTimeUs).toHtmlEscaped());
+  }
+  html += QStringLiteral("</tbody></table>\n</body>\n</html>\n");
+  const QByteArray bytes = html.toUtf8();
+  if (bytes.size() > maxBytes)
+    throw std::runtime_error("执行计划 HTML 超过导出字节限额");
+  return bytes;
+}
 } // namespace quesail
