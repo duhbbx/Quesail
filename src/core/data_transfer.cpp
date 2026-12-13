@@ -778,6 +778,7 @@ TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp
                                                bool *defChangedOut = nullptr) {
     TableDefinition def = tp.targetDefinition;
     QHash<QString, QString> renamedCols;
+    QHash<QString, QString> renamedIndexColumns;
     bool changed = false;
 
     for (int i = 0; i < def.columns.size(); ++i) {
@@ -793,6 +794,7 @@ TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp
             }
             if (col.name != effName) {
                 renamedCols.insert(col.name.toCaseFolded(), effName);
+                renamedIndexColumns.insert(col.name.toCaseFolded(), effName);
                 col.name = effName;
                 changed = true;
             }
@@ -805,25 +807,21 @@ TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp
 
     if (!renamedCols.isEmpty()) {
         for (auto &tobj : def.objects) {
-            bool objColsChanged = false;
+            if (tobj.kind == TableObjectKind::Index && tobj.migrationIssue.isEmpty()) {
+                if (auto keys = parseIndexKeysToIr(tobj, targetKind); keys && !renamedIndexColumns.isEmpty()) {
+                    tobj.columns.clear();
+                    for (auto &key : *keys) {
+                        key.column = renamedIndexColumns.value(key.column.toCaseFolded(), key.column);
+                        tobj.columns.append(key.column);
+                    }
+                    tobj.expression = renderIndexKeysFromIr(*keys, targetKind);
+                }
+                continue;
+            }
             for (QString &c : tobj.columns) {
                 const auto it = renamedCols.constFind(c.toCaseFolded());
-                if (it != renamedCols.constEnd() && c != it.value()) {
+                if (it != renamedCols.constEnd())
                     c = it.value();
-                    objColsChanged = true;
-                }
-            }
-            if (objColsChanged && tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
-                bool simpleList = tobj.expression.trimmed().isEmpty();
-                if (!simpleList) {
-                    try {
-                        simpleList = (parseIdentifierList(tobj.expression, targetKind).size() == tobj.columns.size());
-                    } catch (const std::exception &) {
-                        simpleList = false;
-                    }
-                }
-                if (simpleList)
-                    tobj.expression = formatIdentifierList(tobj.columns, targetKind);
             }
         }
     }
@@ -1410,8 +1408,23 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
             if (obj.kind != TableObjectKind::Trigger)
                 obj.sql.clear();
             if (obj.kind == TableObjectKind::Index) {
-                if (!sameDialect)
+                if (!sameDialect) {
                     obj.tablespace.clear();
+                    if (!obj.constraint) {
+                        const auto keys = parseIndexKeysToIr(obj, source.driver);
+                        obj.migrationIssue = unsupportedIndexMigration(obj, keys, dstDef.columns);
+                        if (keys && obj.migrationIssue.isEmpty()) {
+                            obj.expression = renderIndexKeysFromIr(*keys, target.driver);
+                            obj.columns.clear();
+                            for (const auto &key : *keys)
+                                obj.columns.append(key.column);
+                            obj.method.clear();
+                        } else {
+                            plan.warnings << QStringLiteral("表 %1 的索引 %2 需人工转换：%3")
+                                                 .arg(srcDef.node.object, obj.name, obj.migrationIssue);
+                        }
+                    }
+                }
                 if (obj.expression.trimmed().isEmpty() && !obj.columns.isEmpty())
                     obj.expression = formatIdentifierList(obj.columns, target.driver);
             }

@@ -2107,6 +2107,82 @@ static LanguageOptions conversionTargetLanguage(const ConversionOptions &options
   return language;
 }
 
+// A count of non-NULL values whose result must have the signed 64-bit domain.
+struct WideCountIR {
+  ExprId operand;
+  bool allRows;
+  bool distinct;
+};
+
+static std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
+                                               const ModelStatement &query,
+                                               const ModelExpression &call) {
+  if (program.sourceDialect != Dialect::SQLServer || call.routineResolved ||
+      call.name.size() != 1 || call.operands.size() != 1)
+    return std::nullopt;
+  const auto builtin = builtinOperator(program.sourceProfile(), call.name, call.nameQuoted, 1);
+  if (!builtin || builtin->name != "COUNT_BIG") return std::nullopt;
+  const auto operand = call.operands.front();
+  return WideCountIR{operand, query.expressions.at(operand).kind == ExprKind::Star, call.distinct};
+}
+
+static bool renderWideCount(const WideCountIR &count, DialectProfile target, const ModelStatement &query,
+                            ModelExpression &result, std::vector<ModelExpression> &appended,
+                            std::size_t nodeLimit, bool windowed) {
+  if (target == DialectProfile{Dialect::PostgreSQL}) {
+    // PostgreSQL's native COUNT has the required return domain. DISTINCT still
+    // needs a separate proof of equivalent equality semantics.
+    if (count.distinct) return false;
+    result.name = {"COUNT"};
+    result.nameQuoted = {false};
+    return true;
+  }
+  if (target.extension != SqlExtension::Dameng || count.distinct || windowed ||
+      query.expressions.size() + appended.size() + (count.allRows ? 5 : 7) > nodeLimit)
+    return false;
+  const auto origin = result.origin;
+  const auto append = [&](ExprKind kind, std::string value, std::vector<ExprId> operands) {
+    const auto id = static_cast<ExprId>(query.expressions.size() + appended.size());
+    ModelExpression expression;
+    expression.kind = kind;
+    expression.origin = origin;
+    expression.value = std::move(value);
+    expression.operands = std::move(operands);
+    appended.push_back(std::move(expression));
+    return id;
+  };
+  const auto setCastType = [](ModelExpression &expression, std::string name,
+                              std::vector<TypeArgument> arguments) {
+    BasicTypeSpec<std::vector<std::string>> type;
+    type.name = {std::move(name)};
+    type.arguments = std::move(arguments);
+    expression.name = type.name;
+    expression.nameQuoted = {false};
+    expression.castType = std::make_shared<const decltype(type)>(std::move(type));
+  };
+
+  // Dameng COUNT's width is session-dependent. Accumulate decimal indicators
+  // and narrow once at the end, preserving zero for an empty input group.
+  const auto zero = append(ExprKind::Number, "0", {});
+  auto indicator = append(ExprKind::Number, "1", {});
+  if (!count.allRows) {
+    const auto isNull = append(ExprKind::IsNull, "IS NULL", {count.operand});
+    indicator = append(ExprKind::Case, "searched", {isNull, zero, indicator});
+  }
+  const auto wide = append(ExprKind::Cast, {}, {indicator});
+  setCastType(appended.back(), "DECIMAL", {{TokenKind::Number, "38"}, {TokenKind::Number, "0"}});
+  const auto sum = append(ExprKind::Call, {}, {wide});
+  appended.back().name = {"SUM"};
+  const auto coalesce = append(ExprKind::Call, {}, {sum, zero});
+  appended.back().name = {"COALESCE"};
+  result = ModelExpression{};
+  result.kind = ExprKind::Cast;
+  result.origin = origin;
+  result.operands = {coalesce};
+  setCastType(result, "BIGINT", {});
+  return true;
+}
+
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
@@ -3385,7 +3461,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     const bool countFilterTarget=source==Dialect::PostgreSQL &&
         (target==Dialect::MySQL || target==Dialect::SQLServer);
     std::set<ExprId> windowBases;
-    if(countFilterTarget)for(const auto& value:q.expressions)
+    if (countFilterTarget || targetLanguage.extension == SqlExtension::Dameng)
+      for(const auto& value:q.expressions)
       if(value.kind==ExprKind::Window && !value.operands.empty())
         windowBases.insert(value.operands.front());
     std::set<ExprId> transferredWindowCalls, transferredWindows;
@@ -4422,6 +4499,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               : "Oracle empty string is NULL; an explicit string/null policy is required");
       if (e.kind == ExprKind::Call) {
         auto n = e.name.empty() ? "" : asciiUpper(e.name.back());
+        if (source != target) {
+          if (const auto count = lowerWideCount(model, q, e)) {
+            const auto id = static_cast<ExprId>(&e - q.expressions.data());
+            if (renderWideCount(*count, {target, targetLanguage.extension}, q, e, appended,
+                                options.language.limits.nodes, windowBases.count(id) != 0)) {
+              change(Change::WideCount, e.origin, "COUNT_BIG", e.kind == ExprKind::Call ? "COUNT" : "64-bit count");
+            } else {
+              issue(errors, e.origin, "COUNT_BIG requires an equivalent 64-bit aggregate and NULL/equality semantics");
+            }
+            continue;
+          }
+        }
         if (transferredWindowCalls.count(static_cast<ExprId>(&e - q.expressions.data()))) {
           if (e.name.size() > 1)
             change(Change::Qualifier, e.origin, joinNames(e.name), n);
@@ -5031,7 +5120,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   const DialectProfile targetProfile{target, targetLanguage.extension};
   const bool damengSource = options.language.extension == SqlExtension::Dameng;
   const bool damengTarget = targetProfile.extension == SqlExtension::Dameng;
-  if (damengTarget && !damengSource) {
+  const bool damengReadOnlyQuery = damengTarget && !damengSource && options.allowDamengReadOnlyQuery;
+  if (damengTarget && !damengSource && !damengReadOnlyQuery) {
     issue(result.diagnostics, {}, "target Dameng conversion requires verified source type and session mappings");
     return result;
   }
@@ -5146,6 +5236,10 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
       }
       if (routineStart || controlBatch) {
+        if (damengReadOnlyQuery) {
+          issue(result.diagnostics, {begin, end}, "Dameng migration query conversion accepts a SELECT body only");
+          break;
+        }
         const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
         if (!usesCoreSqlGrammar(targetProfile.extension) &&
             (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
@@ -5241,6 +5335,16 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         if (!c->ok()) {
           result.diagnostics = c->diagnostics;
           shift(result.diagnostics, begin);
+          break;
+        }
+        if (damengReadOnlyQuery && (count != 1 || c->model.roots.size() != 1 ||
+            std::any_of(c->model.queries.begin(), c->model.queries.end(), [](const auto &query) {
+              return query.kind != StatementKind::Select || query.ddl || query.hierarchy ||
+                     !query.rowLocks.empty() || query.sqlServerAssignsFromSelect() ||
+                     query.selectInto || query.mysqlSelectInto || query.mysqlFileOutput ||
+                     !query.oracleBulkSelectInto.empty();
+            }))) {
+          issue(result.diagnostics, {begin, end}, "Dameng migration query conversion needs one read-only SELECT");
           break;
         }
         const auto statementNumber = count;

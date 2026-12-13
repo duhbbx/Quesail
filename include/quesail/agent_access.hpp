@@ -6,6 +6,7 @@
 
 namespace quesail {
 struct MetadataObject;
+struct PiiMaskingConfig;
 
 enum class AgentPermission { Inherit = -1, Disabled, Schema, ReadOnly, DataWrite, FullAccess };
 enum class AgentAccessLimit { None, Unsupported, SchemaOnly, ReadOnlyDriver, ReadOnlyConnection, Production };
@@ -96,5 +97,5 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                              const Cancellation &cancellation = {}, AgentReadSession *session = nullptr,
                              const ConnectionProfile *runtime = nullptr, const AgentScope *discoveryScope = nullptr);
 QJsonObject agentMetadataObject(const MetadataObject &object, bool includeColumns);
-QJsonObject agentResultData(const QueryResult &result);
+QJsonObject agentResultData(const QueryResult &result, const PiiMaskingConfig *masking = nullptr);
 }

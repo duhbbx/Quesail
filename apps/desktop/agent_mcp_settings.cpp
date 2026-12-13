@@ -504,7 +504,7 @@ public:
         : QWidget(parent), runtime_(runtime), workspace_(localStorePath(runtime.directory())) {
         setObjectName("mcpPreferences");
         setProperty("preferenceTitle", "MCP 服务与权限");
-        setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时");
+        setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 脱敏");
         try {
             preferences_ = loadAgentPreferences(workspace_);
             policy_ = loadMcpSettingsPolicy(workspace_);
@@ -556,7 +556,9 @@ public:
         try {
             const auto current = loadAgentPreferences(workspace_);
             return current.audit == preferences_.audit && current.auditLimit == preferences_.auditLimit &&
-                current.desktopControls == preferences_.desktopControls && current.disabledTools == preferences_.disabledTools &&
+                current.desktopControls == preferences_.desktopControls &&
+                current.maskSensitiveResults == preferences_.maskSensitiveResults &&
+                current.disabledTools == preferences_.disabledTools &&
                 current.queryTimeoutSeconds == preferences_.queryTimeoutSeconds &&
                 current.queryStatementLimit == preferences_.queryStatementLimit && loadMcpSettingsPolicy(workspace_) == policy_;
         } catch (const std::exception &) {
@@ -613,6 +615,7 @@ public:
                 updated.audit = audit_->isChecked();
                 updated.auditLimit = auditLimit_->value();
                 updated.desktopControls = desktop_->isChecked();
+                updated.maskSensitiveResults = maskSensitiveResults_->isChecked();
                 updated.queryTimeoutSeconds = timeout_->value();
                 updated.queryStatementLimit = queryStatements_->value();
                 updated.disabledTools = draftDisabledTools_;
@@ -667,7 +670,7 @@ private:
     AgentPreferences preferences_;
     QJsonObject policy_;
     QLabel *feedback_ = nullptr, *sqlLimits_ = nullptr;
-    CheckBox *audit_ = nullptr, *desktop_ = nullptr;
+    CheckBox *audit_ = nullptr, *desktop_ = nullptr, *maskSensitiveResults_ = nullptr;
     NumberInput *timeout_ = nullptr, *auditLimit_ = nullptr, *queryStatements_ = nullptr;
     QStringList draftDisabledTools_;
     struct GrantRow {
@@ -1160,9 +1163,13 @@ private:
         auditLimit_->setValue(preferences_.auditLimit);
         desktop_ = new PreferenceSwitch("允许打开桌面对象、SQL 草稿和管理本地连接");
         desktop_->setChecked(preferences_.desktopControls);
+        maskSensitiveResults_ = new PreferenceSwitch("MCP 查询结果自动脱敏敏感字段");
+        maskSensitiveResults_->setObjectName("mcpMaskSensitiveResults");
+        maskSensitiveResults_->setChecked(preferences_.maskSensitiveResults);
         form->addRow(audit_, "保留调用时间、客户端、工具、连接、耗时和状态。");
         form->addRow("最多保留记录", auditLimit_);
         form->addRow(desktop_, "桌面联动和连接管理工具使用此开关。");
+        form->addRow(maskSensitiveResults_, "开启后按工作区脱敏规则对 quesail_query、quesail_sample 与 quesail_select 返回的敏感字段自动脱敏。");
         auto *stack = new QStackedWidget;
         auto *overview = new QWidget;
         auto *overviewLayout = new QVBoxLayout(overview);
@@ -1174,6 +1181,7 @@ private:
         body->addWidget(stack, 1);
         connect(audit_, &QCheckBox::toggled, page, [this](bool on) { optionsChanged_ = true; auditLimit_->setEnabled(on); });
         connect(desktop_, &QCheckBox::toggled, page, [this] { optionsChanged_ = true; });
+        connect(maskSensitiveResults_, &QCheckBox::toggled, page, [this] { optionsChanged_ = true; });
         connect(auditLimit_, qOverload<int>(&QSpinBox::valueChanged), page, [this] { optionsChanged_ = true; });
         auditLimit_->setEnabled(audit_->isChecked());
 

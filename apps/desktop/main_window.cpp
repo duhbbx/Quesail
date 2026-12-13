@@ -245,6 +245,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connection_->hide();
     tabs_ = new quesail::ui::WorkspaceTabs;
     tabs_->setObjectName("queryTabs");
+    tabs_->setConnectionNameResolver([this](const QWidget *widget) -> QString {
+        const auto *pane = dynamic_cast<const WorkspacePane *>(widget);
+        if (!pane || pane->profileId.isEmpty())
+            return {};
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+            return profile.id == pane->profileId;
+        });
+        return it == profiles_.cend() ? QString{} : it->name;
+    });
     tabs_->applyPreferences(preferences_.workspaceTabs);
     connect(tabs_, &quesail::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
     auto *findTab = new QShortcut(QKeySequence("Ctrl+P"), this);
@@ -1467,6 +1476,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
+    pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
     if (kind == quesail::WorkspaceTabKind::Query) {
         pane->editor->setProperty("aiSelectionAction", true);
         connect(pane->editor, &SqlEditor::aiSelectionRequested, this, [this] {
@@ -1515,6 +1525,17 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     openTableDesigner(pane->profileId, node, true);
                 else
                     createDataPane(*p, node)->requestRefresh();
+            });
+    connect(pane->editor, &SqlEditor::objectImportRequested, this,
+            [this, pane](const QString &navSchema, const QString &navObject) {
+                if (pane->profileId.isEmpty() || navObject.trimmed().isEmpty())
+                    return;
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("table");
+                node.database = pane->database;
+                node.schema = navSchema.isEmpty() ? pane->schema : navSchema;
+                node.name = node.object = navObject.trimmed();
+                openImportWizardFor(pane->profileId, node);
             });
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
@@ -1836,6 +1857,22 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
         tableTaskDialog(pane->profileId, pane->tableNode(), task);
     });
+    connect(pane, &DataPane::foreignKeyJumpRequested, this,
+            [this, pane](const quesail::FkJumpTarget &target, const QVariant &value) {
+                const auto prof = connectionController_->authenticatedProfile(pane->profileId);
+                if (!prof)
+                    return;
+                quesail::CatalogNode dest = pane->tableNode();
+                dest.kind = QStringLiteral("table");
+                dest.schema = target.targetSchema.isEmpty() ? pane->tableNode().schema : target.targetSchema;
+                dest.name = target.targetTable;
+                dest.object = target.targetTable;
+                dest.key = target.targetTable;
+                auto *targetPane = createDataPane(*prof, dest);
+                targetPane->applyInitialFilter(target.targetColumn, quesail::DataFilter::Equal, value);
+                if (!service_.operationBusy())
+                    targetPane->requestRefresh();
+            });
     connect(pane, &DataPane::tabTitleChanged, this, [this, pane](const QString &title) {
         if (const auto index = tabs_->indexOf(pane); index >= 0)
             tabs_->setTabText(index, title);
@@ -2305,10 +2342,10 @@ void MainWindow::openImportWizard() {
             QStringLiteral("请先在左侧导航树中选择目标表，或打开目标表的数据/设计页签后再启动导入向导。"));
         return;
     }
-    auto profile = connectionController_->authenticatedProfile(profileId);
-    if (!profile)
-        return;
     if (existingDef) {
+        auto profile = connectionController_->authenticatedProfile(profileId);
+        if (!profile)
+            return;
         ImportWizardDialog dialog(*profile, node, *existingDef, this);
         connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, this,
                 [this, id = profile->id, node](const QString &sql) {
@@ -2318,6 +2355,19 @@ void MainWindow::openImportWizard() {
         dialog.exec();
         return;
     }
+    openImportWizardFor(profileId, node);
+}
+
+void MainWindow::openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node) {
+    if (profileId.isEmpty() || node.object.isEmpty()) {
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("数据导入向导"),
+            QStringLiteral("请先选择有效的目标连接与目标表后再启动导入向导。"));
+        return;
+    }
+    auto profile = connectionController_->authenticatedProfile(profileId);
+    if (!profile)
+        return;
     status_->setText(QStringLiteral("正在读取目标表结构…"));
     QPointer<MainWindow> guarded(this);
     const auto resolved = *profile;
@@ -2581,6 +2631,9 @@ void MainWindow::openKeymapDialog() {
         return;
     keymapProfile_ = dialog.profile();
     preferences_.keymapPreset = quesail::keymapPresetKey(keymapProfile_.preset);
+    const bool emacsEnabled = keymapProfile_.preset == quesail::KeymapPreset::Emacs;
+    for (auto *editor : findChildren<SqlEditor *>())
+        editor->setEmacsKeybindingsEnabled(emacsEnabled);
     try {
         saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
     } catch (const std::exception &e) {
@@ -3402,6 +3455,7 @@ void MainWindow::applyEditorSettings() {
     for (auto *editor : findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
+        editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
         editor->applyPreferences(
             preferences_.editorFontSize, preferences_.editorIndentWidth,
             preferences_.editorWordWrap, preferences_.editorCompletion,
@@ -4341,10 +4395,15 @@ void MainWindow::restoreSession() {
 }
 
 void MainWindow::openSqlFile() {
-    const auto path = QFileDialog::getOpenFileName(
+    auto paths = QFileDialog::getOpenFileNames(
         this, "打开 SQL 文件", {}, "SQL 文件 (*.sql);;所有文件 (*)");
-    if (path.isEmpty())
+    if (paths.isEmpty())
         return;
+    constexpr int kMaxMultiSqlFiles = 20;
+    const bool truncated = paths.size() > kMaxMultiSqlFiles;
+    if (truncated)
+        paths = paths.mid(0, kMaxMultiSqlFiles);
+
     QString id = connection_->currentData().toString(), database, schema;
     if (auto *current = dynamic_cast<WorkspacePane *>(tabs_->currentWidget())) {
         id = current->profileId;
@@ -4352,8 +4411,17 @@ void MainWindow::openSqlFile() {
         if (auto *query = dynamic_cast<QueryPane *>(current))
             schema = query->schema;
     }
-    newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
-    currentPane()->openScriptFile(path);
+    for (const QString &path : paths) {
+        if (path.isEmpty())
+            continue;
+        newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
+        if (auto *pane = currentPane())
+            pane->openScriptFile(path);
+    }
+    if (truncated) {
+        status_->setText(QStringLiteral("一次最多打开 %1 个 SQL 文件，其余文件请分批打开")
+                             .arg(kMaxMultiSqlFiles));
+    }
 }
 void MainWindow::saveCurrentDocument(bool saveAs) {
     if (auto *widget = tabs_->currentWidget();

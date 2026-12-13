@@ -697,4 +697,162 @@ QVector<RoutineOutlineMember> extractRoutineOutlineMembers(const QString &sql, s
     return members;
 }
 
+namespace {
+
+bool isDecorativeCommentLine(const QString &line) {
+    if (line.isEmpty())
+        return true;
+    for (const QChar ch : line) {
+        if (!ch.isSpace() && ch != QLatin1Char('-') && ch != QLatin1Char('=') &&
+            ch != QLatin1Char('*') && ch != QLatin1Char('#') && ch != QLatin1Char('/')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isPureNumericLiteral(const QString &item) {
+    if (item.isEmpty())
+        return false;
+    int i = 0;
+    if (item.at(0) == QLatin1Char('-')) {
+        if (item.size() == 1)
+            return false;
+        i = 1;
+    }
+    bool sawDigit = false;
+    bool sawDot = false;
+    for (; i < item.size(); ++i) {
+        const QChar ch = item.at(i);
+        if (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) {
+            sawDigit = true;
+        } else if (ch == QLatin1Char('.') && !sawDot) {
+            sawDot = true;
+        } else {
+            return false;
+        }
+    }
+    return sawDigit;
+}
+
+} // namespace
+
+QString formatDelimitedTextAsInList(const QString &input, bool quoteAllStrings) {
+    if (input.isEmpty())
+        return {};
+
+    constexpr int kMaxItems = 10000;
+    QStringList formatted;
+    int start = 0;
+    const int n = input.size();
+    const auto isDelim = [](QChar ch) {
+        return ch == QLatin1Char(',') || ch == QChar(0xFF0C) || ch == QLatin1Char(';') ||
+               ch == QLatin1Char('\t') || ch == QLatin1Char('\r') || ch == QLatin1Char('\n');
+    };
+
+    while (start <= n && formatted.size() < kMaxItems) {
+        int end = start;
+        while (end < n && !isDelim(input.at(end)))
+            ++end;
+
+        QString item = input.mid(start, end - start).trimmed();
+        if (item.size() >= 2) {
+            if (item.front() == QLatin1Char('\'') && item.back() == QLatin1Char('\'')) {
+                item = item.mid(1, item.size() - 2).replace(QLatin1String("''"), QLatin1String("'"));
+            } else if (item.front() == QLatin1Char('"') && item.back() == QLatin1Char('"')) {
+                item = item.mid(1, item.size() - 2);
+            }
+            item = item.trimmed();
+        }
+
+        if (!item.isEmpty()) {
+            if (!quoteAllStrings && isPureNumericLiteral(item)) {
+                formatted.push_back(item);
+            } else {
+                QString escaped = item;
+                escaped.replace(QLatin1Char('\''), QLatin1String("''"));
+                formatted.push_back(QLatin1Char('\'') + escaped + QLatin1Char('\''));
+            }
+        }
+
+        if (end >= n)
+            break;
+        start = end + 1;
+    }
+
+    if (formatted.isEmpty())
+        return {};
+    return QLatin1Char('(') + formatted.join(QLatin1String(", ")) + QLatin1Char(')');
+}
+
+QString extractLeadingSqlCommentTitle(const QString &sql) {
+    if (sql.isEmpty())
+        return {};
+
+    QString lastTitle;
+    const int n = sql.size();
+    int i = 0;
+    while (i < n) {
+        while (i < n && sql.at(i).isSpace())
+            ++i;
+        if (i >= n)
+            break;
+
+        if (i + 1 < n && sql.at(i) == QLatin1Char('-') && sql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            const int lineStart = i;
+            while (i < n && sql.at(i) != QLatin1Char('\n') && sql.at(i) != QLatin1Char('\r'))
+                ++i;
+            QString candidate = sql.mid(lineStart, i - lineStart).trimmed();
+            if (!isDecorativeCommentLine(candidate))
+                lastTitle = candidate;
+            continue;
+        }
+
+        if (sql.at(i) == QLatin1Char('#')) {
+            ++i;
+            const int lineStart = i;
+            while (i < n && sql.at(i) != QLatin1Char('\n') && sql.at(i) != QLatin1Char('\r'))
+                ++i;
+            QString candidate = sql.mid(lineStart, i - lineStart).trimmed();
+            if (!isDecorativeCommentLine(candidate))
+                lastTitle = candidate;
+            continue;
+        }
+
+        if (i + 1 < n && sql.at(i) == QLatin1Char('/') && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            const int blockStart = i;
+            const int closeIdx = sql.indexOf(QLatin1String("*/"), i);
+            const int blockEnd = closeIdx >= 0 ? closeIdx : n;
+            const QString blockText = sql.mid(blockStart, blockEnd - blockStart);
+            const QStringList lines = blockText.split(QLatin1Char('\n'));
+            for (QString line : lines) {
+                line.remove(QLatin1Char('\r'));
+                line = line.trimmed();
+                while (line.startsWith(QLatin1Char('*')))
+                    line.remove(0, 1);
+                line = line.trimmed();
+                if (!isDecorativeCommentLine(line)) {
+                    lastTitle = line;
+                    break;
+                }
+            }
+            i = closeIdx >= 0 ? (closeIdx + 2) : n;
+            continue;
+        }
+
+        break;
+    }
+
+    lastTitle = lastTitle.trimmed();
+    if (lastTitle.size() > 32) {
+        int len = 32;
+        if (len > 0 && lastTitle.at(len - 1).isHighSurrogate())
+            --len;
+        lastTitle = lastTitle.left(len).trimmed();
+    }
+    return lastTitle;
+}
+
 } // namespace quesail

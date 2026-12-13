@@ -2276,7 +2276,8 @@ class Printer {
   }
   void partitionSelection(const ModelTable &table) {
     if (table.partitionSelection.empty()) return;
-    if ((dialect != Dialect::MySQL && dialect != Dialect::TiDB) || program.sourceDialect != dialect)
+    if ((dialect != Dialect::MySQL && dialect != Dialect::TiDB && dialect != Dialect::Oracle) ||
+        program.sourceDialect != dialect)
       fail("partition selection requires explicit mapping for this target");
     put(" PARTITION (");
     separated(table.partitionSelection, [&](const auto &entry) { identifier(entry); });

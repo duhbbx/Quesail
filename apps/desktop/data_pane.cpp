@@ -13,6 +13,7 @@
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include <QActionGroup>
+#include <QAbstractItemView>
 #include <QTableView>
 #include <QHeaderView>
 #include <QVBoxLayout>
@@ -30,6 +31,10 @@
 #include <QPushButton>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPersistentModelIndex>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QShortcut>
 #include <QClipboard>
@@ -375,10 +380,101 @@ private:
 
 class CellDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-    QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem&,const QModelIndex&)const override{return new quesail::ui::TextInput(parent);}
-    void setEditorData(QWidget* editor,const QModelIndex& index)const override{static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString());}
-    void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index)const override{model->setData(index,static_cast<QLineEdit*>(editor)->text());}
+    explicit CellDelegate(QAbstractItemView *view, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent) {
+        if (view && view->viewport()) {
+            watchedViewport_ = view->viewport();
+            watchedViewport_->installEventFilter(this);
+        }
+    }
+
+    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
+        commitActiveEditor();
+        if (const auto *model = index.model(); model && model != connectedModel_) {
+            connectedModel_ = model;
+            connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
+                modelResetting_ = true;
+                activeReverted_ = true;
+            });
+            connect(model, &QAbstractItemModel::modelReset, this, [this] {
+                modelResetting_ = false;
+                activeEditor_.clear();
+                activeIndex_ = QPersistentModelIndex();
+            });
+        }
+        auto *editor = new quesail::ui::TextInput(parent);
+        activeEditor_ = editor;
+        activeIndex_ = index;
+        activeCommitted_ = false;
+        activeReverted_ = false;
+        return editor;
+    }
+
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override {
+        static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString());
+    }
+
+    void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
+        if (editor == activeEditor_)
+            activeCommitted_ = true;
+        auto *lineEdit = qobject_cast<QLineEdit*>(editor);
+        if (!lineEdit || !model || !index.isValid())
+            return;
+        if (!lineEdit->isModified() && lineEdit->text() == index.data(Qt::EditRole).toString())
+            return;
+        model->setData(index, lineEdit->text());
+    }
+
+    void destroyEditor(QWidget* editor, const QModelIndex& index) const override {
+        if (editor == activeEditor_) {
+            if (!activeCommitted_ && !activeReverted_ && !modelResetting_ &&
+                index.isValid() && index.model()) {
+                setModelData(editor, const_cast<QAbstractItemModel*>(index.model()), index);
+            }
+            activeEditor_.clear();
+            activeIndex_ = QPersistentModelIndex();
+        }
+        QStyledItemDelegate::destroyEditor(editor, index);
+    }
+
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (object == watchedViewport_) {
+            if ((event->type() == QEvent::MouseButtonPress ||
+                 event->type() == QEvent::MouseButtonDblClick) &&
+                activeEditor_ && activeEditor_->isVisible()) {
+                commitActiveEditor();
+            }
+            return false;
+        }
+        if (object == activeEditor_ && event->type() == QEvent::KeyPress) {
+            if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
+                activeReverted_ = true;
+        }
+        return QStyledItemDelegate::eventFilter(object, event);
+    }
+
+    void commitActiveEditor() const {
+        if (!activeEditor_ || activeReverted_ || modelResetting_)
+            return;
+        QWidget *editor = activeEditor_;
+        if (!activeCommitted_)
+            emit const_cast<CellDelegate*>(this)->commitData(editor);
+        if (activeEditor_ == editor) {
+            activeEditor_.clear();
+            activeIndex_ = QPersistentModelIndex();
+            emit const_cast<CellDelegate*>(this)->closeEditor(
+                editor, QAbstractItemDelegate::SubmitModelCache);
+        }
+    }
+
+private:
+    QPointer<QWidget> watchedViewport_;
+    mutable QPointer<const QAbstractItemModel> connectedModel_;
+    mutable QPointer<QWidget> activeEditor_;
+    mutable QPersistentModelIndex activeIndex_;
+    mutable bool activeCommitted_ = false;
+    mutable bool activeReverted_ = false;
+    mutable bool modelResetting_ = false;
 };
 
 void appendDataEditActions(QMenu& menu, DataGridModel& model, const QModelIndex& index,
@@ -510,7 +606,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
 }
 
 void CachedQueryRowsEditor::attach() {
-    grid_.setItemDelegate(new CellDelegate(this));
+    grid_.setItemDelegate(new CellDelegate(&grid_, this));
     connect(grid_.selectionModel(), &QItemSelectionModel::selectionChanged, this, &CachedQueryRowsEditor::updateActions);
     updateActions();
 }
@@ -554,6 +650,8 @@ void CachedQueryRowsEditor::appendCellActions(QMenu& menu, const QModelIndex& in
 }
 
 void CachedQueryRowsEditor::finishCellEditing() {
+    if (auto* delegate = dynamic_cast<CellDelegate*>(grid_.itemDelegate()))
+        delegate->commitActiveEditor();
     if (auto* focused = QApplication::focusWidget(); focused && grid_.isAncestorOf(focused))
         grid_.setFocus(Qt::OtherFocusReason);
 }
@@ -618,8 +716,29 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         const auto fmt = indexedColumnFormats_.value(i.column(), ResultModel::ColumnDisplayFormat::Default);
         if (const auto tsText = ResultModel::formatUnixTimestamp(value, fmt))
             return role == Qt::ToolTipRole ? (*tsText + QStringLiteral("\n原始值: ") + value.toString()) : *tsText;
+        if (fmt == ResultModel::ColumnDisplayFormat::Uuid) {
+            if (const auto uuidText = ResultModel::formatUuidValue(value)) {
+                if (role == Qt::ToolTipRole) {
+                    const QString raw = value.userType() == QMetaType::QByteArray
+                        ? QString::fromLatin1(value.toByteArray().toHex())
+                        : value.toString();
+                    return *uuidText + QStringLiteral("\n原始值: ") + raw;
+                }
+                return *uuidText;
+            }
+        }
+        if (const auto dmyText = ResultModel::formatDateDmyValue(value, fmt)) {
+            if (role == Qt::ToolTipRole)
+                return *dmyText + QStringLiteral("\n原始值: ") + value.toString();
+            return *dmyText;
+        }
         if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
-        auto text=value.toString();auto max=role==Qt::ToolTipRole?1024:150;return text.size()>max?text.left(max)+"…":text;
+        auto text = value.toString();
+        if (showInvisibleChars_)
+            text = ResultModel::visualizeInvisibleChars(text);
+        if (role == Qt::ToolTipRole)
+            return ResultModel::formatHoverTooltip(text);
+        return text.size() > 150 ? text.left(150) + QStringLiteral("…") : text;
     }
     if(role==Qt::BackgroundRole){
         if(row.state==quesail::DataRowState::Deleted)return QColor("#fbe8e6");
@@ -662,7 +781,9 @@ QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
 }
 Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     auto flags = QAbstractTableModel::flags(i);
-    if (!i.isValid()) return flags;
+    if (!i.isValid() || i.row() < 0 || i.row() >= rows.size() ||
+        i.column() < 0 || i.column() >= schema.columns.size())
+        return flags;
     using State = quesail::DataRowState;
     const auto& row = rows[i.row()];
     const auto state = row.state;
@@ -691,7 +812,12 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     return flags;
 }
 bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role) {
-    if(role!=Qt::EditRole || !(flags(i)&Qt::ItemIsEditable))return false;auto value=input;
+    if(role!=Qt::EditRole || !i.isValid() || i.row()<0 || i.row()>=rows.size() ||
+       i.column()<0 || i.column()>=schema.columns.size() || !(flags(i)&Qt::ItemIsEditable))return false;
+    auto& targetRow=rows[i.row()];
+    if(i.column()>=targetRow.values.size() ||
+       (targetRow.state!=quesail::DataRowState::Inserted && i.column()>=targetRow.original.size()))return false;
+    auto value=input;
     if(binary(schema.columns[i.column()]) && value.userType()==QMetaType::QString){auto hex=value.toString();hex.remove(' ');if(!QRegularExpression("^(?:[0-9a-fA-F]{2})*$").match(hex).hasMatch())return false;value=QByteArray::fromHex(hex.toLatin1());}
     if(value.userType()==QMetaType::QByteArray?value.toByteArray().size()>65536:value.toString().size()>32768)return false;
     auto& row=rows[i.row()];row.values[i.column()]=value;row.defaulted.remove(i.column());row.touched.insert(i.column());
@@ -747,6 +873,14 @@ void DataGridModel::setShowColumnComments(bool show) {
     showColumnComments_ = show;
     if (columnCount() > 0)
         emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
+}
+void DataGridModel::setShowInvisibleChars(bool show) {
+    if (showInvisibleChars_ == show)
+        return;
+    showInvisibleChars_ = show;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
+                         {Qt::DisplayRole, Qt::ToolTipRole});
 }
 void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {
@@ -1040,7 +1174,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
     layout->addWidget(filter);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
     quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
@@ -1073,8 +1207,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         updateActions();
     });
     connect(grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
-    connect(add,&QToolButton::clicked,this,[this]{model->addRow();auto index=model->index(model->rowCount()-1,0);grid->setCurrentIndex(index);grid->scrollTo(index);});
-    connect(remove, &QToolButton::clicked, this, [this] { model->deleteRows(selectedRowsForDeletion()); });
+    connect(add,&QToolButton::clicked,this,[this]{finishCellEditing();model->addRow();auto index=model->index(model->rowCount()-1,0);grid->setCurrentIndex(index);grid->scrollTo(index);});
+    connect(remove, &QToolButton::clicked, this, [this] { finishCellEditing(); model->deleteRows(selectedRowsForDeletion()); });
     connect(commit, &QToolButton::clicked, this, &DataPane::commitChanges);
     connect(discard, &QToolButton::clicked, model, &DataGridModel::discard);
     connect(stop, &QToolButton::clicked, this, [this] {
@@ -1115,6 +1249,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){
         auto index=grid->indexAt(point);
         if(!index.isValid())return;
+        finishCellEditing();
         grid->setCurrentIndex(index);
         quesail::ui::ContextMenu menu(this);
         quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);
@@ -1130,6 +1265,26 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             const bool isBinaryCol = binary(colDef);
             const bool cqlBlocked = quesail::isCqlFamily(driver_) &&
                 !quesail::cqlDataFilterColumn(model->schema, colDef.name);
+
+            if (!defaultValue && !isNullCell && !colDef.name.isEmpty()) {
+                const auto fkTargets = quesail::findOutgoingFkJumps(model->schema, colDef.name, cellVal, driver_);
+                if (fkTargets.size() == 1) {
+                    const auto target = fkTargets.first();
+                    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link,
+                        QString("跳转到关联表 %1 (%2)").arg(target.targetTable, target.targetColumn),
+                        this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
+                } else if (fkTargets.size() > 1) {
+                    auto* fkMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Link, "跳转到关联表");
+                    for (const auto& target : fkTargets) {
+                        const QString targetName = target.targetSchema.isEmpty()
+                            ? target.targetTable
+                            : (target.targetSchema + QLatin1Char('.') + target.targetTable);
+                        quesail::ui::addIconAction(*fkMenu, quesail::ui::QuickActionIcon::Link,
+                            QString("%1 (%2)").arg(targetName, target.targetColumn),
+                            this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
+                    }
+                }
+            }
 
             auto* quickFilterMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Filter, "按当前值筛选");
             const int col = index.column();
@@ -1168,6 +1323,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
             addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
             addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+            addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
+            addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
+            addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
             formatMenu->addSeparator();
             auto* highlightAct = formatMenu->addAction("高亮相同值单元格", this,
                 [this, cellVal, defaultValue, isNullCell](bool checked) {
@@ -1180,6 +1338,32 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             highlightAct->setCheckable(true);
             highlightAct->setChecked(model->highlightMatchingValuesEnabled());
         }
+        menu.addSeparator();
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Unfold, "自动调整行高", this,
+            [this, clickedRow = index.row()] {
+                QVector<int> rows = selectedDataRows(*grid);
+                if (!rows.contains(clickedRow))
+                    rows = {clickedRow};
+                for (int row : rows) {
+                    if (row < 0 || row >= model->rowCount())
+                        continue;
+                    grid->resizeRowToContents(row);
+                    grid->setRowHeight(row, qBound(24, grid->rowHeight(row), 320));
+                }
+            });
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Undo, "重置行高", this, [this] {
+            grid->verticalHeader()->setDefaultSectionSize(24);
+            grid->setUpdatesEnabled(false);
+            const auto reenable = qScopeGuard([this] { grid->setUpdatesEnabled(true); });
+            for (int row = 0; row < model->rowCount(); ++row)
+                grid->setRowHeight(row, 24);
+        });
+        auto* invisibleAct = menu.addAction("显示零宽与不可见字符", this, [this](bool checked) {
+            model->setShowInvisibleChars(checked);
+        });
+        invisibleAct->setObjectName(QStringLiteral("dataToggleInvisibleChars"));
+        invisibleAct->setCheckable(true);
+        invisibleAct->setChecked(model->showInvisibleChars());
         appendDataEditActions(menu,*model,index,driver_);
         menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });
@@ -1342,10 +1526,12 @@ void DataPane::refreshAutomatically() {
 }
 
 void DataPane::commitChanges() {
-    if (service_.busy() || !dirty() || blocked)
+    if (service_.busy() || blocked)
         return;
-    grid->setFocus();
+    finishCellEditing();
     QApplication::sendPostedEvents();
+    if (!dirty())
+        return;
     const auto profile = targetProfile();
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (profile && service_.commitData(*profile, model->schema, model->changes(), id))
@@ -1417,6 +1603,8 @@ void DataPane::finishCommit(const QString &id, const quesail::DataCommitResult &
 }
 
 void DataPane::finishCellEditing() {
+    if (auto *delegate = dynamic_cast<CellDelegate *>(grid->itemDelegate()))
+        delegate->commitActiveEditor();
     if (auto *focused = QApplication::focusWidget(); focused && grid->isAncestorOf(focused))
         grid->setFocus(Qt::OtherFocusReason);
 }
@@ -1559,16 +1747,20 @@ void readViewSettings(quesail::DataPageRequest& request, const QJsonObject& view
 void DataPane::openSavedView(const QJsonObject& settings) {
     auto request = page.request;
     readViewSettings(request, settings);
-    if (!busy_ && confirmDiscard())
+    if (!busy_ && confirmDiscard()) {
+        pendingInitialFilter_.reset();
         queue(request, {});
+    }
 }
 
 void DataPane::editDataCriteria() {
     if (busy_ || page.schema.columns.isEmpty())
         return;
     DataCriteriaDialog dialog(page.schema, controlsRequest(), driver_, this);
-    if (dialog.exec() == QDialog::Accepted && confirmDiscard())
+    if (dialog.exec() == QDialog::Accepted && confirmDiscard()) {
+        pendingInitialFilter_.reset();
         queue(dialog.request(), {});
+    }
 }
 
 void DataPane::showColumnSortMenu(const QPoint& pos) {
@@ -1656,7 +1848,7 @@ void DataPane::exportData() {
     }
 }
 
-bool DataPane::confirmDiscard(){if(!dirty())return true;if(quesail::ui::MessageDialog::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
+bool DataPane::confirmDiscard(){finishCellEditing();if(!dirty())return true;if(quesail::ui::MessageDialog::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
 quesail::DataPageRequest DataPane::controlsRequest() const {
     auto request = page.request;
     request.node = node;
@@ -1689,6 +1881,7 @@ void DataPane::queue(const quesail::DataPageRequest &request,
 void DataPane::applyQuickCellFilter(int column, quesail::DataFilter op, const QVariant &value) {
     if (!loaded || busy_ || column < 0 || column >= model->schema.columns.size() || !confirmDiscard())
         return;
+    pendingInitialFilter_.reset();
     auto request = page.request;
     request.node = node;
     request.offset = 0;
@@ -1706,6 +1899,7 @@ void DataPane::applyQuickCellFilter(int column, quesail::DataFilter op, const QV
 void DataPane::clearQuickFilter() {
     if (!loaded || busy_ || !confirmDiscard())
         return;
+    pendingInitialFilter_.reset();
     auto request = page.request;
     request.node = node;
     request.offset = 0;
@@ -1748,7 +1942,81 @@ bool DataPane::hasActiveFilter() const {
            !page.request.filters.isEmpty() ||
            !page.request.filterExpression.isEmpty();
 }
+void DataPane::applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value) {
+    auto resetPaginationAndFilter = [this](quesail::DataPageRequest &req) {
+        req.node = node;
+        req.offset = 0;
+        req.afterKey.clear();
+        req.cqlCursor.clear();
+        req.filterExpression.clear();
+        req.matchAny = false;
+        req.filterColumn = -1;
+        req.filter = Filter::None;
+        req.filterValue.clear();
+        req.filters.clear();
+    };
+    history_.clear();
+    pendingHistory_.clear();
+
+    if (op == Filter::None || columnName.trimmed().isEmpty()) {
+        pendingInitialFilter_.reset();
+        resetPaginationAndFilter(page.request);
+        resetPaginationAndFilter(pending);
+        if (op == Filter::None) {
+            const QSignalBlocker filterBlock(filterColumn), opBlock(filterOp);
+            filterColumn->setCurrentIndex(0);
+            filterOp->setCurrentIndex(0);
+            filterValue->clear();
+        }
+        updateActions();
+        return;
+    }
+
+    int colIdx = -1;
+    const auto &columns = page.schema.columns;
+    for (int i = 0; i < columns.size(); ++i) {
+        if (columns[i].name == columnName) {
+            colIdx = i;
+            break;
+        }
+    }
+    if (colIdx < 0) {
+        for (int i = 0; i < columns.size(); ++i) {
+            if (columns[i].name.compare(columnName, Qt::CaseInsensitive) == 0) {
+                colIdx = i;
+                break;
+            }
+        }
+    }
+
+    const QString resolvedName = colIdx >= 0 ? columns[colIdx].name : columnName;
+    const QVariant normalizedValue = filterNeedsValue(op) ? QVariant(value.toString()) : QVariant{};
+
+    resetPaginationAndFilter(page.request);
+    resetPaginationAndFilter(pending);
+
+    const int comboIndex = colIdx >= 0 ? filterColumn->findData(colIdx) : -1;
+    if (colIdx >= 0 && comboIndex >= 0 && !quesail::isCqlFamily(driver_)) {
+        pendingInitialFilter_.reset();
+        {
+            const QSignalBlocker filterBlock(filterColumn), opBlock(filterOp);
+            filterColumn->setCurrentIndex(comboIndex);
+            if (const int opIdx = filterOp->findData(int(op)); opIdx >= 0)
+                filterOp->setCurrentIndex(opIdx);
+            filterValue->setText(normalizedValue.toString());
+        }
+        page.request.filterColumn = pending.filterColumn = colIdx;
+        page.request.filter = pending.filter = op;
+        page.request.filterValue = pending.filterValue = normalizedValue;
+    } else {
+        const quesail::DataFilterTerm term{resolvedName, op, normalizedValue};
+        pendingInitialFilter_ = term;
+        page.request.filters = pending.filters = {term};
+    }
+    updateActions();
+}
 void DataPane::invalidateTable(const QString &replacementName) {
+    pendingInitialFilter_.reset();
     if (!replacementName.isEmpty())
         node.name = node.object = replacementName;
     page.request.node=node;page.schema.node=node;model->schema.node=node;
@@ -1780,12 +2048,43 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
         filterColumn->addItem(name, i);
         sortColumn->addItem(name, i);
     }
-    filterColumn->setCurrentIndex(filterColumn->findData(result.request.filterColumn));
-    filterOp->setCurrentIndex(filterOp->findData(int(result.request.filter)));
-    filterValue->setText(result.request.filterValue.toString());
-    sortColumn->setCurrentIndex(sortColumn->findData(result.request.sortColumn));
-    direction->setCurrentIndex(result.request.descending ? 1 : 0);
-    pageSize->setCurrentIndex(pageSize->findData(result.request.pageSize));
+    if (pendingInitialFilter_.has_value()) {
+        if (!quesail::isCqlFamily(driver_) &&
+            page.request.filters.size() == 1 &&
+            page.request.filterColumn < 0 &&
+            page.request.filter == Filter::None &&
+            page.request.filterExpression.isEmpty()) {
+            const auto &term = page.request.filters.first();
+            int colIdx = -1;
+            for (int i = 0; i < result.schema.columns.size(); ++i) {
+                if (result.schema.columns[i].name == term.column) {
+                    colIdx = i;
+                    break;
+                }
+            }
+            if (colIdx < 0) {
+                for (int i = 0; i < result.schema.columns.size(); ++i) {
+                    if (result.schema.columns[i].name.compare(term.column, Qt::CaseInsensitive) == 0) {
+                        colIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (colIdx >= 0) {
+                page.request.filterColumn = colIdx;
+                page.request.filter = term.operation;
+                page.request.filterValue = term.value;
+                page.request.filters.clear();
+            }
+        }
+        pendingInitialFilter_.reset();
+    }
+    filterColumn->setCurrentIndex(filterColumn->findData(page.request.filterColumn));
+    filterOp->setCurrentIndex(filterOp->findData(int(page.request.filter)));
+    filterValue->setText(page.request.filterValue.toString());
+    sortColumn->setCurrentIndex(sortColumn->findData(page.request.sortColumn));
+    direction->setCurrentIndex(page.request.descending ? 1 : 0);
+    pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
     model->setPage(result);
     updateSortIndicator();
     summary->setText(QString("第 %1–%2 行%3")
@@ -1809,6 +2108,7 @@ QJsonObject DataPane::sessionState() const {
 }
 
 void DataPane::restoreState(const QJsonObject& state) {
+    pendingInitialFilter_.reset();
     readViewSettings(page.request, state);
     pending = page.request;
     summary->setText("点击刷新恢复此数据页");

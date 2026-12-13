@@ -1205,6 +1205,28 @@ void db2MergeEmission() {
 }
 
 int main() {
+  {
+    constexpr auto source = Dialect::SQLServer;
+    constexpr auto oracle = Dialect::Oracle;
+    const std::string query = "SELECT COUNT_BIG(id) AS id_count, COUNT_BIG(*) AS row_count FROM sales.orders;";
+    ConversionOptions dameng;
+    LanguageOptions target;
+    target.extension = SqlExtension::Dameng;
+    dameng.targetLanguage = target;
+    bad(source, oracle, query, dameng);
+    dameng.allowDamengReadOnlyQuery = true;
+    const auto converted = good(source, oracle, query, dameng);
+    require(converted.sql.find("DECIMAL(38, 0)") != std::string::npos &&
+            converted.sql.find("IS NULL") != std::string::npos &&
+            converted.sql.find("AS BIGINT") != std::string::npos, "count width or NULL handling was lost");
+    bad(source, oracle, "SELECT COUNT_BIG(DISTINCT id) FROM sales.orders;", dameng);
+    bad(source, oracle, "SELECT COUNT_BIG(id) OVER () FROM sales.orders;", dameng);
+    bad(source, oracle, "DELETE FROM sales.orders;", dameng);
+    bad(source, oracle, "SELECT COUNT_BIG(*) FROM sales.orders; SELECT 1;", dameng);
+    const auto pg = good(source, Dialect::PostgreSQL, query);
+    require(pg.sql.find("COUNT_BIG") == std::string::npos && pg.sql.find("COUNT(*)") != std::string::npos,
+            "PostgreSQL should use the native 64-bit COUNT");
+  }
   try {
     firebirdRoutineEmission();
     firebirdSessionEmission();

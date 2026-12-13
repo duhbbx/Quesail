@@ -304,7 +304,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
-- 2026-12-13 · 0.59.62 累计新增 2,359 条语法用例。本轮新增达梦 244 条。按照[达梦日期函数手册](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)接入 `TIMESTAMPADD`、`TIMESTAMPDIFF`、`ADD_MONTHS`、`ADD_DAYS`、`ADD_WEEKS`，覆盖单位绑定、返回类型、格式化回写、跨周与跨季度边界、负毫秒差、闰月月末以及 PostgreSQL 转换。对依赖兼容模式或无法确定舍入规则的表达式保留转换诊断，达梦源端待实库验证。
+- 2026-12-13 · 本次合并共新增 2,483 条语法用例，其中包含早期的 2 条 Impala 回归和 0.59.62 的 2,481 条用例。最后一批新增达梦 244 条。按照[达梦日期函数手册](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)接入 `TIMESTAMPADD`、`TIMESTAMPDIFF`、`ADD_MONTHS`、`ADD_DAYS`、`ADD_WEEKS`，覆盖单位绑定、返回类型、格式化回写、跨周与跨季度边界、负毫秒差、闰月月末以及 PostgreSQL 转换。对依赖兼容模式或无法确定舍入规则的表达式保留转换诊断。用隔离的 PostgreSQL 实例执行转换结果，166 组日期的 3,640 个值与类型均符合独立日期运算的预期。达梦源端待实库验证。
 
 - 2026-12-13 · 0.59.62 本轮新增达梦 60 条。按[达梦日期函数手册](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)接入 `DATE_PART(date, 'year')`，首参保留列绑定，第二个参数按带引号的日期单位补全和回写。保留已有的单位在前写法。支持部分 `DATEADD` 和日期字段提取的常量判断与转换，跳过月末歧义、时间跨日、历法切换、时区和动态偏移。在隔离 PostgreSQL 15.17 上对照独立日期运算，166 组日期的 5,596 个结果和类型一致，达梦源端仍待实库验证。
 

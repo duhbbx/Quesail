@@ -1,3 +1,4 @@
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "editor_completion_popup.hpp"
@@ -859,7 +860,21 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
     }
   }
 }
+void SqlEditor::setEmacsKeybindingsEnabled(bool enabled) {
+  emacsKeybindings_ = enabled;
+}
+
+bool SqlEditor::emacsKeybindingsEnabled() const {
+  return emacsKeybindings_;
+}
+
 void SqlEditor::keyPressEvent(QKeyEvent *event) {
+  if (emacsKeybindings_) {
+    if (handleCompletionKey(event))
+      return;
+    if (handleEmacsKey(event))
+      return;
+  }
   if (event->matches(QKeySequence::Find)) {
     showFind();
     return;
@@ -875,6 +890,12 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
   if (event->matches(QKeySequence::FindPrevious)) {
     findNext(true);
     return;
+  }
+  if (event->key() == Qt::Key_F12 && event->modifiers() == Qt::NoModifier) {
+    if (triggerDefinitionJump()) {
+      event->accept();
+      return;
+    }
   }
   if (isReadOnly()) {
     QPlainTextEdit::keyPressEvent(event);
@@ -944,7 +965,16 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
 bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
   const auto modifiers = Qt::ControlModifier | Qt::AltModifier |
                          Qt::MetaModifier | Qt::ShiftModifier;
-  if (isReadOnly() || !completionList_ || !completionList_->isVisible() || (event->modifiers() & modifiers))
+  const auto maskedModifiers = event->modifiers() & modifiers;
+  const bool emacsPopupNav = emacsKeybindings_ &&
+      ((maskedModifiers == Qt::ControlModifier)
+#ifdef Q_OS_MACOS
+       || (maskedModifiers == Qt::MetaModifier)
+#endif
+      ) &&
+      (event->key() == Qt::Key_N || event->key() == Qt::Key_P);
+  if (isReadOnly() || !completionList_ || !completionList_->isVisible() ||
+      (maskedModifiers && !emacsPopupNav))
     return false;
   const auto key = event->key();
   if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
@@ -954,9 +984,11 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
     else
       dismissCompletion();
   } else if (key == Qt::Key_Down || key == Qt::Key_Up ||
-             key == Qt::Key_PageDown || key == Qt::Key_PageUp) {
+             key == Qt::Key_PageDown || key == Qt::Key_PageUp ||
+             emacsPopupNav) {
     const int step = key == Qt::Key_PageDown || key == Qt::Key_PageUp ? 7 : 1;
-    const int direction = key == Qt::Key_Down || key == Qt::Key_PageDown ? 1 : -1;
+    const int direction = (key == Qt::Key_Down || key == Qt::Key_PageDown ||
+                           (emacsPopupNav && key == Qt::Key_N)) ? 1 : -1;
     const auto *model = completionList_->model();
     const int row = qBound(0, completionList_->currentIndex().row() + direction * step,
                            model->rowCount() - 1);
@@ -964,6 +996,67 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
     completionList_->setCurrentIndex(selected);
     completionList_->scrollTo(selected);
   } else {
+    return false;
+  }
+  event->accept();
+  return true;
+}
+
+bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
+  if (!emacsKeybindings_)
+    return false;
+  const auto modifiers = event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+  const bool emacsCtrl = (modifiers == Qt::ControlModifier)
+#ifdef Q_OS_MACOS
+      || (modifiers == Qt::MetaModifier)
+#endif
+      ;
+  if (!emacsCtrl)
+    return false;
+
+  switch (event->key()) {
+  case Qt::Key_A:
+    moveCursor(QTextCursor::StartOfLine);
+    break;
+  case Qt::Key_E:
+    moveCursor(QTextCursor::EndOfLine);
+    break;
+  case Qt::Key_B:
+    moveCursor(QTextCursor::Left);
+    break;
+  case Qt::Key_F:
+    moveCursor(QTextCursor::Right);
+    break;
+  case Qt::Key_P:
+    moveCursor(QTextCursor::Up);
+    break;
+  case Qt::Key_N:
+    moveCursor(QTextCursor::Down);
+    break;
+  case Qt::Key_D:
+    if (!isReadOnly()) {
+      auto cursor = textCursor();
+      cursor.deleteChar();
+      setTextCursor(cursor);
+    }
+    break;
+  case Qt::Key_K:
+    if (!isReadOnly()) {
+      auto cursor = textCursor();
+      if (cursor.hasSelection())
+        cursor.clearSelection();
+      if (cursor.atBlockEnd()) {
+        if (!cursor.atEnd())
+          cursor.deleteChar();
+      } else {
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+      }
+      setTextCursor(cursor);
+    }
+    break;
+  default:
     return false;
   }
   event->accept();
@@ -1042,6 +1135,16 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
           emit objectNavigationRequested(navSchema, navObject, true);
         });
     inspectStructure->setObjectName("editorInspectTableStructure");
+    inspectStructure->setShortcut(QKeySequence(Qt::Key_F12));
+    inspectStructure->setShortcutVisibleInContextMenu(true);
+    if (!navObject.isEmpty()) {
+      auto *importData = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Import, "导入数据", this,
+          [this, navSchema, navObject] {
+            emit objectImportRequested(navSchema, navObject);
+          });
+      importData->setObjectName("editorImportTableData");
+    }
   }
   if (!isReadOnly() && !largeDocument_) {
     menu.addSeparator();
@@ -1052,6 +1155,19 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
     complete->setObjectName("editorCompleteSql");
     complete->setShortcut(QKeySequence("Alt+/"));
     complete->setShortcutVisibleInContextMenu(true);
+    if (textCursor().hasSelection()) {
+      auto *inListMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "转换为 IN 列表");
+      auto *inQuoted = quesail::ui::addIconAction(*inListMenu, quesail::ui::QuickActionIcon::Edit,
+                                                  "带引号字符串列表", this, [this] {
+        convertSelectionToInList(true);
+      });
+      inQuoted->setObjectName("editorConvertToInListQuoted");
+      auto *inAuto = quesail::ui::addIconAction(*inListMenu, quesail::ui::QuickActionIcon::Edit,
+                                                "自动识别数值列表", this, [this] {
+        convertSelectionToInList(false);
+      });
+      inAuto->setObjectName("editorConvertToInListAuto");
+    }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
   menu.addSeparator();
@@ -1307,6 +1423,54 @@ bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QStrin
     return false;
   schemaOut = ident.schema;
   objectOut = ident.object;
+  return true;
+}
+
+bool SqlEditor::triggerDefinitionJump() {
+  if (largeDocument_)
+    return false;
+  QString navSchema, navObject;
+  const auto cursor = textCursor();
+  if (cursor.hasSelection()) {
+    if (!resolveNavigationTarget(cursor.selectionStart(), navSchema, navObject)) {
+      QString raw = cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed();
+      if (!raw.isEmpty() && raw.size() <= 256) {
+        const auto stripQuotes = [](QString part) {
+          part = part.trimmed();
+          if (part.size() >= 2) {
+            const QChar f = part.front();
+            const QChar b = part.back();
+            if ((f == QLatin1Char('"') && b == QLatin1Char('"')) ||
+                (f == QLatin1Char('`') && b == QLatin1Char('`')) ||
+                (f == QLatin1Char('[') && b == QLatin1Char(']'))) {
+              part = part.mid(1, part.size() - 2).trimmed();
+            }
+          }
+          return part;
+        };
+        const QStringList parts = raw.split(QLatin1Char('.'));
+        if (parts.size() == 1 || parts.size() == 2) {
+          const QString candSchema = parts.size() == 2 ? stripQuotes(parts.at(0)) : QString{};
+          const QString candObject = stripQuotes(parts.back());
+          const auto isValidName = [](const QString &s) {
+            return !s.isEmpty() && s.size() <= 128 &&
+                   std::none_of(s.cbegin(), s.cend(), [](QChar ch) { return ch.isSpace() || ch == QLatin1Char(';'); });
+          };
+          if ((candSchema.isEmpty() || isValidName(candSchema)) && isValidName(candObject)) {
+            navSchema = candSchema.isEmpty() ? diagnosticSchema_ : candSchema;
+            navObject = candObject;
+          }
+        }
+      }
+    }
+  } else {
+    resolveNavigationTarget(cursor.position(), navSchema, navObject);
+  }
+  if (navObject.isEmpty())
+    return false;
+  diagnosticCard_->hide();
+  QToolTip::hideText();
+  emit objectNavigationRequested(navSchema, navObject, true);
   return true;
 }
 QString SqlEditor::diagnosticAtPosition(int position) const {

@@ -8,6 +8,7 @@
 #include "task_center.hpp"
 #include "quesail/sql_file_task.hpp"
 
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QListWidget>
@@ -97,16 +98,55 @@ public:
         error_->hide();
         footer->addWidget(error_, 1);
         stop = iconButton("停止执行", "stopSqlFileTask", Icon::Stop, this);
+        exportFailed_ = iconButton("导出失败 SQL", "exportFailedSqlTask", Icon::Save, this);
+        exportFailed_->hide();
+        exportLog_ = iconButton("导出执行日志", "exportSqlTaskLog", Icon::Save, this);
+        exportLog_->hide();
         close_ = iconButton("后台运行", "hideSqlFileTask", Icon::Close, this);
         footer->addWidget(stop);
+        footer->addWidget(exportFailed_);
+        footer->addWidget(exportLog_);
         footer->addWidget(close_);
         layout->addLayout(footer);
         connect(close_, &QPushButton::clicked, this, &QDialog::close);
+        connect(exportFailed_, &QPushButton::clicked, this, [this] {
+            if (failedSqlExport_.isEmpty()) return;
+            const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出失败 SQL"),
+                QStringLiteral("failed-statements.sql"), QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
+            if (path.isEmpty()) return;
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                MessageDialog::warning(this, QStringLiteral("导出失败 SQL"), file.errorString());
+                return;
+            }
+            file.write(failedSqlExport_.toUtf8());
+        });
+        connect(exportLog_, &QPushButton::clicked, this, [this] {
+            const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出执行日志"),
+                QStringLiteral("sql-execution-log.txt"), QStringLiteral("文本文件 (*.txt);;所有文件 (*)"));
+            if (path.isEmpty()) return;
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                MessageDialog::warning(this, QStringLiteral("导出执行日志"), file.errorString());
+                return;
+            }
+            QString text = detail_->toPlainText();
+            if (!status_->text().isEmpty())
+                text.prepend(status_->text() + QLatin1Char('\n'));
+            file.write(text.toUtf8());
+        });
+    }
+
+    void setFailedSqlExport(QString sql) {
+        failedSqlExport_ = std::move(sql);
+        if (exportFailed_)
+            exportFailed_->setVisible(finished_ && !failedSqlExport_.isEmpty());
     }
 
     void update(const TaskInfo& task) {
         const auto& current = task.progress;
         const bool active = task.active();
+        finished_ = !active;
         const bool known = current.total > 0;
         progress_->setRange(0, !known && active ? 0 : 100);
         if (!active || known)
@@ -115,9 +155,13 @@ public:
         stop->setEnabled(active && task.state != TaskState::Cancelling);
         if (active) {
             status_->setText(task.state == TaskState::Cancelling ? "正在停止…" : current.phase.isEmpty() ? "等待执行" : current.phase);
+            exportFailed_->hide();
+            exportLog_->hide();
             return;
         }
         stop->hide();
+        exportFailed_->setVisible(!failedSqlExport_.isEmpty());
+        exportLog_->show();
         close_->setText("关闭");
         status_->setText(task.state == TaskState::Succeeded ? "执行完成" : "已停止");
         status_->setVisible(task.state != TaskState::Failed);
@@ -143,7 +187,11 @@ private:
     QPlainTextEdit* detail_;
     QLabel* status_;
     QLabel* error_;
+    PushButton* exportFailed_;
+    PushButton* exportLog_;
     PushButton* close_;
+    QString failedSqlExport_;
+    bool finished_ = false;
 };
 }
 
@@ -433,8 +481,10 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
             }
         });
         connect(owner->tasks_, &BackgroundTasks::finished, progress,
-                [owner, taskId, key, databaseName = profile->database](const QString& finished, const TaskResult& result) {
-            if (finished == taskId && result.payload.toBool()) owner->metadata_->invalidate(key, databaseName);
+                [owner, progress, taskId, key, databaseName = profile->database](const QString& finished, const TaskResult& result) {
+            if (finished != taskId) return;
+            progress->setFailedSqlExport(result.failedSqlExport);
+            if (result.payload.toBool()) owner->metadata_->invalidate(key, databaseName);
         });
         progress->update(*owner->tasks_->info(taskId));
         owner->taskCenter_->rememberDialog(taskId, *progress, true);

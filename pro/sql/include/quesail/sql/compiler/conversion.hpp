@@ -633,6 +633,9 @@ struct ConversionOptions {
   const CatalogSnapshot *catalog = nullptr;
   NameResolutionContext names;
   bool allowDdlTransactionChange = false;
+  // Migration view bodies may use the checked Dameng SELECT emitter.
+  // Writes and session-dependent clauses still require native mappings.
+  bool allowDamengReadOnlyQuery = false;
   // Omit this for the existing shared version settings. Supplying it selects
   // an independent target version and session grammar for revalidation.
   std::optional<LanguageOptions> targetLanguage;
@@ -647,7 +650,7 @@ enum class ConversionChangeKind {
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
   NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
   InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax,
-  TrimSyntax, ArrayUnnest, ConditionalExpression
+  TrimSyntax, ArrayUnnest, WideCount, ConditionalExpression
 };
 struct ConversionChange {
   ConversionChangeKind kind;

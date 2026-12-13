@@ -9,7 +9,7 @@
 class ResultModel final : public QAbstractTableModel {
 public:
     using QAbstractTableModel::QAbstractTableModel;
-    enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds, UnixSecondsUtc, UnixMillisecondsUtc };
+    enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds, UnixSecondsUtc, UnixMillisecondsUtc, Uuid, DateDmy, DateTimeDmy };
     enum class FilterOperator { Contains, Equals, NotEquals, StartsWith, IsNull, IsNotNull };
     struct Filter {
         int column = -1;
@@ -39,7 +39,13 @@ public:
     void setHighlightMatchingValues(bool enabled);
     bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
     void setHighlightedMatchValue(std::optional<QVariant> value);
+    void setShowInvisibleChars(bool show);
+    bool showInvisibleChars() const { return showInvisibleChars_; }
     static std::optional<QString> formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format);
+    static std::optional<QString> formatUuidValue(const QVariant& value);
+    static std::optional<QString> formatDateDmyValue(const QVariant& value, ColumnDisplayFormat format);
+    static QString visualizeInvisibleChars(const QString& text);
+    static QString formatHoverTooltip(const QString& fullText, int maxChars = 4096, int maxLines = 40);
     static bool sameHighlightValue(const QVariant& a, const QVariant& b);
     static QColor matchingCellBackground(bool dark);
     const quesail::QueryResult& result() const { return result_; }
@@ -73,4 +79,5 @@ private:
     std::optional<QVariant> highlightedMatchValue_;
     QStringList columnComments_;
     bool showColumnComments_ = true;
+    bool showInvisibleChars_ = false;
 };

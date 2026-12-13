@@ -20,7 +20,10 @@
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace quesail::ui {
 namespace {
@@ -28,7 +31,141 @@ namespace {
 constexpr int kMaxTransposePreviewBytes = 4096;
 constexpr int kMaxTableCellDisplayChars = 256;
 constexpr int kMaxCopyChars = 2 * 1024 * 1024;
+constexpr int kMaxJsonParseBytes = 4 * 1024 * 1024;
+constexpr int kMaxJsonTreeNodes = 4096;
+constexpr int kMaxJsonTreeDepth = 32;
+constexpr int kMaxJsonNodeDisplayChars = 512;
+constexpr int kJsonAutoExpandTwoLevelsLimit = 64;
+constexpr int kJsonAutoExpandOneLevelLimit = 256;
 constexpr int kColumnIndexRole = Qt::UserRole + 1;
+constexpr int kJsonPathStepRole = Qt::UserRole + 2;
+constexpr int kJsonIsArrayIndexRole = Qt::UserRole + 3;
+constexpr int kJsonIsNoteRole = Qt::UserRole + 4;
+
+struct JsonTreeBuildState {
+    int nodeCount = 0;
+    bool truncatedByNodes = false;
+    bool truncatedByDepth = false;
+};
+
+QString formatJsonNumber(double number) {
+    if (std::isfinite(number) && std::trunc(number) == number &&
+        number >= -9007199254740991.0 && number <= 9007199254740991.0) {
+        return QString::number(static_cast<qint64>(number));
+    }
+    return QString::number(number, 'g', 15);
+}
+
+QString boundedJsonDisplayString(const QString &raw) {
+    QString text = raw;
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    if (text.size() > kMaxJsonNodeDisplayChars)
+        text = text.left(kMaxJsonNodeDisplayChars);
+    return text;
+}
+
+QTreeWidgetItem *makeJsonTruncationNoteItem(const QString &reason) {
+    auto *note = new QTreeWidgetItem(
+        {QStringLiteral("(已截断)"), QStringLiteral("提示"), reason});
+    note->setData(0, kJsonIsNoteRole, true);
+    return note;
+}
+
+void describeJsonValue(const QJsonValue &val, QString &typeOut, QString &displayOut) {
+    switch (val.type()) {
+    case QJsonValue::Object: {
+        const int count = val.toObject().size();
+        typeOut = QStringLiteral("对象");
+        displayOut = QStringLiteral("{ %1 个键 }").arg(count);
+        break;
+    }
+    case QJsonValue::Array: {
+        const int count = val.toArray().size();
+        typeOut = QStringLiteral("数组");
+        displayOut = QStringLiteral("[ %1 项 ]").arg(count);
+        break;
+    }
+    case QJsonValue::String:
+        typeOut = QStringLiteral("字符串");
+        displayOut = boundedJsonDisplayString(val.toString());
+        break;
+    case QJsonValue::Double:
+        typeOut = QStringLiteral("数字");
+        displayOut = formatJsonNumber(val.toDouble());
+        break;
+    case QJsonValue::Bool:
+        typeOut = QStringLiteral("布尔");
+        displayOut = val.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        break;
+    case QJsonValue::Null:
+    case QJsonValue::Undefined:
+        typeOut = QStringLiteral("null");
+        displayOut = QStringLiteral("null");
+        break;
+    }
+}
+
+void appendJsonChildren(QTreeWidget *tree,
+                        QTreeWidgetItem *parentItem,
+                        const QJsonValue &container,
+                        int depth,
+                        JsonTreeBuildState &state) {
+    auto appendEntry = [&](const QString &label,
+                           const QJsonValue &childVal,
+                           bool isArrayIndex,
+                           const QVariant &stepData) -> bool {
+        if (state.nodeCount >= kMaxJsonTreeNodes) {
+            state.truncatedByNodes = true;
+            return false;
+        }
+        QString typeText;
+        QString displayText;
+        describeJsonValue(childVal, typeText, displayText);
+
+        auto *item = new QTreeWidgetItem({label, typeText, displayText});
+        item->setData(0, kJsonPathStepRole, stepData);
+        item->setData(0, kJsonIsArrayIndexRole, isArrayIndex);
+        if (childVal.isString() && childVal.toString().size() > kMaxJsonNodeDisplayChars)
+            item->setToolTip(2, childVal.toString().left(2048));
+
+        if (parentItem)
+            parentItem->addChild(item);
+        else
+            tree->addTopLevelItem(item);
+        ++state.nodeCount;
+
+        if (childVal.isObject() || childVal.isArray()) {
+            const bool hasEntries = childVal.isObject() ? !childVal.toObject().isEmpty()
+                                                        : !childVal.toArray().isEmpty();
+            if (hasEntries) {
+                if (depth + 1 >= kMaxJsonTreeDepth) {
+                    state.truncatedByDepth = true;
+                    item->addChild(makeJsonTruncationNoteItem(
+                        QStringLiteral("嵌套深度超过上限 %1 层").arg(kMaxJsonTreeDepth)));
+                } else {
+                    appendJsonChildren(tree, item, childVal, depth + 1, state);
+                }
+            }
+        }
+        return !state.truncatedByNodes;
+    };
+
+    if (container.isObject()) {
+        const QJsonObject obj = container.toObject();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (!appendEntry(it.key(), it.value(), false, it.key()))
+                break;
+        }
+    } else if (container.isArray()) {
+        const QJsonArray arr = container.toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            if (!appendEntry(QStringLiteral("[%1]").arg(i), arr.at(i), true, i))
+                break;
+        }
+    }
+}
 
 QString boundedCopyValueText(const QVariant &value) {
     if (!value.isValid() || value.isNull())
@@ -206,6 +343,50 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
 
     tabs_->addTab(inspectTab, QStringLiteral("内容检视"));
 
+    // Tab 3: JSON 结构树
+    auto *jsonTab = new QWidget(tabs_);
+    auto *jsonLayout = new QVBoxLayout(jsonTab);
+    jsonLayout->setContentsMargins(6, 6, 6, 6);
+    jsonLayout->setSpacing(6);
+
+    auto *jsonToolbar = new QHBoxLayout();
+    jsonToolbar->setContentsMargins(0, 0, 0, 0);
+    jsonToolbar->setSpacing(4);
+
+    expandJsonButton_ = new Button(QStringLiteral("展开全部"), QStringLiteral("expandJsonTree"), jsonTab);
+    collapseJsonButton_ = new Button(QStringLiteral("折叠全部"), QStringLiteral("collapseJsonTree"), jsonTab);
+    copyJsonNodeButton_ = new Button(QStringLiteral("复制节点值"), QStringLiteral("copyJsonNodeValue"), jsonTab);
+    jsonMetaLabel_ = new QLabel(jsonTab);
+    jsonMetaLabel_->setObjectName(QStringLiteral("muted"));
+    jsonMetaLabel_->setTextFormat(Qt::PlainText);
+
+    jsonToolbar->addWidget(expandJsonButton_);
+    jsonToolbar->addWidget(collapseJsonButton_);
+    jsonToolbar->addWidget(copyJsonNodeButton_);
+    jsonToolbar->addStretch(1);
+    jsonToolbar->addWidget(jsonMetaLabel_);
+    jsonLayout->addLayout(jsonToolbar);
+
+    jsonTree_ = new QTreeWidget(jsonTab);
+    jsonTree_->setObjectName(QStringLiteral("cellInspectorJsonTree"));
+    jsonTree_->setColumnCount(3);
+    jsonTree_->setHeaderLabels(
+        {QStringLiteral("键 / 索引"), QStringLiteral("类型"), QStringLiteral("值")});
+    jsonTree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    jsonTree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    jsonTree_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    jsonTree_->setAlternatingRowColors(true);
+    jsonTree_->setUniformRowHeights(true);
+    jsonTree_->setRootIsDecorated(true);
+    jsonTree_->setIndentation(16);
+    jsonTree_->header()->setStretchLastSection(true);
+    jsonTree_->setColumnWidth(0, 150);
+    jsonTree_->setColumnWidth(1, 72);
+    jsonLayout->addWidget(jsonTree_, 1);
+
+    jsonTabIndex_ = tabs_->addTab(jsonTab, QStringLiteral("JSON 结构树"));
+    tabs_->setTabEnabled(jsonTabIndex_, false);
+
     // Connections
     connect(filterInput_, &QLineEdit::textChanged, this, [this](const QString &text) {
         filterModel_->setFilterFixedString(text);
@@ -242,6 +423,21 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     connect(copyValueButton_, &QToolButton::clicked, this, [this] { copySelectedFieldValue(); });
     connect(copyRowJsonButton_, &QToolButton::clicked, this, [this] { copyRowAsJson(); });
     connect(copyFormattedButton_, &QToolButton::clicked, this, [this] { copyFormattedInspection(); });
+
+    connect(expandJsonButton_, &QToolButton::clicked, this, [this] { jsonTree_->expandAll(); });
+    connect(collapseJsonButton_, &QToolButton::clicked, this, [this] { jsonTree_->collapseAll(); });
+    connect(copyJsonNodeButton_, &QToolButton::clicked, this, [this] { copySelectedJsonNodeValue(); });
+    connect(jsonTree_, &QTreeWidget::itemSelectionChanged, this, [this] {
+        const auto *item = jsonTree_->currentItem();
+        copyJsonNodeButton_->setEnabled(item != nullptr && !item->data(0, kJsonIsNoteRole).toBool());
+    });
+    connect(jsonTree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
+        if (!item || item->data(0, kJsonIsNoteRole).toBool())
+            return;
+        const QString text = jsonNodeCopyText(item);
+        if (!text.isNull())
+            QApplication::clipboard()->setText(text);
+    });
 
     clear();
 }
@@ -344,10 +540,22 @@ void CellInspectorDrawer::clear() {
     copyValueButton_->setEnabled(false);
     copyRowJsonButton_->setEnabled(false);
     copyFormattedButton_->setEnabled(false);
+
+    updateJsonTree(QVariant());
+    if (jsonTabIndex_ >= 0 && tabs_->currentIndex() == jsonTabIndex_)
+        tabs_->setCurrentIndex(0);
 }
 
 QSize CellInspectorDrawer::sizeHint() const {
     return QSize(420, 520);
+}
+
+bool CellInspectorDrawer::hasJsonTree() const {
+    return hasJsonTree_;
+}
+
+int CellInspectorDrawer::jsonTreeTopLevelCount() const {
+    return jsonTree_ ? jsonTree_->topLevelItemCount() : 0;
 }
 
 void CellInspectorDrawer::showColumnInspection(int columnIndex) {
@@ -391,6 +599,8 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
         info.kind == CellContentKind::Plain ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     previewEdit_->setPlainText(info.formattedText);
     copyFormattedButton_->setEnabled(!info.formattedText.isEmpty());
+
+    updateJsonTree(val);
 }
 
 void CellInspectorDrawer::applyKindBadgeStyle(CellContentKind kind, const QString &labelText) {
@@ -474,6 +684,141 @@ void CellInspectorDrawer::copyRowAsJson() {
 void CellInspectorDrawer::copyFormattedInspection() {
     if (!currentFormattedText_.isEmpty())
         QApplication::clipboard()->setText(currentFormattedText_);
+}
+
+void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
+    jsonTree_->clear();
+    currentJsonDoc_ = QJsonDocument();
+    hasJsonTree_ = false;
+    jsonMetaLabel_->clear();
+    expandJsonButton_->setEnabled(false);
+    collapseJsonButton_->setEnabled(false);
+    copyJsonNodeButton_->setEnabled(false);
+
+    const int type = value.userType();
+    if (value.isValid() && !value.isNull() && type != QMetaType::QByteArray &&
+        type != QMetaType::QDateTime && type != QMetaType::QDate && type != QMetaType::QTime) {
+        const QString trimmed = value.toString().trimmed();
+        if ((trimmed.startsWith(QLatin1Char('{')) && trimmed.endsWith(QLatin1Char('}'))) ||
+            (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']')))) {
+            const QByteArray utf8 = trimmed.toUtf8();
+            if (utf8.size() <= kMaxJsonParseBytes) {
+                QJsonParseError err{};
+                const QJsonDocument doc = QJsonDocument::fromJson(utf8, &err);
+                if (err.error == QJsonParseError::NoError && (doc.isObject() || doc.isArray())) {
+                    currentJsonDoc_ = doc;
+                    hasJsonTree_ = true;
+                }
+            }
+        }
+    }
+
+    if (!hasJsonTree_) {
+        if (jsonTabIndex_ >= 0) {
+            tabs_->setTabEnabled(jsonTabIndex_, false);
+            if (tabs_->currentIndex() == jsonTabIndex_)
+                tabs_->setCurrentIndex(1);
+        }
+        return;
+    }
+
+    JsonTreeBuildState state;
+    jsonTree_->setUpdatesEnabled(false);
+    const QJsonValue rootVal = currentJsonDoc_.isObject()
+                                   ? QJsonValue(currentJsonDoc_.object())
+                                   : QJsonValue(currentJsonDoc_.array());
+    appendJsonChildren(jsonTree_, nullptr, rootVal, 0, state);
+    if (state.truncatedByNodes) {
+        jsonTree_->addTopLevelItem(makeJsonTruncationNoteItem(
+            QStringLiteral("节点数超过上限 %1，已截断").arg(kMaxJsonTreeNodes)));
+    }
+
+    if (state.nodeCount <= kJsonAutoExpandTwoLevelsLimit)
+        jsonTree_->expandToDepth(1);
+    else if (state.nodeCount <= kJsonAutoExpandOneLevelLimit)
+        jsonTree_->expandToDepth(0);
+    else
+        jsonTree_->collapseAll();
+    jsonTree_->setUpdatesEnabled(true);
+
+    QString meta = QStringLiteral("%1 个节点").arg(state.nodeCount);
+    if (state.truncatedByNodes || state.truncatedByDepth)
+        meta += QStringLiteral(" · 已截断");
+    jsonMetaLabel_->setText(meta);
+
+    const bool hasItems = jsonTree_->topLevelItemCount() > 0;
+    expandJsonButton_->setEnabled(hasItems);
+    collapseJsonButton_->setEnabled(hasItems);
+    if (jsonTabIndex_ >= 0)
+        tabs_->setTabEnabled(jsonTabIndex_, true);
+}
+
+QString CellInspectorDrawer::jsonNodeCopyText(const QTreeWidgetItem *item) const {
+    if (!item || item->data(0, kJsonIsNoteRole).toBool() || currentJsonDoc_.isNull())
+        return {};
+
+    QVector<const QTreeWidgetItem *> chain;
+    for (const QTreeWidgetItem *cur = item; cur != nullptr; cur = cur->parent())
+        chain.append(cur);
+
+    QJsonValue current = currentJsonDoc_.isObject()
+                             ? QJsonValue(currentJsonDoc_.object())
+                             : QJsonValue(currentJsonDoc_.array());
+    for (int i = chain.size() - 1; i >= 0; --i) {
+        const QTreeWidgetItem *node = chain.at(i);
+        if (node->data(0, kJsonIsArrayIndexRole).toBool()) {
+            if (!current.isArray())
+                return {};
+            const int idx = node->data(0, kJsonPathStepRole).toInt();
+            const QJsonArray arr = current.toArray();
+            if (idx < 0 || idx >= arr.size())
+                return {};
+            current = arr.at(idx);
+        } else {
+            if (!current.isObject())
+                return {};
+            const QString key = node->data(0, kJsonPathStepRole).toString();
+            const QJsonObject obj = current.toObject();
+            if (!obj.contains(key))
+                return {};
+            current = obj.value(key);
+        }
+    }
+
+    switch (current.type()) {
+    case QJsonValue::Object: {
+        QString text = QString::fromUtf8(QJsonDocument(current.toObject()).toJson(QJsonDocument::Indented)).trimmed();
+        if (text.size() > kMaxCopyChars)
+            text.truncate(kMaxCopyChars);
+        return text;
+    }
+    case QJsonValue::Array: {
+        QString text = QString::fromUtf8(QJsonDocument(current.toArray()).toJson(QJsonDocument::Indented)).trimmed();
+        if (text.size() > kMaxCopyChars)
+            text.truncate(kMaxCopyChars);
+        return text;
+    }
+    case QJsonValue::String: {
+        QString text = current.toString();
+        if (text.size() > kMaxCopyChars)
+            text.truncate(kMaxCopyChars);
+        return text;
+    }
+    case QJsonValue::Double:
+        return formatJsonNumber(current.toDouble());
+    case QJsonValue::Bool:
+        return current.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    case QJsonValue::Null:
+    case QJsonValue::Undefined:
+        return QStringLiteral("null");
+    }
+    return {};
+}
+
+void CellInspectorDrawer::copySelectedJsonNodeValue() {
+    const QString text = jsonNodeCopyText(jsonTree_ ? jsonTree_->currentItem() : nullptr);
+    if (!text.isNull())
+        QApplication::clipboard()->setText(text);
 }
 
 } // namespace quesail::ui

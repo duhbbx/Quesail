@@ -1352,19 +1352,6 @@ QString resolveBaseMappedTypeForPolicy(const ColumnTypeMapping &cm, const TableC
 QString fallbackSplitObjectSql(const ConnectionProfile &target, const TableDefinition &def, const TableObject &obj) {
     const K k = target.driver;
     const QString qualTable = tableQualifiedName(target, def.node);
-    if (obj.kind == TableObjectKind::Index && !obj.constraint) {
-        QString expr = obj.expression.trimmed();
-        if (expr.isEmpty() && !obj.columns.isEmpty())
-            expr = formatIdentifierList(obj.columns, k);
-        if (expr.isEmpty())
-            return {};
-        const QString idxName = !isMySqlFamily(k) && !def.node.schema.isEmpty() && k != K::SQLServer
-                                    ? quoteIdentifier(def.node.schema, k) + QLatin1Char('.') + quoteIdentifier(obj.name, k)
-                                    : quoteIdentifier(obj.name, k);
-        return QStringLiteral("%1 %2 ON %3 (%4)")
-            .arg(obj.unique ? QStringLiteral("CREATE UNIQUE INDEX") : QStringLiteral("CREATE INDEX"),
-                 idxName, qualTable, expr);
-    }
     if (obj.kind == TableObjectKind::Check) {
         if (obj.expression.trimmed().isEmpty())
             return {};
@@ -3482,18 +3469,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 }
 
-                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
-                    subRes.status = QStringLiteral("skipped");
-                    subRes.schemaApplied = true;
-                    subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
-                    subRes.elapsedMs = subTimer.elapsed();
-                    QMutexLocker lock(&stateMutex);
-                    ++prog.s6Done;
-                    incrementKindCompletedLocked(sub.kind);
-                    emitObjectStatusLocked(subRes, QStringLiteral("%1 已随基础表建表语句执行").arg(subRes.objectName));
-                    continue;
-                }
-
                 if (sub.conversionStatus == DdlConversionStatus::ManualRequired && !sub.manuallyEdited) {
                     const QString message = QStringLiteral("目标 DDL 需人工调整：%1")
                                                 .arg(sub.conversionNotes.join(QStringLiteral("；")));
@@ -3520,6 +3495,18 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         if (!options.continueOnError)
                             abortedFatal = true;
                     }
+                    continue;
+                }
+
+                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
+                    subRes.status = QStringLiteral("skipped");
+                    subRes.schemaApplied = true;
+                    subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
+                    subRes.elapsedMs = subTimer.elapsed();
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    incrementKindCompletedLocked(sub.kind);
+                    emitObjectStatusLocked(subRes, QStringLiteral("%1 已随基础表建表语句执行").arg(subRes.objectName));
                     continue;
                 }
 
@@ -4253,6 +4240,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
     // Pass 1: Update targetName and column names across all objects, collecting table/column rename maps for FKs.
     QHash<QString, QString> tableNameMap;
     QHash<QString, QHash<QString, QString>> tableColMaps;
+    QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
 
     for (auto &obj : plan.objects) {
         QString baseTarget = obj.targetName.trimmed();
@@ -4310,6 +4298,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         }
 
         QHash<QString, QString> colMap;
+        auto &previousColumns = previousColumnMaps[&obj];
         QVector<QPair<int, QString>> pkPairs;
         for (int i = 0; i < tp.targetDefinition.columns.size(); ++i) {
             auto &col = tp.targetDefinition.columns[i];
@@ -4333,6 +4322,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QString nextColName = transformIdentifierCase(baseCol, casePolicy, target.driver);
             colMap.insert(keyFor(srcColName), nextColName);
             colMap.insert(keyFor(col.name), nextColName);
+            previousColumns.insert(keyFor(col.name), nextColName);
             col.name = nextColName;
             if (i < tp.columnMappings.size())
                 tp.columnMappings[i].targetColumnName = nextColName;
@@ -4390,29 +4380,38 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 if (!tobj.name.trimmed().isEmpty())
                     tobj.name = transformIdentifierCase(tobj.name, casePolicy, target.driver);
 
-                for (QString &c : tobj.columns) {
+                auto mappedColumn = [&](const QString &c) {
                     const QString ck = keyFor(c);
-                    c = ownColMap.contains(ck) ? ownColMap.value(ck)
-                                               : transformIdentifierCase(c, casePolicy, target.driver);
+                    return ownColMap.contains(ck) ? ownColMap.value(ck)
+                                                  : transformIdentifierCase(c, casePolicy, target.driver);
+                };
+                for (QString &c : tobj.columns) {
+                    c = mappedColumn(c);
                 }
 
-                if (tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
-                    bool simpleColumnList = tobj.expression.trimmed().isEmpty();
-                    if (!simpleColumnList) {
-                        try {
-                            const QStringList parsed = parseIdentifierList(tobj.expression, target.driver);
-                            simpleColumnList = (parsed.size() == tobj.columns.size());
-                        } catch (const std::exception &) {
-                            try {
-                                const QStringList parsed = parseIdentifierList(tobj.expression, source.driver);
-                                simpleColumnList = (parsed.size() == tobj.columns.size());
-                            } catch (const std::exception &) {
-                                simpleColumnList = false;
-                            }
+                if (tobj.kind == TableObjectKind::Index && tobj.migrationIssue.isEmpty()) {
+                    auto keys = parseIndexKeysToIr(tobj, target.driver);
+                    if (!keys && source.driver != target.driver)
+                        keys = parseIndexKeysToIr(tobj, source.driver);
+                    if (keys) {
+                        const auto &previous = previousColumnMaps[&obj];
+                        for (auto &key : *keys) {
+                            // The current definition may already use previously mapped target names.
+                            const auto name = previous.constFind(keyFor(key.column));
+                            key.column = name == previous.constEnd() ? mappedColumn(key.column) : *name;
                         }
                     }
-                    if (simpleColumnList)
-                        tobj.expression = formatIdentifierList(tobj.columns, target.driver);
+                    if (!tobj.constraint && source.driver != target.driver) {
+                        tobj.migrationIssue = unsupportedIndexMigration(tobj, keys, tp.targetDefinition.columns);
+                        if (tobj.migrationIssue.isEmpty())
+                            tobj.method.clear();
+                    }
+                    if (keys && tobj.migrationIssue.isEmpty()) {
+                        tobj.columns.clear();
+                        for (const auto &key : *keys)
+                            tobj.columns.append(key.column);
+                        tobj.expression = renderIndexKeysFromIr(*keys, target.driver);
+                    }
                 }
 
                 if (tobj.kind == TableObjectKind::ForeignKey) {
@@ -4450,7 +4449,10 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 if (!obj.manuallyEdited) {
                     QString fullTargetDdl = tp.createTableDdl;
                     try {
-                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, tp.targetDefinition);
+                        auto renderable = tp.targetDefinition;
+                        renderable.objects.erase(std::remove_if(renderable.objects.begin(), renderable.objects.end(),
+                            [](const auto &item) { return !item.migrationIssue.isEmpty(); }), renderable.objects.end());
+                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, renderable);
                         if (!extraCreates.isEmpty())
                             fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
                     } catch (const std::exception &) {
@@ -4712,11 +4714,13 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
 
     // Convert query and table DDL through the SQL compiler IR.
     QString candidate = trimmed;
+    QString compilerFailure;
     bool compilerSucceeded = false;
     const auto srcDialect = compilerDialectFor(sourceKind);
     const auto dstDialect = compilerDialectFor(targetKind);
     if (srcDialect && dstDialect && kind != MigrationObjectKind::Package && kind != MigrationObjectKind::DbLink) {
-        auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension) -> bool {
+        auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension,
+                               bool viewQuery = false) -> bool {
             try {
                 sql::compiler::ConversionOptions opts;
                 if (const auto sp = compilerProfileFor(sourceKind))
@@ -4724,6 +4728,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 sql::compiler::LanguageOptions tl;
                 tl.extension = targetExtension;
                 opts.targetLanguage = tl;
+                opts.allowDamengReadOnlyQuery = viewQuery;
                 opts.maxModelBytes = 0;
                 const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
                 if (conv.ok() && !conv.sql.empty()) {
@@ -4739,27 +4744,33 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     }
                     return true;
                 }
-            } catch (const std::exception &) {
+                if (!conv.diagnostics.empty()) {
+                    const auto &diagnostic = conv.diagnostics.front();
+                    compilerFailure = QString::fromStdString(diagnostic.message);
+                }
+            } catch (const std::exception &e) {
+                compilerFailure = QString::fromUtf8(e.what());
             }
             return false;
         };
 
         const auto dstExt = compilerExtensionFor(targetKind);
-        auto convertThroughCompilerIr = [&](const QString &input) {
-            return tryCompiler(input, dstExt) ||
+        auto convertThroughCompilerIr = [&](const QString &input, bool viewQuery = false) {
+            return tryCompiler(input, dstExt, viewQuery) ||
                    (dstExt != sql::compiler::SqlExtension::None &&
-                    tryCompiler(input, sql::compiler::SqlExtension::None));
+                    !(viewQuery && dstExt == sql::compiler::SqlExtension::Dameng) &&
+                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery));
         };
         compilerSucceeded = convertThroughCompilerIr(trimmed);
         if (!compilerSucceeded && kind == MigrationObjectKind::View) {
-            const auto view = parseViewDdlToIr(trimmed);
+            const auto view = parseViewDdlToIr(trimmed, sourceKind);
             if (!view.name.isEmpty()) {
-                bool queryOk = convertThroughCompilerIr(view.query);
+                bool queryOk = convertThroughCompilerIr(view.query, true);
                 if (!queryOk) {
                     const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
                         view.query, sourceKind, targetKind, notes, status);
                     if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed())
-                        queryOk = convertThroughCompilerIr(normalizedQuery);
+                        queryOk = convertThroughCompilerIr(normalizedQuery, true);
                 }
                 if (queryOk) {
                     candidate = renderViewFromIr(view, candidate, targetKind);
@@ -4776,7 +4787,10 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     if (compilerSucceeded)
         return candidate;
 
-    addUniqueNote(notes, QStringLiteral("源对象无法完整表示为迁移 IR，请核验目标 DDL 后再执行"));
+    if (compilerFailure.isEmpty())
+        addUniqueNote(notes, QStringLiteral("源对象无法完整表示为迁移 IR，请核验目标 DDL 后再执行"));
+    else
+        addUniqueNote(notes, QStringLiteral("SQL 编译器无法生成目标定义：%1").arg(compilerFailure));
     escalateStatus(status, DdlConversionStatus::ManualRequired);
     return {};
 }
@@ -5031,6 +5045,8 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
     existingStub.objects.clear();
 
     for (const auto &rawObj : workDef.objects) {
+        if (!rawObj.migrationIssue.isEmpty())
+            continue;
         TableObject obj = rawObj;
         obj.originalName.clear();
         if (obj.kind == TableObjectKind::Trigger)
@@ -5045,9 +5061,7 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
                 singleDef.objects = {obj};
                 stmts = tableObjectCreates(target, existingStub, singleDef);
             } catch (const std::exception &) {
-                const QString fb = fallbackSplitObjectSql(target, workDef, obj);
-                if (!fb.isEmpty())
-                    stmts.append(fb);
+                // The sub-object plan records the failure from the native index renderer.
             }
             for (const QString &s : stmts) {
                 if (!s.trimmed().isEmpty()) {
@@ -5162,7 +5176,8 @@ void populateTableSubObjects(const ConnectionProfile &source,
     auto renderSingleObjectSql = [](const ConnectionProfile &prof,
                                     const TableDefinition &stub,
                                     const TableDefinition &fullDef,
-                                    const TableObject &obj) -> QString {
+                                    const TableObject &obj,
+                                    QString *renderIssue = nullptr) -> QString {
         TableObject normObj = obj;
         normObj.originalName.clear();
         if (normObj.kind == TableObjectKind::Index &&
@@ -5174,9 +5189,11 @@ void populateTableSubObjects(const ConnectionProfile &source,
             TableDefinition singleDef = stub;
             singleDef.objects = {normObj};
             stmts = tableObjectCreates(prof, stub, singleDef);
-        } catch (const std::exception &) {
+        } catch (const std::exception &error) {
+            if (renderIssue)
+                *renderIssue = QString::fromUtf8(error.what());
         }
-        if (stmts.isEmpty()) {
+        if (stmts.isEmpty() && (normObj.kind != TableObjectKind::Index || normObj.constraint)) {
             const QString fb = fallbackSplitObjectSql(prof, fullDef, normObj);
             if (!fb.trimmed().isEmpty())
                 stmts.append(fb.trimmed());
@@ -5234,8 +5251,15 @@ void populateTableSubObjects(const ConnectionProfile &source,
             subKey += QStringLiteral("_%1").arg(i + 1);
         seenSubKeys.insert(subKey);
 
-        QString dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj);
-        if (dstSql.isEmpty())
+        QString migrationIssue = rawObj.migrationIssue;
+        QString dstSql;
+        if (migrationIssue.isEmpty()) {
+            QString renderIssue;
+            dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj, &renderIssue);
+            if (dstSql.isEmpty() && isSecondaryIndex)
+                migrationIssue = renderIssue.isEmpty() ? QStringLiteral("目标库未生成可执行的索引定义") : renderIssue;
+        }
+        if (dstSql.isEmpty() && migrationIssue.isEmpty())
             continue;
         dstSql = rewriteSchemaAndDatabaseReferences(
             dstSql, srcQualifiers, effTargetSchema, source.driver, target.driver, caseSensitive);
@@ -5255,6 +5279,10 @@ void populateTableSubObjects(const ConnectionProfile &source,
         sub.kind = subKind;
         sub.unique = (subKind == MigrationObjectKind::Index && rawObj.unique);
         sub.convertedDdl = dstSql;
+        if (!migrationIssue.isEmpty()) {
+            sub.conversionStatus = DdlConversionStatus::ManualRequired;
+            sub.conversionNotes.append(migrationIssue);
+        }
 
         if (prevByKey.contains(subKey)) {
             const auto &prev = prevByKey.value(subKey);

@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
@@ -20,6 +21,24 @@ QString SqlEditor::selectedSqlOrAll() const {
 
 void SqlEditor::indentLines(bool remove){transformLines(remove?1:0);}
 void SqlEditor::toggleLineComment(){transformLines(2);}
+
+bool SqlEditor::convertSelectionToInList(bool quoteAllStrings) {
+    if (isReadOnly() || largeDocument_)
+        return false;
+    auto cursor = textCursor();
+    if (!cursor.hasSelection())
+        return false;
+    QString selected = cursor.selectedText();
+    selected.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QString formatted = quesail::formatDelimitedTextAsInList(selected, quoteAllStrings);
+    if (formatted.isEmpty())
+        return false;
+    cursor.beginEditBlock();
+    cursor.insertText(formatted);
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    return true;
+}
 
 void SqlEditor::transformLines(int operation){
     if(isReadOnly())return;

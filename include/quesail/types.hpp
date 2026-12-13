@@ -189,6 +189,7 @@ struct QueryResult {
     std::optional<int> redisSelectedDatabase;
     QVector<RedisKeySnapshot> redisSnapshots;
     QByteArray redisRawValue;
+    QString title;
     QVector<std::optional<QByteArray>> redisMembers;
     std::optional<qint64> redisValueLength, redisKeyCount;
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;

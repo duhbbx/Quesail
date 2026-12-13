@@ -4,6 +4,9 @@
 #include <QMap>
 #include <QTabWidget>
 #include <QAbstractTableModel>
+#include <QByteArray>
+#include <QStringList>
+#include <QVector>
 #include <functional>
 class QTableView;
 class QLineEdit;
@@ -33,6 +36,7 @@ public:
     void addColumn(quesail::DatabaseKind);
     void removeColumn(int);
     void insertColumn(int,quesail::DatabaseKind);
+    int insertColumns(int,QVector<quesail::TableColumn>);
     void moveColumn(int,int);
     int adjacentPrimaryKey(int row, int offset) const;
     void movePrimaryKey(int row, int offset);
@@ -54,6 +58,14 @@ public:
     QMap<QString,QLineEdit*> options;
     QCheckBox *withoutRowid,*strict;
     QToolButton *insert,*up,*down;
+    static QByteArray serializeTableColumnsForClipboard(const QVector<quesail::TableColumn> &cols);
+    static QVector<quesail::TableColumn> deserializeTableColumnsFromClipboard(
+        const QByteArray &payload, const QStringList &existingNames);
+    static QString buildColumnsAlterSql(quesail::DatabaseKind driver, const quesail::CatalogNode &tableNode,
+                                        const QVector<quesail::TableColumn> &cols);
+    void copyTableColumns();
+    QString copySelectedColumnsAsAlterSql();
+    void pasteTableColumns();
     void focusObject(const QString& kind,const QString& name={},int operation=0);
     using ReferenceChoices = std::function<void(const QStringList&, const QString&)>;
     using ReferenceLoader = std::function<void(QObject*, const quesail::CatalogNode&, ReferenceChoices)>;
@@ -109,6 +121,7 @@ private:
     int pendingOperation = 0;
     void updateSql();
     QWidget* fieldPage_;
+    QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr;
     void addItem(bool insertAtCurrent=false);
     void removeItem();
     void updateTools();

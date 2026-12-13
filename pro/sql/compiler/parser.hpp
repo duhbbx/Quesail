@@ -1007,6 +1007,7 @@ private:
                                  bool allowSubpartitions, bool columnList);
   bool mysqlPartitionAlter(DdlSyntax &, bool afterComma = false);
   void mysqlPartitionSelection(TableSource &);
+  void oraclePartitionSelection(TableSource &);
   bool tableIndexHintAhead() const;
   void tableIndexHints(TableSource &, bool deleteTarget);
   PartitionValue mysqlPartitionValue(bool allowMaximum);

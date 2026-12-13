@@ -4,6 +4,7 @@
 #include <QList>
 #include <QPointer>
 #include <QTabWidget>
+#include <functional>
 
 class QFrame;
 class QLineEdit;
@@ -18,6 +19,8 @@ class WorkspaceTabs final : public QTabWidget {
 public:
     explicit WorkspaceTabs(QWidget* parent = nullptr);
     void applyPreferences(const WorkspaceTabSettings& settings);
+    void setConnectionNameResolver(std::function<QString(const QWidget*)> resolver);
+    static QString formatTabTitleWithConnectionPrefix(const QString& title, const QString& connectionName, bool enabled);
     int insertWorkspace(QWidget* pane, const QIcon& icon, const QString& title);
     void setCurrentIndex(int index);
     void setCurrentWidget(QWidget* pane);
@@ -45,8 +48,11 @@ private:
     void rebuildPicker();
     void choosePickerRow(bool close);
     int pinnedCount() const;
+    QString effectiveTabTitle(const QWidget* pane, const QString& baseTitle) const;
+    void refreshAllTabTitles();
 
     WorkspaceTabSettings settings_;
+    std::function<QString(const QWidget*)> connectionNameResolver_;
     QWidget* leftTools_;
     QWidget* rightTools_;
     QToolButton* newQuery_;

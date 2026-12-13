@@ -5,6 +5,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/query_context.hpp"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
 
@@ -55,7 +56,42 @@ bool supportsSqlFileForeignKeys(const ConnectionProfile& profile) {
         (profile.driver == DatabaseKind::SQLite || isMySqlFamily(profile.driver));
 }
 
+QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
+                              const QString& startedAt,
+                              const QString& finishedAt) {
+    if (failures.isEmpty())
+        return {};
+    QString out;
+    out += QStringLiteral("-- Quesail 失败 SQL 导出\n");
+    if (!startedAt.isEmpty() || !finishedAt.isEmpty()) {
+        out += QStringLiteral("-- 执行时间: ") + startedAt + QStringLiteral(" -> ") + finishedAt + QLatin1Char('\n');
+    }
+    out += QStringLiteral("-- 失败语句数: %1\n").arg(failures.size());
+    for (const auto& item : failures) {
+        out += QStringLiteral("\n-- ----------------------------------------\n");
+        out += QStringLiteral("-- 文件: ") + item.file;
+        if (item.line > 0)
+            out += QStringLiteral(" (第 %1 行)").arg(item.line);
+        out += QLatin1Char('\n');
+        QString errText = item.error;
+        errText.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        const QStringList errLines = errText.split(QLatin1Char('\n'));
+        for (int i = 0; i < errLines.size(); ++i) {
+            out += (i == 0 ? QStringLiteral("-- 错误: ") : QStringLiteral("--        ")) +
+                   errLines.at(i).trimmed() + QLatin1Char('\n');
+        }
+        QString sqlText = item.sql.trimmed();
+        if (!sqlText.isEmpty() && !sqlText.endsWith(QLatin1Char(';')))
+            sqlText += QLatin1Char(';');
+        out += sqlText + QLatin1Char('\n');
+    }
+    return out;
+}
+
 TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTask& request, const TaskContext& task) {
+    const QDateTime startedAt = QDateTime::currentDateTime();
+    QElapsedTimer totalTimer;
+    totalTimer.start();
     TaskResult result;
     if (!supportsSqlFileTasks(profile.driver) || request.files.isEmpty() || request.files.size() > maxSqlTaskFiles)
         throw std::runtime_error("执行目标无效，或选择的 SQL 文件数量超出上限");
@@ -76,11 +112,16 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     };
 
     QStringList errors;
+    QVector<FailedSqlStatement> failedStatements;
     int succeeded = 0, attempted = 0, failures = 0;
-    const auto fail = [&](const QString& file, const QString& error, int line = 0) {
+    const auto fail = [&](const QString& file, const QString& error, int line = 0, const QString& failedSql = {}) {
         ++failures;
         if (errors.size() < 10)
             errors << (file + (line ? QString(" 第 %1 行").arg(line) : QString{}) + "\n" + error.left(500));
+        if (!failedSql.trimmed().isEmpty() && failedStatements.size() < 2000) {
+            failedStatements.push_back(FailedSqlStatement{
+                file, line, failedSql.left(65536), error.left(1024)});
+        }
     };
     std::unique_ptr<Database> db;
     bool inTransaction = false;
@@ -137,8 +178,8 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                     firstStatement = false;
                 }
                 ++attempted;
+                const auto statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size()));
                 try {
-                    const auto statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size()));
                     const auto outcome = span.compound ? db->executeDefinition(statement, resultLimits, task.cancel)
                                                       : db->execute(statement, resultLimits, task.cancel);
                     if (outcome.cancelled || task.cancel->load()) { result.cancelled = true; break; }
@@ -146,7 +187,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                     ++succeeded;
                 } catch (const std::exception& error) {
                     if (task.cancel->load()) break;
-                    fail(name, QString::fromUtf8(error.what()), statementLine);
+                    fail(name, QString::fromUtf8(error.what()), statementLine, statement);
                     if (!request.continueOnError || !db->healthy()) break;
                 }
             }
@@ -169,9 +210,17 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
             fail("事务结束失败", QString::fromUtf8(error.what()));
         }
     }
+    const QDateTime finishedAt = QDateTime::currentDateTime();
+    const QString startedStr = startedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    const QString finishedStr = finishedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     if (failures > errors.size()) errors << QString("另有 %1 项错误").arg(failures - errors.size());
     result.error = errors.join("\n\n");
-    result.detail = QString("执行 %1 条，成功 %2 条，错误 %3 项").arg(attempted).arg(succeeded).arg(failures) + transactionStatus;
+    result.detail = QString("执行 %1 条，成功 %2 条，错误 %3 项").arg(attempted).arg(succeeded).arg(failures) +
+                    transactionStatus +
+                    QString("\n开始时间：%1 · 结束时间：%2 · 耗时：%3 ms")
+                        .arg(startedStr, finishedStr).arg(totalTimer.elapsed());
+    if (!failedStatements.isEmpty())
+        result.failedSqlExport = formatFailedSqlExport(failedStatements, startedStr, finishedStr);
     result.payload = attempted > 0;
     return result;
 }

@@ -23,6 +23,7 @@
 #include "quesail/infra_connection.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/query_context.hpp"
@@ -436,14 +437,23 @@ public:
                                                : active.db->executeBound(bound->sql, bound->values, current, cancel);
                     } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
                                                   : active.db->execute(text, current, cancel);
-                    result.elapsedMs=statementTimer.elapsed();auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
+                    result.elapsedMs=statementTimer.elapsed();
+                    const QString commentTitle = extractLeadingSqlCommentTitle(text);
+                    if (!commentTitle.isEmpty()) result.title = commentTitle;
+                    auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
                     if(result.error.isEmpty() && !result.cancelled) {
                         if(profile.driver==DatabaseKind::Firebird && first=="SET")active.protectedSessionContext=true;
                         usedDatabase |= trackedUse;
                         active.catalogChangesPending|=catalogShape;
                         publishCatalogChange(first=="ROLLBACK");
                     }
-                    for(auto extra:more){if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}remaining-=extra.cachedBytes;outcome.results<<std::move(extra);}
+                    int extraIdx = 1;
+                    for(auto extra:more){
+                        if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}
+                        if (!commentTitle.isEmpty()) extra.title = QString("%1 (%2)").arg(commentTitle).arg(extraIdx + 1);
+                        ++extraIdx;
+                        remaining-=extra.cachedBytes;outcome.results<<std::move(extra);
+                    }
                     ++outcome.executedStatements;if(!result.error.isEmpty() || result.cancelled)break;outcome.failedStatement=-1;
                     if (options.atomicScript && active.db->transactionState() != TransactionState::Active) {
                         outcome.result.error = "驱动提前结束了 Agent SQL 事务，已停止后续语句";

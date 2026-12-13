@@ -141,6 +141,31 @@ void Parser::mysqlPartitionSelection(TableSource &table) {
   table.partitionSelectionRange.end = previous().range.end;
 }
 
+void Parser::oraclePartitionSelection(TableSource &table) {
+  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return;
+  const bool subpartition = at("SUBPARTITION");
+  if (!at("PARTITION") && !subpartition) return;
+  const bool forClause = at("FOR", 1);
+  if (!(forClause ? at("(", 2) : at("(", 1))) return;
+  const auto begin = take().range.begin;
+  if (forClause) take();
+  expect("(");
+  do {
+    syntaxNode();
+    if (forClause) {
+      expression();
+    } else if (subpartition) {
+      namePart();
+    } else {
+      if (table.partitionSelection.size() >= 8192)
+        fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
+      table.partitionSelection.push_back(namePart());
+    }
+  } while (eat(","));
+  expect(")");
+  table.partitionSelectionRange = {begin, previous().range.end};
+}
+
 void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>> &definitions,
                                        std::optional<PartitionMethod> &method, std::optional<std::size_t> width,
                                        bool allowSubpartitions, bool columnList) {

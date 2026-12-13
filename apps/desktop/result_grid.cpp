@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -24,6 +25,7 @@
 #include <QTableView>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QVector>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -431,6 +433,53 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
     QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
     dialog.exec();
 }
+
+constexpr int kDefaultResultRowHeight = 24;
+constexpr int kMinResultRowHeight = 20;
+constexpr int kMaxResultRowHeight = 320;
+
+QVector<int> targetRowsForRowHeight(QTableView* grid, const QModelIndex& index) {
+    QVector<int> rows;
+    if (!grid || !grid->model())
+        return rows;
+    if (grid->selectionModel()) {
+        QSet<int> seen;
+        for (const auto& idx : grid->selectionModel()->selectedIndexes()) {
+            if (idx.isValid() && !seen.contains(idx.row())) {
+                seen.insert(idx.row());
+                rows.push_back(idx.row());
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+    }
+    if (rows.isEmpty() && index.isValid())
+        rows.push_back(index.row());
+    return rows;
+}
+
+int fittedResultRowHeight(QTableView* grid, int row) {
+    if (!grid || !grid->model() || row < 0 || row >= grid->model()->rowCount())
+        return kDefaultResultRowHeight;
+    const auto* model = grid->model();
+    const QFontMetrics fm(grid->font());
+    const int cols = qMin(model->columnCount(), 256);
+    int best = kDefaultResultRowHeight;
+    for (int col = 0; col < cols; ++col) {
+        if (grid->isColumnHidden(col))
+            continue;
+        const QString text = model->index(row, col).data(Qt::DisplayRole).toString();
+        if (text.isEmpty())
+            continue;
+        const int colWidth = qMax(48, grid->columnWidth(col) - 12);
+        const QRect bounds = fm.boundingRect(QRect(0, 0, colWidth, 10000),
+                                             Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop,
+                                             text);
+        best = qMax(best, bounds.height() + 8);
+        if (best >= kMaxResultRowHeight)
+            return kMaxResultRowHeight;
+    }
+    return qBound(kDefaultResultRowHeight, best, kMaxResultRowHeight);
+}
 }
 
 void retainResultColumnVisibility(QTableView& grid) {
@@ -491,7 +540,12 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
         }
     }
     grid->setAlternatingRowColors(true);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->setWordWrap(false);
-    grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumWidth(38);auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
+    auto* verticalHeader = grid->verticalHeader();
+    verticalHeader->setSectionResizeMode(QHeaderView::Interactive);
+    verticalHeader->setDefaultSectionSize(kDefaultResultRowHeight);
+    verticalHeader->setMinimumSectionSize(kMinResultRowHeight);
+    verticalHeader->setMinimumWidth(38);
+    auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
     auto* inspect=new QShortcut(QKeySequence(Qt::Key_F2),grid);inspect->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(inspect,&QShortcut::activated,grid,[grid]{inspectCell(grid,grid->currentIndex());});
     QObject::connect(grid,&QTableView::doubleClicked,grid,[grid](const QModelIndex& index) {
@@ -508,6 +562,15 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             if (!grid->selectionModel()->isSelected(index)) grid->setCurrentIndex(index);
             addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
                 ->setShortcut(QKeySequence(Qt::Key_F2));
+            menu.addSeparator();
+            addIconAction(menu, Icon::Unfold, "自动调整行高", grid, [grid, index] {
+                for (int row : targetRowsForRowHeight(grid, index))
+                    grid->setRowHeight(row, fittedResultRowHeight(grid, row));
+            });
+            addIconAction(menu, Icon::Undo, "重置行高", grid, [grid, index] {
+                for (int row : targetRowsForRowHeight(grid, index))
+                    grid->setRowHeight(row, kDefaultResultRowHeight);
+            });
             menu.addSeparator();
             addIconAction(menu,Icon::Copy,"复制",grid,[grid] { copySelection(grid,false); })->setShortcut(QKeySequence::Copy);
             addIconAction(menu,Icon::Copy,"复制并包含列名",grid,[grid] { copySelection(grid,true); });
@@ -581,6 +644,9 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
                 addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
                 addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+                addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
+                addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
+                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
                 formatMenu->addSeparator();
                 auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
                     resultModel->setTypeColorCodingEnabled(checked);
@@ -594,6 +660,12 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 });
                 highlightAct->setCheckable(true);
                 highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [resultModel](bool checked) {
+                    resultModel->setShowInvisibleChars(checked);
+                });
+                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
+                invisibleAct->setCheckable(true);
+                invisibleAct->setChecked(resultModel->showInvisibleChars());
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

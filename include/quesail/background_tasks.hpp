@@ -37,6 +37,7 @@ struct TaskSpec {
 struct TaskResult {
     QString detail;
     QString error;
+    QString failedSqlExport;
     QStringList artifacts;
     bool cancelled = false;
     QVariant payload;

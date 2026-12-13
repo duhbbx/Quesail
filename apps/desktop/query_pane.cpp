@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -128,6 +129,8 @@ QThreadPool &scriptReadPool() {
 void QueryPane::connectControls() {
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
+    connect(resultTabs->tabBar(), &QTabBar::tabBarDoubleClicked, this,
+            &QueryPane::renameResultTab);
     const auto refreshResultModelView = [this] {
         if (resultEditor_ && !hasResultEdits() && !committingResultEdits() &&
             dataSource_ && dataSource_->editableSnapshot) {
@@ -1297,13 +1300,20 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                 model->finishPreview(displayResult);
             else
                 model->setResult(displayResult);
-            if (query)
-                resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
+            if (query) {
+                const QString primaryTitle = outcome.explained
+                    ? QStringLiteral("执行计划")
+                    : (!customPrimaryResultTitle_.isEmpty()
+                           ? customPrimaryResultTitle_
+                           : (!result.title.isEmpty() ? result.title : QStringLiteral("结果 1")));
+                resultTabs->setTabText(resultTabs->indexOf(table), primaryTitle);
+            }
         } else {
             auto *grid = new quesail::ui::ObjectGrid;
             grid->setObjectName("resultTable");
             pendingResultGrids_.insert(grid, result);
-            resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
+            const QString tabTitle = !result.title.isEmpty() ? result.title : QString("结果 %1").arg(count + 1);
+            resultTabs->insertTab(resultTabs->indexOf(messages), grid, tabTitle);
         }
         if (quesail::isGraphDatabase(statementDriver_)) {
             if (auto *graph = neo4jGraphView(result,resultTabs))
@@ -1358,7 +1368,8 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
         model->setResult(batch);
         previewing_ = true;
         if (kind == quesail::WorkspaceTabKind::Query)
-            resultTabs->setTabText(resultTabs->indexOf(table), "结果 1");
+            resultTabs->setTabText(resultTabs->indexOf(table),
+                                   !customPrimaryResultTitle_.isEmpty() ? customPrimaryResultTitle_ : QStringLiteral("结果 1"));
         resultTabs->setCurrentWidget(table);
     } else {
         model->appendPreview(batch);
@@ -1380,6 +1391,7 @@ qint64 QueryPane::cachedResultBytes() const {
 void QueryPane::discardCachedResults() {
     if (resultEditor_) return;
     unmaskedPrimaryResult_ = {};
+    customPrimaryResultTitle_.clear();
     model->setResult({});
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *page = resultTabs->widget(i);
@@ -1446,6 +1458,38 @@ void QueryPane::pinCurrentResult() {
                                              pinnedGrid, "固定 · " + sourceTitle);
     pinnedResultTabs_.append(pinnedGrid);
     resultTabs->setCurrentIndex(tabIndex);
+}
+
+void QueryPane::renameResultTab(int index) {
+    if (index < 0 || index >= resultTabs->count())
+        return;
+    QWidget *widget = resultTabs->widget(index);
+    if (!widget || widget == messages || widget == analysis || widget == astView ||
+        widget == generatedSqlPage_ || widget == planView || widget == chartView)
+        return;
+    if (widget != table && !pinnedResultTabs_.contains(widget) && !qobject_cast<QTableView *>(widget))
+        return;
+    bool ok = false;
+    QString name = QInputDialog::getText(this, QStringLiteral("重命名结果标签"),
+                                         QStringLiteral("标签名称"), QLineEdit::Normal,
+                                         resultTabs->tabText(index), &ok).trimmed();
+    if (!ok)
+        return;
+    if (name.size() > 48) {
+        int len = 48;
+        if (len > 0 && name.at(len - 1).isHighSurrogate())
+            --len;
+        name = name.left(len).trimmed();
+    }
+    if (widget == table) {
+        customPrimaryResultTitle_ = name;
+        const QString effective = !name.isEmpty()
+            ? name
+            : (!unmaskedPrimaryResult_.title.isEmpty() ? unmaskedPrimaryResult_.title : QStringLiteral("结果 1"));
+        resultTabs->setTabText(index, effective);
+    } else if (!name.isEmpty()) {
+        resultTabs->setTabText(index, name);
+    }
 }
 
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {

@@ -47,10 +47,11 @@ class FlatPlanModel final:public QAbstractTableModel {
   const quesail::EstimatedPlan *plan_;
   QVector<int> ids_,parents_;
   QVector<QString> search_;
+  double maxCost_ = 0.0;
 public:
   FlatPlanModel(const quesail::EstimatedPlan *plan,QObject *owner):QAbstractTableModel(owner),plan_(plan){}
-  void reset(QVector<int> ids={},QVector<int> parents={},QVector<QString> search={}) {
-    beginResetModel();ids_=std::move(ids);parents_=std::move(parents);search_=std::move(search);endResetModel();
+  void reset(QVector<int> ids={},QVector<int> parents={},QVector<QString> search={}, double maxCost = 0.0) {
+    beginResetModel();ids_=std::move(ids);parents_=std::move(parents);search_=std::move(search);maxCost_=maxCost;endResetModel();
   }
   int rowCount(const QModelIndex &parent={})const override{return parent.isValid()?0:ids_.size();}
   int columnCount(const QModelIndex &parent={})const override{return parent.isValid()?0:12;}
@@ -64,6 +65,21 @@ public:
     const auto id=ids_[index.row()];const auto &n=plan_->nodes[id];
     if(role==nodeRole)return id;
     if(role==Qt::UserRole+1 || role==Qt::ToolTipRole)return search_.value(index.row());
+    if (role == Qt::ForegroundRole || role == Qt::BackgroundRole) {
+      if (index.column() == 0 || index.column() == 3) {
+        const auto sev = EstimatedPlanView::classifyPlanNode(n, maxCost_);
+        if (sev != EstimatedPlanView::PlanNodeSeverity::Neutral) {
+          const bool dark = QApplication::instance() &&
+              QApplication::palette().color(QPalette::Window).lightness() < 128;
+          const QColor color = role == Qt::ForegroundRole
+              ? EstimatedPlanView::severityForeground(sev, dark)
+              : EstimatedPlanView::severityBackground(sev, dark);
+          if (color.isValid())
+            return color;
+        }
+      }
+      return {};
+    }
     if(role==Qt::TextAlignmentRole && (index.column()==2 || index.column()==3 || index.column()==4 || index.column()==5 || index.column()>=8))return int(Qt::AlignRight|Qt::AlignVCenter);
     if(role!=Qt::DisplayRole && role!=Qt::UserRole && role!=Qt::UserRole+2)return {};
     const bool display=role==Qt::DisplayRole;
@@ -204,6 +220,19 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
     return;
   }
   if(!plan.complete){status_->setText(plan.warning.isEmpty()?"点击“解释”，读取当前数据库的估计执行计划。":plan.warning+"；可切换原文或原始结果查看。");return;}
+  double maxCost = 0.0;
+  for (const auto &node : plan.nodes) {
+    if (!node.totalCost || *node.totalCost <= 0.0)
+      continue;
+    const QString opUpper = node.operation.toUpper();
+    if (plan.nodes.size() > 1 &&
+        (opUpper == QLatin1String("SELECT STATEMENT") || opUpper == QLatin1String("UPDATE STATEMENT") ||
+         opUpper == QLatin1String("DELETE STATEMENT") || opUpper == QLatin1String("INSERT STATEMENT")))
+      continue;
+    maxCost = qMax(maxCost, *node.totalCost);
+  }
+  const bool darkPalette = QApplication::instance() &&
+      QApplication::palette().color(QPalette::Window).lightness() < 128;
   struct Work {int id,parentId,depth;QStandardItem *parent;};QVector<Work> work;
   for(auto it=plan.roots.rbegin();it!=plan.roots.rend();++it)work.append({*it,-1,0,model_->invisibleRootItem()});
   QSet<int> seen;QVector<int> ids,parents;QVector<QString> searches;
@@ -215,9 +244,80 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
       auto *item=new QStandardItem(text);item->setData(w.id,Qt::UserRole);item->setData(search,Qt::UserRole+1);item->setData(text,Qt::UserRole+2);item->setToolTip(search);row.append(item);
     }
     if(n.rows)row[2]->setData(*n.rows,Qt::UserRole+2);if(n.totalCost)row[3]->setData(*n.totalCost,Qt::UserRole+2);if(n.rowBytes)row[4]->setData(*n.rowBytes,Qt::UserRole+2);if(n.estimatedTimeUs)row[5]->setData(*n.estimatedTimeUs,Qt::UserRole+2);
+    const auto sev = classifyPlanNode(n, maxCost);
+    if (sev != PlanNodeSeverity::Neutral) {
+      const QColor fg = severityForeground(sev, darkPalette);
+      const QColor bg = severityBackground(sev, darkPalette);
+      for (int colIdx : {0, 3}) {
+        if (fg.isValid()) row[colIdx]->setForeground(fg);
+        if (bg.isValid()) row[colIdx]->setBackground(bg);
+      }
+    }
     w.parent->appendRow(row);for(auto it=n.children.rbegin();it!=n.children.rend();++it)work.append({*it,w.id,w.depth+1,row[0]});
   }
-  flat_->reset(std::move(ids),std::move(parents),std::move(searches));
+  flat_->reset(std::move(ids),std::move(parents),std::move(searches), maxCost);
   status_->setText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3").arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
   tree_->expandToDepth(3);if(model_->rowCount())tree_->setCurrentIndex(proxy_->index(0,0));
+}
+
+EstimatedPlanView::PlanNodeSeverity EstimatedPlanView::classifyPlanNode(
+    const quesail::EstimatedPlanNode &node, double maxCost) {
+  const QString op = node.operation.toUpper();
+  const QString options = node.properties.value(QStringLiteral("Options")).toUpper();
+  const QString sig = options.isEmpty() ? op : (op + QLatin1Char(' ') + options);
+  const bool isRootStatement = op == QLatin1String("SELECT STATEMENT") ||
+      op == QLatin1String("UPDATE STATEMENT") || op == QLatin1String("DELETE STATEMENT") ||
+      op == QLatin1String("INSERT STATEMENT") || op == QLatin1String("EXPLAIN") ||
+      op == QLatin1String("RESULT");
+
+  if (sig.contains(QLatin1String("TABLE ACCESS FULL")) ||
+      sig.contains(QLatin1String("FULL TABLE SCAN")) ||
+      sig.contains(QLatin1String("SEQ SCAN")) ||
+      sig.contains(QLatin1String("TABLE SCAN")) ||
+      sig.contains(QLatin1String("CARTESIAN")) ||
+      sig.contains(QLatin1String("CROSS JOIN")) ||
+      (!isRootStatement && maxCost > 0.0 && node.totalCost && *node.totalCost >= maxCost * 0.70)) {
+    return PlanNodeSeverity::Danger;
+  }
+  if (sig.contains(QLatin1String("SORT")) ||
+      sig.contains(QLatin1String("HASH JOIN")) ||
+      sig.contains(QLatin1String("NESTED LOOP")) ||
+      sig.contains(QLatin1String("FILESORT")) ||
+      sig.contains(QLatin1String("TEMPORARY")) ||
+      sig.contains(QLatin1String("MATERIALIZE")) ||
+      sig.contains(QLatin1String("BITMAP CONVERSION")) ||
+      (!isRootStatement && maxCost > 0.0 && node.totalCost && *node.totalCost >= maxCost * 0.35)) {
+    return PlanNodeSeverity::Warning;
+  }
+  if (sig.contains(QLatin1String("INDEX UNIQUE")) ||
+      sig.contains(QLatin1String("INDEX RANGE")) ||
+      sig.contains(QLatin1String("INDEX SEEK")) ||
+      sig.contains(QLatin1String("INDEX ONLY")) ||
+      sig.contains(QLatin1String("PRIMARY KEY")) ||
+      sig.contains(QLatin1String("ROWID")) ||
+      sig.contains(QLatin1String("EQ_REF")) ||
+      sig.contains(QLatin1String("CONST"))) {
+    return PlanNodeSeverity::Good;
+  }
+  return PlanNodeSeverity::Neutral;
+}
+
+QColor EstimatedPlanView::severityForeground(PlanNodeSeverity severity, bool dark) {
+  switch (severity) {
+  case PlanNodeSeverity::Danger: return dark ? QColor(QStringLiteral("#fca5a5")) : QColor(QStringLiteral("#991b1b"));
+  case PlanNodeSeverity::Warning: return dark ? QColor(QStringLiteral("#fcd34d")) : QColor(QStringLiteral("#92400e"));
+  case PlanNodeSeverity::Good: return dark ? QColor(QStringLiteral("#86efac")) : QColor(QStringLiteral("#166534"));
+  case PlanNodeSeverity::Neutral: return {};
+  }
+  return {};
+}
+
+QColor EstimatedPlanView::severityBackground(PlanNodeSeverity severity, bool dark) {
+  switch (severity) {
+  case PlanNodeSeverity::Danger: return dark ? QColor(127, 29, 29, 95) : QColor(QStringLiteral("#fee2e2"));
+  case PlanNodeSeverity::Warning: return dark ? QColor(120, 53, 15, 95) : QColor(QStringLiteral("#fef3c7"));
+  case PlanNodeSeverity::Good: return dark ? QColor(20, 83, 45, 90) : QColor(QStringLiteral("#dcfce7"));
+  case PlanNodeSeverity::Neutral: return {};
+  }
+  return {};
 }

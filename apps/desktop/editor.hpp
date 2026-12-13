@@ -103,11 +103,13 @@ public:
 
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    bool triggerDefinitionJump();
     bool findNext(bool backward=false);
     void replaceCurrent();
     void replaceAll();
     void indentLines(bool remove=false);
     void toggleLineComment();
+    bool convertSelectionToInList(bool quoteAllStrings = true);
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();
@@ -122,6 +124,8 @@ public:
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
+    void setEmacsKeybindingsEnabled(bool enabled);
+    bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
@@ -138,6 +142,7 @@ signals:
     void diagnosticStatusChanged(const QString&);
     void insertPairHintChanged(const QString&);
     void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign);
+    void objectImportRequested(const QString& schema, const QString& object);
     void conversionRequested();
     void saveSnippetRequested();
     void aiSelectionRequested();
@@ -195,6 +200,8 @@ private:
     quesail::MetadataSnapshotPtr compilerMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
+    bool emacsKeybindings_ = false;
+    bool handleEmacsKey(QKeyEvent*);
     bool handCursorActive_ = false;
     QString lastInsertPairHint_;
     std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
