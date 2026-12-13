@@ -70,6 +70,8 @@ QList<SourceCompileError> readOracleCompileErrors(Database &db, DatabaseKind kin
                                                   const QString &schema, const QString &name,
                                                   const QString &objectType);
 QString formatCompileErrors(const QList<SourceCompileError> &errors);
+QString normalizeSqlServerSourceLineEndings(const QString &sql);
+bool sqlSourceEquivalentIgnoringLineEndings(const QString &a, const QString &b);
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);
 }

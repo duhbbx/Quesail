@@ -2318,25 +2318,37 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             " AND subobject_name IS NULL AND object_type IN " +
             (n.kind == "functions" ? "('FUNCTION','UDF')" : "('PROCEDURE')") + " ORDER BY object_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "functions" || n.kind == "procedures")
-      query("SELECT object_name, object_type FROM all_objects WHERE owner=" +
+    else if (n.kind == "functions" || n.kind == "procedures") {
+      query("SELECT object_name, object_type, status FROM all_objects WHERE owner=" +
                 sch + " AND object_type=" +
                 (n.kind == "functions" && p.driver == DatabaseKind::YashanDb ? QString("'UDF'")
                     : literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE")) +
                 " ORDER BY object_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "parameters") {
-      query("SELECT NVL(argument_name,'RETURN'), in_out || ' ' || CASE WHEN "
-            "type_owner IS NULL THEN data_type ELSE '\"' || "
-            "REPLACE(type_owner,'\"','\"\"') || '\".\"' || "
-            "REPLACE(type_name,'\"','\"\"') || '\"' || CASE WHEN type_subname "
-            "IS NULL THEN '' ELSE '.\"' || REPLACE(type_subname,'\"','\"\"') "
-            "|| '\"' END END" + QString(usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) ? ", defaulted" : "") +
-                " FROM all_arguments WHERE owner=" +
-                sch + " AND object_name=" + obj +
-                " AND package_name IS NULL AND data_level=0 ORDER BY sequence",
-            "parameter", false);
-      if (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver))
+      for (auto& node : out.nodes) {
+        const QString status = node.key.trimmed();
+        if (!status.isEmpty())
+          node.tableProperties["objectStatus"] = status;
+        node.detail = formatOracleObjectStatusDetail(node.detail, status);
+        node.key.clear();
+      }
+    } else if (n.kind == "parameters") {
+      const bool supportsDefaultFlag = usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver);
+      auto runParams = [&](bool includeDefaulted) {
+        out.nodes.clear();
+        query(oracleCatalogParametersSql(sch, obj, supportsDefaultFlag && includeDefaulted), "parameter", false);
+      };
+      try {
+        runParams(true);
+      } catch (const std::runtime_error& error) {
+        const QString msg = QString::fromUtf8(error.what());
+        if (cancel->load() || !supportsDefaultFlag ||
+            (!msg.contains(QStringLiteral("ORA-00904"), Qt::CaseInsensitive) &&
+             !msg.contains(QStringLiteral("DEFAULTED"), Qt::CaseInsensitive)))
+          throw;
+        runParams(false);
+      }
+      if (supportsDefaultFlag)
         for (auto& parameter : out.nodes) {
           parameter.tableProperties["defaulted"] = parameter.key == "Y";
           parameter.key.clear();
@@ -2557,5 +2569,29 @@ void ensureConfiguredPostgresDatabaseListed(const ConnectionProfile &profile,
   logical.detail = QStringLiteral("已配置数据库");
   logical.expandable = true;
   nodes.prepend(std::move(logical));
+}
+
+QString formatOracleObjectStatusDetail(const QString &objectType, const QString &status) {
+  const QString typeTrim = objectType.trimmed();
+  const QString statusTrim = status.trimmed().toUpper();
+  if (statusTrim == QLatin1String("INVALID"))
+    return typeTrim.isEmpty() ? QStringLiteral("INVALID") : QStringLiteral("INVALID · ") + typeTrim;
+  return typeTrim;
+}
+
+QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &objectLiteral,
+                                   bool includeDefaulted) {
+  return QStringLiteral(
+             "SELECT NVL(argument_name,'RETURN'), in_out || ' ' || CASE WHEN "
+             "type_owner IS NULL THEN data_type ELSE '\"' || "
+             "REPLACE(type_owner,'\"','\"\"') || '\".\"' || "
+             "REPLACE(type_name,'\"','\"\"') || '\"' || CASE WHEN type_subname "
+             "IS NULL THEN '' ELSE '.\"' || REPLACE(type_subname,'\"','\"\"') "
+             "|| '\"' END END%1 "
+             "FROM all_arguments WHERE owner=%2 AND object_name=%3 "
+             "AND package_name IS NULL AND data_level=0 ORDER BY sequence")
+      .arg(includeDefaulted ? QStringLiteral(", defaulted") : QStringLiteral(", 'N'"),
+           ownerLiteral,
+           objectLiteral);
 }
 } // namespace quesail

@@ -1710,6 +1710,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         }
       } else {
         edit(Icon::Edit,"编辑配置","updateConfig");
+        edit(Icon::Edit,"重命名配置","renameConfig");
         edit(Icon::Remove,"删除配置","deleteConfig");
         auto history=quesail::nacosNodeCommand(node);
         history["operation"]="history";

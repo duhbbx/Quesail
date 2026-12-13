@@ -31,8 +31,10 @@
 #include <QPushButton>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QSettings>
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QRegularExpression>
@@ -515,14 +517,31 @@ private:
 };
 
 void appendDataEditActions(QMenu& menu, DataGridModel& model, const QModelIndex& index,
-                           quesail::DatabaseKind driver) {
+                           quesail::DatabaseKind driver, const QModelIndexList& selected = {}) {
     if (!(index.flags() & Qt::ItemIsEditable)) return;
     using Icon = quesail::ui::QuickActionIcon;
     if (driver != quesail::DatabaseKind::ManticoreSearch)
         quesail::ui::addIconAction(menu, Icon::Erase, "设为 NULL", &model,
                                   [&model, index] { model.setData(index, QVariant{}); });
-    quesail::ui::addIconAction(menu, Icon::Undo, "还原单元格", &model,
-                              [&model, index] { model.restoreCell(index); });
+    auto* restoreOne = quesail::ui::addIconAction(menu, Icon::Undo, "还原单元格", &model,
+                                                  [&model, index] { model.restoreCell(index); });
+    restoreOne->setEnabled(model.isCellModified(index));
+    if (selected.size() > 1) {
+        int modifiedCount = 0;
+        QSet<QPair<int, int>> seen;
+        for (const auto& cell : selected) {
+            if (!cell.isValid()) continue;
+            const auto key = qMakePair(cell.row(), cell.column());
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            if (model.isCellModified(cell))
+                ++modifiedCount;
+        }
+        if (modifiedCount > 0) {
+            quesail::ui::addIconAction(menu, Icon::Undo, "还原所选单元格", &model,
+                                       [&model, selected] { model.restoreCells(selected); });
+        }
+    }
     if (model.canUseDefault(index))
         quesail::ui::addIconAction(menu, Icon::Check, "使用默认值", &model,
                                   [&model, index] { model.useDefault(index); });
@@ -682,7 +701,8 @@ void CachedQueryRowsEditor::updateActions() {
 void CachedQueryRowsEditor::appendCellActions(QMenu& menu, const QModelIndex& index) {
     if (!busy() && !stale_ && (index.flags() & Qt::ItemIsEditable)) {
         menu.addSeparator();
-        appendDataEditActions(menu, *model_, index, driver_);
+        const auto selected = grid_.selectionModel() ? grid_.selectionModel()->selectedIndexes() : QModelIndexList{};
+        appendDataEditActions(menu, *model_, index, driver_, selected);
     }
 }
 
@@ -1025,7 +1045,61 @@ void DataGridModel::deleteRows(QVector<int> selection) {
     if (changed)
         emit pendingChanged();
 }
-void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size())return;auto& row=rows[i.row()];if(row.state==quesail::DataRowState::Inserted){useDefault(i);return;}setData(i,row.original[i.column()]);}
+bool DataGridModel::isCellModified(const QModelIndex& index) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= rows.size() ||
+        index.column() < 0 || index.column() >= schema.columns.size())
+        return false;
+    const auto& row = rows.at(index.row());
+    using State = quesail::DataRowState;
+    if (row.state == State::Modified)
+        return row.touched.contains(index.column()) || row.defaulted.contains(index.column());
+    if (row.state == State::Inserted)
+        return row.touched.contains(index.column());
+    return false;
+}
+
+void DataGridModel::restoreCell(const QModelIndex& i){
+    if (!i.isValid() || i.row() < 0 || i.row() >= rows.size() ||
+        i.column() < 0 || i.column() >= schema.columns.size())
+        return;
+    auto& row = rows[i.row()];
+    if (row.state == quesail::DataRowState::Inserted) {
+        row.touched.remove(i.column());
+        row.defaulted.remove(i.column());
+        row.values[i.column()] = {};
+        emit dataChanged(i, i);
+        emit headerDataChanged(Qt::Vertical, i.row(), i.row());
+        emit pendingChanged();
+        return;
+    }
+    if (i.column() >= row.original.size())
+        return;
+    row.defaulted.remove(i.column());
+    row.touched.remove(i.column());
+    row.values[i.column()] = row.original[i.column()];
+    row.state = row.touched.isEmpty() ? quesail::DataRowState::Clean : quesail::DataRowState::Modified;
+    emit dataChanged(i, i);
+    emit headerDataChanged(Qt::Vertical, i.row(), i.row());
+    emit pendingChanged();
+}
+
+int DataGridModel::restoreCells(const QModelIndexList& indexes) {
+    QSet<QPair<int, int>> seen;
+    int restored = 0;
+    for (const auto& cell : indexes) {
+        if (!cell.isValid())
+            continue;
+        const auto key = qMakePair(cell.row(), cell.column());
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        if (!isCellModified(cell))
+            continue;
+        restoreCell(cell);
+        ++restored;
+    }
+    return restored;
+}
 bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
     return rows[index.row()].state==quesail::DataRowState::Inserted ||
@@ -1200,6 +1274,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     rebuildFilterOperatorItems();
     controls->addWidget(filterOp);
     filterValue=new quesail::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText("筛选值");controls->addWidget(filterValue,1);
+    filterHistory_ = new quesail::ui::Button("筛选历史", "dataFilterHistory", Icon::Events);
+    filterHistory_->setToolTip("查看并复用最近筛选条件");
+    controls->addWidget(filterHistory_);
     sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem("按主键排序",-1);controls->addWidget(sortColumn);
     direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({"升序","降序"});controls->addWidget(direction);
     apply=new quesail::ui::Button("应用","applyDataFilter", quesail::ui::QuickActionIcon::Filter);
@@ -1207,7 +1284,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
     if (quesail::isCqlFamily(driver_)) {
-        for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, sortColumn, direction, apply})
+        for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, filterHistory_, sortColumn, direction, apply})
             basic->hide();
         advancedCriteria_->setText("分区筛选与排序");
         controls->addStretch();
@@ -1270,7 +1347,54 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     }
     connect(exportButton, &QToolButton::clicked, this, &DataPane::exportData);
     connect(refresh,&QToolButton::clicked,this,&DataPane::requestRefresh);
-    connect(apply,&QToolButton::clicked,this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});connect(filterValue,&QLineEdit::returnPressed,apply,&QToolButton::click);
+    connect(filterHistory_, &QToolButton::clicked, this, [this] {
+        const QString tableKey = grid->property("quesailColumnOrderKey").toString().trimmed();
+        const auto history = loadFilterHistory(tableKey);
+        quesail::ui::ContextMenu menu(this);
+        if (history.isEmpty()) {
+            auto* emptyAct = menu.addAction(QStringLiteral("暂无筛选历史"));
+            emptyAct->setEnabled(false);
+        } else {
+            const auto ops = filterOperations();
+            const auto opLabel = [&](quesail::DataFilter op) {
+                for (const auto& [label, kind] : ops)
+                    if (kind == op) return label;
+                return QStringLiteral("筛选");
+            };
+            for (const auto& entry : history) {
+                const QString caption = entry.value.isEmpty()
+                    ? QStringLiteral("%1 · %2").arg(entry.column, opLabel(entry.op))
+                    : QStringLiteral("%1 · %2 · %3").arg(entry.column, opLabel(entry.op), entry.value.left(48));
+                quesail::ui::addIconAction(menu, Icon::Filter, caption, this, [this, entry] {
+                    const int colIdx = filterColumn->findText(entry.column);
+                    if (colIdx >= 0)
+                        filterColumn->setCurrentIndex(colIdx);
+                    const int opIdx = filterOp->findData(int(entry.op));
+                    if (opIdx >= 0)
+                        filterOp->setCurrentIndex(opIdx);
+                    filterValue->setText(entry.value);
+                    apply->click();
+                });
+            }
+            menu.addSeparator();
+            quesail::ui::addIconAction(menu, Icon::Erase, QStringLiteral("清空筛选历史"), this, [tableKey] {
+                clearFilterHistory(tableKey);
+            });
+        }
+        menu.execAt(filterHistory_->mapToGlobal(QPoint(0, filterHistory_->height())), filterHistory_);
+    });
+    connect(apply, &QToolButton::clicked, this, [this] {
+        if (!confirmDiscard())
+            return;
+        const auto req = controlsRequest();
+        if (req.filterColumn >= 0 && req.filterColumn < page.schema.columns.size() &&
+            req.filter != quesail::DataFilter::None) {
+            const QString tableKey = grid->property("quesailColumnOrderKey").toString().trimmed();
+            recordFilterHistory(tableKey, {page.schema.columns.at(req.filterColumn).name, req.filter, req.filterValue.toString()});
+        }
+        queue(req, {});
+    });
+    connect(filterValue, &QLineEdit::returnPressed, apply, &QToolButton::click);
     connect(first,&QToolButton::clicked,this,[this]{auto request=page.request;request.offset=0;request.afterKey.clear();request.cqlCursor.clear();queue(request,{});});
     connect(previous,&QToolButton::clicked,this,[this]{if(history_.isEmpty())return;auto history=history_;auto request=history.takeLast();queue(request,history);});
     connect(next, &QToolButton::clicked, this, [this] {
@@ -1458,7 +1582,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         invisibleAct->setObjectName(QStringLiteral("dataToggleInvisibleChars"));
         invisibleAct->setCheckable(true);
         invisibleAct->setChecked(model->showInvisibleChars());
-        appendDataEditActions(menu,*model,index,driver_);
+        const auto selected = grid->selectionModel() ? grid->selectionModel()->selectedIndexes() : QModelIndexList{};
+        appendDataEditActions(menu,*model,index,driver_,selected);
         menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);connect(copy,&QShortcut::activated,this,[this]{try{auto text=quesail::ui::resultSelectionText(grid,false,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});
@@ -2305,4 +2430,65 @@ qint64 DataPane::cachedDataBytes() const {
                 ? v.toByteArray().size() : v.toString().size() * 2);
     }
     return bytes;
+}
+
+QVector<DataPane::FilterHistoryEntry> DataPane::loadFilterHistory(const QString &tableKey) {
+    const QString key = tableKey.trimmed();
+    if (key.isEmpty())
+        return {};
+    QSettings settings;
+    const QByteArray raw = settings.value(QStringLiteral("dataPane/filterHistory/") + key).toByteArray();
+    if (raw.isEmpty())
+        return {};
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isArray())
+        return {};
+    QVector<FilterHistoryEntry> entries;
+    for (const QJsonValue &val : doc.array()) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        FilterHistoryEntry entry;
+        entry.column = obj.value(QStringLiteral("column")).toString().trimmed();
+        entry.op = static_cast<quesail::DataFilter>(obj.value(QStringLiteral("op")).toInt());
+        entry.value = obj.value(QStringLiteral("value")).toString();
+        if (entry.column.isEmpty() || entry.op == quesail::DataFilter::None)
+            continue;
+        entries.append(std::move(entry));
+        if (entries.size() >= 20)
+            break;
+    }
+    return entries;
+}
+
+void DataPane::recordFilterHistory(const QString &tableKey, const FilterHistoryEntry &entry) {
+    const QString key = tableKey.trimmed();
+    if (key.isEmpty() || entry.column.trimmed().isEmpty() || entry.op == quesail::DataFilter::None)
+        return;
+    FilterHistoryEntry normalized{entry.column.trimmed(), entry.op, entry.value};
+    QVector<FilterHistoryEntry> entries = loadFilterHistory(key);
+    entries.removeAll(normalized);
+    entries.prepend(std::move(normalized));
+    if (entries.size() > 20)
+        entries.resize(20);
+    QJsonArray arr;
+    for (const auto &item : entries) {
+        arr.append(QJsonObject{
+            {QStringLiteral("column"), item.column},
+            {QStringLiteral("op"), int(item.op)},
+            {QStringLiteral("value"), item.value}
+        });
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("dataPane/filterHistory/") + key,
+                      QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void DataPane::clearFilterHistory(const QString &tableKey) {
+    const QString key = tableKey.trimmed();
+    if (key.isEmpty())
+        return;
+    QSettings settings;
+    settings.remove(QStringLiteral("dataPane/filterHistory/") + key);
 }

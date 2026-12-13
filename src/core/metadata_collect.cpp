@@ -443,6 +443,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
               "all_tab_columns WHERE owner=" +
               sch + " ORDER BY table_name,column_id";
     const auto versions = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    const bool hasDefaulted = !versions.oracleMajor || *versions.oracleMajor >= 11;
     if (!searchOnly && p.driver == DatabaseKind::Oracle && versions.oracleMajor.value_or(0) >= 21)
       oracleMacros = "SELECT owner,procedure_name,TO_CHAR(object_id)||':'||subprogram_id,sql_macro "
                      "FROM all_procedures WHERE owner=" + sch +
@@ -456,42 +457,27 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                 sch + " ORDER BY table_name,3";
     const QString standalone = oceanBase ? " AND p.object_name IS NULL" : " AND p.procedure_name IS NULL";
     const QString routineName = oceanBase ? "o.object_name" : "p.object_name";
-    routines =
-        "SELECT p.owner," + routineName + ",LOWER(o.object_type),MAX(CASE WHEN "
-        "a.position=0 THEN a.data_type "
-        "END),TO_CHAR(p.object_id)||':'||p.subprogram_id,SUM(CASE WHEN "
-        "a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END),COUNT(CASE WHEN "
-        "a.position>0 THEN 1 END),0 FROM all_procedures p JOIN all_objects o "
-        "ON o.object_id=p.object_id LEFT JOIN "
-        "all_arguments a ON a.object_id=p.object_id AND "
-        "a.subprogram_id=p.subprogram_id AND a.data_level=0 WHERE p.owner=" +
-        sch + standalone + " AND o.object_type IN('FUNCTION','PROCEDURE') GROUP BY "
-        "p.owner," + routineName + ",o.object_type,p.object_id,p.subprogram_id ORDER BY " + routineName;
+    routines = oracleRoutineMetadataSql(sch, oceanBase, hasDefaulted);
     const QString oracleParameterType = p.driver == DatabaseKind::Oracle ?
         "CASE WHEN a.type_owner IN('SYS','PUBLIC') AND a.type_name='DBMS_TF' AND "
         "a.type_subname IN('TABLE_T','COLUMNS_T') THEN 'DBMS_TF.'||a.type_subname ELSE a.data_type END" :
         "a.data_type";
-    parameters =
-        "SELECT "
-        "p.owner," + routineName + ",LOWER(o.object_type),TO_CHAR(p.object_id)||':'||"
-        "p.subprogram_id,a.position,a.argument_name," + oracleParameterType + ",a.in_out,CASE "
-        "WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,CASE WHEN "
-        "a.defaulted='Y' THEN 1 ELSE 0 END,0 FROM all_procedures p JOIN "
-        "all_objects o ON o.object_id=p.object_id JOIN "
-        "all_arguments a ON a.object_id=p.object_id AND "
-        "a.subprogram_id=p.subprogram_id WHERE p.owner=" +
-        sch + standalone + " AND o.object_type "
-        "IN('FUNCTION','PROCEDURE') AND a.data_level=0 AND a.position>0 ORDER "
-        "BY p.object_id,p.subprogram_id,a.position";
+    parameters = oracleParameterMetadataSql(sch, oceanBase, p.driver == DatabaseKind::Oracle, hasDefaulted);
     const auto packageMembers = "p.owner=" + sch +
         " AND p.object_type='PACKAGE' AND p.procedure_name IS NOT NULL";
+    const QString pkgRequiredExpr = hasDefaulted
+        ? QStringLiteral("SUM(CASE WHEN a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END)")
+        : QStringLiteral("COUNT(CASE WHEN a.position>0 THEN 1 END)");
+    const QString pkgDefaultExpr = hasDefaulted
+        ? QStringLiteral("CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END")
+        : QStringLiteral("0");
     oraclePackageRoutines =
         "SELECT p.owner,p.procedure_name,CASE WHEN MAX(CASE WHEN a.position=0 "
         "AND a.data_type IS NOT NULL THEN 1 ELSE 0 END)=1 "
         "THEN 'package_function' ELSE 'package_procedure' END,"
         "MAX(CASE WHEN a.position=0 THEN a.data_type END),"
-        "TO_CHAR(p.object_id)||':'||p.subprogram_id,"
-        "SUM(CASE WHEN a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END),"
+        "TO_CHAR(p.object_id)||':'||p.subprogram_id," +
+        pkgRequiredExpr + ","
         "COUNT(CASE WHEN a.position>0 THEN 1 END),p.object_name "
         "FROM all_procedures p LEFT JOIN all_arguments a ON a.owner=p.owner "
         "AND a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id "
@@ -501,9 +487,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     oraclePackageParameters =
         "SELECT p.owner,TO_CHAR(p.object_id)||':'||p.subprogram_id,"
         "a.position,a.argument_name," + oracleParameterType + ",a.in_out,"
-        "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,"
-        "CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END "
-        "FROM all_procedures p JOIN all_arguments a ON a.owner=p.owner "
+        "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END," +
+        pkgDefaultExpr +
+        " FROM all_procedures p JOIN all_arguments a ON a.owner=p.owner "
         "AND a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id "
         "WHERE a.data_level=0 AND a.position>0 AND " + packageMembers +
         " ORDER BY p.object_id,p.subprogram_id,a.position";
@@ -620,7 +606,20 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       out.objects[*found].columns << std::move(column);
     }
   }
-  auto routineRows = query(routines, 20000);
+  QueryResult routineRows;
+  try {
+    routineRows = query(routines, 20000);
+  } catch (const std::exception& error) {
+    const QString msg = QString::fromUtf8(error.what());
+    if (!cancel->load() && usesOracleSql(p.driver) &&
+        (msg.contains(QStringLiteral("ORA-00904"), Qt::CaseInsensitive) ||
+         msg.contains(QStringLiteral("DEFAULTED"), Qt::CaseInsensitive))) {
+      routines = oracleRoutineMetadataSql(sch, p.driver == DatabaseKind::OceanBaseOracle, false);
+      routineRows = query(routines, 20000);
+    } else {
+      throw;
+    }
+  }
   out.routinesComplete = !routineRows.truncated && !routineRows.cellTruncated;
   for (const auto &row : routineRows.rows) {
     MetadataObject o;
@@ -664,7 +663,21 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   }
   out.commentsComplete = out.commentsRead && out.tablesComplete && out.columnsComplete && out.routinesComplete;
   if (!parameters.isEmpty()) {
-    auto rows = query(parameters, 50000);
+    QueryResult rows;
+    try {
+      rows = query(parameters, 50000);
+    } catch (const std::exception& error) {
+      const QString msg = QString::fromUtf8(error.what());
+      if (!cancel->load() && usesOracleSql(p.driver) &&
+          (msg.contains(QStringLiteral("ORA-00904"), Qt::CaseInsensitive) ||
+           msg.contains(QStringLiteral("DEFAULTED"), Qt::CaseInsensitive))) {
+        parameters = oracleParameterMetadataSql(
+            sch, p.driver == DatabaseKind::OceanBaseOracle, p.driver == DatabaseKind::Oracle, false);
+        rows = query(parameters, 50000);
+      } else {
+        throw;
+      }
+    }
     out.routinesComplete &= !rows.truncated && !rows.cellTruncated;
     for (const auto &row : rows.rows) {
       auto id =
@@ -1347,5 +1360,47 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.tablesComplete = out.columnsComplete = out.routinesComplete = false;
   }
   return out;
+}
+
+QString oracleRoutineMetadataSql(const QString &ownerLiteral, bool oceanBase, bool includeDefaulted) {
+  const QString standalone = oceanBase ? QStringLiteral(" AND p.object_name IS NULL")
+                                       : QStringLiteral(" AND p.procedure_name IS NULL");
+  const QString routineName = oceanBase ? QStringLiteral("o.object_name")
+                                        : QStringLiteral("p.object_name");
+  const QString requiredExpr = includeDefaulted
+      ? QStringLiteral("SUM(CASE WHEN a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END)")
+      : QStringLiteral("COUNT(CASE WHEN a.position>0 THEN 1 END)");
+  return QStringLiteral(
+             "SELECT p.owner,%1,LOWER(o.object_type),MAX(CASE WHEN a.position=0 THEN a.data_type END),"
+             "TO_CHAR(p.object_id)||':'||p.subprogram_id,%2,COUNT(CASE WHEN a.position>0 THEN 1 END),0 "
+             "FROM all_procedures p JOIN all_objects o ON o.object_id=p.object_id "
+             "LEFT JOIN all_arguments a ON a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id AND a.data_level=0 "
+             "WHERE p.owner=%3%4 AND o.object_type IN('FUNCTION','PROCEDURE') "
+             "GROUP BY p.owner,%1,o.object_type,p.object_id,p.subprogram_id ORDER BY %1")
+      .arg(routineName, requiredExpr, ownerLiteral, standalone);
+}
+
+QString oracleParameterMetadataSql(const QString &ownerLiteral, bool oceanBase,
+                                   bool includeDbmsTf, bool includeDefaulted) {
+  const QString standalone = oceanBase ? QStringLiteral(" AND p.object_name IS NULL")
+                                       : QStringLiteral(" AND p.procedure_name IS NULL");
+  const QString routineName = oceanBase ? QStringLiteral("o.object_name")
+                                        : QStringLiteral("p.object_name");
+  const QString paramType = includeDbmsTf
+      ? QStringLiteral("CASE WHEN a.type_owner IN('SYS','PUBLIC') AND a.type_name='DBMS_TF' AND "
+                       "a.type_subname IN('TABLE_T','COLUMNS_T') THEN 'DBMS_TF.'||a.type_subname ELSE a.data_type END")
+      : QStringLiteral("a.data_type");
+  const QString defaultExpr = includeDefaulted
+      ? QStringLiteral("CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END")
+      : QStringLiteral("0");
+  return QStringLiteral(
+             "SELECT p.owner,%1,LOWER(o.object_type),TO_CHAR(p.object_id)||':'||p.subprogram_id,"
+             "a.position,a.argument_name,%2,a.in_out,"
+             "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,%3,0 "
+             "FROM all_procedures p JOIN all_objects o ON o.object_id=p.object_id "
+             "JOIN all_arguments a ON a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id "
+             "WHERE p.owner=%4%5 AND o.object_type IN('FUNCTION','PROCEDURE') AND a.data_level=0 AND a.position>0 "
+             "ORDER BY p.object_id,p.subprogram_id,a.position")
+      .arg(routineName, paramType, defaultExpr, ownerLiteral, standalone);
 }
 } // namespace quesail

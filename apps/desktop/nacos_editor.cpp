@@ -18,12 +18,13 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
     if (!profile || profile->driver!=DatabaseKind::Nacos || profile->readOnly) return;
     profile->advanced.initialSql.clear();
     const bool namespaceEditor=operation.endsWith("Namespace");
+    const bool rename = operation == QStringLiteral("renameConfig");
     const bool create=operation.startsWith("create"),remove=operation.startsWith("delete");
-    const auto title=QString(create ? "新建" : remove ? "删除" : "编辑")+(namespaceEditor ? "命名空间" : "配置");
+    const auto title=QString(create ? "新建" : remove ? "删除" : rename ? "重命名" : "编辑")+(namespaceEditor ? "命名空间" : "配置");
     auto* dialog=new Dialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(title+" · Nacos");
-    dialog->resize(650,remove ? 270 : namespaceEditor ? 300 : 520);
+    dialog->resize(650, (remove || rename) ? 290 : namespaceEditor ? 300 : 520);
     auto* layout=new QVBoxLayout(dialog);
     layout->addWidget(connectionForm::iconHeading(namespaceEditor ? "folder" : "file-code",title,"nacosEditorHeading"));
     auto* form=new QFormLayout;
@@ -31,6 +32,8 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
     auto* space=new TextInput(dialog);
     auto* group=new TextInput(dialog);
     auto* object=new TextInput(dialog);
+    auto* targetGroup = new TextInput(dialog);
+    auto* targetObject = new TextInput(dialog);
     auto* name=new TextInput(dialog);
     auto* description=new TextInput(dialog);
     auto* type=new Select(dialog);
@@ -40,6 +43,8 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
                    !namespaceEditor ? QString("public") : QString{});
     group->setText(node.schema.isEmpty() ? QString("DEFAULT_GROUP") : node.schema);
     object->setText(create ? QString{} : node.object);
+    targetGroup->setText(group->text());
+    targetObject->setText(object->text());
     for (auto* field : {space,group,object}) field->setReadOnly(!create);
     type->addItems({"text","json","xml","yaml","html","properties","toml"});
     type->setCurrentText("text");
@@ -51,12 +56,25 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
         group->hide();
         object->hide();
     }
+    if (rename) {
+        form->addRow("新分组", targetGroup);
+        form->addRow("新配置 ID", targetObject);
+    } else {
+        targetGroup->hide();
+        targetObject->hide();
+    }
     if (remove) {
         form->addRow("输入完整 ID 以确认",confirmation);
         confirmation->setPlaceholderText(namespaceEditor ? space->text() : object->text());
         name->hide();
         description->hide();
         type->hide();
+        content->hide();
+    } else if (rename) {
+        name->hide();
+        description->hide();
+        type->hide();
+        confirmation->hide();
         content->hide();
     } else {
         if (namespaceEditor) form->addRow("显示名称",name);
@@ -81,8 +99,8 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
     layout->addLayout(buttons);
     auto* load=new Button("重新读取","nacosReload",QuickActionIcon::Refresh,dialog);
     auto* close=new Button("关闭","nacosClose",QuickActionIcon::Close,dialog);
-    auto* apply=new Button(remove ? "删除" : "保存","nacosApply",
-                           remove ? QuickActionIcon::Remove : QuickActionIcon::Save,dialog);
+    auto* apply=new Button(remove ? "删除" : rename ? "重命名" : "保存","nacosApply",
+                           remove ? QuickActionIcon::Remove : rename ? QuickActionIcon::Edit : QuickActionIcon::Save,dialog);
     buttons->addWidget(load);
     buttons->addStretch();
     buttons->addWidget(close);
@@ -106,9 +124,13 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
         description->setEnabled(ready && (create || state->loaded));
         name->setEnabled(ready && (create || state->loaded));
         confirmation->setEnabled(ready && state->loaded);
+        targetGroup->setEnabled(ready && state->loaded);
+        targetObject->setEnabled(ready && state->loaded);
         apply->setEnabled(ready && (create || state->loaded) && !space->text().isEmpty() &&
             (namespaceEditor ? (remove || !name->text().trimmed().isEmpty()) :
              !object->text().isEmpty() && !group->text().isEmpty()) &&
+            (!rename || (!targetGroup->text().trimmed().isEmpty() && !targetObject->text().trimmed().isEmpty() &&
+                         (targetGroup->text().trimmed() != group->text() || targetObject->text().trimmed() != object->text()))) &&
             (!remove || confirmation->text()==(namespaceEditor ? space->text() : object->text())));
     };
     const auto submit=[=,this](bool reading) {
@@ -133,7 +155,10 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
                     input["expectedId"]=state->id;
                     input["expectedModified"]=state->modified;
                 }
-                if (!remove) {
+                if (rename) {
+                    input["newGroup"] = targetGroup->text().trimmed();
+                    input["newDataId"] = targetObject->text().trimmed();
+                } else if (!remove) {
                     input["content"]=content->toPlainText();
                     input["type"]=type->currentText();
                     if (create || description->text()!=state->description) input["desc"]=description->text();
@@ -178,9 +203,10 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
                     if (format.isEmpty()) format="text";
                     if (type->findText(format)<0) type->addItem(format);
                     type->setCurrentText(format);
-                    if (!remove) content->setPlainText(row.value(3).toString());
+                    if (!remove && !rename) content->setPlainText(row.value(3).toString());
                     status->setText(!state->loaded ? "无法核对当前配置版本。" : remove ?
-                        "删除前会核对配置版本。Nacos 删除接口没有原子版本条件。" :
+                        "删除前会核对配置版本。Nacos 删除接口没有原子版本条件。" : rename ?
+                        "重命名将校验目标配置不存在后创建新配置并删除原配置。" :
                         "更新使用内容 MD5。如果目标在提交期间被删除，Nacos 可能重新创建配置。");
                 }
             } else if (!reading && result->affectedRows==1) {
@@ -192,7 +218,7 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
             refresh();
         });
     };
-    for (auto* field : {space,group,object,name,confirmation})
+    for (auto* field : {space,group,object,targetGroup,targetObject,name,confirmation})
         connect(field,&QLineEdit::textChanged,dialog,refresh);
     connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
     connect(load,&QPushButton::clicked,dialog,[=] { submit(true); });

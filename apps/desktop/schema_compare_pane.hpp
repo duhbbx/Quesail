@@ -36,6 +36,7 @@ public:
     void refreshConnections();
     void setSourceSelection(const QString &profileId, const QString &schema = {});
     void setTargetSelection(const QString &profileId, const QString &schema = {});
+    static bool defaultCheckedForDiff(quesail::SchemaDiffKind kind);
 
 private:
     class ObjectDiffModel;

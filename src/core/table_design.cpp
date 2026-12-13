@@ -135,7 +135,10 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
             else if(k==K::Snowflake) out+=" AUTOINCREMENT";
             else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";
         }
-        if(!c.defaultExpression.trimmed().isEmpty())out+=" DEFAULT "+c.defaultExpression.trimmed();
+        if (!c.defaultExpression.trimmed().isEmpty() &&
+            !(c.defaultExpression.trimmed().compare(QLatin1String("NULL"), Qt::CaseInsensitive) == 0 &&
+              (!c.nullable || c.primaryKey)))
+            out += " DEFAULT " + c.defaultExpression.trimmed();
     }
     if(!c.nullable || c.primaryKey || ((k==K::Dameng || k==K::Firebird) && c.autoIncrement))
         out+=k==K::Hive ? " NOT NULL ENABLE" : " NOT NULL";
@@ -144,19 +147,6 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
     if ((k==K::Snowflake || k==K::DatabricksSql || usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && !c.comment.isEmpty()) out+=" COMMENT "+literal(c.comment,k);
     return out;
-}
-QString mariaDefault(QString text,bool noBackslash,QString& protectedReason){
-    if(text.size()<2 || !text.startsWith('\'') || !text.endsWith('\'')){
-        if(text.contains('\\'))protectedReason="默认表达式含复杂转义，请使用完整 SQL 修改该字段。";return text;
-    }
-    QString value;bool valid=true;
-    for(int i=1;i<text.size()-1;++i){auto c=text[i];
-        if(c=='\''){if(i+1<text.size()-1 && text[i+1]=='\''){value+='\'';++i;}else{valid=false;break;}}
-        else if(c=='\\' && !noBackslash){if(i+1<text.size()-1 && (text[i+1]=='\'' || text[i+1]=='\\'))value+=text[++i];else{valid=false;break;}}
-        else value+=c;
-    }
-    if(!valid || value.contains('\\')){protectedReason="默认值含复杂转义，请使用完整 SQL 修改该字段。";return text;}
-    value.replace("'","''");return "'"+value+"'";
 }
 QStringList primary(const TableDefinition& d,bool original=false) {
     QVector<TableColumn> cols;for(auto c:d.columns)if(c.primaryKey)cols<<c;
@@ -701,7 +691,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
                 auto d=row[3].toString();
                 const bool temporal=QRegularExpression("^(CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)(\\([0-9]*\\))?$",QRegularExpression::CaseInsensitiveOption).match(d).hasMatch();
                 const bool numericType=QRegularExpression("^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|boolean|bool)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch();
-                if(k==K::MariaDB)c.defaultExpression=mariaDefault(d,out.sqlMode.split(',').contains("NO_BACKSLASH_ESCAPES"),c.protectedReason);
+                if(k==K::MariaDB)c.defaultExpression=normalizeMariaDbColumnDefault(d,out.sqlMode.split(',').contains("NO_BACKSLASH_ESCAPES"),c.protectedReason);
                 else if(temporal)c.defaultExpression=d;
                 else if(extra.contains("DEFAULT_GENERATED",Qt::CaseInsensitive))c.defaultExpression="("+design::mysqlMetadataExpression(d,c.protectedReason)+")";
                 else if(numericType && QRegularExpression("^(?:-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[bB]'[01]+')$").match(d).hasMatch())c.defaultExpression=d;
@@ -2301,6 +2291,47 @@ bool isValidOracleRowId(const QString &rowId) {
         return false;
     static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9+/=]+$"));
     return pattern.match(rowId).hasMatch();
+}
+
+QString normalizeMariaDbColumnDefault(const QString& rawDefault, bool noBackslashEscapes,
+                                      QString& protectedReason) {
+    QString text = rawDefault;
+    if (text.trimmed().compare(QLatin1String("NULL"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("NULL");
+    if (text.size() < 2 || !text.startsWith('\'') || !text.endsWith('\'')) {
+        if (text.contains('\\'))
+            protectedReason = "默认表达式含复杂转义，请使用完整 SQL 修改该字段。";
+        return text;
+    }
+    QString value;
+    bool valid = true;
+    for (int i = 1; i < text.size() - 1; ++i) {
+        auto c = text[i];
+        if (c == '\'') {
+            if (i + 1 < text.size() - 1 && text[i + 1] == '\'') {
+                value += '\'';
+                ++i;
+            } else {
+                valid = false;
+                break;
+            }
+        } else if (c == '\\' && !noBackslashEscapes) {
+            if (i + 1 < text.size() - 1 && (text[i + 1] == '\'' || text[i + 1] == '\\'))
+                value += text[++i];
+            else {
+                valid = false;
+                break;
+            }
+        } else {
+            value += c;
+        }
+    }
+    if (!valid || value.contains('\\')) {
+        protectedReason = "默认值含复杂转义，请使用完整 SQL 修改该字段。";
+        return text;
+    }
+    value.replace("'", "''");
+    return "'" + value + "'";
 }
 
 }

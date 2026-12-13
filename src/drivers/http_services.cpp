@@ -299,7 +299,7 @@ class HttpServiceDatabase final : public Database {
         QueryResult out;
         try {
             const auto& op=request.operation;
-            if (op=="createConfig" || op=="updateConfig" || op=="deleteConfig") {
+            if (op=="createConfig" || op=="updateConfig" || op=="deleteConfig" || op=="renameConfig") {
                 const auto check=nacosRequest(profile_,{{"operation","config"},{"namespaceId",request.namespaceId},
                     {"groupName",request.group},{"dataId",request.dataId}});
                 const auto reply=sendNacos(check,cancel);
@@ -319,6 +319,50 @@ class HttpServiceDatabase final : public Database {
                         row.value(6).toString()!=command.value("expectedId").toString() ||
                         row.value(7).toString()!=command.value("expectedModified").toString())
                         fail("配置已变化，请重新读取后提交。");
+                    if (op=="renameConfig") {
+                        const auto targetCheck = nacosRequest(profile_, {
+                            {"operation", "config"},
+                            {"namespaceId", request.namespaceId},
+                            {"groupName", request.targetGroup},
+                            {"dataId", request.targetDataId}
+                        });
+                        const auto targetReply = sendNacos(targetCheck, cancel);
+                        const auto targetBody = QJsonDocument::fromJson(targetReply.body).object();
+                        if (targetBody.value("code").toInt(-1) != 20004) {
+                            if (targetReply.status == 200 && targetBody.value("code").toInt(-1) == 0)
+                                fail("目标 Nacos 配置已存在，已取消重命名。");
+                            return decodeNacos(targetCheck, targetReply.status, targetReply.body, limits, cancel);
+                        }
+                        QJsonObject existing{
+                            {"namespaceId", request.namespaceId},
+                            {"groupName", request.group},
+                            {"dataId", request.dataId},
+                            {"content", row.value(3).toString()},
+                            {"type", row.value(4).toString()},
+                            {"expectedMd5", row.value(5).toString()},
+                            {"expectedId", row.value(6).toString()},
+                            {"expectedModified", row.value(7).toString()}
+                        };
+                        const auto metadata = QJsonDocument::fromJson(row.value(8).toString().toUtf8()).object();
+                        for (auto it = metadata.constBegin(); it != metadata.constEnd(); ++it)
+                            existing.insert(it.key(), it.value());
+                        const auto plan = buildNacosRenamePlan(existing, request.targetGroup, request.targetDataId);
+                        out.executionUnknown = true;
+                        const auto created = sendNacos(nacosRequest(profile_, plan.createCommand), cancel);
+                        auto createDecoded = decodeNacos(nacosRequest(profile_, plan.createCommand), created.status, created.body, limits, cancel);
+                        if (!createDecoded.error.isEmpty() || createDecoded.cancelled)
+                            return createDecoded;
+                        const auto deleted = sendNacos(nacosRequest(profile_, plan.deleteCommand), cancel);
+                        auto deleteDecoded = decodeNacos(nacosRequest(profile_, plan.deleteCommand), deleted.status, deleted.body, limits, cancel);
+                        if (!deleteDecoded.error.isEmpty() || deleteDecoded.cancelled) {
+                            deleteDecoded.error = QStringLiteral("已创建新配置 %1，但删除旧配置 %2 失败：%3")
+                                .arg(request.targetDataId, request.dataId, deleteDecoded.error);
+                            return deleteDecoded;
+                        }
+                        out.executionUnknown = false;
+                        out.affectedRows = 1;
+                        return out;
+                    }
                     if (op=="updateConfig") {
                         // The API accepts a complete metadata record. Preserve fields the editor did not change.
                         const auto metadata=QJsonDocument::fromJson(row.value(8).toString().toUtf8()).object();

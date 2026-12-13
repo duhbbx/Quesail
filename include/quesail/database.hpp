@@ -142,6 +142,8 @@ public:
     virtual QString serverVersion() = 0;
 };
 struct DriverInfo { DatabaseKind id; QString name, provider, status; bool ready; int defaultPort; };
+bool isMySqlExpiredPasswordError(unsigned int errorCode, const QString &message);
+QString mysqlChangeExpiredPasswordSql(const QString &newPassword);
 QVector<DriverInfo> driverRegistry();
 QVector<DatabaseKind> availableDrivers();
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);

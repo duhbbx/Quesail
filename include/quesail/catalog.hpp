@@ -49,6 +49,12 @@ QString effectivePostgresDatabaseName(const ConnectionProfile &, const QString &
 void ensureConfiguredPostgresDatabaseListed(const ConnectionProfile &,
                                             const CatalogNode &parent,
                                             QVector<CatalogNode> &nodes);
+QString formatOracleObjectStatusDetail(const QString &objectType, const QString &status);
+QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &objectLiteral,
+                                   bool includeDefaulted = true);
+QString oracleRoutineMetadataSql(const QString &ownerLiteral, bool oceanBase, bool includeDefaulted = true);
+QString oracleParameterMetadataSql(const QString &ownerLiteral, bool oceanBase,
+                                   bool includeDbmsTf = false, bool includeDefaulted = true);
 } // namespace quesail
 Q_DECLARE_METATYPE(quesail::CatalogNode)
 Q_DECLARE_METATYPE(quesail::CatalogResult)

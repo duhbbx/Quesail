@@ -2261,10 +2261,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!remove && node.kind == "view" && p.driver == K::SQLServer &&
                 fresh.creationContext["readOnlyDefinition"].toBool())
                 fail(fresh.creationContext["readOnlyReason"].toString());
-            if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode || fresh.creationContext != before.creationContext ||
+            const bool sourceChanged = p.driver == K::SQLServer
+                ? !sqlSourceEquivalentIgnoringLineEndings(fresh.sql, before.sql)
+                : (fresh.sql != before.sql);
+            if (sourceChanged || fresh.sqlMode != before.sqlMode || fresh.creationContext != before.creationContext ||
                 (postgresJdbc && fresh.node.detail!=before.node.detail))
                 fail("对象已被其他会话修改，请重新读取后核对");
         }
+        if (p.driver == K::SQLServer && !remove)
+            statement = normalizeSqlServerSourceLineEndings(statement);
         if(!remove && (isRoutineObject(node.kind) || node.kind=="view")) {
             if(p.driver==K::SQLServer && before.creationContext.contains("ansiNulls")) {
                 checked(*db,QString("SET ANSI_NULLS ")+(before.creationContext["ansiNulls"].toBool()?"ON":"OFF"),cancel);
@@ -2532,5 +2537,21 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
         out.cancelled=cancel->load();
     }
     return out;
+}
+
+QString normalizeSqlServerSourceLineEndings(const QString& sql) {
+    QString normalized = sql;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    normalized.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
+    return normalized;
+}
+
+bool sqlSourceEquivalentIgnoringLineEndings(const QString& a, const QString& b) {
+    QString normA = a;
+    normA.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QString normB = b;
+    normB.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return normA == normB;
 }
 }

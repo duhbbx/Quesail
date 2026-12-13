@@ -1082,4 +1082,46 @@ QByteArray readBoundedClobChunks(
         *truncated = true;
     return out;
 }
+
+QString sanitizeXlsxSheetName(const QString& rawName, QSet<QString>& usedLowerNames) {
+    QString base = rawName.trimmed();
+    for (const QChar ch : {QLatin1Char('\\'), QLatin1Char('/'), QLatin1Char('?'),
+                          QLatin1Char('*'), QLatin1Char('['), QLatin1Char(']'), QLatin1Char(':')}) {
+        base.replace(ch, QLatin1Char('_'));
+    }
+    while (base.startsWith(QLatin1Char('\'')))
+        base.remove(0, 1);
+    while (base.endsWith(QLatin1Char('\'')))
+        base.chop(1);
+    base = base.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("Sheet");
+    QString candidate = base.left(31);
+    int suffixNum = 2;
+    while (usedLowerNames.contains(candidate.toLower())) {
+        const QString suffix = QLatin1Char('_') + QString::number(suffixNum++);
+        candidate = base.left(qMax(1, 31 - suffix.size())) + suffix;
+    }
+    usedLowerNames.insert(candidate.toLower());
+    return candidate;
+}
+
+void exportMultiTableXlsxFile(const QString& path, const QVector<NamedQueryResult>& tables,
+                              const TaskContext& context) {
+    if (tables.isEmpty())
+        fail("请至少选择一个可导出的结果集");
+    QSet<QString> usedNames;
+    QVector<XlsxSheetData> sheets;
+    sheets.reserve(tables.size());
+    for (const auto& entry : tables) {
+        if (context.cancel && context.cancel->load())
+            fail("导出已停止");
+        const QString safeName = sanitizeXlsxSheetName(entry.sheetName, usedNames);
+        sheets.push_back(resultToXlsxSheet(entry.result, safeName, entry.options));
+    }
+    const auto bytes = writeXlsxBytes(sheets, context.cancel, context.report);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        fail(file.errorString().isEmpty() ? QStringLiteral("写入 Excel 文件失败") : file.errorString());
+}
 }

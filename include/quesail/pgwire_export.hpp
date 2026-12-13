@@ -1,9 +1,22 @@
 #pragma once
 #include "background_tasks.hpp"
 #include "catalog.hpp"
+#include <optional>
 
 namespace quesail {
+struct PostgresLogicalExportOptions {
+    bool includeSequences = true;
+    bool includeViews = true;
+    bool includeFunctions = true;
+};
 QStringList pgwireDumpArguments(DatabaseKind, const CatalogNode& scope, bool withData);
+QString buildPostgresSequenceDdl(const QString& schema, const QString& name,
+                                 qint64 startValue, qint64 incrementBy,
+                                 std::optional<qint64> minValue, std::optional<qint64> maxValue,
+                                 qint64 cacheSize, bool cycle);
+QString exportPostgresSchemaObjectsSql(Database& db, const QString& schema,
+                                       const PostgresLogicalExportOptions& options,
+                                       const Cancellation& cancel);
 QString exportPgwireSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
                         const TaskContext&, bool withData);
 QString exportTimescaleSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,

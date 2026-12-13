@@ -99,7 +99,7 @@ public:
         if (result_) {
             checked_.resize(result_->diffs.size());
             for (int i = 0; i < result_->diffs.size(); ++i)
-                checked_[i] = (result_->diffs[i].kind != quesail::SchemaDiffKind::Identical);
+                checked_[i] = SchemaComparePane::defaultCheckedForDiff(result_->diffs[i].kind);
         }
         rebuildVisibleRows();
         endResetModel();
@@ -227,8 +227,11 @@ public:
         }
 
         if (role == Qt::ToolTipRole) {
-            return truncateTooltip(QStringLiteral("%1 (%2) · %3")
-                                       .arg(diff->objectName, diff->objectKind, summarizeObjectDiff(*diff)));
+            const QString tip = truncateTooltip(QStringLiteral("%1 (%2) · %3")
+                                                    .arg(diff->objectName, diff->objectKind, summarizeObjectDiff(*diff)));
+            return diff->kind == quesail::SchemaDiffKind::OnlyInTarget
+                ? tip + QStringLiteral("（默认不勾选：同步将删除目标对象，请谨慎手动勾选）")
+                : tip;
         }
 
         if (role == Qt::ForegroundRole && index.column() == 2) {
@@ -1181,4 +1184,9 @@ void SchemaComparePane::updateActionStates() {
     copySqlButton_->setEnabled(!locked && hasSql);
     exportSqlButton_->setEnabled(!locked && hasSql);
     applySyncButton_->setEnabled(!locked && (hasSql || hasChecked));
+}
+
+bool SchemaComparePane::defaultCheckedForDiff(quesail::SchemaDiffKind kind) {
+    return kind == quesail::SchemaDiffKind::OnlyInSource ||
+           kind == quesail::SchemaDiffKind::Modified;
 }

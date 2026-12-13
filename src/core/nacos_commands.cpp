@@ -63,6 +63,7 @@ bool matchesIdentity(const NacosRequest& request,const QJsonObject& item) {
 
 bool isNacosMutation(const QString& operation) {
     return operation=="createConfig" || operation=="updateConfig" || operation=="deleteConfig" ||
+        operation=="renameConfig" ||
         operation=="createNamespace" || operation=="updateNamespace" || operation=="deleteNamespace";
 }
 
@@ -154,6 +155,19 @@ NacosRequest nacosRequest(const ConnectionProfile& profile,const QJsonObject& co
                     allowed << "confirm";
                     if (command.value("confirm").toString()!=out.dataId) fail("请输入完整配置 ID。");
                     out.method="DELETE";
+                } else if (out.operation=="renameConfig") {
+                    if (!command.contains("newDataId") || !command.value("newDataId").isString())
+                        fail("请填写新的 Nacos 配置 ID。");
+                    if (command.contains("newGroup") && !command.value("newGroup").isString())
+                        fail("Nacos newGroup 必须为文本。");
+                    out.targetDataId = component(command.value("newDataId"), "新配置 ID");
+                    out.targetGroup = command.contains("newGroup")
+                        ? component(command.value("newGroup"), "新分组")
+                        : out.group;
+                    if (out.targetGroup == out.group && out.targetDataId == out.dataId)
+                        fail("新分组和配置 ID 不能与原配置完全相同。");
+                    allowed << "newDataId" << "newGroup";
+                    out.method = "POST";
                 } else {
                     out.method="POST";
                     if (!command.value("content").isString()) fail("请填写配置内容。");
@@ -268,6 +282,55 @@ QueryResult decodeNacos(const NacosRequest& request,int status,const QByteArray&
     }
     out.result.cancelled=cancel->load();
     return std::move(out.result);
+}
+
+NacosRenamePlan buildNacosRenamePlan(const QJsonObject &existingConfig,
+                                     const QString &newGroup,
+                                     const QString &newDataId) {
+    const QString nsId = component(existingConfig.value("namespaceId"), "命名空间", QStringLiteral("public"));
+    const QString oldGroup = component(existingConfig.value("groupName"), "分组", QStringLiteral("DEFAULT_GROUP"));
+    const QString oldDataId = component(existingConfig.value("dataId"), "配置 ID");
+    const QString nextGroup = newGroup.trimmed().isEmpty()
+        ? oldGroup
+        : component(QJsonValue(newGroup), "新分组");
+    const QString nextDataId = component(QJsonValue(newDataId), "新配置 ID");
+    if (nextGroup == oldGroup && nextDataId == oldDataId)
+        fail("新分组和配置 ID 不能与原配置完全相同。");
+
+    const QString md5 = existingConfig.value("expectedMd5").toString(existingConfig.value("md5").toString());
+    static const QRegularExpression hash("^[0-9a-fA-F]{32}$");
+    if (!hash.match(md5).hasMatch())
+        fail("请先读取原配置 MD5。");
+    const QString expectedId = stringId(existingConfig.contains("expectedId")
+        ? existingConfig.value("expectedId") : existingConfig.value("id"));
+    const QString expectedModified = stringId(existingConfig.contains("expectedModified")
+        ? existingConfig.value("expectedModified") : existingConfig.value("modifyTime"));
+    if (expectedId.isEmpty() || expectedModified.isEmpty())
+        fail("请先读取原配置 ID 与修改时间。");
+
+    QJsonObject createCmd{
+        {QStringLiteral("operation"), QStringLiteral("createConfig")},
+        {QStringLiteral("namespaceId"), nsId},
+        {QStringLiteral("groupName"), nextGroup},
+        {QStringLiteral("dataId"), nextDataId},
+        {QStringLiteral("content"), existingConfig.value("content").toString()}
+    };
+    for (const auto *field : {"type", "appName", "configTags", "desc", "use", "effect", "schema"}) {
+        if (existingConfig.value(field).isString() && !existingConfig.value(field).toString().isEmpty())
+            createCmd.insert(QLatin1String(field), existingConfig.value(field));
+    }
+
+    QJsonObject deleteCmd{
+        {QStringLiteral("operation"), QStringLiteral("deleteConfig")},
+        {QStringLiteral("namespaceId"), nsId},
+        {QStringLiteral("groupName"), oldGroup},
+        {QStringLiteral("dataId"), oldDataId},
+        {QStringLiteral("confirm"), oldDataId},
+        {QStringLiteral("expectedMd5"), md5},
+        {QStringLiteral("expectedId"), expectedId},
+        {QStringLiteral("expectedModified"), expectedModified}
+    };
+    return {std::move(createCmd), std::move(deleteCmd)};
 }
 
 QJsonObject nacosNodeCommand(const CatalogNode& node) {

@@ -721,6 +721,17 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         if (k == K::OceanBase || ((usesStandardMySqlDialect(k) || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) &&
             d.engine.compare("InnoDB",Qt::CaseInsensitive)==0))
             readMySqlFamilyTableStorage(db,p,d,cancel);
+        if (d.node.tableProperties.value("partitionedTable").toBool() ||
+            k == K::TdSql || k == K::TiDB || k == K::OceanBase || k == K::MariaDB ||
+            usesStandardMySqlDialect(k) || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) {
+            try {
+                readMySqlPartitionDetails(db, p, d, cancel);
+                if (!d.partitions.isEmpty())
+                    d.node.tableProperties["partitionedTable"] = true;
+            } catch (const std::runtime_error&) {
+                if (cancel->load()) throw;
+            }
+        }
         r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){if(k==K::OceanBase && row[3].toString()=="__pk_increment" && std::none_of(d.columns.cbegin(),d.columns.cend(),[](const auto& c){return c.name=="__pk_increment";}))continue;d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
         if (k == K::GoldenDb && !d.rawSql.isEmpty()) {
             readGoldenDbIndexes(d);
@@ -1093,6 +1104,44 @@ void readOraclePartitionDetails(Database& db, const ConnectionProfile& profile,
     const auto ownerLit = ddlLiteral(definition.node.schema, DatabaseKind::Oracle);
     const auto tableLit = ddlLiteral(definition.node.object, DatabaseKind::Oracle);
     const auto res = db.execute(oceanBaseOraclePartitionMetadataSql(ownerLit, tableLit), {2000, 8 * 1024 * 1024, 65536}, cancel);
+    if (res.cancelled)
+        throw std::runtime_error("读取分区信息已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    definition.partitions.clear();
+    definition.partitions.reserve(res.rows.size());
+    for (const auto& row : res.rows) {
+        TablePartitionInfo info;
+        info.name = row.value(0).toString();
+        info.position = row.value(1).toInt();
+        info.partitioningType = row.value(2).toString();
+        info.subpartitioningType = row.value(3).toString();
+        info.highValue = row.value(4).toString().trimmed();
+        info.tablespace = row.value(5).toString();
+        bool ok = false;
+        const qint64 numRows = row.value(6).toLongLong(&ok);
+        info.numRows = (row.value(6).isNull() || !ok) ? -1 : numRows;
+        definition.partitions.push_back(std::move(info));
+    }
+}
+
+QString mysqlPartitionMetadataSql(const QString& schemaLiteral, const QString& tableLiteral) {
+    return QStringLiteral(
+               "SELECT PARTITION_NAME,PARTITION_ORDINAL_POSITION,PARTITION_METHOD,"
+               "SUBPARTITION_METHOD,PARTITION_DESCRIPTION,TABLESPACE_NAME,TABLE_ROWS "
+               "FROM information_schema.PARTITIONS "
+               "WHERE TABLE_SCHEMA=%1 AND TABLE_NAME=%2 AND PARTITION_NAME IS NOT NULL "
+               "ORDER BY PARTITION_ORDINAL_POSITION,PARTITION_NAME")
+        .arg(schemaLiteral, tableLiteral);
+}
+
+void readMySqlPartitionDetails(Database& db, const ConnectionProfile& profile,
+                               TableDefinition& definition, const Cancellation& cancel) {
+    Q_UNUSED(profile);
+    const QString schemaName = definition.node.database.isEmpty() ? definition.node.schema : definition.node.database;
+    const auto schemaLit = ddlLiteral(schemaName, DatabaseKind::MySQL);
+    const auto tableLit = ddlLiteral(definition.node.object, DatabaseKind::MySQL);
+    const auto res = db.execute(mysqlPartitionMetadataSql(schemaLit, tableLit), {2000, 8 * 1024 * 1024, 65536}, cancel);
     if (res.cancelled)
         throw std::runtime_error("读取分区信息已取消");
     if (!res.error.isEmpty())

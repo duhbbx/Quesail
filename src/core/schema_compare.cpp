@@ -214,7 +214,13 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             out.push_back({QStringLiteral("字段 %1.主键").arg(sc.name),
                            sc.primaryKey ? QString::number(sc.primaryKey) : QStringLiteral("否"),
                            dc.primaryKey ? QString::number(dc.primaryKey) : QStringLiteral("否")});
-        if (sc.defaultExpression.trimmed() != dc.defaultExpression.trimmed())
+        const auto normalizedDefault = [](const TableColumn &col) {
+            const QString expr = col.defaultExpression.trimmed();
+            if (col.nullable && expr.compare(QLatin1String("NULL"), Qt::CaseInsensitive) == 0)
+                return QString{};
+            return expr;
+        };
+        if (normalizedDefault(sc) != normalizedDefault(dc))
             out.push_back({QStringLiteral("字段 %1.默认值").arg(sc.name),
                            sc.defaultExpression.trimmed(), dc.defaultExpression.trimmed()});
         if (!options.ignoreAutoIncrement && sc.autoIncrement != dc.autoIncrement)

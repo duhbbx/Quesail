@@ -528,4 +528,92 @@ QString exportTimescaleSql(const ConnectionProfile& profile,const CatalogNode& s
         return QString::fromUtf8(e.what());
     }
 }
+
+QString buildPostgresSequenceDdl(const QString& schema, const QString& name,
+                                 qint64 startValue, qint64 incrementBy,
+                                 std::optional<qint64> minValue, std::optional<qint64> maxValue,
+                                 qint64 cacheSize, bool cycle) {
+    const QString qualified = schema.trimmed().isEmpty()
+        ? quoteIdentifier(name, DatabaseKind::PostgreSQL)
+        : quoteIdentifier(schema, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+              quoteIdentifier(name, DatabaseKind::PostgreSQL);
+    QStringList parts{
+        QStringLiteral("CREATE SEQUENCE IF NOT EXISTS ") + qualified,
+        QStringLiteral("INCREMENT BY %1").arg(incrementBy == 0 ? 1 : incrementBy)
+    };
+    if (minValue)
+        parts << QStringLiteral("MINVALUE %1").arg(*minValue);
+    else
+        parts << QStringLiteral("NO MINVALUE");
+    if (maxValue)
+        parts << QStringLiteral("MAXVALUE %1").arg(*maxValue);
+    else
+        parts << QStringLiteral("NO MAXVALUE");
+    parts << QStringLiteral("START WITH %1").arg(startValue);
+    parts << QStringLiteral("CACHE %1").arg(qMax<qint64>(1, cacheSize));
+    parts << (cycle ? QStringLiteral("CYCLE") : QStringLiteral("NO CYCLE"));
+    return parts.join(QLatin1Char(' ')) + QLatin1Char(';');
+}
+
+QString exportPostgresSchemaObjectsSql(Database& db, const QString& schema,
+                                       const PostgresLogicalExportOptions& options,
+                                       const Cancellation& cancel) {
+    const QString trimmedSchema = schema.trimmed();
+    if (trimmedSchema.isEmpty())
+        return {};
+    const TaskContext task{cancel, {}};
+    QStringList blocks;
+    if (options.includeSequences) {
+        try {
+            const auto seqs = read(db,
+                QStringLiteral("SELECT sequencename,start_value,increment_by,min_value,max_value,cache_size,cycle "
+                               "FROM pg_catalog.pg_sequences WHERE schemaname=$1 ORDER BY sequencename"),
+                task, {trimmedSchema}, 4000);
+            for (const auto& row : seqs.rows) {
+                const QString seqName = row.value(0).toString();
+                if (seqName.isEmpty()) continue;
+                const auto minVal = row.value(3).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(3).toLongLong());
+                const auto maxVal = row.value(4).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(4).toLongLong());
+                blocks << buildPostgresSequenceDdl(
+                    trimmedSchema, seqName, row.value(1).toLongLong(), row.value(2).toLongLong(),
+                    minVal, maxVal, row.value(5).toLongLong(), row.value(6).toBool());
+            }
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+        }
+    }
+    if (options.includeViews) {
+        const auto views = read(db,
+            QStringLiteral("SELECT viewname,definition FROM pg_catalog.pg_views WHERE schemaname=$1 ORDER BY viewname"),
+            task, {trimmedSchema}, 4000);
+        for (const auto& row : views.rows) {
+            const QString viewName = row.value(0).toString();
+            const QString def = row.value(1).toString().trimmed();
+            if (viewName.isEmpty() || def.isEmpty()) continue;
+            const QString qView = quoteIdentifier(trimmedSchema, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+                quoteIdentifier(viewName, DatabaseKind::PostgreSQL);
+            QString stmt = QStringLiteral("CREATE OR REPLACE VIEW %1 AS\n%2").arg(qView, def);
+            if (!stmt.endsWith(QLatin1Char(';')))
+                stmt += QLatin1Char(';');
+            blocks << stmt;
+        }
+    }
+    if (options.includeFunctions) {
+        const auto funcs = read(db,
+            QStringLiteral("SELECT pg_catalog.pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p "
+                           "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                           "WHERE n.nspname=$1 AND p.prokind IN ('f','p','w') "
+                           "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid=p.oid AND d.deptype='e') "
+                           "ORDER BY p.proname,p.oid"),
+            task, {trimmedSchema}, 4000);
+        for (const auto& row : funcs.rows) {
+            QString def = row.value(0).toString().trimmed();
+            if (def.isEmpty()) continue;
+            if (!def.endsWith(QLatin1Char(';')))
+                def += QLatin1Char(';');
+            blocks << def;
+        }
+    }
+    return blocks.join(QStringLiteral("\n\n")) + (blocks.isEmpty() ? QString{} : QStringLiteral("\n"));
+}
 }

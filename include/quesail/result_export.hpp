@@ -1,5 +1,6 @@
 #pragma once
 #include "background_tasks.hpp"
+#include <QSet>
 namespace quesail {
 struct TableDefinition;
 struct TableInsertProjection {
@@ -25,6 +26,14 @@ TaskResult exportResultFile(const QString& path, const QueryResult&, ResultExpor
                             DatabaseKind, const QString& tableName, const TaskContext&,
                             const QString& schema = {}, bool identityInsert = false, const QString& database = {},
                             const ExportOptions& options = {});
+struct NamedQueryResult {
+    QString sheetName;
+    QueryResult result;
+    ExportOptions options;
+};
+QString sanitizeXlsxSheetName(const QString& rawName, QSet<QString>& usedLowerNames);
+void exportMultiTableXlsxFile(const QString& path, const QVector<NamedQueryResult>& tables,
+                              const TaskContext& context);
 QByteArray readBoundedClobChunks(
     quint64 totalChars, int maxBytes, bool *truncated,
     const std::function<QByteArray(quint64 charOffset, quint64 charCount)> &readChunk);

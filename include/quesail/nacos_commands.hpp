@@ -8,12 +8,21 @@ namespace quesail {
 struct NacosRequest {
     QByteArray method, path, body, expectedMd5;
     QString operation, namespaceId, group, dataId, historyId;
+    QString targetGroup, targetDataId;
     int page = 0;
     bool writes = false;
 };
 
+struct NacosRenamePlan {
+    QJsonObject createCommand;
+    QJsonObject deleteCommand;
+};
+
 bool isNacosMutation(const QString&);
 NacosRequest nacosRequest(const ConnectionProfile&, const QJsonObject&);
+NacosRenamePlan buildNacosRenamePlan(const QJsonObject &existingConfig,
+                                     const QString &newGroup,
+                                     const QString &newDataId);
 QueryResult decodeNacos(const NacosRequest&, int status, const QByteArray&, QueryLimits, const Cancellation&);
 QJsonObject nacosNodeCommand(const CatalogNode&);
 CatalogResult nacosCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);

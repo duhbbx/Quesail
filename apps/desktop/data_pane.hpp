@@ -38,7 +38,9 @@ public:
     void addRow();
     bool canDeleteStagedRows(const QVector<int>&) const;
     void deleteRows(QVector<int>);
+    bool isCellModified(const QModelIndex&) const;
     void restoreCell(const QModelIndex&);
+    int restoreCells(const QModelIndexList&);
     void useDefault(const QModelIndex&);
     bool canUseDefault(const QModelIndex&) const;
     void discard();
@@ -102,6 +104,14 @@ class DataPane final : public WorkspacePane {
     Q_OBJECT
     friend class WorkbenchRegressionTest;
 public:
+    struct FilterHistoryEntry {
+        QString column;
+        quesail::DataFilter op = quesail::DataFilter::None;
+        QString value;
+        bool operator==(const FilterHistoryEntry &other) const {
+            return column == other.column && op == other.op && value == other.value;
+        }
+    };
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
     DataPane(const quesail::ConnectionProfile &, const quesail::CatalogNode &,
              quesail::QueryService &, ResolveProfile, QWidget *parent = nullptr);
@@ -131,6 +141,9 @@ public:
     static quesail::DataFilter defaultFilterOperator();
     static void setDefaultFilterOperator(quesail::DataFilter op);
     static QVector<QPair<QString, quesail::DataFilter>> orderedFilterOperations();
+    static QVector<FilterHistoryEntry> loadFilterHistory(const QString &tableKey);
+    static void recordFilterHistory(const QString &tableKey, const FilterHistoryEntry &entry);
+    static void clearFilterHistory(const QString &tableKey);
     void linkColumnToFilterBar(int column, const QVariant &initialValue = {});
     void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
@@ -168,6 +181,7 @@ private:
     QTimer *autoRefresh_;
     QAction *autoRefreshOff_;
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
+    QToolButton *filterHistory_ = nullptr;
     QVector<QToolButton*> objectButtons_;
     QToolButton* genericTableStructure_ = nullptr;
     QToolButton* cqlTableStructure_ = nullptr;

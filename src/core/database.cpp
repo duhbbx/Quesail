@@ -760,7 +760,13 @@ public:
             }
         }catch(...){mysql_close(db_);db_=nullptr;throw;}
         if (p.readOnly && !manticoreReadOnly_ && mysql_query(db_, "SET SESSION TRANSACTION READ ONLY")) {
-            auto error = codec_.decode(mysql_error(db_)); mysql_close(db_); db_ = nullptr; fail(error);
+            const auto code = mysql_errno(db_);
+            auto error = codec_.decode(mysql_error(db_));
+            mysql_close(db_);
+            db_ = nullptr;
+            if (isMySqlExpiredPasswordError(code, error))
+                error += QStringLiteral("（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）");
+            fail(error);
         }
         if (!p.advanced.extraOptions.trimmed().isEmpty() && p.driver != DatabaseKind::ManticoreSearch) {
             try {
@@ -810,11 +816,18 @@ public:
     QueryResult execute(const QString& query,QueryLimits limits,const Cancellation& cancel)override{
         if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
         validate(query,sql::Dialect::MySQL,definitionMode_);Collector guard(limits,&codec_);auto bytes=codec_.encode(query);if(cancel->load()){guard.result.cancelled=true;return guard.result;}
+        auto mysqlFailure = [this] {
+            const auto code = mysql_errno(db_);
+            const QString msg = codec_.decode(mysql_error(db_));
+            if (isMySqlExpiredPasswordError(code, msg))
+                return msg + QStringLiteral("（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）");
+            return msg;
+        };
 #ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
         QElapsedTimer waiting;waiting.start();net_async_status status;
-        while((status=mysql_real_query_nonblocking(db_,bytes.constData(),bytes.size()))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();guard.result.cancelled=true;return guard.result;}if(readTimeout_>0 && waiting.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 查询超过读取超时");}QThread::msleep(2);}if(status!=NET_ASYNC_COMPLETE)fail(codec_.decode(mysql_error(db_)));
+        while((status=mysql_real_query_nonblocking(db_,bytes.constData(),bytes.size()))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();guard.result.cancelled=true;return guard.result;}if(readTimeout_>0 && waiting.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 查询超过读取超时");}QThread::msleep(2);}if(status!=NET_ASYNC_COMPLETE)fail(mysqlFailure());
 #else
-        if(mysql_real_query(db_,bytes.constData(),bytes.size()))fail(codec_.decode(mysql_error(db_)));
+        if(mysql_real_query(db_,bytes.constData(),bytes.size()))fail(mysqlFailure());
 #endif
         QueryResult first;qint64 remaining=limits.maxBytes;int set=0;
         for(;;){auto current=limits;current.maxBytes=qMax<qint64>(128,remaining);Collector c(current,&codec_);if(set==0)c.preview=&preview_;auto* raw=mysql_use_result(db_);
@@ -1428,5 +1441,24 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
 
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile& p){return connectDatabaseSession(p,false);}
 std::unique_ptr<Database> connectDebugDatabase(const ConnectionProfile& p){return connectDatabaseSession(p,true);}
+
+bool isMySqlExpiredPasswordError(unsigned int errorCode, const QString& message) {
+    if (errorCode == 1820 || errorCode == 1862)
+        return true;
+    const QString lower = message.toLower();
+    return lower.contains(QLatin1String("1820")) ||
+           lower.contains(QLatin1String("1862")) ||
+           lower.contains(QLatin1String("must reset your password")) ||
+           lower.contains(QLatin1String("password has expired"));
+}
+
+QString mysqlChangeExpiredPasswordSql(const QString& newPassword) {
+    if (newPassword.isEmpty() || newPassword.contains(QChar(0)))
+        throw std::runtime_error("新密码不能为空或包含空字符");
+    QString escaped = newPassword;
+    escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("ALTER USER USER() IDENTIFIED BY '") + escaped + QLatin1Char('\'');
+}
 
 }
