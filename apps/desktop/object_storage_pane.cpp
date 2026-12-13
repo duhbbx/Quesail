@@ -26,6 +26,7 @@
 #include <QPlainTextEdit>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -56,9 +57,9 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
 
     auto *topRow = new QHBoxLayout;
     compactToolbarRow(topRow, 0, 0, 0);
-    auto *title = new QLabel("对象存储管理（OSS / S3 / MinIO / 七牛云）");
-    title->setObjectName("sectionTitle");
-    topRow->addWidget(title);
+    titleLabel_ = new QLabel("对象存储管理（OSS / COS / S3 / 七牛云）");
+    titleLabel_->setObjectName("sectionTitle");
+    topRow->addWidget(titleLabel_);
     topRow->addStretch();
 
     profileCombo_ = new Select;
@@ -79,6 +80,7 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
     root->addLayout(topRow);
 
     auto *connBox = new QGroupBox("连接配置（密钥仅在当前会话使用，不落盘保存）");
+    connBox_ = connBox;
     auto *connLayout = new QHBoxLayout(connBox);
     connLayout->setContentsMargins(10, 8, 10, 8);
     auto *leftForm = new QFormLayout;
@@ -89,8 +91,8 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
     providerCombo_ = new Select;
     providerCombo_->setObjectName("objectStorageProvider");
     for (auto p : {ObjectStorageProvider::MinIo, ObjectStorageProvider::AliyunOss,
-                   ObjectStorageProvider::AmazonS3, ObjectStorageProvider::QiniuKodo,
-                   ObjectStorageProvider::CustomS3}) {
+                   ObjectStorageProvider::TencentCos, ObjectStorageProvider::AmazonS3,
+                   ObjectStorageProvider::QiniuKodo, ObjectStorageProvider::CustomS3}) {
         providerCombo_->addItem(objectStorageProviderName(p), objectStorageProviderKey(p));
     }
 
@@ -314,12 +316,50 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
         endpointEdit_->setPlaceholderText(quesail::objectStorageDefaultEndpointHint(quesail::ObjectStorageProvider::MinIo));
 }
 
+ObjectStoragePane::ObjectStoragePane(const quesail::ConnectionProfile &profile,
+                                     const QString &initialBucket,
+                                     QWidget *parent)
+    : ObjectStoragePane(QString{}, parent) {
+    boundMode_ = true;
+    boundInitialBucket_ = initialBucket.trimmed();
+    profileId = profile.id;
+    database = boundInitialBucket_;
+    kind = quesail::WorkspaceTabKind::Definition;
+
+    auto s3 = quesail::objectStorageProfileFromConnection(profile);
+    if (!boundInitialBucket_.isEmpty()) s3.bucket = boundInitialBucket_;
+    titleLabel_->setText(QStringLiteral("%1 · %2").arg(profile.name, quesail::databaseKindName(profile.driver)));
+
+    profileCombo_->hide();
+    if (connBox_) connBox_->hide();
+    for (const char *btnName : {"objectStorageAddProfile", "objectStorageSaveProfile", "objectStorageDeleteProfile"}) {
+        if (auto *btn = findChild<QToolButton *>(QString::fromLatin1(btnName))) btn->hide();
+    }
+    if (connectBtn_) connectBtn_->setText(QStringLiteral("刷新"));
+
+    applyProfileToForm(s3);
+    if (!s3.bucket.isEmpty()) {
+        currentBucket_ = s3.bucket;
+        bucketList_->addItem(s3.bucket);
+        bucketList_->setCurrentRow(0);
+    }
+
+    QTimer::singleShot(0, this, [this, bucket = s3.bucket] {
+        if (!bucket.isEmpty()) listObjects(bucket, {});
+        else listBuckets();
+    });
+}
+
 ObjectStoragePane::~ObjectStoragePane() {
     abortActiveReply();
 }
 
 QJsonObject ObjectStoragePane::sessionState() const {
-    return {{QStringLiteral("kind"), QStringLiteral("objectStorage")}};
+    return {
+        {QStringLiteral("kind"), QStringLiteral("objectStorage")},
+        {QStringLiteral("profileId"), profileId},
+        {QStringLiteral("bucket"), currentBucket_}
+    };
 }
 
 void ObjectStoragePane::loadProfiles() {

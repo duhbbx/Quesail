@@ -83,6 +83,7 @@ class MainWindow final : public QMainWindow {
     QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();
     void scheduleUpdateCheck();
+    void openLicenseActivationDialog(const QString &preloadedLicenseFile = {});
     bool restoredSession() const { return restoredSession_; }
   signals:
     void queryFinished();
@@ -315,9 +316,7 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
-    void openObjectStorage();
-    void openCommTools();
-    void openServerOps(const QString &preferredServerId = {});
+    void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();
     void openDataCompare();
     void openQueryHistory();
@@ -336,7 +335,6 @@ class MainWindow final : public QMainWindow {
     void openKeymapDialog();
     void openCloudSecretDialog();
     void openOlapDesigner();
-    void openInfraBrowser();
     void openPluginManager();
     void openMqSshTools();
     void openInAppUpdater();

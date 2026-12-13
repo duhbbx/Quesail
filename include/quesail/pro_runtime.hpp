@@ -41,6 +41,8 @@ public:
 
     // Default license storage directory inside Quesail application data folder.
     static QString defaultLicenseStorageDir(const QString &dataDirOverride = {});
+    void setDefaultDataDirectory(const QString &dataDir);
+    QString defaultDataDirectory() const;
 
     // Reload libraries cleanly (primarily for testing key rotation / custom directories).
     void resetForTesting();
@@ -52,6 +54,9 @@ public:
 
     QString machineRequestCode(QString *errorOut = nullptr);
     ProLicenseStatus licenseStatus(const QString &storageDir = {});
+    ProLicenseStatus inspectLicense(const QString &tokenOrFilePath,
+                                    const QString &storageDir = {},
+                                    QString *errorOut = nullptr);
     ProLicenseStatus activateLicense(const QString &tokenOrFilePath,
                                      const QString &storageDir = {},
                                      QString *errorOut = nullptr);
@@ -121,6 +126,7 @@ private:
     QString locateLibraryPath(const QString &baseName) const;
 
     mutable QMutex mutex_;
+    QString defaultDataDir_;
     QString testPubKeyHex_;
 
     QLibrary docExportLib_;

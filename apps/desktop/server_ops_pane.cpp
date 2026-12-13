@@ -21,6 +21,7 @@
 #include <QTabWidget>
 #include <QTextDocument>
 #include <QThreadPool>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -110,7 +111,8 @@ ServerOpsPane::ServerOpsPane(QVector<quesail::ConnectionProfile> profiles,
 
     auto *topRow = new QHBoxLayout;
     compactToolbarRow(topRow, 0, 0, 0);
-    topRow->addWidget(new QLabel("目标 SSH 主机"));
+    serverPromptLabel_ = new QLabel("目标 SSH 主机");
+    topRow->addWidget(serverPromptLabel_);
     serverSelect_ = new Select;
     serverSelect_->setObjectName("serverOpsHostSelect");
     serverSelect_->setMinimumWidth(240);
@@ -147,12 +149,54 @@ ServerOpsPane::ServerOpsPane(QVector<quesail::ConnectionProfile> profiles,
     setSshProfiles(std::move(profiles));
 }
 
+ServerOpsPane::ServerOpsPane(const quesail::ConnectionProfile &profile,
+                             ResolveProfile resolveProfile,
+                             TrustHostKey trustHostKey,
+                             FocusSection section,
+                             QWidget *parent)
+    : ServerOpsPane(QVector<quesail::ConnectionProfile>{profile},
+                    std::move(resolveProfile),
+                    std::move(trustHostKey),
+                    parent) {
+    profileId = profile.id;
+    serverSelect_->hide();
+    if (serverPromptLabel_) {
+        serverPromptLabel_->setText(QStringLiteral("%1 (%2@%3:%4)")
+                                        .arg(profile.name, profile.ssh.user, profile.ssh.host)
+                                        .arg(profile.ssh.port));
+    }
+    openForSection(section);
+}
+
 ServerOpsPane::~ServerOpsPane() {
     cancelOperations();
 }
 
+void ServerOpsPane::openForSection(FocusSection section) {
+    if (!tabs_) return;
+    switch (section) {
+    case FocusSection::Monitor:
+        tabs_->setCurrentIndex(0);
+        QTimer::singleShot(0, this, [this] { refreshProcesses(); });
+        break;
+    case FocusSection::Systemd:
+        tabs_->setCurrentIndex(0);
+        QTimer::singleShot(0, this, [this] { refreshSystemdUnits(); });
+        break;
+    case FocusSection::Nginx:
+    case FocusSection::Frp:
+        tabs_->setCurrentIndex(1);
+        break;
+    case FocusSection::Docker:
+        tabs_->setCurrentIndex(2);
+        QTimer::singleShot(0, this, [this] { refreshDockerContainers(); });
+        break;
+    }
+}
+
 QJsonObject ServerOpsPane::sessionState() const {
-    return {{QStringLiteral("kind"), QStringLiteral("serverOps")}};
+    return {{QStringLiteral("kind"), QStringLiteral("serverOps")},
+            {QStringLiteral("profileId"), profileId}};
 }
 
 void ServerOpsPane::setSshProfiles(QVector<quesail::ConnectionProfile> profiles, const QString &preferredId) {

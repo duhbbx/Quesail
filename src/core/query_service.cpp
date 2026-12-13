@@ -20,6 +20,7 @@
 #include <QJsonObject>
 #include "quesail/db2_materialized_query.hpp"
 #include "quesail/database.hpp"
+#include "quesail/infra_connection.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -837,13 +838,18 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
         CatalogResult result;
         auto profile=original;
         try {
-            profile=catalogProfile(original,node);
-            if (token->load()) result.cancelled = true;
-            else {
-                auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
-                auto& db=isolated?*fresh:*worker_->session(profile).db;
-                result = loadCatalog(db, profile, node, token);
-                result.serverVersion=db.serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+            if (isNonDatabaseConnection(original.driver)) {
+                result = token->load() ? CatalogResult{.cancelled = true}
+                                       : loadInfraCatalog(original, node, token);
+            } else {
+                profile=catalogProfile(original,node);
+                if (token->load()) result.cancelled = true;
+                else {
+                    auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
+                    auto& db=isolated?*fresh:*worker_->session(profile).db;
+                    result = loadCatalog(db, profile, node, token);
+                    result.serverVersion=db.serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+                }
             }
         } catch (const std::exception& e) { result.error = QString::fromUtf8(e.what()); if(!isolated)worker_->sessions.erase(profile.id+QChar(0x1f)+profile.database); }
         if (token->load()) { result.cancelled = true; result.nodes.clear(); if(!isolated)worker_->sessions.erase(profile.id+QChar(0x1f)+profile.database); }
@@ -1214,6 +1220,9 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
             else if (profile.driver == DatabaseKind::Ssh) {
                 const auto session = openSshSession(profile, token);
                 outcome.serverVersion = session->serverBanner();
+            } else if (isObjectStorage(profile.driver) || isCommProtocol(profile.driver) ||
+                       isInfraService(profile.driver)) {
+                outcome = testInfraConnection(profile, token);
             } else {
                 auto db=connectDatabase(profile);
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);

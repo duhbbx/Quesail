@@ -157,6 +157,13 @@ typedef struct QuesailMigrationProApiV1 {
     QuesailProStatus (*collab_check_access)(QuesailProSession *session,
                                             const char *storage_dir,
                                             char **out_err);
+
+    /* Non-mutating license inspection (validates signature, metadata & machine match) */
+    QuesailProStatus (*license_inspect)(QuesailProSession *session,
+                                        const char *storage_dir,
+                                        const char *token_or_path_utf8,
+                                        char **out_status_json,
+                                        char **out_err);
 } QuesailMigrationProApiV1;
 
 typedef QuesailProStatus (*QuesailMigrationProBootstrapFn)(uint32_t requested_abi,

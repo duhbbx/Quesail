@@ -50,6 +50,7 @@ Q_DECLARE_METATYPE(quesail::SftpDirectory)
 
 namespace {
 using quesail::ui::Button;
+using quesail::ui::Select;
 using quesail::ui::NumberInput;
 using quesail::ui::TextInput;
 using Icon = quesail::ui::QuickActionIcon;
@@ -75,6 +76,9 @@ public:
         emit connected(session_->serverBanner());
         try {
             session_->openShell(size.width(), size.height(), startupCommand);
+            if (profile_.ssh.x11Forwarding) {
+                emit x11Status(session_->x11ForwardingActive(), session_->x11StatusMessage());
+            }
             auto* timer = new QTimer(this);
             connect(timer, &QTimer::timeout, this, [this, timer]{ pollShell(timer); });
             timer->start(18);
@@ -125,44 +129,53 @@ public:
         }
     }
 
-    void startForward(const QString &remote, int port, int local) {
+    void startForward(const quesail::SshPortForwardRule &rule) {
         try {
-            if (forwards_.size() >= 8) throw std::runtime_error("最多同时打开 8 个本地转发");
-            auto transport = profile_;
-            transport.host = remote;
-            transport.port = port;
-            auto tunnel = quesail::openSshTunnel(transport, local);
-            const int listening = tunnel->port();
-            forwards_.emplace(listening, std::move(tunnel));
+            if (forwards_.size() >= 16) throw std::runtime_error("最多同时打开 16 个端口转发");
+            auto handle = quesail::openSshPortForward(profile_, rule);
+            const int listening = handle->localPort();
+            const QString modeText = quesail::sshForwardModeLabel(rule.mode);
+            const QString listenText = QStringLiteral("%1:%2")
+                .arg(rule.bindHost.trimmed().isEmpty()
+                         ? (rule.mode == quesail::SshForwardMode::Remote ? QStringLiteral("0.0.0.0") : QStringLiteral("127.0.0.1"))
+                         : rule.bindHost.trimmed())
+                .arg(listening);
+            const QString targetText = rule.mode == quesail::SshForwardMode::Dynamic
+                ? QStringLiteral("SOCKS5 动态代理")
+                : QStringLiteral("%1:%2").arg(rule.targetHost).arg(rule.targetPort);
+            const int id = nextForwardId_++;
+            forwards_.emplace(id, std::move(handle));
             if (!forwardTimer_) {
                 forwardTimer_ = new QTimer(this);
-                connect(forwardTimer_, &QTimer::timeout, this, [this]{
+                connect(forwardTimer_, &QTimer::timeout, this, [this] {
                     for (auto it = forwards_.begin(); it != forwards_.end();) {
                         if (it->second->active()) { ++it; continue; }
-                        const int port = it->first;
+                        const int fid = it->first;
+                        const QString err = it->second->errorText();
                         it = forwards_.erase(it);
-                        emit forwardClosed(port, "SSH 转发已断开");
+                        emit forwardClosed(fid, err.isEmpty() ? QStringLiteral("SSH 转发已断开") : err);
                     }
                     if (forwards_.empty()) forwardTimer_->stop();
                 });
             }
             if (!forwardTimer_->isActive()) forwardTimer_->start(800);
-            emit forwardOpened(listening, remote, port);
+            emit forwardOpened(id, modeText, listenText, targetText);
             emit jobDone({});
         } catch (const std::exception &error) {
             emit jobDone(QString::fromUtf8(error.what()));
         }
     }
 
-    void stopForward(int port) {
-        forwards_.erase(port);
-        emit forwardClosed(port, {});
+    void stopForward(int id) {
+        forwards_.erase(id);
+        emit forwardClosed(id, {});
         emit jobDone({});
     }
 
 signals:
     void connecting(int index);
     void connected(const QString &banner);
+    void x11Status(bool active, const QString &message);
     void connectFailed(const QString &error);
     void untrusted(const QString &key, const QString &fingerprint, bool mismatch, int hop);
     void shellReady();
@@ -172,8 +185,8 @@ signals:
     void directoryReady(const quesail::SftpDirectory &directory);
     void progress(qint64 bytes);
     void jobDone(const QString &error);
-    void forwardOpened(int local, const QString &host, int remote);
-    void forwardClosed(int local, const QString &error);
+    void forwardOpened(int id, const QString &mode, const QString &listen, const QString &target);
+    void forwardClosed(int id, const QString &error);
 
 private:
     void pollShell(QTimer* timer) {
@@ -198,7 +211,8 @@ private:
 
     Profile profile_;
     std::unique_ptr<Session> session_;
-    std::map<int, std::unique_ptr<quesail::SshTunnel>> forwards_;
+    std::map<int, std::unique_ptr<quesail::SshPortForwardHandle>> forwards_;
+    int nextForwardId_ = 1;
     QTimer *forwardTimer_ = nullptr, *fileKeepAlive_ = nullptr;
     bool outputPending_ = false;
 };
@@ -436,6 +450,12 @@ public:
             updateActions();
             if (tabs_->currentIndex() == 1 && !followDirectory()) list(".");
         });
+        QObject::connect(worker, &Worker::x11Status, pane_, [this, generation](bool active, const QString &message) {
+            if (generation != generation_) return;
+            const QString tag = active ? QStringLiteral(" · X11 已启用") : QStringLiteral(" · X11 未启用");
+            status_->setText(status_->text() + tag);
+            if (!message.isEmpty()) status_->setToolTip(message);
+        });
         QObject::connect(worker, &Worker::untrusted, pane_, [this, generation, allowStartup](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
             const auto &options = hop >= 0 ? profile_.sshJumps.at(hop) : profile_.ssh;
@@ -449,7 +469,10 @@ public:
             if (QMessageBox::question(pane_, "核对 SSH 主机密钥", details +
                     "\n\n请通过可信渠道核对指纹。是否信任此主机并继续连接？",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-            if (trust_(hop >= 0 ? profile_.ssh.jumpIds.at(hop) : profile_.id, key)) {
+            const QString targetHopId = hop >= 0
+                ? (!options.hopProfileId.isEmpty() ? options.hopProfileId : profile_.ssh.jumpIds.value(hop))
+                : profile_.id;
+            if (trust_(targetHopId, key)) {
                 auto trusted = profile_;
                 if (hop >= 0) trusted.sshJumps[hop].hostKey = key;
                 else trusted.ssh.hostKey = key;
@@ -1082,21 +1105,21 @@ private:
         auto* layout = new QVBoxLayout(page);
         auto* tools = new QHBoxLayout;
         quesail::ui::compactToolbarRow(tools, 0, 0, 0);
-        addForward_ = button(tools, "添加本地转发", "sshAddForward", Icon::Add, [this]{ addForward(); });
+        addForward_ = button(tools, "添加端口转发", "sshAddForward", Icon::Add, [this]{ addForward(); });
         stopForward_ = button(tools, "停止转发", "sshStopForward", Icon::Stop, [this] {
             auto* item = forwardsTree_->currentItem();
             if (!online_ || busy_ || !item) return;
-            const int port = item->data(0, Qt::UserRole).toInt();
+            const int id = item->data(0, Qt::UserRole).toInt();
             setBusy(true);
-            call(files_, [port](Worker* worker){ worker->stopForward(port); });
+            call(files_, [id](Worker* worker){ worker->stopForward(id); });
         });
         tools->addStretch();
         layout->addLayout(tools);
-        forwardsTree_ = tree("sshForwards", {"本地监听", "目标地址"});
+        forwardsTree_ = tree("sshForwards", {"类型", "监听地址", "目标/说明"});
         layout->addWidget(forwardsTree_, 1);
         QObject::connect(forwardsTree_, &QTreeWidget::itemSelectionChanged, pane_, [this]{ updateActions(); });
         auto* description = label("sshForwardHint");
-        description->setText("本地端口仅监听 127.0.0.1。目标地址从 SSH 服务器访问。");
+        description->setText("支持本地转发 (-L)、远程转发 (-R) 与动态 SOCKS5 代理 (-D)。");
         description->setWordWrap(true);
         layout->addWidget(description);
         tabs_->addTab(page, quesail::ui::quickActionIcon(Icon::Network, false), "端口转发");
@@ -1105,35 +1128,56 @@ private:
     void addForward() {
         if (!online_ || busy_) return;
         quesail::ui::Dialog dialog(pane_);
-        dialog.setWindowTitle("添加本地转发");
+        dialog.setWindowTitle("添加 SSH 端口转发");
         auto* layout = new QVBoxLayout(&dialog);
         auto* form = new QFormLayout;
+        auto* mode = new Select;
+        mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Local), int(quesail::SshForwardMode::Local));
+        mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Remote), int(quesail::SshForwardMode::Remote));
+        mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Dynamic), int(quesail::SshForwardMode::Dynamic));
+        auto* bindHost = new TextInput;
+        bindHost->setText("127.0.0.1");
+        auto* local = new NumberInput;
+        local->setRange(0, 65535);
+        local->setSpecialValueText("自动分配");
         auto* host = new TextInput;
         host->setText("127.0.0.1");
         auto* remote = new NumberInput;
         remote->setRange(1, 65535);
         remote->setValue(5432);
-        auto* local = new NumberInput;
-        local->setRange(0, 65535);
-        local->setSpecialValueText("自动分配");
+        form->addRow("转发模式", mode);
+        form->addRow("绑定地址", bindHost);
+        form->addRow("监听端口", local);
         form->addRow("目标主机", host);
         form->addRow("目标端口", remote);
-        form->addRow("本地端口", local);
+        auto toggleDynamic = [=] {
+            const bool isDyn = static_cast<quesail::SshForwardMode>(mode->currentData().toInt()) == quesail::SshForwardMode::Dynamic;
+            host->setEnabled(!isDyn);
+            remote->setEnabled(!isDyn);
+        };
+        QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, toggleDynamic);
+        toggleDynamic();
         layout->addLayout(form);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         buttons->button(QDialogButtonBox::Ok)->setText("启动转发");
         QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            if (host->text().trimmed().isEmpty()) { host->setFocus(); return; }
+            const auto m = static_cast<quesail::SshForwardMode>(mode->currentData().toInt());
+            if (m != quesail::SshForwardMode::Dynamic && host->text().trimmed().isEmpty()) { host->setFocus(); return; }
             dialog.accept();
         });
         QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
         if (dialog.exec() != QDialog::Accepted || !online_ || busy_) return;
-        const auto destination = host->text().trimmed();
-        const auto remotePort = remote->value(), localPort = local->value();
+        quesail::SshPortForwardRule rule;
+        rule.mode = static_cast<quesail::SshForwardMode>(mode->currentData().toInt());
+        rule.bindHost = bindHost->text().trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : bindHost->text().trimmed();
+        rule.bindPort = local->value();
+        rule.targetHost = host->text().trimmed();
+        rule.targetPort = remote->value();
+        rule.autoStart = true;
         setBusy(true);
-        call(files_, [destination, remotePort, localPort](Worker* worker) {
-            worker->startForward(destination, remotePort, localPort);
+        call(files_, [rule](Worker* worker) {
+            worker->startForward(rule);
         });
     }
 
@@ -1193,23 +1237,27 @@ private:
             notice_->setText((transferTotal_ > 0 ? QString("已传输 %1 / %2").arg(transferred, QLocale().formattedDataSize(transferTotal_))
                                                  : "已传输 " + transferred) + rate);
         });
-        QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int local, const QString &host, int port) {
+        QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int id, const QString &mode, const QString &listen, const QString &target) {
             if (generation != generation_) return;
-            auto* item = new QTreeWidgetItem(forwardsTree_, {QString("127.0.0.1:%1").arg(local),
-                QString("%1:%2").arg(host).arg(port)});
-            item->setData(0, Qt::UserRole, local);
+            auto* item = new QTreeWidgetItem(forwardsTree_, {mode, listen, target});
+            item->setData(0, Qt::UserRole, id);
             forwardsTree_->setCurrentItem(item);
         });
-        QObject::connect(worker, &Worker::forwardClosed, pane_, [this, generation](int port, const QString &error) {
+        QObject::connect(worker, &Worker::forwardClosed, pane_, [this, generation](int id, const QString &error) {
             if (generation != generation_) return;
             for (int row = 0; row < forwardsTree_->topLevelItemCount(); ++row)
-                if (forwardsTree_->topLevelItem(row)->data(0, Qt::UserRole).toInt() == port) {
+                if (forwardsTree_->topLevelItem(row)->data(0, Qt::UserRole).toInt() == id) {
                     delete forwardsTree_->takeTopLevelItem(row);
                     break;
                 }
             if (!error.isEmpty()) notice_->setText(error);
             updateActions();
         });
+        for (const auto &rule : std::as_const(profile_.ssh.portForwards)) {
+            if (rule.autoStart) {
+                call(files_, [rule](Worker *w) { w->startForward(rule); });
+            }
+        }
     }
 
     template <typename Function>
@@ -1796,6 +1844,7 @@ void SshPane::setCursorAppearance(SshCursorStyle style, bool blinking) { state_-
 bool SshPane::connected() const { return state_->connected(); }
 bool SshPane::active() const { return state_->active(); }
 bool SshPane::usesProfile(const QString &id) const { return state_->usesProfile(id); }
+void SshPane::showTab(int index) { state_->restoreView(QJsonObject{{"view", index}}); }
 QList<SshPane*> SshPane::sessions() {
     QList<SshPane*> result{this};
     for (int index = 1; index < splitter_->count(); ++index)

@@ -24,6 +24,7 @@ class CommPane final : public WorkspacePane {
     Q_OBJECT
 public:
     explicit CommPane(QWidget *parent = nullptr);
+    explicit CommPane(const quesail::ConnectionProfile &profile, QWidget *parent = nullptr);
     ~CommPane() override;
 
     QJsonObject sessionState() const override;
@@ -90,4 +91,5 @@ private:
     QObject *serialWorker_ = nullptr;
     QThread *serialThread_ = nullptr;
     std::shared_ptr<std::atomic_bool> serialStopFlag_;
+    QLabel *titleLabel_ = nullptr;
 };

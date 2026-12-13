@@ -121,10 +121,23 @@ ProRuntime::~ProRuntime() = default;
 QString ProRuntime::defaultLicenseStorageDir(const QString &dataDirOverride) {
     if (!dataDirOverride.trimmed().isEmpty())
         return QDir(dataDirOverride).filePath(QStringLiteral("license"));
+    const QString configured = instance().defaultDataDirectory();
+    if (!configured.isEmpty())
+        return QDir(configured).filePath(QStringLiteral("license"));
     QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (appData.trimmed().isEmpty())
         appData = QDir::homePath() + QStringLiteral("/.quesail");
     return QDir(appData).filePath(QStringLiteral("license"));
+}
+
+void ProRuntime::setDefaultDataDirectory(const QString &dataDir) {
+    QMutexLocker lock(&mutex_);
+    defaultDataDir_ = dataDir.trimmed();
+}
+
+QString ProRuntime::defaultDataDirectory() const {
+    QMutexLocker lock(&mutex_);
+    return defaultDataDir_;
 }
 
 void ProRuntime::resetForTesting() {
@@ -144,6 +157,7 @@ void ProRuntime::resetForTesting() {
     if (migrationProLib_.isLoaded())
         migrationProLib_.unload();
 
+    defaultDataDir_.clear();
     testPubKeyHex_.clear();
 }
 
@@ -278,6 +292,41 @@ ProLicenseStatus ProRuntime::licenseStatus(const QString &storageDir) {
     }
     if (st != QS_PRO_OK)
         return {};
+    return parseLicenseStatusJson(jsonBytes, true);
+}
+
+ProLicenseStatus ProRuntime::inspectLicense(const QString &tokenOrFilePath,
+                                            const QString &storageDir,
+                                            QString *errorOut) {
+    if (!ensureMigrationProLoaded(errorOut)) {
+        ProLicenseStatus st;
+        st.loaded = false;
+        return st;
+    }
+    if (!migApi_->license_inspect) {
+        ProLicenseStatus st;
+        st.loaded = true;
+        st.errorStatus = QS_PRO_ERR_NOT_LOADED;
+        st.errorMessage = QStringLiteral("当前授权动态库版本不支持离线凭据预检。");
+        if (errorOut)
+            *errorOut = st.errorMessage;
+        return st;
+    }
+    char *rawJson = nullptr;
+    char *rawErr = nullptr;
+    const QByteArray dirUtf8 = effectiveStorageDir(storageDir).toUtf8();
+    const QByteArray tokUtf8 = tokenOrFilePath.toUtf8();
+    migApi_->license_inspect(migSession_, dirUtf8.constData(), tokUtf8.constData(), &rawJson, &rawErr);
+    if (rawErr) {
+        if (errorOut)
+            *errorOut = QString::fromUtf8(rawErr);
+        migApi_->free_string(rawErr);
+    }
+    QByteArray jsonBytes;
+    if (rawJson) {
+        jsonBytes = QByteArray(rawJson);
+        migApi_->free_string(rawJson);
+    }
     return parseLicenseStatusJson(jsonBytes, true);
 }
 

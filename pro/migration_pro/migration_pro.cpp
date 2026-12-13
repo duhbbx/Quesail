@@ -227,6 +227,32 @@ QuesailProStatus collabCheckAccess(QuesailProSession *session,
     return QS_PRO_ERR_LICENSE_REQUIRED;
 }
 
+QuesailProStatus licInspect(QuesailProSession *session,
+                            const char *storageDir,
+                            const char *tokenOrPathUtf8,
+                            char **outStatusJson,
+                            char **outErr) {
+    if (outStatusJson) *outStatusJson = nullptr;
+    if (outErr) *outErr = nullptr;
+    if (const auto st = validateSession(session); st != QS_PRO_OK) {
+        setOutString(outErr, "会话无效或未经过宿主校验。");
+        return st;
+    }
+    if (!tokenOrPathUtf8) {
+        setOutString(outErr, "预检参数无效。");
+        return QS_PRO_ERR_INVALID_ARG;
+    }
+    std::string err;
+    const LicenseEvaluation eval = inspectLicenseInput(session, storageDir ? storageDir : "", tokenOrPathUtf8, err);
+    if (outStatusJson)
+        setOutString(outStatusJson, licenseEvaluationToJson(eval));
+    if (!eval.active) {
+        setOutString(outErr, err.empty() ? eval.errorMessage : err);
+        return eval.errorStatus != QS_PRO_OK ? eval.errorStatus : QS_PRO_ERR_LICENSE_INVALID_SIGNATURE;
+    }
+    return QS_PRO_OK;
+}
+
 const QuesailMigrationProApiV1 kMigrationProApi = {
     QUESAIL_PRO_ABI_VERSION,
     &migFreeString,
@@ -239,6 +265,7 @@ const QuesailMigrationProApiV1 kMigrationProApi = {
     &migMeterRecordBytes,
     &migMeterEnd,
     &collabCheckAccess,
+    &licInspect,
 };
 
 } // namespace

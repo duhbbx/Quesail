@@ -11,7 +11,21 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     CustomMySql, Dolt, GoldenDb, TdSql, GreatSql, SelectDb, ManticoreSearch, CustomPostgres,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
-    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres };
+    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres,
+    AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap };
+constexpr bool isObjectStorage(DatabaseKind kind) {
+    return kind == DatabaseKind::AliyunOss || kind == DatabaseKind::TencentCos ||
+           kind == DatabaseKind::AmazonS3 || kind == DatabaseKind::QiniuKodo;
+}
+constexpr bool isCommProtocol(DatabaseKind kind) {
+    return kind == DatabaseKind::Telnet || kind == DatabaseKind::SerialPort || kind == DatabaseKind::TcpSocket;
+}
+constexpr bool isInfraService(DatabaseKind kind) {
+    return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap;
+}
+constexpr bool isNonDatabaseConnection(DatabaseKind kind) {
+    return kind == DatabaseKind::Ssh || isObjectStorage(kind) || isCommProtocol(kind) || isInfraService(kind);
+}
 constexpr bool usesStandardMySqlDialect(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::CustomMySql;
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "database_types.hpp"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QJsonObject>
@@ -11,9 +13,12 @@
 
 namespace quesail {
 
+struct ConnectionProfile;
+
 enum class ObjectStorageProvider {
     AmazonS3,
     AliyunOss,
+    TencentCos,
     MinIo,
     QiniuKodo,
     CustomS3
@@ -23,6 +28,10 @@ QString objectStorageProviderName(ObjectStorageProvider provider);
 QString objectStorageProviderKey(ObjectStorageProvider provider);
 ObjectStorageProvider objectStorageProviderFromKey(const QString &key);
 QString objectStorageDefaultEndpointHint(ObjectStorageProvider provider);
+QString objectStorageDefaultRegion(ObjectStorageProvider provider);
+ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind);
+struct ObjectStorageProfile;
+ObjectStorageProfile objectStorageProfileFromConnection(const ConnectionProfile &profile);
 
 struct ObjectStorageProfile {
     QString id;

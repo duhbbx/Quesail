@@ -8,6 +8,7 @@
 #include <QTabWidget>
 #include <QMap>
 
+class QTreeWidget;
 class ConnectionStatusLabel;
 
 // A draft wizard: testing creates an isolated connection; saving never connects.
@@ -57,8 +58,38 @@ private:
     quesail::ui::PushButton *editSshRoute_=nullptr;
     QStringList sshJumpIds_;
     QMap<QString, QString> sshRouteChoices_;
+    QVector<quesail::SshPortForwardRule> sshPortForwards_;
     std::function<bool(quesail::ConnectionProfile &, bool)> resolveSshRoute_;
     std::function<bool(const QString &, const QString &)> trustSshHop_;
+
+    QFormLayout *objectStorageForm_ = nullptr;
+    quesail::ui::TextInput *storageRegion_ = nullptr, *storageBucket_ = nullptr;
+    quesail::ui::CheckBox *storageTls_ = nullptr, *storagePathStyle_ = nullptr;
+
+    QFormLayout *commForm_ = nullptr;
+    quesail::ui::Select *commMode_ = nullptr, *serialDevice_ = nullptr,
+        *commBaud_ = nullptr, *commDataBits_ = nullptr, *commStopBits_ = nullptr,
+        *commParity_ = nullptr, *commLineEnding_ = nullptr;
+    QWidget *serialDeviceRow_ = nullptr;
+    quesail::ui::CheckBox *commHexDisplay_ = nullptr;
+
+    QFormLayout *kubeForm_ = nullptr;
+    QWidget *kubeconfigRow_ = nullptr;
+    quesail::ui::TextInput *kubeconfigPath_ = nullptr, *kubeNamespace_ = nullptr;
+    quesail::ui::Select *kubeContext_ = nullptr;
+    quesail::ui::CheckBox *kubeSkipTls_ = nullptr;
+
+    QFormLayout *ldapForm_ = nullptr;
+    quesail::ui::TextInput *ldapBaseDn_ = nullptr, *ldapFilter_ = nullptr;
+    quesail::ui::CheckBox *ldapLdaps_ = nullptr, *ldapStartTls_ = nullptr, *ldapMaskSecrets_ = nullptr;
+
+    QWidget *sshForwardPage_ = nullptr;
+    QTreeWidget *sshForwardTree_ = nullptr;
+
+    void refreshSerialDevices();
+    void refreshKubeContexts(bool notifyIfEmpty = false);
+    void refreshSshForwardTable();
+    void editSshForwardRule(int index);
     void editSshRoute();
     void updateSshRouteLabel();
     void buildPicker();

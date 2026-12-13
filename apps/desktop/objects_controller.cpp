@@ -187,7 +187,7 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
   QVector<quesail::ConnectionProfile> entries;
   for (const auto &entry : profiles_)
     if (entry.id == pane->profileId ||
-        (entry.driver != quesail::DatabaseKind::Ssh && !quesail::isCommandDatabase(entry.driver)))
+        (!quesail::isNonDatabaseConnection(entry.driver) && !quesail::isCommandDatabase(entry.driver)))
       entries << entry;
   pane->setNodes(nodes, loaded, truncated);
   const bool showCurrent = profile == profiles_.end() || showNamespaceChoice(

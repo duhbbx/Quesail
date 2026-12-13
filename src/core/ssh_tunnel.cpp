@@ -16,6 +16,7 @@
 #include <QHostInfo>
 #include <QNetworkInterface>
 #include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSettings>
 #include <QtEndian>
@@ -34,6 +35,7 @@
 #else
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -318,6 +320,110 @@ public:
                  const std::function<void(int)> & = {});
 };
 
+struct LocalX11Target {
+    bool valid = false;
+    bool unixSocket = false;
+    QString unixPath;
+    QString host = QStringLiteral("127.0.0.1");
+    int port = 6000;
+    int screen = 0;
+    QString error;
+};
+
+LocalX11Target resolveLocalX11Target(const SshConnectionOptions &ssh) {
+    LocalX11Target target;
+    target.screen = qMax(0, ssh.x11Screen);
+    QString display = ssh.x11Display.trimmed();
+    if (display.isEmpty()) display = qEnvironmentVariable("DISPLAY").trimmed();
+    if (display.isEmpty()) {
+        target.error = QStringLiteral("未设置 DISPLAY 环境变量且未指定本地 X11 Display");
+        return target;
+    }
+    const qsizetype lastColon = display.lastIndexOf(':');
+    if (lastColon < 0) {
+        target.error = QStringLiteral("DISPLAY 格式无效：%1").arg(display);
+        return target;
+    }
+    const QString hostPart = display.left(lastColon);
+    QString numPart = display.mid(lastColon + 1);
+    const qsizetype dotPos = numPart.indexOf('.');
+    if (dotPos >= 0) {
+        bool screenOk = false;
+        const int parsedScreen = numPart.mid(dotPos + 1).toInt(&screenOk);
+        if (screenOk && parsedScreen >= 0) target.screen = parsedScreen;
+        numPart = numPart.left(dotPos);
+    }
+    bool numOk = false;
+    const int displayNumber = numPart.toInt(&numOk);
+    if (!hostPart.isEmpty() && hostPart.startsWith('/')) {
+        // XQuartz on macOS exposes DISPLAY like /private/tmp/.../org.xquartz:0.
+        if (QFileInfo::exists(display)) {
+            target.valid = true;
+            target.unixSocket = true;
+            target.unixPath = display;
+            return target;
+        }
+    }
+    if (!numOk || displayNumber < 0) {
+        target.error = QStringLiteral("DISPLAY 编号无效：%1").arg(display);
+        return target;
+    }
+    if (hostPart.isEmpty() || hostPart == QLatin1String("unix")) {
+#ifndef Q_OS_WIN
+        const QString sockPath = QStringLiteral("/tmp/.X11-unix/X%1").arg(displayNumber);
+        if (QFileInfo::exists(sockPath)) {
+            target.valid = true;
+            target.unixSocket = true;
+            target.unixPath = sockPath;
+            return target;
+        }
+#endif
+        target.valid = true;
+        target.unixSocket = false;
+        target.host = QStringLiteral("127.0.0.1");
+        target.port = 6000 + displayNumber;
+        return target;
+    }
+    target.valid = true;
+    target.unixSocket = false;
+    target.host = hostPart;
+    target.port = 6000 + displayNumber;
+    return target;
+}
+
+Socket connectLocalX11Socket(const LocalX11Target &target) {
+    if (!target.valid) return invalid;
+    if (target.unixSocket) {
+#ifndef Q_OS_WIN
+        const QByteArray bytes = QFile::encodeName(target.unixPath);
+        sockaddr_un addr{};
+        if (bytes.size() >= int(sizeof(addr.sun_path))) return invalid;
+        OwnedSocket fd(::socket(AF_UNIX, SOCK_STREAM, 0));
+        if (!selectable(fd.value)) return invalid;
+        nonblocking(fd.value);
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, bytes.constData(), size_t(bytes.size()));
+        const int rc = ::connect(fd.value, reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
+        if (rc == 0 || again(socketError())) return fd.release();
+#endif
+        return invalid;
+    }
+    try {
+        return connectSocket(target.host, target.port, 2);
+    } catch (...) {
+        return invalid;
+    }
+}
+
+QByteArray generateX11MagicCookieHex() {
+    QByteArray raw(16, Qt::Uninitialized);
+    for (int i = 0; i < 16; i += 4) {
+        const quint32 v = QRandomGenerator::global()->generate();
+        std::memcpy(raw.data() + i, &v, 4);
+    }
+    return raw.toHex();
+}
+
 class Session final : public SshSession {
     JumpRoute route_;
     OwnedSocket socket_;
@@ -328,6 +434,94 @@ class Session final : public SshSession {
     int writeOffset_ = 0;
     int columns_ = 0, rows_ = 0;
     bool shellFinished_ = false;
+    SshConnectionOptions sshOptions_;
+    bool x11Active_ = false;
+    QString x11Status_;
+    LocalX11Target x11Target_;
+    struct X11Stream {
+        Socket socket = invalid;
+        LIBSSH2_CHANNEL *channel = nullptr;
+        QByteArray toRemote, toLocal;
+        bool remoteEof = false, localEof = false, eofSent = false;
+    };
+    std::mutex x11Mutex_;
+    std::vector<X11Stream> x11Streams_;
+
+    static LIBSSH2_X11_OPEN_FUNC(onX11Open) {
+        Q_UNUSED(shost);
+        Q_UNUSED(sport);
+        void **sessAbs = libssh2_session_abstract(session);
+        auto *self = sessAbs ? static_cast<Session *>(*sessAbs) : nullptr;
+        if (!self && abstract) self = static_cast<Session *>(*abstract);
+        if (!self || !channel) {
+            if (channel) libssh2_channel_free(channel);
+            return;
+        }
+        self->acceptX11Channel(channel);
+    }
+
+    void acceptX11Channel(LIBSSH2_CHANNEL *channel) {
+        Socket sock = connectLocalX11Socket(x11Target_);
+        if (sock == invalid) {
+            libssh2_channel_free(channel);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(x11Mutex_);
+        if (x11Streams_.size() >= 16) {
+            closeSocket(sock);
+            libssh2_channel_free(channel);
+            return;
+        }
+        X11Stream stream;
+        stream.socket = sock;
+        stream.channel = channel;
+        x11Streams_.push_back(std::move(stream));
+    }
+
+    void pumpX11Streams() {
+        std::lock_guard<std::mutex> lock(x11Mutex_);
+        if (x11Streams_.empty()) return;
+        char buf[16384];
+        for (auto it = x11Streams_.begin(); it != x11Streams_.end();) {
+            auto &s = *it;
+            if (!s.localEof && s.toRemote.size() < 512 * 1024) {
+                const int n = ::recv(s.socket, buf, sizeof(buf), 0);
+                if (n > 0) s.toRemote.append(buf, n);
+                else if (n == 0 || (n < 0 && !again(socketError()))) s.localEof = true;
+            }
+            if (!s.toRemote.isEmpty() && s.channel) {
+                const auto written = libssh2_channel_write(s.channel, s.toRemote.constData(), s.toRemote.size());
+                if (written > 0) s.toRemote.remove(0, int(written));
+                else if (written != LIBSSH2_ERROR_EAGAIN && written < 0) s.localEof = s.remoteEof = true;
+            }
+            if (s.localEof && s.toRemote.isEmpty() && !s.eofSent && s.channel)
+                s.eofSent = libssh2_channel_send_eof(s.channel) == 0;
+            if (s.channel && s.toLocal.size() < 512 * 1024) {
+                for (int k = 0; k < 4; ++k) {
+                    const auto n = libssh2_channel_read(s.channel, buf, sizeof(buf));
+                    if (n > 0) s.toLocal.append(buf, int(n));
+                    else {
+                        if (n != LIBSSH2_ERROR_EAGAIN && n < 0) s.remoteEof = true;
+                        break;
+                    }
+                }
+                if (libssh2_channel_eof(s.channel)) s.remoteEof = true;
+            }
+            if (!s.toLocal.isEmpty() && s.socket != invalid) {
+                const int n = ::send(s.socket, s.toLocal.constData(), s.toLocal.size(), 0);
+                if (n > 0) s.toLocal.remove(0, n);
+                else if (n < 0 && !again(socketError())) { s.localEof = true; s.toLocal.clear(); }
+            }
+            if (s.remoteEof && s.toLocal.isEmpty()) s.localEof = true;
+            if (s.localEof && s.remoteEof && s.toRemote.isEmpty() && s.toLocal.isEmpty()) {
+                if (s.channel) libssh2_channel_free(s.channel);
+                closeSocket(s.socket);
+                it = x11Streams_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 
     static QByteArray pathBytes(const QString &path) {
         if (path.isEmpty() || path.contains(QChar(0))) fail("请输入有效的远程路径");
@@ -336,6 +530,18 @@ class Session final : public SshSession {
 
     void release() {
         shutdownSocket(socket_.value);
+        {
+            std::lock_guard<std::mutex> lock(x11Mutex_);
+            for (auto &stream : x11Streams_) {
+                if (stream.channel && session_) {
+                    libssh2_session_set_blocking(session_, 1);
+                    libssh2_channel_free(stream.channel);
+                }
+                shutdownSocket(stream.socket);
+                closeSocket(stream.socket);
+            }
+            x11Streams_.clear();
+        }
         if (!session_) return;
         libssh2_session_set_blocking(session_, 1);
         if (shell_) libssh2_channel_free(shell_);
@@ -443,9 +649,11 @@ class Session final : public SshSession {
 
 public:
     explicit Session(const ConnectionProfile &profile, const Cancellation &cancel,
-                     const std::function<void(int)> &connecting) {
+                     const std::function<void(int)> &connecting)
+        : sshOptions_(profile.ssh) {
         try {
             route_.connect(profile, socket_.value, session_, cancel, connecting);
+            if (void **abs = libssh2_session_abstract(session_)) *abs = this;
             size_t keyLength = 0;
             const auto *key = libssh2_session_hostkey(session_, &keyLength, nullptr);
             QJsonArray route;
@@ -466,12 +674,45 @@ public:
         return banner ? QString::fromLatin1(banner).trimmed() : QString{};
     }
 
+    bool x11ForwardingActive() const override { return x11Active_; }
+    QString x11StatusMessage() const override { return x11Status_; }
+
     void openShell(int columns, int rows, const QString &startupCommand) override {
         if (shell_) fail("SSH 终端已打开");
         shell_ = libssh2_channel_open_session(session_);
         if (!shell_) fail("无法打开 SSH 终端：" + lastError(session_));
         checked(libssh2_channel_handle_extended_data2(shell_, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE),
                 "无法合并终端输出");
+        if (sshOptions_.x11Forwarding) {
+            x11Target_ = resolveLocalX11Target(sshOptions_);
+            if (!x11Target_.valid) {
+                x11Active_ = false;
+                x11Status_ = x11Target_.error;
+            } else {
+                if (void **abs = libssh2_session_abstract(session_)) *abs = this;
+#if LIBSSH2_VERSION_NUM >= 0x010b00
+                libssh2_session_callback_set2(session_, LIBSSH2_CALLBACK_X11,
+                                              reinterpret_cast<libssh2_cb_generic *>(onX11Open));
+#else
+                libssh2_session_callback_set(session_, LIBSSH2_CALLBACK_X11,
+                                             reinterpret_cast<void *>(onX11Open));
+#endif
+                const QByteArray cookie = generateX11MagicCookieHex();
+                const int rc = libssh2_channel_x11_req_ex(
+                    shell_, sshOptions_.x11SingleConnection ? 1 : 0,
+                    "MIT-MAGIC-COOKIE-1", cookie.constData(), x11Target_.screen);
+                if (rc == 0) {
+                    x11Active_ = true;
+                    x11Status_ = x11Target_.unixSocket
+                        ? QStringLiteral("X11 已转发 -> %1 (screen %2)").arg(x11Target_.unixPath).arg(x11Target_.screen)
+                        : QStringLiteral("X11 已转发 -> %1:%2 (screen %3)")
+                              .arg(x11Target_.host).arg(x11Target_.port).arg(x11Target_.screen);
+                } else {
+                    x11Active_ = false;
+                    x11Status_ = QStringLiteral("X11 转发请求被服务端拒绝：%1").arg(lastError(session_));
+                }
+            }
+        }
         constexpr char terminal[] = "xterm-256color";
         // RFC 4254 VERASE followed by the TTY_OP_END opcode.
         constexpr char modes[] = {3, 0, 0, 0, 127, 0};
@@ -549,6 +790,7 @@ public:
             output.finished = shellFinished_ = true;
             break;
         }
+        pumpX11Streams();
         return output;
     }
 
@@ -1089,7 +1331,7 @@ class Tunnel final:public SshTunnel {
     struct Stream {Socket socket=invalid;LIBSSH2_CHANNEL* channel=nullptr;QByteArray incoming,outgoing,writing;int written=0;bool clientEOF=false,remoteEOF=false,eofSent=false;};
     void loop(Stream initial){std::vector<Stream> streams;std::vector<LIBSSH2_CHANNEL*> closing;QElapsedTimer keepTimer;keepTimer.start();QByteArray scratch(64*1024,Qt::Uninitialized);
         if (initial.socket!=invalid) streams.push_back(std::move(initial));
-        while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);if(listener_!=invalid) FD_SET(listener_,&readable);FD_SET(socket_,&readable);int maxfd=listener_==invalid?int(socket_):int(qMax(listener_,socket_));bool pending=false;
+        while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);if(listener_!=invalid) FD_SET(listener_,&readable);FD_SET(socket_,&readable);if(libssh2_session_block_directions(session_) & LIBSSH2_SESSION_BLOCK_OUTBOUND) FD_SET(socket_,&writable);int maxfd=listener_==invalid?int(socket_):int(qMax(listener_,socket_));bool pending=false;
             for(const auto& s:streams){if(!s.clientEOF && s.incoming.size()+s.writing.size()<1024*1024)FD_SET(s.socket,&readable);if(!s.outgoing.isEmpty())FD_SET(s.socket,&writable);maxfd=qMax(maxfd,int(s.socket));pending|=!s.incoming.isEmpty() || !s.writing.isEmpty() || !s.channel;}
             timeval timeout{0,pending?2000:20000};int ready=select(maxfd+1,&readable,&writable,nullptr,&timeout);if(ready<0){if(stop_)break;continue;}
             if(listener_!=invalid && FD_ISSET(listener_,&readable)){auto client=::accept(listener_,nullptr,nullptr);if(client!=invalid){if(streams.size()>=4 || !selectable(client))closeSocket(client);else{nonblocking(client);Stream s;s.socket=client;streams.push_back(std::move(s));}}}
@@ -1196,7 +1438,7 @@ QString endpoint(const SshConnectionOptions &ssh) {
 void JumpRoute::connect(const ConnectionProfile &profile, Socket &socket, LIBSSH2_SESSION *&session,
                         const Cancellation &cancel, const std::function<void(int)> &connecting) {
     const auto &jumps=profile.sshJumps;
-    if (jumps.size()!=profile.ssh.jumpIds.size() || jumps.size()>maxSshJumpHosts) fail("SSH 跳板配置尚未解析");
+    if ((!profile.ssh.jumpIds.isEmpty() && jumps.isEmpty()) || jumps.size()>maxSshJumpHosts) fail("SSH 跳板配置尚未解析");
     auto check=[&] { if (cancel && cancel->load()) fail("SSH 连接已取消"); };
     OwnedSocket upstream;
     for (int index=0;index<=jumps.size();++index) {
@@ -1233,6 +1475,416 @@ void JumpRoute::connect(const ConnectionProfile &profile, Socket &socket, LIBSSH
     }
     check();
 }
+
+class PortForwardRunner final : public SshPortForwardHandle {
+    JumpRoute route_;
+    Socket socket_ = invalid, listener_ = invalid;
+    LIBSSH2_SESSION *session_ = nullptr;
+    LIBSSH2_LISTENER *remoteListener_ = nullptr;
+    SshPortForwardRule rule_;
+    int boundPort_ = 0;
+    std::thread io_;
+    std::atomic_bool stop_{false}, active_{false};
+    mutable std::mutex statusMutex_;
+    QString statusText_, errorText_;
+
+    enum class StreamStage { Direct, SocksGreeting, SocksRequest, SocksReady };
+    struct Stream {
+        Socket socket = invalid;
+        LIBSSH2_CHANNEL *channel = nullptr;
+        QByteArray incoming, outgoing, writing, socksBuf;
+        int written = 0;
+        bool clientEOF = false, remoteEOF = false, eofSent = false;
+        StreamStage stage = StreamStage::Direct;
+        QString dstHost;
+        int dstPort = 0;
+    };
+
+    void setStatus(const QString &status, const QString &error = {}) {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        statusText_ = status;
+        if (!error.isEmpty()) errorText_ = error;
+    }
+
+    static bool tryAdvanceSocks5(Stream &s) {
+        if (s.stage == StreamStage::SocksGreeting) {
+            if (s.socksBuf.size() < 2) return true;
+            const auto *b = reinterpret_cast<const unsigned char *>(s.socksBuf.constData());
+            if (b[0] != 5) return false;
+            const int nmethods = b[1];
+            if (s.socksBuf.size() < 2 + nmethods) return true;
+            bool supportsNoAuth = false;
+            for (int i = 0; i < nmethods; ++i) {
+                if (b[2 + i] == 0x00) supportsNoAuth = true;
+            }
+            s.socksBuf.remove(0, 2 + nmethods);
+            if (!supportsNoAuth) {
+                s.outgoing.append(QByteArray("\x05\xff", 2));
+                s.clientEOF = true;
+                return false;
+            }
+            s.outgoing.append(QByteArray("\x05\x00", 2));
+            s.stage = StreamStage::SocksRequest;
+        }
+        if (s.stage == StreamStage::SocksRequest) {
+            if (s.socksBuf.size() < 4) return true;
+            const auto *b = reinterpret_cast<const unsigned char *>(s.socksBuf.constData());
+            if (b[0] != 5 || b[1] != 1) {
+                s.outgoing.append(QByteArray("\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00", 10));
+                s.clientEOF = true;
+                return false;
+            }
+            const int atyp = b[3];
+            int headerLen = 0;
+            QString host;
+            if (atyp == 1) {
+                headerLen = 4 + 4 + 2;
+                if (s.socksBuf.size() < headerLen) return true;
+                host = QStringLiteral("%1.%2.%3.%4").arg(b[4]).arg(b[5]).arg(b[6]).arg(b[7]);
+            } else if (atyp == 3) {
+                if (s.socksBuf.size() < 5) return true;
+                const int domLen = b[4];
+                headerLen = 5 + domLen + 2;
+                if (s.socksBuf.size() < headerLen) return true;
+                host = QString::fromUtf8(s.socksBuf.constData() + 5, domLen);
+            } else if (atyp == 4) {
+                headerLen = 4 + 16 + 2;
+                if (s.socksBuf.size() < headerLen) return true;
+                Q_IPV6ADDR addr6{};
+                std::memcpy(addr6.c, b + 4, 16);
+                host = QHostAddress(addr6).toString();
+            } else {
+                s.outgoing.append(QByteArray("\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00", 10));
+                s.clientEOF = true;
+                return false;
+            }
+            const int port = (int(b[headerLen - 2]) << 8) | int(b[headerLen - 1]);
+            s.socksBuf.remove(0, headerLen);
+            if (!s.socksBuf.isEmpty()) {
+                s.incoming.append(s.socksBuf);
+                s.socksBuf.clear();
+            }
+            s.dstHost = host;
+            s.dstPort = port;
+            s.stage = StreamStage::SocksReady;
+        }
+        return true;
+    }
+
+    Socket createLocalListener(const QString &bindHost, int requestedPort, int &outPort) {
+        QHostAddress addr;
+        const QString effective = bindHost.trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : bindHost.trimmed();
+        if (!addr.setAddress(effective)) fail(QStringLiteral("无效绑定地址：%1").arg(effective));
+        const int family = addr.protocol() == QAbstractSocket::IPv6Protocol ? AF_INET6 : AF_INET;
+        OwnedSocket fd(::socket(family, SOCK_STREAM, 0));
+        if (!selectable(fd.value)) fail("无法创建本地转发监听套接字");
+        int reuse = 1;
+        setsockopt(fd.value, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse));
+        sockaddr_storage storage{};
+        int addrLen = 0;
+        if (family == AF_INET6) {
+            auto *a6 = reinterpret_cast<sockaddr_in6 *>(&storage);
+            a6->sin6_family = AF_INET6;
+            a6->sin6_port = htons(quint16(requestedPort));
+            const auto bytes = addr.toIPv6Address();
+            std::memcpy(&a6->sin6_addr, bytes.c, 16);
+            addrLen = sizeof(sockaddr_in6);
+        } else {
+            auto *a4 = reinterpret_cast<sockaddr_in *>(&storage);
+            a4->sin_family = AF_INET;
+            a4->sin_port = htons(quint16(requestedPort));
+            a4->sin_addr.s_addr = htonl(addr.toIPv4Address());
+            addrLen = sizeof(sockaddr_in);
+        }
+        if (::bind(fd.value, reinterpret_cast<sockaddr *>(&storage), addrLen) != 0 || ::listen(fd.value, 8) != 0)
+            fail(QStringLiteral("无法监听本地端口 %1:%2").arg(effective).arg(requestedPort));
+#ifdef Q_OS_WIN
+        int nameLen = sizeof(storage);
+#else
+        socklen_t nameLen = sizeof(storage);
+#endif
+        if (getsockname(fd.value, reinterpret_cast<sockaddr *>(&storage), &nameLen) != 0)
+            fail("无法获取监听端口");
+        outPort = family == AF_INET6
+            ? int(ntohs(reinterpret_cast<sockaddr_in6 *>(&storage)->sin6_port))
+            : int(ntohs(reinterpret_cast<sockaddr_in *>(&storage)->sin_port));
+        nonblocking(fd.value);
+        return fd.release();
+    }
+
+    void loop() {
+        std::vector<Stream> streams;
+        std::vector<LIBSSH2_CHANNEL *> closing;
+        QElapsedTimer keepTimer;
+        keepTimer.start();
+        QByteArray scratch(64 * 1024, Qt::Uninitialized);
+        while (!stop_) {
+            if (keepTimer.elapsed() > 1000) {
+                int next = 0;
+                const int kr = libssh2_keepalive_send(session_, &next);
+                if (kr < 0 && kr != LIBSSH2_ERROR_EAGAIN) {
+                    setStatus("已断开", lastError(session_));
+                    break;
+                }
+                keepTimer.restart();
+            }
+            for (auto it = closing.begin(); it != closing.end();) {
+                if (libssh2_channel_free(*it) != LIBSSH2_ERROR_EAGAIN) it = closing.erase(it);
+                else ++it;
+            }
+            fd_set readable, writable;
+            FD_ZERO(&readable);
+            FD_ZERO(&writable);
+            if (listener_ != invalid) FD_SET(listener_, &readable);
+            FD_SET(socket_, &readable);
+            if (libssh2_session_block_directions(session_) & LIBSSH2_SESSION_BLOCK_OUTBOUND)
+                FD_SET(socket_, &writable);
+            int maxfd = listener_ == invalid ? int(socket_) : int(qMax(listener_, socket_));
+            bool pending = (rule_.mode == SshForwardMode::Remote);
+            for (const auto &s : streams) {
+                if (s.socket != invalid) {
+                    if (!s.clientEOF && s.incoming.size() + s.writing.size() + s.socksBuf.size() < 1024 * 1024)
+                        FD_SET(s.socket, &readable);
+                    if (!s.outgoing.isEmpty()) FD_SET(s.socket, &writable);
+                    maxfd = qMax(maxfd, int(s.socket));
+                }
+                pending |= !s.incoming.isEmpty() || !s.writing.isEmpty() ||
+                           (!s.channel && s.stage == StreamStage::Direct) ||
+                           (!s.channel && s.stage == StreamStage::SocksReady);
+            }
+            timeval timeout{0, pending ? 4000 : 20000};
+            const int ready = select(maxfd + 1, &readable, &writable, nullptr, &timeout);
+            if (ready < 0) {
+                if (stop_) break;
+                continue;
+            }
+            if (listener_ != invalid && FD_ISSET(listener_, &readable)) {
+                auto client = ::accept(listener_, nullptr, nullptr);
+                if (client != invalid) {
+                    if (streams.size() >= 16 || !selectable(client)) {
+                        closeSocket(client);
+                    } else {
+                        nonblocking(client);
+                        Stream s;
+                        s.socket = client;
+                        if (rule_.mode == SshForwardMode::Dynamic) {
+                            s.stage = StreamStage::SocksGreeting;
+                        } else {
+                            s.stage = StreamStage::Direct;
+                            s.dstHost = rule_.targetHost;
+                            s.dstPort = rule_.targetPort;
+                        }
+                        streams.push_back(std::move(s));
+                    }
+                }
+            }
+            if (remoteListener_) {
+                if (LIBSSH2_CHANNEL *incomingChan = libssh2_channel_forward_accept(remoteListener_)) {
+                    if (streams.size() >= 16) {
+                        libssh2_channel_free(incomingChan);
+                    } else {
+                        Socket localSock = invalid;
+                        try {
+                            localSock = connectSocket(rule_.targetHost, rule_.targetPort, 3);
+                            nonblocking(localSock);
+                        } catch (...) {
+                            localSock = invalid;
+                        }
+                        if (localSock == invalid || !selectable(localSock)) {
+                            closeSocket(localSock);
+                            libssh2_channel_free(incomingChan);
+                        } else {
+                            Stream s;
+                            s.socket = localSock;
+                            s.channel = incomingChan;
+                            s.stage = StreamStage::Direct;
+                            streams.push_back(std::move(s));
+                        }
+                    }
+                }
+            }
+            bool opening = false;
+            for (auto &s : streams) {
+                if (s.stage == StreamStage::SocksGreeting || s.stage == StreamStage::SocksRequest) {
+                    if (!s.clientEOF && s.socket != invalid && FD_ISSET(s.socket, &readable)) {
+                        const int n = ::recv(s.socket, scratch.data(), scratch.size(), 0);
+                        if (n > 0) s.socksBuf.append(scratch.constData(), n);
+                        else if (n == 0 || !again(socketError())) s.clientEOF = true;
+                    }
+                    if (!tryAdvanceSocks5(s)) s.remoteEOF = true;
+                    if (!s.outgoing.isEmpty() && s.socket != invalid) {
+                        const int n = ::send(s.socket, s.outgoing.constData(), s.outgoing.size(), 0);
+                        if (n > 0) s.outgoing.remove(0, n);
+                    }
+                    if (s.stage != StreamStage::SocksReady) continue;
+                }
+                if (!s.channel && !opening && (s.stage == StreamStage::Direct || s.stage == StreamStage::SocksReady)) {
+                    const QByteArray targetHost = s.dstHost.toUtf8();
+                    const QByteArray bindHost = (rule_.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : rule_.bindHost).toUtf8();
+                    s.channel = libssh2_channel_direct_tcpip_ex(session_, targetHost.constData(), s.dstPort,
+                                                                bindHost.constData(), boundPort_);
+                    if (!s.channel) {
+                        const int err = libssh2_session_last_errno(session_);
+                        if (err != LIBSSH2_ERROR_EAGAIN) {
+                            if (rule_.mode == SshForwardMode::Dynamic)
+                                s.outgoing.append(QByteArray("\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00", 10));
+                            s.clientEOF = s.remoteEOF = true;
+                        } else {
+                            opening = true;
+                        }
+                    } else if (s.stage == StreamStage::SocksReady) {
+                        s.outgoing.append(QByteArray("\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00", 10));
+                        s.stage = StreamStage::Direct;
+                    }
+                }
+                if (!s.channel) {
+                    if (!s.outgoing.isEmpty() && s.socket != invalid) {
+                        const int n = ::send(s.socket, s.outgoing.constData(), s.outgoing.size(), 0);
+                        if (n > 0) s.outgoing.remove(0, n);
+                    }
+                    continue;
+                }
+                if (!s.clientEOF && s.incoming.size() + s.writing.size() < 1024 * 1024 &&
+                    s.socket != invalid && FD_ISSET(s.socket, &readable)) {
+                    const int n = ::recv(s.socket, scratch.data(), scratch.size(), 0);
+                    if (n > 0) s.incoming.append(scratch.constData(), n);
+                    else if (n == 0 || !again(socketError())) s.clientEOF = true;
+                }
+                if (s.writing.isEmpty() && !s.incoming.isEmpty()) {
+                    s.writing = s.incoming.left(64 * 1024);
+                    s.incoming.remove(0, s.writing.size());
+                    s.written = 0;
+                }
+                if (!s.writing.isEmpty()) {
+                    const auto n = libssh2_channel_write(s.channel, s.writing.constData() + s.written,
+                                                         s.writing.size() - s.written);
+                    if (n > 0) {
+                        s.written += int(n);
+                        if (s.written == s.writing.size()) { s.writing.clear(); s.written = 0; }
+                    } else if (n != LIBSSH2_ERROR_EAGAIN) {
+                        s.clientEOF = s.remoteEOF = true;
+                        s.incoming.clear();
+                        s.writing.clear();
+                    }
+                }
+                if (s.clientEOF && s.incoming.isEmpty() && s.writing.isEmpty() && !s.eofSent)
+                    s.eofSent = libssh2_channel_send_eof(s.channel) == 0;
+                for (int attempt = 0; attempt < 8 && s.outgoing.size() < 1024 * 1024; ++attempt) {
+                    const auto n = libssh2_channel_read(s.channel, scratch.data(), scratch.size());
+                    if (n > 0) s.outgoing.append(scratch.constData(), int(n));
+                    else {
+                        if (n != LIBSSH2_ERROR_EAGAIN && n < 0) s.remoteEOF = true;
+                        break;
+                    }
+                }
+                if (libssh2_channel_eof(s.channel)) s.remoteEOF = true;
+                if (!s.outgoing.isEmpty() && s.socket != invalid) {
+                    const int n = ::send(s.socket, s.outgoing.constData(), s.outgoing.size(), 0);
+                    if (n > 0) s.outgoing.remove(0, n);
+                    else if (n < 0 && !again(socketError())) { s.clientEOF = true; s.outgoing.clear(); }
+                }
+                if (s.remoteEOF && s.outgoing.isEmpty()) s.clientEOF = true;
+            }
+            for (auto it = streams.begin(); it != streams.end();) {
+                if (it->clientEOF && it->remoteEOF && it->incoming.isEmpty() && it->writing.isEmpty() && it->outgoing.isEmpty()) {
+                    if (it->channel && libssh2_channel_free(it->channel) == LIBSSH2_ERROR_EAGAIN)
+                        closing.push_back(it->channel);
+                    closeSocket(it->socket);
+                    it = streams.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (libssh2_session_last_errno(session_) == LIBSSH2_ERROR_SOCKET_DISCONNECT) {
+                setStatus("已断开", "SSH 会话已断开");
+                break;
+            }
+        }
+        for (auto *channel : closing) libssh2_channel_free(channel);
+        for (auto &s : streams) {
+            if (s.channel) libssh2_channel_free(s.channel);
+            shutdownSocket(s.socket);
+            closeSocket(s.socket);
+        }
+    }
+
+public:
+    PortForwardRunner(const ConnectionProfile &profile, const SshPortForwardRule &rule) : rule_(rule) {
+        try {
+            route_.connect(profile, socket_, session_);
+            if (rule_.mode == SshForwardMode::Remote) {
+                libssh2_session_set_blocking(session_, 1);
+                const QByteArray bindBytes = rule_.bindHost.trimmed().toUtf8();
+                const char *bindPtr = bindBytes.isEmpty() ? nullptr : bindBytes.constData();
+                int actualPort = 0;
+                remoteListener_ = libssh2_channel_forward_listen_ex(
+                    session_, bindPtr, rule_.bindPort, &actualPort, 4);
+                if (!remoteListener_)
+                    fail("远端转发监听失败：" + lastError(session_));
+                boundPort_ = actualPort > 0 ? actualPort : rule_.bindPort;
+                libssh2_session_set_blocking(session_, 0);
+                setStatus(QStringLiteral("远端监听 %1:%2 -> %3:%4")
+                              .arg(rule_.bindHost.isEmpty() ? QStringLiteral("0.0.0.0") : rule_.bindHost)
+                              .arg(boundPort_).arg(rule_.targetHost).arg(rule_.targetPort));
+            } else {
+                libssh2_session_set_blocking(session_, 0);
+                listener_ = createLocalListener(rule_.bindHost, rule_.bindPort, boundPort_);
+                if (rule_.mode == SshForwardMode::Dynamic) {
+                    setStatus(QStringLiteral("SOCKS5 代理监听 %1:%2")
+                                  .arg(rule_.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : rule_.bindHost)
+                                  .arg(boundPort_));
+                } else {
+                    setStatus(QStringLiteral("本地监听 %1:%2 -> %3:%4")
+                                  .arg(rule_.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : rule_.bindHost)
+                                  .arg(boundPort_).arg(rule_.targetHost).arg(rule_.targetPort));
+                }
+            }
+            active_ = true;
+            io_ = std::thread([this]() {
+                try { loop(); } catch (const std::exception &e) {
+                    setStatus("已停止", QString::fromUtf8(e.what()));
+                    shutdownSocket(socket_);
+                } catch (...) {
+                    shutdownSocket(socket_);
+                }
+                active_ = false;
+            });
+        } catch (...) {
+            if (session_) {
+                libssh2_session_set_blocking(session_, 1);
+                if (remoteListener_) libssh2_channel_forward_cancel(remoteListener_);
+                libssh2_session_free(session_);
+            }
+            closeSocket(listener_);
+            closeSocket(socket_);
+            throw;
+        }
+    }
+
+    ~PortForwardRunner() override {
+        stop_ = true;
+        shutdownSocket(socket_);
+        if (io_.joinable()) io_.join();
+        if (session_) {
+            libssh2_session_set_blocking(session_, 1);
+            if (remoteListener_) libssh2_channel_forward_cancel(remoteListener_);
+            libssh2_session_free(session_);
+        }
+        closeSocket(listener_);
+        closeSocket(socket_);
+    }
+
+    int localPort() const override { return boundPort_; }
+    bool active() const override { return active_; }
+    QString statusText() const override {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        return statusText_;
+    }
+    QString errorText() const override {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        return errorText_;
+    }
+};
 #endif
 }
 bool sshAvailable(){
@@ -1249,6 +1901,21 @@ std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p, int localPo
     return std::make_unique<Tunnel>(p, localPort);
 #else
     Q_UNUSED(p);Q_UNUSED(localPort);fail("此构建未包含 libssh2 隧道支持");
+#endif
+}
+std::unique_ptr<SshPortForwardHandle> openSshPortForward(const ConnectionProfile &profile,
+                                                          const SshPortForwardRule &rule) {
+#ifdef QUESAIL_HAS_SSH
+    validateConnectionOptions(profile);
+    if (rule.bindPort < 0 || rule.bindPort > 65535) fail("转发绑定端口无效");
+    if (rule.mode != SshForwardMode::Dynamic) {
+        if (rule.targetHost.trimmed().isEmpty() || rule.targetHost.contains(QChar(0)) ||
+            rule.targetPort < 1 || rule.targetPort > 65535)
+            fail("转发目标地址或端口无效");
+    }
+    return std::make_unique<PortForwardRunner>(profile, rule);
+#else
+    Q_UNUSED(profile); Q_UNUSED(rule); fail("此构建未包含 libssh2 端口转发支持");
 #endif
 }
 std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile, const Cancellation &cancel,

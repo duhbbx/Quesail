@@ -274,6 +274,42 @@ inline QIcon databaseIcon(quesail::DatabaseKind kind) {
         color = QColor("#7469ad");
         label = "B";
         break;
+    case K::AliyunOss:
+        color = QColor("#e67e22");
+        label = "OSS";
+        break;
+    case K::TencentCos:
+        color = QColor("#1f80d8");
+        label = "COS";
+        break;
+    case K::AmazonS3:
+        color = QColor("#c86428");
+        label = "S3";
+        break;
+    case K::QiniuKodo:
+        color = QColor("#0096c7");
+        label = "QN";
+        break;
+    case K::Telnet:
+        color = QColor("#5d7085");
+        label = "TEL";
+        break;
+    case K::SerialPort:
+        color = QColor("#3c8d7a");
+        label = "COM";
+        break;
+    case K::TcpSocket:
+        color = QColor("#5468b5");
+        label = "TCP";
+        break;
+    case K::Kubernetes:
+        color = QColor("#326ce5");
+        label = "K8s";
+        break;
+    case K::Ldap:
+        color = QColor("#7a59a8");
+        label = "DIR";
+        break;
     default:
         color = QColor("#748491");
         label = "?";
@@ -504,7 +540,19 @@ inline QIcon objectIcon(const QString &kind, bool expandable = false) {
                                              {"rabbitExchanges", Icon::Compare},
                                              {"rabbitOverview", Icon::Bi},
                                              {"rabbitVhost", Icon::Network},
-                                             {"rabbitVhosts", Icon::Network}};
+                                             {"rabbitVhosts", Icon::Network},
+                                             {"ssh_terminal", Icon::Terminal},
+                                             {"ssh_sftp", Icon::Folder},
+                                             {"ssh_forwards", Icon::Network},
+                                             {"ssh_monitor", Icon::Bi},
+                                             {"ssh_systemd", Icon::Settings},
+                                             {"ssh_nginx", Icon::Document},
+                                             {"ssh_docker", Icon::Tables},
+                                             {"ssh_frp", Icon::Link},
+                                             {"storage_bucket", Icon::Folder},
+                                             {"k8s_namespace", Icon::Folder},
+                                             {"k8s_resource_kind", Icon::Tables},
+                                             {"ldap_entry", Icon::Users}};
     const auto glyph = glyphs.constFind(kind);
     return quickActionIcon(glyph != glyphs.cend() ? *glyph : expandable ? Icon::Folder : Icon::Document, false);
 }

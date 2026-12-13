@@ -223,6 +223,10 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     number(session, "sshOperationTimeout", "操作超时（秒）", 1, 300);
     number(session, "sshKeepAlive", "保活间隔（秒）", 0, 3600)->setSpecialValueText("关闭");
     check(session, "sshCompression", "启用 SSH 压缩");
+    check(session, "sshX11Forwarding", "启用 X11 图形转发");
+    check(session, "sshX11SingleConnection", "X11 单次连接限制");
+    number(session, "sshX11Screen", "X11 屏幕号", 0, 64);
+    input(session, "sshX11Display", "本地 DISPLAY")->setPlaceholderText("默认读取环境变量 DISPLAY");
     connect(override, &QCheckBox::toggled, this, [this](bool checked) {
         if (!checked) showSshSessionOptions(sshDefaults_);
     });
@@ -372,6 +376,10 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && quesail::hasRememberedSecrets(p));
     check_["sshOverrideDefaults"]->setChecked(t.sessionOptions.has_value());
     showSshSessionOptions(t.sessionOptions.value_or(sshDefaults_));
+    check_["sshX11Forwarding"]->setChecked(t.x11Forwarding);
+    check_["sshX11SingleConnection"]->setChecked(t.x11SingleConnection);
+    number_["sshX11Screen"]->setValue(qBound(0, t.x11Screen, 64));
+    text_["sshX11Display"]->setText(t.x11Display);
     sshStartup_->setPlainText(t.startupCommand);
     check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
     check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && quesail::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && quesail::hasRememberedSecrets(p));hostKey=t.hostKey;
@@ -416,6 +424,10 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
             t.sessionOptions = quesail::SshSessionOptions{number_["sshKeepAlive"]->value(),number_["sshTimeout"]->value(),
                 number_["sshOperationTimeout"]->value(),check_["sshCompression"]->isChecked()};
         else t.sessionOptions.reset();
+        t.x11Forwarding = check_["sshX11Forwarding"]->isChecked();
+        t.x11SingleConnection = check_["sshX11SingleConnection"]->isChecked();
+        t.x11Screen = number_["sshX11Screen"]->value();
+        t.x11Display = text_["sshX11Display"]->text().trimmed();
         t.startupCommand = sshStartup_->toPlainText();
         t.runStartupCommand = check_["sshRunStartupCommand"]->isChecked() && !t.startupCommand.trimmed().isEmpty();
         const bool key = t.authentication == quesail::SshAuthentication::PublicKey ||
@@ -527,6 +539,10 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     const bool ownSshOptions = check_["sshOverrideDefaults"]->isChecked();
     for (const auto key : {"sshTimeout", "sshOperationTimeout", "sshKeepAlive"}) number_[key]->setEnabled(ownSshOptions);
     check_["sshCompression"]->setEnabled(ownSshOptions);
+    const bool x11On = standalone && check_["sshX11Forwarding"]->isChecked();
+    check_["sshX11SingleConnection"]->setEnabled(x11On);
+    number_["sshX11Screen"]->setEnabled(x11On);
+    text_["sshX11Display"]->setEnabled(x11On);
     if (kind_==K::SQLite) {
         showRow(behaviorForm_, rows_["readTimeout"], ssh);
         showRow(behaviorForm_, number_["connectTimeout"], ssh);

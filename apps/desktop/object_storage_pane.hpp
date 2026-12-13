@@ -22,6 +22,9 @@ class ObjectStoragePane final : public WorkspacePane {
     Q_OBJECT
 public:
     explicit ObjectStoragePane(const QString &dataDirectory, QWidget *parent = nullptr);
+    explicit ObjectStoragePane(const quesail::ConnectionProfile &profile,
+                               const QString &initialBucket = {},
+                               QWidget *parent = nullptr);
     ~ObjectStoragePane() override;
 
     QJsonObject sessionState() const override;
@@ -60,6 +63,10 @@ private:
     QCheckBox *tlsCheck_ = nullptr;
     QToolButton *connectBtn_ = nullptr;
     QToolButton *stopBtn_ = nullptr;
+    QWidget *connBox_ = nullptr;
+    QLabel *titleLabel_ = nullptr;
+    bool boundMode_ = false;
+    QString boundInitialBucket_;
 
     QListWidget *bucketList_ = nullptr;
     QLineEdit *prefixEdit_ = nullptr;

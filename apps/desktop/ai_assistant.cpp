@@ -1746,7 +1746,7 @@ AiQueryContext AiAssistant::requestContext(bool includeCurrentSql) const {
 
 namespace {
 bool canSelectAiConnection(const ConnectionProfile &profile) {
-    return profile.driver != DatabaseKind::Ssh;
+    return !isNonDatabaseConnection(profile.driver);
 }
 
 bool canSelectAiDatabase(const ConnectionProfile &profile) {

@@ -27,6 +27,9 @@ if(TARGET ${QUESAIL_QT}::Core)
     )
 endif()
 
+option(QUESAIL_PRO_HAS_OPENSSL "Enable OpenSSL checks in pro libraries" ON)
+set(QUESAIL_PRO_LICENSE_PUBKEY_HEX "" CACHE STRING "64-hex-char Ed25519 production verifying public key")
+
 add_library(quesail_pro_guard STATIC
     common/host_guard.cpp
     common/license_core.cpp
@@ -48,6 +51,10 @@ if(QUESAIL_PRO_ALLOW_TEST_KEY)
 endif()
 if(QUESAIL_PRO_STRICT_HOST_SIGNATURE)
     target_compile_definitions(quesail_pro_guard PUBLIC QUESAIL_PRO_STRICT_HOST_SIGNATURE=1)
+endif()
+if(NOT "${QUESAIL_PRO_LICENSE_PUBKEY_HEX}" STREQUAL "")
+    target_compile_definitions(quesail_pro_guard PRIVATE
+        QUESAIL_PRO_LICENSE_PUBKEY_HEX="${QUESAIL_PRO_LICENSE_PUBKEY_HEX}")
 endif()
 if(QUESAIL_PRO_HAS_OPENSSL)
     target_compile_definitions(quesail_pro_guard PUBLIC QUESAIL_HAS_OPENSSL=1)

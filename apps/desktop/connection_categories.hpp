@@ -16,6 +16,8 @@ enum class ConnectionCategory {
     TimeSeries,
     Messaging,
     Configuration,
+    ObjectStorage,
+    Infrastructure,
     Remote,
     Custom
 };
@@ -31,7 +33,9 @@ inline constexpr std::pair<ConnectionCategory, const char *> connectionCategorie
     {ConnectionCategory::TimeSeries, "时序数据库"},
     {ConnectionCategory::Messaging, "消息队列"},
     {ConnectionCategory::Configuration, "注册与配置"},
-    {ConnectionCategory::Remote, "远程连接"},
+    {ConnectionCategory::ObjectStorage, "对象存储"},
+    {ConnectionCategory::Infrastructure, "基础设施"},
+    {ConnectionCategory::Remote, "远程与通信"},
     {ConnectionCategory::Custom, "自定义连接"}};
 
 inline ConnectionCategory connectionCategory(DatabaseKind kind) {
@@ -39,7 +43,18 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     using C = ConnectionCategory;
     switch (kind) {
     case K::Ssh:
+    case K::Telnet:
+    case K::SerialPort:
+    case K::TcpSocket:
         return C::Remote;
+    case K::AliyunOss:
+    case K::TencentCos:
+    case K::AmazonS3:
+    case K::QiniuKodo:
+        return C::ObjectStorage;
+    case K::Kubernetes:
+    case K::Ldap:
+        return C::Infrastructure;
     case K::RisingWave:
     case K::Materialize:
     case K::Cloudberry:

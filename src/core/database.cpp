@@ -831,7 +831,16 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 节点与 ACL", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting", {}, false, 9876},
-        {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
+        {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、X11、端口转发与集群运维", {}, false, 22},
+        {DatabaseKind::AliyunOss, "阿里云 OSS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::TencentCos, "腾讯云 COS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::AmazonS3, "Amazon S3", "AWS S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::QiniuKodo, "七牛云 Kodo", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::Telnet, "Telnet", "RFC 854 Telnet 终端与报文调试", {}, false, 23},
+        {DatabaseKind::SerialPort, "串口通信", "RS-232 / USB-TTL 原生串口调试", {}, false, 0},
+        {DatabaseKind::TcpSocket, "TCP 调试", "TCP Client / Server 原始报文收发", {}, false, 8080},
+        {DatabaseKind::Kubernetes, "Kubernetes", "kubectl · 命名空间、Pod 与容器日志浏览", {}, true, 6443},
+        {DatabaseKind::Ldap, "LDAP", "ldapsearch · 目录树与实体属性检索", {}, false, 389},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka", {}, false, 9092},
@@ -928,7 +937,9 @@ QVector<DriverInfo> driverRegistry() {
         drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};
     }
     for (auto& driver : drivers) {
-        driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable() : compiled.contains(driver.id);
+        driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable()
+                     : isNonDatabaseConnection(driver.id) ? true
+                     : compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
         if (driver.id == DatabaseKind::NebulaGraph)
             driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
@@ -1221,6 +1232,9 @@ public:
 }
 static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
     if (original.driver == DatabaseKind::Ssh) fail("请在 SSH 工作区打开此连接");
+    if (isObjectStorage(original.driver)) fail("请在对象存储工作区打开此连接");
+    if (isCommProtocol(original.driver)) fail("请在通信调试工作区打开此连接");
+    if (isInfraService(original.driver)) fail("请在基础设施浏览工作区打开此连接");
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
