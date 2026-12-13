@@ -26,6 +26,7 @@
 #include <QHeaderView>
 #include <QClipboard>
 #include <QFileDialog>
+#include <QSaveFile>
 #include <QApplication>
 #include <QLabel>
 #include <QSignalBlocker>
@@ -108,7 +109,11 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
         connect(enableTrigger_,&QToolButton::clicked,this,[this]{toggleTrigger(true);});
         connect(disableTrigger_,&QToolButton::clicked,this,[this]{toggleTrigger(false);});
     }
-    toolbar->addStretch();toolbar->addWidget(copy);layout->addWidget(tools);
+    toolbar->addStretch();
+    saveLocal = new quesail::ui::Button(QStringLiteral("保存到本地"), QStringLiteral("sourceSaveLocal"),
+                                        quesail::ui::QuickActionIcon::Export);
+    toolbar->addWidget(saveLocal);
+    toolbar->addWidget(copy);layout->addWidget(tools);
     splitToolRow_ = new QWidget;
     splitToolbar_ = new QHBoxLayout(splitToolRow_);
     quesail::ui::compactToolbarRow(splitToolbar_, 6, 6);
@@ -181,7 +186,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     if(!existing){try{baseline.sql=quesail::sourceTemplate(p,n);editor->setPlainText(baseline.sql);}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     refreshRoutineOutline();
     if(debugger)debugger->setContext(profile,baseline);
-    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(node.kind=="sequence" && baseline.exists && !dirty()?baseline.sql:editor->toPlainText());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
+    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty() const {
     const auto sql = editor->toPlainText();
@@ -194,6 +199,46 @@ bool SourcePane::dirty() const {
 bool SourcePane::sqlToolsAvailable()const{
     return !(quesail::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) &&
         !(quesail::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
+}
+QString SourcePane::suggestedLocalSqlFilename(const quesail::CatalogNode &node) {
+    QString raw = node.object.trimmed().isEmpty() ? QStringLiteral("object") : node.object.trimmed();
+    if (!node.schema.trimmed().isEmpty())
+        raw = node.schema.trimmed() + QLatin1Char('_') + raw;
+    for (QChar &ch : raw) {
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':') ||
+            ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"') ||
+            ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|') ||
+            ch.isSpace()) {
+            ch = QLatin1Char('_');
+        }
+    }
+    if (node.kind == QLatin1String("packageBody"))
+        raw += QStringLiteral("_body");
+    return raw + QStringLiteral(".sql");
+}
+QString SourcePane::exportableSourceSql() const {
+    return (node.kind == QLatin1String("sequence") && baseline.exists && !dirty())
+        ? baseline.sql : editor->toPlainText();
+}
+bool SourcePane::saveSourceToLocalFile(const QString &path) {
+    const QString sqlText = exportableSourceSql();
+    if (sqlText.trimmed().isEmpty())
+        return false;
+    QString target = path;
+    if (target.isEmpty()) {
+        target = QFileDialog::getSaveFileName(this, QStringLiteral("保存对象源码到本地"),
+                                              suggestedLocalSqlFilename(desiredNode()),
+                                              QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
+    }
+    if (target.isEmpty())
+        return false;
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly) || file.write(sqlText.toUtf8()) == -1 || !file.commit()) {
+        message->setText(QStringLiteral("保存失败：") + file.errorString());
+        return false;
+    }
+    message->setText(QStringLiteral("已保存到本地：") + target);
+    return true;
 }
 quesail::CatalogNode SourcePane::desiredNode()const{
     if(baseline.exists)return baseline.node;
@@ -270,6 +315,8 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
         enableTrigger_->setEnabled(baseline.exists && !effectiveBusy && !profile.readOnly && !profile.http.enabled);
     if (disableTrigger_)
         disableTrigger_->setEnabled(baseline.exists && !effectiveBusy && !profile.readOnly && !profile.http.enabled);
+    if (saveLocal)
+        saveLocal->setEnabled(!effectiveBusy && !exportableSourceSql().trimmed().isEmpty());
     if (routineOutline_) {
         const bool hasMembers = routineOutline_->count() > 0 && routineOutline_->itemData(0).isValid();
         routineOutline_->setEnabled(hasMembers && !effectiveBusy);

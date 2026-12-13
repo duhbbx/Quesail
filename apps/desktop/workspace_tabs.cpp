@@ -14,6 +14,7 @@ namespace quesail::ui {
 namespace {
 constexpr auto pinnedProperty = "workspaceTabPinned";
 constexpr auto titleProperty = "workspacePinnedTitle";
+constexpr auto baseTitleProperty = "workspaceBaseTitle";
 constexpr auto recentProperty = "workspaceTabRecency";
 constexpr auto unsavedSuffix = " *";
 
@@ -208,16 +209,71 @@ void WorkspaceTabs::applyPreferences(const WorkspaceTabSettings& settings) {
     static_cast<QHBoxLayout*>(controls->layout())->insertWidget(0, newQuery_);
     leftTools_->setVisible(settings_.newButtonOnLeft);
     newQuery_->show();
+    refreshAllTabTitles();
     scheduleLayout();
 }
 
+void WorkspaceTabs::setConnectionNameResolver(std::function<QString(const QWidget*)> resolver) {
+    connectionNameResolver_ = std::move(resolver);
+    refreshAllTabTitles();
+    scheduleLayout();
+}
+
+QString WorkspaceTabs::formatTabTitleWithConnectionPrefix(const QString& title,
+                                                          const QString& connectionName,
+                                                          bool enabled) {
+    if (!enabled)
+        return title;
+    const QString conn = connectionName.trimmed();
+    if (conn.isEmpty() || title.isEmpty())
+        return title;
+    if (title == conn ||
+        title.startsWith(conn + QStringLiteral(" · ")) ||
+        title.startsWith(conn + QStringLiteral(" / ")) ||
+        title.startsWith(conn + QLatin1Char(':')) ||
+        title.startsWith(conn + QStringLiteral(" - "))) {
+        return title;
+    }
+    return conn + QStringLiteral(" · ") + title;
+}
+
+QString WorkspaceTabs::effectiveTabTitle(const QWidget* pane, const QString& baseTitle) const {
+    if (!settings_.showConnectionPrefix || !pane || !connectionNameResolver_)
+        return baseTitle;
+    return formatTabTitleWithConnectionPrefix(baseTitle, connectionNameResolver_(pane), true);
+}
+
+void WorkspaceTabs::refreshAllTabTitles() {
+    for (int i = 0; i < count(); ++i) {
+        auto* pane = widget(i);
+        if (!pane)
+            continue;
+        QString base = pane->property(baseTitleProperty).toString();
+        if (base.isEmpty()) {
+            base = isPinned(i) ? pane->property(titleProperty).toString() : QTabWidget::tabText(i);
+            if (!base.isEmpty())
+                pane->setProperty(baseTitleProperty, base);
+        }
+        const QString display = effectiveTabTitle(pane, base);
+        if (isPinned(i)) {
+            pane->setProperty(titleProperty, display);
+            tabBar()->setAccessibleTabName(i, display);
+        } else {
+            QTabWidget::setTabText(i, display);
+        }
+    }
+}
+
 int WorkspaceTabs::insertWorkspace(QWidget* pane, const QIcon& icon, const QString& title) {
+    if (pane)
+        pane->setProperty(baseTitleProperty, title);
+    const QString display = effectiveTabTitle(pane, title);
     if (restoring_ || settings_.insertion == WorkspaceTabSettings::Insertion::End)
-        return addTab(pane, icon, title);
+        return addTab(pane, icon, display);
     const int afterPins = pinnedCount();
     const int position = settings_.insertion == WorkspaceTabSettings::Insertion::Start
         ? afterPins : qMax(afterPins, currentIndex() + 1);
-    return insertTab(position, pane, icon, title);
+    return insertTab(position, pane, icon, display);
 }
 
 void WorkspaceTabs::setCurrentIndex(int index) {
@@ -233,11 +289,15 @@ void WorkspaceTabs::setCurrentWidget(QWidget* pane) {
 }
 
 void WorkspaceTabs::setTabText(int index, const QString& title) {
-    if (auto* pane = widget(index); pane && isPinned(index)) {
-        pane->setProperty(titleProperty, title);
-        tabBar()->setAccessibleTabName(index, title);
+    auto* pane = widget(index);
+    if (pane)
+        pane->setProperty(baseTitleProperty, title);
+    const QString display = effectiveTabTitle(pane, title);
+    if (pane && isPinned(index)) {
+        pane->setProperty(titleProperty, display);
+        tabBar()->setAccessibleTabName(index, display);
     } else {
-        QTabWidget::setTabText(index, title);
+        QTabWidget::setTabText(index, display);
     }
     scheduleLayout();
 }

@@ -245,6 +245,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connection_->hide();
     tabs_ = new quesail::ui::WorkspaceTabs;
     tabs_->setObjectName("queryTabs");
+    tabs_->setConnectionNameResolver([this](const QWidget *widget) -> QString {
+        const auto *pane = dynamic_cast<const WorkspacePane *>(widget);
+        if (!pane || pane->profileId.isEmpty())
+            return {};
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+            return profile.id == pane->profileId;
+        });
+        return it == profiles_.cend() ? QString{} : it->name;
+    });
     tabs_->applyPreferences(preferences_.workspaceTabs);
     connect(tabs_, &quesail::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
     auto *findTab = new QShortcut(QKeySequence("Ctrl+P"), this);

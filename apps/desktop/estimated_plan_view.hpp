@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/estimated_plan.hpp"
 #include "export_paths.hpp"
+#include <QColor>
 #include <QWidget>
 class QTreeView;
 namespace quesail::ui { class ObjectGrid; }
@@ -16,9 +17,13 @@ class QSplitter;
 class FlatPlanModel;
 class EstimatedPlanView final : public QWidget {
 public:
+  enum class PlanNodeSeverity { Neutral, Good, Warning, Danger };
   explicit EstimatedPlanView(QWidget *parent = nullptr);
   void setPlan(const quesail::EstimatedPlan &);
   void setExportContext(quesail::ui::ExportContext context) { exportContext_ = std::move(context); }
+  static PlanNodeSeverity classifyPlanNode(const quesail::EstimatedPlanNode &node, double maxCost = 0.0);
+  static QColor severityForeground(PlanNodeSeverity severity, bool dark);
+  static QColor severityBackground(PlanNodeSeverity severity, bool dark);
 private:
   quesail::EstimatedPlan plan_;
   quesail::ui::ExportContext exportContext_;

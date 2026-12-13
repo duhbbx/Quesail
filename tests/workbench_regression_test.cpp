@@ -2,12 +2,15 @@
 #include "connection_controller.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
+#include "estimated_plan_view.hpp"
 #include "import_wizard_dialog.hpp"
 #include "quick_jump_dialog.hpp"
 #include "query_pane.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
+#include "source_pane.hpp"
 #include "table_pane.hpp"
+#include "workspace_tabs.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
@@ -17,6 +20,7 @@
 #include "quesail/data_edit.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/fk_navigation.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/keymap_presets.hpp"
@@ -24,6 +28,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/navigation_display.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/pii_masking.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/query_service.hpp"
@@ -33,6 +38,7 @@
 #include "quesail/source_design.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/sql_file_task.hpp"
 #include "quesail/table_design.hpp"
@@ -90,6 +96,8 @@ private slots:
     void testSprintJBugRegressions();
     void testSprintKInListCommentTabsDmyDateAndFailedSqlExport();
     void testSprintKBugRegressions();
+    void testSprintLSourceSaveAlterCopyTabPrefixPlanColorAndF12();
+    void testSprintLBugRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -1805,6 +1813,196 @@ void WorkbenchRegressionTest::testSprintKBugRegressions() {
         const QVector<int> matched = quesail::filterCachedResult(
             qr, quesail::DatabaseKind::SQLite, QStringLiteral("score > 1"), quesail::cancellation());
         QCOMPARE(matched, QVector<int>({4, 5}));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintLSourceSaveAlterCopyTabPrefixPlanColorAndF12() {
+    // 1. SourcePane "保存到本地" SQL export & package body naming (#16586)
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile oracle;
+        oracle.driver = quesail::DatabaseKind::Oracle;
+        quesail::CatalogNode pkgBody;
+        pkgBody.kind = QStringLiteral("packageBody");
+        pkgBody.schema = QStringLiteral("HR");
+        pkgBody.name = pkgBody.object = QStringLiteral("PKG_UTIL");
+        QCOMPARE(SourcePane::suggestedLocalSqlFilename(pkgBody), QStringLiteral("HR_PKG_UTIL_body.sql"));
+
+        SourcePane srcPane(oracle, pkgBody, false);
+        const QString bodySql = QStringLiteral("CREATE OR REPLACE PACKAGE BODY hr.pkg_util AS\nBEGIN\n  NULL;\nEND;\n");
+        srcPane.editor->setPlainText(bodySql);
+        const QString outPath = dir.filePath(SourcePane::suggestedLocalSqlFilename(pkgBody));
+        QVERIFY(srcPane.saveSourceToLocalFile(outPath));
+        QFile f(outPath);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()), bodySql);
+    }
+
+    // 2. TablePane multi-column "复制为 SQL ALTER" across dialects (#16802)
+    {
+        quesail::CatalogNode tbl;
+        tbl.kind = QStringLiteral("table");
+        tbl.schema = QStringLiteral("sales");
+        tbl.name = tbl.object = QStringLiteral("orders");
+
+        quesail::TableColumn c1;
+        c1.name = c1.originalName = QStringLiteral("status");
+        c1.type = QStringLiteral("varchar(32)");
+        c1.nullable = false;
+        c1.defaultExpression = QStringLiteral("'NEW'");
+        c1.comment = QStringLiteral("订单状态");
+
+        quesail::TableColumn c2;
+        c2.name = c2.originalName = QStringLiteral("remark");
+        c2.type = QStringLiteral("varchar(255)");
+        c2.nullable = true;
+
+        const QVector<quesail::TableColumn> cols{c1, c2};
+
+        const QString obSql = TablePane::buildColumnsAlterSql(quesail::DatabaseKind::OceanBase, tbl, cols);
+        QVERIFY(obSql.contains(QStringLiteral("ALTER TABLE `sales`.`orders` MODIFY COLUMN `status` varchar(32) NOT NULL DEFAULT 'NEW' COMMENT '订单状态';")));
+        QVERIFY(obSql.contains(QStringLiteral("ALTER TABLE `sales`.`orders` MODIFY COLUMN `remark` varchar(255) NULL;")));
+
+        const QString oraSql = TablePane::buildColumnsAlterSql(quesail::DatabaseKind::Oracle, tbl, cols);
+        QVERIFY(oraSql.contains(QStringLiteral("ALTER TABLE \"sales\".\"orders\" MODIFY (\"status\" varchar(32) DEFAULT 'NEW' NOT NULL);")));
+        QVERIFY(oraSql.contains(QStringLiteral("ALTER TABLE \"sales\".\"orders\" MODIFY (\"remark\" varchar(255) NULL);")));
+
+        const QString pgSql = TablePane::buildColumnsAlterSql(quesail::DatabaseKind::PostgreSQL, tbl, cols);
+        QVERIFY(pgSql.contains(QStringLiteral("ALTER COLUMN \"status\" TYPE varchar(32)")));
+        QVERIFY(pgSql.contains(QStringLiteral("ALTER COLUMN \"remark\" TYPE varchar(255)")));
+
+        const QString msSql = TablePane::buildColumnsAlterSql(quesail::DatabaseKind::SQLServer, tbl, cols);
+        QVERIFY(msSql.contains(QStringLiteral("ALTER TABLE [sales].[orders] ALTER COLUMN [status] varchar(32) NOT NULL;")));
+        QVERIFY(msSql.contains(QStringLiteral("ALTER TABLE [sales].[orders] ALTER COLUMN [remark] varchar(255) NULL;")));
+    }
+
+    // 3. WorkspaceTabs connection name prefix toggle & anti-double-prefixing (#16641)
+    {
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatTabTitleWithConnectionPrefix(
+                     QStringLiteral("orders"), QStringLiteral("ProdDB"), true),
+                 QStringLiteral("ProdDB · orders"));
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatTabTitleWithConnectionPrefix(
+                     QStringLiteral("ProdDB · orders"), QStringLiteral("ProdDB"), true),
+                 QStringLiteral("ProdDB · orders"));
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatTabTitleWithConnectionPrefix(
+                     QStringLiteral("orders"), QStringLiteral("ProdDB"), false),
+                 QStringLiteral("orders"));
+
+        quesail::ui::WorkspaceTabs tabs;
+        tabs.setConnectionNameResolver([](const QWidget *) { return QStringLiteral("TestEnv"); });
+        auto *pane = new QWidget;
+        const int idx = tabs.insertWorkspace(pane, QIcon(), QStringLiteral("users"));
+        QCOMPARE(tabs.tabText(idx), QStringLiteral("users"));
+
+        WorkspaceTabSettings settings;
+        settings.showConnectionPrefix = true;
+        tabs.applyPreferences(settings);
+        QCOMPARE(tabs.tabText(idx), QStringLiteral("TestEnv · users"));
+
+        settings.showConnectionPrefix = false;
+        tabs.applyPreferences(settings);
+        QCOMPARE(tabs.tabText(idx), QStringLiteral("users"));
+    }
+
+    // 4. EstimatedPlanView operator severity & cost semantic color coding (#16635)
+    {
+        quesail::EstimatedPlanNode fullScan;
+        fullScan.operation = QStringLiteral("TABLE ACCESS");
+        fullScan.properties.insert(QStringLiteral("Options"), QStringLiteral("FULL"));
+        fullScan.totalCost = 950.0;
+        QCOMPARE(EstimatedPlanView::classifyPlanNode(fullScan, 1000.0),
+                 EstimatedPlanView::PlanNodeSeverity::Danger);
+
+        quesail::EstimatedPlanNode hashJoin;
+        hashJoin.operation = QStringLiteral("HASH JOIN");
+        hashJoin.totalCost = 420.0;
+        QCOMPARE(EstimatedPlanView::classifyPlanNode(hashJoin, 1000.0),
+                 EstimatedPlanView::PlanNodeSeverity::Warning);
+
+        quesail::EstimatedPlanNode indexScan;
+        indexScan.operation = QStringLiteral("INDEX UNIQUE SCAN");
+        indexScan.totalCost = 2.0;
+        QCOMPARE(EstimatedPlanView::classifyPlanNode(indexScan, 1000.0),
+                 EstimatedPlanView::PlanNodeSeverity::Good);
+
+        QVERIFY(EstimatedPlanView::severityForeground(EstimatedPlanView::PlanNodeSeverity::Danger, false).isValid());
+        QVERIFY(EstimatedPlanView::severityBackground(EstimatedPlanView::PlanNodeSeverity::Good, true).isValid());
+
+        quesail::EstimatedPlan plan;
+        plan.driver = quesail::DatabaseKind::Oracle;
+        plan.complete = true;
+        fullScan.children = {1};
+        plan.nodes = {fullScan, indexScan};
+        plan.roots = {0};
+        EstimatedPlanView planView;
+        planView.setPlan(plan);
+        QVERIFY(planView.findChild<QWidget *>(QStringLiteral("estimatedPlanTree")) != nullptr);
+    }
+
+    // 5. SqlEditor F12 shortcut jumps to selected/cursor object definition (#16587)
+    {
+        SqlEditor editor;
+        editor.setPlainText(QStringLiteral("SELECT * FROM hr.employees WHERE id = 1;"));
+        QSignalSpy navSpy(&editor, &SqlEditor::objectNavigationRequested);
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(14);
+        cur.setPosition(26, QTextCursor::KeepAnchor);
+        editor.setTextCursor(cur);
+        QVERIFY(editor.triggerDefinitionJump());
+        QCOMPARE(navSpy.count(), 1);
+        QCOMPARE(navSpy.at(0).at(0).toString(), QStringLiteral("hr"));
+        QCOMPARE(navSpy.at(0).at(1).toString(), QStringLiteral("employees"));
+        QCOMPARE(navSpy.at(0).at(2).toBool(), true);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintLBugRegressions() {
+    // Bug #16806: Oracle sequence context actions include DropSource (and PostgreSQL includes DropCascade)
+    {
+        const auto oracleActions = quesail::baseNodeActions(
+            QStringLiteral("sequence"), false, quesail::DatabaseKind::Oracle);
+        QVERIFY(oracleActions.contains(quesail::NodeAction::DropSource));
+        QVERIFY(oracleActions.contains(quesail::NodeAction::RenameObject));
+        const auto pgActions = quesail::baseNodeActions(
+            QStringLiteral("sequence"), false, quesail::DatabaseKind::PostgreSQL);
+        QVERIFY(pgActions.contains(quesail::NodeAction::DropSource));
+        QVERIFY(pgActions.contains(quesail::NodeAction::DropCascade));
+    }
+
+    // Bug #16690: Oracle case-insensitive identifier matching in cached query filtering and ResultModel
+    {
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("COLUMN1"), QStringLiteral("AMOUNT")};
+        qr.columnTypes = {QStringLiteral("VARCHAR2"), QStringLiteral("NUMBER")};
+        qr.rows = {{QStringLiteral("alpha"), 10}, {QStringLiteral("beta"), 25}};
+        const QVector<int> matched = quesail::filterCachedResult(
+            qr, quesail::DatabaseKind::Oracle, QStringLiteral("column1 = 'alpha'"), quesail::cancellation());
+        QCOMPARE(matched, QVector<int>({0}));
+
+        ResultModel model;
+        model.setResult(qr);
+        model.setFilter(ResultModel::Filter{0, ResultModel::FilterOperator::Equals, QStringLiteral("ALPHA")});
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.data(model.index(0, 1), Qt::UserRole).toInt(), 10);
+    }
+
+    // Bug #16625: TDengine SQL INTERVAL(1m) time-window query splits & formats cleanly
+    {
+        const std::string tdSql =
+            "SELECT _wstart AS rpt_ts, device_code, field_key, AVG(double_value) AS avg_d "
+            "FROM rpasys_iot.device_realtime "
+            "WHERE device_code = 'test' "
+            "INTERVAL(1m) GROUP BY device_code, field_key;";
+        const auto stmts = quesail::sql::splitStatements(tdSql, quesail::sql::Dialect::Tdengine);
+        QCOMPARE(stmts.size(), std::size_t(1));
+        const auto profile = quesail::compilerProfileFor(quesail::DatabaseKind::Tdengine, {});
+        QVERIFY(profile.has_value());
+        quesail::sql::compiler::FormatOptions fmtOpts;
+        fmtOpts.language.extension = profile->extension;
+        const auto formatted = quesail::sql::compiler::formatSql(profile->dialect, tdSql, {}, fmtOpts);
+        QVERIFY(formatted.ok());
+        QVERIFY(!formatted.sql.empty());
     }
 }
 

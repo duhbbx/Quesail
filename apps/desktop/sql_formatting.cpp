@@ -578,6 +578,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   editedTabs->setEnabled(foldTabs->isChecked());
   QObject::connect(foldTabs, &QAbstractButton::toggled, editedTabs, &QWidget::setEnabled);
   auto* hoverClose = tabSwitch("悬停时显示非当前标签页的关闭按钮", "settingsHoverCloseWorkspaceTabs", settings.workspaceTabs.hoverClose);
+  auto* connPrefix = tabSwitch("页签显示连接名称前缀", "settingsWorkspaceTabConnectionPrefix", settings.workspaceTabs.showConnectionPrefix);
   using Insertion = WorkspaceTabSettings::Insertion;
   auto* insertion = new quesail::ui::Select;
   insertion->setObjectName("settingsWorkspaceTabInsertion");
@@ -1377,7 +1378,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.restoreWorkspace = restore->isChecked();
       settings.workspaceTabs = {Insertion(insertion->currentData().toInt()),
                                 newButtonPosition->currentIndex() == 1, compactTabs->isChecked(),
-                                foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked()};
+                                foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked(),
+                                connPrefix->isChecked()};
       settings.automaticUpdateCheck = updates->isChecked();
       settings.editorFontFamily = family->currentData().toString();
       settings.editorFontSize = font->value();

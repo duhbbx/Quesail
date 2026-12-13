@@ -103,6 +103,7 @@ public:
 
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    bool triggerDefinitionJump();
     bool findNext(bool backward=false);
     void replaceCurrent();
     void replaceAll();

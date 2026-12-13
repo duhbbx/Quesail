@@ -1563,6 +1563,10 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     connect(fields,&QWidget::customContextMenuRequested,this,[this](QPoint at){quesail::ui::ContextMenu menu;quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加字段",this,[this]{addItem();});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "插入字段",this,[this]{addItem(true);});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Remove, "删除字段",this,[this]{removeItem();});menu.addSeparator();
     quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制字段", this, [this] { copyTableColumns(); })
         ->setEnabled(copyColumns_->isEnabled());
+    auto *copyAlter = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制为 SQL ALTER",
+                                                  this, [this] { copySelectedColumnsAsAlterSql(); });
+    copyAlter->setObjectName(QStringLiteral("tableCopyColumnsAsAlter"));
+    copyAlter->setEnabled(copyColumns_->isEnabled());
     QStringList existingNames;
     existingNames.reserve(model->columns.size());
     for (const auto &col : model->columns)
@@ -2258,9 +2262,9 @@ QVector<quesail::TableColumn> TablePane::deserializeTableColumnsFromClipboard(
     return out;
 }
 
-void TablePane::copyTableColumns() {
+static QVector<quesail::TableColumn> selectedColumnsFromTable(QTableView *fields, const TableColumnModel *model) {
     if (!fields || !model)
-        return;
+        return {};
     QVector<int> rows;
     if (fields->selectionModel()) {
         QSet<int> seen;
@@ -2278,12 +2282,93 @@ void TablePane::copyTableColumns() {
         if (cur >= 0 && cur < model->columns.size() && !fields->isRowHidden(cur))
             rows.push_back(cur);
     }
-    if (rows.isEmpty())
-        return;
     QVector<quesail::TableColumn> selected;
     selected.reserve(rows.size());
     for (int r : rows)
         selected.push_back(model->columns.at(r));
+    return selected;
+}
+
+QString TablePane::buildColumnsAlterSql(quesail::DatabaseKind driver,
+                                        const quesail::CatalogNode &tableNode,
+                                        const QVector<quesail::TableColumn> &cols) {
+    if (cols.isEmpty())
+        return {};
+    const QString tblRaw = tableNode.object.trimmed().isEmpty()
+        ? (tableNode.name.trimmed().isEmpty() ? QStringLiteral("table_name") : tableNode.name.trimmed())
+        : tableNode.object.trimmed();
+    QString qualifiedTable = quesail::quoteIdentifier(tblRaw, driver);
+    const QString schemaRaw = tableNode.schema.trimmed();
+    if (!schemaRaw.isEmpty())
+        qualifiedTable = quesail::quoteIdentifier(schemaRaw, driver) + QLatin1Char('.') + qualifiedTable;
+
+    QStringList statements;
+    for (const auto &col : cols) {
+        const QString nameRaw = col.name.trimmed();
+        if (nameRaw.isEmpty())
+            continue;
+        const QString colName = quesail::quoteIdentifier(nameRaw, driver);
+        const QString colType = col.type.trimmed().isEmpty() ? QStringLiteral("VARCHAR(255)") : col.type.trimmed();
+        const QString defExpr = col.defaultExpression.trimmed();
+        QString commentEscaped = col.comment;
+        commentEscaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+        if (quesail::isMySqlFamily(driver)) {
+            QString stmt = QStringLiteral("ALTER TABLE %1 MODIFY COLUMN %2 %3 %4")
+                               .arg(qualifiedTable, colName, colType,
+                                    col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            if (!col.comment.isEmpty())
+                stmt += QStringLiteral(" COMMENT '%1'").arg(commentEscaped);
+            statements << (stmt + QLatin1Char(';'));
+        } else if (quesail::usesOracleSql(driver) || driver == quesail::DatabaseKind::Dameng) {
+            QString stmt = QStringLiteral("ALTER TABLE %1 MODIFY (%2 %3").arg(qualifiedTable, colName, colType);
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            stmt += col.nullable ? QStringLiteral(" NULL);") : QStringLiteral(" NOT NULL);");
+            statements << stmt;
+        } else if (quesail::usesPostgresCompatibleSql(driver)) {
+            QStringList clauses;
+            clauses << QStringLiteral("ALTER COLUMN %1 TYPE %2").arg(colName, colType);
+            clauses << QStringLiteral("ALTER COLUMN %1 %2")
+                           .arg(colName, col.nullable ? QStringLiteral("DROP NOT NULL") : QStringLiteral("SET NOT NULL"));
+            if (!defExpr.isEmpty())
+                clauses << QStringLiteral("ALTER COLUMN %1 SET DEFAULT %2").arg(colName, defExpr);
+            statements << QStringLiteral("ALTER TABLE %1 %2;").arg(qualifiedTable, clauses.join(QStringLiteral(", ")));
+        } else if (driver == quesail::DatabaseKind::SQLServer) {
+            statements << QStringLiteral("ALTER TABLE %1 ALTER COLUMN %2 %3 %4;")
+                              .arg(qualifiedTable, colName, colType,
+                                   col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+        } else {
+            QString stmt = QStringLiteral("ALTER TABLE %1 ADD COLUMN %2 %3").arg(qualifiedTable, colName, colType);
+            if (!col.nullable)
+                stmt += QStringLiteral(" NOT NULL");
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            statements << (stmt + QLatin1Char(';'));
+        }
+    }
+    return statements.join(QLatin1Char('\n'));
+}
+
+QString TablePane::copySelectedColumnsAsAlterSql() {
+    const QVector<quesail::TableColumn> selected = selectedColumnsFromTable(fields, model);
+    if (selected.isEmpty())
+        return {};
+    const QString sqlText = buildColumnsAlterSql(profile.driver, definition().node, selected);
+    if (sqlText.isEmpty())
+        return {};
+    if (auto *clipboard = QApplication::clipboard())
+        clipboard->setText(sqlText);
+    setFeedback(QString("已复制 %1 个字段的 ALTER SQL").arg(selected.size()), Feedback::Info);
+    return sqlText;
+}
+
+void TablePane::copyTableColumns() {
+    const QVector<quesail::TableColumn> selected = selectedColumnsFromTable(fields, model);
+    if (selected.isEmpty())
+        return;
     const QByteArray payload = serializeTableColumnsForClipboard(selected);
     if (auto *clipboard = QApplication::clipboard()) {
         auto *mime = new QMimeData;

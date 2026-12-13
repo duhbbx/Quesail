@@ -891,6 +891,12 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     findNext(true);
     return;
   }
+  if (event->key() == Qt::Key_F12 && event->modifiers() == Qt::NoModifier) {
+    if (triggerDefinitionJump()) {
+      event->accept();
+      return;
+    }
+  }
   if (isReadOnly()) {
     QPlainTextEdit::keyPressEvent(event);
     return;
@@ -1129,6 +1135,8 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
           emit objectNavigationRequested(navSchema, navObject, true);
         });
     inspectStructure->setObjectName("editorInspectTableStructure");
+    inspectStructure->setShortcut(QKeySequence(Qt::Key_F12));
+    inspectStructure->setShortcutVisibleInContextMenu(true);
     if (!navObject.isEmpty()) {
       auto *importData = quesail::ui::addIconAction(
           menu, quesail::ui::QuickActionIcon::Import, "导入数据", this,
@@ -1415,6 +1423,54 @@ bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QStrin
     return false;
   schemaOut = ident.schema;
   objectOut = ident.object;
+  return true;
+}
+
+bool SqlEditor::triggerDefinitionJump() {
+  if (largeDocument_)
+    return false;
+  QString navSchema, navObject;
+  const auto cursor = textCursor();
+  if (cursor.hasSelection()) {
+    if (!resolveNavigationTarget(cursor.selectionStart(), navSchema, navObject)) {
+      QString raw = cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed();
+      if (!raw.isEmpty() && raw.size() <= 256) {
+        const auto stripQuotes = [](QString part) {
+          part = part.trimmed();
+          if (part.size() >= 2) {
+            const QChar f = part.front();
+            const QChar b = part.back();
+            if ((f == QLatin1Char('"') && b == QLatin1Char('"')) ||
+                (f == QLatin1Char('`') && b == QLatin1Char('`')) ||
+                (f == QLatin1Char('[') && b == QLatin1Char(']'))) {
+              part = part.mid(1, part.size() - 2).trimmed();
+            }
+          }
+          return part;
+        };
+        const QStringList parts = raw.split(QLatin1Char('.'));
+        if (parts.size() == 1 || parts.size() == 2) {
+          const QString candSchema = parts.size() == 2 ? stripQuotes(parts.at(0)) : QString{};
+          const QString candObject = stripQuotes(parts.back());
+          const auto isValidName = [](const QString &s) {
+            return !s.isEmpty() && s.size() <= 128 &&
+                   std::none_of(s.cbegin(), s.cend(), [](QChar ch) { return ch.isSpace() || ch == QLatin1Char(';'); });
+          };
+          if ((candSchema.isEmpty() || isValidName(candSchema)) && isValidName(candObject)) {
+            navSchema = candSchema.isEmpty() ? diagnosticSchema_ : candSchema;
+            navObject = candObject;
+          }
+        }
+      }
+    }
+  } else {
+    resolveNavigationTarget(cursor.position(), navSchema, navObject);
+  }
+  if (navObject.isEmpty())
+    return false;
+  diagnosticCard_->hide();
+  QToolTip::hideText();
+  emit objectNavigationRequested(navSchema, navObject, true);
   return true;
 }
 QString SqlEditor::diagnosticAtPosition(int position) const {

@@ -61,7 +61,10 @@ public:
     static QByteArray serializeTableColumnsForClipboard(const QVector<quesail::TableColumn> &cols);
     static QVector<quesail::TableColumn> deserializeTableColumnsFromClipboard(
         const QByteArray &payload, const QStringList &existingNames);
+    static QString buildColumnsAlterSql(quesail::DatabaseKind driver, const quesail::CatalogNode &tableNode,
+                                        const QVector<quesail::TableColumn> &cols);
     void copyTableColumns();
+    QString copySelectedColumnsAsAlterSql();
     void pasteTableColumns();
     void focusObject(const QString& kind,const QString& name={},int operation=0);
     using ReferenceChoices = std::function<void(const QStringList&, const QString&)>;

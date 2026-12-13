@@ -32,12 +32,16 @@ public:
     bool canTrialTrinoDraft() const;
     QLineEdit* name;
     QToolButton *save,*reload,*stop,*copy,*run,*compile,*properties;
+    QToolButton *saveLocal = nullptr;
     QToolButton* query;
     QStandardItemModel* parameters;
     QLabel* message;
     SourcePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
     bool dirty()const;
     bool sqlToolsAvailable()const;
+    static QString suggestedLocalSqlFilename(const quesail::CatalogNode &node);
+    QString exportableSourceSql() const;
+    bool saveSourceToLocalFile(const QString &path = {});
     QString tabTitle() const;
     void setPackageSplitMode(bool, bool restored = false);
     void setPackageBodyNameEditable(bool);
