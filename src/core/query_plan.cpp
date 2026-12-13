@@ -61,6 +61,36 @@ bool advancesMariaDbSequence(std::string_view statement, const sql::LexResult &l
   return scan(scan, statement, lexed, true);
 }
 } // namespace
+bool supportsExplainStatement(DatabaseKind kind, const QString &firstKeyword,
+                              const QString &secondKeyword) {
+  const QString first = firstKeyword.trimmed().toUpper();
+  const QString second = secondKeyword.trimmed().toUpper();
+  if (first.isEmpty())
+    return false;
+  if (kind == DatabaseKind::ClickHouse)
+    return first == QLatin1String("SELECT") || first == QLatin1String("WITH") ||
+           first == QLatin1String("INSERT");
+  if (QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
+    return true;
+  if (first == QLatin1String("TABLE") || first == QLatin1String("VALUES")) {
+    return usesNativePostgres(kind) || kind == DatabaseKind::OpenGauss ||
+           isMySqlFamily(kind) || kind == DatabaseKind::DuckDb ||
+           kind == DatabaseKind::H2 || isTrinoFamily(kind) ||
+           kind == DatabaseKind::CockroachDb;
+  }
+  if (first == QLatin1String("UPSERT"))
+    return kind == DatabaseKind::CockroachDb || kind == DatabaseKind::Phoenix;
+  if (first == QLatin1String("CREATE") &&
+      (second == QLatin1String("TABLE") || second == QLatin1String("MATERIALIZED"))) {
+    return usesNativePostgres(kind) || kind == DatabaseKind::OpenGauss ||
+           kind == DatabaseKind::DuckDb || kind == DatabaseKind::Oracle ||
+           isTrinoFamily(kind);
+  }
+  if (first == QLatin1String("EXECUTE"))
+    return usesNativePostgres(kind) || kind == DatabaseKind::OpenGauss;
+  return false;
+}
+
 QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
                           QueryLimits limits, const Cancellation &cancel,
                           const std::function<void()> &connected,
@@ -107,20 +137,24 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   auto tokens = sql::lex(original, dialect);
   if (k == DatabaseKind::MariaDB && advancesMariaDbSequence(original, tokens))
     fail("MariaDB 即使在估算计划时也可能推进序列，此语句无法安全获取估算计划");
-  QString first;
+  QString first, second;
   for (const auto &token : tokens.tokens) {
     const auto word = original.substr(token.begin, token.end - token.begin);
-    if (token.kind != sql::TokenKind::Comment && word != "(") {
-      first = QString::fromUtf8(word.data(), qsizetype(word.size())).toUpper();
+    if (token.kind == sql::TokenKind::Comment || word == "(")
+      continue;
+    const QString upper = QString::fromUtf8(word.data(), qsizetype(word.size())).toUpper();
+    if (first.isEmpty()) {
+      first = upper;
+    } else {
+      second = upper;
       break;
     }
   }
-  const bool valuesOrTable = first == "TABLE" || first == "VALUES";
-  const bool extendedStatement = ((k == DatabaseKind::H2 || isTrinoFamily(k)) && valuesOrTable) ||
-      (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
-  if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
-    fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
-         "等数据语句");
+  if (!supportsExplainStatement(k, first, second)) {
+    fail(k == DatabaseKind::ClickHouse
+             ? QStringLiteral("ClickHouse 的执行计划视图支持 SELECT / WITH / INSERT 语句")
+             : QStringLiteral("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE / VALUES 等语句"));
+  }
   if (binding) {
     if (binding->index != 0 || binding->original != statement || binding->values.isEmpty() || binding->sql.isEmpty())
       fail("SQL 已变化，请重新绑定参数");

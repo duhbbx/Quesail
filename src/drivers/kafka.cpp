@@ -314,6 +314,44 @@ class KafkaDatabase final : public Database {
         c.result.error="Kafka 投递结果未知，请核对后再尝试。";
     }
 
+    void createTopic(const KafkaCommand &command, native::Collector &c, const Cancellation &cancel) {
+        if (cancel->load())
+            return;
+        const QByteArray topicName = command.topic.toUtf8();
+        char errstr[512]{};
+        std::unique_ptr<rd_kafka_NewTopic_t, decltype(&rd_kafka_NewTopic_destroy)> newTopic(
+            rd_kafka_NewTopic_new(topicName.constData(), command.partitions,
+                                  command.replicationFactor, errstr, sizeof(errstr)),
+            &rd_kafka_NewTopic_destroy);
+        if (!newTopic)
+            fail(QStringLiteral("无法构建新建 Topic 请求：%1").arg(QString::fromUtf8(errstr)));
+        for (auto it = command.configs.constBegin(); it != command.configs.constEnd(); ++it) {
+            check(rd_kafka_NewTopic_set_config(newTopic.get(),
+                                               it.key().toUtf8().constData(),
+                                               it.value().toUtf8().constData()));
+        }
+        rd_kafka_NewTopic_t *raw = newTopic.get();
+        Queue queue(rd_kafka_queue_new(admin_.get()), &rd_kafka_queue_destroy);
+        rd_kafka_CreateTopics(admin_.get(), &raw, 1, nullptr, queue.get());
+        QDeadlineTimer deadline(timeoutMs_);
+        auto event = await(queue, cancel, deadline);
+        if (!event)
+            return;
+        const auto *res = rd_kafka_event_CreateTopics_result(event.get());
+        if (!res)
+            fail("Kafka CreateTopics 响应无效");
+        size_t count = 0;
+        const auto topics = rd_kafka_CreateTopics_result_topics(res, &count);
+        if (count != 1)
+            fail("Kafka 未返回创建结果");
+        const auto code = rd_kafka_topic_result_error(topics[0]);
+        if (code != RD_KAFKA_RESP_ERR_NO_ERROR)
+            fail(QString::fromUtf8(rd_kafka_topic_result_error_string(topics[0])));
+        c.result.affectedRows = 1;
+        c.result.columns = QStringList{"Topic", "Partition 数", "副本因子", "状态"};
+        c.add({command.topic, command.partitions, command.replicationFactor, QStringLiteral("已创建")});
+    }
+
 public:
     explicit KafkaDatabase(const ConnectionProfile &profile)
         : profile_(profile), admin_(openKafka(profile,ClientMode::Admin)),
@@ -340,6 +378,7 @@ public:
                 case O::Preview:
                 case O::Subscribe: receive(command,collector,cancel); break;
                 case O::Publish: publish(command,collector,cancel); break;
+                case O::CreateTopic: createTopic(command,collector,cancel); break;
                 }
             }
         } catch (const std::exception &e) {

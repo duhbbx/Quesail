@@ -11,4 +11,11 @@ qint64 writeOracleTableInsertSql(Database&, const QString& owner, const QString&
                                 const std::function<void(const QByteArray&)>& write);
 QString exportOracleSchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
                               const TaskContext&, bool withData = false);
+QStringList buildOracleExpdpArguments(const QString& schema,
+                                      const QString& directoryObject,
+                                      const QString& dumpFile,
+                                      const QString& logFile = {},
+                                      int parallel = 1,
+                                      bool compressAll = true,
+                                      const QString& flashbackTime = {});
 }

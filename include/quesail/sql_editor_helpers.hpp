@@ -1,9 +1,11 @@
 #pragma once
 
+#include "quesail/database_types.hpp"
 #include "quesail/sql.hpp"
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <optional>
 
 namespace quesail {
 
@@ -59,5 +61,22 @@ QString extractLeadingSqlCommentTitle(const QString &sql);
 /// Safely renames the table/subquery alias at cursorOffset and its `alias.col` qualifiers in the current statement.
 SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOffset,
                                                const QString &newAlias, sql::Dialect dialect);
+
+struct QualifiedPathPrefix {
+    QStringList qualifiers;
+    QString partial;
+    int replacementStart = 0; // UTF-16 offset where `partial` starts
+    bool afterTableKeyword = false;
+};
+
+/// Extracts dot-qualified catalog/schema/table prefixes before cursorOffset (used for federated SQL completion).
+std::optional<QualifiedPathPrefix> extractQualifiedCompletionPrefix(
+    const QString &sql, int utf16CursorOffset, sql::Dialect dialect);
+
+/// Returns true if an Oracle SQL statement contains hierarchical query clauses (CONNECT BY / START WITH).
+bool sqlContainsOracleHierarchicalClause(const QString &sql);
+
+/// Returns true when Oracle ROWNUM pagination wrapping should be bypassed in favor of native cursor limits.
+bool shouldBypassOracleRownumWrapper(DatabaseKind kind, const QString &sql);
 
 } // namespace quesail

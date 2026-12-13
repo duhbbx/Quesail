@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/result_export.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <dpi.h>
@@ -63,12 +64,26 @@ class OracleDatabase final : public Database {
                     row<<value;
                 }else if(nativeType==DPI_NATIVE_TYPE_LOB) {
                     auto* lob=data->value.asLOB; uint64_t total=0; check(dpiLob_getSize(lob,&total));
-                    // CLOB sizes are characters; UTF-8 can require four bytes per character.
-                    const bool binary=type==DPI_ORACLE_TYPE_BLOB; auto amount=std::min<uint64_t>(total,binary ? limits.maxCellBytes : std::max(1,limits.maxCellBytes/4));
-                    QByteArray buffer(limits.maxCellBytes,'\0'); uint64_t size=buffer.size();
-                    if(amount) check(dpiLob_readBytes(lob,1,amount,buffer.data(),&size)); else size=0;
-                    buffer.resize(size); const bool cut=amount<total; c.result.cellTruncated |= cut;
-                    if(binary) row << buffer; else row << (QString::fromUtf8(buffer) + (cut ? "… [已截断]" : ""));
+                    const bool binary=type==DPI_ORACLE_TYPE_BLOB;
+                    if (binary) {
+                        auto amount=std::min<uint64_t>(total, limits.maxCellBytes);
+                        QByteArray buffer(limits.maxCellBytes,'\0'); uint64_t size=buffer.size();
+                        if(amount) check(dpiLob_readBytes(lob,1,amount,buffer.data(),&size)); else size=0;
+                        buffer.resize(size); const bool cut=amount<total; c.result.cellTruncated |= cut;
+                        row << buffer;
+                    } else {
+                        bool cut = false;
+                        const QByteArray clobBytes = readBoundedClobChunks(total, limits.maxCellBytes, &cut,
+                            [&](quint64 charOffset, quint64 charCount) {
+                                QByteArray chunk(int(qMax<quint64>(4, qMin<quint64>(limits.maxCellBytes, charCount * 4))), '\0');
+                                uint64_t size = uint64_t(chunk.size());
+                                check(dpiLob_readBytes(lob, charOffset, charCount, chunk.data(), &size));
+                                chunk.resize(int(size));
+                                return chunk;
+                            });
+                        c.result.cellTruncated |= cut;
+                        row << (QString::fromUtf8(clobBytes) + (cut ? "… [已截断]" : ""));
+                    }
                 } else {
                     auto value=dpiData_getBytes(data); auto take=std::min<uint32_t>(value->length,limits.maxCellBytes); c.result.cellTruncated |= take<value->length;
                     if(type==DPI_ORACLE_TYPE_RAW || type==DPI_ORACLE_TYPE_LONG_RAW) row << QByteArray(value->ptr,take);

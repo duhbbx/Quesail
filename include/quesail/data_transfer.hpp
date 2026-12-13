@@ -83,6 +83,20 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                                    const Cancellation &cancel = cancellation(),
                                    const std::function<void(int, int, const QString &)> &progress = {});
 
+struct DatabaseCopyPlan {
+    QString sourceProfileId;
+    QString sourceDatabase;
+    QString sourceSchema;
+    QString targetProfileId;
+    QString targetDatabase;
+    QString targetSchema;
+    bool includeData = true;
+    bool includeSchema = true;
+    QString error;
+};
+
+DatabaseCopyPlan validateDatabaseCopyPlan(const DatabaseCopyPlan &plan);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DataTransferMode)

@@ -1,4 +1,5 @@
 #include "quesail/redis_commands.hpp"
+#include "quesail/types.hpp"
 #include <QSet>
 #include <QVersionNumber>
 
@@ -130,5 +131,20 @@ QString quoteRedisArgument(const QByteArray& value) {
         }
     }
     return QString::fromLatin1(quoted + '"');
+}
+
+namespace {
+bool hasActiveRedisScanFilter(const RedisScanRequest& request) {
+    return !request.pattern.isEmpty() || !request.valueContains.isEmpty() ||
+           !request.type.isEmpty() || request.persistentOnly;
+}
+}
+
+int redisScanCountHint(const RedisScanRequest& request) {
+    return hasActiveRedisScanFilter(request) ? 500 : 64;
+}
+
+int redisScanMaxEmptyPages(const RedisScanRequest& request) {
+    return hasActiveRedisScanFilter(request) ? 32 : 4;
 }
 }

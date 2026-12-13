@@ -2,6 +2,8 @@
 #include "quesail/package_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
+#include "data_transfer_pane.hpp"
+#include "quesail/data_transfer.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
 #include "database_job.hpp"
@@ -69,6 +71,7 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::DumpTable:
   case A::ExportSnippet: return Icon::Export;
   case A::DuplicateConnection:
+  case A::CopyDatabase:
   case A::CopyName:
   case A::CopyTable:
   case A::CopyTableReference: return Icon::Copy;
@@ -1203,6 +1206,81 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle && !readOnly);
       break;
     }
+    case A::CopyDatabase: {
+      added = menu.addAction(QStringLiteral("拷贝数据库"), this, [this, id, node] {
+        QTimer::singleShot(0, this, [this, id, node] {
+          quesail::ui::Dialog dialog(this);
+          dialog.setObjectName(QStringLiteral("databaseCopyDialog"));
+          dialog.setWindowTitle(QStringLiteral("拷贝数据库"));
+          dialog.resize(480, 260);
+          auto *layout = new QVBoxLayout(&dialog);
+          auto *form = new QFormLayout;
+          const auto srcIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+              [&](const auto &p) { return p.id == id; });
+          const QString srcConnName = srcIt != profiles_.cend() ? srcIt->name : id;
+          const QString srcScope = node.schema.isEmpty() ? node.database : node.schema;
+          auto *sourceLabel = new QLabel(QStringLiteral("%1 · %2").arg(srcConnName, srcScope), &dialog);
+          form->addRow(QStringLiteral("源数据库"), sourceLabel);
+
+          auto *targetConn = new quesail::ui::Select(&dialog);
+          targetConn->setObjectName(QStringLiteral("copyTargetConnection"));
+          for (const auto &p : profiles_) {
+            if (!quesail::isNonDatabaseConnection(p.driver) && !quesail::isCommandDatabase(p.driver))
+              targetConn->addItem(quesail::ui::connectionListIcon(p.driver), p.name, p.id);
+          }
+          if (const int idx = targetConn->findData(id); idx >= 0)
+            targetConn->setCurrentIndex(idx);
+          form->addRow(QStringLiteral("目标连接"), targetConn);
+
+          auto *targetScope = new quesail::ui::TextInput(&dialog);
+          targetScope->setObjectName(QStringLiteral("copyTargetDatabase"));
+          targetScope->setText(srcScope.isEmpty() ? QString{} : (srcScope + QStringLiteral("_copy")));
+          form->addRow(QStringLiteral("目标库 / Schema"), targetScope);
+
+          auto *modeCombo = new quesail::ui::Select(&dialog);
+          modeCombo->setObjectName(QStringLiteral("copyMode"));
+          modeCombo->addItem(QStringLiteral("结构与数据"), true);
+          modeCombo->addItem(QStringLiteral("仅结构"), false);
+          form->addRow(QStringLiteral("拷贝内容"), modeCombo);
+          layout->addLayout(form);
+
+          auto *buttons = new quesail::ui::FormButtons(&dialog);
+          buttons->setStandardButtons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+          buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始配置"));
+          layout->addWidget(buttons);
+          connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            quesail::DatabaseCopyPlan plan;
+            plan.sourceProfileId = id;
+            plan.sourceDatabase = node.database;
+            plan.sourceSchema = node.schema;
+            plan.targetProfileId = targetConn->currentData().toString();
+            const QString dst = targetScope->text().trimmed();
+            if (node.schema.isEmpty())
+              plan.targetDatabase = dst;
+            else
+              plan.targetSchema = dst;
+            plan.includeSchema = true;
+            plan.includeData = modeCombo->currentData().toBool();
+            const auto checked = quesail::validateDatabaseCopyPlan(plan);
+            if (!checked.error.isEmpty()) {
+              showError(QStringLiteral("无法拷贝数据库"), checked.error);
+              return;
+            }
+            dialog.accept();
+          });
+          connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+          if (dialog.exec() != QDialog::Accepted)
+            return;
+          openDataTransfer();
+          if (auto *pane = qobject_cast<DataTransferPane *>(tabs_->currentWidget())) {
+            pane->setSourceSelection(id, srcScope);
+            pane->setTargetSelection(targetConn->currentData().toString(), targetScope->text().trimmed());
+          }
+        });
+      });
+      added->setObjectName(QStringLiteral("contextCopyDatabase"));
+      break;
+    }
     case A::DumpDatabaseSql: {
       if (quesail::isRedisFamily(driver)) {
         added=menu.addAction("导出逻辑库",this,[this,id,node] {
@@ -1318,6 +1396,56 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
         action->setEnabled(!writes || !readOnly);
       };
+      if (node.kind == "kafkaTopics" || !partition) {
+        auto *createAct = addIconAction(*commands, Icon::Add, QStringLiteral("新建 Topic"), this, [this, id, node] {
+          quesail::ui::Dialog dialog(this);
+          dialog.setObjectName(QStringLiteral("createKafkaTopicDialog"));
+          dialog.setWindowTitle(QStringLiteral("新建 Kafka Topic"));
+          dialog.resize(420, 220);
+          auto *layout = new QVBoxLayout(&dialog);
+          auto *form = new QFormLayout;
+          auto *nameInput = new quesail::ui::TextInput(&dialog);
+          nameInput->setObjectName(QStringLiteral("kafkaTopicNameInput"));
+          nameInput->setPlaceholderText(QStringLiteral("例如 orders.events"));
+          form->addRow(QStringLiteral("Topic 名称"), nameInput);
+          auto *partInput = new quesail::ui::NumberInput(&dialog);
+          partInput->setObjectName(QStringLiteral("kafkaTopicPartitionsInput"));
+          partInput->setRange(1, 10000);
+          partInput->setValue(3);
+          form->addRow(QStringLiteral("分区数"), partInput);
+          auto *repInput = new quesail::ui::NumberInput(&dialog);
+          repInput->setObjectName(QStringLiteral("kafkaTopicReplicationInput"));
+          repInput->setRange(1, 100);
+          repInput->setValue(1);
+          form->addRow(QStringLiteral("副本因子"), repInput);
+          layout->addLayout(form);
+          auto *buttons = new quesail::ui::FormButtons(&dialog);
+          buttons->setStandardButtons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+          layout->addWidget(buttons);
+          connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+          connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+          if (dialog.exec() != QDialog::Accepted)
+            return;
+          const QString topicName = nameInput->text().trimmed();
+          if (topicName.isEmpty())
+            return;
+          const QJsonObject cmd{
+              {QStringLiteral("operation"), QStringLiteral("create_topic")},
+              {QStringLiteral("topic"), topicName},
+              {QStringLiteral("partitions"), partInput->value()},
+              {QStringLiteral("replication_factor"), repInput->value()},
+              {QStringLiteral("confirm"), topicName},
+          };
+          newQuery(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Indented)), id, node.database);
+        });
+        createAct->setEnabled(!readOnly);
+        if (node.kind == "kafkaTopics") {
+          added = commands->menuAction();
+          added->setObjectName("contextKafkaCommands");
+          break;
+        }
+        commands->addSeparator();
+      }
       if (partition) {
         draft(Icon::Search,"按位点预览",{{"operation","preview"},{"partition",number},{"offset","earliest"}},false);
         draft(Icon::Search,"按消息键筛选",{{"operation","preview"},{"partition",number},{"offset","earliest"},

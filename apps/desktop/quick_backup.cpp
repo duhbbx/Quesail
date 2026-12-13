@@ -585,7 +585,8 @@ void MainWindow::showQuickBackup() {
     auto* connection = new quesail::ui::Select;
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite || quesail::usesStandardMySqlDialect(p.driver) || usesPostgresBackup(p.driver))
+        if (p.driver == DatabaseKind::SQLite || quesail::usesStandardMySqlDialect(p.driver) ||
+            usesPostgresBackup(p.driver) || p.driver == DatabaseKind::Oracle)
             connection->addItem(quesail::ui::connectionListIcon(p.driver),
                                 p.name + " · " + quesail::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
@@ -619,15 +620,23 @@ void MainWindow::showQuickBackup() {
             return p.id == connection->currentData().toString();
         });
         const auto kind = profile != profiles_.cend() ? profile->driver : DatabaseKind::Unknown;
-        database->setEnabled(usesPostgresBackup(kind) || quesail::usesStandardMySqlDialect(kind));
+        const bool oracle = kind == DatabaseKind::Oracle;
+        database->setEnabled(usesPostgresBackup(kind) || quesail::usesStandardMySqlDialect(kind) || oracle);
+        if (auto* lbl = qobject_cast<QLabel*>(form->labelForField(database)))
+            lbl->setText(oracle ? QStringLiteral("Schema（用户）") : QStringLiteral("数据库"));
+        const QString oracleDefaultSchema = profile != profiles_.cend()
+            ? (!context.schema.isEmpty() ? context.schema : profile->user.toUpper())
+            : QString{};
         database->setText(profile == profiles_.cend() || kind == DatabaseKind::SQLite ? QString{} :
+                          oracle ? (profile->id == id && !context.schema.isEmpty() ? context.schema : oracleDefaultSchema) :
                           profile->id == id && !context.database.isEmpty() ? context.database : profile->database);
         backup->setEnabled(kind != DatabaseKind::Unknown && quickBackup_.isEmpty());
         restore->setEnabled((kind == DatabaseKind::SQLite || usesPostgresBackup(kind)) && quickBackup_.isEmpty());
         description->setText(usesPostgresBackup(kind) ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
+            : oracle ? "一致性导出指定 Oracle Schema 的对象定义与表数据为 SQL 文件。"
             : quesail::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
-            : "请选择 SQLite、MySQL 或 PostgreSQL 连接。");
+            : "请选择 SQLite、MySQL、PostgreSQL 或 Oracle 连接。");
     };
     connect(connection, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, update);
     update();
@@ -639,6 +648,32 @@ void MainWindow::showQuickBackup() {
         return p.id == connection->currentData().toString();
     });
     if (selected == profiles_.end()) return;
+    if (selected->driver == DatabaseKind::Oracle) {
+        auto profile = *selected;
+        const QString targetSchema = database->text().trimmed();
+        if (targetSchema.isEmpty() || targetSchema.contains(QChar::Null)) {
+            showError("请选择 Schema", "请填写要备份的 Oracle Schema（用户）。");
+            return;
+        }
+        if (profile.http.enabled) {
+            showError("连接不支持此备份工具", "Oracle 备份需要可直连或 SSH 访问的会话。");
+            return;
+        }
+        const auto file = quesail::ui::chooseExportFile(
+            this, "保存 Oracle 备份", quesail::ui::exportContext(profile, {}, targetSchema),
+            "Oracle 备份", "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
+        if (file.isEmpty()) return;
+        if (!promptPassword(*selected)) return;
+        profile.password = selected->password;
+        quesail::CatalogNode scope;
+        scope.kind = QStringLiteral("schema");
+        scope.schema = targetSchema;
+        scope.name = scope.object = targetSchema;
+        startBackupOperation([profile, scope, file](const quesail::TaskContext& task) {
+            return quesail::exportOracleSchemaSql(profile, scope, file, task, true);
+        }, QStringLiteral("备份 Oracle Schema"), file, false, profile.id + "/" + targetSchema, true);
+        return;
+    }
     if (selected->driver != DatabaseKind::SQLite) {
         auto profile = *selected;
         profile.database = database->text().trimmed();
@@ -780,8 +815,12 @@ void MainWindow::runScheduledBackup(bool now) {
     const auto source = state["source"].toString();
     const auto directory = state["directory"].toString();
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
-    if (profile == profiles_.cend() || profile->driver != DatabaseKind::SQLite ||
-        profile->database != source || !QFileInfo(directory).isDir()) {
+    const bool validSqlite = profile != profiles_.cend() && profile->driver == DatabaseKind::SQLite &&
+        profile->database == source;
+    const QString oracleSchema = state["oracleSchema"].toString().trimmed();
+    const bool validOracle = profile != profiles_.cend() && profile->driver == DatabaseKind::Oracle &&
+        !oracleSchema.isEmpty();
+    if ((!validSqlite && !validOracle) || !QFileInfo(directory).isDir()) {
         auto disabled = state;
         disabled["enabled"] = false;
         disabled["lastResult"] = "连接或备份目录已变化。请重新选择目标。";
@@ -789,9 +828,41 @@ void MainWindow::runScheduledBackup(bool now) {
         status_->setText(disabled["lastResult"].toString());
         return;
     }
-    const auto scope = quesail::ui::exportContext(*profile);
     const auto timestamp = current.toLocalTime();
     const QDir output(directory);
+    if (validOracle) {
+        auto oracleProfile = *profile;
+        if (!oracleProfile.oracle.externalAuthentication &&
+            oracleProfile.credentialSource != quesail::CredentialSource::Passwordless &&
+            oracleProfile.password.isEmpty()) {
+            if (now) {
+                auto mutableProfile = oracleProfile;
+                if (!promptPassword(mutableProfile))
+                    return;
+                oracleProfile = std::move(mutableProfile);
+            } else {
+                auto updated = state;
+                updated["lastFinished"] = current.toString(Qt::ISODate);
+                updated["lastResult"] = "Oracle 定时备份需要可用的免密配置或已保存密码。";
+                saveQuickBackupSchedule(updated);
+                return;
+            }
+        }
+        const auto scopeCtx = quesail::ui::exportContext(oracleProfile, {}, oracleSchema);
+        auto name = quesail::ui::exportStem(scopeCtx, "自动备份", timestamp) + ".sql";
+        for (int copy = 2; output.exists(name); ++copy)
+            name = quesail::ui::exportStem(scopeCtx, QString("自动备份-%1").arg(copy), timestamp) + ".sql";
+        const auto file = output.filePath(name);
+        quesail::CatalogNode scope;
+        scope.kind = QStringLiteral("schema");
+        scope.schema = oracleSchema;
+        scope.name = scope.object = oracleSchema;
+        startBackupOperation([oracleProfile, scope, file](const quesail::TaskContext& task) {
+            return quesail::exportOracleSchemaSql(oracleProfile, scope, file, task, true);
+        }, QStringLiteral("定时备份 Oracle"), file, true, oracleProfile.id + "/" + oracleSchema, true);
+        return;
+    }
+    const auto scope = quesail::ui::exportContext(*profile);
     auto name = quesail::ui::exportStem(scope, "自动备份", timestamp) + ".sqlite";
     for (int copy = 2; output.exists(name); ++copy)
         name = quesail::ui::exportStem(scope, QString("自动备份-%1").arg(copy), timestamp) + ".sqlite";
@@ -804,22 +875,39 @@ void MainWindow::showQuickAutomation() {
     quesail::ui::Dialog dialog(this);
     dialog.setObjectName("quickAutomationDialog");
     dialog.setWindowTitle("自动运行");
-    dialog.resize(570, 280);
+    dialog.resize(570, 300);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* headline = new QLabel("SQLite 定时备份");
+    auto* headline = new QLabel("数据库定时备份");
     headline->setObjectName("sectionTitle");
     layout->addWidget(headline);
     auto* form = new QFormLayout;
     auto* connection = new quesail::ui::Select;
     connection->setObjectName("automationConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite) {
+        if (p.driver == DatabaseKind::SQLite || p.driver == DatabaseKind::Oracle) {
             connection->addItem(quesail::ui::connectionListIcon(p.driver), p.name, p.id);
             connection->setItemData(connection->count() - 1, p.database, Qt::UserRole + 1);
+            connection->setItemData(connection->count() - 1, int(p.driver), Qt::UserRole + 2);
+            connection->setItemData(connection->count() - 1, p.user.toUpper(), Qt::UserRole + 3);
         }
     if (const auto index = connection->findData(quickBackupSchedule_["connection"].toString()); index >= 0)
         connection->setCurrentIndex(index);
-    form->addRow("SQLite 连接", connection);
+    form->addRow("数据库连接", connection);
+    auto* oracleSchema = new quesail::ui::TextInput;
+    oracleSchema->setObjectName("automationOracleSchema");
+    oracleSchema->setPlaceholderText("例如 HR");
+    oracleSchema->setText(quickBackupSchedule_["oracleSchema"].toString());
+    form->addRow("Schema（Oracle）", oracleSchema);
+    const auto updateSchemaVisibility = [&] {
+        const bool isOracle = connection->currentData(Qt::UserRole + 2).toInt() == int(DatabaseKind::Oracle);
+        oracleSchema->setVisible(isOracle);
+        if (auto* lbl = qobject_cast<QLabel*>(form->labelForField(oracleSchema)))
+            lbl->setVisible(isOracle);
+        if (isOracle && oracleSchema->text().trimmed().isEmpty())
+            oracleSchema->setText(connection->currentData(Qt::UserRole + 3).toString());
+    };
+    connect(connection, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, updateSchemaVisibility);
+    updateSchemaVisibility();
     auto* folderRow = new QHBoxLayout;
     auto* folder = new quesail::ui::TextInput;
     folder->setObjectName("automationBackupFolder");
@@ -853,12 +941,16 @@ void MainWindow::showQuickAutomation() {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     const auto save = [&](bool now) {
         const auto output = QFileInfo(folder->text()).canonicalFilePath();
-        if (connection->currentIndex() < 0 || output.isEmpty() || !QFileInfo(output).isDir()) {
-            quesail::ui::MessageDialog::warning(&dialog, "备份配置未保存", "请选择 SQLite 连接和现有的备份目录。"); return;
+        const bool isOracle = connection->currentData(Qt::UserRole + 2).toInt() == int(DatabaseKind::Oracle);
+        const QString schemaName = oracleSchema->text().trimmed();
+        if (connection->currentIndex() < 0 || output.isEmpty() || !QFileInfo(output).isDir() ||
+            (isOracle && schemaName.isEmpty())) {
+            quesail::ui::MessageDialog::warning(&dialog, "备份配置未保存", "请选择有效的数据库连接、Schema 和现有备份目录。"); return;
         }
         auto state = quickBackupSchedule_;
         state["connection"] = connection->currentData().toString();
         state["source"] = connection->currentData(Qt::UserRole + 1).toString();
+        state["oracleSchema"] = schemaName;
         state["directory"] = output;
         state["interval"] = interval->value();
         state["enabled"] = enabled->isChecked();

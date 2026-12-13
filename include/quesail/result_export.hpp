@@ -24,4 +24,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult&, ResultExpor
                             DatabaseKind, const QString& tableName, const TaskContext&,
                             const QString& schema = {}, bool identityInsert = false, const QString& database = {},
                             const ExportOptions& options = {});
+QByteArray readBoundedClobChunks(
+    quint64 totalChars, int maxBytes, bool *truncated,
+    const std::function<QByteArray(quint64 charOffset, quint64 charCount)> &readChunk);
 }

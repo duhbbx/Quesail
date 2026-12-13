@@ -12,11 +12,13 @@
 #include "quesail/vector_service.hpp"
 #include <algorithm>
 #include "message_dialog.hpp"
+#include <QActionGroup>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QRunnable>
@@ -215,6 +217,48 @@ void QueryPane::connectControls() {
     }
     if (pinResultButton_)
         connect(pinResultButton_, &QToolButton::clicked, this, &QueryPane::pinCurrentResult);
+    if (mongoViewTable_ && mongoViewDocument_ && mongoViewJson_) {
+        connect(mongoViewTable_, &QToolButton::clicked, this, [this] { applyMongoViewMode(QStringLiteral("table")); });
+        connect(mongoViewDocument_, &QToolButton::clicked, this, [this] { applyMongoViewMode(QStringLiteral("document")); });
+        connect(mongoViewJson_, &QToolButton::clicked, this, [this] { applyMongoViewMode(QStringLiteral("json")); });
+    }
+    if (mongoJsonCopyAll_ && mongoJsonView_) {
+        connect(mongoJsonCopyAll_, &QToolButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(mongoJsonView_->toPlainText());
+        });
+    }
+    if (mongoJsonFormatBtn_) {
+        auto *fmtMenu = new QMenu(mongoJsonFormatBtn_);
+        fmtMenu->setObjectName(QStringLiteral("mongoJsonFormatDropdown"));
+        auto *fmtGroup = new QActionGroup(fmtMenu);
+        fmtGroup->setExclusive(true);
+        const struct {
+            quesail::MongoJsonFormat fmt;
+            const char *label;
+        } formatChoices[] = {
+            {quesail::MongoJsonFormat::RelaxedIndented, "Relaxed Extended JSON（格式化）"},
+            {quesail::MongoJsonFormat::RelaxedCompact, "Relaxed Extended JSON（紧凑）"},
+            {quesail::MongoJsonFormat::CanonicalIndented, "Canonical Extended JSON"},
+            {quesail::MongoJsonFormat::ShellStyle, "Mongo Shell 风格"},
+            {quesail::MongoJsonFormat::Ndjson, "NDJSON（每行一条文档）"},
+        };
+        QSettings settings;
+        const int savedFmt = qBound(0, settings.value(QStringLiteral("queryPane/mongoJsonFormat"), 0).toInt(), 4);
+        mongoJsonFormat_ = static_cast<quesail::MongoJsonFormat>(savedFmt);
+        for (const auto &item : formatChoices) {
+            auto *act = fmtMenu->addAction(QString::fromUtf8(item.label), this, [this, f = item.fmt] {
+                mongoJsonFormat_ = f;
+                QSettings s;
+                s.setValue(QStringLiteral("queryPane/mongoJsonFormat"), int(f));
+                refreshMongoJsonView();
+            });
+            act->setCheckable(true);
+            act->setChecked(item.fmt == mongoJsonFormat_);
+            fmtGroup->addAction(act);
+        }
+        mongoJsonFormatBtn_->setMenu(fmtMenu);
+    }
+    updateMongoViewControls();
     connect(resultSource_, &QToolButton::clicked, this, [this] {
         if (dataSource_ && resultSource_->isEnabled()) {
             const auto target = *dataSource_;
@@ -368,7 +412,100 @@ void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
     if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
+    updateMongoViewControls();
     updateSqlActions();
+}
+
+void QueryPane::updateMongoViewControls() {
+    const quesail::DatabaseKind effectiveKind =
+        statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
+    const bool isMongo = quesail::isMongoFamily(effectiveKind) &&
+                         kind != quesail::WorkspaceTabKind::Definition;
+    if (mongoViewSwitchBar_)
+        mongoViewSwitchBar_->setVisible(isMongo);
+    if (!isMongo) {
+        if (mongoJsonPanel_)
+            mongoJsonPanel_->hide();
+        if (resultTabs)
+            resultTabs->show();
+        return;
+    }
+    QSettings settings;
+    const QString saved = settings.value(QStringLiteral("queryPane/mongoViewMode"), QStringLiteral("document")).toString();
+    const QString normalized = (saved == QLatin1String("table") ||
+                                saved == QLatin1String("document") ||
+                                saved == QLatin1String("json"))
+        ? saved
+        : QStringLiteral("document");
+    applyMongoViewMode(normalized);
+}
+
+void QueryPane::applyMongoViewMode(const QString &mode) {
+    const QString effective = (mode == QLatin1String("table") ||
+                               mode == QLatin1String("document") ||
+                               mode == QLatin1String("json"))
+        ? mode
+        : QStringLiteral("document");
+    QSettings settings;
+    settings.setValue(QStringLiteral("queryPane/mongoViewMode"), effective);
+    if (mongoViewTable_) mongoViewTable_->setChecked(effective == QLatin1String("table"));
+    if (mongoViewDocument_) mongoViewDocument_->setChecked(effective == QLatin1String("document"));
+    if (mongoViewJson_) mongoViewJson_->setChecked(effective == QLatin1String("json"));
+
+    const quesail::DatabaseKind effectiveKind =
+        statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
+    const bool isMongo = quesail::isMongoFamily(effectiveKind) &&
+                         kind != quesail::WorkspaceTabKind::Definition;
+    const bool jsonActive = isMongo && effective == QLatin1String("json");
+    if (mongoJsonPanel_)
+        mongoJsonPanel_->setVisible(jsonActive);
+    if (resultTabs)
+        resultTabs->setVisible(!jsonActive);
+    if (table) {
+        if (effective == QLatin1String("document")) {
+            table->setWordWrap(true);
+            table->resizeRowsToContents();
+        } else if (effective == QLatin1String("table")) {
+            table->setWordWrap(false);
+        }
+    }
+    if (jsonActive)
+        refreshMongoJsonView();
+}
+
+void QueryPane::refreshMongoJsonView() {
+    if (!mongoJsonView_ || !mongoJsonStatus_)
+        return;
+    if (executing) {
+        mongoJsonStatus_->setText(QStringLiteral("正在加载文档"));
+        mongoJsonView_->setPlainText(QStringLiteral("// 正在查询 MongoDB 文档…"));
+        if (mongoJsonCopyAll_)
+            mongoJsonCopyAll_->setEnabled(false);
+        return;
+    }
+    if (!lastQueryError_.isEmpty()) {
+        mongoJsonStatus_->setText(QStringLiteral("查询失败"));
+        mongoJsonView_->setPlainText(lastQueryError_);
+        if (mongoJsonCopyAll_)
+            mongoJsonCopyAll_->setEnabled(false);
+        return;
+    }
+    const quesail::QueryResult displayed = model ? model->displayedResult() : quesail::QueryResult{};
+    if (displayed.rows.isEmpty()) {
+        mongoJsonStatus_->setText(QStringLiteral("当前页暂无文档"));
+        mongoJsonView_->setPlainText(QStringLiteral("[]"));
+        if (mongoJsonCopyAll_)
+            mongoJsonCopyAll_->setEnabled(true);
+        return;
+    }
+    bool truncated = false;
+    const QString formatted = quesail::formatMongoResultJson(displayed, mongoJsonFormat_, 4 * 1024 * 1024, &truncated);
+    mongoJsonView_->setPlainText(formatted);
+    mongoJsonStatus_->setText(QStringLiteral("当前页共 %1 条文档%2")
+        .arg(displayed.rows.size())
+        .arg(truncated ? QStringLiteral("（超出 4 MiB 上限已截断）") : QString{}));
+    if (mongoJsonCopyAll_)
+        mongoJsonCopyAll_->setEnabled(true);
 }
 
 void QueryPane::updateEnvironmentBadge(quesail::ConnectionEnvironment env) {
@@ -1386,6 +1523,9 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         resultTabs->setCurrentWidget(planView);
     showReturnedDefinition(outcome);
     updateResultTabBar();
+    lastQueryError_ = outcome.result.cancelled ? QStringLiteral("查询已停止") : outcome.result.error;
+    updateMongoViewControls();
+    refreshMongoJsonView();
 }
 
 void QueryPane::updateResultTabBar() {
@@ -1584,7 +1724,10 @@ void QueryPane::stepResultSearchMatch(int delta) {
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {
     executing = true;
     executedStatements_.clear();
+    lastQueryError_.clear();
     updateResultColumnActions();
+    if (mongoJsonPanel_ && mongoJsonPanel_->isVisible())
+        refreshMongoJsonView();
     if (action != quesail::TransactionAction::None)
         return;
     if (!analyzeOnly) {

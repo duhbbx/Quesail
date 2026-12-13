@@ -1074,4 +1074,83 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
     return res;
 }
 
+std::optional<QualifiedPathPrefix> extractQualifiedCompletionPrefix(
+    const QString &sql, int utf16CursorOffset, sql::Dialect dialect) {
+    const int clampedCursor = qBound(0, utf16CursorOffset, sql.size());
+    const QString beforeCursor = sql.left(clampedCursor);
+    const QVector<MappedToken> tokens = lexAllTokens(beforeCursor, dialect, 262144);
+    if (tokens.isEmpty())
+        return std::nullopt;
+
+    const auto cleanIdent = [](const MappedToken &tok) {
+        return unquoteIdentifier(tok.raw);
+    };
+
+    QualifiedPathPrefix out;
+    int pos = tokens.size() - 1;
+    // If cursor is immediately inside a trailing word (no trailing whitespace after it), treat as partial.
+    if (tokens[pos].end16 == clampedCursor && isIdentToken(tokens[pos]) &&
+        pos >= 1 && tokens[pos - 1].kind == sql::TokenKind::Symbol &&
+        tokens[pos - 1].raw == QLatin1String(".")) {
+        out.partial = cleanIdent(tokens[pos]);
+        out.replacementStart = tokens[pos].start16;
+        --pos;
+    } else if (tokens[pos].kind == sql::TokenKind::Symbol && tokens[pos].raw == QLatin1String(".")) {
+        out.partial.clear();
+        out.replacementStart = clampedCursor;
+    } else {
+        return std::nullopt;
+    }
+
+    QStringList reversedQualifiers;
+    while (pos >= 1 && tokens[pos].kind == sql::TokenKind::Symbol &&
+           tokens[pos].raw == QLatin1String(".") && isIdentToken(tokens[pos - 1])) {
+        reversedQualifiers << cleanIdent(tokens[pos - 1]);
+        pos -= 2;
+        if (reversedQualifiers.size() >= 4)
+            break;
+    }
+    if (reversedQualifiers.isEmpty())
+        return std::nullopt;
+    std::reverse(reversedQualifiers.begin(), reversedQualifiers.end());
+    out.qualifiers = std::move(reversedQualifiers);
+
+    if (pos >= 0 && tokens[pos].kind == sql::TokenKind::Word) {
+        const QString &kw = tokens[pos].upper;
+        out.afterTableKeyword =
+            (kw == QLatin1String("FROM") || kw == QLatin1String("JOIN") ||
+             kw == QLatin1String("INTO") || kw == QLatin1String("UPDATE") ||
+             kw == QLatin1String("TABLE"));
+    }
+    return out;
+}
+
+bool sqlContainsOracleHierarchicalClause(const QString &sql) {
+    if (sql.trimmed().isEmpty())
+        return false;
+    const QByteArray utf8 = sql.toUtf8();
+    const auto lexed = sql::lex(std::string_view(utf8.constData(), std::size_t(utf8.size())), sql::Dialect::Oracle);
+    QString prevUpper;
+    for (const auto &tok : lexed.tokens) {
+        if (tok.kind == sql::TokenKind::Comment)
+            continue;
+        if (tok.kind != sql::TokenKind::Word) {
+            prevUpper.clear();
+            continue;
+        }
+        const QString upper = QString::fromUtf8(utf8.constData() + tok.begin,
+                                                qsizetype(tok.end - tok.begin)).toUpper();
+        if ((prevUpper == QLatin1String("CONNECT") && upper == QLatin1String("BY")) ||
+            (prevUpper == QLatin1String("START") && upper == QLatin1String("WITH"))) {
+            return true;
+        }
+        prevUpper = upper;
+    }
+    return false;
+}
+
+bool shouldBypassOracleRownumWrapper(DatabaseKind kind, const QString &sql) {
+    return usesOracleSql(kind) && sqlContainsOracleHierarchicalClause(sql);
+}
+
 } // namespace quesail

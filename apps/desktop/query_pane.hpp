@@ -12,12 +12,14 @@
 #include "estimated_plan_view.hpp"
 #include "chart_view_widget.hpp"
 #include "cell_inspector_drawer.hpp"
+#include "quesail/document_commands.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/pii_masking.hpp"
 #include "export_paths.hpp"
 #include <QCryptographicHash>
 #include <QApplication>
 #include <QClipboard>
+#include <QFontDatabase>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -70,6 +72,17 @@ class QueryPane : public WorkspacePane {
     QVector<quesail::StatementExecutionProgress> executedStatements_;
     QVector<QWidget *> pinnedResultTabs_;
     QLabel *resultFilteredRows_;
+    QWidget *mongoViewSwitchBar_ = nullptr;
+    QToolButton *mongoViewTable_ = nullptr, *mongoViewDocument_ = nullptr, *mongoViewJson_ = nullptr;
+    QWidget *mongoJsonPanel_ = nullptr;
+    QToolButton *mongoJsonCopyAll_ = nullptr, *mongoJsonFormatBtn_ = nullptr;
+    QLabel *mongoJsonStatus_ = nullptr;
+    QPlainTextEdit *mongoJsonView_ = nullptr;
+    quesail::MongoJsonFormat mongoJsonFormat_ = quesail::MongoJsonFormat::RelaxedIndented;
+    QString lastQueryError_;
+    void updateMongoViewControls();
+    void applyMongoViewMode(const QString &mode);
+    void refreshMongoJsonView();
     QLabel *selectionSummary_ = nullptr;
     QLabel *envBadge_ = nullptr;
     QSplitter *resultBodySplitter_ = nullptr;
@@ -325,6 +338,22 @@ public:
         resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
         headerLayout->addWidget(resultColumns_);
         headerLayout->addWidget(resultColumnJump_);
+        mongoViewSwitchBar_ = new QWidget(resultHeader);
+        mongoViewSwitchBar_->setObjectName("mongoViewSwitchBar");
+        auto* mongoSwitchLayout = new QHBoxLayout(mongoViewSwitchBar_);
+        mongoSwitchLayout->setContentsMargins(0, 0, 0, 0);
+        mongoSwitchLayout->setSpacing(2);
+        mongoViewTable_ = button("表格视图", "mongoViewTable", Icon::Tables);
+        mongoViewDocument_ = button("文档视图", "mongoViewDocument", Icon::Document);
+        mongoViewJson_ = button("JSON 视图", "mongoViewJson", Icon::Outline);
+        for (auto* mv : {mongoViewTable_, mongoViewDocument_, mongoViewJson_}) {
+            mv->setCheckable(true);
+            mv->setAutoExclusive(true);
+            mongoSwitchLayout->addWidget(mv);
+        }
+        mongoViewTable_->setChecked(true);
+        mongoViewSwitchBar_->hide();
+        headerLayout->addWidget(mongoViewSwitchBar_);
         resultInspectorToggle_ = button("行转列检视", "queryResultInspector", Icon::Columns);
         resultInspectorToggle_->setCheckable(true);
         resultInspectorToggle_->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
@@ -395,9 +424,37 @@ public:
             updateResultTabBar();
         }
         resultBodySplitter_->addWidget(resultTabs);
+        mongoJsonPanel_ = new QWidget(resultBodySplitter_);
+        mongoJsonPanel_->setObjectName("mongoJsonPanel");
+        auto* mongoPanelLayout = new QVBoxLayout(mongoJsonPanel_);
+        mongoPanelLayout->setContentsMargins(0, 0, 0, 0);
+        mongoPanelLayout->setSpacing(0);
+        auto* mongoToolbar = new QWidget(mongoJsonPanel_);
+        mongoToolbar->setObjectName("mongoJsonToolbar");
+        auto* mongoToolbarLayout = new QHBoxLayout(mongoToolbar);
+        quesail::ui::compactToolbarRow(mongoToolbarLayout, 6, 4);
+        mongoJsonStatus_ = new QLabel(QStringLiteral("当前页暂无文档"), mongoToolbar);
+        mongoJsonStatus_->setObjectName("mongoJsonStatus");
+        mongoToolbarLayout->addWidget(mongoJsonStatus_);
+        mongoToolbarLayout->addStretch();
+        mongoJsonCopyAll_ = button("复制全部 JSON", "mongoJsonCopyAll", Icon::Copy);
+        mongoJsonFormatBtn_ = button("JSON 格式", "mongoJsonFormatMenu", Icon::Settings);
+        mongoJsonFormatBtn_->setPopupMode(QToolButton::InstantPopup);
+        mongoToolbarLayout->addWidget(mongoJsonFormatBtn_);
+        mongoToolbarLayout->addWidget(mongoJsonCopyAll_);
+        mongoPanelLayout->addWidget(mongoToolbar);
+        mongoJsonView_ = new QPlainTextEdit(mongoJsonPanel_);
+        mongoJsonView_->setObjectName("mongoJsonView");
+        mongoJsonView_->setReadOnly(true);
+        mongoJsonView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        mongoJsonView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        mongoPanelLayout->addWidget(mongoJsonView_, 1);
+        mongoJsonPanel_->hide();
+        resultBodySplitter_->addWidget(mongoJsonPanel_);
         resultBodySplitter_->addWidget(inspectorDrawer_);
         resultBodySplitter_->setStretchFactor(0, 1);
-        resultBodySplitter_->setStretchFactor(1, 0);
+        resultBodySplitter_->setStretchFactor(1, 1);
+        resultBodySplitter_->setStretchFactor(2, 0);
         resultLayout->addWidget(resultBodySplitter_);
         results->setMinimumHeight(180); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
         connectControls();

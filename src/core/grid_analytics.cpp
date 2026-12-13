@@ -408,8 +408,11 @@ QString formatValueSqlLiteral(const QVariant &value, DatabaseKind dialect) {
         return QString::number(value.toLongLong());
     if (type == QMetaType::Double || type == QMetaType::Float) {
         const double d = value.toDouble();
-        if (std::isfinite(d))
+        if (std::isfinite(d)) {
+            if (dialect == DatabaseKind::ClickHouse && type == QMetaType::Float)
+                return QStringLiteral("toFloat32(%1)").arg(QString::number(value.toFloat(), 'g', 9));
             return QString::number(d, 'g', 17);
+        }
         return formatStringSqlLiteral(value.toString(), dialect);
     }
     if (type == QMetaType::QByteArray) {

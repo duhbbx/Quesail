@@ -5,6 +5,15 @@
 #include "quesail/catalog.hpp"
 #include "quesail/spark_catalog.hpp"
 namespace quesail {
+QString postgresSchemaSearchPathSql(DatabaseKind driver, const QString& schema) {
+    // HighGo Oracle mode can change the case of an ordinary quoted name.
+    const auto identifierKind = driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : driver;
+    // Never append ", pg_catalog" after the selected schema: PostgreSQL/Greenplum search
+    // pg_catalog implicitly first, whereas placing it after the user schema allows user objects
+    // such as dev.date to shadow built-in types like DATE during ::DATE casts.
+    return QStringLiteral("SET search_path TO ") + quoteIdentifier(schema, identifierKind);
+}
+
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
     if (isGenericJdbc(profile.driver)) {
@@ -49,15 +58,13 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         if (found.cancelled || token->load()) throw std::runtime_error("Schema 切换已停止");
         if (!found.error.isEmpty()) throw std::runtime_error(found.error.toStdString());
         if (found.rows.size()!=1) throw std::runtime_error("Schema 不存在或不可见");
-        sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
+        sql=postgresSchemaSearchPathSql(profile.driver,schema);
     } else if(usesNativePostgres(profile.driver)){
         auto checked=db.executeBound("SELECT 1 FROM pg_namespace WHERE nspname=$1 AND has_schema_privilege(oid,'USAGE')",{schema},{},token);
         if(!checked.error.isEmpty())throw std::runtime_error(checked.error.toStdString());
         if(checked.cancelled || token->load())throw std::runtime_error("Schema 切换已停止");
         if(checked.rows.isEmpty())throw std::runtime_error("Schema 不存在或没有 USAGE 权限");
-        // HighGo Oracle mode can change the case of an ordinary quoted name.
-        const auto identifierKind = profile.driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : profile.driver;
-        sql="SET search_path TO "+quoteIdentifier(schema,identifierKind);
+        sql=postgresSchemaSearchPathSql(profile.driver,schema);
     }else if(profile.driver==DatabaseKind::DuckDb) {
         const auto database = db.execute("SELECT current_database()", {}, token);
         if(!database.error.isEmpty())throw std::runtime_error(database.error.toStdString());
@@ -102,7 +109,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
         // OSCAR maintenance DDL resolves DBMS_JOB through the current search path.
         if (schema!="PUBLIC") sql+=", \"PUBLIC\"";
-    }else if(usesPostgresCompatibleSql(profile.driver) || profile.driver==DatabaseKind::Redshift)sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
+    }else if(usesPostgresCompatibleSql(profile.driver) || profile.driver==DatabaseKind::Redshift)sql=postgresSchemaSearchPathSql(profile.driver,schema);
     else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng || profile.driver==DatabaseKind::SunDb || profile.driver==DatabaseKind::XuguDb)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);
     else throw std::runtime_error("此数据库不支持独立的会话 Schema 切换");

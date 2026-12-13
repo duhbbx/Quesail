@@ -508,7 +508,7 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
             fail("物化视图定义、索引或权限已变化，请重新读取。");
         apply("SET LOCAL ROLE " + ident(owner,driver));
         apply("DROP MATERIALIZED VIEW " + name + " RESTRICT");
-        if (generic) apply("SET LOCAL search_path = " + ident(node.schema) + ", pg_catalog");
+        if (generic) apply("SET LOCAL search_path = pg_catalog, " + ident(node.schema));
         apply(statement);
         if (generic) apply("SET LOCAL search_path = pg_catalog");
         auto newNode = node;

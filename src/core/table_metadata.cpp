@@ -73,15 +73,35 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
 QString paren(const QString& source,int ordinal=0,K kind=K::SQLite){auto ts=tokens(source,kind);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
 QStringList commaParts(const QString& source,K driver=K::SQLite){auto ts=tokens(source,driver);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
 void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(ddl,k);int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
-            if (supportsIndexTablespace(k) && k != K::Oracle && tail.startsWith("TABLESPACE ", Qt::CaseInsensitive)) {
-                const auto storage = tokens(tail, k);
-                if (storage.size() >= 2 && unquote(storage[1].text) == o.tablespace)
-                    tail = slice(tail, storage[1].end, tail.toUtf8().size()).trimmed();
-            }
-            if (usesGaussCatalog(k)) {
-                static const QRegularExpression defaultStorage("^(?:TABLESPACE\\s+(?:pg_default|\"pg_default\"))(?:\\s+|$)",
-                                                               QRegularExpression::CaseInsensitiveOption);
-                tail.remove(defaultStorage);
+            for (;;) {
+                const auto parts = tokens(tail, k);
+                if (parts.isEmpty() || parts.front().kind != sql::TokenKind::Word)
+                    break;
+                const QString head = parts.front().text.toUpper();
+                if ((head == QLatin1String("INCLUDE") || head == QLatin1String("WITH")) &&
+                    parts.size() >= 2 && parts[1].text == QLatin1String("(")) {
+                    int pDepth = 0, closeIdx = -1;
+                    for (int pi = 1; pi < parts.size(); ++pi) {
+                        if (parts[pi].text == QLatin1String("(")) ++pDepth;
+                        else if (parts[pi].text == QLatin1String(")") && --pDepth == 0) {
+                            closeIdx = pi;
+                            break;
+                        }
+                    }
+                    if (closeIdx > 1) {
+                        tail = slice(tail, parts[closeIdx].end, tail.toUtf8().size()).trimmed();
+                        continue;
+                    }
+                }
+                if (head == QLatin1String("TABLESPACE") && parts.size() >= 2) {
+                    const QString spaceName = unquote(parts[1].text);
+                    if (spaceName == o.tablespace || spaceName.compare(QStringLiteral("pg_default"), Qt::CaseInsensitive) == 0 ||
+                        o.tablespace.isEmpty()) {
+                        tail = slice(tail, parts[1].end, tail.toUtf8().size()).trimmed();
+                        continue;
+                    }
+                }
+                break;
             }
             if(tail.startsWith("WHERE ",Qt::CaseInsensitive))o.predicate=tail.mid(6).trimmed();else if(!tail.isEmpty())return;break;}}}if(start>=0 && end>=start){o.expression=slice(ddl,start,end);o.sql.clear();}}
 void readPolarDbXDistributedIndexes(const QString& ddl, TableDefinition& definition) {
@@ -849,7 +869,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         }
         const auto indexTablespaces = supportsIndexTablespace(k);
         r=q("SELECT c.relname,"+function("indexdef")+"(i.indexrelid),i.indisunique::int,"
-            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid" +
+            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid,COALESCE("+function("expr")+"(i.indpred,i.indrelid),'')" +
             QString(indexTablespaces ? ",COALESCE(s.spcname,''),c.relkind" : "") +
             " FROM "+catalog("index")+" i JOIN "+classes+
             " c ON c.oid=i.indexrelid LEFT JOIN "+descriptions+" d ON d.objoid=c.oid AND "
@@ -863,10 +883,12 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             object.unique=row[2].toBool();
             object.comment=row[3].toString();
             if (indexTablespaces) {
-                object.tablespace = row[6].toString();
-                object.tablespaceMovable = row[7].toString() == "i";
+                object.tablespace = row[7].toString();
+                object.tablespaceMovable = row[8].toString() == "i";
             }
             parseIndex(object,row[1].toString(),k);
+            if (object.predicate.isEmpty() && !row[6].toString().trimmed().isEmpty())
+                object.predicate = row[6].toString().trimmed();
             if (row[1].toString().isEmpty() || !row[4].toBool())
                 object.protectedReason="索引定义不可见或索引无效，请使用 SQL 修改";
             if (k==K::CockroachDb && !object.sql.isEmpty())
@@ -1045,5 +1067,9 @@ QString oracleIndexMetadataSql(const QString& ownerLiteral, const QString& table
                "WHERE c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME AND c.CONSTRAINT_TYPE IN ('P','U')) "
                "ORDER BY i.INDEX_NAME")
         .arg(visibilityExpr, ownerLiteral, tableLiteral);
+}
+
+void parseIndexDefinition(TableObject& object, const QString& ddl, DatabaseKind kind) {
+    parseIndex(object, ddl, kind);
 }
 }

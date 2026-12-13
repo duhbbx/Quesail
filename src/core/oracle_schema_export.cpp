@@ -180,7 +180,7 @@ qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QStri
     for (;;) {
         if (task.cancel->load()) fail("操作已停止");
         const auto result = db.executeBound(sql, {offset + 1, offset + pageSize},
-            {pageSize, 16 * 1024 * 1024, 1024 * 1024}, task.cancel);
+            {pageSize, 16 * 1024 * 1024, 4 * 1024 * 1024}, task.cancel);
         if (result.cancelled || task.cancel->load()) fail("操作已停止");
         if (!result.error.isEmpty()) fail(result.error);
         if (result.cellTruncated) fail("表 " + target + " 的字段超过完整导出上限。");
@@ -340,5 +340,37 @@ QString exportOracleSchemaSql(const ConnectionProfile& profile, const CatalogNod
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QStringList buildOracleExpdpArguments(const QString& schema,
+                                      const QString& directoryObject,
+                                      const QString& dumpFile,
+                                      const QString& logFile,
+                                      int parallel,
+                                      bool compressAll,
+                                      const QString& flashbackTime) {
+    const auto safeToken = [](const QString& s, const QString& label) -> QString {
+        const QString trimmed = s.trimmed();
+        if (trimmed.isEmpty() || trimmed.contains(QChar(0)) || trimmed.contains('\r') ||
+            trimmed.contains('\n') || trimmed.contains('='))
+            fail(label + QStringLiteral(" 参数无效。"));
+        return trimmed;
+    };
+    QStringList args;
+    args << QStringLiteral("SCHEMAS=") + safeToken(schema, QStringLiteral("Oracle Schema"));
+    args << QStringLiteral("DIRECTORY=") + safeToken(directoryObject, QStringLiteral("DIRECTORY"));
+    args << QStringLiteral("DUMPFILE=") + safeToken(dumpFile, QStringLiteral("DUMPFILE"));
+    if (!logFile.trimmed().isEmpty())
+        args << QStringLiteral("LOGFILE=") + safeToken(logFile, QStringLiteral("LOGFILE"));
+    if (compressAll)
+        args << QStringLiteral("COMPRESSION=ALL");
+    const int clampedParallel = qBound(1, parallel, 32);
+    if (clampedParallel > 1)
+        args << QStringLiteral("PARALLEL=%1").arg(clampedParallel);
+    if (!flashbackTime.trimmed().isEmpty()) {
+        const QString fb = safeToken(flashbackTime, QStringLiteral("FLASHBACK_TIME"));
+        args << QStringLiteral("FLASHBACK_TIME=") + fb;
+    }
+    return args;
 }
 }

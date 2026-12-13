@@ -41,7 +41,32 @@ namespace {
 [[noreturn]] void fail(const QString& message){throw std::runtime_error(message.toStdString());}
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
 QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesPostgresResultValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
-    if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(quesail::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+    if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(quesail::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";
+    if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>3500){
+        QStringList clobParts;
+        int pos=0;
+        const int n=s.size();
+        while(pos<n){
+            int chunkEnd=pos;
+            int chunkBytes=0;
+            while(chunkEnd<n){
+                const QChar ch=s.at(chunkEnd);
+                const bool isSurrogate=ch.isHighSurrogate() && chunkEnd+1<n && s.at(chunkEnd+1).isLowSurrogate();
+                const int stepChars=isSurrogate?2:1;
+                const int utf8Bytes=isSurrogate?4:(ch.unicode()<0x80?1:(ch.unicode()<0x800?2:3));
+                const int literalBytes=utf8Bytes+(ch==QLatin1Char('\'')?1:0);
+                if(chunkEnd>pos && chunkBytes+literalBytes>3500)break;
+                chunkBytes+=literalBytes;
+                chunkEnd+=stepChars;
+            }
+            QString part=s.mid(pos,chunkEnd-pos);
+            part.replace(QLatin1Char('\''),QStringLiteral("''"));
+            clobParts.append(QStringLiteral("TO_CLOB('%1')").arg(part));
+            pos=chunkEnd;
+        }
+        return clobParts.join(QStringLiteral(" || "));
+    }
+    if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
 QString informixInsertValue(const QVariant& value, const QString& columnType) {
     if (!value.isValid() || value.isNull()) return "NULL";
     TableColumn column;
@@ -997,5 +1022,62 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
     outcome.detail = QString("已导出 %1 行").arg(result.rows.size());
     outcome.artifacts << path;
     return outcome;
+}
+
+QByteArray readBoundedClobChunks(
+    quint64 totalChars, int maxBytes, bool *truncated,
+    const std::function<QByteArray(quint64 charOffset, quint64 charCount)> &readChunk) {
+    if (truncated)
+        *truncated = false;
+    if (maxBytes <= 0 || totalChars == 0 || !readChunk) {
+        if (truncated && totalChars > 0)
+            *truncated = true;
+        return {};
+    }
+
+    QByteArray out;
+    out.reserve(int(qMin<quint64>(totalChars * 2, quint64(maxBytes))));
+    quint64 consumedChars = 0;
+
+    while (consumedChars < totalChars) {
+        const int remainingBytes = maxBytes - out.size();
+        if (remainingBytes <= 0) {
+            if (truncated)
+                *truncated = true;
+            break;
+        }
+        const quint64 remainingChars = totalChars - consumedChars;
+        const quint64 requestChars = qMin<quint64>(
+            remainingChars,
+            qMax<quint64>(1, qMin<quint64>(32768, quint64(remainingBytes))));
+        const QByteArray chunk = readChunk(consumedChars + 1, requestChars);
+        if (chunk.isEmpty())
+            break;
+
+        if (out.size() + chunk.size() > maxBytes) {
+            int keep = maxBytes - out.size();
+            while (keep > 0 && (static_cast<unsigned char>(chunk.at(keep)) & 0xC0) == 0x80)
+                --keep;
+            if (keep > 0)
+                out.append(chunk.constData(), keep);
+            if (truncated)
+                *truncated = true;
+            break;
+        }
+
+        out.append(chunk);
+        quint64 charsInChunk = 0;
+        for (int i = 0; i < chunk.size(); ++i) {
+            if ((static_cast<unsigned char>(chunk.at(i)) & 0xC0) != 0x80)
+                ++charsInChunk;
+        }
+        if (charsInChunk == 0)
+            charsInChunk = quint64(chunk.size());
+        consumedChars += charsInChunk;
+    }
+
+    if (consumedChars < totalChars && out.size() >= maxBytes && truncated)
+        *truncated = true;
+    return out;
 }
 }

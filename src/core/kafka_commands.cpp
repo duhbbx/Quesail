@@ -49,19 +49,42 @@ KafkaCommand parseKafkaCommand(const ConnectionProfile& profile, const QString& 
     const auto request=json.object();
     const auto operation=request.value("operation").toString();
     static const auto operations=QMap<QString,O>{{"status",O::Status},{"topics",O::Topics},{"partitions",O::Partitions},
-        {"groups",O::Groups},{"lag",O::Lag},{"preview",O::Preview},{"subscribe",O::Subscribe},{"publish",O::Publish}};
+        {"groups",O::Groups},{"lag",O::Lag},{"preview",O::Preview},{"subscribe",O::Subscribe},{"publish",O::Publish},
+        {"create_topic",O::CreateTopic}};
     const auto value=operations.constFind(operation);
-    if (value==operations.cend()) fail("Kafka 查询支持 status、topics、partitions、groups、lag、preview、subscribe 和 publish。");
+    if (value==operations.cend()) fail("Kafka 查询支持 status、topics、partitions、groups、lag、preview、subscribe、publish 和 create_topic。");
     KafkaCommand out;
     out.operation=*value;
     if (out.operation!=O::Publish && script.size()>8192) fail("Kafka 查询超过长度上限。");
     QStringList allowed{"operation"};
     if (out.operation==O::Partitions || out.operation==O::Preview || out.operation==O::Subscribe ||
-        out.operation==O::Publish) {
+        out.operation==O::Publish || out.operation==O::CreateTopic) {
         static const QRegularExpression valid(R"(\A[a-zA-Z0-9_.-]{1,249}\z)");
         allowed<<"topic";
         out.topic=request.value("topic").toString();
         if (out.topic=="." || out.topic==".." || !valid.match(out.topic).hasMatch()) fail("Kafka Topic 名称无效。");
+    }
+    if (out.operation==O::CreateTopic) {
+        if (profile.readOnly) fail("此 Kafka 连接处于只读模式。");
+        allowed<<"partitions"<<"replication_factor"<<"configs"<<"confirm";
+        if (request.value("confirm").toString()!=out.topic) fail("请核对并在 confirm 中输入完整 Topic 名称。");
+        if (request.contains("partitions"))
+            out.partitions=integer(request.value("partitions"),"partitions",1,10000);
+        if (request.contains("replication_factor")) {
+            const int rf=integer(request.value("replication_factor"),"replication_factor",-1,100);
+            if (rf==0) fail("replication_factor 不能为 0（请使用 -1 或 1..100）。");
+            out.replicationFactor=rf;
+        }
+        if (request.contains("configs")) {
+            if (!request.value("configs").isObject()) fail("configs 必须是 JSON 对象。");
+            const auto cfgObj=request.value("configs").toObject();
+            if (cfgObj.size()>64) fail("configs 参数数量超过上限。");
+            for (auto it=cfgObj.constBegin(); it!=cfgObj.constEnd(); ++it) {
+                if (it.key().isEmpty() || it.key().size()>256 || !it.value().isString() || it.value().toString().size()>1024)
+                    fail("configs 中的键值必须是有效字符串。");
+                out.configs.insert(it.key(),it.value().toString());
+            }
+        }
     }
     if (out.operation==O::Lag) {
         allowed<<"group";

@@ -15,6 +15,7 @@
 #include "quesail/source_design.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include <QSaveFile>
 #include "quesail/tdengine.hpp"
 #include "quesail/iotdb.hpp"
@@ -1363,7 +1364,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                             if (records > 0) {
                                 matches += records; matched << "数据";
                                 preview = (target.driver == K::SQLServer ? "SELECT TOP (100) *" : "SELECT *")+from;
-                                if (usesOracleSql(target.driver) || usesSchemaOnlyJdbc(target.driver))
+                                if ((usesOracleSql(target.driver) || usesSchemaOnlyJdbc(target.driver)) &&
+                                    !shouldBypassOracleRownumWrapper(target.driver, preview))
                                     preview = "SELECT * FROM ("+preview+") WHERE ROWNUM <= 100";
                                 else if (target.driver == K::Db2) preview += " FETCH FIRST 100 ROWS ONLY";
                                 else if (target.driver != K::SQLServer) preview += " LIMIT 100";

@@ -351,6 +351,131 @@ void CompletionTask::run() {
           result.items = std::move(merged);
         }
       }
+      if ((kind == quesail::DatabaseKind::StarRocks || kind == quesail::DatabaseKind::Doris ||
+           quesail::isTrinoFamily(kind)) &&
+          hasMetadata) {
+        const auto qPrefix = quesail::extractQualifiedCompletionPrefix(
+            text, cursor, quesail::scriptDialect(kind, versions));
+        if (qPrefix && qPrefix->afterTableKeyword && !qPrefix->qualifiers.isEmpty()) {
+          QVector<quesail::MetadataSnapshotPtr> snapshots;
+          if (metadata)
+            snapshots << metadata;
+          for (const auto &rel : related)
+            if (rel)
+              snapshots << rel;
+          const int endPos = cursor;
+          const int beginPos = qPrefix->replacementStart;
+          const QString partial = qPrefix->partial;
+          QSet<QString> seenFed;
+          for (const auto &existing : result.items)
+            seenFed.insert(existing.label.toLower());
+          QVector<EditorCompletionItem> fedItems;
+
+          if (qPrefix->qualifiers.size() == 1) {
+            const QString cat = qPrefix->qualifiers.first();
+            const QString catDot = cat + QLatin1Char('.');
+            for (const auto &snap : snapshots) {
+              if (!snap)
+                continue;
+              QString candidateDb;
+              if (snap->database.startsWith(catDot, Qt::CaseInsensitive))
+                candidateDb = snap->database.mid(catDot.size());
+              else if (snap->database.compare(cat, Qt::CaseInsensitive) == 0 && !snap->schema.isEmpty())
+                candidateDb = snap->schema;
+              if (!candidateDb.isEmpty() &&
+                  (partial.isEmpty() || candidateDb.startsWith(partial, Qt::CaseInsensitive)) &&
+                  !seenFed.contains(candidateDb.toLower())) {
+                seenFed.insert(candidateDb.toLower());
+                EditorCompletionItem item;
+                item.label = candidateDb;
+                item.insertText = candidateDb;
+                item.detail = cat + QStringLiteral(" 数据库");
+                item.kind = QStringLiteral("schema");
+                item.begin = beginPos;
+                item.end = endPos;
+                item.cursor = item.insertText.size();
+                fedItems.push_back(std::move(item));
+              }
+              for (const auto &obj : snap->objects) {
+                QString dbName;
+                if (obj.database.startsWith(catDot, Qt::CaseInsensitive))
+                  dbName = obj.database.mid(catDot.size());
+                else if (obj.database.compare(cat, Qt::CaseInsensitive) == 0 && !obj.schema.isEmpty())
+                  dbName = obj.schema;
+                if (!dbName.isEmpty() &&
+                    (partial.isEmpty() || dbName.startsWith(partial, Qt::CaseInsensitive)) &&
+                    !seenFed.contains(dbName.toLower())) {
+                  seenFed.insert(dbName.toLower());
+                  EditorCompletionItem item;
+                  item.label = dbName;
+                  item.insertText = dbName;
+                  item.detail = cat + QStringLiteral(" 数据库");
+                  item.kind = QStringLiteral("schema");
+                  item.begin = beginPos;
+                  item.end = endPos;
+                  item.cursor = item.insertText.size();
+                  fedItems.push_back(std::move(item));
+                }
+              }
+            }
+          } else {
+            const QString cat = qPrefix->qualifiers.at(qPrefix->qualifiers.size() - 2);
+            const QString db = qPrefix->qualifiers.back();
+            const QString compoundDb = cat + QLatin1Char('.') + db;
+            for (const auto &snap : snapshots) {
+              if (!snap)
+                continue;
+              const bool snapMatchesScope =
+                  snap->database.compare(compoundDb, Qt::CaseInsensitive) == 0 ||
+                  (snap->database.compare(cat, Qt::CaseInsensitive) == 0 &&
+                   snap->schema.compare(db, Qt::CaseInsensitive) == 0) ||
+                  snap->database.compare(db, Qt::CaseInsensitive) == 0;
+              for (const auto &obj : snap->objects) {
+                if (obj.kind != QLatin1String("table") &&
+                    obj.kind != QLatin1String("view") &&
+                    obj.kind != QLatin1String("materializedView"))
+                  continue;
+                const bool objMatches = snapMatchesScope ||
+                    obj.database.compare(compoundDb, Qt::CaseInsensitive) == 0 ||
+                    (obj.database.compare(cat, Qt::CaseInsensitive) == 0 &&
+                     obj.schema.compare(db, Qt::CaseInsensitive) == 0) ||
+                    obj.schema.compare(db, Qt::CaseInsensitive) == 0;
+                if (!objMatches || obj.name.isEmpty())
+                  continue;
+                if (!partial.isEmpty() && !obj.name.startsWith(partial, Qt::CaseInsensitive))
+                  continue;
+                const QString k = obj.name.toLower();
+                if (seenFed.contains(k))
+                  continue;
+                seenFed.insert(k);
+                EditorCompletionItem item;
+                item.label = obj.name;
+                item.insertText = obj.name;
+                item.detail = compoundDb + QStringLiteral(" · ") + obj.kind;
+                item.comment = obj.comments.trimmed();
+                item.kind = obj.kind;
+                item.begin = beginPos;
+                item.end = endPos;
+                item.cursor = item.insertText.size();
+                fedItems.push_back(std::move(item));
+                if (fedItems.size() >= int(options.maxItems))
+                  break;
+              }
+              if (fedItems.size() >= int(options.maxItems))
+                break;
+            }
+          }
+          if (!fedItems.isEmpty()) {
+            QVector<EditorCompletionItem> merged = std::move(fedItems);
+            for (auto &orig : result.items) {
+              if (merged.size() >= int(options.maxItems))
+                break;
+              merged.push_back(std::move(orig));
+            }
+            result.items = std::move(merged);
+          }
+        }
+      }
     }
     if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList) {
       using K = quesail::DatabaseKind;

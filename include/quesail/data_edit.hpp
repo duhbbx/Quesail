@@ -57,6 +57,9 @@ struct DataCommitResult {
 bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
 QString bindDataColumn(QVector<QVariant>&, const QVariant&, DatabaseKind, const TableColumn&);
+QString clickHouseTypedFilterExpression(const QString& columnType,
+                                        const QString& placeholderSql,
+                                        const QString& typePlaceholderSql);
 TableDefinition readCqlDataSchema(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 DataCommitResult appendCqlRows(Database&, const ConnectionProfile&, const TableDefinition&,
                                const QVector<DataRowChange>&, const Cancellation&);

@@ -91,5 +91,6 @@ QString applyDamengVarcharUnitPreference(const QString &columnType, const QStrin
 bool isValidOracleRowId(const QString &rowId);
 QString oracleIndexMetadataSql(const QString &ownerLiteral, const QString &tableLiteral,
                                bool includeVisibility = true);
+void parseIndexDefinition(TableObject &object, const QString &ddl, DatabaseKind kind);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

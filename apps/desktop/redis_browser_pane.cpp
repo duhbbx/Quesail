@@ -725,7 +725,10 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
                  cursor_ == "0" ? QStringLiteral(" · 扫描完成") : QStringLiteral(" · 可以继续扫描")) +
                 (oversized_ ? QStringLiteral(" · 已跳过超出长度限制的键") : QString{}));
             updateControls();
-            if (result.rows.isEmpty() && cursor_ != "0" && !limited_ && ++emptyPages_ < 4) readPage();
+            if (!result.rows.isEmpty())
+                emptyPages_ = 0;
+            else if (cursor_ != "0" && !limited_ && ++emptyPages_ < quesail::redisScanMaxEmptyPages(scanOptions_))
+                readPage();
         }
         updateControls();
     });

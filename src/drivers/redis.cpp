@@ -751,84 +751,96 @@ public:
             !std::all_of(cursor.cbegin(), cursor.cend(), [](char ch) { return ch >= '0' && ch <= '9'; }))
             fail("Redis 扫描游标无效");
 
-        QVector<QByteArray> arguments{"SCAN", cursor, "COUNT", "64"};
-        if (!request.pattern.isEmpty()) arguments << "MATCH" << request.pattern;
         const bool cluster = profile_.redis.mode == RedisMode::Cluster;
-        auto &wire = cluster ? node(masters_.at(shard)) : *primary_;
         const bool searchValues = request.scope != RedisScanRequest::Scope::Key && !request.valueContains.isEmpty();
         const bool inspectKeys = request.includeMetadata || request.persistentOnly || !request.type.isEmpty() || searchValues;
-        QVector<QVector<QByteArray>> commands{arguments};
-        if (request.includeMetadata) commands << QVector<QByteArray>{"DBSIZE"};
-        const auto initial = wire.pipeline(commands);
-        const auto &reply = initial.front();
-        if (initial.size() > 1 && !cluster && initial[1]->type == REDIS_REPLY_INTEGER)
-            result.redisKeyCount = initial[1]->integer;
-        if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
-        if (cancel->load()) { result.cancelled = true; return result; }
-        if (reply->type != REDIS_REPLY_ARRAY || reply->elements != 2 ||
-            reply->element[0]->type != REDIS_REPLY_STRING || reply->element[1]->type != REDIS_REPLY_ARRAY)
-            fail("Redis SCAN 返回了意外的结果");
+        const bool filtered = !request.pattern.isEmpty() || !request.type.isEmpty() || request.persistentOnly || searchValues;
+        const QByteArray countHint = QByteArray::number(redisScanCountHint(request));
+        const int targetMatches = qBound(1, limits.maxRows, 100);
+        const int maxRounds = filtered ? 64 : 1;
 
-        const auto& keys = *reply->element[1];
-        constexpr size_t batch = 32;
-        for (size_t offset = 0; offset < keys.elements; offset += batch) {
+        for (int round = 0; round < maxRounds; ++round) {
+            QVector<QByteArray> arguments{"SCAN", cursor, "COUNT", countHint};
+            if (!request.pattern.isEmpty()) arguments << "MATCH" << request.pattern;
+            auto &wire = cluster ? node(masters_.at(shard)) : *primary_;
+            QVector<QVector<QByteArray>> commands{arguments};
+            if (round == 0 && request.includeMetadata) commands << QVector<QByteArray>{"DBSIZE"};
+            const auto initial = wire.pipeline(commands);
+            const auto &reply = initial.front();
+            if (initial.size() > 1 && !cluster && initial[1]->type == REDIS_REPLY_INTEGER)
+                result.redisKeyCount = initial[1]->integer;
+            if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
             if (cancel->load()) { result.cancelled = true; return result; }
-            QVector<QByteArray> names;
-            commands.clear();
-            for (size_t index = offset; index < qMin(keys.elements, offset + batch); ++index) {
-                const auto &item = *keys.element[index];
-                if (item.type != REDIS_REPLY_STRING) fail("Redis SCAN 返回了非字符串键");
-                if (item.len > size_t(qMax(0, limits.maxCellBytes))) {
-                    result.cellTruncated = true;
-                    continue;
-                }
-                names << replyBytes(item);
-                if (inspectKeys) {
-                    const auto &key = names.last();
-                    commands << QVector<QByteArray>{"TYPE", key} << QVector<QByteArray>{"PTTL", key};
-                    if (searchValues) commands << QVector<QByteArray>{"GETRANGE", key, "0", "4095"};
-                }
-            }
-            const auto details = wire.pipeline(commands);
-            for (qsizetype index = 0; index < names.size(); ++index) {
-                const auto &key = names[index];
-                QVector<QVariant> fields{key};
-                if (inspectKeys) {
-                    const size_t base = size_t(index) * (searchValues ? 3 : 2);
-                    const auto &typeReply = *details[base];
-                    const auto &ttlReply = *details[base + 1];
-                    const bool hasType = typeReply.type == REDIS_REPLY_STATUS || typeReply.type == REDIS_REPLY_STRING;
-                    const auto type = hasType ? replyBytes(typeReply) : QByteArray{};
-                    const auto ttl = ttlReply.type == REDIS_REPLY_INTEGER ? QVariant(qlonglong(ttlReply.integer)) : QVariant{};
-                    if (type == "none" || (ttl.isValid() && ttl.toLongLong() == -2) ||
-                        (!request.type.isEmpty() && type != request.type) ||
-                        (request.persistentOnly && (!ttl.isValid() || ttl.toLongLong() != -1)))
+            if (reply->type != REDIS_REPLY_ARRAY || reply->elements != 2 ||
+                reply->element[0]->type != REDIS_REPLY_STRING || reply->element[1]->type != REDIS_REPLY_ARRAY)
+                fail("Redis SCAN 返回了意外的结果");
+
+            const auto& keys = *reply->element[1];
+            constexpr size_t batch = 32;
+            for (size_t offset = 0; offset < keys.elements; offset += batch) {
+                if (cancel->load()) { result.cancelled = true; return result; }
+                QVector<QByteArray> names;
+                commands.clear();
+                for (size_t index = offset; index < qMin(keys.elements, offset + batch); ++index) {
+                    const auto &item = *keys.element[index];
+                    if (item.type != REDIS_REPLY_STRING) fail("Redis SCAN 返回了非字符串键");
+                    if (item.len > size_t(qMax(0, limits.maxCellBytes))) {
+                        result.cellTruncated = true;
                         continue;
-                    if (searchValues) {
-                        const auto &value = *details[base + 2];
-                        const bool keyMatches = request.scope == RedisScanRequest::Scope::KeyOrValue &&
-                                                key.contains(request.valueContains);
-                        if (!keyMatches && (value.type != REDIS_REPLY_STRING ||
-                                            !replyBytes(value).contains(request.valueContains)))
-                            continue;
                     }
-                    fields << QString::fromLatin1(type) << ttl;
+                    names << replyBytes(item);
+                    if (inspectKeys) {
+                        const auto &key = names.last();
+                        commands << QVector<QByteArray>{"TYPE", key} << QVector<QByteArray>{"PTTL", key};
+                        if (searchValues) commands << QVector<QByteArray>{"GETRANGE", key, "0", "4095"};
+                    }
                 }
-                const auto cost = qint64(key.size()) * 3 + 128;
-                if (result.rows.size() >= limits.maxRows || cost > limits.maxBytes - result.cachedBytes)
-                    fail("单次扫描结果超过浏览预算，请缩小匹配范围");
-                result.rows << std::move(fields);
-                result.cachedBytes += cost;
+                const auto details = wire.pipeline(commands);
+                for (qsizetype index = 0; index < names.size(); ++index) {
+                    const auto &key = names[index];
+                    QVector<QVariant> fields{key};
+                    if (inspectKeys) {
+                        const size_t base = size_t(index) * (searchValues ? 3 : 2);
+                        const auto &typeReply = *details[base];
+                        const auto &ttlReply = *details[base + 1];
+                        const bool hasType = typeReply.type == REDIS_REPLY_STATUS || typeReply.type == REDIS_REPLY_STRING;
+                        const auto type = hasType ? replyBytes(typeReply) : QByteArray{};
+                        const auto ttl = ttlReply.type == REDIS_REPLY_INTEGER ? QVariant(qlonglong(ttlReply.integer)) : QVariant{};
+                        if (type == "none" || (ttl.isValid() && ttl.toLongLong() == -2) ||
+                            (!request.type.isEmpty() && type != request.type) ||
+                            (request.persistentOnly && (!ttl.isValid() || ttl.toLongLong() != -1)))
+                            continue;
+                        if (searchValues) {
+                            const auto &value = *details[base + 2];
+                            const bool keyMatches = request.scope == RedisScanRequest::Scope::KeyOrValue &&
+                                                    key.contains(request.valueContains);
+                            if (!keyMatches && (value.type != REDIS_REPLY_STRING ||
+                                                !replyBytes(value).contains(request.valueContains)))
+                                continue;
+                        }
+                        fields << QString::fromLatin1(type) << ttl;
+                    }
+                    const auto cost = qint64(key.size()) * 3 + 128;
+                    if (result.rows.size() >= limits.maxRows || cost > limits.maxBytes - result.cachedBytes)
+                        fail("单次扫描结果超过浏览预算，请缩小匹配范围");
+                    result.rows << std::move(fields);
+                    result.cachedBytes += cost;
+                }
             }
+            auto next = replyBytes(*reply->element[0]);
+            if (next == "0" && cluster && shard + 1 < masters_.size()) {
+                ++shard;
+                cursor = "0";
+            } else if (next == "0") {
+                result.redisNextCursor = next;
+                return result;
+            } else {
+                cursor = next;
+            }
+            if (!filtered || result.rows.size() >= targetMatches)
+                break;
         }
-        auto next = replyBytes(*reply->element[0]);
-        if (next == "0" && profile_.redis.mode == RedisMode::Cluster && shard + 1 < masters_.size())
-            ++shard;
-        else if (next == "0") {
-            result.redisNextCursor = next;
-            return result;
-        }
-        result.redisNextCursor = identity.isEmpty() ? next : identity + '/' + QByteArray::number(shard) + '/' + next;
+        result.redisNextCursor = identity.isEmpty() ? cursor : identity + '/' + QByteArray::number(shard) + '/' + cursor;
         return result;
     }
 

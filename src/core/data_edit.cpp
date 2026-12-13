@@ -21,6 +21,7 @@
 #include "quesail/bigquery.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/data_edit.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/cql_values.hpp"
 #include "quesail/cql_views.hpp"
 #include "quesail/transwarp_catalog.hpp"
@@ -144,7 +145,7 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
     if (k == K::ClickHouse) {
         // ClickHouse accepts a constant type name as a separate argument.
         const auto type = bind(args, column.type, k);
-        return "CAST(" + marker + ", " + type + ")";
+        return clickHouseTypedFilterExpression(column.type, marker, type);
     }
     if (isTrinoFamily(k)) {
         if (!trinoScalarType(column.type))
@@ -2848,18 +2849,22 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
             sql += QString(" FETCH NEXT %1 ROWS ONLY").arg(request.pageSize + 1);
         } else if(usesOracleSql(k) || k==K::Dameng){
-            const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
-            if (offset) {
-                QString alias = "__QUESAIL_PAGE_ROW";
-                while (columns.contains(quoteIdentifier(alias, k)))
-                    alias += "_";
-                alias = quoteIdentifier(alias, k);
-                const auto lower = bind(args, offset, k);
-                sql = "SELECT * FROM (SELECT q.*, ROWNUM " + alias + " FROM (" + sql +
-                    ") q WHERE ROWNUM <= " + upper + ") WHERE " + alias + " > " + lower + " ORDER BY " + alias;
-                oracleOffset = true;
+            if (!out.keyset && request.offset == 0 && shouldBypassOracleRownumWrapper(k, sql)) {
+                // Leave CONNECT BY queries unwrapped so Oracle 11g cursor pagination avoids ROWNUM materialization.
+            } else {
+                const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
+                if (offset) {
+                    QString alias = "__QUESAIL_PAGE_ROW";
+                    while (columns.contains(quoteIdentifier(alias, k)))
+                        alias += "_";
+                    alias = quoteIdentifier(alias, k);
+                    const auto lower = bind(args, offset, k);
+                    sql = "SELECT * FROM (SELECT q.*, ROWNUM " + alias + " FROM (" + sql +
+                        ") q WHERE ROWNUM <= " + upper + ") WHERE " + alias + " > " + lower + " ORDER BY " + alias;
+                    oracleOffset = true;
+                }
+                else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
             }
-            else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
         } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || isStreamingSql(k) || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
@@ -3672,5 +3677,30 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         out.commitUnknown=committing && !out.rolledBack;out.inserted=out.updated=out.deleted=0;
     }
     return out;
+}
+
+QString clickHouseTypedFilterExpression(const QString& columnType,
+                                        const QString& placeholderSql,
+                                        const QString& typePlaceholderSql) {
+    QString base = columnType.trimmed();
+    bool nullable = false;
+    while (base.startsWith(QStringLiteral("Nullable("), Qt::CaseInsensitive) ||
+           base.startsWith(QStringLiteral("LowCardinality("), Qt::CaseInsensitive)) {
+        if (base.startsWith(QStringLiteral("Nullable("), Qt::CaseInsensitive)) {
+            nullable = true;
+            base = base.mid(9);
+        } else {
+            base = base.mid(15);
+        }
+        if (base.endsWith(QLatin1Char(')')))
+            base.chop(1);
+        base = base.trimmed();
+    }
+    if (base.compare(QStringLiteral("Float32"), Qt::CaseInsensitive) == 0) {
+        return nullable
+            ? QStringLiteral("CAST(toFloat32OrNull(%1), %2)").arg(placeholderSql, typePlaceholderSql)
+            : QStringLiteral("toFloat32(%1)").arg(placeholderSql);
+    }
+    return QStringLiteral("CAST(%1, %2)").arg(placeholderSql, typePlaceholderSql);
 }
 }

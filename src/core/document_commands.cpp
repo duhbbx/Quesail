@@ -1,8 +1,11 @@
 #include "quesail/document_commands.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/types.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QVariant>
+#include <cmath>
 
 namespace quesail {
 namespace {
@@ -139,5 +142,149 @@ QString mongoCommandDraft(const QString& command, const QString& collection, con
         return QString("{\"dropIndexes\": %1, \"index\": %2}").arg(target, jsonValue(index));
     if (command == "drop") return QString("{\"drop\": %1}").arg(target);
     return {};
+}
+
+namespace {
+QString toShellExtendedJson(QString text) {
+    // Convert Relaxed/Canonical BSON Extended JSON wrappers to familiar shell notation.
+    static const QRegularExpression oidRe(R"re(\{\s*"\$oid"\s*:\s*"([^"]+)"\s*\})re");
+    text.replace(oidRe, QStringLiteral("ObjectId(\"\\1\")"));
+    static const QRegularExpression dateRe(R"re(\{\s*"\$date"\s*:\s*"([^"]+)"\s*\})re");
+    text.replace(dateRe, QStringLiteral("ISODate(\"\\1\")"));
+    static const QRegularExpression longRe(R"re(\{\s*"\$numberLong"\s*:\s*"([^"]+)"\s*\})re");
+    text.replace(longRe, QStringLiteral("NumberLong(\"\\1\")"));
+    static const QRegularExpression decimalRe(R"re(\{\s*"\$numberDecimal"\s*:\s*"([^"]+)"\s*\})re");
+    text.replace(decimalRe, QStringLiteral("NumberDecimal(\"\\1\")"));
+    return text;
+}
+
+QString relaxCanonicalValueText(const QJsonValue &val, bool canonical) {
+    if (canonical && val.isDouble()) {
+        const double d = val.toDouble();
+        if (std::floor(d) == d && d >= -9007199254740991.0 && d <= 9007199254740991.0)
+            return QStringLiteral("{\"$numberLong\":\"%1\"}").arg(static_cast<qint64>(d));
+    }
+    const QByteArray bytes = QJsonDocument(QJsonArray{val}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(bytes.mid(1, bytes.size() - 2));
+}
+
+QJsonValue normalizeForCanonical(const QJsonValue &value) {
+    if (value.isObject()) {
+        const QJsonObject obj = value.toObject();
+        QJsonObject out;
+        for (auto it = obj.begin(); it != obj.end(); ++it)
+            out.insert(it.key(), normalizeForCanonical(it.value()));
+        return out;
+    }
+    if (value.isArray()) {
+        const QJsonArray arr = value.toArray();
+        QJsonArray out;
+        for (const auto &item : arr)
+            out.append(normalizeForCanonical(item));
+        return out;
+    }
+    if (value.isDouble()) {
+        const double d = value.toDouble();
+        if (std::floor(d) == d) {
+            if (d >= -2147483648.0 && d <= 2147483647.0)
+                return QJsonObject{{QStringLiteral("$numberInt"), QString::number(static_cast<qint64>(d))}};
+            return QJsonObject{{QStringLiteral("$numberLong"), QString::number(static_cast<qint64>(d))}};
+        }
+        return QJsonObject{{QStringLiteral("$numberDouble"), QString::number(d, 'g', 17)}};
+    }
+    return value;
+}
+} // namespace
+
+QString formatMongoResultJson(const QueryResult &result,
+                              MongoJsonFormat format,
+                              int maxBytes,
+                              bool *truncated) {
+    if (truncated)
+        *truncated = false;
+    if (result.columns.isEmpty() || result.rows.isEmpty())
+        return QStringLiteral("[]");
+    const int byteCap = qMax(256, maxBytes);
+    QJsonArray docs;
+    for (const auto &row : result.rows) {
+        if (result.columns.size() == 1 && !row.isEmpty()) {
+            const QVariant &cell = row.first();
+            const QByteArray utf8 = cell.toString().toUtf8();
+            QJsonParseError err{};
+            const QJsonDocument parsed = QJsonDocument::fromJson(utf8, &err);
+            if (err.error == QJsonParseError::NoError) {
+                if (parsed.isObject()) {
+                    docs.append(format == MongoJsonFormat::CanonicalIndented
+                                    ? normalizeForCanonical(parsed.object()).toObject()
+                                    : parsed.object());
+                    continue;
+                }
+                if (parsed.isArray()) {
+                    docs.append(format == MongoJsonFormat::CanonicalIndented
+                                    ? normalizeForCanonical(parsed.array())
+                                    : QJsonValue(parsed.array()));
+                    continue;
+                }
+            }
+        }
+        QJsonObject obj;
+        for (int c = 0; c < result.columns.size() && c < row.size(); ++c) {
+            const QVariant &cell = row.at(c);
+            QJsonValue val;
+            if (!cell.isValid() || cell.isNull()) {
+                val = QJsonValue(QJsonValue::Null);
+            } else if (cell.userType() == QMetaType::QByteArray) {
+                val = QString::fromLatin1(cell.toByteArray().toBase64());
+            } else {
+                const QString s = cell.toString();
+                if ((s.startsWith(QLatin1Char('{')) || s.startsWith(QLatin1Char('[')))) {
+                    QJsonParseError err{};
+                    const QJsonDocument sub = QJsonDocument::fromJson(s.toUtf8(), &err);
+                    if (err.error == QJsonParseError::NoError && (sub.isObject() || sub.isArray()))
+                        val = sub.isObject() ? QJsonValue(sub.object()) : QJsonValue(sub.array());
+                    else
+                        val = QJsonValue::fromVariant(cell);
+                } else {
+                    val = QJsonValue::fromVariant(cell);
+                }
+            }
+            if (format == MongoJsonFormat::CanonicalIndented)
+                val = normalizeForCanonical(val);
+            obj.insert(result.columns.at(c), val);
+        }
+        docs.append(obj);
+    }
+
+    QString out;
+    if (format == MongoJsonFormat::Ndjson) {
+        QStringList lines;
+        lines.reserve(docs.size());
+        for (const auto &docVal : docs) {
+            if (docVal.isObject())
+                lines << QString::fromUtf8(QJsonDocument(docVal.toObject()).toJson(QJsonDocument::Compact));
+            else if (docVal.isArray())
+                lines << QString::fromUtf8(QJsonDocument(docVal.toArray()).toJson(QJsonDocument::Compact));
+            else
+                lines << relaxCanonicalValueText(docVal, false);
+        }
+        out = lines.join(QLatin1Char('\n'));
+    } else {
+        const auto jsonMode = (format == MongoJsonFormat::RelaxedCompact)
+            ? QJsonDocument::Compact : QJsonDocument::Indented;
+        out = QString::fromUtf8(QJsonDocument(docs).toJson(jsonMode)).trimmed();
+        if (format == MongoJsonFormat::ShellStyle)
+            out = toShellExtendedJson(std::move(out));
+    }
+
+    QByteArray outBytes = out.toUtf8();
+    if (outBytes.size() > byteCap) {
+        if (truncated)
+            *truncated = true;
+        int end = byteCap;
+        while (end > 0 && (static_cast<unsigned char>(outBytes.at(end)) & 0xC0) == 0x80)
+            --end;
+        out = QString::fromUtf8(outBytes.constData(), end) + QStringLiteral("\n... [JSON 预览已达上限]");
+    }
+    return out;
 }
 }

@@ -3,10 +3,18 @@
 #include <QStringList>
 namespace quesail {
 struct CatalogNode;
+struct QueryResult;
 struct DocumentCommand {
     QString name, error;
     QJsonObject options;
     int position = 0;
+};
+enum class MongoJsonFormat {
+    RelaxedIndented,
+    RelaxedCompact,
+    CanonicalIndented,
+    ShellStyle,
+    Ndjson
 };
 DocumentCommand parseDocumentCommand(const QString&);
 bool isSystemMongoDatabase(const QString& name);
@@ -19,4 +27,8 @@ CatalogNode mongoIndexNode(const CatalogNode& collection, const QJsonObject& def
 QString mongoCatalogCommand(const QString& command, const QString& collection = {});
 QString mongoCommandDraft(const QString& command, const QString& collection,
                           const QString& index = {}, const QJsonObject& indexOptions = {});
+QString formatMongoResultJson(const QueryResult& result,
+                              MongoJsonFormat format = MongoJsonFormat::RelaxedIndented,
+                              int maxBytes = 4 * 1024 * 1024,
+                              bool* truncated = nullptr);
 }

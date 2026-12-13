@@ -1782,4 +1782,45 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
     return report;
 }
 
+DatabaseCopyPlan validateDatabaseCopyPlan(const DatabaseCopyPlan &plan) {
+    DatabaseCopyPlan validated = plan;
+    validated.sourceProfileId = validated.sourceProfileId.trimmed();
+    validated.sourceDatabase = validated.sourceDatabase.trimmed();
+    validated.sourceSchema = validated.sourceSchema.trimmed();
+    validated.targetProfileId = validated.targetProfileId.trimmed();
+    validated.targetDatabase = validated.targetDatabase.trimmed();
+    validated.targetSchema = validated.targetSchema.trimmed();
+    validated.error.clear();
+
+    if (validated.sourceProfileId.isEmpty()) {
+        validated.error = QStringLiteral("请选择源连接。");
+        return validated;
+    }
+    if (validated.targetProfileId.isEmpty()) {
+        validated.error = QStringLiteral("请选择目标连接。");
+        return validated;
+    }
+    if (!validated.includeSchema && !validated.includeData) {
+        validated.error = QStringLiteral("请至少选择复制结构或复制数据中的一项。");
+        return validated;
+    }
+    const QString srcScope = validated.sourceSchema.isEmpty() ? validated.sourceDatabase : validated.sourceSchema;
+    const QString dstScope = validated.targetSchema.isEmpty() ? validated.targetDatabase : validated.targetSchema;
+    if (srcScope.isEmpty()) {
+        validated.error = QStringLiteral("请选择要拷贝的源数据库或 Schema。");
+        return validated;
+    }
+    if (dstScope.isEmpty()) {
+        validated.error = QStringLiteral("请填写目标数据库或 Schema 名称。");
+        return validated;
+    }
+    if (validated.sourceProfileId == validated.targetProfileId &&
+        validated.sourceDatabase.compare(validated.targetDatabase, Qt::CaseInsensitive) == 0 &&
+        validated.sourceSchema.compare(validated.targetSchema, Qt::CaseInsensitive) == 0) {
+        validated.error = QStringLiteral("源库与目标库相同，请指定不同的目标连接、数据库或 Schema。");
+        return validated;
+    }
+    return validated;
+}
+
 } // namespace quesail

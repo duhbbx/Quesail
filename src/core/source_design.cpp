@@ -1226,7 +1226,7 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
                 fail("视图定义已被修改，请重新读取。");
         }
         if (kind==K::PostgreSQL)
-            checked(*db,"SET LOCAL search_path = "+quoteIdentifier(node.schema,kind)+", pg_catalog",cancel);
+            checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,kind),cancel);
         submitted=true;
         checked(*db,statement,cancel);
         if (transactional) {
