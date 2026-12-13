@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -398,6 +399,9 @@ protected:
 };
 #ifdef Q_OS_MACOS
 bool showNativeContextMenu(QMenu *, QWidget *, const QPoint &);
+void syncNativeMouseButtons(QWidget *anchor = nullptr);
+void installNativeMouseSyncFilter(QCoreApplication *app);
+void injectNativeRightMouseDownForTest(QWidget *target, const QPoint &localPos);
 #endif
 inline QIcon objectIcon(const QString &kind, bool expandable = false) {
     using Icon = QuickActionIcon;
@@ -1136,7 +1140,7 @@ protected:
         // Some native/assisted input paths deliver a secondary mouse click
         // without a QContextMenuEvent. Use the same viewport coordinates on
         // every platform; consume the later native event to avoid two menus.
-        if (context && contextMenuPolicy() == Qt::CustomContextMenu) {
+        if (context && contextMenuPolicy() == Qt::CustomContextMenu && viewport()->rect().contains(event->pos())) {
             event->accept();
             const auto point = event->pos();
             QTimer::singleShot(0, this, [this, point] {
@@ -1237,7 +1241,7 @@ protected:
 #endif
             ;
         DeferredItemView<QTableView>::mouseReleaseEvent(event);
-        if (context && contextMenuPolicy() == Qt::CustomContextMenu) {
+        if (context && contextMenuPolicy() == Qt::CustomContextMenu && viewport()->rect().contains(event->pos())) {
             event->accept();
             const auto point = event->pos();
             QTimer::singleShot(0, this, [this, point] {

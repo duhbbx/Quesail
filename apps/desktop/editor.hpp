@@ -96,7 +96,12 @@ public:
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 
-    void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1);
+    void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1,
+                          int completionDelayMs=150, double lineSpacing=1.0);
+    void setCompletionTriggerDelayMs(int ms);
+    int completionTriggerDelayMs() const;
+    void setLineSpacingFactor(double factor);
+    double lineSpacingFactor() const { return lineSpacingFactor_; }
     quesail::DatabaseKind databaseKind() const { return diagnosticKind_; }
     void setSnippetCompletions(QVector<QPair<QString,QString>> items) { completionController_->setSnippets(std::move(items)); }
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
@@ -148,6 +153,8 @@ public:
     static bool shouldAutoTriggerCompletionOnSpace(const QString &inserted,
                                                    const QString &blockText,
                                                    int columnInBlock);
+    static bool shouldAcceptCompletionOnKey(int key, Qt::KeyboardModifiers modifiers,
+                                            bool acceptOnEnter = true);
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
 signals:
@@ -204,6 +211,7 @@ private:
     int indentWidth_=4;
     bool completionEnabled_=true;
     int completionPrefix_=1;
+    double lineSpacingFactor_ = 1.0;
     bool conversionEnabled_=false,optimizationEnabled_=false;
     SqlDiagnosticController* diagnosticController_;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;

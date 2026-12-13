@@ -20,6 +20,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -1332,6 +1333,7 @@ void DataComparePane::refreshSideBySideDiff() {
     const auto fields = buildRowSideBySideDiff(compareResult_, diffIdx, onlyChanged);
 
     sideBySideTable_->setUpdatesEnabled(false);
+    const auto restoreSideBySideUpdates = qScopeGuard([this] { sideBySideTable_->setUpdatesEnabled(true); });
     sideBySideTable_->setRowCount(fields.size());
 
     const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
@@ -1379,7 +1381,6 @@ void DataComparePane::refreshSideBySideDiff() {
             r, 3, makeItem(f.targetValue, f.changed, f.rowKind == quesail::DataRowDiffKind::OnlyInSource ? surfaceBg : rowBg,
                            f.rowKind == quesail::DataRowDiffKind::OnlyInSource ? QColor(p.textMuted) : rowFg));
     }
-    sideBySideTable_->setUpdatesEnabled(true);
 
     QStringList keyParts;
     for (int k = 0; k < compareResult_.keyColumns.size(); ++k) {

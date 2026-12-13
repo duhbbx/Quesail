@@ -77,6 +77,15 @@ DataCommitResult writeManticoreRows(Database&, const TableDefinition&, const QVe
 QString dataWhereExpression(DatabaseKind, const QString&, bool iotdbTable = true);
 QString buildTableSelectQuerySql(DatabaseKind driver, const CatalogNode &node,
                                  const QString &filterExpression = {}, int limit = 100);
+struct RowDeleteSafetyCheck {
+    bool allowed = false;
+    QString error;
+    QVector<int> identifyingColumns;
+};
+RowDeleteSafetyCheck validateRowDeleteSafety(DatabaseKind kind, const TableDefinition &schema,
+                                             const DataRowChange &change, bool hasTruncatedCells);
+QString buildSafeRowDeleteSql(DatabaseKind kind, const TableDefinition &schema,
+                              const DataRowChange &change, bool hasTruncatedCells);
 bool isOracleUnsupportedObjectColumnType(const QString &typeName);
 QString oracleSafeSelectColumnExpression(const TableColumn &column, DatabaseKind kind);
 QVector<int> primaryKeyColumns(const TableDefinition&);

@@ -58,6 +58,9 @@ class NavigationPane final : public QWidget {
                                    const quesail::CachedObjectName &match,
                                    const SearchScope &scope);
     static bool matchesExactObjectName(const QString &candidateName, const QString &term);
+    static bool matchesObjectFilterPattern(const QString &candidateName,
+                                           const QString &expression,
+                                           bool wholeWord = false);
     QTreeWidgetItem *currentItem() const;
     QTreeWidgetItem *connectionItem(const QString &id) const;
     QTreeWidgetItem *catalogItem(const QString &id,

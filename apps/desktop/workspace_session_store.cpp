@@ -129,9 +129,10 @@ void runWorkspaceDiskWrite(const std::function<void()> &write) {
         }
     }));
     QEventLoop saving;
-    QObject::connect(writer.get(), &QThread::finished, &saving, &QEventLoop::quit);
+    QObject::connect(writer.get(), &QThread::finished, &saving, &QEventLoop::quit, Qt::QueuedConnection);
     writer->start();
-    saving.exec(QEventLoop::ExcludeUserInputEvents);
+    if (!writer->isFinished())
+        saving.exec(QEventLoop::ExcludeUserInputEvents);
     writer->wait();
     if (failure)
         std::rethrow_exception(failure);

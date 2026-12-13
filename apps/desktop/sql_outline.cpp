@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QPersistentModelIndex>
 #include <QRunnable>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QTreeWidgetItemIterator>
@@ -250,6 +251,7 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
     const bool first = !tree_->topLevelItemCount();
     const auto selected = tree_->currentItem() ? tree_->currentItem()->data(0, KeyRole).toString() : QString{};
     tree_->setUpdatesEnabled(false);
+    const auto restoreOutlineUpdates = qScopeGuard([this] { tree_->setUpdatesEnabled(true); });
     tree_->clear();
     populateTree(*tree_->invisibleRootItem(), result.roots, offsets, *editor_->document(), {}, expanded, 0, first);
     if (!selected.isEmpty()) {
@@ -257,7 +259,6 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
         while (*iter && (*iter)->data(0, KeyRole).toString() != selected) ++iter;
         if (*iter) tree_->setCurrentItem(*iter);
     }
-    tree_->setUpdatesEnabled(true);
     shownGeneration_ = generation_;
     tree_->setEnabled(tree_->topLevelItemCount() != 0);
     if (result.truncated)

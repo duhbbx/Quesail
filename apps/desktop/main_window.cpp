@@ -933,7 +933,8 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         editor->applyPreferences(
             preferences_.editorFontSize, preferences_.editorIndentWidth,
             preferences_.editorWordWrap, preferences_.editorCompletion,
-            preferences_.completionMinPrefix);
+            preferences_.completionMinPrefix, preferences_.completionTriggerDelayMs,
+            preferences_.editorLineSpacing);
     }
     using Icon = quesail::ui::QuickActionIcon;
     using Kind = quesail::WorkspaceTabKind;
@@ -3447,7 +3448,8 @@ void MainWindow::applyEditorSettings() {
         editor->applyPreferences(
             preferences_.editorFontSize, preferences_.editorIndentWidth,
             preferences_.editorWordWrap, preferences_.editorCompletion,
-            preferences_.completionMinPrefix);
+            preferences_.completionMinPrefix, preferences_.completionTriggerDelayMs,
+            preferences_.editorLineSpacing);
     }
     applyDatabaseConsoleSettings();
     querySessions_->refreshLiveSafety();

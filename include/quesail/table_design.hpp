@@ -108,6 +108,7 @@ QString oracleIndexMetadataSql(const QString &ownerLiteral, const QString &table
                                bool includeVisibility = true);
 QString normalizeMariaDbColumnDefault(const QString &rawDefault, bool noBackslashEscapes,
                                       QString &protectedReason);
+void normalizeTableCharsetCollation(TableDefinition &definition, const QString &previousCharset);
 QString oceanBaseOraclePartitionMetadataSql(const QString &ownerLiteral,
                                             const QString &tableLiteral);
 void readOraclePartitionDetails(Database &db, const ConnectionProfile &profile,
@@ -116,6 +117,12 @@ QString mysqlPartitionMetadataSql(const QString &schemaLiteral,
                                   const QString &tableLiteral);
 void readMySqlPartitionDetails(Database &db, const ConnectionProfile &profile,
                                TableDefinition &definition, const Cancellation &cancel);
+QString extractMySqlPartitionClause(const QString &showCreateTableDdl);
+QString buildMySqlPartitionClauseFallback(const QVector<TablePartitionInfo> &partitions,
+                                          const QString &expression = {});
+QString ensureMySqlPartitionClauseInDdl(const QString &ddl, const QString &rawShowCreateDdl,
+                                        const QVector<TablePartitionInfo> &partitions,
+                                        const QString &expression = {});
 void parseIndexDefinition(TableObject &object, const QString &ddl, DatabaseKind kind);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

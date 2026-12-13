@@ -4,9 +4,11 @@
 #include <QCursor>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QToolButton>
 #include <QWheelEvent>
 #include <algorithm>
@@ -222,12 +224,38 @@ WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     newQuery_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     newQuery_->setAccessibleName("新建查询");
     newQuery_->setToolTip("新建查询");
+    tabFilterInput_ = new TextInput(rightTools_);
+    tabFilterInput_->setObjectName("workspaceTabQuickFilter");
+    tabFilterInput_->setPlaceholderText("过滤标签页");
+    tabFilterInput_->setClearButtonEnabled(true);
+    tabFilterInput_->setFixedWidth(148);
+    tabFilterInput_->hide();
+    tabFilterButton_ = new Button({}, "workspaceTabFilterToggle", QuickActionIcon::Search);
+    tabFilterButton_->setCheckable(true);
+    tabFilterButton_->setToolTip("快速过滤标签页");
+    tabFilterButton_->setAccessibleName("快速过滤标签页");
     overflow_ = new Button({}, "workspaceTabPicker", QuickActionIcon::Down);
     overflow_->setAccessibleName("已收起的标签页");
     overflow_->hide();
-    static_cast<QHBoxLayout*>(rightTools_->layout())->addWidget(overflow_);
+    auto* rightBox = static_cast<QHBoxLayout*>(rightTools_->layout());
+    rightBox->addWidget(tabFilterInput_);
+    rightBox->addWidget(tabFilterButton_);
+    rightBox->addWidget(overflow_);
     connect(newQuery_, &QToolButton::clicked, this, &WorkspaceTabs::newQueryRequested);
     connect(overflow_, &QToolButton::clicked, this, [this] { showTabPicker(false); });
+    connect(tabFilterButton_, &QToolButton::toggled, this, [this](bool visible) {
+        tabFilterInput_->setVisible(visible);
+        if (visible) {
+            tabFilterInput_->setFocus();
+            tabFilterInput_->selectAll();
+        } else {
+            tabFilterInput_->clear();
+        }
+        scheduleLayout();
+    });
+    connect(tabFilterInput_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        setTabFilterText(text);
+    });
     connect(this, &QTabWidget::currentChanged, this, [this](int index) {
         if (auto* pane = widget(index); pane && !restoring_)
             pane->setProperty(recentProperty, ++clock_);
@@ -468,6 +496,38 @@ void WorkspaceTabs::scheduleLayout() {
     });
 }
 
+void WorkspaceTabs::setTabFilterText(const QString& text) {
+    if (tabFilterText_ == text && (!tabFilterInput_ || tabFilterInput_->text() == text))
+        return;
+    tabFilterText_ = text;
+    if (tabFilterInput_) {
+        const QSignalBlocker blocker(tabFilterInput_);
+        tabFilterInput_->setText(text);
+        if (!text.trimmed().isEmpty() && tabFilterButton_ && !tabFilterButton_->isChecked()) {
+            const QSignalBlocker btnBlocker(tabFilterButton_);
+            tabFilterButton_->setChecked(true);
+            tabFilterInput_->show();
+        }
+    }
+    fitTabs();
+}
+
+QString WorkspaceTabs::tabFilterText() const {
+    return tabFilterText_;
+}
+
+bool WorkspaceTabs::matchesTabFilter(const QString& tabTitle, const QString& filterText) {
+    const QString trimmed = filterText.trimmed();
+    if (trimmed.isEmpty())
+        return true;
+    const QStringList terms = trimmed.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    for (const QString& term : terms) {
+        if (!tabTitle.contains(term, Qt::CaseInsensitive))
+            return false;
+    }
+    return true;
+}
+
 void WorkspaceTabs::fitTabs() {
     if (restoring_)
         return;
@@ -483,9 +543,14 @@ void WorkspaceTabs::fitTabs() {
 
     const auto* rightLayout = rightTools_->layout();
     const auto margins = rightLayout->contentsMargins();
+    const int filterToolsWidth =
+        (tabFilterButton_ ? tabFilterButton_->sizeHint().width() : 0) +
+        (tabFilterInput_ && tabFilterInput_->isVisible() ? tabFilterInput_->sizeHint().width() : 0);
     const int controlsWidth = settings_.newButtonOnLeft
-        ? leftTools_->sizeHint().width() : newQuery_->sizeHint().width();
+        ? (leftTools_->sizeHint().width() + filterToolsWidth)
+        : (newQuery_->sizeHint().width() + filterToolsWidth);
     int remaining = contentsRect().width() - controlsWidth - margins.left() - margins.right() - 8;
+    const QString activeFilter = tabFilterText_.trimmed();
     QList<int> candidates;
     QList<int> widths;
     int candidateWidth = 0;
@@ -494,6 +559,8 @@ void WorkspaceTabs::fitTabs() {
     for (int i = 0; i < count(); ++i) {
         const int width = bar->preferredWidth(i);
         widths.append(width);
+        if (!activeFilter.isEmpty() && !matchesTabFilter(tabText(i), activeFilter))
+            continue;
         if (!settings_.foldInactive || i == currentIndex() || isPinned(i)) {
             visible.insert(i);
             remaining -= width;
@@ -501,6 +568,10 @@ void WorkspaceTabs::fitTabs() {
             candidates.append(i);
             candidateWidth += width;
         }
+    }
+    if (!activeFilter.isEmpty() && visible.isEmpty() && candidates.isEmpty() &&
+        count() > 0 && currentIndex() >= 0) {
+        visible.insert(currentIndex());
     }
     // Check whether every tab fits before reserving room for the overflow button.
     if (!candidates.isEmpty() && candidateWidth > remaining) {

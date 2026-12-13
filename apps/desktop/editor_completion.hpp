@@ -30,6 +30,11 @@ public:
   void invalidate();
   void setRedisKeys(QVector<QByteArray> keys) { redisKeys_ = std::move(keys); invalidate(); }
   void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
+  void setAutoTriggerDelayMs(int ms);
+  int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
+  static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
+  static QString normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
+                                              const QString &insertText, const QString &itemKind);
   void request(Activation = Activation::Automatic);
 signals:
   void ready(const EditorCompletionResult &);
@@ -48,6 +53,7 @@ private:
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0;
   bool running_ = false, requested_ = false, activeRequest_ = false;
+  int autoTriggerDelayMs_ = 150;
   Activation activation_ = Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel_;
   void start();

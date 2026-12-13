@@ -3,7 +3,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSet>
+#include <QSettings>
 #include <QUrl>
+#include <algorithm>
 
 namespace quesail {
 namespace {
@@ -400,9 +403,64 @@ CatalogResult nacosCatalog(Database& service,const ConnectionProfile& profile,
             }
             page=result.nativeNextPage;
         }
+        sortNacosCatalogNodesPinnedFirst(profile.id, catalog.nodes);
         catalog.cancelled=cancel->load();
     }
     return catalog;
+}
+
+QString nacosPinEntryKey(const QString &namespaceId, const QString &group, const QString &dataId) {
+    return QStringLiteral("%1\x1f%2\x1f%3")
+        .arg(namespaceId.trimmed(), group.trimmed(), dataId.trimmed());
+}
+
+QStringList loadPinnedNacosConfigs(const QString &profileId) {
+    const QString pid = profileId.trimmed();
+    if (pid.isEmpty())
+        return {};
+    QSettings settings;
+    return settings.value(QStringLiteral("nacos/pinnedConfigs/") + pid).toStringList();
+}
+
+bool isNacosConfigPinned(const QString &profileId, const QString &namespaceId,
+                         const QString &group, const QString &dataId) {
+    const QString key = nacosPinEntryKey(namespaceId, group, dataId);
+    return loadPinnedNacosConfigs(profileId).contains(key);
+}
+
+bool togglePinnedNacosConfig(const QString &profileId, const QString &namespaceId,
+                             const QString &group, const QString &dataId) {
+    const QString pid = profileId.trimmed();
+    if (pid.isEmpty() || dataId.trimmed().isEmpty())
+        return false;
+    const QString key = nacosPinEntryKey(namespaceId, group, dataId);
+    QStringList pinned = loadPinnedNacosConfigs(pid);
+    bool nowPinned = false;
+    if (pinned.contains(key)) {
+        pinned.removeAll(key);
+        nowPinned = false;
+    } else {
+        pinned.prepend(key);
+        nowPinned = true;
+    }
+    QSettings settings;
+    if (pinned.isEmpty())
+        settings.remove(QStringLiteral("nacos/pinnedConfigs/") + pid);
+    else
+        settings.setValue(QStringLiteral("nacos/pinnedConfigs/") + pid, pinned);
+    return nowPinned;
+}
+
+void sortNacosCatalogNodesPinnedFirst(const QString &profileId, QVector<CatalogNode> &nodes) {
+    const QStringList pinned = loadPinnedNacosConfigs(profileId);
+    if (pinned.isEmpty() || nodes.size() <= 1)
+        return;
+    QSet<QString> pinnedSet(pinned.cbegin(), pinned.cend());
+    std::stable_sort(nodes.begin(), nodes.end(), [&](const CatalogNode &a, const CatalogNode &b) {
+        const bool aPinned = pinnedSet.contains(nacosPinEntryKey(a.database, a.schema, a.object));
+        const bool bPinned = pinnedSet.contains(nacosPinEntryKey(b.database, b.schema, b.object));
+        return aPinned && !bPinned;
+    });
 }
 
 }

@@ -165,6 +165,9 @@ protected:
         auto *drag = new QDrag(this);
         drag->setMimeData(mime);
         drag->exec(Qt::CopyAction);
+#ifdef Q_OS_MACOS
+        quesail::ui::syncNativeMouseButtons(this);
+#endif
     }
 };
 

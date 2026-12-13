@@ -35,4 +35,6 @@ AgentToolResult queryGenericSqlServer(Database &database, const ConnectionProfil
 AgentToolResult executeAgentSql(Database &database, const ConnectionProfile &profile, const QString &schema,
                                 const QString &sql, int limit, bool transactional, AgentPermission permission,
                                 int statementLimit, const Cancellation &cancel);
+QString agentSqlFirstKeyword(const QString &sql, sql::Dialect dialect, bool *isReadOnlyPragma = nullptr);
+bool isAgentReadOnlySql(DatabaseKind kind, const QString &sql, sql::Dialect dialect);
 }

@@ -32,6 +32,7 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
+#include <QStyle>
 #include <QTimer>
 #include <QTreeWidgetItemIterator>
 #include <QUuid>
@@ -803,8 +804,8 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
             });
 
     search_->setObjectName("connectionSearch");
-    search_->setPlaceholderText("搜索缓存对象…");
-    search_->setToolTip("搜索所有连接的本地元数据缓存");
+    search_->setPlaceholderText("搜索对象（支持 * ? 与 !排除）");
+    search_->setToolTip("搜索所有连接的本地元数据缓存，支持 * ? 通配符与 !前缀 反向排除（逗号分隔多条件）");
     search_->setClearButtonEnabled(true);
     search_->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
                        QLineEdit::LeadingPosition);
@@ -848,6 +849,11 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
         locateCachedItem(cachedTree_->currentItem());
     });
     connect(search_, &QLineEdit::textChanged, this, [this] {
+        search_->setProperty("filterActive", !search_->text().trimmed().isEmpty());
+        if (search_->style()) {
+            search_->style()->unpolish(search_);
+            search_->style()->polish(search_);
+        }
         cachedLocation_.reset();
         scheduleCachedSearch();
     });
@@ -3021,6 +3027,55 @@ bool NavigationPane::matchesExactObjectName(const QString &candidateName, const 
     return !clean.isEmpty() && candidateName.compare(clean, Qt::CaseInsensitive) == 0;
 }
 
+bool NavigationPane::matchesObjectFilterPattern(const QString &candidateName,
+                                                const QString &expression,
+                                                bool wholeWord) {
+    const QString trimmed = expression.trimmed();
+    if (trimmed.isEmpty())
+        return true;
+
+    const QStringList rawTokens = trimmed.split(QRegularExpression(QStringLiteral("[,;]")), Qt::SkipEmptyParts);
+    QStringList includes, excludes;
+    for (const QString &raw : rawTokens) {
+        const QString tok = raw.trimmed();
+        if (tok.isEmpty())
+            continue;
+        if (tok.startsWith(QLatin1Char('!'))) {
+            const QString ex = tok.mid(1).trimmed();
+            if (!ex.isEmpty())
+                excludes.append(ex);
+        } else {
+            includes.append(tok);
+        }
+    }
+    if (includes.isEmpty() && excludes.isEmpty())
+        return true;
+
+    const auto matchSingle = [wholeWord](const QString &name, const QString &pattern) -> bool {
+        if (pattern.startsWith(QLatin1Char('=')))
+            return matchesExactObjectName(name, pattern);
+        if (pattern.contains(QLatin1Char('*')) || pattern.contains(QLatin1Char('?'))) {
+            const QRegularExpression full = QRegularExpression::fromWildcard(pattern, Qt::CaseInsensitive);
+            return full.match(name).hasMatch();
+        }
+        if (wholeWord)
+            return name.compare(pattern, Qt::CaseInsensitive) == 0;
+        return name.contains(pattern, Qt::CaseInsensitive);
+    };
+
+    for (const QString &ex : excludes) {
+        if (matchSingle(candidateName, ex))
+            return false;
+    }
+    if (includes.isEmpty())
+        return true;
+    for (const QString &inc : includes) {
+        if (matchSingle(candidateName, inc))
+            return true;
+    }
+    return false;
+}
+
 NavigationPane::SearchScope NavigationPane::currentSearchScope() const {
     SearchScope scope;
     for (auto *item = tree_ ? tree_->currentItem() : nullptr; item; item = item->parent()) {
@@ -3050,6 +3105,9 @@ void NavigationPane::searchCachedObjects() {
     const auto rawTerm = search_->text().trimmed();
     const bool exactMode = (exactMatch_ && exactMatch_->isChecked()) || rawTerm.startsWith(QLatin1Char('='));
     const auto term = rawTerm.startsWith(QLatin1Char('=')) ? rawTerm.mid(1).trimmed() : rawTerm;
+    const bool patternMode = term.contains(QLatin1Char('*')) || term.contains(QLatin1Char('?')) ||
+                             term.contains(QLatin1Char(',')) || term.contains(QLatin1Char(';')) ||
+                             term.startsWith(QLatin1Char('!'));
     if (cachedSearchRunning_ || term.isEmpty() || term.size() > 512)
         return;
     const SearchScope scope = (scopeCurrentDb_ && scopeCurrentDb_->isChecked())
@@ -3074,10 +3132,10 @@ void NavigationPane::searchCachedObjects() {
     using Matches = QVector<QPair<QString, QVector<ScoredCachedMatch>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
-    runDatabaseJob(this, [path = metadataPath_, term, exactMode, scope, settings = objectNavigation_,
+    runDatabaseJob(this, [path = metadataPath_, term, exactMode, patternMode, scope, settings = objectNavigation_,
                           connections = std::move(connections)] {
         quesail::MetadataStore store(path);
-        const int lastDot = term.lastIndexOf(QLatin1Char('.'));
+        const int lastDot = patternMode ? -1 : term.lastIndexOf(QLatin1Char('.'));
         const bool qualified = lastDot >= 0;
         const QString beforeDot = qualified ? term.left(lastDot).trimmed() : QString();
         const QString afterDot = qualified ? term.mid(lastDot + 1).trimmed() : QString();
@@ -3176,7 +3234,7 @@ void NavigationPane::searchCachedObjects() {
         };
         QVector<RankedMatch> ranked;
 
-        const QString likePattern = buildSubsequenceLikePattern(matchTerm);
+        const QString likePattern = patternMode ? QStringLiteral("%") : buildSubsequenceLikePattern(matchTerm);
         const bool runFuzzySql = readDb && !(qualified && afterDot.isEmpty());
 
         for (int ci = 0; ci < connections.size(); ++ci) {
@@ -3191,11 +3249,18 @@ void NavigationPane::searchCachedObjects() {
                     return;
                 seen.insert(key);
 
+                if (patternMode) {
+                    if (!matchesObjectFilterPattern(match.name, term, exactMode))
+                        return;
+                    const int len = int(match.name.size());
+                    ranked.push_back({ci, std::move(match), 900, len > 0 ? QVector<QPoint>{QPoint(0, len)} : QVector<QPoint>{}});
+                    return;
+                }
                 if (qualified && afterDot.isEmpty()) {
                     ranked.push_back({ci, std::move(match), 1, {}});
                     return;
                 }
-                if (exactMode) {
+                if (exactMode && !patternMode) {
                     if (!matchesExactObjectName(match.name, matchTerm))
                         return;
                     if (qualified && !fromStore && !matchesQualifier(match))
@@ -3236,7 +3301,7 @@ void NavigationPane::searchCachedObjects() {
                         consider(std::move(item), false);
                     }
                 };
-                if (exactMode) {
+                if (exactMode && !patternMode) {
                     runQuery(
                         "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
                         " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"

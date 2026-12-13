@@ -1586,18 +1586,23 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     // making missing-routine claims in an incomplete catalog.
     QSet<QString> routineKeys;
     if (scopedPostgres) {
-        const auto routines=db.executeBound(
+        const QString baseSql =
             "SELECT n.nspname,p.proname,p.prokind::text,p.oid::text,p.pronargs,p.pronargdefaults,"
             "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END FROM " + names.object("proc") + " p "
             "JOIN " + names.object("namespace") + " n ON n.oid=p.pronamespace "
-            "WHERE p.prokind IN ('f','p') AND " +
-            (p.driver==DatabaseKind::Kingbase
-                ? "NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=n.oid "
+            "WHERE p.prokind IN ('f','p') ";
+        const QString packageClause =
+            p.driver == DatabaseKind::Kingbase
+                ? "AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=n.oid "
                   "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))"
-                : p.driver==DatabaseKind::UxDb ? "TRUE" : "p.propackageid=0") +
+                : p.driver == DatabaseKind::UxDb ? "AND TRUE" : "AND p.propackageid=0";
+        const QString tailSql =
             " AND LOWER(n.nspname) NOT IN ('" + names.schema + "','information_schema')" +
-            QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,p.proname,p.oid",
-            scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{5000,4194304,2048},cancel);
+            QString(scope.isEmpty() ? "" : " AND n.nspname=?") + " ORDER BY n.nspname,p.proname,p.oid";
+        const auto bindParams = scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope};
+        auto routines = db.executeBound(baseSql + packageClause + tailSql, bindParams, {5000, 4194304, 2048}, cancel);
+        if (!routines.error.isEmpty() && !routines.cancelled && p.driver == DatabaseKind::Kingbase)
+            routines = db.executeBound(baseSql + tailSql, bindParams, {5000, 4194304, 2048}, cancel);
         out.routinesComplete=routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated && !routines.cancelled;
         for (const auto& row:routines.rows) {
             if (!row.value(3).toUInt()) continue;

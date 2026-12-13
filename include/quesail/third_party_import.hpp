@@ -9,7 +9,7 @@
 
 namespace quesail {
 
-enum class ThirdPartyClientKind { Auto, Navicat, DBeaver, DataGrip, TablePlus };
+enum class ThirdPartyClientKind { Auto, Navicat, DBeaver, DataGrip, TablePlus, AnotherRedisDesktop };
 enum class ImportConflictPolicy { Skip, Rename, Overwrite };
 
 struct ThirdPartyImportItem {

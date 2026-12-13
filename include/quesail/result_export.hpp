@@ -17,6 +17,8 @@ struct ExportOptions {
     QString csvNullText;
 };
 DatabaseKind cachedSqlDialect(DatabaseKind connectionKind, const QueryResult&);
+bool isBitColumnType(const QString& columnType);
+QString formatBitCellValue(const QVariant& value, const QString& columnType = {});
 QByteArray exportResult(const QueryResult&, ResultExportFormat, DatabaseKind,
                         const QString& tableName = {}, const ExportOptions& options = {});
 QByteArray exportInsertRows(const QueryResult&, DatabaseKind, const QString& schema, const QString& tableName,

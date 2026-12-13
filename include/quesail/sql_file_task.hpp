@@ -17,6 +17,7 @@ struct SqlFileTask {
     bool transaction = false;
     bool continueOnError = false;
     bool disableForeignKeys = false;
+    bool expandIncludes = false;
     std::function<QString(const QString&)> expandReferences;
     int statementLimit = defaultSqlFileStatements;
 };
@@ -36,6 +37,21 @@ QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptM
 inline bool supportsSqlFileTasks(DatabaseKind kind) {
     return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);
 }
+struct SqlFileIncludeOptions {
+    int maxDepth = 16;
+    int maxIncludedFiles = 64;
+    qint64 maxTotalBytes = 16 * 1024 * 1024;
+};
+
+struct SqlFileExpansionResult {
+    QString sql;
+    QStringList includedFiles;
+    QStringList warnings;
+};
+
+SqlFileExpansionResult expandSqlFileIncludes(const QString& rootFilePath,
+                                             std::optional<ScriptEncoding> encoding = std::nullopt,
+                                             const SqlFileIncludeOptions& options = {});
 bool supportsSqlFileTransaction(const ConnectionProfile&);
 bool supportsSqlFileForeignKeys(const ConnectionProfile&);
 TaskResult executeSqlFileTask(const ConnectionProfile&, const SqlFileTask&, const TaskContext&);

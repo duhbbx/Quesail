@@ -19,6 +19,7 @@
 #include <QRect>
 #include <QRectF>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QShowEvent>
 #include <QSize>
 #include <QStringList>
@@ -653,6 +654,7 @@ void QuickJumpDialog::refreshResults() {
     }
 
     resultList_->setUpdatesEnabled(false);
+    const auto restoreResultListUpdates = qScopeGuard([this] { resultList_->setUpdatesEnabled(true); });
     resultList_->clear();
 
     for (int i = 0; i < visibleCount; ++i) {
@@ -687,7 +689,6 @@ void QuickJumpDialog::refreshResults() {
 
     if (visibleCount > 0)
         resultList_->setCurrentRow(0);
-    resultList_->setUpdatesEnabled(true);
 
     if (statusLabel_) {
         if (totalMatches == 0)

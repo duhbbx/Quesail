@@ -215,17 +215,24 @@ void CompletionTask::run() {
         continue;
       EditorCompletionItem out;
       out.label = QString::fromStdString(item.label);
-      out.insertText = QString::fromStdString(item.insertText);
+      out.kind = QString::fromLatin1(sc::completionKindName(item.kind));
+      out.insertText = SqlCompletionController::normalizeCteColumnInsertText(text, cursor, QString::fromStdString(item.insertText), out.kind);
       out.detail = QString::fromStdString(item.detail);
       out.comment = QString::fromStdString(item.comment).trimmed();
-      out.kind = QString::fromLatin1(sc::completionKindName(item.kind));
       out.begin=documentPosition(item.replacement.begin);
       out.end=documentPosition(item.replacement.end);
-      out.cursor =
-          QString::fromUtf8(item.insertText.data(), int(item.cursor)).size();
-      out.selection = QString::fromUtf8(item.insertText.data() + item.cursor,
-                                        int(item.selection))
-                          .size();
+      const QByteArray finalInsertUtf8 = out.insertText.toUtf8();
+      if (out.insertText != QString::fromStdString(item.insertText)) {
+        out.cursor = out.insertText.size();
+        out.selection = 0;
+      } else {
+        out.cursor =
+            QString::fromUtf8(item.insertText.data(), int(item.cursor)).size();
+        out.selection = QString::fromUtf8(item.insertText.data() + item.cursor,
+                                          int(item.selection))
+                            .size();
+      }
+      Q_UNUSED(finalInsertUtf8);
       result.items.push_back(std::move(out));
     }
     if (!completed.suppressed && hasMetadata &&
@@ -532,7 +539,7 @@ SqlCompletionController::SqlCompletionController(Read read, QObject *parent)
   static const int registered = qRegisterMetaType<EditorCompletionResult>();
   Q_UNUSED(registered);
   timer_.setSingleShot(true);
-  timer_.setInterval(70);
+  timer_.setInterval(autoTriggerDelayMs_);
   connect(&timer_, &QTimer::timeout, this, &SqlCompletionController::start);
 }
 SqlCompletionController::~SqlCompletionController() {
@@ -592,12 +599,114 @@ void SqlCompletionController::invalidate() {
     cancel_->store(true);
   emit cleared();
 }
+void SqlCompletionController::setAutoTriggerDelayMs(int ms) {
+  autoTriggerDelayMs_ = qBound(0, ms, 2000);
+  timer_.setInterval(autoTriggerDelayMs_);
+}
+
+bool SqlCompletionController::isInsideCteColumnList(const QString &sql, int cursorOffset) {
+  const int pos = qBound(0, cursorOffset, int(sql.size()));
+  const QString prefix = sql.left(pos);
+  // Find the nearest enclosing unmatched '(' strictly before the cursor.
+  int depth = 0;
+  int openParen = -1;
+  bool inSingle = false, inDouble = false, inLineComment = false, inBlockComment = false;
+  // Forward scan tracking stack of unmatched '(' offsets (ignoring comments/quotes).
+  QVector<int> parenStack;
+  for (int i = 0; i < prefix.size(); ++i) {
+    const QChar ch = prefix.at(i);
+    const QChar next = (i + 1 < prefix.size()) ? prefix.at(i + 1) : QChar();
+    if (inLineComment) {
+      if (ch == QLatin1Char('\n'))
+        inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+        inBlockComment = false;
+        ++i;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch == QLatin1Char('\'')) {
+        if (next == QLatin1Char('\''))
+          ++i;
+        else
+          inSingle = false;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch == QLatin1Char('"')) {
+        if (next == QLatin1Char('"'))
+          ++i;
+        else
+          inDouble = false;
+      }
+      continue;
+    }
+    if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+      inLineComment = true;
+      ++i;
+      continue;
+    }
+    if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+      inBlockComment = true;
+      ++i;
+      continue;
+    }
+    if (ch == QLatin1Char('\'')) {
+      inSingle = true;
+      continue;
+    }
+    if (ch == QLatin1Char('"')) {
+      inDouble = true;
+      continue;
+    }
+    if (ch == QLatin1Char('(')) {
+      parenStack.push_back(i);
+      ++depth;
+    } else if (ch == QLatin1Char(')') && !parenStack.isEmpty()) {
+      parenStack.pop_back();
+      --depth;
+    }
+  }
+  Q_UNUSED(depth);
+  if (parenStack.isEmpty())
+    return false;
+  openParen = parenStack.last();
+  const QString insideParen = prefix.mid(openParen + 1);
+  // Look immediately before '(' — in "WITH [RECURSIVE] cte_name (col1, col2"
+  // there is an identifier preceded by WITH or ',' (not preceded by AS or SELECT).
+  static const QRegularExpression cteBodyHeader(
+      QStringLiteral(R"(\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\p{L}\p{N}_$]*)\s*$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  if (!cteBodyHeader.match(prefix.left(openParen)).hasMatch())
+    return false;
+  // Inside CTE body `(SELECT ...)` or inside column list `cte (a, b)`:
+  // Ensure we aren't inside a subquery SELECT/VALUES clause.
+  static const QRegularExpression queryLead(QStringLiteral(R"(^\s*(?:SELECT|VALUES|WITH)\b)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+  return !queryLead.match(insideParen).hasMatch();
+}
+
+QString SqlCompletionController::normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
+                                                              const QString &insertText,
+                                                              const QString &itemKind) {
+  if (itemKind != QLatin1String("column") || !isInsideCteColumnList(sql, cursorOffset))
+    return insertText;
+  const int dot = insertText.lastIndexOf(QLatin1Char('.'));
+  if (dot <= 0 || dot + 1 >= insertText.size())
+    return insertText;
+  return insertText.mid(dot + 1);
+}
 void SqlCompletionController::request(Activation activation) {
   requested_ = true;
   activeRequest_ = true;
   activation_ = activation;
   if (!running_)
-    timer_.start(activation == Activation::Manual ? 0 : 70);
+    timer_.start(activation == Activation::Manual ? 0 : autoTriggerDelayMs_);
 }
 void SqlCompletionController::start() {
   if (!requested_ || running_)

@@ -1543,13 +1543,22 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (usesRenamedPostgresCatalog(p.driver) && (n.kind=="functions" || n.kind=="procedures")) {
     const bool procedure=n.kind=="procedures";
     const PostgresCatalogNames names(p.driver);
-    const auto packageFilter=p.driver==DatabaseKind::Kingbase ?
-      " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=s.oid "
-      "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))" : "";
-    const auto rows=db.executeBound("SELECT p.proname,p.oid::text,"+names.object("get_function_identity_arguments")+
-      "(p.oid) FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace "
-      "WHERE s.nspname=? AND p.prokind=?"+packageFilter+" ORDER BY p.proname,p.oid",
-      {n.schema,procedure?"p":"f"},{objectLimit,scaledBytes4M,32768},cancel);
+    const QString baseSql =
+      "SELECT p.proname,p.oid::text," + names.object("get_function_identity_arguments") +
+      "(p.oid) FROM " + names.object("proc") + " p JOIN " + names.object("namespace") + " s ON s.oid=p.pronamespace "
+      "WHERE s.nspname=? AND p.prokind=?";
+    const QString packageFilter = p.driver == DatabaseKind::Kingbase
+      ? " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=s.oid "
+        "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))"
+      : QString{};
+    auto rows = db.executeBound(
+      baseSql + packageFilter + " ORDER BY p.proname,p.oid",
+      {n.schema, procedure ? "p" : "f"}, {objectLimit, scaledBytes4M, 32768}, cancel);
+    if (!rows.error.isEmpty() && !rows.cancelled && !packageFilter.isEmpty()) {
+      rows = db.executeBound(
+        baseSql + " ORDER BY p.proname,p.oid",
+        {n.schema, procedure ? "p" : "f"}, {objectLimit, scaledBytes4M, 32768}, cancel);
+    }
     CatalogResult result;
     result.error=rows.error; result.cancelled=rows.cancelled; result.truncated=rows.truncated||rows.cellTruncated;
     for (const auto& row:rows.rows) {
@@ -2593,5 +2602,32 @@ QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &o
       .arg(includeDefaulted ? QStringLiteral(", defaulted") : QStringLiteral(", 'N'"),
            ownerLiteral,
            objectLiteral);
+}
+
+QString kingbaseSchemaObjectsSql(const QString &schemaLiteral, bool includeSysPackageFilter) {
+  const QString pkgFilter = includeSysPackageFilter
+      ? QStringLiteral(
+            " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k "
+            "WHERE k.pkgnamespace=n.oid AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))")
+      : QString{};
+  return QStringLiteral(
+             "SELECT c.relname::text AS object_name, "
+             "CASE c.relkind::text WHEN 'r' THEN 'table' WHEN 'p' THEN 'table' "
+             "WHEN 'v' THEN 'view' WHEN 'm' THEN 'materializedView' "
+             "WHEN 'S' THEN 'sequence' ELSE 'object' END::text AS object_kind, "
+             "COALESCE(c.relhasindex::text, 'false') AS has_index_flag, "
+             "concat(n.nspname::text, '.', c.relname::text) AS qualified_name "
+             "FROM sys_catalog.sys_class c "
+             "JOIN sys_catalog.sys_namespace n ON n.oid = c.relnamespace "
+             "WHERE n.nspname = %1 AND c.relkind IN ('r','p','v','m','S') "
+             "UNION ALL "
+             "SELECT p.proname::text AS object_name, "
+             "CASE WHEN p.prokind::text = 'p' THEN 'procedure' ELSE 'function' END::text AS object_kind, "
+             "COALESCE(p.proretset::text, 'false') AS has_index_flag, "
+             "concat(n.nspname::text, '.', p.proname::text) AS qualified_name "
+             "FROM sys_catalog.sys_proc p "
+             "JOIN sys_catalog.sys_namespace n ON n.oid = p.pronamespace "
+             "WHERE n.nspname = %1 AND p.prokind IN ('f','p')%2")
+      .arg(schemaLiteral, pkgFilter);
 }
 } // namespace quesail

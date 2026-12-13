@@ -26,7 +26,9 @@
 #include <QHostAddress>
 #include <sqlite3.h>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <mutex>
 #include <QHash>
@@ -421,7 +423,7 @@ public:
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
         add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
-        if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){auto addresses=QHostInfo::fromName(host).addresses();if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first().toString();}add("hostaddr",host.toUtf8());}
+        if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){const auto addresses=cachedHostAddressLookup(host);if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first();}add("hostaddr",host.toUtf8());}
         add("port",QByteArray::number(p.transportPort?p.transportPort:p.port));add("dbname",p.database.toUtf8());add("user",effectiveUser.toUtf8());
         if (!kerberosAuth || !p.password.isEmpty())
             add("password",p.password.toUtf8());
@@ -488,19 +490,27 @@ public:
             db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
         }
         if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
-        const auto requestedCharset = connectionCharset(p);
+        const auto requestedCharset = normalizePostgresClientEncoding(connectionCharset(p));
         const auto currentCharset = QString::fromUtf8(PQparameterStatus(db_, "client_encoding")
             ? PQparameterStatus(db_, "client_encoding") : "");
-        const auto isUtf8Family = [](const QString& value) {
-            const auto upper = value.trimmed().toUpper();
-            return upper == "UTF8" || upper == "UTF-8" || upper == "UNICODE";
-        };
         const bool alreadyMatched = !currentCharset.isEmpty() &&
-            (currentCharset.compare(requestedCharset, Qt::CaseInsensitive) == 0 ||
-             (isUtf8Family(currentCharset) && isUtf8Family(requestedCharset)));
+            normalizePostgresClientEncoding(currentCharset) == requestedCharset;
         if (!alreadyMatched) {
             auto encoding = requestedCharset.toUtf8();
-            if (PQsetClientEncoding(db_, encoding.constData()) != 0) {
+            bool encodingApplied = (PQsetClientEncoding(db_, encoding.constData()) == 0);
+            if (!encodingApplied) {
+                const bool safeIdent = !requestedCharset.isEmpty() &&
+                    std::all_of(requestedCharset.cbegin(), requestedCharset.cend(), [](QChar ch) {
+                        return ch.isUpper() || ch.isDigit() || ch == QLatin1Char('_');
+                    });
+                if (safeIdent) {
+                    const QByteArray sql = "SET client_encoding TO '" + encoding + "'";
+                    auto* r = PQexec(db_, sql.constData());
+                    encodingApplied = r && PQresultStatus(r) == PGRES_COMMAND_OK;
+                    if (r) PQclear(r);
+                }
+            }
+            if (!encodingApplied) {
                 bool recovered = false;
                 if (p.advanced.charset.isEmpty()) {
                     if (PQsetClientEncoding(db_, "UNICODE") == 0) {
@@ -521,6 +531,8 @@ public:
                 }
             }
         }
+        if (const char* effective = PQparameterStatus(db_, "client_encoding"); effective && *effective)
+            codec_ = ClientCodec(QString::fromUtf8(effective));
         if (p.readOnly && !streamingReadOnly_) {
             auto* r = PQexec(db_, "SET default_transaction_read_only = on");
             const bool ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
@@ -1459,6 +1471,122 @@ QString mysqlChangeExpiredPasswordSql(const QString& newPassword) {
     escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
     escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
     return QStringLiteral("ALTER USER USER() IDENTIFIED BY '") + escaped + QLatin1Char('\'');
+}
+
+QString normalizePostgresClientEncoding(const QString& charset) {
+    const QString upper = charset.trimmed().toUpper();
+    if (upper.isEmpty() || upper == "UTF-8" || upper == "UTF8" || upper == "UTF8MB4" || upper == "UNICODE")
+        return QStringLiteral("UTF8");
+    if (upper == "GB18030")
+        return QStringLiteral("GB18030");
+    if (upper == "GBK" || upper == "CP936" || upper == "MS936")
+        return QStringLiteral("GBK");
+    if (upper == "GB2312" || upper == "EUC_CN" || upper == "EUC-CN")
+        return QStringLiteral("EUC_CN");
+    if (upper == "LATIN1" || upper == "ISO-8859-1")
+        return QStringLiteral("LATIN1");
+    return upper;
+}
+
+QByteArray encodeClientText(const QString& charset, const QString& text) {
+    return ClientCodec(charset).encode(text);
+}
+
+QString decodeClientText(const QString& charset, const QByteArray& bytes) {
+    return ClientCodec(charset).decode(bytes.constData(), int(bytes.size()));
+}
+
+quint32 effectiveOracleCallTimeoutMs(int readTimeoutSeconds) {
+    if (readTimeoutSeconds <= 0)
+        return 0u;
+    const qint64 ms = qint64(readTimeoutSeconds) * 1000LL;
+    return quint32(std::min<qint64>(ms, std::numeric_limits<quint32>::max()));
+}
+
+namespace {
+struct HostDnsCacheEntry {
+    QStringList addresses;
+    std::chrono::steady_clock::time_point expiresAt;
+};
+
+struct HostDnsCacheState {
+    std::mutex mutex;
+    QHash<QString, HostDnsCacheEntry> entries;
+};
+
+HostDnsCacheState& hostDnsCache() {
+    static HostDnsCacheState state;
+    return state;
+}
+
+QString normalizeDnsCacheKey(const QString& hostname) {
+    QString key = hostname.trimmed().toLower();
+    while (key.endsWith(QLatin1Char('.')))
+        key.chop(1);
+    return key;
+}
+} // namespace
+
+bool isMdnsLocalHostname(const QString& hostname) {
+    const QString key = normalizeDnsCacheKey(hostname);
+    return key.size() > 6 && key.endsWith(QStringLiteral(".local"));
+}
+
+QStringList cachedHostAddressLookup(const QString& hostname, int ttlMs) {
+    const QString trimmed = hostname.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    if (!QHostAddress(trimmed).isNull())
+        return {trimmed};
+
+    const QString key = normalizeDnsCacheKey(trimmed);
+    const auto now = std::chrono::steady_clock::now();
+    {
+        auto& cache = hostDnsCache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        const auto it = cache.entries.find(key);
+        if (it != cache.entries.end()) {
+            if (it->expiresAt > now)
+                return it->addresses;
+            cache.entries.erase(it);
+        }
+    }
+
+    QStringList resolved;
+    for (const auto& addr : QHostInfo::fromName(trimmed).addresses()) {
+        const QString text = addr.toString();
+        if (!text.isEmpty() && !resolved.contains(text))
+            resolved.append(text);
+    }
+
+    if (ttlMs > 0 && !resolved.isEmpty() && isMdnsLocalHostname(trimmed)) {
+        auto& cache = hostDnsCache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.entries.insert(key, HostDnsCacheEntry{resolved, now + std::chrono::milliseconds(ttlMs)});
+    }
+    return resolved;
+}
+
+void invalidateCachedHostAddress(const QString& hostname) {
+    auto& cache = hostDnsCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (hostname.trimmed().isEmpty()) {
+        cache.entries.clear();
+        return;
+    }
+    cache.entries.remove(normalizeDnsCacheKey(hostname));
+}
+
+void seedCachedHostAddressForTest(const QString& hostname, const QStringList& addresses, int ttlMs) {
+    const QString key = normalizeDnsCacheKey(hostname);
+    if (key.isEmpty())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto expiry = ttlMs <= 0 ? (now - std::chrono::milliseconds(1))
+                                   : (now + std::chrono::milliseconds(ttlMs));
+    auto& cache = hostDnsCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.entries.insert(key, HostDnsCacheEntry{addresses, expiry});
 }
 
 }

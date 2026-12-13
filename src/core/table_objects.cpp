@@ -767,6 +767,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     }
     if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){
         auto optionsDefinition = after;
+        normalizeTableCharsetCollation(optionsDefinition, before.charset);
         optionsDefinition.tablespace.clear();
         auto options = tableOptionsSql(p, optionsDefinition);
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";

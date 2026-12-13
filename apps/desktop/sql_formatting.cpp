@@ -741,6 +741,20 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   prefix->setObjectName("settingsCompletionMinPrefix");
   prefix->setRange(1, 4);
   prefix->setValue(settings.completionMinPrefix);
+  auto *completionDelay = new quesail::ui::NumberInput;
+  completionDelay->setObjectName("settingsCompletionTriggerDelayMs");
+  completionDelay->setRange(0, 2000);
+  completionDelay->setSingleStep(50);
+  completionDelay->setSuffix(QStringLiteral(" ms"));
+  completionDelay->setValue(settings.completionTriggerDelayMs);
+  auto *lineSpacing = new quesail::ui::DecimalInput;
+  lineSpacing->setObjectName("settingsEditorLineSpacing");
+  lineSpacing->setRange(1.0, 2.5);
+  lineSpacing->setSingleStep(0.1);
+  lineSpacing->setDecimals(2);
+  lineSpacing->setSuffix(QStringLiteral(" x"));
+  lineSpacing->setValue(settings.editorLineSpacing);
+  editor->addRow("行距倍率", lineSpacing);
   auto *appearancePreview = new SqlReadOnlyView;
   appearancePreview->setObjectName("settingsSqlAppearancePreview");
   appearancePreview->setFormattingEnabled(false);
@@ -764,6 +778,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   editor->addRow(completion, "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
 #endif
   editor->addRow("自动补全的最短前缀", prefix);
+  editor->addRow("自动补全激活延迟", completionDelay);
   auto *hoverDdlPreview = new PreferenceSwitch("悬停 SQL 标识符时预览对象定义");
   hoverDdlPreview->setObjectName("settingsHoverDdlPreview");
   hoverDdlPreview->setChecked(settings.hoverDdlPreview);
@@ -1471,6 +1486,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
       settings.completionMinPrefix = prefix->value();
+      settings.completionTriggerDelayMs = completionDelay->value();
+      settings.editorLineSpacing = lineSpacing->value();
       settings.hoverDdlPreview = hoverDdlPreview->isChecked();
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.queryStatementLimit = queryStatements->value();

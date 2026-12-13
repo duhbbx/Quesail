@@ -2554,4 +2554,67 @@ bool sqlSourceEquivalentIgnoringLineEndings(const QString& a, const QString& b) 
     normB.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
     return normA == normB;
 }
+
+QString invalidObjectsQuerySql(DatabaseKind kind, const QString& schema) {
+    if (kind != K::Dameng && !usesOracleSql(kind))
+        return {};
+    const QString escapedOwner = literal(schema.trimmed(), kind);
+    return QStringLiteral(
+               "SELECT object_name, object_type, status FROM all_objects "
+               "WHERE owner = %1 AND status <> 'VALID' "
+               "AND object_type IN ('VIEW','PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TRIGGER','MATERIALIZED VIEW') "
+               "ORDER BY CASE object_type WHEN 'PACKAGE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'FUNCTION' THEN 2 "
+               "WHEN 'PROCEDURE' THEN 3 WHEN 'PACKAGE BODY' THEN 4 WHEN 'MATERIALIZED VIEW' THEN 5 ELSE 6 END, "
+               "object_name")
+        .arg(escapedOwner);
+}
+
+QString buildCompileObjectSql(DatabaseKind kind, const InvalidObjectEntry& entry) {
+    if (kind != K::Dameng && !usesOracleSql(kind))
+        return {};
+    const QString type = entry.objectType.trimmed().toUpper();
+    const QString name = entry.name.trimmed();
+    if (name.isEmpty())
+        return {};
+    const QString schemaPrefix = entry.schema.trimmed().isEmpty()
+        ? QString{}
+        : quoteIdentifier(entry.schema.trimmed(), kind) + QLatin1Char('.');
+    const QString target = schemaPrefix + quoteIdentifier(name, kind);
+    if (type == QLatin1String("PACKAGE BODY"))
+        return QStringLiteral("ALTER PACKAGE %1 COMPILE BODY").arg(target);
+    if (type == QLatin1String("VIEW") || type == QLatin1String("PROCEDURE") ||
+        type == QLatin1String("FUNCTION") || type == QLatin1String("PACKAGE") ||
+        type == QLatin1String("TRIGGER") || type == QLatin1String("MATERIALIZED VIEW")) {
+        return QStringLiteral("ALTER %1 %2 COMPILE").arg(type, target);
+    }
+    return {};
+}
+
+BatchCompileResult batchCompileInvalidObjects(Database& db, const ConnectionProfile& profile,
+                                              const QVector<InvalidObjectEntry>& entries,
+                                              const Cancellation& cancel) {
+    BatchCompileResult out;
+    for (const auto& entry : entries) {
+        if (cancel && cancel->load()) {
+            out.cancelled = true;
+            break;
+        }
+        const QString sql = buildCompileObjectSql(profile.driver, entry);
+        if (sql.isEmpty())
+            continue;
+        ++out.attempted;
+        const auto res = db.execute(sql, {}, cancel);
+        if (res.cancelled || (cancel && cancel->load())) {
+            out.cancelled = true;
+            break;
+        }
+        if (!res.error.isEmpty()) {
+            ++out.failed;
+            out.errors << QStringLiteral("%1 %2: %3").arg(entry.objectType, entry.name, res.error);
+        } else {
+            ++out.succeeded;
+        }
+    }
+    return out;
+}
 }

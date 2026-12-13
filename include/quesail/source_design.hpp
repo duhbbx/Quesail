@@ -72,6 +72,24 @@ QList<SourceCompileError> readOracleCompileErrors(Database &db, DatabaseKind kin
 QString formatCompileErrors(const QList<SourceCompileError> &errors);
 QString normalizeSqlServerSourceLineEndings(const QString &sql);
 bool sqlSourceEquivalentIgnoringLineEndings(const QString &a, const QString &b);
+struct InvalidObjectEntry {
+    QString schema;
+    QString name;
+    QString objectType;
+    QString status;
+};
+struct BatchCompileResult {
+    int attempted = 0;
+    int succeeded = 0;
+    int failed = 0;
+    QStringList errors;
+    bool cancelled = false;
+};
+QString invalidObjectsQuerySql(DatabaseKind kind, const QString &schema);
+QString buildCompileObjectSql(DatabaseKind kind, const InvalidObjectEntry &entry);
+BatchCompileResult batchCompileInvalidObjects(Database &db, const ConnectionProfile &profile,
+                                              const QVector<InvalidObjectEntry> &entries,
+                                              const Cancellation &cancel = cancellation());
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);
 }

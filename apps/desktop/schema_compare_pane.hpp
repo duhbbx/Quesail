@@ -105,6 +105,7 @@ private:
 
     QFrame *previewCard_ = nullptr;
     quesail::ui::CheckBox *reverseDirectionCheck_ = nullptr;
+    quesail::ui::CheckBox *continueOnErrorCheck_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;
     quesail::ui::Button *copySqlButton_ = nullptr;
     quesail::ui::Button *exportSqlButton_ = nullptr;

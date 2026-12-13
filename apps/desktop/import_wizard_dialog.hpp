@@ -29,6 +29,7 @@ public:
                        const quesail::CatalogNode &tableNode,
                        const quesail::TableDefinition &tableDef,
                        QWidget *parent = nullptr);
+    static QString formatImportSourceBanner(const QString &filePath);
     ~ImportWizardDialog() override;
 
     void reject() override;
@@ -89,6 +90,7 @@ private:
     quesail::TableDefinition tableDef_;
 
     quesail::ui::TextInput *filePath_ = nullptr;
+    QLabel *globalSourceBanner_ = nullptr;
     quesail::ui::PushButton *browseButton_ = nullptr;
     QLabel *sheetLabel_ = nullptr;
     quesail::ui::Select *sheetSelect_ = nullptr;

@@ -814,6 +814,7 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
 }
 QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
     if(o==Qt::Horizontal && role==Qt::UserRole)return index>=0 && index<schema.columns.size()?QVariant(schema.columns[index].name):QVariant{};
+    if(o==Qt::Horizontal && role==quesail::ui::kColumnCommentRole)return index>=0 && index<schema.columns.size()?QVariant(schema.columns[index].comment):QVariant{};
     if(o==Qt::Horizontal && role==Qt::ToolTipRole) {
         if(index<0 || index>=schema.columns.size())return {};
         const auto& c=schema.columns[index];
@@ -945,6 +946,147 @@ bool DataGridModel::canAddRow() const {
     return (editable && pending < 1000) || (canInsertSingleRow && !pending);
 }
 void DataGridModel::addRow(){if(!canAddRow())return;int index=rows.size();beginInsertRows({},index,index);quesail::DataRowChange row;row.state=quesail::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
+
+QVector<QStringList> DataGridModel::parseTabularClipboardRows(const QString &text) {
+    QVector<QStringList> parsed;
+    if (text.trimmed().isEmpty())
+        return parsed;
+
+    QString normalized = text;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    // Auto-detect delimiter from first non-quoted line: prefer tab if present (Excel/TSV), otherwise comma.
+    QChar delim = QLatin1Char('\t');
+    {
+        bool inQuotes = false;
+        bool hasTab = false, hasComma = false;
+        for (int i = 0; i < normalized.size(); ++i) {
+            const QChar ch = normalized.at(i);
+            if (ch == QLatin1Char('"'))
+                inQuotes = !inQuotes;
+            else if (!inQuotes && ch == QLatin1Char('\n'))
+                break;
+            else if (!inQuotes && ch == QLatin1Char('\t'))
+                hasTab = true;
+            else if (!inQuotes && ch == QLatin1Char(','))
+                hasComma = true;
+        }
+        if (!hasTab && hasComma)
+            delim = QLatin1Char(',');
+    }
+
+    QStringList currentRow;
+    QString currentField;
+    bool inQuotes = false;
+    bool fieldStartedQuoted = false;
+    for (int i = 0; i < normalized.size(); ++i) {
+        const QChar ch = normalized.at(i);
+        const QChar next = (i + 1 < normalized.size()) ? normalized.at(i + 1) : QChar();
+        if (inQuotes) {
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) {
+                    currentField.append(QLatin1Char('"'));
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                currentField.append(ch);
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('"') && currentField.isEmpty()) {
+            inQuotes = true;
+            fieldStartedQuoted = true;
+            continue;
+        }
+        if (ch == delim) {
+            currentRow.append(currentField);
+            currentField.clear();
+            fieldStartedQuoted = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\n')) {
+            currentRow.append(currentField);
+            parsed.append(currentRow);
+            currentRow.clear();
+            currentField.clear();
+            fieldStartedQuoted = false;
+            continue;
+        }
+        currentField.append(ch);
+    }
+    if (fieldStartedQuoted || !currentField.isEmpty() || !currentRow.isEmpty()) {
+        currentRow.append(currentField);
+        parsed.append(currentRow);
+    }
+    while (!parsed.isEmpty() && parsed.last().size() == 1 && parsed.last().first().isEmpty())
+        parsed.removeLast();
+    return parsed;
+}
+
+int DataGridModel::pasteRowsAsNew(const QVector<QStringList> &tabularRows, bool firstRowIsHeader) {
+    if (!canAddRow() || tabularRows.isEmpty() || schema.columns.isEmpty())
+        return 0;
+
+    QHash<QString, int> colByName;
+    for (int c = 0; c < schema.columns.size(); ++c)
+        colByName.insert(schema.columns.at(c).name.trimmed().toLower(), c);
+
+    QVector<int> columnMap;
+    int startRow = 0;
+    if (firstRowIsHeader && !tabularRows.isEmpty()) {
+        const auto &header = tabularRows.first();
+        int matched = 0;
+        QVector<int> candidateMap(header.size(), -1);
+        for (int i = 0; i < header.size(); ++i) {
+            const int mapped = colByName.value(header.at(i).trimmed().toLower(), -1);
+            if (mapped >= 0) {
+                candidateMap[i] = mapped;
+                ++matched;
+            }
+        }
+        if (matched > 0) {
+            columnMap = std::move(candidateMap);
+            startRow = 1;
+        }
+    }
+
+    QVector<quesail::DataRowChange> added;
+    for (int r = startRow; r < tabularRows.size(); ++r) {
+        if (pendingCount() + added.size() >= 1000 || (canInsertSingleRow && (pendingCount() > 0 || !added.isEmpty())))
+            break;
+        const auto &cells = tabularRows.at(r);
+        quesail::DataRowChange change;
+        change.state = quesail::DataRowState::Inserted;
+        change.values.resize(schema.columns.size());
+        for (int i = 0; i < cells.size(); ++i) {
+            const int targetCol = columnMap.isEmpty() ? i : columnMap.value(i, -1);
+            if (targetCol < 0 || targetCol >= schema.columns.size())
+                continue;
+            const auto &col = schema.columns.at(targetCol);
+            if (!col.protectedReason.isEmpty() || !col.generatedExpression.isEmpty())
+                continue;
+            const QString rawVal = cells.at(i);
+            const bool isNullLiteral = (rawVal.compare(QStringLiteral("NULL"), Qt::CaseInsensitive) == 0 ||
+                                        (rawVal.isEmpty() && col.nullable));
+            change.values[targetCol] = isNullLiteral ? QVariant{} : QVariant(rawVal);
+            change.touched.insert(targetCol);
+        }
+        added.push_back(std::move(change));
+    }
+    if (added.isEmpty())
+        return 0;
+    const int first = rows.size();
+    const int last = first + added.size() - 1;
+    beginInsertRows({}, first, last);
+    for (auto &row : added)
+        rows << std::move(row);
+    endInsertRows();
+    emit pendingChanged();
+    return added.size();
+}
 bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
     if (schema.node.tableProperties.contains("risingWaveAppendOnly")) {
         if (selection.isEmpty() || selection.size()>25) return false;
@@ -1302,6 +1444,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     const auto pageSizes = quesail::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
     for (int size : pageSizes) pageSize->addItem(QString::number(size) + " 行 / 页", size);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
+    pageProgressLabel_ = new QLabel(QStringLiteral("第 1 页"));
+    pageProgressLabel_->setObjectName(QStringLiteral("dataPageProgress"));
+    nav->addWidget(pageProgressLabel_);
     nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new quesail::ui::Button("导出","exportDataCsv", quesail::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
     columns_ = new quesail::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
     columnJump_ = new quesail::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
@@ -1450,6 +1595,27 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         quesail::ui::ContextMenu menu(this);
         quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);
         quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制并包含列名",this,[this]{try{auto text=quesail::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});
+        {
+            const QString clipText = QApplication::clipboard() ? QApplication::clipboard()->text() : QString{};
+            const auto parsedRows = DataGridModel::parseTabularClipboardRows(clipText);
+            auto *pasteRowsAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "粘贴为新行", this,
+                [this, parsedRows] {
+                    finishCellEditing();
+                    const int pasted = model->pasteRowsAsNew(parsedRows, false);
+                    if (pasted > 0)
+                        summary->setText(QStringLiteral("已粘贴 %1 条新行（待提交）").arg(pasted));
+                });
+            pasteRowsAct->setObjectName(QStringLiteral("pasteRowsAsNew"));
+            pasteRowsAct->setEnabled(!busy_ && model->canAddRow() && !parsedRows.isEmpty());
+        }
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Tables, "转置视图", this, [this] {
+            quesail::ui::showTransposedResultDialog(grid);
+        })->setObjectName(QStringLiteral("dataViewTransposed"));
+        if (const QString comment = quesail::ui::columnCommentAt(*model, index.column()); !comment.isEmpty()) {
+            quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制列注释", this, [comment] {
+                QApplication::clipboard()->setText(comment);
+            })->setObjectName(QStringLiteral("copyDataColumnComment"));
+        }
         if (loaded && !busy_ && index.row() >= 0 && index.row() < model->rows.size() &&
             index.column() >= 0 && index.column() < model->schema.columns.size()) {
             const auto& row = model->rows.at(index.row());
@@ -2392,6 +2558,18 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
         }
     }
     updateSortIndicator();
+    if (pageProgressLabel_) {
+        const int sz = qMax(1, result.request.pageSize);
+        const int pageNum = result.request.offset > 0
+            ? int(result.request.offset / sz) + 1
+            : int(history_.size()) + 1;
+        const qint64 knownTotal = result.hasMore
+            ? -1
+            : (result.request.offset > 0 || !result.keyset
+                   ? result.request.offset + result.result.rows.size()
+                   : qint64(history_.size()) * sz + result.result.rows.size());
+        pageProgressLabel_->setText(formatPageProgressLabel(pageNum, sz, knownTotal));
+    }
     summary->setText(QString("第 %1–%2 行%3")
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)
         .arg(result.request.offset + result.result.rows.size())
@@ -2491,4 +2669,13 @@ void DataPane::clearFilterHistory(const QString &tableKey) {
         return;
     QSettings settings;
     settings.remove(QStringLiteral("dataPane/filterHistory/") + key);
+}
+
+QString DataPane::formatPageProgressLabel(int pageNumber, int pageSize, qint64 knownTotalRows) {
+    const int current = qMax(1, pageNumber);
+    if (knownTotalRows >= 0 && pageSize > 0) {
+        const qint64 totalPages = qMax<qint64>(1, (knownTotalRows + pageSize - 1) / pageSize);
+        return QStringLiteral("第 %1 / %2 页").arg(current).arg(totalPages);
+    }
+    return QStringLiteral("第 %1 页").arg(current);
 }

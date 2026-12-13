@@ -6,8 +6,11 @@
 #include "quesail/query_context.hpp"
 
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QScopeGuard>
+#include <QSet>
 
 #include <algorithm>
 
@@ -175,6 +178,197 @@ QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptM
     return result.join(QLatin1Char('\n'));
 }
 
+namespace {
+QString cleanIncludeTarget(QString raw) {
+    raw = raw.trimmed();
+    if (raw.endsWith(QLatin1Char(';')))
+        raw.chop(1);
+    raw = raw.trimmed();
+    if (raw.size() >= 2 &&
+        ((raw.startsWith(QLatin1Char('\'')) && raw.endsWith(QLatin1Char('\''))) ||
+         (raw.startsWith(QLatin1Char('"')) && raw.endsWith(QLatin1Char('"'))))) {
+        raw = raw.mid(1, raw.size() - 2).trimmed();
+    }
+    return raw;
+}
+
+bool parseSqlIncludeDirective(const QString& rawLine, QString* targetOut, bool* relativeToCurrentOut) {
+    const QString trimmed = rawLine.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    const QString upper = trimmed.toUpper();
+    if (upper.startsWith(QStringLiteral("SOURCE")) && (trimmed.size() == 6 || trimmed.at(6).isSpace())) {
+        *targetOut = cleanIncludeTarget(trimmed.mid(6));
+        *relativeToCurrentOut = false;
+        return !targetOut->isEmpty();
+    }
+    if (trimmed.startsWith(QStringLiteral("\\.")) && (trimmed.size() == 2 || trimmed.at(2).isSpace())) {
+        *targetOut = cleanIncludeTarget(trimmed.mid(2));
+        *relativeToCurrentOut = false;
+        return !targetOut->isEmpty();
+    }
+    if (trimmed.startsWith(QStringLiteral("\\ir")) && (trimmed.size() == 3 || trimmed.at(3).isSpace())) {
+        *targetOut = cleanIncludeTarget(trimmed.mid(3));
+        *relativeToCurrentOut = true;
+        return !targetOut->isEmpty();
+    }
+    if (trimmed.startsWith(QStringLiteral("\\i")) && (trimmed.size() == 2 || trimmed.at(2).isSpace())) {
+        *targetOut = cleanIncludeTarget(trimmed.mid(2));
+        *relativeToCurrentOut = false;
+        return !targetOut->isEmpty();
+    }
+    if (trimmed.startsWith(QLatin1Char('@'))) {
+        const bool currentRelative = trimmed.startsWith(QStringLiteral("@@"));
+        const QString body = trimmed.mid(currentRelative ? 2 : 1).trimmed();
+        if (body.isEmpty() || body.contains(QStringLiteral(":=")) || body.startsWith(QLatin1Char('@')))
+            return false;
+        const int eqIdx = body.indexOf(QLatin1Char('='));
+        if (eqIdx >= 0 && !body.startsWith(QLatin1Char('"')) && !body.startsWith(QLatin1Char('\'')))
+            return false;
+        const QString candidate = cleanIncludeTarget(body);
+        if (candidate.isEmpty())
+            return false;
+        const bool looksLikeFile = candidate.endsWith(QStringLiteral(".sql"), Qt::CaseInsensitive) ||
+            candidate.contains(QLatin1Char('/')) || candidate.contains(QLatin1Char('\\')) ||
+            currentRelative || body.startsWith(QLatin1Char('"')) || body.startsWith(QLatin1Char('\''));
+        if (!looksLikeFile)
+            return false;
+        *targetOut = candidate;
+        *relativeToCurrentOut = currentRelative;
+        return true;
+    }
+    return false;
+}
+
+QString resolveIncludeFilePath(const QString& target, const QString& currentFilePath, const QString& rootDir,
+                               bool preferCurrentDir) {
+    const QFileInfo directInfo(target);
+    if (directInfo.isAbsolute()) {
+        if (directInfo.exists() && directInfo.isFile())
+            return directInfo.canonicalFilePath().isEmpty() ? directInfo.absoluteFilePath() : directInfo.canonicalFilePath();
+        return {};
+    }
+    const QString currentDir = QFileInfo(currentFilePath).dir().absolutePath();
+    QStringList searchDirs;
+    if (preferCurrentDir) {
+        searchDirs << currentDir;
+        if (rootDir != currentDir)
+            searchDirs << rootDir;
+    } else {
+        if (!rootDir.isEmpty())
+            searchDirs << rootDir;
+        if (currentDir != rootDir)
+            searchDirs << currentDir;
+    }
+    for (const QString& dir : searchDirs) {
+        const QString candidate = QDir(dir).filePath(target);
+        QFileInfo info(candidate);
+        if (info.exists() && info.isFile())
+            return info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+        if (!target.contains(QLatin1Char('.'))) {
+            QFileInfo withExt(candidate + QStringLiteral(".sql"));
+            if (withExt.exists() && withExt.isFile())
+                return withExt.canonicalFilePath().isEmpty() ? withExt.absoluteFilePath() : withExt.canonicalFilePath();
+        }
+    }
+    return {};
+}
+
+QString expandSqlFileIncludesImpl(const QString& filePath, const QString& rootDir,
+                                    std::optional<ScriptEncoding> encoding, const SqlFileIncludeOptions& options,
+                                    int depth, QStringList& activeStack, QSet<QString>& seenFiles,
+                                    qint64& accumulatedBytes, SqlFileExpansionResult& out) {
+    if (depth > options.maxDepth)
+        throw std::runtime_error("SQL 文件嵌套包含层级超出限制");
+    const QFileInfo info(filePath);
+    const QString canonical = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+    if (activeStack.contains(canonical))
+        throw std::runtime_error(QStringLiteral("检测到 SQL 文件循环包含: %1").arg(info.fileName()).toStdString());
+    if (depth > 0) {
+        if (out.includedFiles.size() >= options.maxIncludedFiles)
+            throw std::runtime_error("SQL 文件包含总数超出限制");
+        if (!seenFiles.contains(canonical)) {
+            seenFiles.insert(canonical);
+            out.includedFiles.append(canonical);
+        }
+    }
+
+    activeStack.append(canonical);
+    const auto popGuard = qScopeGuard([&] { activeStack.removeLast(); });
+
+    const auto doc = readScriptDocument(canonical, maxSqlTaskFileBytes, encoding);
+    accumulatedBytes += doc.text.toUtf8().size();
+    if (accumulatedBytes > options.maxTotalBytes)
+        throw std::runtime_error("展开后的 SQL 脚本体积超出安全上限");
+
+    QString normalized = doc.text;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    QStringList expandedLines;
+    expandedLines.reserve(lines.size());
+
+    bool inSingleQuote = false;
+    bool inBlockComment = false;
+    for (const QString& rawLine : lines) {
+        QString target;
+        bool preferCurrentDir = false;
+        if (!inSingleQuote && !inBlockComment && parseSqlIncludeDirective(rawLine, &target, &preferCurrentDir)) {
+            const QString resolved = resolveIncludeFilePath(target, canonical, rootDir, preferCurrentDir);
+            if (resolved.isEmpty())
+                throw std::runtime_error(QStringLiteral("无法定位被包含的 SQL 文件: %1").arg(target).toStdString());
+            expandedLines.append(expandSqlFileIncludesImpl(resolved, rootDir, encoding, options,
+                                                           depth + 1, activeStack, seenFiles,
+                                                           accumulatedBytes, out));
+            continue;
+        }
+        expandedLines.append(rawLine);
+        const int n = rawLine.size();
+        for (int i = 0; i < n; ++i) {
+            const QChar ch = rawLine.at(i);
+            if (inBlockComment) {
+                if (ch == QLatin1Char('*') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('/')) {
+                    inBlockComment = false;
+                    ++i;
+                }
+            } else if (inSingleQuote) {
+                if (ch == QLatin1Char('\'')) {
+                    if (i + 1 < n && rawLine.at(i + 1) == QLatin1Char('\''))
+                        ++i;
+                    else
+                        inSingleQuote = false;
+                }
+            } else {
+                if (ch == QLatin1Char('\'')) {
+                    inSingleQuote = true;
+                } else if (ch == QLatin1Char('-') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('-')) {
+                    break;
+                } else if (ch == QLatin1Char('/') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('*')) {
+                    inBlockComment = true;
+                    ++i;
+                }
+            }
+        }
+    }
+    return expandedLines.join(QLatin1Char('\n'));
+}
+} // namespace
+
+SqlFileExpansionResult expandSqlFileIncludes(const QString& rootFilePath,
+                                             std::optional<ScriptEncoding> encoding,
+                                             const SqlFileIncludeOptions& options) {
+    SqlFileExpansionResult result;
+    const QFileInfo rootInfo(rootFilePath);
+    if (!rootInfo.exists() || !rootInfo.isFile())
+        throw std::runtime_error(QStringLiteral("找不到 SQL 脚本文件: %1").arg(rootFilePath).toStdString());
+    QStringList activeStack;
+    QSet<QString> seenFiles;
+    qint64 accumulatedBytes = 0;
+    result.sql = expandSqlFileIncludesImpl(rootInfo.absoluteFilePath(), rootInfo.dir().absolutePath(),
+                                           encoding, options, 0, activeStack, seenFiles, accumulatedBytes, result);
+    return result;
+}
+
 TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTask& request, const TaskContext& task) {
     const QDateTime startedAt = QDateTime::currentDateTime();
     QElapsedTimer totalTimer;
@@ -220,8 +414,11 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         const auto name = QFileInfo(path).fileName();
         try {
             report(completed, "读取 " + name);
-            const auto document = readScriptDocument(path, maxSqlTaskFileBytes, request.encoding);
-            QString scriptText = request.expandReferences ? request.expandReferences(document.text) : document.text;
+            QString scriptText = request.expandIncludes
+                ? expandSqlFileIncludes(path, request.encoding).sql
+                : readScriptDocument(path, maxSqlTaskFileBytes, request.encoding).text;
+            if (request.expandReferences)
+                scriptText = request.expandReferences(scriptText);
             if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng ||
                 profile.driver == DatabaseKind::YashanDb || usesGaussCatalog(profile.driver)) {
                 scriptText = stripOracleSqlPlusDirectives(scriptText);

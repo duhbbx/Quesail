@@ -274,6 +274,8 @@ ThirdPartyImportDialog::ThirdPartyImportDialog(const quesail::WorkspaceProfiles 
     formatSelect_->addItem(QStringLiteral("DBeaver (data-sources.json)"), static_cast<int>(quesail::ThirdPartyClientKind::DBeaver));
     formatSelect_->addItem(QStringLiteral("DataGrip (dataSources.xml)"), static_cast<int>(quesail::ThirdPartyClientKind::DataGrip));
     formatSelect_->addItem(QStringLiteral("TablePlus (.plist)"), static_cast<int>(quesail::ThirdPartyClientKind::TablePlus));
+    formatSelect_->addItem(QStringLiteral("Another Redis Desktop Manager (JSON)"),
+                           static_cast<int>(quesail::ThirdPartyClientKind::AnotherRedisDesktop));
 
     detectedBadge_ = makeBadgeLabel(QStringLiteral("未检测"), QStringLiteral("neutral"), sourceCard);
     detectedBadge_->setObjectName(QStringLiteral("thirdPartyDetectedBadge"));

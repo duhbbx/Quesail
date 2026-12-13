@@ -152,6 +152,7 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::DatabaseConsole: return Icon::Terminal;
   case A::RunDatabaseSqlFile:
   case A::CompileObject:
+  case A::BatchCompileInvalid:
   case A::RefreshMaterializedView:
   case A::CallSource: return Icon::Run;
   case A::DatabaseDictionary:
@@ -1709,6 +1710,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           edit(Icon::Remove,"删除空命名空间","deleteNamespace");
         }
       } else {
+        const bool pinned = quesail::isNacosConfigPinned(id, node.database, node.schema, node.object);
+        addIconAction(menu, Icon::Locate, pinned ? "取消置顶配置" : "置顶配置", this,
+                      [this, id, node, item] {
+                        quesail::togglePinnedNacosConfig(id, node.database, node.schema, node.object);
+                        if (item && item->parent())
+                          refreshCatalogItem(item->parent());
+                      });
         edit(Icon::Edit,"编辑配置","updateConfig");
         edit(Icon::Edit,"重命名配置","renameConfig");
         edit(Icon::Remove,"删除配置","deleteConfig");
@@ -2255,6 +2263,81 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction(label, this,
         [this, id, node] { changeObject(id, node, quesail::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
+      added->setEnabled(idle && sourceWritable);
+      added = nullptr;
+      break;
+    }
+    case A::BatchCompileInvalid: {
+      added = menu.addAction("批量编译无效对象", this, [this, id, node] {
+        if (service_.busy() || workspaceCloseFlow_)
+          return;
+        const auto target = databaseToolProfile(id, node);
+        if (!target)
+          return;
+        const QString schema = node.schema.isEmpty() ? node.name : node.schema;
+        const QString folderKind = node.kind;
+        if (schema.isEmpty())
+          return;
+        status_->setText(QStringLiteral("正在检索 %1 下的无效对象").arg(schema));
+        const auto cancel = quesail::cancellation();
+        runDatabaseJob(this, [profile = *target, schema, folderKind, cancel] {
+          struct Outcome {
+            int invalidFound = 0;
+            quesail::BatchCompileResult compile;
+          } outcome;
+          auto db = quesail::connectDatabase(profile);
+          const QString querySql = quesail::invalidObjectsQuerySql(profile.driver, schema);
+          if (querySql.isEmpty())
+            return outcome;
+          const auto rows = db->execute(querySql, {4096, 4 * 1024 * 1024, 32768}, cancel);
+          if (!rows.error.isEmpty())
+            throw std::runtime_error(rows.error.toStdString());
+          QVector<quesail::InvalidObjectEntry> entries;
+          for (const auto &row : rows.rows) {
+            const QString name = row.value(0).toString();
+            const QString type = row.value(1).toString().trimmed().toUpper();
+            const QString st = row.value(2).toString();
+            if (folderKind == QLatin1String("views") && type != QLatin1String("VIEW") && type != QLatin1String("MATERIALIZED VIEW"))
+              continue;
+            if (folderKind == QLatin1String("functions") && type != QLatin1String("FUNCTION"))
+              continue;
+            if (folderKind == QLatin1String("procedures") && type != QLatin1String("PROCEDURE"))
+              continue;
+            entries.push_back({schema, name, type, st});
+          }
+          outcome.invalidFound = entries.size();
+          if (!entries.isEmpty())
+            outcome.compile = quesail::batchCompileInvalidObjects(*db, profile, entries, cancel);
+          return outcome;
+        }, [this, schema](const auto &outcomeOpt, const QString &error) {
+          if (!error.isEmpty()) {
+            status_->setText(QStringLiteral("批量编译失败"));
+            showError(QStringLiteral("批量编译无效对象失败"), error);
+            return;
+          }
+          if (!outcomeOpt)
+            return;
+          if (outcomeOpt->invalidFound == 0) {
+            status_->setText(QStringLiteral("%1 下没有需要编译的无效对象").arg(schema));
+            quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
+                QStringLiteral("%1 下当前没有无效对象。").arg(schema));
+            return;
+          }
+          const auto &res = outcomeOpt->compile;
+          status_->setText(QStringLiteral("批量编译 %1：共 %2 个，成功 %3 个，失败 %4 个")
+              .arg(schema).arg(res.attempted).arg(res.succeeded).arg(res.failed));
+          if (res.failed == 0) {
+            quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
+                QStringLiteral("已在 %1 中编译 %2 个对象，全部成功。").arg(schema).arg(res.succeeded));
+          } else {
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("批量编译完成（部分失败）"),
+                QStringLiteral("共尝试 %1 个，成功 %2 个，失败 %3 个：\n%4")
+                    .arg(res.attempted).arg(res.succeeded).arg(res.failed)
+                    .arg(res.errors.mid(0, 12).join(QLatin1Char('\n'))));
+          }
+        });
+      });
+      added->setObjectName("contextBatchCompileInvalid");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;

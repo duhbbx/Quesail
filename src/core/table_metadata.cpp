@@ -1163,6 +1163,184 @@ void readMySqlPartitionDetails(Database& db, const ConnectionProfile& profile,
     }
 }
 
+QString extractMySqlPartitionClause(const QString& showCreateTableDdl) {
+    const int n = showCreateTableDdl.size();
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    bool inVersionedComment = false;
+    int versionedEnd = -1;
+
+    const auto matchesKeywordAt = [&](int pos, const QString& keyword) -> bool {
+        if (pos + keyword.size() > n)
+            return false;
+        if (pos > 0) {
+            const QChar prev = showCreateTableDdl.at(pos - 1);
+            if (prev.isLetterOrNumber() || prev == QLatin1Char('_'))
+                return false;
+        }
+        if (showCreateTableDdl.mid(pos, keyword.size()).compare(keyword, Qt::CaseInsensitive) != 0)
+            return false;
+        if (pos + keyword.size() < n) {
+            const QChar after = showCreateTableDdl.at(pos + keyword.size());
+            if (after.isLetterOrNumber() || after == QLatin1Char('_'))
+                return false;
+        }
+        return true;
+    };
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = showCreateTableDdl.at(i);
+        const QChar next = (i + 1 < n) ? showCreateTableDdl.at(i + 1) : QChar();
+        if (inLineComment) {
+            if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == QLatin1Char('\\') && i + 1 < n) {
+                ++i;
+            } else if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\''))
+                    ++i;
+                else
+                    inSingle = false;
+            }
+            continue;
+        }
+        if (inDouble) {
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"'))
+                    ++i;
+                else
+                    inDouble = false;
+            }
+            continue;
+        }
+        if (inBacktick) {
+            if (ch == QLatin1Char('`')) {
+                if (next == QLatin1Char('`'))
+                    ++i;
+                else
+                    inBacktick = false;
+            }
+            continue;
+        }
+        if (inVersionedComment && i == versionedEnd) {
+            inVersionedComment = false;
+            versionedEnd = -1;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+        } else if (ch == QLatin1Char('"')) {
+            inDouble = true;
+        } else if (ch == QLatin1Char('`')) {
+            inBacktick = true;
+        } else if ((ch == QLatin1Char('-') && next == QLatin1Char('-')) || ch == QLatin1Char('#')) {
+            inLineComment = true;
+            if (ch == QLatin1Char('-'))
+                ++i;
+        } else if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+            if (i + 2 < n && showCreateTableDdl.at(i + 2) == QLatin1Char('!')) {
+                // MySQL executable comment e.g. /*!50100 PARTITION BY ... */
+                int k = i + 3;
+                while (k < n && showCreateTableDdl.at(k).isDigit())
+                    ++k;
+                inVersionedComment = true;
+                versionedEnd = showCreateTableDdl.indexOf(QStringLiteral("*/"), k);
+                i = k - 1;
+                continue;
+            }
+            inBlockComment = true;
+            ++i;
+        } else if (matchesKeywordAt(i, QStringLiteral("PARTITION"))) {
+            int j = i + 9;
+            while (j < n && showCreateTableDdl.at(j).isSpace())
+                ++j;
+            if (matchesKeywordAt(j, QStringLiteral("BY"))) {
+                QString clause = inVersionedComment && versionedEnd > i
+                    ? showCreateTableDdl.mid(i, versionedEnd - i)
+                    : showCreateTableDdl.mid(i);
+                clause = clause.trimmed();
+                while (clause.endsWith(QLatin1Char(';'))) {
+                    clause.chop(1);
+                    clause = clause.trimmed();
+                }
+                if (clause.endsWith(QStringLiteral("*/"))) {
+                    clause.chop(2);
+                    clause = clause.trimmed();
+                }
+                return clause;
+            }
+        }
+    }
+    return {};
+}
+
+QString buildMySqlPartitionClauseFallback(const QVector<TablePartitionInfo>& partitions, const QString& expression) {
+    if (partitions.isEmpty())
+        return {};
+    const QString rawType = partitions.first().partitioningType.trimmed().toUpper();
+    const QString method = rawType.isEmpty() ? QStringLiteral("RANGE") : rawType;
+    const QString expr = expression.trimmed().isEmpty() ? QStringLiteral("id") : expression.trimmed();
+    if (method == QLatin1String("HASH") || method == QLatin1String("LINEAR HASH") ||
+        method == QLatin1String("KEY") || method == QLatin1String("LINEAR KEY")) {
+        return QStringLiteral("PARTITION BY %1 (%2)\nPARTITIONS %3")
+            .arg(method, expr, QString::number(partitions.size()));
+    }
+    const bool isList = method.contains(QLatin1String("LIST"));
+    QStringList defs;
+    defs.reserve(partitions.size());
+    for (const auto& part : partitions) {
+        if (part.name.trimmed().isEmpty())
+            continue;
+        QString line = QStringLiteral("  PARTITION ") + quoteIdentifier(part.name, DatabaseKind::MySQL);
+        const QString high = part.highValue.trimmed();
+        if (isList) {
+            line += QStringLiteral(" VALUES IN (%1)").arg(high.isEmpty() ? QStringLiteral("DEFAULT") : high);
+        } else if (high.compare(QStringLiteral("MAXVALUE"), Qt::CaseInsensitive) == 0) {
+            line += QStringLiteral(" VALUES LESS THAN MAXVALUE");
+        } else {
+            line += QStringLiteral(" VALUES LESS THAN (%1)").arg(high.isEmpty() ? QStringLiteral("MAXVALUE") : high);
+        }
+        if (!part.tablespace.trimmed().isEmpty())
+            line += QStringLiteral(" TABLESPACE = ") + quoteIdentifier(part.tablespace.trimmed(), DatabaseKind::MySQL);
+        defs.append(line);
+    }
+    if (defs.isEmpty())
+        return {};
+    return QStringLiteral("PARTITION BY %1 (%2)\n(\n%3\n)").arg(method, expr, defs.join(QStringLiteral(",\n")));
+}
+
+QString ensureMySqlPartitionClauseInDdl(const QString& ddl, const QString& rawShowCreateDdl,
+                                        const QVector<TablePartitionInfo>& partitions, const QString& expression) {
+    const QString trimmed = ddl.trimmed();
+    if (trimmed.isEmpty() || !extractMySqlPartitionClause(trimmed).isEmpty())
+        return ddl;
+    QString clause = extractMySqlPartitionClause(rawShowCreateDdl);
+    if (clause.isEmpty())
+        clause = buildMySqlPartitionClauseFallback(partitions, expression);
+    if (clause.isEmpty())
+        return ddl;
+    const bool hasSemicolon = trimmed.endsWith(QLatin1Char(';'));
+    QString body = hasSemicolon ? trimmed.left(trimmed.size() - 1).trimmed() : trimmed;
+    body += QLatin1Char('\n') + clause;
+    if (hasSemicolon)
+        body += QLatin1Char(';');
+    return body;
+}
+
 void parseIndexDefinition(TableObject& object, const QString& ddl, DatabaseKind kind) {
     parseIndex(object, ddl, kind);
 }

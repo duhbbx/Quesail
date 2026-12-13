@@ -438,7 +438,8 @@ public:
         input_->maxLines = console.inputLines;
         resultRows_ = console.resultRows;
         input_->applyPreferences(console.inputFontSize, settings.editorIndentWidth, settings.editorWordWrap,
-                                 settings.editorCompletion, settings.completionMinPrefix);
+                                 settings.editorCompletion, settings.completionMinPrefix,
+                                 settings.completionTriggerDelayMs, settings.editorLineSpacing);
         setSqlTextAppearance(*input_, settings.editorFontFamily, console.inputFontSize, settings.editorIndentWidth);
         const auto oldOutputFont = output_->font();
         setSqlTextAppearance(*output_, settings.editorFontFamily, console.outputFontSize, settings.editorIndentWidth);

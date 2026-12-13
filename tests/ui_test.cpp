@@ -17023,6 +17023,71 @@ a
         checkMenu(mssql.id, {"ddlTriggers", "DDL 触发器", "app", {}, {}}, "新建DDL 触发器");
         checkMenu(mssql.id, {"synonyms", "同义词", "app", "dbo", {}}, "新建同义词");
     }
+
+    void objectTreeAndGridIgnoreOutOfBoundsContextRelease() {
+        quesail::ui::ObjectTree tree;
+        tree.setContextMenuPolicy(Qt::CustomContextMenu);
+        tree.resize(240, 180);
+        tree.addTopLevelItem(new QTreeWidgetItem(QStringList{"node_a"}));
+        tree.show();
+        QSignalSpy treeMenu(&tree, &QWidget::customContextMenuRequested);
+        QTest::mouseClick(tree.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(40, 20));
+        QTRY_COMPARE(treeMenu.count(), 1);
+        QTest::mousePress(tree.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(40, 20));
+        QTest::mouseRelease(tree.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(-50, -50));
+        QApplication::processEvents();
+        QCOMPARE(treeMenu.count(), 1);
+
+        quesail::ui::ObjectGrid grid;
+        QStandardItemModel model(2, 2);
+        grid.setModel(&model);
+        grid.setContextMenuPolicy(Qt::CustomContextMenu);
+        grid.resize(240, 180);
+        grid.show();
+        QSignalSpy gridMenu(&grid, &QWidget::customContextMenuRequested);
+        QTest::mouseClick(grid.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(40, 20));
+        QTRY_COMPARE(gridMenu.count(), 1);
+        QTest::mousePress(grid.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(40, 20));
+        QTest::mouseRelease(grid.viewport(), Qt::RightButton, Qt::NoModifier, QPoint(-50, -50));
+        QApplication::processEvents();
+        QCOMPARE(gridMenu.count(), 1);
+    }
+
+    void nativeContextMenuMouseSyncClearsStaleButtons() {
+#ifdef Q_OS_MACOS
+        QVERIFY(!quesail::ui::showNativeContextMenu(nullptr, nullptr, {}));
+        quesail::ui::syncNativeMouseButtons(nullptr);
+        if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
+            QWidget window;
+            auto *layout = new QVBoxLayout(&window);
+            auto *table = new QTableView(&window);
+            auto *button = new QPushButton("Action", &window);
+            layout->addWidget(table, 1);
+            layout->addWidget(button);
+            window.resize(320, 240);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            QSignalSpy clickedSpy(button, &QPushButton::clicked);
+
+            quesail::ui::injectNativeRightMouseDownForTest(table, QPoint(20, 20));
+            QVERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
+            quesail::ui::syncNativeMouseButtons(table);
+            QCOMPARE(QGuiApplication::mouseButtons(), Qt::NoButton);
+            QTest::mouseClick(button, Qt::LeftButton);
+            QCOMPARE(clickedSpy.count(), 1);
+
+            quesail::ui::installNativeMouseSyncFilter(QCoreApplication::instance());
+            quesail::ui::injectNativeRightMouseDownForTest(table, QPoint(20, 20));
+            QVERIFY(QGuiApplication::mouseButtons().testFlag(Qt::RightButton));
+            QWheelEvent wheel(QPointF(20, 20), table->viewport()->mapToGlobal(QPointF(20, 20)),
+                              {}, QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(table->viewport(), &wheel);
+            QCOMPARE(QGuiApplication::mouseButtons(), Qt::NoButton);
+            QTest::mouseClick(button, Qt::LeftButton);
+            QCOMPARE(clickedSpy.count(), 2);
+        }
+#endif
+    }
 };
 QTEST_MAIN(UiTest)
 #include "ui_test.moc"

@@ -2334,4 +2334,15 @@ QString normalizeMariaDbColumnDefault(const QString& rawDefault, bool noBackslas
     return "'" + value + "'";
 }
 
+void normalizeTableCharsetCollation(TableDefinition& definition, const QString& previousCharset) {
+    const QString nextCharset = definition.charset.trimmed();
+    const QString prevCharset = previousCharset.trimmed();
+    const QString coll = definition.collation.trimmed();
+    if (!nextCharset.isEmpty() && nextCharset.compare(prevCharset, Qt::CaseInsensitive) != 0 && !coll.isEmpty()) {
+        if (!coll.startsWith(nextCharset + QLatin1Char('_'), Qt::CaseInsensitive))
+            definition.collation.clear();
+    }
+    definition.charset = nextCharset;
+}
+
 }

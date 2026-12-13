@@ -680,6 +680,13 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     headerRow->addStretch();
     root->addLayout(headerRow);
 
+    globalSourceBanner_ = new QLabel(formatImportSourceBanner(QString()), this);
+    globalSourceBanner_->setObjectName(QStringLiteral("importGlobalSourceBanner"));
+    globalSourceBanner_->setTextFormat(Qt::PlainText);
+    globalSourceBanner_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    globalSourceBanner_->setProperty("muted", true);
+    root->addWidget(globalSourceBanner_);
+
     auto *sourceCard = new QFrame(this);
     quesail::ui::styleCardPanel(sourceCard);
     auto *sourceLayout = new QVBoxLayout(sourceCard);
@@ -914,6 +921,15 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     updateControls();
 }
 
+QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("原文件：未选择导入文件");
+    const QFileInfo info(trimmed);
+    const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
+    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
+}
+
 ImportWizardDialog::~ImportWizardDialog() {
     if (previewCancel_)
         previewCancel_->store(true);
@@ -954,6 +970,10 @@ void ImportWizardDialog::chooseFile() {
         return;
 
     filePath_->setText(path);
+    if (globalSourceBanner_) {
+        globalSourceBanner_->setText(formatImportSourceBanner(path));
+        globalSourceBanner_->setToolTip(QDir::toNativeSeparators(path));
+    }
     isXlsx_ = path.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive);
     {
         const QSignalBlocker blocker(sheetSelect_);
@@ -1134,6 +1154,15 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
                               ? QStringLiteral("请核对字段映射后点击“开始导入”")
                               : QStringLiteral("文件中没有可导入的数据列"));
     updateControls();
+}
+
+QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("原文件：未选择导入文件");
+    const QFileInfo info(trimmed);
+    const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
+    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
 }
 
 void ImportWizardDialog::updateControls() {
@@ -1669,4 +1698,13 @@ void ImportWizardDialog::finishImport(qint64 imported,
             QStringLiteral("已成功导入 %1 行数据。").arg(imported));
     }
     updateControls();
+}
+
+QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("原文件：未选择导入文件");
+    const QFileInfo info(trimmed);
+    const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
+    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
 }

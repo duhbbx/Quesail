@@ -45,6 +45,8 @@ struct ApplicationSettings {
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true;
     QString damengVarcharUnit = QStringLiteral("auto");
     int completionMinPrefix = 1;
+    int completionTriggerDelayMs = 150;
+    double editorLineSpacing = 1.0;
     int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
     int queryStatementLimit = quesail::sql::defaultQueryStatements;
     int sqlFileStatementLimit = quesail::defaultSqlFileStatements;

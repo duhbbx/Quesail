@@ -17,6 +17,7 @@
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSortFilterProxyModel>
 #include <QStandardItem>
 #include <QStandardItemModel>
@@ -864,6 +865,7 @@ void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
 
     JsonTreeBuildState state;
     jsonTree_->setUpdatesEnabled(false);
+    const auto restoreTreeUpdates = qScopeGuard([this] { jsonTree_->setUpdatesEnabled(true); });
     const QJsonValue rootVal = currentJsonDoc_.isObject()
                                    ? QJsonValue(currentJsonDoc_.object())
                                    : QJsonValue(currentJsonDoc_.array());
@@ -879,7 +881,7 @@ void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
         jsonTree_->expandToDepth(0);
     else
         jsonTree_->collapseAll();
-    jsonTree_->setUpdatesEnabled(true);
+    // restoreTreeUpdates re-enables updates.
 
     QString meta = QStringLiteral("%1 个节点").arg(state.nodeCount);
     if (state.truncatedByNodes || state.truncatedByDepth)

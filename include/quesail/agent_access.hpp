@@ -29,10 +29,22 @@ bool agentSupportsDataWrite(const ConnectionProfile &profile);
 bool agentSupportsWriteReview(const ConnectionProfile &profile);
 bool agentIsProtectedConnection(const ConnectionProfile &profile, const QString &workspace);
 QString agentPermissionKey(AgentPermission permission);
+enum class AgentSqlWriteRisk { SafeRead, LowWrite, HighRiskWrite };
+
+struct AgentSqlRiskAssessment {
+    AgentSqlWriteRisk level = AgentSqlWriteRisk::SafeRead;
+    bool requiresConfirmation = false;
+    QString reason;
+    QStringList riskyStatements;
+};
+
 AgentPermission agentDefaultPermission(const QJsonObject &policy);
 void setAgentDefaultPermission(QJsonObject &policy, AgentPermission permission);
 bool agentDefaultAllDatabases(const QJsonObject &policy);
 void setAgentDefaultAllDatabases(QJsonObject &policy, bool enabled);
+bool agentRequireWriteConfirmation(const QJsonObject &policy);
+void setAgentRequireWriteConfirmation(QJsonObject &policy, bool enabled);
+AgentSqlRiskAssessment assessAgentSqlWriteRisk(DatabaseKind driver, const QString &sql);
 AgentPermission agentConnectionPermission(const QJsonObject &policy, const ConnectionProfile &profile);
 AgentPermission agentPermission(const QJsonObject &policy, const ConnectionProfile &profile);
 AgentPermission agentDatabasePermission(const QJsonObject &policy, const ConnectionProfile &profile, const QString &database);

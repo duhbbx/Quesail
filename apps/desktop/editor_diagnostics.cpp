@@ -116,7 +116,10 @@ public:
     auto result = kind == quesail::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
         checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
                        versions);
-    if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024) {
+    if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
+        SqlDiagnosticController::computeMaxSqlParenNestingDepth(
+            source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
+            SqlDiagnosticController::maxLiveDiagnosticNestingDepth) {
       try {
         const auto marks = querySafetyMarks(quesail::inspectQuerySafety(kind, source, safety, cancel, quesail::scriptDialect(kind, versions)), safety);
         result.diagnostics += marks;
@@ -156,6 +159,13 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
     out.status = "超出实时检查上限（1 MiB）";
+    return out;
+  }
+  if (SqlDiagnosticController::computeMaxSqlParenNestingDepth(
+          text, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) >
+      SqlDiagnosticController::maxLiveDiagnosticNestingDepth) {
+    out.status = QString("SQL 括号嵌套超过 %1 层，已跳过实时语法检查")
+                     .arg(SqlDiagnosticController::maxLiveDiagnosticNestingDepth);
     return out;
   }
   if (quesail::supportsVectorService(kind)) {
@@ -830,4 +840,86 @@ void SqlDiagnosticController::setMetadataSnapshot(
                QDateTime::currentMSecsSinceEpoch())));
   invalidate();
 }
+
+int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth) {
+  int depth = 0;
+  int maxDepth = 0;
+  bool inSingle = false;
+  bool inDouble = false;
+  bool inBacktick = false;
+  bool inLineComment = false;
+  bool inBlockComment = false;
+  const int n = sql.size();
+  for (int i = 0; i < n; ++i) {
+    const QChar ch = sql.at(i);
+    const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+    if (inLineComment) {
+      if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r'))
+        inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+        inBlockComment = false;
+        ++i;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch == QLatin1Char('\\') && i + 1 < n) {
+        ++i;
+      } else if (ch == QLatin1Char('\'')) {
+        if (next == QLatin1Char('\''))
+          ++i;
+        else
+          inSingle = false;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch == QLatin1Char('"')) {
+        if (next == QLatin1Char('"'))
+          ++i;
+        else
+          inDouble = false;
+      }
+      continue;
+    }
+    if (inBacktick) {
+      if (ch == QLatin1Char('`')) {
+        if (next == QLatin1Char('`'))
+          ++i;
+        else
+          inBacktick = false;
+      }
+      continue;
+    }
+    if (ch == QLatin1Char('\'')) {
+      inSingle = true;
+    } else if (ch == QLatin1Char('"')) {
+      inDouble = true;
+    } else if (ch == QLatin1Char('`')) {
+      inBacktick = true;
+    } else if ((ch == QLatin1Char('-') && next == QLatin1Char('-')) || ch == QLatin1Char('#')) {
+      inLineComment = true;
+      if (ch == QLatin1Char('-'))
+        ++i;
+    } else if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+      inBlockComment = true;
+      ++i;
+    } else if (ch == QLatin1Char('(')) {
+      ++depth;
+      if (depth > maxDepth) {
+        maxDepth = depth;
+        if (stopAtDepth > 0 && maxDepth >= stopAtDepth)
+          return maxDepth;
+      }
+    } else if (ch == QLatin1Char(')')) {
+      if (depth > 0)
+        --depth;
+    }
+  }
+  return maxDepth;
+}
+
 #include "editor_diagnostics.moc"

@@ -1087,7 +1087,8 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
 }
 
 SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const QStringList &statements,
-                                         const Cancellation &cancel) {
+                                         const Cancellation &cancel,
+                                         bool continueOnError) {
     SchemaSyncApplyResult result;
     if (cancel && cancel->load()) {
         result.cancelled = true;
@@ -1144,7 +1145,7 @@ SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const 
             }
         }
 
-        if (supportsTransactionalDdl(target.driver)) {
+        if (!continueOnError && supportsTransactionalDdl(target.driver)) {
             const auto tx = db->transaction(TransactionAction::Begin, cancel);
             if (tx.cancelled || (cancel && cancel->load())) {
                 result.cancelled = true;
@@ -1155,19 +1156,41 @@ SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const 
                 inTransaction = true;
         }
 
-        for (const QString &stmt : nonEmpty) {
+        for (int idx = 0; idx < nonEmpty.size(); ++idx) {
+            const QString &stmt = nonEmpty.at(idx);
             if (cancel && cancel->load()) {
                 result.cancelled = true;
                 throw std::runtime_error("结构同步已取消");
             }
-            const auto execRes = db->executeDefinition(stmt, {}, cancel);
+            QueryResult execRes;
+            try {
+                execRes = db->executeDefinition(stmt, {}, cancel);
+            } catch (const std::exception &stmtErr) {
+                if (continueOnError) {
+                    ++result.failedStatements;
+                    result.statementErrors.push_back({idx, stmt, QString::fromUtf8(stmtErr.what())});
+                    continue;
+                }
+                throw;
+            }
             if (execRes.cancelled || (cancel && cancel->load())) {
                 result.cancelled = true;
                 throw std::runtime_error("结构同步已取消");
             }
-            if (!execRes.error.isEmpty())
+            if (!execRes.error.isEmpty()) {
+                if (continueOnError) {
+                    ++result.failedStatements;
+                    result.statementErrors.push_back({idx, stmt, execRes.error});
+                    continue;
+                }
                 throw std::runtime_error(execRes.error.toStdString());
+            }
             ++result.appliedStatements;
+        }
+        if (result.failedStatements > 0) {
+            result.error = QStringLiteral("部分语句执行失败：%1 条成功，%2 条失败")
+                               .arg(result.appliedStatements)
+                               .arg(result.failedStatements);
         }
 
         if (target.driver == K::SQLite && sqliteHasRebuild && sqliteRestoreFk) {

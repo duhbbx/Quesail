@@ -461,7 +461,8 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
     editor->setMetadataSnapshot(std::move(metadata));
     editor->setQuerySafetyPolicy(settings.querySafety);
     editor->applyPreferences(settings.editorFontSize, settings.editorIndentWidth, settings.editorWordWrap,
-                             settings.editorCompletion, settings.completionMinPrefix);
+                             settings.editorCompletion, settings.completionMinPrefix,
+                             settings.completionTriggerDelayMs, settings.editorLineSpacing);
     layout->addWidget(editor, 1);
 
     auto* error = new QLabel;

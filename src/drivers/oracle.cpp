@@ -123,7 +123,7 @@ public:
             check(dpiContext_initCommonCreateParams(context_,&common)); common.encoding="UTF-8";common.nencoding="UTF-8";common.createMode=DPI_MODE_CREATE_THREADED;
             dpiConnCreateParams create{};check(dpiContext_initConnCreateParams(context_,&create));create.externalAuth=p.oracle.externalAuthentication;create.authMode=p.oracle.role==OracleRole::SysDBA?DPI_MODE_AUTH_SYSDBA:p.oracle.role==OracleRole::SysOPER?DPI_MODE_AUTH_SYSOPER:DPI_MODE_AUTH_DEFAULT;
             check(dpiConn_create(context_,user.constData(),user.size(),password.constData(),password.size(),address.constData(),address.size(),&common,&create,&conn_));
-            check(dpiConn_setCallTimeout(conn_,p.advanced.readTimeout*1000));
+            check(dpiConn_setCallTimeout(conn_, effectiveOracleCallTimeoutMs(p.advanced.readTimeout)));
             const char* release=nullptr;uint32_t length=0;dpiVersionInfo version{};check(dpiConn_getServerVersion(conn_,&release,&length,&version));versionMajor_=version.versionNum;dpiVersionInfo clientVersion{};check(dpiContext_getClientVersion(context_,&clientVersion));implicitAvailable_=versionMajor_>=12 && clientVersion.versionNum>=12;
             if (p.readOnly) native::fail("Oracle 只读事务不会自动覆盖后续事务，请使用服务器只读账号并取消只读会话选项。");
         } catch (...) { if (conn_) dpiConn_release(conn_); dpiContext_destroy(context_); context_=nullptr; conn_=nullptr; throw; }

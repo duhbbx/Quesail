@@ -7,8 +7,33 @@ class ClientCodec {
     QTextCodec* codec_;
 public:
     explicit ClientCodec(QString name="UTF8") {
-        auto lower=name.toLower();if(lower=="utf8mb4" || lower=="utf8mb3" || lower=="utf8")name="UTF-8";else if(lower=="latin1")name="Windows-1252";else if(lower=="sjis")name="Shift_JIS";else if(lower=="win1251")name="Windows-1251";else if(lower=="win1252")name="Windows-1252";
-        codec_=QTextCodec::codecForName(name.toLatin1());if(!codec_)throw std::runtime_error(("不支持的客户端字符集："+name).toStdString());
+        const auto lower = name.trimmed().toLower();
+        QByteArray fallback;
+        if (lower.isEmpty() || lower == "utf8mb4" || lower == "utf8mb3" || lower == "utf8" ||
+            lower == "utf-8" || lower == "unicode" || lower == "sql_ascii") {
+            name = "UTF-8";
+        } else if (lower == "gb18030") {
+            name = "GB18030";
+        } else if (lower == "gbk" || lower == "cp936" || lower == "ms936") {
+            name = "GBK";
+            fallback = "GB18030";
+        } else if (lower == "gb2312" || lower == "euc_cn" || lower == "euc-cn") {
+            name = "GB2312";
+            fallback = "GB18030";
+        } else if (lower == "latin1" || lower == "iso-8859-1") {
+            name = "Windows-1252";
+        } else if (lower == "sjis") {
+            name = "Shift_JIS";
+        } else if (lower == "win1251") {
+            name = "Windows-1251";
+        } else if (lower == "win1252") {
+            name = "Windows-1252";
+        }
+        codec_ = QTextCodec::codecForName(name.toLatin1());
+        if (!codec_ && !fallback.isEmpty())
+            codec_ = QTextCodec::codecForName(fallback);
+        if (!codec_)
+            throw std::runtime_error(("不支持的客户端字符集：" + name).toStdString());
     }
     QString decode(const char* data,int size=-1)const{return size<0?codec_->toUnicode(data):codec_->toUnicode(data,size);}
     QString decodeStrict(const char* data, int size) const {

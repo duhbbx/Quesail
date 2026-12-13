@@ -144,6 +144,14 @@ public:
 struct DriverInfo { DatabaseKind id; QString name, provider, status; bool ready; int defaultPort; };
 bool isMySqlExpiredPasswordError(unsigned int errorCode, const QString &message);
 QString mysqlChangeExpiredPasswordSql(const QString &newPassword);
+QString normalizePostgresClientEncoding(const QString &charset);
+QByteArray encodeClientText(const QString &charset, const QString &text);
+QString decodeClientText(const QString &charset, const QByteArray &bytes);
+quint32 effectiveOracleCallTimeoutMs(int readTimeoutSeconds);
+bool isMdnsLocalHostname(const QString &hostname);
+QStringList cachedHostAddressLookup(const QString &hostname, int ttlMs = 30000);
+void invalidateCachedHostAddress(const QString &hostname = {});
+void seedCachedHostAddressForTest(const QString &hostname, const QStringList &addresses, int ttlMs = 30000);
 QVector<DriverInfo> driverRegistry();
 QVector<DatabaseKind> availableDrivers();
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);

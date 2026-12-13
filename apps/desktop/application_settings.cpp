@@ -122,6 +122,15 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
     s.completionMinPrefix = number("completionMinPrefix", 1, 1, 4);
+    s.completionTriggerDelayMs = number("completionTriggerDelayMs", 150, 0, 2000);
+    {
+        const auto lsVal = root.value("editorLineSpacing");
+        if (!lsVal.isUndefined()) {
+            if (!lsVal.isDouble() || !std::isfinite(lsVal.toDouble()) || lsVal.toDouble() < 1.0 || lsVal.toDouble() > 2.5)
+                throw std::runtime_error("设置项数值超出范围");
+            s.editorLineSpacing = lsVal.toDouble();
+        }
+    }
     // Migrate the previous two-character default to the requested
     // first-character behavior, while retaining deliberate longer thresholds
     // and future edits.
@@ -200,7 +209,10 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
         throw std::runtime_error("SQL 语句数量上限超出范围");
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
-    if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 || s.editorFontSize < 8 || s.editorFontSize > 24 ||
+    if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
+        s.completionTriggerDelayMs < 0 || s.completionTriggerDelayMs > 2000 ||
+        !std::isfinite(s.editorLineSpacing) || s.editorLineSpacing < 1.0 || s.editorLineSpacing > 2.5 ||
+        s.editorFontSize < 8 || s.editorFontSize > 24 ||
         s.editorIndentWidth < 1 || s.editorIndentWidth > 8 ||
         (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 && s.queryRowLimit != 10000))
         throw std::runtime_error("设置项数值超出范围");
@@ -277,6 +289,8 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
                      {"completionMinPrefix", s.completionMinPrefix},
+                     {"completionTriggerDelayMs", s.completionTriggerDelayMs},
+                     {"editorLineSpacing", s.editorLineSpacing},
                      {"completionBehaviorVersion", 2},
                      {"editorFontFamily", s.editorFontFamily.trimmed()},
                      {"editorFontSize", s.editorFontSize},

@@ -18,6 +18,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <cmath>
 #include <QScrollBar>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
@@ -1156,7 +1157,11 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
       (maskedModifiers && !emacsPopupNav))
     return false;
   const auto key = event->key();
-  if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
+  if (key == Qt::Key_Space) {
+    dismissCompletion();
+    return false;
+  }
+  if (shouldAcceptCompletionOnKey(key, maskedModifiers, true)) {
     const auto selected = completionList_->currentIndex();
     if (selected.isValid() && document()->revision() == completionRevision_)
       acceptCompletion(selected);
@@ -1179,6 +1184,19 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
   }
   event->accept();
   return true;
+}
+
+bool SqlEditor::shouldAcceptCompletionOnKey(int key, Qt::KeyboardModifiers modifiers,
+                                            bool acceptOnEnter) {
+  const auto masked = modifiers & (Qt::ControlModifier | Qt::AltModifier |
+                                   Qt::MetaModifier | Qt::ShiftModifier);
+  if (masked != Qt::NoModifier)
+    return false;
+  if (key == Qt::Key_Tab)
+    return true;
+  if (acceptOnEnter && (key == Qt::Key_Return || key == Qt::Key_Enter))
+    return true;
+  return false;
 }
 
 bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
@@ -1837,9 +1855,11 @@ bool SqlEditor::viewportEvent(QEvent *event) {
 }
 
 void SqlEditor::applyPreferences(int size, int indent, bool wrap,
-                                 bool completion, int prefix) {
+                                 bool completion, int prefix,
+                                 int completionDelayMs, double lineSpacing) {
   completionEnabled_ = completion;
   completionPrefix_ = qBound(1, prefix, 4);
+  completionController_->setAutoTriggerDelayMs(completionDelayMs);
   completionController_->invalidate();
   indentWidth_ = qBound(1, indent, 8);
   auto fallback = property(sqlLocalFont).value<QFont>();
@@ -1847,10 +1867,46 @@ void SqlEditor::applyPreferences(int size, int indent, bool wrap,
   setProperty(sqlLocalFont, fallback);
   setProperty(sqlLocalIndent, indentWidth_);
   refreshSqlTextAppearance(*this);
+  setLineSpacingFactor(lineSpacing);
   if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
     popup->setSqlFont(font());
   setLineWrapMode(wrap && !largeDocument_ ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
   updateMargins();
+  viewport()->update();
+}
+
+void SqlEditor::setCompletionTriggerDelayMs(int ms) {
+  if (completionController_)
+    completionController_->setAutoTriggerDelayMs(ms);
+}
+
+int SqlEditor::completionTriggerDelayMs() const {
+  return completionController_ ? completionController_->autoTriggerDelayMs() : 150;
+}
+
+void SqlEditor::setLineSpacingFactor(double factor) {
+  const double clamped = std::isfinite(factor) ? qBound(1.0, factor, 2.5) : 1.0;
+  lineSpacingFactor_ = clamped;
+  QTextDocument *doc = document();
+  if (!doc)
+    return;
+  const int heightPercent = qRound(clamped * 100.0);
+  const bool wasModified = doc->isModified();
+  const QSignalBlocker docSignals(doc);
+  const QSignalBlocker editSignals(this);
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+    QTextBlockFormat fmt = block.blockFormat();
+    if (fmt.lineHeightType() != QTextBlockFormat::ProportionalHeight ||
+        qRound(fmt.lineHeight()) != heightPercent) {
+      fmt.setLineHeight(heightPercent, QTextBlockFormat::ProportionalHeight);
+      cursor.setPosition(block.position());
+      cursor.setBlockFormat(fmt);
+    }
+  }
+  cursor.endEditBlock();
+  doc->setModified(wasModified);
   viewport()->update();
 }
 

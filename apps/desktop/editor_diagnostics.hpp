@@ -35,6 +35,9 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
+  static constexpr int maxLiveDiagnosticNestingDepth = 48;
+  static int computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth = 64);
+
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;
   void setContext(quesail::DatabaseKind, const QString &database,

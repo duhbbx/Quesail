@@ -55,6 +55,7 @@ QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &o
 QString oracleRoutineMetadataSql(const QString &ownerLiteral, bool oceanBase, bool includeDefaulted = true);
 QString oracleParameterMetadataSql(const QString &ownerLiteral, bool oceanBase,
                                    bool includeDbmsTf = false, bool includeDefaulted = true);
+QString kingbaseSchemaObjectsSql(const QString &schemaLiteral, bool includeSysPackageFilter = true);
 } // namespace quesail
 Q_DECLARE_METATYPE(quesail::CatalogNode)
 Q_DECLARE_METATYPE(quesail::CatalogResult)

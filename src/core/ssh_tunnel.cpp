@@ -1,4 +1,5 @@
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/database.hpp"
 #include "quesail/ssh_session.hpp"
 #include "../drivers/sqlite_ssh_protocol.hpp"
 #include <QDeadlineTimer>
@@ -202,7 +203,7 @@ bool selectable(Socket s){
 }
 struct OwnedSocket {Socket value=invalid;~OwnedSocket(){closeSocket(value);}OwnedSocket()=default;explicit OwnedSocket(Socket fd):value(fd){}OwnedSocket(const OwnedSocket&)=delete;OwnedSocket& operator=(const OwnedSocket&)=delete;Socket release(){auto s=value;value=invalid;return s;}};
 QString lastError(LIBSSH2_SESSION* session){char* text=nullptr;int length=0;libssh2_session_last_error(session,&text,&length,0);return text?QString::fromUtf8(text,length):QString("SSH 请求失败");}
-Socket connectSocket(const QString& name,int port,int seconds){QList<QHostAddress> addresses;QHostAddress literal;if(literal.setAddress(name))addresses<<literal;else addresses=QHostInfo::fromName(name).addresses();if(addresses.isEmpty())fail("无法解析 SSH 主机");QElapsedTimer elapsed;elapsed.start();
+Socket connectSocket(const QString& name,int port,int seconds){QList<QHostAddress> addresses;QHostAddress literal;if(literal.setAddress(name))addresses<<literal;else{for(const auto& ip:cachedHostAddressLookup(name)){QHostAddress parsed;if(parsed.setAddress(ip))addresses<<parsed;}}if(addresses.isEmpty())fail("无法解析 SSH 主机");QElapsedTimer elapsed;elapsed.start();
     for(auto address:addresses){auto family=address.protocol()==QAbstractSocket::IPv6Protocol?AF_INET6:AF_INET;OwnedSocket socket(::socket(family,SOCK_STREAM,0));if(!selectable(socket.value))continue;nonblocking(socket.value);sockaddr_storage target{};int size=0;if(family==AF_INET6){auto* value=reinterpret_cast<sockaddr_in6*>(&target);value->sin6_family=AF_INET6;value->sin6_port=htons(port);auto bytes=address.toIPv6Address();memcpy(&value->sin6_addr,bytes.c,16);if(!address.scopeId().isEmpty())value->sin6_scope_id=QNetworkInterface::interfaceIndexFromName(address.scopeId());size=sizeof(sockaddr_in6);}else{auto* value=reinterpret_cast<sockaddr_in*>(&target);value->sin_family=AF_INET;value->sin_port=htons(port);value->sin_addr.s_addr=htonl(address.toIPv4Address());size=sizeof(sockaddr_in);}
         int rc=::connect(socket.value,reinterpret_cast<sockaddr*>(&target),size);if(rc && !again(socketError()))continue;if(rc){int remaining=seconds*1000-int(elapsed.elapsed());if(remaining<=0)break;fd_set writable;FD_ZERO(&writable);FD_SET(socket.value,&writable);timeval timeout{remaining/1000,(remaining%1000)*1000};if(select(int(socket.value)+1,nullptr,&writable,nullptr,&timeout)<=0)continue;int error=0;
 #ifdef Q_OS_WIN

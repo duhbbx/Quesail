@@ -180,6 +180,10 @@ DatabaseKind mapDriverToken(const QString &raw) {
         {QStringLiteral("dm"), DatabaseKind::Dameng},
         {QStringLiteral("dm8"), DatabaseKind::Dameng},
         {QStringLiteral("dm7"), DatabaseKind::Dameng},
+        {QStringLiteral("xugu"), DatabaseKind::XuguDb},
+        {QStringLiteral("xugudb"), DatabaseKind::XuguDb},
+        {QStringLiteral("xugu_jdbc"), DatabaseKind::XuguDb},
+        {QStringLiteral("com.xugu.cloudjdbc.driver"), DatabaseKind::XuguDb},
         {QStringLiteral("oceanbase"), DatabaseKind::OceanBase},
         {QStringLiteral("oceanbase_mysql"), DatabaseKind::OceanBase},
         {QStringLiteral("oceanbase_oracle"), DatabaseKind::OceanBaseOracle},
@@ -264,6 +268,8 @@ DatabaseKind mapDriverToken(const QString &raw) {
         return DatabaseKind::SQLServer;
     if (token.contains(QLatin1String("dameng")) || token.startsWith(QLatin1String("dm.")))
         return DatabaseKind::Dameng;
+    if (token.contains(QLatin1String("xugu")))
+        return DatabaseKind::XuguDb;
     if (token.contains(QLatin1String("oceanbase")))
         return DatabaseKind::OceanBase;
     if (token.contains(QLatin1String("tidb")))
@@ -355,6 +361,11 @@ void parseJdbcUrl(const QString &rawUrl,
     const auto scheme = work.left(firstColon).toLower();
     QString rest = work.mid(firstColon + 1);
 
+    if (scheme == QLatin1String("xugu")) {
+        profile.driver = DatabaseKind::XuguDb;
+        if (profile.port <= 0)
+            profile.port = 5138;
+    }
     if (profile.driver == DatabaseKind::Unknown) {
         const auto mapped = mapDriverToken(scheme);
         if (mapped != DatabaseKind::Unknown)
@@ -704,14 +715,38 @@ ThirdPartyClientKind detectXmlFormat(const QByteArray &bytes) {
 }
 
 ThirdPartyClientKind detectClientFormat(const QByteArray &bytes, const QString &fileNameHint) {
+    const auto looksLikeArdmEntry = [](const QJsonObject &entry) {
+        return entry.contains(QStringLiteral("host")) &&
+               (entry.contains(QStringLiteral("auth")) || entry.contains(QStringLiteral("connectionName")) ||
+                entry.contains(QStringLiteral("sshOptions")) || entry.contains(QStringLiteral("sslOptions")) ||
+                entry.contains(QStringLiteral("sentinelOptions")) || entry.contains(QStringLiteral("cluster")) ||
+                entry.contains(QStringLiteral("separator")));
+    };
     const auto trimmed = bytes.trimmed();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         QJsonParseError err;
         const auto doc = QJsonDocument::fromJson(trimmed, &err);
-        if (err.error == QJsonParseError::NoError && doc.isObject()) {
-            const auto obj = doc.object();
-            if (obj.contains(QStringLiteral("connections")) || obj.contains(QStringLiteral("folders")))
-                return ThirdPartyClientKind::DBeaver;
+        if (err.error == QJsonParseError::NoError) {
+            if (doc.isObject()) {
+                const auto obj = doc.object();
+                if (obj.contains(QStringLiteral("connections")) || obj.contains(QStringLiteral("folders"))) {
+                    const auto conns = obj.value(QStringLiteral("connections"));
+                    if (conns.isArray() && !conns.toArray().isEmpty() &&
+                        looksLikeArdmEntry(conns.toArray().first().toObject())) {
+                        return ThirdPartyClientKind::AnotherRedisDesktop;
+                    }
+                    return ThirdPartyClientKind::DBeaver;
+                }
+                for (auto it = obj.begin(); it != obj.end(); ++it) {
+                    if (it.value().isObject() && looksLikeArdmEntry(it.value().toObject()))
+                        return ThirdPartyClientKind::AnotherRedisDesktop;
+                }
+            } else if (doc.isArray()) {
+                for (const auto &v : doc.array()) {
+                    if (v.isObject() && looksLikeArdmEntry(v.toObject()))
+                        return ThirdPartyClientKind::AnotherRedisDesktop;
+                }
+            }
         }
     }
 
@@ -726,6 +761,8 @@ ThirdPartyClientKind detectClientFormat(const QByteArray &bytes, const QString &
         return ThirdPartyClientKind::Navicat;
     if (hint.endsWith(QLatin1String(".plist")))
         return ThirdPartyClientKind::TablePlus;
+    if (hint.contains(QLatin1String("another")) || hint.contains(QLatin1String("ardm")))
+        return ThirdPartyClientKind::AnotherRedisDesktop;
     if (hint.endsWith(QLatin1String(".json")) || hint.contains(QLatin1String("data-sources")))
         return ThirdPartyClientKind::DBeaver;
     if (hint.endsWith(QLatin1String(".xml")) || hint.contains(QLatin1String("datasources")))
@@ -1459,6 +1496,95 @@ int findConflictIndex(const QVector<ConnectionProfile> &list,
 
 } // namespace
 
+void parseAnotherRedisDesktopEntry(const QString &keyName, const QJsonObject &entry,
+                                   ThirdPartyImportPlan &plan) {
+    ConnectionProfile profile;
+    profile.driver = DatabaseKind::Redis;
+    profile.name = entry.value(QStringLiteral("connectionName")).toString().trimmed();
+    if (profile.name.isEmpty())
+        profile.name = entry.value(QStringLiteral("name")).toString().trimmed();
+    if (profile.name.isEmpty())
+        profile.name = keyName.trimmed();
+
+    profile.host = entry.value(QStringLiteral("host")).toString().trimmed();
+    const int port = jsonPortNumber(entry.value(QStringLiteral("port")));
+    profile.port = port > 0 ? port : 6379;
+    profile.user = entry.value(QStringLiteral("username")).toString().trimmed();
+    const auto dbVal = entry.value(QStringLiteral("db"));
+    if (dbVal.isDouble())
+        profile.database = QString::number(dbVal.toInt());
+    else if (dbVal.isString())
+        profile.database = dbVal.toString().trimmed();
+    profile.redis.mode = entry.value(QStringLiteral("cluster")).toBool(false) ? RedisMode::Cluster : RedisMode::Standalone;
+
+    bool hadSecret = !entry.value(QStringLiteral("auth")).toString().isEmpty() ||
+                     !entry.value(QStringLiteral("password")).toString().isEmpty();
+
+    if (entry.value(QStringLiteral("sslOptions")).isObject()) {
+        const auto ssl = entry.value(QStringLiteral("sslOptions")).toObject();
+        profile.tls = true;
+        if (!ssl.value(QStringLiteral("passphrase")).toString().isEmpty())
+            hadSecret = true;
+    } else if (entry.value(QStringLiteral("ssl")).toBool(false)) {
+        profile.tls = true;
+    }
+
+    if (entry.value(QStringLiteral("sshOptions")).isObject()) {
+        const auto ssh = entry.value(QStringLiteral("sshOptions")).toObject();
+        const auto sshHost = ssh.value(QStringLiteral("host")).toString().trimmed();
+        if (!sshHost.isEmpty()) {
+            profile.ssh.enabled = true;
+            profile.ssh.host = sshHost;
+            const int sshPort = jsonPortNumber(ssh.value(QStringLiteral("port")));
+            profile.ssh.port = sshPort > 0 ? sshPort : 22;
+            profile.ssh.user = ssh.value(QStringLiteral("username")).toString().trimmed();
+            profile.ssh.keyFile = ssh.value(QStringLiteral("privatekey")).toString().trimmed();
+            profile.ssh.authentication = profile.ssh.keyFile.isEmpty()
+                ? SshAuthentication::Password : SshAuthentication::PublicKey;
+        }
+        if (!ssh.value(QStringLiteral("password")).toString().isEmpty() ||
+            !ssh.value(QStringLiteral("passphrase")).toString().isEmpty()) {
+            hadSecret = true;
+        }
+    }
+
+    ThirdPartyImportItem item;
+    finalizeProfile(profile, item, ThirdPartyClientKind::AnotherRedisDesktop, hadSecret);
+    plan.items.push_back(std::move(item));
+}
+
+void parseAnotherRedisDesktop(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
+    QJsonParseError err{};
+    const auto doc = QJsonDocument::fromJson(bytes, &err);
+    if (err.error != QJsonParseError::NoError || doc.isNull()) {
+        plan.warnings << QStringLiteral("Another Redis Desktop JSON 解析错误：%1").arg(err.errorString());
+        return;
+    }
+    if (doc.isArray()) {
+        const auto arr = doc.array();
+        for (const auto &v : arr) {
+            if (v.isObject())
+                parseAnotherRedisDesktopEntry(QString(), v.toObject(), plan);
+        }
+        return;
+    }
+    if (doc.isObject()) {
+        const auto root = doc.object();
+        const auto conns = root.value(QStringLiteral("connections"));
+        if (conns.isArray()) {
+            for (const auto &v : conns.toArray()) {
+                if (v.isObject())
+                    parseAnotherRedisDesktopEntry(QString(), v.toObject(), plan);
+            }
+            return;
+        }
+        for (auto it = root.begin(); it != root.end(); ++it) {
+            if (it.value().isObject())
+                parseAnotherRedisDesktopEntry(it.key(), it.value().toObject(), plan);
+        }
+    }
+}
+
 QString thirdPartyClientName(ThirdPartyClientKind kind) {
     switch (kind) {
     case ThirdPartyClientKind::Auto:
@@ -1471,6 +1597,8 @@ QString thirdPartyClientName(ThirdPartyClientKind kind) {
         return QStringLiteral("DataGrip (dataSources.xml)");
     case ThirdPartyClientKind::TablePlus:
         return QStringLiteral("TablePlus (Connections.plist)");
+    case ThirdPartyClientKind::AnotherRedisDesktop:
+        return QStringLiteral("Another Redis Desktop Manager (JSON)");
     }
     return QStringLiteral("自动识别");
 }
@@ -1504,6 +1632,9 @@ ThirdPartyImportPlan parseThirdPartyConnections(const QByteArray &bytes,
         break;
     case ThirdPartyClientKind::TablePlus:
         parseTablePlus(bytes, plan);
+        break;
+    case ThirdPartyClientKind::AnotherRedisDesktop:
+        parseAnotherRedisDesktop(bytes, plan);
         break;
     case ThirdPartyClientKind::Auto:
         plan.warnings << QStringLiteral("无法自动识别此配置文件格式，请手动选择客户端类型");

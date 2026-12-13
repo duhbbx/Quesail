@@ -1,4 +1,5 @@
 #include "objects_pane.hpp"
+#include "navigation_pane.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/source_design.hpp"
 #include "components.hpp"
@@ -71,6 +72,26 @@ QStandardItem *textItem(const QString &value) {
   item->setToolTip(value);
   return item;
 }
+
+class ObjectPatternFilterProxy final : public QSortFilterProxyModel {
+public:
+  using QSortFilterProxyModel::QSortFilterProxyModel;
+  void setPatternExpression(const QString &expression) {
+    if (expression_ == expression)
+      return;
+    expression_ = expression;
+    invalidateFilter();
+  }
+protected:
+  bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override {
+    if (expression_.trimmed().isEmpty())
+      return true;
+    const QModelIndex idx = sourceModel()->index(sourceRow, 0, sourceParent);
+    return NavigationPane::matchesObjectFilterPattern(idx.data(Qt::DisplayRole).toString(), expression_, false);
+  }
+private:
+  QString expression_;
+};
 } // namespace
 ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   setObjectName("objectsBrowser");
@@ -111,7 +132,8 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   });
   auto *filter = new quesail::ui::TextInput;
   filter->setObjectName("objectListFilter");
-  filter->setPlaceholderText("筛选对象…");
+  filter->setPlaceholderText("筛选对象（支持 * ? 与 !排除）");
+  filter->setToolTip("支持通配符 * ? 与 !前缀 反向排除，逗号分隔多条件");
   filter->setClearButtonEnabled(true);
   filter->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
                     QLineEdit::LeadingPosition);
@@ -124,7 +146,8 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   list_ = new quesail::ui::ObjectGrid;
   list_->setObjectName("objectList");
   model_ = new QStandardItemModel(this);
-  proxy_ = new QSortFilterProxyModel(this);
+  auto *patternProxy = new ObjectPatternFilterProxy(this);
+  proxy_ = patternProxy;
   proxy_->setSourceModel(model_);
   proxy_->setSortRole(sortRole);
   proxy_->setFilterKeyColumn(-1);
@@ -210,8 +233,9 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   count_->setObjectName("objectBrowserCount");
   count_->setContentsMargins(12, 6, 12, 6);
   layout->addWidget(count_);
-  connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
-    proxy_->setFilterFixedString(text);
+  connect(filter, &QLineEdit::textChanged, this, [this, filter, patternProxy](const QString &text) {
+    filter->setProperty("filterActive", !text.trimmed().isEmpty());
+    patternProxy->setPatternExpression(text);
     updateSelection();
     updateCount();
   });

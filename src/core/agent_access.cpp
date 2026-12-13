@@ -17,6 +17,7 @@
 #include "quesail/object_dependencies.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/pii_masking.hpp"
+#include "quesail/query_safety.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_plan.hpp"
@@ -48,6 +49,7 @@ namespace {
 constexpr auto policyKey = "agent-access-v1";
 constexpr auto defaultGrantKey = "$default";
 constexpr auto defaultDatabaseScopeKey = "$allDatabases";
+constexpr auto defaultRequireWriteConfirmationKey = "$requireWriteConfirmation";
 constexpr int maxMetadataRows = 100;
 constexpr int maxQueryRows = 200;
 constexpr int maxScope = 256;
@@ -314,6 +316,79 @@ bool agentDefaultAllDatabases(const QJsonObject &policy) {
 
 void setAgentDefaultAllDatabases(QJsonObject &policy, bool enabled) {
     policy.insert(defaultDatabaseScopeKey, enabled);
+}
+
+bool agentRequireWriteConfirmation(const QJsonObject &policy) {
+    return policy.value(defaultRequireWriteConfirmationKey).toBool(false);
+}
+
+void setAgentRequireWriteConfirmation(QJsonObject &policy, bool enabled) {
+    policy.insert(defaultRequireWriteConfirmationKey, enabled);
+}
+
+AgentSqlRiskAssessment assessAgentSqlWriteRisk(DatabaseKind driver, const QString &sql) {
+    AgentSqlRiskAssessment assessment;
+    const auto trimmed = sql.trimmed();
+    if (trimmed.isEmpty())
+        return assessment;
+    const auto dialect = scriptDialect(driver);
+    const auto bytes = trimmed.toUtf8();
+    const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+    std::vector<sql::StatementSpan> spans;
+    try {
+        spans = sql::splitStatements(source, dialect, {64 * 1024, 64});
+    } catch (const std::exception &) {
+        assessment.level = AgentSqlWriteRisk::HighRiskWrite;
+        assessment.requiresConfirmation = true;
+        assessment.reason = QStringLiteral("High-risk or unparsed multi-statement SQL requires explicit confirmation.");
+        assessment.riskyStatements.append(trimmed.left(120));
+        return assessment;
+    }
+    if (spans.empty())
+        return assessment;
+
+    QStringList reasons;
+    for (const auto &span : spans) {
+        const auto part = sql::statementSource(source, span, dialect);
+        const auto statement = QString::fromUtf8(part.data(), int(part.size())).trimmed();
+        if (statement.isEmpty())
+            continue;
+        if (isAgentReadOnlySql(driver, statement, dialect))
+            continue;
+        const auto first = agentSqlFirstKeyword(statement, dialect);
+        if (first == "INSERT") {
+            if (assessment.level < AgentSqlWriteRisk::LowWrite)
+                assessment.level = AgentSqlWriteRisk::LowWrite;
+            continue;
+        }
+        if (first == "UPDATE" || first == "DELETE") {
+            const auto findings = inspectQuerySafety(driver, statement, {});
+            const bool safeFiltered = !findings.isEmpty() && std::all_of(findings.cbegin(), findings.cend(), [](const auto &f) {
+                return !f.syntaxError && f.risk == QueryRisk::None;
+            });
+            if (safeFiltered) {
+                if (assessment.level < AgentSqlWriteRisk::LowWrite)
+                    assessment.level = AgentSqlWriteRisk::LowWrite;
+                continue;
+            }
+            assessment.level = AgentSqlWriteRisk::HighRiskWrite;
+            assessment.requiresConfirmation = true;
+            assessment.riskyStatements.append(statement.left(120));
+            const QString msg = first + QStringLiteral(" without a selective WHERE filter");
+            if (!reasons.contains(msg))
+                reasons.append(msg);
+            continue;
+        }
+        assessment.level = AgentSqlWriteRisk::HighRiskWrite;
+        assessment.requiresConfirmation = true;
+        assessment.riskyStatements.append(statement.left(120));
+        const QString msg = first.isEmpty() ? QStringLiteral("non-read-only SQL") : (first + QStringLiteral(" statement"));
+        if (!reasons.contains(msg))
+            reasons.append(msg);
+    }
+    if (assessment.requiresConfirmation)
+        assessment.reason = QStringLiteral("High-risk write requires explicit confirmation (%1).").arg(reasons.join(", "));
+    return assessment;
 }
 
 AgentPermission agentConnectionPermission(const QJsonObject &policy, const ConnectionProfile &profile) {
@@ -817,6 +892,7 @@ QJsonArray agentToolDefinitions() {
             {{"connection", profile}, {"database", database}, {"schema", schema},
              {"sql", textProperty("SQL statement or multi-statement script to execute", 65536)},
              {"transactional", QJsonObject{{"type", "boolean"}, {"description", "Wrap execution in a transaction (commits on success, rolls back on error)"}}},
+             {"confirmed", QJsonObject{{"type", "boolean"}, {"description", "Explicit user confirmation for high-risk writes when write confirmation policy is enabled"}}},
              {"limit", integerProperty(maxQueryRows, 50)}}, {"connection", "sql"})
     };
     for (const auto &entry : agentDocumentTools())
@@ -1001,7 +1077,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (query || explain || execute)
         allowed << "sql";
     if (execute)
-        allowed << "transactional";
+        allowed << "transactional" << "confirmed";
     if (objects || schemas || catalog)
         allowed << "filter";
     if (catalog)
@@ -1042,6 +1118,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         ((query || explain) && !validText(args.value("sql"), 16000)) ||
         (execute && !validText(args.value("sql"), 65536)) ||
         (execute && args.contains("transactional") && !args.value("transactional").isBool()) ||
+        (execute && args.contains("confirmed") && !args.value("confirmed").isBool()) ||
         !validLimit(args.value("limit"), limitCap))
         return failure("INVALID_ARGUMENTS", "Check required arguments and the tool's input limits.");
 
@@ -1355,6 +1432,11 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
 
     if (execute) {
         try {
+            if (agentRequireWriteConfirmation(policy) && !args.value("confirmed").toBool(false)) {
+                const auto risk = assessAgentSqlWriteRisk(profile.driver, args.value("sql").toString());
+                if (risk.requiresConfirmation)
+                    return failure("CONFIRMATION_REQUIRED", risk.reason + " Pass confirmed=true after user confirmation.");
+            }
             const auto aiPrefs = loadAiAssistantPreferences(workspace);
             auto db = connectDatabase(profile);
             return executeAgentSql(*db, profile, requestedSchema, args.value("sql").toString(),

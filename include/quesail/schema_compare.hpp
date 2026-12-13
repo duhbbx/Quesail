@@ -43,8 +43,16 @@ struct SchemaCompareResult {
     bool cancelled = false;
 };
 
+struct SchemaSyncStatementError {
+    int index = 0;
+    QString statement;
+    QString error;
+};
+
 struct SchemaSyncApplyResult {
     int appliedStatements = 0;
+    int failedStatements = 0;
+    QVector<SchemaSyncStatementError> statementErrors;
     QString error;
     bool cancelled = false, rolledBack = false;
 };
@@ -62,7 +70,8 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
                                   const QStringList &selectedObjects, bool reverseDirection = false);
 
 SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const QStringList &statements,
-                                         const Cancellation &cancel = cancellation());
+                                         const Cancellation &cancel = cancellation(),
+                                         bool continueOnError = false);
 
 } // namespace quesail
 

@@ -570,6 +570,9 @@ SchemaComparePane::SchemaComparePane(
     previewTitle->setStyleSheet(QStringLiteral("font-weight:600;"));
     reverseDirectionCheck_ = new quesail::ui::CheckBox(QStringLiteral("反向同步 (目标 → 源)"), previewCard_);
     reverseDirectionCheck_->setObjectName(QStringLiteral("reverseSchemaSync"));
+    continueOnErrorCheck_ = new quesail::ui::CheckBox(QStringLiteral("出错时跳过继续执行"), previewCard_);
+    continueOnErrorCheck_->setObjectName(QStringLiteral("schemaCompareContinueOnError"));
+    continueOnErrorCheck_->setToolTip(QStringLiteral("单条 DDL 报错时不回滚整批，记录错误并继续执行后续同步语句"));
 
     generateSqlButton_ = new quesail::ui::Button(QStringLiteral("生成同步 SQL"), QStringLiteral("generateSchemaSyncSql"), previewCard_);
     copySqlButton_ = new quesail::ui::Button(QStringLiteral("复制 SQL"), QStringLiteral("copySchemaSyncSql"), previewCard_);
@@ -582,6 +585,7 @@ SchemaComparePane::SchemaComparePane(
     sqlToolbar->addWidget(previewTitle);
     sqlToolbar->addSpacing(8);
     sqlToolbar->addWidget(reverseDirectionCheck_);
+    sqlToolbar->addWidget(continueOnErrorCheck_);
     sqlToolbar->addStretch();
     sqlToolbar->addWidget(generateSqlButton_);
     sqlToolbar->addWidget(copySqlButton_);
@@ -1089,16 +1093,17 @@ void SchemaComparePane::executeSyncSql() {
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
     const QStringList statements = generatedStatements_;
+    const bool continueOnError = continueOnErrorCheck_ && continueOnErrorCheck_->isChecked();
     statusLabel_->setText(QStringLiteral("正在执行结构同步"));
     updateActionStates();
 
     auto out = std::make_shared<quesail::SchemaSyncApplyResult>();
-    auto *thread = QThread::create([profile = *destProfile, statements, cancel, out] {
-        *out = quesail::applySchemaSyncSql(profile, statements, cancel);
+    auto *thread = QThread::create([profile = *destProfile, statements, cancel, continueOnError, out] {
+        *out = quesail::applySchemaSyncSql(profile, statements, cancel, continueOnError);
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, out] {
+    connect(thread, &QThread::finished, this, [this, out, continueOnError] {
         busy_ = false;
         activeCancel_.reset();
         activeThread_.clear();
@@ -1108,6 +1113,24 @@ void SchemaComparePane::executeSyncSql() {
             statusLabel_->setText(QStringLiteral("同步已取消（已执行 %1 条%2）")
                                       .arg(out->appliedStatements)
                                       .arg(out->rolledBack ? QStringLiteral("，事务已回滚") : QString()));
+            return;
+        }
+        if (continueOnError && out->failedStatements > 0) {
+            statusLabel_->setText(QStringLiteral("同步完成（成功 %1 条，跳过失败 %2 条）")
+                                      .arg(out->appliedStatements)
+                                      .arg(out->failedStatements));
+            QStringList details;
+            const int previewLimit = qMin<int>(8, out->statementErrors.size());
+            for (int i = 0; i < previewLimit; ++i) {
+                const auto &err = out->statementErrors.at(i);
+                details << QStringLiteral("#%1: %2").arg(err.index + 1).arg(err.error);
+            }
+            if (out->statementErrors.size() > previewLimit) {
+                details << QStringLiteral("另有 %1 条报错未展开").arg(out->statementErrors.size() - previewLimit);
+            }
+            quesail::ui::MessageDialog::warning(
+                this, QStringLiteral("执行同步完成（含跳过报错）"),
+                QStringLiteral("%1\n\n%2").arg(out->error, details.join(QLatin1Char('\n'))));
             return;
         }
         if (!out->error.isEmpty()) {

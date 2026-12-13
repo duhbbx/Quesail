@@ -4,6 +4,7 @@
 #include "result_model.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
+#include <QAbstractTableModel>
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -345,8 +346,22 @@ void chooseColumns(QTableView& grid, bool visibility) {
         updateConfirm();
     });
     if (visibility) {
+        auto* selectFiltered = new PushButton("全选筛选", &dialog);
+        selectFiltered->setObjectName(QStringLiteral("selectFilteredColumns"));
+        auto* invertFiltered = new PushButton("反选筛选", &dialog);
+        invertFiltered->setObjectName(QStringLiteral("invertFilteredColumns"));
         auto* all = new PushButton("显示全部", &dialog);
+        buttons->addButton(selectFiltered, QDialogButtonBox::ActionRole);
+        buttons->addButton(invertFiltered, QDialogButtonBox::ActionRole);
         buttons->addButton(all, QDialogButtonBox::ActionRole);
+        QObject::connect(selectFiltered, &QPushButton::clicked, &dialog, [&] {
+            selectFilteredColumnItems(*list, true);
+            updateConfirm();
+        });
+        QObject::connect(invertFiltered, &QPushButton::clicked, &dialog, [&] {
+            invertFilteredColumnItems(*list);
+            updateConfirm();
+        });
         QObject::connect(all, &QPushButton::clicked, &dialog, [&] {
             const QSignalBlocker blocker(list);
             for (auto* item : items)
@@ -507,6 +522,123 @@ void retainResultColumnVisibility(QTableView& grid) {
     });
 }
 
+void selectFilteredColumnItems(QTreeWidget& list, bool checked) {
+    const QSignalBlocker blocker(&list);
+    for (int i = 0; i < list.topLevelItemCount(); ++i) {
+        if (auto* item = list.topLevelItem(i); item && !item->isHidden())
+            item->setCheckState(0, checked ? Qt::Checked : Qt::Unchecked);
+    }
+}
+
+void invertFilteredColumnItems(QTreeWidget& list) {
+    const QSignalBlocker blocker(&list);
+    for (int i = 0; i < list.topLevelItemCount(); ++i) {
+        if (auto* item = list.topLevelItem(i); item && !item->isHidden())
+            item->setCheckState(0, item->checkState(0) == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    }
+}
+
+QString columnCommentAt(const QAbstractItemModel& model, int column) {
+    if (column < 0 || column >= model.columnCount())
+        return {};
+    return model.headerData(column, Qt::Horizontal, kColumnCommentRole).toString().trimmed();
+}
+
+QString resultSelectionSqlInsert(QTableView* grid) {
+    return formatSelectionAs(grid, CopyAsFormat::SqlInsert);
+}
+
+namespace {
+class TransposedResultTableModel final : public QAbstractTableModel {
+public:
+    TransposedResultTableModel(const QAbstractItemModel* source, int maxRows, QObject* parent)
+        : QAbstractTableModel(parent), source_(source) {
+        if (source_)
+            displayedRows_ = qBound(0, source_->rowCount(), qMax(1, maxRows));
+    }
+
+    int rowCount(const QModelIndex& parent = {}) const override {
+        return (parent.isValid() || !source_) ? 0 : source_->columnCount();
+    }
+
+    int columnCount(const QModelIndex& parent = {}) const override {
+        return parent.isValid() ? 0 : 3 + displayedRows_;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (role != Qt::DisplayRole)
+            return {};
+        if (orientation == Qt::Vertical)
+            return section + 1;
+        if (section == 0)
+            return QStringLiteral("字段名");
+        if (section == 1)
+            return QStringLiteral("类型");
+        if (section == 2)
+            return QStringLiteral("注释");
+        return QStringLiteral("行 %1").arg(section - 2);
+    }
+
+    QVariant data(const QModelIndex& idx, int role) const override {
+        if (!source_ || !idx.isValid() || idx.row() < 0 || idx.row() >= source_->columnCount())
+            return {};
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+            return {};
+        const int srcCol = idx.row();
+        if (idx.column() == 0) {
+            QString name = source_->headerData(srcCol, Qt::Horizontal, Qt::UserRole).toString().trimmed();
+            if (name.isEmpty())
+                name = source_->headerData(srcCol, Qt::Horizontal, Qt::DisplayRole).toString().section(QLatin1Char('\n'), 0, 0);
+            return name;
+        }
+        if (idx.column() == 1) {
+            if (const auto* rm = dynamic_cast<const ResultModel*>(source_.data()))
+                return rm->result().columnTypes.value(srcCol);
+            const QString headerText = source_->headerData(srcCol, Qt::Horizontal, Qt::DisplayRole).toString();
+            return headerText.section(QLatin1Char('\n'), 1, 1);
+        }
+        if (idx.column() == 2) {
+            return columnCommentAt(*source_, srcCol);
+        }
+        const int srcRow = idx.column() - 3;
+        if (srcRow < 0 || srcRow >= displayedRows_)
+            return {};
+        return source_->data(source_->index(srcRow, srcCol), Qt::DisplayRole);
+    }
+
+private:
+    QPointer<const QAbstractItemModel> source_;
+    int displayedRows_ = 0;
+};
+} // namespace
+
+QAbstractTableModel* createTransposedResultModel(const QAbstractItemModel* source, int maxRows, QObject* parent) {
+    return new TransposedResultTableModel(source, maxRows, parent);
+}
+
+void showTransposedResultDialog(QTableView* grid) {
+    if (!grid || !grid->model() || grid->model()->columnCount() <= 0)
+        return;
+    Dialog dialog(grid);
+    dialog.setObjectName(QStringLiteral("transposedResultDialog"));
+    dialog.setWindowTitle(QStringLiteral("转置视图（含字段类型与注释）"));
+    dialog.resize(860, 560);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* view = new ObjectGrid(&dialog);
+    view->setObjectName(QStringLiteral("transposedResultGrid"));
+    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    view->setAlternatingRowColors(true);
+    auto* transposed = createTransposedResultModel(grid->model(), 50, &dialog);
+    view->setModel(transposed);
+    view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    view->horizontalHeader()->setDefaultSectionSize(165);
+    layout->addWidget(view, 1);
+    auto* closeBtn = new PushButton(QStringLiteral("关闭"), &dialog);
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    layout->addWidget(closeBtn, 0, Qt::AlignRight);
+    dialog.exec();
+}
+
 void editResultColumns(QTableView& grid) { chooseColumns(grid, true); }
 void jumpToResultColumn(QTableView& grid) { chooseColumns(grid, false); }
 
@@ -646,6 +778,9 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             if (!grid->selectionModel()->isSelected(index)) grid->setCurrentIndex(index);
             addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
                 ->setShortcut(QKeySequence(Qt::Key_F2));
+            addIconAction(menu, Icon::Tables, "转置视图", grid, [grid] {
+                showTransposedResultDialog(grid);
+            })->setObjectName(QStringLiteral("resultViewTransposed"));
             menu.addSeparator();
             addIconAction(menu, Icon::Unfold, "自动调整行高", grid, [grid, index] {
                 for (int row : targetRowsForRowHeight(grid, index))
@@ -658,6 +793,14 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             menu.addSeparator();
             addIconAction(menu,Icon::Copy,"复制",grid,[grid] { copySelection(grid,false); })->setShortcut(QKeySequence::Copy);
             addIconAction(menu,Icon::Copy,"复制并包含列名",grid,[grid] { copySelection(grid,true); });
+            if (grid->model()) {
+                const QString comment = columnCommentAt(*grid->model(), index.column());
+                if (!comment.isEmpty()) {
+                    addIconAction(menu, Icon::Copy, "复制列注释", grid, [comment] {
+                        QApplication::clipboard()->setText(comment);
+                    })->setObjectName(QStringLiteral("copyResultColumnComment"));
+                }
+            }
             auto* copyAs = addIconMenu(menu, Icon::Copy, "复制为");
             addIconAction(*copyAs, Icon::Copy, "复制为 Markdown", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Markdown); });
             addIconAction(*copyAs, Icon::Copy, "复制为 JSON", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Json); });

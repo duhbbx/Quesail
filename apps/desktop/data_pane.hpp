@@ -36,6 +36,8 @@ public:
     void setPage(const quesail::DataPageResult&);
     bool canAddRow() const;
     void addRow();
+    static QVector<QStringList> parseTabularClipboardRows(const QString &text);
+    int pasteRowsAsNew(const QVector<QStringList> &tabularRows, bool firstRowIsHeader = false);
     bool canDeleteStagedRows(const QVector<int>&) const;
     void deleteRows(QVector<int>);
     bool isCellModified(const QModelIndex&) const;
@@ -144,6 +146,7 @@ public:
     static QVector<FilterHistoryEntry> loadFilterHistory(const QString &tableKey);
     static void recordFilterHistory(const QString &tableKey, const FilterHistoryEntry &entry);
     static void clearFilterHistory(const QString &tableKey);
+    static QString formatPageProgressLabel(int pageNumber, int pageSize, qint64 knownTotalRows);
     void linkColumnToFilterBar(int column, const QVariant &initialValue = {});
     void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
@@ -195,6 +198,7 @@ private:
         *previous, *next, *apply;
     QComboBox *filterColumn, *filterOp, *sortColumn, *direction, *pageSize;
     QLineEdit *filterValue;
+    QLabel *pageProgressLabel_ = nullptr;
     QLabel *summary, *transaction;
 
     std::optional<quesail::ConnectionProfile> targetProfile();

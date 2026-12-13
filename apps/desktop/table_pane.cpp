@@ -1339,9 +1339,19 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         auto* encoding = formStyle::section(settingsColumn, "字符集与排序", "globe");
         auto* charset = addChoice(encoding, "charset", "默认字符集");
         auto* collation = addChoice(encoding, "collation", "默认排序规则");
-        connect(charset, qOverload<int>(&QComboBox::activated), this, [collation] {
-            collation->setCurrentIndex(0);
-            collation->setEditText({});
+        connect(charset, qOverload<int>(&QComboBox::activated), this, [this, charset, collation] {
+            const QString chosenCharset = charset->currentText().trimmed();
+            const QString currentCollation = collation->currentText().trimmed();
+            if (!chosenCharset.isEmpty() && !currentCollation.isEmpty() &&
+                !currentCollation.startsWith(chosenCharset + QLatin1Char('_'), Qt::CaseInsensitive)) {
+                collation->setCurrentIndex(0);
+                collation->setEditText({});
+            } else if (chosenCharset.isEmpty()) {
+                collation->setCurrentIndex(0);
+                collation->setEditText({});
+            }
+            updateSql();
+            emit draftChanged();
         });
         if (p.driver == K::TdSql || p.driver == K::GoldenDb) {
             const bool golden = p.driver == K::GoldenDb;
@@ -2053,7 +2063,7 @@ void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;i
         const int partIdx = sections->indexOf(partitionsPage_);
         if (partIdx >= 0)
             sections->setTabVisible(partIdx, !d.partitions.isEmpty());
-    }{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    }{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);if(auto* picker=dynamic_cast<quesail::ui::ContextSelect*>(options[key]->parentWidget())){const QSignalBlocker comboBlock(picker);picker->setProperty("loadingTableChoices",false);picker->setToolTip(QString{});picker->setEnabled(!profile.readOnly);picker->lineEdit()->setReadOnly(true);picker->refreshDisplay();}}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
     if (profile.driver==K::Ignite3 && options.contains("ignite3Zone")) {
         for (const auto& key:QStringList{"ignite3Zone","ignite3StorageProfile","ignite3Colocate"}) {
             auto* input=options.value(key);

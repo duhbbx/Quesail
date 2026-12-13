@@ -3767,4 +3767,71 @@ QString oracleSafeSelectColumnExpression(const TableColumn &column, DatabaseKind
     }
     return quoted;
 }
+
+RowDeleteSafetyCheck validateRowDeleteSafety(DatabaseKind kind, const TableDefinition &schema,
+                                             const DataRowChange &change, bool hasTruncatedCells) {
+    RowDeleteSafetyCheck check;
+    if (schema.columns.isEmpty() || change.original.size() != schema.columns.size()) {
+        check.error = QStringLiteral("缺少完整的原始行数据，已阻止危险删除。");
+        return check;
+    }
+    const QVector<int> pks = primaryKeyColumns(schema);
+    if (!pks.isEmpty()) {
+        for (int idx : pks) {
+            if (idx < 0 || idx >= change.original.size() || isNull(change.original.at(idx))) {
+                check.error = QStringLiteral("主键字段值为 NULL 或缺失，无法唯一定位待删行。");
+                return check;
+            }
+        }
+        check.allowed = true;
+        check.identifyingColumns = pks;
+        return check;
+    }
+    if (hasTruncatedCells) {
+        check.error = QStringLiteral("无主键表包含截断单元格，无法精确匹配单行；请重新读取完整字段或使用 SQL 删除。");
+        return check;
+    }
+    if (schema.columns.size() > 64) {
+        check.error = QStringLiteral("无主键宽表超过精确整行匹配上限，请添加主键或使用原生 SQL 删除。");
+        return check;
+    }
+    Q_UNUSED(kind);
+    check.identifyingColumns.reserve(schema.columns.size());
+    for (int i = 0; i < schema.columns.size(); ++i)
+        check.identifyingColumns.push_back(i);
+    check.allowed = true;
+    return check;
+}
+
+QString buildSafeRowDeleteSql(DatabaseKind kind, const TableDefinition &schema,
+                              const DataRowChange &change, bool hasTruncatedCells) {
+    const RowDeleteSafetyCheck check = validateRowDeleteSafety(kind, schema, change, hasTruncatedCells);
+    if (!check.allowed)
+        fail(check.error);
+
+    ConnectionProfile profile;
+    profile.driver = kind;
+    const QString target = tableQualifiedName(profile, schema.node);
+    QStringList terms;
+    terms.reserve(check.identifyingColumns.size());
+    for (int colIdx : check.identifyingColumns) {
+        const auto &col = schema.columns.at(colIdx);
+        const auto &val = change.original.at(colIdx);
+        const QString colId = quoteIdentifier(col.name, kind);
+        if (isNull(val)) {
+            terms << colId + QStringLiteral(" IS NULL");
+        } else if (val.userType() == QMetaType::Int || val.userType() == QMetaType::UInt ||
+                   val.userType() == QMetaType::LongLong || val.userType() == QMetaType::ULongLong ||
+                   val.userType() == QMetaType::Double) {
+            terms << colId + QStringLiteral(" = ") + val.toString();
+        } else {
+            QString text = val.toString();
+            text.replace(QLatin1Char('\''), QStringLiteral("''"));
+            terms << colId + QStringLiteral(" = '") + text + QLatin1Char('\'');
+        }
+    }
+    if (kind == DatabaseKind::ClickHouse)
+        return QStringLiteral("ALTER TABLE %1 DELETE WHERE %2").arg(target, terms.join(QStringLiteral(" AND ")));
+    return QStringLiteral("DELETE FROM %1 WHERE %2").arg(target, terms.join(QStringLiteral(" AND ")));
+}
 }

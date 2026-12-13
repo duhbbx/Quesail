@@ -1,8 +1,14 @@
 #import <AppKit/AppKit.h>
 #include "components.hpp"
 #include <QAction>
+#include <QApplication>
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QGuiApplication>
 #include <QPointer>
+#include <QScopeGuard>
+#include <QWidget>
 #include <vector>
 
 @interface NVDContextMenuTarget : NSObject {
@@ -65,21 +71,168 @@ NSMenu* buildMenu(QMenu* source,NVDContextMenuTarget* target,std::vector<QPointe
     }
     return native;
 }
+
+bool hasStaleNativeButtons(NSUInteger osButtons) {
+    const Qt::MouseButtons qtButtons = QGuiApplication::mouseButtons();
+    if (qtButtons == Qt::NoButton)
+        return false;
+    return (qtButtons.testFlag(Qt::RightButton) && !(osButtons & (1u << 1))) ||
+           (qtButtons.testFlag(Qt::LeftButton) && !(osButtons & (1u << 0))) ||
+           (qtButtons.testFlag(Qt::MiddleButton) && !(osButtons & (1u << 2)));
 }
-bool showNativeContextMenu(QMenu* menu,QWidget* anchor,const QPoint& globalPosition) {
-    NSView* view=reinterpret_cast<NSView*>(anchor->window()->winId());if(!view)return false;
+
+NSEvent* syntheticMouseEvent(NSEventType type, NSPoint windowPoint, NSWindow* window, NSInteger buttonNumber = 0) {
+    return [NSEvent mouseEventWithType:type
+                              location:windowPoint
+                         modifierFlags:[NSEvent modifierFlags]
+                             timestamp:[[NSProcessInfo processInfo] systemUptime]
+                          windowNumber:window ? [window windowNumber] : 0
+                               context:nil
+                           eventNumber:0
+                            clickCount:1
+                              pressure:(type == NSEventTypeRightMouseDown || type == NSEventTypeLeftMouseDown ||
+                                        type == NSEventTypeOtherMouseDown) ? 1.0f : 0.0f];
+    (void)buttonNumber;
+}
+
+void dispatchStaleReleases(NSView* view) {
+    if (!view || ![view window])
+        return;
+    const NSPoint offBounds = NSMakePoint(-10000.0, -10000.0);
+    const NSUInteger osButtons = [NSEvent pressedMouseButtons];
+    const Qt::MouseButtons qtButtons = QGuiApplication::mouseButtons();
+    if (qtButtons.testFlag(Qt::RightButton) && !(osButtons & (1u << 1)) &&
+        [view respondsToSelector:@selector(rightMouseUp:)]) {
+        [view rightMouseUp:syntheticMouseEvent(NSEventTypeRightMouseUp, offBounds, [view window])];
+    }
+    if (QGuiApplication::mouseButtons().testFlag(Qt::LeftButton) && !(osButtons & (1u << 0)) &&
+        [view respondsToSelector:@selector(mouseUp:)]) {
+        [view mouseUp:syntheticMouseEvent(NSEventTypeLeftMouseUp, offBounds, [view window])];
+    }
+    if (QGuiApplication::mouseButtons().testFlag(Qt::MiddleButton) && !(osButtons & (1u << 2)) &&
+        [view respondsToSelector:@selector(otherMouseUp:)]) {
+        [view otherMouseUp:syntheticMouseEvent(NSEventTypeOtherMouseUp, offBounds, [view window])];
+    }
+}
+
+class NativeMouseSyncFilter final : public QObject {
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (QGuiApplication::mouseButtons() == Qt::NoButton)
+            return false;
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseMove:
+        case QEvent::HoverMove:
+        case QEvent::Wheel:
+        case QEvent::ApplicationActivate:
+        case QEvent::WindowActivate:
+            syncNativeMouseButtons(qobject_cast<QWidget*>(watched));
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+};
+} // namespace
+
+void syncNativeMouseButtons(QWidget* anchor) {
+    static bool syncing = false;
+    if (syncing)
+        return;
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+    if (QGuiApplication::mouseButtons() == Qt::NoButton)
+        return;
+    syncing = true;
+    const auto reset = qScopeGuard([] { syncing = false; });
+
+    @autoreleasepool {
+        if (!hasStaleNativeButtons([NSEvent pressedMouseButtons]))
+            return;
+
+        NSView* targetView = nil;
+        if (anchor && anchor->window() && anchor->window()->testAttribute(Qt::WA_WState_Created))
+            targetView = reinterpret_cast<NSView*>(anchor->window()->winId());
+        else if (QWidget* active = QApplication::activeWindow();
+                 active && active->testAttribute(Qt::WA_WState_Created))
+            targetView = reinterpret_cast<NSView*>(active->winId());
+        else if (NSWindow* keyOrMain = [NSApp keyWindow] ?: [NSApp mainWindow])
+            targetView = [keyOrMain contentView];
+
+        dispatchStaleReleases(targetView);
+
+        if (hasStaleNativeButtons([NSEvent pressedMouseButtons])) {
+            for (NSWindow* window in [NSApp windows]) {
+                if (![window isVisible])
+                    continue;
+                dispatchStaleReleases([window contentView]);
+                if (!hasStaleNativeButtons([NSEvent pressedMouseButtons]))
+                    break;
+            }
+        }
+    }
+}
+
+void installNativeMouseSyncFilter(QCoreApplication* app) {
+    if (!app)
+        return;
+    for (QObject* child : app->children()) {
+        if (dynamic_cast<NativeMouseSyncFilter*>(child))
+            return;
+    }
+    auto* filter = new NativeMouseSyncFilter(app);
+    app->installEventFilter(filter);
+}
+
+void injectNativeRightMouseDownForTest(QWidget* target, const QPoint& localPos) {
+    if (!target || !target->window() || QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+    NSView* view = reinterpret_cast<NSView*>(target->window()->winId());
+    if (!view || ![view window])
+        return;
+    @autoreleasepool {
+        const QPoint winPos = target->mapTo(target->window(), localPos);
+        const CGFloat y = [view isFlipped] ? winPos.y() : NSHeight([view bounds]) - winPos.y();
+        const NSPoint windowPoint = [view convertPoint:NSMakePoint(winPos.x(), y) toView:nil];
+        [view rightMouseDown:syntheticMouseEvent(NSEventTypeRightMouseDown, windowPoint, [view window])];
+    }
+}
+
+bool showNativeContextMenu(QMenu* menu, QWidget* anchor, const QPoint& globalPosition) {
+    if (!menu || !anchor || !anchor->window())
+        return false;
+    NSView* view = reinterpret_cast<NSView*>(anchor->window()->winId());
+    if (!view)
+        return false;
+    QPointer<QWidget> anchorWindow(anchor->window());
     @autoreleasepool {
         // AppKit handles rendering, tracking and accessibility. QAction remains
         // the source of labels, enabled states, submenus and command callbacks.
-        NVDContextMenuTarget* target=[[NVDContextMenuTarget alloc]init];std::vector<QPointer<QAction>> actions;
-        NSMenu* native=buildMenu(menu,target,actions);[native setMinimumWidth:200];
-        const auto local=anchor->window()->mapFromGlobal(globalPosition);
-        const auto y=[view isFlipped]?local.y():NSHeight([view bounds])-local.y();
-        [native popUpMenuPositioningItem:nil atLocation:NSMakePoint(local.x(),y) inView:view];
-        const auto selected=target->selected;
-        [native release];[target release];
+        NVDContextMenuTarget* target = [[NVDContextMenuTarget alloc] init];
+        std::vector<QPointer<QAction>> actions;
+        NSMenu* native = buildMenu(menu, target, actions);
+        [native setMinimumWidth:200];
+        const auto local = anchor->window()->mapFromGlobal(globalPosition);
+        const auto y = [view isFlipped] ? local.y() : NSHeight([view bounds]) - local.y();
+        [view retain];
+        [native popUpMenuPositioningItem:nil atLocation:NSMakePoint(local.x(), y) inView:view];
+        [view release];
+        // AppKit's menu tracking loop consumes the releasing right-mouse-up event;
+        // reconcile Qt's pressed button state before dispatching any action.
+        syncNativeMouseButtons(anchorWindow.data());
+        const auto selected = target->selected;
+        [native release];
+        [target release];
         // Dispatch after native tracking ends, so commands may open Qt dialogs.
-        if(selected>=0 && static_cast<size_t>(selected)<actions.size() && actions[selected] && actions[selected]->isEnabled())actions[selected]->trigger();
+        if (selected >= 0 && static_cast<size_t>(selected) < actions.size() &&
+            actions[selected] && actions[selected]->isEnabled()) {
+            actions[selected]->trigger();
+        }
     }
     return true;
 }

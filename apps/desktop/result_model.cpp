@@ -248,6 +248,8 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
 QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int role) const {
     if (orientation == Qt::Horizontal && role == Qt::UserRole)
         return result_.columns.value(section);
+    if (orientation == Qt::Horizontal && role == Qt::UserRole + 4)
+        return columnComments_.value(section);
     if (orientation == Qt::Horizontal && role == Qt::ToolTipRole) {
         QString tip = result_.columns.value(section);
         const QString type = result_.columnTypes.value(section);

@@ -181,8 +181,7 @@ AgentToolResult queryAgentServer(Database &db, const ConnectionProfile &profile,
     return {output, {}, {}};
 }
 
-namespace {
-QString firstSqlKeyword(const QString &sql, sql::Dialect dialect, bool *isReadOnlyPragma = nullptr) {
+QString agentSqlFirstKeyword(const QString &sql, sql::Dialect dialect, bool *isReadOnlyPragma) {
     const auto bytes = sql.toUtf8();
     const auto lexed = sql::lex(std::string_view(bytes.constData(), std::size_t(bytes.size())), dialect);
     QString first;
@@ -214,9 +213,9 @@ QString firstSqlKeyword(const QString &sql, sql::Dialect dialect, bool *isReadOn
     return first;
 }
 
-bool isReadOnlySqlStatement(DatabaseKind kind, const QString &sql, sql::Dialect dialect) {
+bool isAgentReadOnlySql(DatabaseKind kind, const QString &sql, sql::Dialect dialect) {
     bool readOnlyPragma = false;
-    const auto first = firstSqlKeyword(sql, dialect, &readOnlyPragma);
+    const auto first = agentSqlFirstKeyword(sql, dialect, &readOnlyPragma);
     if (first.isEmpty() || first == QStringLiteral("__MUTATING__"))
         return false;
     static const QSet<QString> readHeads{"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUES", "TABLE"};
@@ -239,7 +238,6 @@ bool isReadOnlySqlStatement(DatabaseKind kind, const QString &sql, sql::Dialect 
     const auto findings = inspectQuerySafety(kind, sql, {});
     return findings.isEmpty();
 }
-} // namespace
 
 AgentToolResult queryGenericSqlServer(Database &db, const ConnectionProfile &profile, const QString &schema,
                                       const QString &sql, int limit, const Cancellation &cancel, bool inSession) {
@@ -251,7 +249,7 @@ AgentToolResult queryGenericSqlServer(Database &db, const ConnectionProfile &pro
     const auto bytes = trimmed.toUtf8();
     if (!sql::isSingleStatement(std::string_view(bytes.constData(), std::size_t(bytes.size())), dialect, error))
         return {{}, "UNSAFE_SELECT", "Only a single read-only query statement is allowed per query unit."};
-    if (!isReadOnlySqlStatement(profile.driver, trimmed, dialect))
+    if (!isAgentReadOnlySql(profile.driver, trimmed, dialect))
         return {{}, "UNSAFE_SELECT", "Only read-only SELECT, WITH, SHOW, DESCRIBE, or EXPLAIN statements are allowed here."};
     if (!inSession && !schema.isEmpty()) {
         try {
@@ -298,9 +296,9 @@ AgentToolResult executeAgentSql(Database &db, const ConnectionProfile &profile, 
         if (statement.isEmpty())
             continue;
         if (permission == AgentPermission::DataWrite) {
-            const bool readOnly = isReadOnlySqlStatement(profile.driver, statement, dialect);
+            const bool readOnly = isAgentReadOnlySql(profile.driver, statement, dialect);
             if (!readOnly) {
-                const auto first = firstSqlKeyword(statement, dialect);
+                const auto first = agentSqlFirstKeyword(statement, dialect);
                 if (first != "INSERT" && first != "UPDATE" && first != "DELETE")
                     return {{}, "WRITE_NOT_ALLOWED",
                             "Data Write permission only allows read queries, INSERT, or filtered UPDATE/DELETE statements. Full Access is required for DDL and unfiltered modifications."};

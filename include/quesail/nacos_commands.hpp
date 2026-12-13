@@ -27,4 +27,12 @@ QueryResult decodeNacos(const NacosRequest&, int status, const QByteArray&, Quer
 QJsonObject nacosNodeCommand(const CatalogNode&);
 CatalogResult nacosCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 
+QString nacosPinEntryKey(const QString &namespaceId, const QString &group, const QString &dataId);
+QStringList loadPinnedNacosConfigs(const QString &profileId);
+bool isNacosConfigPinned(const QString &profileId, const QString &namespaceId,
+                         const QString &group, const QString &dataId);
+bool togglePinnedNacosConfig(const QString &profileId, const QString &namespaceId,
+                             const QString &group, const QString &dataId);
+void sortNacosCatalogNodesPinnedFirst(const QString &profileId, QVector<CatalogNode> &nodes);
+
 }

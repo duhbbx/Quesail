@@ -1380,6 +1380,15 @@ private:
         databaseScopeRow->addStretch();
         global->addLayout(databaseScopeRow);
         global->addWidget(helpLabel("支持切换数据库的连接默认使用此范围。已指定数据库的连接按各自的列表授权。"));
+        auto *requireConfirm = new CheckBox("高风险写操作需人工确认");
+        requireConfirm->setObjectName("mcpRequireWriteConfirmation");
+        requireConfirm->setChecked(agentRequireWriteConfirmation(policy_));
+        requireConfirm->setToolTip("开启后，MCP 执行 DROP / TRUNCATE / ALTER / CREATE 或无 WHERE 条件的全表更新/删除时，需传入 confirmed=true 确认。");
+        global->addWidget(requireConfirm);
+        connect(requireConfirm, &QCheckBox::toggled, page, [this](bool enabled) {
+            setAgentRequireWriteConfirmation(policy_, enabled);
+            grantsChanged_ = true;
+        });
         global->addWidget(permissionGuide());
         layout->addWidget(defaults);
         target_ = label();

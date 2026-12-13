@@ -216,10 +216,13 @@ QString mysqlInsertValue(const QVariant& value, const QString& spelling, Databas
         if (!number.match(digits).hasMatch()) fail("数字缓存格式无法生成精确 SQL");
         return digits;
     }
-    if (type == "BIT" && value.userType() == QMetaType::QByteArray) {
-        const auto bytes = value.toByteArray();
-        if (bytes.isEmpty() || bytes.size() > 8) fail("BIT 缓存格式无效");
-        return "0x" + QString::fromLatin1(bytes.toHex());
+    if (isBitColumnType(spelling)) {
+        if (value.userType() == QMetaType::QByteArray) {
+            const auto bytes = value.toByteArray();
+            if (bytes.isEmpty() || bytes.size() > 8) fail("BIT 缓存格式无效");
+            return "0x" + QString::fromLatin1(bytes.toHex());
+        }
+        return formatBitCellValue(value, spelling);
     }
     if (type == "GEOMETRY") {
         if (value.userType() != QMetaType::QByteArray) fail("空间数据需要完整的二进制缓存");
@@ -497,11 +500,11 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
         } else if (numericTypes.contains(base)) {
             if (!number.match(data).hasMatch()) fail("数字缓存格式无法生成精确 SQL");
             fields << data + (!dameng && !yashan && type == "BINARY_FLOAT" ? "f" : !dameng && !yashan && type == "BINARY_DOUBLE" ? "d" : "");
-        } else if (type == "BOOLEAN" || (dameng && type == "BIT")) {
+        } else if (type == "BOOLEAN" || (dameng && isBitColumnType(type))) {
             const auto v = data.toUpper();
             if (v != "TRUE" && v != "FALSE" && v != "1" && v != "0") fail("Oracle BOOLEAN 缓存格式无法生成精确 SQL");
             const bool enabled = v == "TRUE" || v == "1";
-            fields << (type == "BIT" ? (enabled ? "1" : "0") : (enabled ? "TRUE" : "FALSE"));
+            fields << (isBitColumnType(type) ? (enabled ? "1" : "0") : (enabled ? "TRUE" : "FALSE"));
         } else if (type == "INTERVAL DAY TO SECOND" || type == "INTERVAL YEAR TO MONTH") {
             fields << (type == "INTERVAL DAY TO SECOND" ? "TO_DSINTERVAL(" : "TO_YMINTERVAL(") + oracleString(data) + ")";
         } else if (type == "NCHAR" || type == "NVARCHAR2" || type.startsWith("NCHAR(") || type.startsWith("NVARCHAR2(")) {
@@ -520,6 +523,14 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
 QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QString& columnType) {
     if (!value.isValid() || value.isNull())
         return QJsonValue(QJsonValue::Null);
+    if (isBitColumnType(columnType)) {
+        const QString bitText = formatBitCellValue(value, columnType);
+        bool ok = false;
+        const quint64 numeric = bitText.toULongLong(&ok);
+        if (ok && numeric <= 9007199254740991ULL)
+            return QJsonValue(qint64(numeric));
+        return bitText;
+    }
     if (supportsVectorService(kind) && columnType == "JSON") {
         const auto nested = QJsonDocument::fromJson(value.toString().toUtf8());
         if (nested.isArray()) return nested.array();
@@ -552,6 +563,19 @@ XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableN
     sheet.name = tableName.trimmed().isEmpty() ? QStringLiteral("Result") : tableName.trimmed();
     sheet.columns = result.columns;
     sheet.rows = result.rows;
+    QVector<int> bitCols;
+    for (int i = 0; i < result.columnTypes.size() && i < result.columns.size(); ++i) {
+        if (isBitColumnType(result.columnTypes.at(i)))
+            bitCols.push_back(i);
+    }
+    if (!bitCols.isEmpty()) {
+        for (auto& row : sheet.rows) {
+            for (int c : bitCols) {
+                if (c < row.size() && row.at(c).isValid() && !row.at(c).isNull())
+                    row[c] = formatBitCellValue(row.at(c), result.columnTypes.value(c));
+            }
+        }
+    }
     if (options.xlsxHeaderMode == XlsxHeaderMode::NameAndComment) {
         for (int i = 0; i < sheet.columns.size(); ++i) {
             const QString comment = options.columnComments.value(i).trimmed();
@@ -727,14 +751,27 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         } else if (format == ResultExportFormat::Markdown) {
             QStringList cells;
             cells.reserve(row.size());
-            for (const auto& value : row)
-                cells << (!value.isValid() || value.isNull() ? QStringLiteral("NULL") : markdownText(text(value)));
+            for (int column = 0; column < row.size(); ++column) {
+                const auto& value = row.at(column);
+                const QString colType = result.columnTypes.value(column);
+                if (!value.isValid() || value.isNull()) {
+                    cells << QStringLiteral("NULL");
+                } else if (isBitColumnType(colType)) {
+                    cells << markdownText(formatBitCellValue(value, colType));
+                } else {
+                    cells << markdownText(text(value));
+                }
+            }
             write(("| " + cells.join(" | ") + " |\n").toUtf8());
         } else if (format == ResultExportFormat::Html) {
             QString line = QStringLiteral("<tr>");
-            for (const auto& value : row) {
+            for (int column = 0; column < row.size(); ++column) {
+                const auto& value = row.at(column);
+                const QString colType = result.columnTypes.value(column);
                 if (!value.isValid() || value.isNull())
                     line += QStringLiteral("<td class=\"null\">NULL</td>");
+                else if (isBitColumnType(colType))
+                    line += QStringLiteral("<td>") + formatBitCellValue(value, colType).toHtmlEscaped() + QStringLiteral("</td>");
                 else
                     line += QStringLiteral("<td>") + text(value).toHtmlEscaped() + QStringLiteral("</td>");
             }
@@ -746,10 +783,12 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             QStringList fields;
             for (int column = 0; column < row.size(); ++column) {
                 const auto& value = row[column];
-                if (format == ResultExportFormat::Csv)
+                if (format == ResultExportFormat::Csv) {
+                    const QString colType = result.columnTypes.value(column);
                     fields << (!value.isValid() || value.isNull()
                                    ? (options.csvNullText.isEmpty() ? QString{} : csv(options.csvNullText))
-                                   : csv(text(value)));
+                                   : csv(isBitColumnType(colType) ? formatBitCellValue(value, colType) : text(value)));
+                }
                 else if (kind==DatabaseKind::ManticoreSearch) {
                     TableColumn field;
                     field.name=result.columns[column];
@@ -1123,5 +1162,38 @@ void exportMultiTableXlsxFile(const QString& path, const QVector<NamedQueryResul
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
         fail(file.errorString().isEmpty() ? QStringLiteral("写入 Excel 文件失败") : file.errorString());
+}
+
+bool isBitColumnType(const QString& columnType) {
+    const QString clean = columnType.trimmed().toUpper();
+    return clean == QLatin1String("BIT") || clean.startsWith(QLatin1String("BIT("));
+}
+
+QString formatBitCellValue(const QVariant& value, const QString& /*columnType*/) {
+    if (!value.isValid() || value.isNull())
+        return {};
+    if (value.userType() == QMetaType::QByteArray) {
+        const QByteArray bytes = value.toByteArray();
+        if (bytes.isEmpty())
+            return {};
+        if (bytes.size() <= 8) {
+            quint64 numeric = 0;
+            for (const unsigned char b : bytes)
+                numeric = (numeric << 8) | b;
+            return QString::number(numeric);
+        }
+        return QStringLiteral("0x") + QString::fromLatin1(bytes.toHex());
+    }
+    if (value.userType() == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+    if (value.userType() == QMetaType::Int || value.userType() == QMetaType::UInt ||
+        value.userType() == QMetaType::LongLong || value.userType() == QMetaType::ULongLong)
+        return value.toString();
+    const QString s = value.toString().trimmed();
+    if (s.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("1");
+    if (s.compare(QLatin1String("false"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("0");
+    return s;
 }
 }

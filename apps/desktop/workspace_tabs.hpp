@@ -37,6 +37,9 @@ public:
     void restoreTabState(int index, bool pinned, qulonglong lastUsed);
     qulonglong lastUsed(int index) const;
     void showTabPicker(bool allTabs = true);
+    void setTabFilterText(const QString& text);
+    QString tabFilterText() const;
+    static bool matchesTabFilter(const QString& tabTitle, const QString& filterText);
 
 signals:
     void newQueryRequested();
@@ -62,6 +65,9 @@ private:
     QWidget* rightTools_;
     QToolButton* newQuery_;
     QToolButton* overflow_;
+    QToolButton* tabFilterButton_ = nullptr;
+    QLineEdit* tabFilterInput_ = nullptr;
+    QString tabFilterText_;
     QPointer<QFrame> picker_;
     QLineEdit* search_ = nullptr;
     QTreeWidget* choices_ = nullptr;
