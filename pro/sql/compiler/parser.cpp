@@ -2306,6 +2306,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   const bool deletePartitionAfterAlias = allowDeleteWildcard && context_.dialect == Dialect::MySQL &&
       context_.options.extension == SqlExtension::None;
   if (!deletePartitionAfterAlias) mysqlPartitionSelection(source);
+  oraclePartitionSelection(source);
   if (parenthesized)
     expect(")");
   if (only)

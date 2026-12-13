@@ -2164,7 +2164,8 @@ class Completer {
       if (tokens[i].kind == TokenKind::Identifier) return true;
       const auto word = fold(tokens[i].value);
       return !clauses.count(word) && !joinWords.count(word) &&
-          word != "FROM" && word != "AS" && word != "SELECT";
+          word != "FROM" && word != "AS" && word != "SELECT" &&
+          word != "PARTITION" && word != "SUBPARTITION";
     };
     bool fromList = false;
     for (std::size_t i = start; i < tokens.size(); ++i) {
@@ -2194,6 +2195,18 @@ class Completer {
       if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
           j < tokens.size() && isSymbol(tokens[j], "@"))
         continue; // A local table of the same name cannot describe a remote relation.
+      while (wordAt(tokens, j, "PARTITION") || wordAt(tokens, j, "SUBPARTITION")) {
+        ++j;
+        if (wordAt(tokens, j, "FOR")) ++j;
+        if (j >= tokens.size() || !isSymbol(tokens[j], "(")) break;
+        int pDepth = 1;
+        ++j;
+        while (j < tokens.size() && pDepth > 0) {
+          if (isSymbol(tokens[j], "(")) ++pDepth;
+          else if (isSymbol(tokens[j], ")")) --pDepth;
+          ++j;
+        }
+      }
       if (wordAt(tokens, j, "AS")) ++j;
       if (canName(j)) table.alias = canonical(tokens[j]);
       auto alias = table.alias.empty() ? table.name.back() : table.alias;

@@ -727,6 +727,11 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
                 return *uuidText;
             }
         }
+        if (const auto dmyText = ResultModel::formatDateDmyValue(value, fmt)) {
+            if (role == Qt::ToolTipRole)
+                return *dmyText + QStringLiteral("\n原始值: ") + value.toString();
+            return *dmyText;
+        }
         if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
         auto text = value.toString();
         if (showInvisibleChars_)
@@ -1318,6 +1323,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
             addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
             addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+            addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
+            addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
             addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
             formatMenu->addSeparator();
             auto* highlightAct = formatMenu->addAction("高亮相同值单元格", this,

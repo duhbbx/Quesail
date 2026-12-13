@@ -108,6 +108,7 @@ public:
     void replaceAll();
     void indentLines(bool remove=false);
     void toggleLineComment();
+    bool convertSelectionToInList(bool quoteAllStrings = true);
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();

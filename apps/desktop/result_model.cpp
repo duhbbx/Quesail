@@ -166,6 +166,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     const auto fmt = indexedColumnFormats_.value(index.column(), ColumnDisplayFormat::Default);
     const auto tsText = formatUnixTimestamp(value, fmt);
     const auto uuidText = fmt == ColumnDisplayFormat::Uuid ? formatUuidValue(value) : std::nullopt;
+    const auto dmyText = formatDateDmyValue(value, fmt);
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
         if (null) return QStringLiteral("NULL");
         if (tsText) {
@@ -181,6 +182,11 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
                 return QStringLiteral("UUID: ") + *uuidText + QStringLiteral("\n原始值: ") + raw;
             }
             return *uuidText;
+        }
+        if (dmyText) {
+            if (role == Qt::ToolTipRole)
+                return *dmyText + QStringLiteral("\n原始值: ") + value.toString();
+            return *dmyText;
         }
         if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
         auto text = value.toString();
@@ -201,7 +207,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         if (null) return dark ? darkNull : lightNull;
         if (!typeColorCoding_) return {};
         if (uuidText) return {};
-        if (tsText || looksLikeTemporalValue(value, columnTypeIsTemporal_.value(index.column(), false)))
+        if (tsText || dmyText || looksLikeTemporalValue(value, columnTypeIsTemporal_.value(index.column(), false)))
             return dark ? darkTemporal : lightTemporal;
         const auto type = value.userType();
         if (type == QMetaType::Bool)
@@ -220,7 +226,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     }
     if (role == Qt::TextAlignmentRole) {
         const auto type = value.userType();
-        const bool numeric = !tsText && !uuidText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
+        const bool numeric = !tsText && !uuidText && !dmyText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
                                          type == QMetaType::UInt || type == QMetaType::ULongLong);
         return int((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     }
@@ -379,6 +385,44 @@ std::optional<QString> ResultModel::formatUnixTimestamp(const QVariant& value, C
     return format == ColumnDisplayFormat::UnixMillisecondsUtc
         ? dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz 'UTC'"))
         : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
+
+std::optional<QString> ResultModel::formatDateDmyValue(const QVariant& value, ColumnDisplayFormat format) {
+    if ((format != ColumnDisplayFormat::DateDmy && format != ColumnDisplayFormat::DateTimeDmy) || isNull(value))
+        return std::nullopt;
+    const auto type = value.userType();
+    if (type == QMetaType::QByteArray)
+        return std::nullopt;
+    if (type == QMetaType::QDate) {
+        const QDate date = value.toDate();
+        return date.isValid() ? std::optional<QString>(date.toString(QStringLiteral("dd/MM/yyyy"))) : std::nullopt;
+    }
+    if (type == QMetaType::QDateTime) {
+        const QDateTime dt = value.toDateTime();
+        if (!dt.isValid())
+            return std::nullopt;
+        return format == ColumnDisplayFormat::DateDmy
+            ? dt.date().toString(QStringLiteral("dd/MM/yyyy"))
+            : dt.toString(QStringLiteral("dd/MM/yyyy HH:mm:ss"));
+    }
+    const QString text = value.toString().trimmed();
+    if (text.size() < 10)
+        return std::nullopt;
+    const QDate date = QDate::fromString(text.left(10), Qt::ISODate);
+    if (!date.isValid())
+        return std::nullopt;
+    if (format == ColumnDisplayFormat::DateDmy || text.size() == 10)
+        return date.toString(QStringLiteral("dd/MM/yyyy"));
+    const QChar sep = text.at(10);
+    if (sep != QLatin1Char(' ') && sep != QLatin1Char('T'))
+        return std::nullopt;
+    if (text.size() >= 19) {
+        const QTime time = QTime::fromString(text.mid(11, 8), QStringLiteral("HH:mm:ss"));
+        if (time.isValid())
+            return date.toString(QStringLiteral("dd/MM/yyyy")) + QLatin1Char(' ') +
+                   time.toString(QStringLiteral("HH:mm:ss"));
+    }
+    return date.toString(QStringLiteral("dd/MM/yyyy"));
 }
 
 std::optional<QString> ResultModel::formatUuidValue(const QVariant& value) {

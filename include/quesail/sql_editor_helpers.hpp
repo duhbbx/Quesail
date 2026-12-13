@@ -43,4 +43,10 @@ ObjectIdentifierAtCursor findObjectIdentifierAtCursor(const QString &sql, int cu
 ColumnCompletionTarget findSelectOrSetCompletionTargets(const QString &sql, int cursorOffset, sql::Dialect dialect);
 QVector<RoutineOutlineMember> extractRoutineOutlineMembers(const QString &sql, sql::Dialect dialect);
 
+/// Formats comma/newline/tab/semicolon-separated values into a SQL IN list `(...)`.
+QString formatDelimitedTextAsInList(const QString &input, bool quoteAllStrings = true);
+
+/// Extracts a concise display title from leading SQL comments (`--`, `#`, `/* ... */`).
+QString extractLeadingSqlCommentTitle(const QString &sql);
+
 } // namespace quesail

@@ -37,6 +37,7 @@ namespace quesail { class QueryService; }
 
 class QueryPane : public WorkspacePane {
     Q_OBJECT
+    friend class WorkbenchRegressionTest;
     static QToolButton* button(const QString& text, const QString& name) {
         return new quesail::ui::Button(text, name);
     }
@@ -71,8 +72,10 @@ class QueryPane : public WorkspacePane {
     bool applyingMask_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
+    QString customPrimaryResultTitle_;
     void hookGridSelection(QTableView *);
     void pinCurrentResult();
+    void renameResultTab(int index);
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
     std::optional<quesail::QueryDataSource> dataSource_;

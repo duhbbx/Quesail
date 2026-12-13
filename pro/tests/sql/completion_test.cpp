@@ -465,6 +465,11 @@ int main() {
       expect(output, "QTY", CompletionKind::Column);
       check(!find(output, "SHIPPED", CompletionKind::Column),
             "Oracle MERGE RETURNING proposed a source column");
+      expect(at("SELECT t.| FROM items PARTITION(p30) t"), "QTY", CompletionKind::Column);
+      expect(at("SELECT t.| FROM items SUBPARTITION(sp1) t"), "ID", CompletionKind::Column);
+      expect(at("SELECT t.| FROM items PARTITION FOR (DATE '2026-01-01') t"), "QTY", CompletionKind::Column);
+      check(!find(at("SELECT t.| FROM items PARTITION(p30) t"), "PARTITION", CompletionKind::Alias),
+            "Oracle PARTITION clause was treated as table alias");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
@@ -5762,6 +5767,8 @@ int main() {
     check(described && described->insertText == "`DisplayName`", "DESCRIBE lost the quoted column spelling");
     check(!find(complete(Dialect::MySQL, "DESC users |;", &c), "user_id", CompletionKind::Column),
           "DESCRIBE exposed columns from the wrong table");
+    expect(complete(Dialect::MySQL, "SHOW CREATE TABLE |", &c), "users", CompletionKind::Table);
+    expect(complete(Dialect::MySQL, "SHOW CREATE TABLE app.|", &c), "users", CompletionKind::Table);
     expect(complete(Dialect::MySQL, "SHOW CREATE TABLE app.user_v|", &c), "user_view", CompletionKind::View);
     expect(complete(Dialect::MySQL, "ALTER TABLE sales EXCHANGE PARTITION p0 WITH TABLE app.us|", &c),
            "users", CompletionKind::Table);

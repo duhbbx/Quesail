@@ -4,6 +4,7 @@
 #include "editor.hpp"
 #include "import_wizard_dialog.hpp"
 #include "quick_jump_dialog.hpp"
+#include "query_pane.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "table_pane.hpp"
@@ -13,6 +14,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/data_edit.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/database.hpp"
 #include "quesail/fk_navigation.hpp"
@@ -26,10 +28,13 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/schema_compare.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql_editor_helpers.hpp"
+#include "quesail/sql_file_task.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/team_sync.hpp"
 #include "quesail/trigger_design.hpp"
@@ -83,6 +88,8 @@ private slots:
     void testSprintIBugRegressions();
     void testSprintJUuidInvisibleCharsHoverImportIgnoreAndMultiSql();
     void testSprintJBugRegressions();
+    void testSprintKInListCommentTabsDmyDateAndFailedSqlExport();
+    void testSprintKBugRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -1577,6 +1584,227 @@ void WorkbenchRegressionTest::testSprintJBugRegressions() {
         model.setColumnComments({QStringLiteral("客户编号"), QStringLiteral("订单总额")});
         QCOMPARE(model.headerData(0, Qt::Horizontal, Qt::UserRole).toString(), QStringLiteral("cust_id"));
         QCOMPARE(model.headerData(1, Qt::Horizontal, Qt::UserRole).toString(), QStringLiteral("order_total"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintKInListCommentTabsDmyDateAndFailedSqlExport() {
+    // 1. Delimited text to SQL IN list conversion (#16831)
+    {
+        QCOMPARE(quesail::formatDelimitedTextAsInList(QStringLiteral("101, 102\n103\tO'Hare"), true),
+                 QStringLiteral("('101', '102', '103', 'O''Hare')"));
+        QCOMPARE(quesail::formatDelimitedTextAsInList(QStringLiteral("101，102;-4.5;abc"), false),
+                 QStringLiteral("(101, 102, -4.5, 'abc')"));
+        QCOMPARE(quesail::formatDelimitedTextAsInList(QStringLiteral(" , , \n\t "), true), QString());
+
+        SqlEditor editor;
+        editor.setPlainText(QStringLiteral("WHERE id IN alpha,beta,gamma"));
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(12);
+        cur.setPosition(28, QTextCursor::KeepAnchor);
+        editor.setTextCursor(cur);
+        QVERIFY(editor.convertSelectionToInList(true));
+        QCOMPARE(editor.toPlainText(), QStringLiteral("WHERE id IN ('alpha', 'beta', 'gamma')"));
+    }
+
+    // 2. Leading SQL comment tab naming & preservation on rerun/refresh (#16715, #16824)
+    {
+        QCOMPARE(quesail::extractLeadingSqlCommentTitle(QStringLiteral("-- 工单头表\nSELECT * FROM wo")),
+                 QStringLiteral("工单头表"));
+        QCOMPARE(quesail::extractLeadingSqlCommentTitle(QStringLiteral("#测试\nSELECT 1;")),
+                 QStringLiteral("测试"));
+        QCOMPARE(quesail::extractLeadingSqlCommentTitle(QStringLiteral("-- ========\n/* 今日订单 */\nSELECT 1")),
+                 QStringLiteral("今日订单"));
+        QVERIFY(quesail::extractLeadingSqlCommentTitle(QStringLiteral("SELECT 1")).isEmpty());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("comment_tabs.sqlite"));
+        {
+            QFile f(dbPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("sprint-k-tabs");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        sqlite.database = dbPath;
+
+        quesail::QueryService service;
+        QSignalSpy querySpy(&service, &quesail::QueryService::completed);
+        QVERIFY(service.run(
+            sqlite,
+            QStringLiteral("-- 工单头表\nSELECT 1 AS a;\n/* 测试 */\nSELECT 2 AS b;"),
+            quesail::QueryLimits{},
+            quesail::QueryExecutionOptions{}));
+        QVERIFY(querySpy.wait(5000));
+        const auto outcome = querySpy.takeFirst().at(0).value<quesail::QueryOutcome>();
+        QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+        QCOMPARE(outcome.results.size(), 2);
+        QCOMPARE(outcome.results.at(0).title, QStringLiteral("工单头表"));
+        QCOMPARE(outcome.results.at(1).title, QStringLiteral("测试"));
+
+        QueryPane pane({sqlite}, quesail::WorkspaceTabKind::Query);
+        pane.showResults(outcome);
+        QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->indexOf(pane.table)), QStringLiteral("工单头表"));
+        QVERIFY(pane.resultTabs->count() >= 3);
+        bool foundSecond = false;
+        for (int i = 0; i < pane.resultTabs->count(); ++i) {
+            if (pane.resultTabs->tabText(i) == QStringLiteral("测试"))
+                foundSecond = true;
+        }
+        QVERIFY(foundSecond);
+
+        // Simulate a manual rename and ensure subsequent refresh preserves custom title
+        pane.customPrimaryResultTitle_ = QStringLiteral("核心工单");
+        pane.showResults(outcome);
+        QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->indexOf(pane.table)), QStringLiteral("核心工单"));
+        pane.discardCachedResults();
+        QVERIFY(pane.customPrimaryResultTitle_.isEmpty());
+    }
+
+    // 3. DD/MM/YYYY date and datetime display formats (#16778)
+    {
+        const QDate sampleDate(2026, 12, 13);
+        const QDateTime sampleDt(sampleDate, QTime(15, 4, 5));
+        QCOMPARE(ResultModel::formatDateDmyValue(sampleDate, ResultModel::ColumnDisplayFormat::DateDmy),
+                 std::optional<QString>(QStringLiteral("13/12/2026")));
+        QCOMPARE(ResultModel::formatDateDmyValue(sampleDt, ResultModel::ColumnDisplayFormat::DateTimeDmy),
+                 std::optional<QString>(QStringLiteral("13/12/2026 15:04:05")));
+        QCOMPARE(ResultModel::formatDateDmyValue(QStringLiteral("2026-01-09T08:30:00Z"),
+                                                 ResultModel::ColumnDisplayFormat::DateTimeDmy),
+                 std::optional<QString>(QStringLiteral("09/01/2026 08:30:00")));
+        QCOMPARE(ResultModel::formatDateDmyValue(QStringLiteral("not-a-date"),
+                                                 ResultModel::ColumnDisplayFormat::DateDmy),
+                 std::nullopt);
+
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("created_at")};
+        qr.rows = {{QStringLiteral("2026-12-13 15:04:05")}};
+        model.setResult(qr);
+        model.setColumnFormat(0, ResultModel::ColumnDisplayFormat::DateDmy);
+        QCOMPARE(model.data(model.index(0, 0), Qt::DisplayRole).toString(), QStringLiteral("13/12/2026"));
+        QVERIFY(model.data(model.index(0, 0), Qt::ToolTipRole).toString().contains(QStringLiteral("原始值:")));
+        model.setColumnFormat(0, ResultModel::ColumnDisplayFormat::DateTimeDmy);
+        QCOMPARE(model.data(model.index(0, 0), Qt::DisplayRole).toString(), QStringLiteral("13/12/2026 15:04:05"));
+    }
+
+    // 4. Failed SQL export with error comments and execution timestamps (#16631, #12292)
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("sql_task_fail.sqlite"));
+        {
+            QFile f(dbPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        const QString sqlPath = dir.filePath(QStringLiteral("mixed.sql"));
+        {
+            QFile f(sqlPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("CREATE TABLE t_ok (id INTEGER PRIMARY KEY);\n"
+                    "INSERT INTO missing_table VALUES (1);\n"
+                    "INSERT INTO t_ok VALUES (7);\n");
+        }
+
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("sprint-k-sqltask");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        sqlite.database = dbPath;
+
+        quesail::SqlFileTask taskReq;
+        taskReq.files = {sqlPath};
+        taskReq.continueOnError = true;
+        const auto res = quesail::executeSqlFileTask(sqlite, taskReq, {quesail::cancellation(), {}});
+        QVERIFY(res.detail.contains(QStringLiteral("执行 3 条，成功 2 条，错误 1 项")));
+        QVERIFY(res.detail.contains(QStringLiteral("开始时间：")));
+        QVERIFY(res.detail.contains(QStringLiteral("结束时间：")));
+        QVERIFY(res.failedSqlExport.contains(QStringLiteral("-- 文件: mixed.sql (第 2 行)")));
+        QVERIFY(res.failedSqlExport.contains(QStringLiteral("-- 错误:")));
+        QVERIFY(res.failedSqlExport.contains(QStringLiteral("INSERT INTO missing_table VALUES (1);")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintKBugRegressions() {
+    // Bug #16758: ResultModel sort never duplicates same column & readDataPage rejects duplicate ORDER BY
+    {
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("id"), QStringLiteral("name")};
+        qr.rows = {{2, QStringLiteral("b")}, {1, QStringLiteral("a")}};
+        model.setResult(qr);
+        model.setSortColumn(0, Qt::AscendingOrder, true);
+        model.setSortColumn(0, Qt::DescendingOrder, true);
+        QCOMPARE(model.sortColumns().size(), 1);
+        QCOMPARE(model.sortColumns().first().order, Qt::DescendingOrder);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("sort_dup.sqlite"));
+        {
+            QFile f(dbPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("sprint-k-sort");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        sqlite.database = dbPath;
+        {
+            auto db = quesail::connectDatabase(sqlite);
+            const auto created = db->executeDefinition(QStringLiteral("CREATE TABLE items (id INTEGER PRIMARY KEY)"),
+                                                       {}, quesail::cancellation());
+            QVERIFY(created.error.isEmpty());
+        }
+        quesail::DataPageRequest req;
+        req.node.kind = QStringLiteral("table");
+        req.node.object = req.node.name = QStringLiteral("items");
+        req.order = {{QStringLiteral("id"), false}, {QStringLiteral("id"), true}};
+        const auto page = quesail::readDataPage(sqlite, req, quesail::cancellation());
+        QVERIFY(page.error.contains(QStringLiteral("同一字段只能参加一次排序")));
+    }
+
+    // Bug #16581: Schema compare sync SQL preserves balanced DEFAULT '' without dropping closing quote
+    {
+        quesail::TableDefinition src;
+        src.node.kind = QStringLiteral("table");
+        src.node.schema = QStringLiteral("app");
+        src.node.name = src.node.object = QStringLiteral("erp_auto_outbound");
+        src.exists = true;
+        src.detailsLoaded = true;
+        quesail::TableColumn c;
+        c.name = c.originalName = QStringLiteral("product_name");
+        c.type = QStringLiteral("varchar(255)");
+        c.nullable = false;
+        c.defaultExpression = QStringLiteral("''");
+        c.comment = QStringLiteral("产品名称");
+        src.columns = {c};
+
+        quesail::er::Project sp, tp;
+        sp.driver = quesail::DatabaseKind::MySQL;
+        tp.driver = quesail::DatabaseKind::MySQL;
+        sp.add(src);
+        quesail::TableDefinition dst = src;
+        dst.columns[0].type = QStringLiteral("varchar(128)");
+        dst.columns[0].nullable = true;
+        dst.columns[0].defaultExpression.clear();
+        tp.add(dst);
+        const auto cmp = quesail::compareSchemaProjects(sp, tp);
+        quesail::ConnectionProfile mysql;
+        mysql.driver = quesail::DatabaseKind::MySQL;
+        const QStringList ddl = quesail::generateSchemaSyncSql(mysql, cmp, {QStringLiteral("erp_auto_outbound")});
+        const QString joined = ddl.join(QLatin1Char('\n'));
+        QVERIFY(joined.contains(QStringLiteral("DEFAULT ''")));
+        QVERIFY(!joined.contains(QStringLiteral("DEFAULT ' COMMENT")));
+    }
+
+    // Bug #16527: Numeric filter (> 1) strictly excludes negative numbers and values <= 1
+    {
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("score")};
+        qr.columnTypes = {QStringLiteral("BIGINT")};
+        qr.rows = {{-100}, {-1}, {0}, {1}, {2}, {100}};
+        const QVector<int> matched = quesail::filterCachedResult(
+            qr, quesail::DatabaseKind::SQLite, QStringLiteral("score > 1"), quesail::cancellation());
+        QCOMPARE(matched, QVector<int>({4, 5}));
     }
 }
 

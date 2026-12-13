@@ -1,3 +1,4 @@
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "editor_completion_popup.hpp"
@@ -1146,6 +1147,19 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
     complete->setObjectName("editorCompleteSql");
     complete->setShortcut(QKeySequence("Alt+/"));
     complete->setShortcutVisibleInContextMenu(true);
+    if (textCursor().hasSelection()) {
+      auto *inListMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "转换为 IN 列表");
+      auto *inQuoted = quesail::ui::addIconAction(*inListMenu, quesail::ui::QuickActionIcon::Edit,
+                                                  "带引号字符串列表", this, [this] {
+        convertSelectionToInList(true);
+      });
+      inQuoted->setObjectName("editorConvertToInListQuoted");
+      auto *inAuto = quesail::ui::addIconAction(*inListMenu, quesail::ui::QuickActionIcon::Edit,
+                                                "自动识别数值列表", this, [this] {
+        convertSelectionToInList(false);
+      });
+      inAuto->setObjectName("editorConvertToInListAuto");
+    }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
   menu.addSeparator();
