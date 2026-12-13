@@ -1,18 +1,25 @@
+#include "cell_inspector_drawer.hpp"
 #include "connection_controller.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
 #include "result_model.hpp"
 #include "quesail/ai_profiles.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/cloud_auth.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/grid_analytics.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/navigation_display.hpp"
+#include "quesail/query_safety.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/table_design.hpp"
+#include "quesail/team_sync.hpp"
+#include "quesail/trigger_design.hpp"
 #include "quesail/types.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "../src/core/ai_protocol.hpp"
@@ -25,6 +32,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkRequest>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -49,6 +58,9 @@ private slots:
     void testSprintB2SqlEditorHelpers();
     void testSprintCDamengVarcharAndOracleRowId();
     void testSprintDAiTemperatureAndGridEnhancements();
+    void testSprintEGridCommentsDdlGuardAndMinimalQuoting();
+    void testSprintFTransferMappingTriggersAndOutline();
+    void testSprintGKerberosMysqlWslAndTeamSyncRemote();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -692,6 +704,280 @@ void WorkbenchRegressionTest::testSprintDAiTemperatureAndGridEnhancements() {
     gridModel.deleteRows({2});
     QCOMPARE(gridModel.data(gridModel.index(2, 1), Qt::BackgroundRole).value<QColor>(), QColor("#fbe8e6"));
     QCOMPARE(gridModel.data(gridModel.index(0, 1), Qt::BackgroundRole).value<QColor>(), matchColor);
+}
+
+void WorkbenchRegressionTest::testSprintEGridCommentsDdlGuardAndMinimalQuoting() {
+    // 1. Grid & CellInspectorDrawer column comments
+    ResultModel resModel;
+    quesail::QueryResult qr;
+    qr.columns = {QStringLiteral("cust_id"), QStringLiteral("status")};
+    qr.columnTypes = {QStringLiteral("bigint"), QStringLiteral("varchar(16)")};
+    qr.rows = {{QVariant(101), QVariant(QStringLiteral("ACTIVE"))}};
+    resModel.setResult(qr);
+    resModel.setColumnComments({QStringLiteral("客户主键"), QStringLiteral("账号状态")});
+    resModel.setShowColumnComments(true);
+    QVERIFY(resModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(resModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
+    resModel.setShowColumnComments(false);
+    QVERIFY(!resModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(resModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
+
+    DataGridModel gridModel;
+    quesail::DataPageResult page;
+    quesail::TableColumn c1;
+    c1.name = QStringLiteral("order_no");
+    c1.type = QStringLiteral("varchar(32)");
+    c1.comment = QStringLiteral("订单编号");
+    page.schema.columns = {c1};
+    page.result.columns = {c1.name};
+    page.result.rows = {{QVariant(QStringLiteral("ORD-1"))}};
+    gridModel.setPage(page);
+    gridModel.setShowColumnComments(true);
+    QVERIFY(gridModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("订单编号")));
+    QVERIFY(gridModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("订单编号")));
+
+    quesail::ui::CellInspectorDrawer drawer;
+    drawer.inspectRow(qr.columns, qr.rows.first(), 0, QStringLiteral("bigint"),
+                      {QStringLiteral("客户主键"), QStringLiteral("账号状态")});
+    auto *transposeTable = drawer.findChild<QTableView *>(QStringLiteral("cellInspectorTransposeTable"));
+    QVERIFY(transposeTable != nullptr);
+    QCOMPARE(transposeTable->model()->columnCount(), 4);
+    QCOMPARE(transposeTable->model()->index(0, 3).data(Qt::DisplayRole).toString(), QStringLiteral("客户主键"));
+    QCOMPARE(transposeTable->model()->index(1, 3).data(Qt::DisplayRole).toString(), QStringLiteral("账号状态"));
+
+    // 2. DDL safety guard (Allow / Confirm / Block)
+    quesail::QuerySafetyPolicy allowPolicy;
+    allowPolicy.ddlGuard = quesail::DdlGuardMode::Allow;
+    QVERIFY(quesail::inspectQuerySafety(quesail::DatabaseKind::MySQL,
+                                        QStringLiteral("DROP TABLE tmp_logs"), allowPolicy).isEmpty());
+
+    quesail::QuerySafetyPolicy confirmPolicy;
+    confirmPolicy.ddlGuard = quesail::DdlGuardMode::Confirm;
+    const auto confirmFindings = quesail::inspectQuerySafety(
+        quesail::DatabaseKind::PostgreSQL,
+        QStringLiteral("/* lead */ ALTER TABLE public.users ADD COLUMN flag int"),
+        confirmPolicy);
+    QCOMPARE(confirmFindings.size(), 1);
+    QCOMPARE(confirmFindings[0].risk, quesail::QueryRisk::DdlRestricted);
+    QCOMPARE(confirmFindings[0].operation, QStringLiteral("ALTER"));
+    QVERIFY(quesail::requiresQueryConfirmation(confirmFindings[0], confirmPolicy));
+
+    quesail::QuerySafetyPolicy blockPolicy;
+    blockPolicy.ddlGuard = quesail::DdlGuardMode::Block;
+    QVERIFY(quesail::mightNeedQuerySafety(quesail::DatabaseKind::Oracle, QStringLiteral("CREATE TABLE t (id INT)")));
+    const auto blockFindings = quesail::inspectQuerySafety(
+        quesail::DatabaseKind::Oracle, QStringLiteral("CREATE TABLE t (id INT)"), blockPolicy);
+    QCOMPARE(blockFindings.size(), 1);
+    QCOMPARE(blockFindings[0].risk, quesail::QueryRisk::DdlRestricted);
+    QVERIFY(quesail::requiresQueryConfirmation(blockFindings[0], blockPolicy));
+
+    // 3. Minimal SQL identifier quoting (catalog, quick filter, export)
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("EMP_ID"), quesail::DatabaseKind::Oracle,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("EMP_ID"));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("emp_id"), quesail::DatabaseKind::Oracle,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("\"emp_id\""));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("NUMBER"), quesail::DatabaseKind::Oracle,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("\"NUMBER\""));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("order_id"), quesail::DatabaseKind::PostgreSQL,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("order_id"));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("OrderId"), quesail::DatabaseKind::PostgreSQL,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("\"OrderId\""));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("user"), quesail::DatabaseKind::PostgreSQL,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("\"user\""));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("user_name"), quesail::DatabaseKind::MySQL,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("user_name"));
+    QCOMPARE(quesail::quoteIdentifier(QStringLiteral("group"), quesail::DatabaseKind::MySQL,
+                                      quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("`group`"));
+
+    QCOMPARE(quesail::buildQuickFilterSql(QStringLiteral("user_name"), QVariant(QStringLiteral("alice")),
+                                          quesail::QuickFilterOp::Equals, quesail::DatabaseKind::PostgreSQL,
+                                          quesail::IdentifierQuoting::Minimal),
+             QStringLiteral("user_name = 'alice'"));
+    const QString insertMinimal = QString::fromUtf8(quesail::exportInsertRows(
+        qr, quesail::DatabaseKind::MySQL, {}, QStringLiteral("customers"), quesail::cancellation(),
+        false, {}, quesail::ExportOptions{true}));
+    QVERIFY(insertMinimal.contains(QStringLiteral("INSERT INTO customers (cust_id, status)")));
+
+    // 4. SELECT / UPDATE SET space-triggered completion targets
+    const QString selSql = QStringLiteral("SELECT  FROM public.users u");
+    const auto selTargets = quesail::findSelectOrSetCompletionTargets(selSql, 7, quesail::sql::Dialect::PostgreSQL);
+    QVERIFY(selTargets.active);
+    QVERIFY(selTargets.tables.contains(QStringLiteral("public.users")));
+
+    const QString updSql = QStringLiteral("UPDATE orders SET ");
+    const auto updTargets = quesail::findSelectOrSetCompletionTargets(updSql, updSql.size(), quesail::sql::Dialect::MySQL);
+    QVERIFY(updTargets.active);
+    QVERIFY(updTargets.tables.contains(QStringLiteral("orders")));
+}
+
+void WorkbenchRegressionTest::testSprintFTransferMappingTriggersAndOutline() {
+    // 1. Target column rename mapping
+    quesail::ColumnTypeMapping map;
+    map.columnName = QStringLiteral("src_col");
+    QCOMPARE(map.effectiveTargetColumnName(), QStringLiteral("src_col"));
+    map.targetColumnName = QStringLiteral("  dst_col  ");
+    QCOMPARE(map.effectiveTargetColumnName(), QStringLiteral("dst_col"));
+
+    // 2. Trigger enable/disable SQL generation
+    QVERIFY(quesail::supportsTriggerToggle(quesail::DatabaseKind::Oracle));
+    QVERIFY(quesail::supportsTriggerToggle(quesail::DatabaseKind::Dameng));
+    QVERIFY(quesail::supportsTriggerToggle(quesail::DatabaseKind::PostgreSQL));
+    QVERIFY(quesail::supportsTriggerToggle(quesail::DatabaseKind::SQLServer));
+
+    quesail::CatalogNode oraTrig;
+    oraTrig.kind = QStringLiteral("trigger");
+    oraTrig.schema = QStringLiteral("HR");
+    oraTrig.object = QStringLiteral("TRG_EMP_AUDIT");
+    QCOMPARE(quesail::triggerToggleSql(quesail::DatabaseKind::Oracle, oraTrig, false),
+             QStringLiteral("ALTER TRIGGER \"HR\".\"TRG_EMP_AUDIT\" DISABLE"));
+    QCOMPARE(quesail::triggerToggleSql(quesail::DatabaseKind::Oracle, oraTrig, true),
+             QStringLiteral("ALTER TRIGGER \"HR\".\"TRG_EMP_AUDIT\" ENABLE"));
+
+    quesail::CatalogNode pgTrig;
+    pgTrig.kind = QStringLiteral("trigger");
+    pgTrig.schema = QStringLiteral("public");
+    pgTrig.object = QStringLiteral("audit_bi");
+    QVERIFY(quesail::triggerToggleSql(quesail::DatabaseKind::PostgreSQL, pgTrig, true).isEmpty());
+    pgTrig.tableProperties.insert(QStringLiteral("table"), QStringLiteral("orders"));
+    QCOMPARE(quesail::triggerToggleSql(quesail::DatabaseKind::PostgreSQL, pgTrig, false),
+             QStringLiteral("ALTER TABLE \"public\".\"orders\" DISABLE TRIGGER \"audit_bi\""));
+
+    // 3. Routine/Package outline extraction (UTF-16 offsets + 1-based lines)
+    const QString pkgBody = QStringLiteral(
+        "CREATE OR REPLACE PACKAGE BODY hr_pkg AS\n"
+        "  -- 注释函数\n"
+        "  FUNCTION calc_bonus(p_id NUMBER) RETURN NUMBER IS\n"
+        "  BEGIN\n"
+        "    RETURN 100;\n"
+        "  END calc_bonus;\n"
+        "  PROCEDURE sync_dept(p_dept NUMBER) IS\n"
+        "  BEGIN\n"
+        "    NULL;\n"
+        "  END PROCEDURE;\n"
+        "END hr_pkg;\n");
+    const auto members = quesail::extractRoutineOutlineMembers(pkgBody, quesail::sql::Dialect::Oracle);
+    QCOMPARE(members.size(), 2);
+    QCOMPARE(members[0].kind, QStringLiteral("FUNCTION"));
+    QCOMPARE(members[0].name, QStringLiteral("calc_bonus"));
+    QCOMPARE(members[0].line, 3);
+    QVERIFY(pkgBody.mid(members[0].offset).startsWith(QStringLiteral("FUNCTION")));
+    QCOMPARE(members[1].kind, QStringLiteral("PROCEDURE"));
+    QCOMPARE(members[1].name, QStringLiteral("sync_dept"));
+    QCOMPARE(members[1].line, 7);
+
+    // 4. Configurable catalog object limit precedence
+    quesail::ConnectionProfile conn;
+    conn.advanced.catalogObjectLimit = 3500;
+    quesail::CatalogNode folder;
+    QCOMPARE(quesail::effectiveCatalogObjectLimit(conn, folder, 1000), 3500);
+    folder.tableProperties.insert(QStringLiteral("catalogObjectLimit"), 15000);
+    QCOMPARE(quesail::effectiveCatalogObjectLimit(conn, folder, 1000), 15000);
+    folder.tableProperties.insert(QStringLiteral("catalogObjectLimit"), 999999);
+    QCOMPARE(quesail::effectiveCatalogObjectLimit(conn, folder, 1000), 50000);
+    conn.advanced.catalogObjectLimit = 0;
+    folder.tableProperties.clear();
+    QCOMPARE(quesail::effectiveCatalogObjectLimit(conn, folder, 2500), 2500);
+}
+
+void WorkbenchRegressionTest::testSprintGKerberosMysqlWslAndTeamSyncRemote() {
+    // 1. Kerberos GSSAPI spec round-trip & CLI arg builders
+    quesail::CloudAuthSpec krb;
+    krb.provider = quesail::CloudAuthProvider::KerberosGssapi;
+    krb.krb5ConfigPath = QStringLiteral("/etc/krb5-prod.conf");
+    krb.kerberosPrincipal = QStringLiteral("dba@EXAMPLE.COM");
+    krb.kerberosKeytabPath = QStringLiteral("/etc/security/dba.keytab");
+    krb.kerberosServiceName = QStringLiteral("postgres");
+    krb.kerberosUseTicketCache = false;
+
+    const auto roundTripKrb = quesail::cloudAuthSpecFromJson(quesail::cloudAuthSpecToJson(krb));
+    QCOMPARE(roundTripKrb, krb);
+    const QStringList kinitArgs = quesail::buildKerberosInitArgs(krb);
+    QVERIFY(kinitArgs.contains(QStringLiteral("-kt")));
+    QVERIFY(kinitArgs.contains(QStringLiteral("/etc/security/dba.keytab")));
+    QVERIFY(kinitArgs.contains(QStringLiteral("dba@EXAMPLE.COM")));
+    QVERIFY(!quesail::buildKerberosListArgs(krb).isEmpty());
+
+    // 2. Advanced options round-trip & MySQL text decoding override
+    quesail::ConnectionProfile mysql;
+    mysql.driver = quesail::DatabaseKind::MySQL;
+    mysql.advanced.charset = QStringLiteral("latin1");
+    mysql.advanced.clientTextEncoding = QStringLiteral("GB18030");
+    mysql.advanced.restrictDdl = true;
+    mysql.advanced.catalogObjectLimit = 5000;
+    QCOMPARE(quesail::connectionCharset(mysql), QStringLiteral("latin1"));
+    QCOMPARE(quesail::effectiveMySqlTextCodecName(mysql), QStringLiteral("GB18030"));
+
+    quesail::ConnectionProfile restored;
+    restored.driver = quesail::DatabaseKind::MySQL;
+    quesail::readConnectionOptions(restored, quesail::connectionOptionsJson(mysql));
+    QCOMPARE(restored.advanced, mysql.advanced);
+
+    // 3. WSL SQLite path normalization
+    QCOMPARE(quesail::normalizeSqliteDatabasePath(QStringLiteral("/tmp/local.db")),
+             QStringLiteral("/tmp/local.db"));
+#ifdef Q_OS_WIN
+    QCOMPARE(quesail::normalizeSqliteDatabasePath(QStringLiteral("wsl://Ubuntu/home/app/data.db")),
+             QStringLiteral("\\\\wsl.localhost\\Ubuntu\\home\\app\\data.db"));
+    QCOMPARE(quesail::normalizeSqliteDatabasePath(QStringLiteral("\\\\wsl$\\Ubuntu-22.04\\var\\test.sqlite")),
+             QStringLiteral("\\\\wsl.localhost\\Ubuntu-22.04\\var\\test.sqlite"));
+#else
+    QCOMPARE(quesail::normalizeSqliteDatabasePath(QStringLiteral("wsl://Ubuntu/home/app/data.db")),
+             QStringLiteral("/wsl.localhost/Ubuntu/home/app/data.db"));
+    QCOMPARE(quesail::normalizeSqliteDatabasePath(QStringLiteral("\\\\wsl$\\Ubuntu-22.04\\var\\test.sqlite")),
+             QStringLiteral("/wsl.localhost/Ubuntu-22.04/var/test.sqlite"));
+#endif
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+        quesail::normalizeSqliteDatabasePath(QStringLiteral("wsl://Ubuntu/home/../etc/passwd")));
+
+    // 4. Team Sync remote validation, WebDAV Basic & S3 SigV4 request builders, and secret rejection
+    quesail::TeamSyncRemoteConfig httpRemote;
+    httpRemote.backend = quesail::TeamSyncBackend::WebDav;
+    httpRemote.endpointUrl = QStringLiteral("http://sync.example.com/team.json");
+    QString err;
+    QVERIFY(!quesail::validateTeamSyncRemoteConfig(httpRemote, &err));
+
+    httpRemote.endpointUrl = QStringLiteral("http://127.0.0.1:8080/team.json");
+    QVERIFY(quesail::validateTeamSyncRemoteConfig(httpRemote, &err));
+
+    quesail::TeamSyncRemoteConfig davCfg;
+    davCfg.backend = quesail::TeamSyncBackend::WebDav;
+    davCfg.endpointUrl = QStringLiteral("https://dav.example.com/quesail/team.json");
+    davCfg.username = QStringLiteral("alice");
+    quesail::TeamSyncCredentials davCreds;
+    davCreds.passwordOrAccessKey = QStringLiteral("s3cr3t");
+    const QNetworkRequest davReq = quesail::buildWebDavSyncRequest(davCfg, davCreds, &err);
+    QVERIFY(err.isEmpty());
+    QVERIFY(davReq.rawHeader("Authorization").startsWith("Basic "));
+
+    quesail::TeamSyncRemoteConfig s3Cfg;
+    s3Cfg.backend = quesail::TeamSyncBackend::S3Compatible;
+    s3Cfg.endpointUrl = QStringLiteral("https://s3.example.com");
+    s3Cfg.bucket = QStringLiteral("quesail-sync");
+    s3Cfg.objectKey = QStringLiteral("team/bundle.json");
+    s3Cfg.region = QStringLiteral("us-east-1");
+    quesail::TeamSyncCredentials s3Creds;
+    s3Creds.passwordOrAccessKey = QStringLiteral("AKIAIOSFODNN7EXAMPLE");
+    s3Creds.secretAccessKey = QStringLiteral("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+    const QByteArray payloadHash = QByteArrayLiteral("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const QNetworkRequest s3Req = quesail::buildS3SyncRequest(
+        s3Cfg, s3Creds, QByteArrayLiteral("PUT"), payloadHash,
+        QDateTime::fromString(QStringLiteral("2026-12-13T00:00:00Z"), Qt::ISODate), &err);
+    QVERIFY(err.isEmpty());
+    QVERIFY(s3Req.rawHeader("Authorization").startsWith("AWS4-HMAC-SHA256 "));
+    QCOMPARE(s3Req.rawHeader("x-amz-content-sha256"), payloadHash);
+    QCOMPARE(s3Req.rawHeader("x-amz-date"), QByteArrayLiteral("20261213T000000Z"));
+
+    QString secretViolation;
+    QVERIFY(!quesail::verifyBundleContainsNoSecrets(
+        QByteArrayLiteral("{\"connections\":[{\"name\":\"prod\",\"password\":\"leak\"}]}"), &secretViolation));
 }
 
 QTEST_MAIN(WorkbenchRegressionTest)
