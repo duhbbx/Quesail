@@ -1,0 +1,47 @@
+case table-note valid <<SQL
+ALTER TABLE parcel COMMENT = 'last; checkpoint';
+SQL
+
+case quoted-table-name valid <<SQL
+ALTER TABLE `depot`.`parcel` COMMENT '出入库记录';
+SQL
+
+case add-and-describe valid <<SQL
+ALTER TABLE parcel ADD COLUMN note VARCHAR(32), COMMENT='owner''s notes';
+SQL
+
+case remove-description valid <<SQL
+ALTER TABLE parcel COMMENT = '';
+SQL
+
+case comment-requires-string syntax-error ExpectedToken <<SQL
+ALTER TABLE parcel COMMENT = 1;
+SQL
+
+case reject-repeat syntax-error ExpectedToken <<SQL
+ALTER TABLE parcel COMMENT='one', COMMENT='two';
+SQL
+
+case replace-values valid <<SQL
+REPLACE INTO parcel(id,code) VALUES (14,'PR');
+SQL
+
+case qualified-backticks valid <<SQL
+SELECT `p`.`from` FROM `depot`.`order` AS `p`;
+SQL
+
+case note-with-transaction script-valid <<SQL
+CREATE TABLE parcel (id INT PRIMARY KEY);
+ALTER TABLE parcel COMMENT='keep columns';
+SELECT p.id FROM parcel p;
+SQL
+
+case routine-delimiter routine-valid <<SQL
+DELIMITER //
+CREATE PROCEDURE clean_labels(IN key_id INT)
+BEGIN
+  -- Ignore // in a comment.
+  UPDATE parcels SET label = 'a;b' WHERE id = key_id;
+END//
+DELIMITER ;
+SQL

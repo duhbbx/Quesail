@@ -1,0 +1,152 @@
+catalog measures <<DDL
+CREATE TABLE measures (lo INT, hi INT, amount INT, region VARCHAR(24));
+CREATE TABLE events (starts_at DATE, ends_at DATE, priority NUMBER);
+DDL
+
+case extrema-single valid <<SQL
+SELECT LEAST(42), GREATEST(1) FROM SYS.DUAL;
+SQL
+
+case extrema-integers valid <<SQL
+SELECT GREATEST(3,-2,0,3), LEAST(7,1,9) FROM SYS.DUAL;
+SQL
+
+case extrema-decimal valid <<SQL
+SELECT LEAST(3.4, -2.1, 0.7), GREATEST(3.4, -2.1, 0.7) FROM SYS.DUAL;
+SQL
+
+case extrema-null valid <<SQL
+SELECT GREATEST(NULL,7), LEAST(5,NULL), GREATEST(NULL,NULL) FROM SYS.DUAL;
+SQL
+
+case extrema-strings valid <<SQL
+SELECT GREATEST('east','west'), LEAST('north','south'), GREATEST('', 's') FROM SYS.DUAL;
+SQL
+
+case extrema-date valid <<SQL
+SELECT GREATEST(DATE '2026-04-01',DATE '2026-04-30') FROM SYS.DUAL;
+SQL
+
+case extrema-case valid <<SQL
+SELECT CASE WHEN LEAST(1,2) < 2 THEN GREATEST(1,2) ELSE 0 END FROM SYS.DUAL;
+SQL
+
+case extrema-catalog valid catalog=measures <<SQL
+SELECT GREATEST(m.lo,LEAST(m.amount,m.hi)) FROM measures m;
+SQL
+
+case extrema-bounds valid catalog=measures <<SQL
+SELECT m.amount FROM measures m WHERE LEAST(m.amount,m.hi) >= m.lo;
+SQL
+
+case extrema-aggregate valid catalog=measures <<SQL
+SELECT MAX(GREATEST(m.amount,m.lo)) FROM measures m;
+SQL
+
+case extrema-qualified valid <<SQL
+SELECT app.greatest(1,2), app.least(1,2) FROM SYS.DUAL;
+SQL
+
+case extrema-quoted valid <<SQL
+SELECT "GREATEST"(1,2), "LEAST"(1,2) FROM SYS.DUAL;
+SQL
+
+case extrema-unknown semantic-error UnknownColumn catalog=measures <<SQL
+SELECT LEAST(m.amount,m.absent) FROM measures m;
+SQL
+
+case extrema-empty semantic-error RoutineArgumentCount <<SQL
+SELECT GREATEST() FROM SYS.DUAL;
+SQL
+
+case extrema-missing-operand syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,) FROM SYS.DUAL;
+SQL
+
+case extrema-star syntax-error ExpectedToken <<SQL
+SELECT LEAST(*) FROM SYS.DUAL;
+SQL
+
+case extrema-row semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,(2,3)) FROM SYS.DUAL;
+SQL
+
+case extrema-quantifier syntax-error ExpectedToken <<SQL
+SELECT GREATEST(DISTINCT 1,2) FROM SYS.DUAL;
+SQL
+
+case extrema-all syntax-error ExpectedToken <<SQL
+SELECT LEAST(ALL 1,2) FROM SYS.DUAL;
+SQL
+
+case extrema-order syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,2 ORDER BY 1) FROM SYS.DUAL;
+SQL
+
+case extrema-window semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,2) OVER () FROM SYS.DUAL;
+SQL
+
+case extrema-named syntax-error ExpectedToken <<SQL
+SELECT GREATEST(a => 1,b => 2) FROM SYS.DUAL;
+SQL
+
+case extrema-first-domain valid <<SQL
+SELECT GREATEST('20',3), GREATEST(20,'3') FROM SYS.DUAL;
+SQL
+
+case extrema-national valid <<SQL
+SELECT LEAST(CAST('a' AS NVARCHAR2(2)),'abc') FROM SYS.DUAL;
+SQL
+
+case extrema-binary-precision valid <<SQL
+SELECT GREATEST(1,CAST(2 AS BINARY_FLOAT),CAST(3 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case extrema-empty-string valid <<SQL
+SELECT LEAST(1,''), GREATEST('',42) FROM SYS.DUAL;
+SQL
+
+case extrema-bind valid <<SQL
+SELECT LEAST(:cap,GREATEST(:floor,:amount)) FROM SYS.DUAL;
+SQL
+
+case extrema-local-names valid <<SQL
+SELECT app.great(1,2,3) FROM SYS.DUAL;
+SQL
+
+case extrema-number-date semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1, DATE '2026-04-01') FROM SYS.DUAL;
+SQL
+
+case extrema-date-number semantic-error InvalidQueryShape <<SQL
+SELECT LEAST(DATE '2026-04-30', 2) FROM SYS.DUAL;
+SQL
+
+case extrema-timestamp-number semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1, TIMESTAMP '2026-04-01 09:01:00') FROM SYS.DUAL;
+SQL
+
+case extrema-character-first valid <<SQL
+SELECT GREATEST('z',2,DATE '2026-04-01') FROM SYS.DUAL;
+SQL
+
+case extrema-date-bound valid catalog=measures <<SQL
+SELECT LEAST(e.starts_at,e.ends_at) FROM events e;
+SQL
+
+case extrema-incompatible-bound semantic-error InvalidQueryShape catalog=measures <<SQL
+SELECT LEAST(e.starts_at,e.priority) FROM events e;
+SQL
+
+case extrema-number-interval semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,INTERVAL '5' DAY) FROM SYS.DUAL;
+SQL
+
+case extrema-unknown-type valid <<SQL
+SELECT LEAST(e.starts_at, e.priority) FROM events e;
+SQL
+
+case extrema-date-arithmetic valid catalog=measures <<SQL
+SELECT GREATEST(e.starts_at + 1,e.ends_at) FROM events e;
+SQL

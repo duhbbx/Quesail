@@ -1,0 +1,31 @@
+case searched-conditional valid <<SQL
+SELECT IIF(amount > 0, amount, 0) FROM payments;
+SQL
+
+case nested-conditional valid <<SQL
+SELECT IIF(2 BETWEEN 1 AND 3, CASE WHEN 1 < 2 THEN 7 ELSE 9 END, NULL);
+SQL
+
+case null-test valid <<SQL
+SELECT IIF(NULL IS NULL, 1, 0);
+SQL
+
+case missing-alternative syntax-error ExpectedToken <<SQL
+SELECT IIF(1 < 2, 1);
+SQL
+
+case extra-alternative syntax-error ExpectedToken <<SQL
+SELECT IIF(1 < 2, 1, 2, 3);
+SQL
+
+case predicate-required semantic-error InvalidQueryShape <<SQL
+SELECT IIF(1, 10, 20);
+SQL
+
+case untyped-results semantic-error InvalidQueryShape <<SQL
+SELECT IIF(1 < 2, NULL, NULL);
+SQL
+
+case predicate-as-result semantic-error InvalidQueryShape <<SQL
+SELECT IIF(1 < 2, 2 < 3, 0);
+SQL

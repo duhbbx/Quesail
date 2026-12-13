@@ -1,0 +1,119 @@
+case exact-promotion valid <<SQL
+SELECT NULLIF(1, 2.5), NULLIF(1::smallint, 2147483648), NULLIF(1.50, 1);
+SQL
+
+case ordinary-and-null valid <<SQL
+SELECT NULLIF(NULL, 3), NULLIF(2, NULL), NULLIF(NULL, NULL), NULLIF(true, false);
+SQL
+
+case nullif-conditioned-sum valid <<SQL
+SELECT SUM(revenue) / NULLIF(COUNT(*), 0) FROM daily_sales;
+SQL
+
+case equality-parameter-context valid <<SQL
+SELECT NULLIF($1, 12::bigint), NULLIF(TRUE, $2), NULLIF($3, $4);
+SQL
+
+case nullif-row valid <<SQL
+SELECT NULLIF((1, 2), (1, 3));
+SQL
+
+case nullif-arrays valid <<SQL
+SELECT NULLIF(ARRAY[1, 2], ARRAY[1, 3]);
+SQL
+
+case nullif-jsonb valid <<SQL
+SELECT NULLIF('{}'::jsonb, '{}'::jsonb);
+SQL
+
+case nullif-quoted-routine valid <<SQL
+SELECT "nullif"(1), app.nullif(1, 2, 3);
+SQL
+
+case nullif-missing-argument syntax-error <<SQL
+SELECT NULLIF(1);
+SQL
+
+case nullif-extra-argument syntax-error <<SQL
+SELECT NULLIF(1, 2, 3);
+SQL
+
+case nullif-all syntax-error <<SQL
+SELECT NULLIF(ALL 1, 2);
+SQL
+
+case nullif-distinct syntax-error <<SQL
+SELECT NULLIF(DISTINCT 1, 2);
+SQL
+
+case nullif-named syntax-error <<SQL
+SELECT NULLIF(a => 1, b => 2);
+SQL
+
+case nullif-order-by syntax-error <<SQL
+SELECT NULLIF(1, 2 ORDER BY 3);
+SQL
+
+case nullif-untyped-conflict semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(1, TRUE);
+SQL
+
+case nullif-typed-conflict semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF('42'::text, 42);
+SQL
+
+case nullif-row-width semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF((1, 2), (1, 2, 3));
+SQL
+
+case nullif-array-incompatible semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(ARRAY[1], ARRAY[TRUE]);
+SQL
+
+case nullif-json-no-equality semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF('{}'::json, '{}'::json);
+SQL
+
+case coalesce-named syntax-error <<SQL
+SELECT COALESCE(a => NULL, b => 4);
+SQL
+
+case coalesce-all syntax-error <<SQL
+SELECT COALESCE(ALL 1, 2);
+SQL
+
+case coalesce-empty syntax-error <<SQL
+SELECT COALESCE();
+SQL
+
+case nullif-bare-star syntax-error <<SQL
+SELECT NULLIF(*);
+SQL
+
+case nullif-whole-row valid <<SQL
+SELECT NULLIF(t.*, t.*) FROM sales t;
+SQL
+
+case nullif-scalar-array semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(123, ARRAY[123]);
+SQL
+
+case nullif-array-scalar semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(ARRAY[123], 123);
+SQL
+
+case nullif-unresolved-type valid <<SQL
+SELECT NULLIF(t.discount, 0) FROM sales AS t;
+SQL
+
+case nullif-case-composition valid <<SQL
+SELECT CASE WHEN n > 0 THEN 100 / NULLIF(n, 0) ELSE 0 END FROM (VALUES (0), (4)) AS t(n);
+SQL
+
+case nullif-row-unknown-qualifier semantic-error UnknownColumn <<SQL
+SELECT NULLIF(a.*, z.*) FROM sales a;
+SQL
+
+case coalesce-whole-row valid <<SQL
+SELECT COALESCE(a.*, b.*) FROM sales a LEFT JOIN sales b ON b.id = a.id;
+SQL

@@ -1,0 +1,239 @@
+case part-year valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','year');
+SQL
+
+case field-year valid <<SQL
+SELECT DATE_PART(t.dd,'YEAR') FROM events t;
+SQL
+
+case part-yyyy valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','yyyy');
+SQL
+
+case field-yyyy valid <<SQL
+SELECT DATE_PART(t.dd,'YYYY') FROM events t;
+SQL
+
+case part-yy valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','yy');
+SQL
+
+case field-yy valid <<SQL
+SELECT DATE_PART(t.dd,'YY') FROM events t;
+SQL
+
+case part-month valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','month');
+SQL
+
+case field-month valid <<SQL
+SELECT DATE_PART(t.dd,'MONTH') FROM events t;
+SQL
+
+case part-mm valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','mm');
+SQL
+
+case field-mm valid <<SQL
+SELECT DATE_PART(t.dd,'MM') FROM events t;
+SQL
+
+case part-day valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','day');
+SQL
+
+case field-day valid <<SQL
+SELECT DATE_PART(t.dd,'DAY') FROM events t;
+SQL
+
+case part-dd valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','dd');
+SQL
+
+case field-dd valid <<SQL
+SELECT DATE_PART(t.dd,'DD') FROM events t;
+SQL
+
+case part-hour valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','hour');
+SQL
+
+case field-hour valid <<SQL
+SELECT DATE_PART(t.dd,'HOUR') FROM events t;
+SQL
+
+case part-hh valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','hh');
+SQL
+
+case field-hh valid <<SQL
+SELECT DATE_PART(t.dd,'HH') FROM events t;
+SQL
+
+case part-minute valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','minute');
+SQL
+
+case field-minute valid <<SQL
+SELECT DATE_PART(t.dd,'MINUTE') FROM events t;
+SQL
+
+case part-mi valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','mi');
+SQL
+
+case field-mi valid <<SQL
+SELECT DATE_PART(t.dd,'MI') FROM events t;
+SQL
+
+case part-second valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','second');
+SQL
+
+case field-second valid <<SQL
+SELECT DATE_PART(t.dd,'SECOND') FROM events t;
+SQL
+
+case part-ss valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','ss');
+SQL
+
+case field-ss valid <<SQL
+SELECT DATE_PART(t.dd,'SS') FROM events t;
+SQL
+
+case part-millisecond valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','millisecond');
+SQL
+
+case field-millisecond valid <<SQL
+SELECT DATE_PART(t.dd,'MILLISECOND') FROM events t;
+SQL
+
+case part-ms valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','ms');
+SQL
+
+case field-ms valid <<SQL
+SELECT DATE_PART(t.dd,'MS') FROM events t;
+SQL
+
+case part-microsecond valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','microsecond');
+SQL
+
+case field-microsecond valid <<SQL
+SELECT DATE_PART(t.dd,'MICROSECOND') FROM events t;
+SQL
+
+case part-us valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','us');
+SQL
+
+case field-us valid <<SQL
+SELECT DATE_PART(t.dd,'US') FROM events t;
+SQL
+
+case part-quarter valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','quarter');
+SQL
+
+case field-quarter valid <<SQL
+SELECT DATE_PART(t.dd,'QUARTER') FROM events t;
+SQL
+
+case part-qq valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','qq');
+SQL
+
+case field-qq valid <<SQL
+SELECT DATE_PART(t.dd,'QQ') FROM events t;
+SQL
+
+case part-dayofyear valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','dayofyear');
+SQL
+
+case field-dayofyear valid <<SQL
+SELECT DATE_PART(t.dd,'DAYOFYEAR') FROM events t;
+SQL
+
+case part-dy valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','dy');
+SQL
+
+case field-dy valid <<SQL
+SELECT DATE_PART(t.dd,'DY') FROM events t;
+SQL
+
+case part-week valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','week');
+SQL
+
+case field-week valid <<SQL
+SELECT DATE_PART(t.dd,'WEEK') FROM events t;
+SQL
+
+case part-wk valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','wk');
+SQL
+
+case field-wk valid <<SQL
+SELECT DATE_PART(t.dd,'WK') FROM events t;
+SQL
+
+case part-weekday valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','weekday');
+SQL
+
+case field-weekday valid <<SQL
+SELECT DATE_PART(t.dd,'WEEKDAY') FROM events t;
+SQL
+
+case part-dw valid <<SQL
+SELECT DATE_PART(TIMESTAMP '2024-02-29 12:34:56.987654','dw');
+SQL
+
+case field-dw valid <<SQL
+SELECT DATE_PART(t.dd,'DW') FROM events t;
+SQL
+
+case part-coalesce valid <<SQL
+SELECT DATE_PART(COALESCE(a,b),'year') FROM events;
+SQL
+
+case part-implicit valid <<SQL
+SELECT DATE_PART('2023-10-10','year') FROM events;
+SQL
+
+case part-null valid <<SQL
+SELECT DATE_PART(NULL,'month') FROM events;
+SQL
+
+case part-nested valid <<SQL
+SELECT DATE_PART(DATEADD(DD,1,CURRENT_DATE),'quarter') FROM events;
+SQL
+
+case part-epoch syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(d,'epoch') FROM events;
+SQL
+
+case part-wrong-order syntax-error ExpectedToken <<SQL
+SELECT DATE_PART('year',DATE '2020-01-01') FROM events;
+SQL
+
+case part-unquoted syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(event_time,year) FROM events;
+SQL
+
+case part-missing syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(d) FROM events;
+SQL
+
+case part-delimited syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(event_time,"year") FROM events;
+SQL
+
+case part-bad-column semantic-error UnknownColumn <<SQL
+SELECT DATE_PART(dd,'day');
+SQL

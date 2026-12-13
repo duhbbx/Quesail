@@ -71,13 +71,10 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
   note({"NAME"});
   if (eat("NAME")) {
     if (completionNameAhead()) nameCompletionProbe_->oracleTransactionName = true;
-    if (at("N") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String &&
-        current().range.end == tokens_[cursor_ + 1].range.begin) {
-      take();
-      control.oracleNationalName = true;
-    }
     if (current().kind != TokenKind::String) fail("Oracle transaction name requires a quoted character literal");
     const auto label = take();
+    const auto raw = context_.source.slice(label.range);
+    control.oracleNationalName = !raw.empty() && (raw.front() == 'N' || raw.front() == 'n');
     control.oracleTransactionNameRange = label.range;
     control.oracleTransactionName = label.value;
   }

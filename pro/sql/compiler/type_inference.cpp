@@ -1,7 +1,15 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "parser.hpp"
+#include "quesail/sql/compiler/null_comparison.hpp"
+#include "quesail/sql/compiler/literal_facts.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
 #include "firebird_temporal.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/mysql_temporal.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
@@ -16,6 +24,9 @@
 #include "trino_types.hpp"
 #include "conversion_internal.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
+#include "quesail/sql/compiler/oracle_calendar.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -70,7 +81,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   }
   if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
-      profile.extension == SqlExtension::SapIq || dialect == Dialect::H2)
+      profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::Dameng || dialect == Dialect::H2)
     column.type = valueCategory(type);
   if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion") column.writable = false;
   if (type.flavor == "spanner-commit-timestamp") column.type = valueCategory(type);
@@ -272,6 +283,82 @@ std::optional<std::pair<int,int>> tsqlDecimalShape(const SqlType &type, const Mo
   const auto rank = tsqlNumericRank(type);
   if (rank < 1 || rank > 4) return {};
   return std::make_pair(precision[rank], 0);
+}
+// Conditions and simple CASE selectors do not participate in result type
+// aggregation. The final operand is the ELSE arm, including an implicit NULL.
+ExprId resultArm(const ModelExpression &e, std::size_t index, std::size_t count) {
+  if (e.kind == ExprKind::Call) return e.operands.at(e.operands.size() - count + index);
+  const auto offset = e.value == "simple" ? 2u : 1u;
+  return index + 1 == count ? e.operands.back() : e.operands.at(offset + 2 * index);
+}
+
+// CASE (including IIF), CHOOSE and COALESCE combine alternatives. Unlike ISNULL,
+// no single argument fixes their return width. Keep dimensions unknown when
+// a literal would need server-side parameterization or collation information.
+SqlType tsqlBranchType(const ModelSelect &q, const ModelExpression &e, const std::vector<SqlType> &branches) {
+  SqlType result = common(branches);
+  if (branches.size() < 2) return result;
+  const auto origin = [&](std::size_t index) -> const ModelExpression & {
+    return q.expressions.at(resultArm(e, index, branches.size()));
+  };
+  const SqlType *highest = nullptr;
+  int rank = 0, whole = 0, scale = 0;
+  bool numeric = true, shapeKnown = true;
+  bool strings = true, lengthKnown = true, unbounded = false, unicode = false;
+  std::uint64_t width = 0;
+  for (std::size_t i = 0; i < branches.size(); ++i) {
+    const auto &type = branches[i];
+    if (type.family == TypeFamily::Null) continue;
+    const int current = tsqlNumericRank(type);
+    // T-SQL numeric types outrank character strings. Conversion of a
+    // particular selected string may still fail at execution time.
+    const bool text = (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter) &&
+                      !type.arrayDimensions && !type.structured && type.opaqueName.empty();
+    numeric &= current != 0 || text;
+    if (current > rank) {
+      rank = current;
+      highest = &type;
+    }
+    if (current && current <= 5) {
+      const auto shape = tsqlDecimalShape(type, origin(i));
+      if (!shape) shapeKnown = false;
+      else {
+        whole = std::max(whole, shape->first - shape->second);
+        scale = std::max(scale, shape->second);
+      }
+    }
+    if (type.family != TypeFamily::VarCharacter || !type.nationalCharacter.has_value() ||
+        (type.flavor != "max" && type.flavor != "connection-string-literal" && !type.flavor.empty())) {
+      strings = false;
+      continue;
+    }
+    unicode |= *type.nationalCharacter;
+    unbounded |= type.flavor == "max";
+    if (type.length) width = std::max(width, *type.length);
+    else lengthKnown = false;
+  }
+  if (numeric && highest) {
+    result = *highest;
+    result.nullability = combined(branches);
+    if (rank == 5) {
+      result.precision.reset();
+      result.scale.reset();
+      if (shapeKnown) {
+        result.precision = std::min(38, whole + scale);
+        result.scale = std::min(scale, 38 - whole);
+      }
+    }
+  } else if (strings && result.family == TypeFamily::VarCharacter) {
+    result.nationalCharacter = unicode;
+    result.lengthUnit = unicode ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+    if (unbounded) {
+      result.flavor = "max";
+      result.length.reset();
+    } else if (lengthKnown && (!unicode || width <= 4000)) {
+      result.length = width;
+    }
+  }
+  return result;
 }
 std::optional<SqlType> tsqlNumericArithmetic(const ModelSelect &q, const ModelExpression &e,
                                             const SqlType &a, const SqlType &b) {
@@ -687,6 +774,325 @@ class Inference {
       sqlServerXmlValueTypes.emplace(literal, result);
     return result;
   }
+  static bool oracleNumeric(ValueType kind) {
+    return kind == ValueType::Integer || kind == ValueType::Decimal;
+  }
+  static bool oracleTemporal(const SqlType &arg) {
+    return !arg.arrayDimensions && !arg.structured && arg.opaqueName.empty() &&
+           (arg.family == TypeFamily::Date || arg.family == TypeFamily::Timestamp || arg.family == TypeFamily::Interval);
+  }
+  SqlType oracleNullFunction(const ModelSelect &q, const ModelExpression &e,
+                             const std::vector<SqlType> &operands, bool compare) {
+    auto result = compare ? operands.front() : common(operands);
+    if (c.options.extension == SqlExtension::None) {
+      // COALESCE considers every result arm, including those that cannot
+      // execute. NULLIF compares its two operands in the promoted domain.
+      bool numbers = false, dates = false, text = false, unknown = false;
+      int bits = 0;
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        const auto &arg = operands[i];
+        if (arg.family == TypeFamily::Null) continue;
+        const auto kind = valueCategory(arg);
+        if (oracleNumeric(kind)) {
+          numbers = true;
+          if (arg.family == TypeFamily::Floating) bits = std::max(bits, arg.bits.value_or(0));
+        } else if (oracleTemporal(arg)) dates = true;
+        else if (kind == ValueType::String) text = true;
+        else unknown = true;
+        if ((numbers && dates) || (compare && text && (numbers || dates))) {
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.at(i)).origin,
+                   compare ? "Oracle NULLIF requires comparable operands of the same type or two numeric operands" :
+                             "Oracle COALESCE cannot mix numbers and temporal values");
+          return {};
+        }
+      }
+      if (numbers) {
+        result = {};
+        // A missing column type can still promote a NUMBER to BINARY_DOUBLE.
+        if (!unknown && !text) {
+          result.family = bits ? TypeFamily::Floating : TypeFamily::Decimal;
+          if (bits) result.bits = bits;
+        }
+      }
+    }
+    if (compare) {
+      result.nullability = Nullability::Nullable;
+      if (operands.back().family == TypeFamily::Null)
+        result.nullability = operands.front().nullability;
+    } else {
+      result.nullability = combined(operands);
+      for (const auto &arg : operands)
+        if (arg.nullability == Nullability::NotNull) { result.nullability = Nullability::NotNull; break; }
+    }
+    if (const auto proof = oracleLiteralNullResult(c.model.sourceProfile(q), q, e))
+      result.nullability = proof->value ? Nullability::NotNull : Nullability::Nullable;
+    return result;
+  }
+
+  SqlType oracleExtremum(const ModelSelect &q, const ModelExpression &e,
+                         const std::vector<SqlType> &operands) {
+    const auto nullable = combined(operands);
+    if (c.options.extension == SqlExtension::Dameng) {
+      auto result = common(operands);
+      if (result.family == TypeFamily::Unknown &&
+          std::all_of(operands.begin(), operands.end(), [](const SqlType &arg) {
+            const auto kind = valueCategory(arg);
+            return kind == ValueType::Integer || kind == ValueType::Decimal || kind == ValueType::Null;
+          }))
+        result = categoryType(ValueType::Decimal, nullable);
+      // A nullable operand does not establish a DM session's NULL policy.
+      if (nullable != Nullability::NotNull) result.nullability = Nullability::Unknown;
+      return result;
+    }
+    // Oracle selects a domain from the first argument. Character-first
+    // comparisons can convert both numbers and dates to strings; direct
+    // implicit conversion between numeric and temporal types is unavailable.
+    const auto &first = operands.front();
+    const auto category = valueCategory(first);
+    if (oracleNumeric(category) || oracleTemporal(first)) {
+      for (std::size_t i = 1; i < operands.size(); ++i) {
+        if (oracleNumeric(category) ? oracleTemporal(operands[i]) : oracleNumeric(valueCategory(operands[i]))) {
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.at(i)).origin,
+                   "Oracle GREATEST and LEAST cannot implicitly convert between numbers and temporal values");
+          return {};
+        }
+      }
+    }
+    SqlType result;
+    if (category == ValueType::String) {
+      result.family = TypeFamily::VarCharacter;
+      result.nationalCharacter = first.nationalCharacter;
+      result.characterSet = first.characterSet;
+    } else if (oracleNumeric(category)) {
+      result.family = TypeFamily::Decimal;
+      for (const auto &arg : operands) {
+        if (arg.family == TypeFamily::Null) continue;
+        const auto kind = valueCategory(arg);
+        if (!oracleNumeric(kind) && kind != ValueType::String) {
+          result = {};
+          break;
+        }
+        if (arg.family == TypeFamily::Floating) {
+          result.family = TypeFamily::Floating;
+          result.bits = std::max(result.bits.value_or(0), arg.bits.value_or(0));
+        }
+      }
+    } else if (oracleTemporal(first)) {
+      result = first;
+    }
+    result.nullability = nullable;
+    return result;
+  }
+
+  SqlType oracleDecode(const ModelSelect &q, const ModelExpression &e,
+                       const std::vector<SqlType> &operands) {
+    // expr, (search, result)+, [default]. Only result positions contribute
+    // to nullability. A missing default supplies the final nullable arm.
+    std::vector<SqlType> results;
+    for (std::size_t i = 2; i < operands.size(); i += 2) results.push_back(operands[i]);
+    if (operands.size() % 2 == 0) results.push_back(operands.back());
+    else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
+    auto result = common(results);
+    const auto &first = results.front();
+    const auto numeric = [](const SqlType &t) {
+      const auto category = valueCategory(t);
+      return category == ValueType::Integer || category == ValueType::Decimal;
+    };
+    if (c.options.extension == SqlExtension::None) {
+      if (first.family == TypeFamily::Null || valueCategory(first) == ValueType::String) {
+        result = {};
+        result.family = TypeFamily::VarCharacter;
+        result.characterSet = first.characterSet;
+        result.nationalCharacter = first.nationalCharacter;
+      } else if (numeric(first)) {
+        // An initial numeric pair can promote the result to BINARY_FLOAT
+        // or BINARY_DOUBLE even when it appears only in a search argument.
+        const bool numericPair = numeric(operands[1]);
+        bool known = true;
+        int floatBits = 0;
+        const auto &domain = numericPair ? operands : results;
+        for (const auto &arg : domain) {
+          if (arg.family == TypeFamily::Null) continue;
+          if (!numeric(arg)) { known = false; break; }
+          if (arg.family == TypeFamily::Floating)
+            floatBits = std::max(floatBits, arg.bits.value_or(0));
+        }
+        if (known) {
+          result = {};
+          result.family = floatBits ? TypeFamily::Floating : TypeFamily::Decimal;
+          if (floatBits) result.bits = floatBits;
+        } else result = {};
+      }
+    }
+    result.nullability = combined(results);
+    if (const auto proof = literalDecode(c.model.sourceProfile(), q, e))
+      result.nullability = proof->resultIsNull ? Nullability::Nullable : Nullability::NotNull;
+    return result;
+  }
+
+  void checkPostgresExtremum(const ModelSelect &q, const ModelExpression &e,
+                             const std::vector<SqlType> &operands) {
+    if (!postgresCatalogOperatorsFirst(q.context)) return;
+    // commonResult handles scalar categories. Keep records and arrays
+    // distinct, even when the element type also has a scalar ordering.
+    const SqlType *array = nullptr;
+    bool row = false, scalar = false;
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+      const auto &arg = operands[i];
+      const auto &expr = q.expressions.at(e.operands.at(i));
+      if (postgresNativeType(arg, "json")) {
+        c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+                 "PostgreSQL json has no native ordering for GREATEST or LEAST");
+        return;
+      }
+      if (expr.kind == ExprKind::Row) row = true;
+      else if (arg.arrayDimensions && arg.opaqueName.empty()) {
+        if (array && pgDifferentArrayElements(*array, arg)) {
+          c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+                   "GREATEST and LEAST require compatible array element types");
+          return;
+        }
+        array = &arg;
+      } else if (knownPgCategory(arg) || postgresNativeType(arg, "jsonb")) scalar = true;
+      if ((row && (array || scalar)) || (array && scalar)) {
+        c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+                 "GREATEST and LEAST cannot mix scalar, row and array arguments");
+        return;
+      }
+    }
+  }
+  SqlType postgresNullIf(const ModelSelect &q, const ModelExpression &e,
+                         const std::vector<SqlType> &operands) {
+    if (operands.size() != 2 || !postgresCatalogOperatorsFirst(q.context)) return {};
+    const auto &left = operands.front(), &right = operands.back();
+    const auto &a = q.expressions.at(e.operands.front());
+    const auto &b = q.expressions.at(e.operands.back());
+    const auto l = knownPgCategory(left), r = knownPgCategory(right);
+    // Only reject known native domains. An unresolved column or an
+    // extension-defined type can provide its own equality operator.
+    if (a.kind == ExprKind::Row && b.kind == ExprKind::Row && a.operands.size() != b.operands.size()) {
+      c.report(DiagnosticCode::InvalidQueryShape, b.origin, "NULLIF cannot compare rows of different widths");
+      return {};
+    }
+    if ((l && r && l != r) ||
+        (l && right.arrayDimensions && right.opaqueName.empty()) ||
+        (r && left.arrayDimensions && left.opaqueName.empty()) ||
+        (left.arrayDimensions && right.arrayDimensions && pgDifferentArrayElements(left, right)) ||
+        (postgresNativeType(left, "json") && (postgresNativeType(right, "json") || pgUntyped(right))) ||
+        (postgresNativeType(right, "json") && pgUntyped(left))) {
+      c.report(DiagnosticCode::InvalidQueryShape, b.origin,
+               "NULLIF requires a PostgreSQL equality operator for its two argument types");
+      return {};
+    }
+    // Cross-width integer and floating equality preserve the left operand.
+    // Integer = numeric instead coerces both inputs to numeric.
+    auto result = left;
+    if (pgUntyped(left) || (pgNumericRank(left) && pgNumericRank(right) && left.family != right.family))
+      result = pgCommon(operands);
+    if (!result.arrayDimensions && result.family == TypeFamily::VarCharacter && result.flavor.empty() &&
+        (r == PgTypeCategory::Text || pgUntyped(right)))
+      result = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+    result.nullability = Nullability::Nullable;
+    if (b.kind == ExprKind::Null && (pgNumericRank(left) || l == PgTypeCategory::Boolean))
+      result.nullability = left.nullability;
+    return result;
+  }
+
+  SqlType mysqlBranchType(const ModelSelect &q, const ModelExpression &e,
+                          const std::vector<SqlType> &arms) {
+    auto result = common(arms);
+    if (c.dialect != Dialect::MySQL || arms.size() < 2) return result;
+    int whole = 0, scale = 0, signedBits = 0, unsignedBits = 0;
+    bool widthsKnown = true;
+    bool numeric = true, decimal = false, floating = false, shapeKnown = true;
+    bool binary = false, string = false, onlyTextOrNumbers = true, lengthKnown = true;
+    std::uint64_t width = 0;
+    const SqlType *first = nullptr;
+    std::string explicitCollation;
+    bool sameEncoding = true;
+    std::size_t typed = 0;
+    for (std::size_t i = 0; i < arms.size(); ++i) {
+      const auto &arm = arms[i];
+      if (arm.family == TypeFamily::Null) continue;
+      ++typed;
+      const auto id = resultArm(e, i, arms.size());
+      const auto &expr = q.expressions.at(id);
+      if (mysqlArithmeticNumeric(arm)) {
+        floating |= arm.family == TypeFamily::Floating;
+        decimal |= arm.family == TypeFamily::Decimal;
+        if (arm.family == TypeFamily::Integer && (!arm.unsignedInteger || !arm.bits)) widthsKnown = false;
+        if (arm.family == TypeFamily::Integer && arm.unsignedInteger && arm.bits) {
+          auto &bits = *arm.unsignedInteger ? unsignedBits : signedBits;
+          bits = std::max(bits, *arm.bits);
+        }
+        if (const auto shape = mysqlExactShape(q, id, arm)) {
+          whole = std::max(whole, shape->first - shape->second);
+          scale = std::max(scale, shape->second);
+        } else shapeKnown = false;
+        continue;
+      }
+      numeric = false;
+      if (arm.arrayDimensions || !arm.opaqueName.empty() ||
+          (arm.family != TypeFamily::String && arm.family != TypeFamily::VarCharacter &&
+           arm.family != TypeFamily::Character && arm.family != TypeFamily::VarBinary)) {
+        onlyTextOrNumbers = false;
+        continue;
+      }
+      string = true;
+      binary |= arm.family == TypeFamily::VarBinary;
+      if (expr.kind == ExprKind::Collate && expr.name.size() == 1) {
+        auto collation = asciiUpper(expr.name.front());
+        if (collation.compare(0, 8, "UTF8MB3_") == 0) collation.replace(0, 8, "UTF8_");
+        if (!explicitCollation.empty() && explicitCollation != collation) {
+          c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+                   "MySQL conditional results have conflicting explicit COLLATE clauses");
+          return {};
+        }
+        explicitCollation = std::move(collation);
+      }
+      if (!first) first = &arm;
+      sameEncoding &= arm.characterSet == first->characterSet && arm.collation == first->collation &&
+                      arm.lengthUnit == first->lengthUnit && arm.family == first->family &&
+                      arm.flavor == first->flavor;
+      if (arm.length) width = std::max(width, *arm.length);
+      else lengthKnown = false;
+    }
+    if (typed < 2) return result;
+    // Do not guess the collation, encoding or byte width of a coercion.
+    if (string && onlyTextOrNumbers) {
+      if (result.family == TypeFamily::Unknown || !sameEncoding)
+        return binary ? result : categoryType(ValueType::String, combined(arms));
+      if (lengthKnown) result.length = width;
+    }
+    if (!numeric) return result;
+    if (floating) {
+      if (result.family == TypeFamily::Floating) return result;
+      result = {};
+      result.family = TypeFamily::Floating;
+      result.bits = 64;
+    } else if (decimal || (signedBits && unsignedBits == 64)) {
+      result = {};
+      result.family = TypeFamily::Decimal;
+      result.unsignedInteger = false;
+      if (shapeKnown && whole + scale <= mysqlMaxPrecision) {
+        result.precision = whole + scale;
+        result.scale = scale;
+      }
+    } else if (widthsKnown && signedBits && unsignedBits) {
+      result.unsignedInteger = false;
+      result.bits = signedBits;
+      if (unsignedBits >= signedBits) {
+        result.bits.reset();
+        for (int bits : {16, 24, 32, 64})
+          if (bits > unsignedBits) { result.bits = bits; break; }
+      }
+    } else if (widthsKnown && result.unsignedInteger && (signedBits || unsignedBits)) {
+      result.bits = std::max(signedBits, unsignedBits);
+    }
+    result.nullability = combined(arms);
+    return result;
+  }
+
   SqlType commonResult(const std::vector<SqlType> &types,
                        std::optional<SourceRange> conflict = {}) {
     if (c.dialect == Dialect::Trino) return trinoCommonTypes(types, 0);
@@ -2412,7 +2818,12 @@ class Inference {
         type.nullability = Nullability::Nullable;
       }
     }
-    else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
+    else if (e.kind == ExprKind::Name && (e.value == "ORACLE_RETURNING_ROWID" || e.value == "ORACLE_ROWID"))
+      type.opaqueName = {"ROWID"};
+    else if (e.kind == ExprKind::Name && e.value == "ORACLE_ROWNUM") {
+      type.family = TypeFamily::Integer;
+      type.nullability = Nullability::NotNull;
+    }
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber) {
       const auto &row = *e.rowBinding;
@@ -2469,6 +2880,11 @@ class Inference {
       type.precision = 15;
       type.scale = 0;
       type.nullability = Nullability::Nullable;
+      break;
+    case ExprKind::DatePart:
+      // Grammar keywords have no SQL value and never carry NULL.
+      type = {};
+      type.nullability = Nullability::NotNull;
       break;
     case ExprKind::SqlServerPartitionValue:
       type.family = TypeFamily::Integer;
@@ -2632,6 +3048,12 @@ class Inference {
         type = categoryType(ValueType::Null, Nullability::Nullable);
         break;
       }
+      if (c.options.extension == SqlExtension::Dameng && e.value.empty()) {
+        // COMPATIBLE_MODE determines whether the empty string is NULL.
+        // A dialect profile alone does not establish the server setting.
+        type = categoryType(ValueType::String, Nullability::Unknown);
+        break;
+      }
       type=categoryType(c.dialect==Dialect::Oracle && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
       type.flavor=c.dialect==Dialect::PostgreSQL?"untyped-string-literal":"connection-string-literal";
       if (const auto charset = mySqlLiteralCharset(e); !charset.empty()) {
@@ -2668,6 +3090,17 @@ class Inference {
         type.length = 0;
         for (const unsigned char byte : e.value)
           if ((byte & 0xc0) != 0x80) *type.length += byte < 0xf0 ? 1 : 2;
+      }
+      if (c.dialect == Dialect::MySQL && type.family == TypeFamily::String) {
+        // Connection encoding may differ from the UTF-8 editor buffer. Count
+        // only known UTF-8 or plain ASCII here. Binary literals use bytes.
+        const bool utf8 = !type.characterSet.empty() && type.characterSet.front() == "utf8mb4";
+        if (utf8 || (type.characterSet.empty() &&
+            std::all_of(e.value.begin(), e.value.end(), [](unsigned char b) { return b < 128; }))) {
+          type.lengthUnit = LengthUnit::Characters;
+          type.length = std::count_if(e.value.begin(), e.value.end(),
+              [](unsigned char b) { return (b & 0xc0) != 0x80; });
+        }
       }
       break;
     case ExprKind::Parameter:
@@ -2772,6 +3205,11 @@ class Inference {
           if(!type.precision && static_cast<int>(s.leading)>=static_cast<int>(IntervalField::Day))type.precision=6;
           type.intervalLeadingPrecision=s.leadingPrecision.value_or(2);
           type.flavor=static_cast<int>(s.leading)<=static_cast<int>(IntervalField::Month)?"oracle-interval-year-month":"oracle-interval-day-second";
+          if (c.options.extension == SqlExtension::Dameng) type = damengIntervalType(s, true);
+          const auto literal = inspectQualifiedInterval(c.model.sourceProfile(q), s, e.value);
+          if (!literal.error.empty())
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::string(literal.error));
+          if (literal.exact) type.nullability = Nullability::NotNull;
         } else if(s.mysqlUnit!=IntervalUnit::None)type.flavor="mysql-interval-expression";
       }
       break;
@@ -2809,16 +3247,65 @@ class Inference {
         type.bits = fractional ? 32 : 16;
         if (fractional) type.scale = e.value == "SECOND" ? 4 : 1;
       }
+      if (c.options.extension == SqlExtension::Dameng) {
+        const auto &input = child(0);
+        const bool calendar = e.value == "YEAR" || e.value == "MONTH" || e.value == "DAY" || e.value == "WEEK";
+        if ((input.family == TypeFamily::Time && calendar) ||
+            (input.family == TypeFamily::Date && !calendar))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "DM8 EXTRACT field is not present in the supplied temporal type");
+        if (e.value != "SECOND") {
+          type.family = TypeFamily::Integer;
+          type.bits = 32;
+          type.unsignedInteger = false;
+        } else if (input.precision) type.scale = input.precision;
+      }
+      if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
+        const auto &input = child(0);
+        const bool yearMonth = e.value == "YEAR" || e.value == "MONTH";
+        const bool dayTime = e.value == "DAY" || e.value == "HOUR" || e.value == "MINUTE" || e.value == "SECOND";
+        if (input.family == TypeFamily::Interval &&
+            ((input.flavor == "oracle-interval-year-month" && !yearMonth) ||
+             (input.flavor == "oracle-interval-day-second" && !dayTime)))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "Oracle EXTRACT field is incompatible with the interval family");
+      }
       if(c.dialect==Dialect::Oracle && child(0).flavor=="oracle-date" && e.value!="YEAR" && e.value!="MONTH" && e.value!="DAY")
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"Oracle EXTRACT treats DATE as ANSI DATE; this field requires TIMESTAMP or a compatible interval");
       break;
     case ExprKind::TypedLiteral:
       if(e.castType) {
         validate(*e.castType, TypeUse::Literal, q);
-        const auto resolved = c.dialect == Dialect::GoogleSql || c.options.extension == SqlExtension::AlloyDb
+        const bool profileLiteral = c.dialect == Dialect::GoogleSql ||
+            c.options.extension == SqlExtension::AlloyDb || c.options.extension == SqlExtension::Dameng;
+        const auto resolved = profileLiteral
             ? resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Literal)
             : resolveDeclaredType(*e.castType, c.dialect, TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        bool provenLiteral = false;
+        if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None) {
+          if (const auto issue = mySqlCalendarLiteralIssue(e); !issue.empty())
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::string(issue));
+        }
+        if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None &&
+            (type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
+          const auto point = e.value.find('.');
+          const auto start = type.family == TypeFamily::Time ? 8u : 19u;
+          if (e.value.size() == start) type.precision = 0;
+          else if (point == start && e.value.size() > start + 1 && e.value.size() <= start + 7 &&
+                   e.value.find_first_not_of("0123456789", start + 1) == std::string::npos)
+            type.precision = static_cast<int>(e.value.size() - start - 1);
+        }
+        if (c.options.extension == SqlExtension::Dameng && resolved.error.empty()) {
+          const auto literal = inspectDamengTemporalLiteral(type.family, e.value);
+          provenLiteral = literal.portable;
+          if (!literal.error.empty())
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::string(literal.error));
+          else if (type.family != TypeFamily::Date) {
+            type.timeZone = literal.zoned ? TimeZoneKind::With : TimeZoneKind::Without;
+            type.precision = type.family == TypeFamily::Time ? std::min(literal.precision, 6) : literal.precision;
+          }
+        }
         if (c.dialect == Dialect::GoogleSql && resolved.error.empty() &&
             ((type.family == TypeFamily::Date && !googleSqlDateLiteral(e.value)) ||
              (type.family == TypeFamily::Time && !googleSqlTimeLiteral(e.value)) ||
@@ -2858,7 +3345,7 @@ class Inference {
         }
         // Custom input functions and SQL modes may reject or alter a value.
         // Parsing syntax alone is not proof of a non-null successful value.
-        type.nullability=Nullability::Unknown;
+        type.nullability = provenLiteral ? Nullability::NotNull : Nullability::Unknown;
       }
       break;
     case ExprKind::Collate: {
@@ -3286,6 +3773,14 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (ora && c.options.extension == SqlExtension::None &&
+          a.family == TypeFamily::Interval && b.family == TypeFamily::Interval &&
+          ((a.flavor == "oracle-interval-year-month" && b.flavor == "oracle-interval-day-second") ||
+           (b.flavor == "oracle-interval-year-month" && a.flavor == "oracle-interval-day-second")) &&
+          (e.value == "+" || e.value == "-" || e.value == "=" || e.value == "<>" ||
+           e.value == "<" || e.value == ">" || e.value == "<=" || e.value == ">="))
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                 "Oracle year-month and day-second intervals require matching families");
       if (pg && usesCoreSqlGrammar(c.options.extension) &&
           (postgresOverlapOrRangeOperator(e.value) ||
            ((e.value == "@>" || e.value == "<@") && (a.arrayDimensions || b.arrayDimensions)))) {
@@ -3402,7 +3897,7 @@ class Inference {
         if (auto numeric = mysqlNumericArithmetic(q, e, a, b, c.options)) type = *numeric;
       }
       type.nullability=combined(operands);
-      if(e.value=="NULL_SAFE_EQUAL" || e.value=="IS DISTINCT FROM" || e.value=="IS NOT DISTINCT FROM")type.nullability=Nullability::NotNull;
+      if (nullComparison(e.value) != NullComparison::None) type.nullability = Nullability::NotNull;
       else if(!pg && (e.value=="/" || e.value=="%" || e.value=="DIV"))type.nullability=Nullability::Nullable;
       if (c.dialect == Dialect::Firebird) {
         const bool extended = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
@@ -3774,7 +4269,14 @@ class Inference {
       std::vector<SqlType> branches;
       for(std::size_t i=e.value=="simple"?2:1;i+1<operands.size();i+=2)branches.push_back(operands[i]);
       if(!operands.empty())branches.push_back(operands.back());
-      type=commonResult(branches, e.origin);break;
+      if (c.dialect == Dialect::SQLServer) {
+        type = tsqlBranchType(q, e, branches);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::MySQL) {
+        type = mysqlBranchType(q, e, branches);
+        e.type = valueCategory(type);
+      } else type = commonResult(branches, e.origin);
+      break;
     }
     case ExprKind::BinaryLiteral:
       if (e.firebirdLiteralCharset) {
@@ -3979,6 +4481,194 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(q),e.name,e.nameQuoted,e.argumentCount());
+      if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::Oracle} && !e.routineResolved &&
+          !e.oracleMacroExpansion && !e.oracleCollectionSubscript &&
+          (op->name == "TO_DATE" || op->name == "TO_TIMESTAMP")) {
+        type = {};
+        type.family = TypeFamily::Timestamp;
+        if (op->name == "TO_DATE") type.flavor = "oracle-date";
+        else type.timeZone = TimeZoneKind::Without;
+        type.nullability = combined(operands);
+        break;
+      }
+      if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::Oracle} &&
+          (oracleRounding(op->name) || oracleMonthFunction(op->name)) &&
+          !e.routineResolved && !e.oracleMacroExpansion && !e.oracleCollectionSubscript &&
+          operands.size() >= op->minArguments && operands.size() <= op->maxArguments) {
+        type = oracleCalendarType(c, q, e, operands, op->name);
+        if (type.nullability == Nullability::Unknown) type.nullability = combined(operands);
+        break;
+      }
+      if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} &&
+          postgresCalendarFunction(op->name) && postgresCalendarCall(q, e)) {
+        type = postgresCalendarType(c, q, e, operands);
+        type.nullability = combined(operands);
+        if (postgresCalendarInteger(c.model, q, e)) type.nullability = Nullability::NotNull;
+        // A timezone-free argument does not consult the session time zone,
+        // except for DATE_TRUNC(date) and implicit promotion to timestamptz.
+        e.routineVolatility = FunctionVolatility::Unknown;
+        if (operands.size() == 2) {
+          const auto &input = operands[1];
+          if ((input.family == TypeFamily::Timestamp && input.timeZone == TimeZoneKind::With) ||
+              (input.family == TypeFamily::Date && op->name == "DATE_TRUNC"))
+            e.routineVolatility = FunctionVolatility::Stable;
+          else if (input.family == TypeFamily::Date || input.family == TypeFamily::Time ||
+                   input.family == TypeFamily::Interval ||
+                   (input.family == TypeFamily::Timestamp && input.timeZone == TimeZoneKind::Without))
+            e.routineVolatility = FunctionVolatility::Immutable;
+        } else if (operands.size() == 3 && op->name == "DATE_TRUNC") {
+          if (operands[1].family == TypeFamily::Date || operands[1].timeZone == TimeZoneKind::Without ||
+              !c.options.postgresAtLeast(16))
+            e.routineVolatility = FunctionVolatility::Stable;
+          else if (operands[1].timeZone == TimeZoneKind::With && c.options.postgresMajor)
+            e.routineVolatility = FunctionVolatility::Immutable;
+        } else if (operands.size() == 3 && op->name == "DATE_BIN") {
+          const auto promoted = [](const SqlType &t) {
+            return t.family == TypeFamily::Date ||
+                   (t.family == TypeFamily::Timestamp && t.timeZone == TimeZoneKind::Without);
+          };
+          e.routineVolatility = type.timeZone == TimeZoneKind::With && (promoted(operands[1]) || promoted(operands[2]))
+              ? FunctionVolatility::Stable : FunctionVolatility::Immutable;
+        }
+        break;
+      }
+      if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::MySQL} && !e.routineResolved &&
+          mySqlDateFunction(op->name) && operands.size() == op->minArguments) {
+        for (auto id : e.operands) {
+          const auto &arg = q.expressions.at(id);
+          if (arg.kind == ExprKind::Row)
+            c.report(DiagnosticCode::InvalidQueryShape, arg.origin, op->name + " requires scalar expressions");
+        }
+        if (op->name == "TIMESTAMPADD") {
+          const auto unit = mySqlDatePart(q.expressions.at(e.operands.front()).value);
+          type = mySqlTimestampAddType(unit, operands[1], operands[2]);
+          if (type.family == TypeFamily::Date && mySqlCalendarDate(c.model, q, e))
+            type.nullability = Nullability::NotNull;
+        } else {
+          type = {};
+          type.family = TypeFamily::Integer;
+          type.bits = 64;
+          type.unsignedInteger = false;
+          type.nullability = mySqlCalendarInteger(c.model, q, e) ? Nullability::NotNull : Nullability::Nullable;
+        }
+        break;
+      }
+      if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::SQLServer} && !e.routineResolved) {
+        if (const auto *fn = sqlServerConstructor(op->name)) {
+          type = sqlServerConstructorType(c, q, e, *fn, operands);
+          break;
+        }
+      }
+      if (op && c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None &&
+          !e.routineResolved && sqlServerDateFunction(op->name) && operands.size() == op->minArguments) {
+        const auto &name = op->name;
+        const auto unit = sqlServerDatePart(q.expressions.at(e.operands.front()).value, name);
+        const bool add = name == "DATEADD", trunc = name == "DATETRUNC";
+        const bool clock = unit == "HOUR" || unit == "MINUTE" || unit == "SECOND" ||
+                           unit == "MILLISECOND" || unit == "MICROSECOND" || unit == "NANOSECOND";
+        const auto &source = operands.back();
+        const auto &argument = q.expressions.at(e.operands.back());
+        if (add) {
+          const auto &offset = operands[1];
+          const auto range = q.expressions.at(e.operands[1]).origin;
+          if (offset.family == TypeFamily::Date || offset.family == TypeFamily::Timestamp ||
+              offset.family == TypeFamily::Time || offset.family == TypeFamily::Interval)
+            c.report(DiagnosticCode::InvalidQueryShape, range, "DATEADD offset must be numeric");
+          const auto addition = sqlServerDateAdd(c.model, q, e, c.options.sqlServerAtLeast(17));
+          if (addition.error)
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[addition.argument]).origin,
+                     addition.error);
+        }
+        type = {};
+        if (add || trunc) {
+          if (source.family == TypeFamily::Time || source.family == TypeFamily::Date ||
+              source.family == TypeFamily::Timestamp) type = source;
+          else if (argument.kind == ExprKind::String) {
+            type.family = TypeFamily::Timestamp;
+            type.timeZone = TimeZoneKind::Without;
+            if (trunc) type.precision = 7;
+            else type.flavor = "datetime";
+          }
+        } else if (name == "DATENAME") {
+          type.family = TypeFamily::VarCharacter;
+          type.nationalCharacter = true;
+        } else {
+          type.family = TypeFamily::Integer;
+          type.bits = name == "DATEDIFF_BIG" ? 64 : 32;
+          type.unsignedInteger = false;
+        }
+        if (name != "DATEDIFF" && name != "DATEDIFF_BIG") {
+          const auto location = q.expressions.at(e.operands.front()).origin;
+          if ((source.family == TypeFamily::Date && clock) ||
+              (source.family == TypeFamily::Time && !clock && unit != "TZOFFSET"))
+            c.report(DiagnosticCode::InvalidQueryShape, location, name + " date part not supported for this type");
+          const int required = unit == "MICROSECOND" ? 6 : unit == "MILLISECOND" ? 3 : 0;
+          if ((add || trunc) && (type.flavor == "datetime" || type.flavor == "smalldatetime") &&
+              (unit == "MICROSECOND" || unit == "NANOSECOND"))
+            c.report(DiagnosticCode::InvalidQueryShape, location, name + " date part is finer than " + type.flavor);
+          else if (trunc && type.precision && *type.precision < required)
+            c.report(DiagnosticCode::InvalidQueryShape, location, "DATETRUNC requires fractional precision of at least " +
+                     std::to_string(required));
+        }
+        type.nullability = combined(operands);
+        for (const auto &input : operands)
+          if (input.family == TypeFamily::Null) type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (op && op->nativeProfile == SqlExtension::Dameng && !e.routineResolved &&
+          damengDateFunction(op->name)) {
+        const bool shift = damengDateShift(op->name);
+        const bool addition = op->name == "DATEADD" || op->name == "TIMESTAMPADD" || shift;
+        const bool implicitDays = op->name == "DATEDIFF" && operands.size() == 2;
+        const bool dateFirst = op->name == "DATE_PART" && operands.size() == 2 &&
+            q.expressions.at(e.operands.back()).kind == ExprKind::DatePart;
+        const auto start = implicitDays || dateFirst || shift ? 0u : 1u;
+        type = {};
+        bool nullInput = false;
+        for (std::size_t i = start; i < operands.size() - dateFirst; ++i) {
+          const auto &input = operands[i];
+          const auto &argument = q.expressions.at(e.operands.at(i));
+          nullInput |= input.family == TypeFamily::Null;
+          const bool offset = addition && i == 1;
+          const bool temporal = input.family == TypeFamily::Date || input.family == TypeFamily::Time ||
+                                input.family == TypeFamily::Timestamp;
+          if (input.arrayDimensions || argument.kind == ExprKind::Row || input.family == TypeFamily::Boolean ||
+              input.family == TypeFamily::Interval || input.family == TypeFamily::Bytes ||
+              (offset && temporal) || (shift && !offset && input.family == TypeFamily::Time))
+            c.report(DiagnosticCode::InvalidQueryShape, argument.origin, "DM8 " + op->name +
+                     (offset ? " expects a numeric offset" : shift ? " expects a date or timestamp" :
+                      " expects a scalar date or time"));
+        }
+        if (shift && operands.size() == 2) {
+          // ADD_MONTHS(timestamp, n) depends on COMPATIBLE_MODE and
+          // ORA_DATE_FMT. No single type is safe without session metadata.
+          if (op->name != "ADD_MONTHS" || operands.front().family == TypeFamily::Date)
+            type.family = TypeFamily::Date;
+        } else if (addition && operands.size() == 3) {
+          const auto &source = operands.back();
+          if (source.family == TypeFamily::Time && op->name == "DATEADD") type.family = TypeFamily::Time;
+          else if (source.family == TypeFamily::Date || source.family == TypeFamily::Timestamp ||
+                   source.family == TypeFamily::String || source.family == TypeFamily::VarCharacter ||
+                   source.family == TypeFamily::Character)
+            type.family = TypeFamily::Timestamp;
+          if (type.family != TypeFamily::Unknown) {
+            type.timeZone = TimeZoneKind::Without;
+            type.precision = 6;
+          }
+        } else if (!addition) {
+          type.family = TypeFamily::Integer;
+          type.bits = op->name == "BIGDATEDIFF" ? 64 : 32;
+          type.unsignedInteger = false;
+          if (type.bits == 32 && (op->name == "TIMESTAMPDIFF" || op->name == "DATEDIFF")) {
+            if (const auto distance = damengDistance(c.model, q, e);
+                distance && (*distance < -2147483648LL || *distance > 2147483647LL))
+              c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                       "DM8 " + op->name + " result overflows a signed 32-bit integer");
+          }
+        }
+        type.nullability = nullInput ? Nullability::Nullable : combined(operands);
+        break;
+      }
       if (c.dialect == Dialect::H2 && op && !e.routineResolved && op->name == "ARRAY_SLICE" &&
           operands.size() == 3) {
         type = operands.front();
@@ -4453,6 +5143,7 @@ class Inference {
       }
       const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
           c.options.openGaussMode == OpenGaussMode::MySql;
+      const bool dmClock = c.options.extension == SqlExtension::Dameng;
       if(pg || ora || my || h2 || c.dialect==Dialect::SQLServer) {
         if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||
            (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
@@ -4483,11 +5174,16 @@ class Inference {
           if(ora && name=="SYSDATE")type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_DATE" || (h2 && name=="TODAY") || (my && (name=="CURDATE" || name=="UTC_DATE"))) {
-          type={};type.family=ora?TypeFamily::Timestamp:TypeFamily::Date;if(ora)type.flavor="oracle-date";
+          type = {};
+          type.family = ora && !dmClock ? TypeFamily::Timestamp : TypeFamily::Date;
+          if (ora && !dmClock) type.flavor = "oracle-date";
           type.nullability=Nullability::NotNull;
-        } else if(name=="CURRENT_TIME" || name=="LOCALTIME" || (my && (name=="CURTIME" || name=="UTC_TIME"))) {
+        } else if(name=="CURRENT_TIME" || name=="LOCALTIME" || (dmClock && name=="CURTIME") ||
+                  (my && (name=="CURTIME" || name=="UTC_TIME"))) {
           type={};type.family=TypeFamily::Time;
-          type.timeZone = (pg || h2) && name == "CURRENT_TIME" && !openGaussMySql ? TimeZoneKind::With : TimeZoneKind::Without;
+          const bool zoned = ((pg || h2) && name == "CURRENT_TIME" && !openGaussMySql) ||
+              (dmClock && (name == "CURRENT_TIME" || name == "CURTIME"));
+          type.timeZone = zoned ? TimeZoneKind::With : TimeZoneKind::Without;
           if (c.options.extension == SqlExtension::OpenGauss && !c.options.openGaussMode && name == "CURRENT_TIME")
             type.timeZone = TimeZoneKind::Unknown;
           type.nullability=Nullability::NotNull;
@@ -4508,6 +5204,7 @@ class Inference {
       }
       if(type.family==TypeFamily::Timestamp || type.family==TypeFamily::Time) {
         const bool precisionFunction=name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="CURRENT_TIME" || name=="LOCALTIME" || name=="LOCALTIMESTAMP" ||
+          (dmClock && (name=="CURTIME" || name=="GETDATE")) ||
           (my && (name=="CURTIME" || name=="UTC_TIME" || name=="UTC_TIMESTAMP"));
         if(precisionFunction && !e.operands.empty()) {
           const auto &argument=q.expressions.at(e.operands[0]);
@@ -4527,7 +5224,8 @@ class Inference {
             if (nonzero==std::string_view::npos) type.precision=0;
             else {
               digits.remove_prefix(nonzero);
-              if (negative || digits.size()>1 || digits.front()>'0'+((ora || h2)?9:6))
+              const int maximum = (ora || h2) && !(dmClock && type.family == TypeFamily::Time) ? 9 : 6;
+              if (negative || digits.size()>1 || digits.front()>'0'+maximum)
                 c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision is outside this dialect's supported range");
               else type.precision=digits.front()-'0';
             }
@@ -4536,7 +5234,8 @@ class Inference {
             // evaluation time. Do not invent a literal-only grammar or fsp.
             type.precision.reset();
           } else c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision requires an integer literal");
-        } else if(my && precisionFunction)type.precision=0;
+        } else if (dmClock && precisionFunction) type.precision = 6;
+        else if(my && precisionFunction)type.precision=0;
         else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
@@ -4565,9 +5264,106 @@ class Inference {
           type.unsignedInteger = false;
         }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
-      } else if(name=="COALESCE" || ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name=="NVL")) {
-        type=commonResult(operands, e.origin);
-        for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
+      } else if (extremumName(name) && c.options.extension == SqlExtension::None &&
+                 (c.dialect == Dialect::SQLServer || c.dialect == Dialect::MySQL) && !operands.empty()) {
+        if (extremumNulls(c.model.sourceProfile(q)) == ExtremumNulls::Ignore) {
+          for (std::size_t i = 0; i < operands.size(); ++i) {
+            if (sqlServerMethodOwner(operands[i].opaqueName) == SqlServerMethodOwner::Xml) {
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.at(i)).origin,
+                       "SQL Server GREATEST and LEAST do not support XML");
+              break;
+            }
+          }
+          type = tsqlBranchType(q, e, operands);
+          if (type.family == TypeFamily::Null) type = sqlServerNumericLiteral("0");
+          type.nullability = combined(operands);
+          for (const auto &arg : operands)
+            if (arg.nullability == Nullability::NotNull) { type.nullability = Nullability::NotNull; break; }
+        } else {
+          type = mysqlBranchType(q, e, operands);
+          type.nullability = combined(operands);
+        }
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None &&
+                 name == "CHOOSE" && operands.size() >= 3) {
+        // The selector does not contribute to the result type. A dynamic
+        // selector can miss every branch, even if all candidates are NOT NULL.
+        type = tsqlBranchType(q, e, {operands.begin() + 1, operands.end()});
+        const auto position = sqlServerChoicePosition(q, e);
+        type.nullability = position && *position ? operands[*position].nullability : Nullability::Nullable;
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::SQLServer && name == "ISNULL" && operands.size() == 2) {
+        // Only an untyped NULL literal takes the fallback's type. In
+        // particular CAST(NULL AS varchar(n)) still limits the replacement.
+        const bool untyped = q.expressions.at(e.operands.front()).kind == ExprKind::Null;
+        type = operands[untyped ? 1 : 0];
+        if (untyped && q.expressions.at(e.operands.back()).kind == ExprKind::Null) {
+          type = sqlServerNumericLiteral("0");
+          type.nullability = Nullability::Nullable;
+        } else if (operands[0].nullability == Nullability::NotNull ||
+                   operands[1].nullability == Nullability::NotNull) {
+          type.nullability = Nullability::NotNull;
+        }
+        e.type = valueCategory(type);
+      } else if (ora && (c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::Dameng) &&
+                 extremumName(c.model.sourceProfile(q), name) && !operands.empty()) {
+        type = oracleExtremum(q, e, operands);
+        e.type = valueCategory(type);
+      } else if (oracleNullFunctionName(c.model.sourceProfile(q), name) && operands.size() >= 2) {
+        type = oracleNullFunction(q, e, operands, name == "NULLIF");
+        e.type = valueCategory(type);
+      } else if (ora && oracleLnnvl(c.model.sourceProfile(q), e)) {
+        type = categoryType(ValueType::Boolean, Nullability::NotNull);
+        e.type = ValueType::Boolean;
+      } else if (ora && (c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::Dameng) &&
+                 name == "DECODE" && operands.size() >= 3) {
+        type = oracleDecode(q, e, operands);
+        e.type = valueCategory(type);
+      } else if (ora && (c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::Dameng) &&
+                 ((name == "NVL2" && operands.size() == 3) || (operands.size() == 2 &&
+                   (name == "NVL" || (c.options.extension == SqlExtension::Dameng && (name == "IFNULL" || name == "ISNULL")))))) {
+        const bool choose = name == "NVL2";
+        const auto &left = operands[choose ? 1 : 0];
+        const auto &right = operands.back();
+        type = commonResult({left, right}, e.origin);
+        const auto a = valueCategory(left), b = valueCategory(right);
+        if (c.options.extension == SqlExtension::None) {
+          // Oracle converts to the character operand's character set. The
+          // length of the converted result is not the first literal's length.
+          if (a == ValueType::String && (b == ValueType::String || b == ValueType::Integer ||
+              b == ValueType::Decimal || b == ValueType::Null)) {
+            type = categoryType(ValueType::String, combined({left, right}));
+            type.family = TypeFamily::VarCharacter;
+            type.characterSet = left.characterSet;
+            type.nationalCharacter = left.nationalCharacter;
+          } else if ((a == ValueType::Integer && b == ValueType::Decimal) ||
+                     (a == ValueType::Decimal && b == ValueType::Integer)) {
+            type = categoryType(ValueType::Decimal, combined({left, right}));
+          }
+        }
+        if (choose) {
+          if (operands.front().family == TypeFamily::Null) type.nullability = right.nullability;
+          else if (operands.front().nullability == Nullability::NotNull) type.nullability = left.nullability;
+        } else if (left.nullability == Nullability::NotNull || right.nullability == Nullability::NotNull) {
+          type.nullability = Nullability::NotNull;
+        }
+        e.type = valueCategory(type);
+      } else if (my && name == "IF" && operands.size() == 3) {
+        type = mysqlBranchType(q, e, {operands[1], operands[2]});
+        if (c.dialect == Dialect::MySQL) e.type = valueCategory(type);
+      } else if (name == "COALESCE" || (my && name == "IFNULL") ||
+                 ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL")) {
+        if (c.dialect == Dialect::SQLServer) {
+          type = tsqlBranchType(q, e, operands);
+          e.type = valueCategory(type);
+        } else {
+          if (c.dialect == Dialect::MySQL) {
+            type = mysqlBranchType(q, e, operands);
+            e.type = valueCategory(type);
+          } else type = commonResult(operands, e.origin);
+          for (const auto &operand : operands)
+            if (operand.nullability == Nullability::NotNull) { type.nullability = Nullability::NotNull; break; }
+        }
       } else if ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL2" && operands.size() == 3) {
         type = commonResult({operands[1], operands[2]}, e.origin);
       } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "CONCAT") {
@@ -4581,8 +5377,10 @@ class Inference {
         type = commonResult(results, e.origin);
         if (q.context.edbCompatibility) e.type = valueCategory(type);
       } else if ((pg || (q.h2ActiveMode && supportsH2ModeFeature(*q.h2ActiveMode, H2ModeFeature::IgnoreNullExtremes))) &&
-                 (name=="GREATEST" || name=="LEAST")) {
+                 extremumName(name)) {
+        if (pg && c.options.extension == SqlExtension::None) checkPostgresExtremum(q, e, operands);
         type = commonResult(operands, e.origin);
+        if (pg && c.options.extension == SqlExtension::None) e.type = valueCategory(type);
         if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
           type.nullability = combined(operands);
         } else {
@@ -4592,6 +5390,9 @@ class Inference {
               break;
             }
         }
+      } else if (pg && c.options.extension == SqlExtension::None && name == "NULLIF") {
+        type = postgresNullIf(q, e, operands);
+        e.type = valueCategory(type);
       } else if (name=="NULLIF") {
         const auto left = child(0), right = child(1);
         type = left;
@@ -4828,6 +5629,19 @@ class Inference {
                 here(value.kind == ExprKind::NamedArgument ? value.operands.front() : args[i], parameters[i]);
               }
             }
+            if (c.options.extension == SqlExtension::None && op && op->name == "NULLIF" &&
+                !e.routineResolved && args.size() == 2 && postgresCatalogOperatorsFirst(q.context)) {
+              // An unknown argument takes its peer's type for equality.
+              // Two unknowns resolve to text, even when both are parameters.
+              const auto &left = typeOf(args[0]), &right = typeOf(args[1]);
+              if (pgUntyped(left) && pgUntyped(right)) {
+                here(args[0], text);
+                here(args[1], text);
+              } else {
+                here(args[0], right);
+                here(args[1], left);
+              }
+            }
             if (c.options.extension == SqlExtension::None && op &&
                 (op->name == "RANDOM" || op->name == "RANDOM_NORMAL") &&
                 (!e.routineResolved || e.routineSchema == "pg_catalog")) {
@@ -4854,7 +5668,7 @@ class Inference {
                 c.model.types.get(e.sqlType).family==TypeFamily::Integer &&
                 (!e.routineResolved || e.routineSchema=="pg_catalog");
             if (series || (op && !e.routineResolved &&
-                (op->name=="COALESCE" || op->name=="GREATEST" || op->name=="LEAST")))
+                (op->name=="COALESCE" || extremumName(op->name))))
               for (auto id : args) {
                 tick(0);
                 here(id, c.model.types.get(e.sqlType));
@@ -5437,6 +6251,16 @@ public:
       recursiveTypes(q);
       if (c.dialect != Dialect::PostgreSQL || q.kind != StatementKind::Create ||
           !q.ddl || q.ddl->object != ObjectKind::Index) continue;
+      // The semantic walk runs before overload resolution. Recheck only
+      // calendar calls whose volatility depends on their temporal inputs.
+      if (c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL}) {
+        for (const auto &e : q.expressions) {
+          tick(0);
+          if (e.routineVolatility == FunctionVolatility::Stable && postgresCalendarCall(q, e))
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "PostgreSQL index calendar expressions must be independent of the session time zone");
+        }
+      }
       for (const auto &key : q.ddl->keys) {
         tick(0);
         if (key.collation.empty()) continue;

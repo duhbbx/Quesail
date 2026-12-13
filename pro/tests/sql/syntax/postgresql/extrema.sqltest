@@ -1,0 +1,99 @@
+catalog measures <<DDL
+CREATE TABLE measures (low_bound INT, high_bound INT, amount INT);
+DDL
+
+case extrema-null valid <<SQL
+SELECT GREATEST(1,2,NULL), LEAST(NULL,NULL);
+SQL
+
+case extrema-nested valid <<SQL
+SELECT LEAST(100, GREATEST(-10, 1, 0)), GREATEST(1.20,3,4.7);
+SQL
+
+case extrema-text valid <<SQL
+SELECT LEAST('green', 'blue'), GREATEST('A','Z');
+SQL
+
+case extrema-clamp valid catalog=measures <<SQL
+SELECT LEAST(m.high_bound,GREATEST(m.low_bound,m.amount)) FROM measures m;
+SQL
+
+case extrema-predicate valid catalog=measures <<SQL
+SELECT amount FROM measures WHERE GREATEST(low_bound,amount) < high_bound;
+SQL
+
+case extrema-missing semantic-error UnknownColumn catalog=measures <<SQL
+SELECT GREATEST(NULL,bad_col) FROM measures;
+SQL
+
+case extrema-missing-argument syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,);
+SQL
+
+case extrema-empty syntax-error <<SQL
+SELECT GREATEST();
+SQL
+
+case extrema-star syntax-error <<SQL
+SELECT LEAST(*);
+SQL
+
+case extrema-distinct syntax-error <<SQL
+SELECT GREATEST(DISTINCT 5,10);
+SQL
+
+case extrema-one valid <<SQL
+SELECT LEAST(TRUE), GREATEST(1);
+SQL
+
+case extrema-bind valid <<SQL
+SELECT GREATEST($1,42::bigint), LEAST(TRUE,$2);
+SQL
+
+case extrema-arrays valid <<SQL
+SELECT LEAST(ARRAY[1,2],ARRAY[1,3]);
+SQL
+
+case extrema-record valid <<SQL
+SELECT GREATEST((1,2),(2,3));
+SQL
+
+case extrema-jsonb valid <<SQL
+SELECT LEAST('{}'::jsonb,'[]'::jsonb);
+SQL
+
+case extrema-qualified valid <<SQL
+SELECT "greatest"(1), app.least(1);
+SQL
+
+case extrema-order syntax-error <<SQL
+SELECT GREATEST(1 ORDER BY 1);
+SQL
+
+case extrema-named syntax-error <<SQL
+SELECT GREATEST(item => 1);
+SQL
+
+case extrema-all syntax-error <<SQL
+SELECT GREATEST(ALL 1);
+SQL
+
+case extrema-category semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,true);
+SQL
+
+case extrema-row-scalar semantic-error InvalidQueryShape <<SQL
+SELECT LEAST((1,2),2);
+SQL
+
+case extrema-array-scalar semantic-error InvalidQueryShape <<SQL
+SELECT LEAST(ARRAY[1,2],2);
+SQL
+
+case extrema-different-arrays semantic-error InvalidQueryShape <<SQL
+SELECT LEAST(ARRAY[1],ARRAY[TRUE]);
+SQL
+
+case extrema-json semantic-error InvalidQueryShape <<SQL
+SELECT LEAST('{}'::json,NULL);
+SQL

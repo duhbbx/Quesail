@@ -36,6 +36,120 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void structuredEditorErrors() {
+  const std::string sql = "SELECT '中文😀' FROM parcels WHERE mass = AND ok = 1;\r\nSELECT 3 WHERE 3 =";
+  for (auto d : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite, Dialect::SQLServer}) {
+    auto c = compile(d, sql);
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() == 2);
+    const auto &first = c->diagnostics[0];
+    CHECK(first.code == DiagnosticCode::ExpectedToken);
+    CHECK(first.expected == "expression" && first.found == "AND");
+    CHECK(first.range.begin == sql.find("AND"));
+    CHECK(c->source.slice(first.range) == "AND");
+    const auto &last = c->diagnostics.back();
+    CHECK(last.expected == "expression" && last.found == "<EOF>");
+    CHECK(last.range.begin == sql.size() && last.range.end == sql.size());
+    CHECK(c->source.position(last.range.begin).line == 2);
+    CHECK(dumpAST(*c).find("\"found\":\"AND\"") != std::string::npos);
+    auto script = checkSqlScript(d, sql);
+    CHECK(script.diagnostics.size() == 2);
+    CHECK(script.diagnostics.back().found == "<EOF>");
+  }
+  auto missing = compile(Dialect::PostgreSQL, "SELECT (\"未声明.名\".code) FROM parcels p");
+  CHECK(has(*missing, DiagnosticCode::UnknownColumn));
+  CHECK(missing->source.slice(missing->diagnostics.front().range) == "\"未声明.名\"");
+  auto literal = compile(Dialect::PostgreSQL, "SELECT 1 AS 'private-text'");
+  CHECK(!literal->ok());
+  CHECK(literal->diagnostics.front().found == "<string>");
+}
+void sqlServerConditionals() {
+  constexpr auto ss = Dialect::SQLServer;
+  const auto invalid = compile(ss, "SELECT ISNULL(1 < 2, 0)");
+  CHECK(invalid->diagnostics.size() == 1 && has(*invalid, DiagnosticCode::InvalidQueryShape));
+  CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "1 < 2");
+  const std::string sql = "SELECT IIF(1 < 2, 10, 20)";
+  auto c = compile(ss, sql);
+  success(*c);
+  const auto &e = projection(*c);
+  CHECK(e.kind == ExprKind::Case && e.value == "searched" && !e.implicitCaseElse);
+  CHECK(e.operands.size() == 3 && e.type == ValueType::Integer);
+  CHECK(c->source.slice(e.origin) == "IIF(1 < 2, 10, 20)");
+  const auto written = generateSql(c->model, ss);
+  CHECK(written.ok() && written.sql.find("CASE WHEN") != std::string::npos);
+  success(*compile(ss, written.sql));
+  const auto layout = formatSql(ss, sql);
+  CHECK(layout.ok() && layout.syntaxSupported);
+  success(*compile(ss, layout.sql));
+  LanguageOptions lang;
+  lang.sqlServerMajor = 10;
+  CHECK(has(*compile(ss, sql, lang), DiagnosticCode::UnsupportedVersion));
+  lang.sqlServerMajor = 11;
+  success(*compile(ss, sql, lang));
+  auto qualified = compile(ss, "SELECT dbo.IIF(1, 2, 3), [IIF](1, 2, 3)");
+  CHECK(qualified->syntaxValid && projection(*qualified).kind == ExprKind::Call);
+  CHECK(projection(*qualified, 1).kind == ExprKind::Call);
+  std::string nested = "1";
+  for (int i = 0; i < 10; ++i)
+    nested = i % 2 ? "IIF(1 < 2, " + nested + ", 0)" : "CASE WHEN 1 < 2 THEN " + nested + " ELSE 0 END";
+  success(*compile(ss, "SELECT " + nested));
+  CHECK(has(*compile(ss, "SELECT IIF(2 < 3, " + nested + ", 0)"), DiagnosticCode::ResourceLimit));
+}
+void tableCommentAndHintRoundTrips() {
+  const auto roundTrip = [](Dialect dialect, const std::string &input) {
+    auto c = compile(dialect, input);
+    success(*c);
+    const auto written = generateSql(c->model, dialect);
+    CHECK(written.ok());
+    auto parsed = compile(dialect, written.sql);
+    success(*parsed);
+    auto layout = formatSql(dialect, input);
+    CHECK(layout.ok() && layout.syntaxSupported);
+    success(*compile(dialect, layout.sql));
+    return parsed;
+  };
+  const auto comparison = roundTrip(Dialect::H2, "SELECT NULL IS DISTINCT FROM 3, 4 IS NOT DISTINCT FROM NULL, NULL IS UNKNOWN");
+  CHECK(projection(*comparison).kind == ExprKind::Binary);
+  CHECK(projection(*comparison, 1).value == "IS NOT DISTINCT FROM");
+  CHECK(projection(*comparison, 2).kind == ExprKind::TruthTest);
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto &type = comparison->model.types.get(projection(*comparison, i).sqlType);
+    CHECK(type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull);
+  }
+  const auto implicit = roundTrip(Dialect::Oracle, "SELECT c.ROWID, ROWNUM FROM crates c");
+  CHECK(projection(*implicit).value == "ORACLE_ROWID");
+  CHECK(projection(*implicit, 1).value == "ORACLE_ROWNUM");
+  CHECK(!generateSql(implicit->model, Dialect::PostgreSQL).ok());
+  const auto national = roundTrip(Dialect::Oracle, "SELECT NQ'[don't; split 你好]', n'甲''乙' FROM dual");
+  CHECK(projection(*national).unicodeString && projection(*national).value == "don't; split 你好");
+  CHECK(projection(*national, 1).unicodeString && projection(*national, 1).value == "甲'乙");
+  const auto invalid = compile(Dialect::SQLServer, "SELECT 1 OPTION (MAXRECURSION 32768)");
+  CHECK(!invalid->syntaxValid && !invalid->diagnostics.empty());
+  CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "32768");
+  const auto table = roundTrip(Dialect::MySQL, "ALTER TABLE parcel ADD COLUMN code INT, COMMENT='owner''s; log'");
+  CHECK(table->model.front().ddl->tableComment == "owner's; log");
+  NameResolutionContext names{"app", "app", Dialect::MySQL};
+  ScriptContext context(Dialect::MySQL, nullptr, names);
+  for (const auto &sql : {"CREATE TABLE parcel(id INT) COMMENT='draft'", "ALTER TABLE parcel COMMENT='final'"}) {
+    auto ddl = compile(Dialect::MySQL, sql, {}, &context, names);
+    success(*ddl);
+    CHECK(!context.observe(ddl->model, ddl->model.roots.front()));
+  }
+  auto current = context.findTable(names, {"parcel"});
+  CHECK(current && current->comment == "final" && current->columns.size() == 1);
+  const auto add = roundTrip(Dialect::SQLServer, "ALTER TABLE dbo.parcel ADD units INT, fee DECIMAL(9,2)");
+  CHECK(add->model.front().ddl->actions.size() == 2);
+  const auto hinted = roundTrip(Dialect::SQLServer,
+      "SELECT id FROM dbo.parcel OPTION (MAXDOP 2, RECOMPILE, USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))");
+  const auto &hints = hinted->model.front().sqlServerQueryHints;
+  CHECK(hints.size() == 3 && hints[0].argument == 2);
+  CHECK(hints[1].kind == SqlServerQueryHintKind::Recompile);
+  CHECK(hints[2].names.size() == 1 && hints[2].names.front() == "DISABLE_OPTIMIZER_ROWGOAL");
+  CHECK(dumpAST(*hinted).find("sqlServerQueryHints") != std::string::npos);
+  CHECK(dumpModel(*hinted).find("MAXDOP") != std::string::npos);
+  const auto foreign = generateSql(hinted->model, Dialect::PostgreSQL);
+  CHECK(!foreign.ok() && foreign.sql.empty());
+}
 void redshiftSuperSessionSettings() {
   constexpr auto dialect = Dialect::PostgreSQL;
   LanguageOptions options;
@@ -12710,7 +12824,8 @@ void h2Explain() {
                           "EXPLAIN CREATE TABLE unwanted(id INT)"}) {
     CHECK(!compile(h2, sql)->syntaxValid);
   }
-  auto invalid = compile(h2, "EXPLAIN PLAN FOR SELECT unknown FROM readings", {}, &catalog, names);
+  success(*compile(h2, "EXPLAIN PLAN FOR SELECT unknown FROM readings", {}, &catalog, names));
+  auto invalid = compile(h2, "EXPLAIN PLAN FOR SELECT \"unknown\" FROM readings", {}, &catalog, names);
   CHECK(invalid->syntaxValid && has(*invalid, DiagnosticCode::UnknownColumn));
 }
 void h2KeyedMerge() {
@@ -14346,6 +14461,9 @@ void invisibleColumnOrdinals() {
 }
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
+      {"editor syntax details and alias ranges", structuredEditorErrors},
+      {"SQL Server IIF lowers to searched CASE", sqlServerConditionals},
+      {"table comments and query hint round trips", tableCommentAndHintRoundTrips},
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"Spark lateral views bind generated columns with scoped types", sparkGenerators},

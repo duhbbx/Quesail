@@ -1,0 +1,28 @@
+case null-safe-pair valid <<SQL
+SELECT 42 IS DISTINCT FROM NULL, NULL IS NOT DISTINCT FROM NULL;
+SQL
+
+case nested-conditions valid <<SQL
+SELECT CASE WHEN 1 IS NOT DISTINCT FROM 1 THEN 42 ELSE 0 END
+WHERE 1 + 1 IS DISTINCT FROM 3 AND NOT (NULL IS DISTINCT FROM NULL);
+SQL
+
+case truth-tests valid <<SQL
+SELECT TRUE IS TRUE, NULL IS FALSE, UNKNOWN IS UNKNOWN, FALSE IS NOT TRUE;
+SQL
+
+case incomplete-comparison syntax-error ExpectedToken <<SQL
+SELECT 1 IS DISTINCT FROM ;
+SQL
+
+case missing-from syntax-error ExpectedToken <<SQL
+SELECT 2 IS NOT DISTINCT NULL;
+SQL
+
+case duplicate-negation syntax-error ExpectedToken <<SQL
+SELECT 1 IS NOT NOT NULL;
+SQL
+
+case wrong-alias semantic-error UnknownColumn <<SQL
+SELECT t.id FROM tickets t WHERE wrong.id IS NOT DISTINCT FROM 3;
+SQL

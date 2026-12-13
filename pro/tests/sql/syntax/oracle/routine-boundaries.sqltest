@@ -1,0 +1,33 @@
+case quoted-delimiters valid <<SQL
+SELECT q'[don't; stop]' FROM dual;
+SQL
+
+case package-header valid <<SQL
+CREATE OR REPLACE PACKAGE ledger_api AS
+  PROCEDURE record_item(n IN NUMBER);
+  FUNCTION pending_count RETURN NUMBER;
+END ledger_api;
+SQL
+
+case package-body routine-valid <<SQL
+CREATE OR REPLACE PACKAGE BODY ledger_api AS
+  PROCEDURE record_item(n IN NUMBER) AS
+  BEGIN
+    INSERT INTO ledger_items (id,label) VALUES (n, q'[don't; stop]');
+  END record_item;
+  FUNCTION pending_count RETURN NUMBER AS
+    total NUMBER;
+  BEGIN
+    SELECT COUNT(*) INTO total FROM ledger_items;
+    RETURN total;
+  END pending_count;
+END ledger_api;
+SQL
+
+case national-alternative-quotes valid <<SQL
+SELECT NQ'[don't; split 你好]', nq'!a';b!', n'甲''乙' FROM dual;
+SQL
+
+case national-missing-end syntax-error LexicalError <<SQL
+SELECT NQ'[unclosed'; FROM dual;
+SQL

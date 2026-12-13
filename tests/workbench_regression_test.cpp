@@ -2,6 +2,7 @@
 #include "connection_controller.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
+#include "editor_diagnostics.hpp"
 #include "import_wizard_dialog.hpp"
 #include "quick_jump_dialog.hpp"
 #include "result_model.hpp"
@@ -55,6 +56,7 @@ private slots:
     void testCsvCommaQuoting();
     void testXlsxDecimalAndLeadingZeros();
     void testPostgresDateCastAndCteCompletion();
+    void testEditorSyntaxLocations();
     void testMigrationBigintPreservation();
     void testSprintACloudAuthSnowflakeAndProxy();
     void testSprintB1NavigationDisplayAndClone();
@@ -330,6 +332,26 @@ void WorkbenchRegressionTest::testXlsxDecimalAndLeadingZeros() {
     QCOMPARE(readRows[1][1].toString(), QStringLiteral("123456.78901234"));
     QCOMPARE(readRows[1][2].toString(), QStringLiteral("测试中文"));
     QVERIFY(!readRows[1][3].isValid() || readRows[1][3].isNull());
+}
+
+void WorkbenchRegressionTest::testEditorSyntaxLocations() {
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const QString sql = QStringLiteral("SELECT '快递😀' WHERE 1 = AND 2 = 3;\r\nSELECT 1 WHERE 2 =   \n");
+    const auto checked = checkEditorSql(sql, quesail::DatabaseKind::PostgreSQL, {}, {}, cancel);
+    QCOMPARE(checked.diagnostics.size(), 2);
+    const auto first = checked.diagnostics.front();
+    QCOMPARE(first.begin, int(sql.indexOf("AND")));
+    QCOMPARE(first.end, first.begin + 3);
+    QVERIFY(first.message.contains("AND") && first.message.contains("表达式"));
+    const auto last = checked.diagnostics.back();
+    QCOMPARE(last.begin, int(sql.lastIndexOf('=')));
+    QCOMPARE(last.end, last.begin + 1);
+    const QString unknown = QStringLiteral("SELECT \"未知.别名\".id FROM jobs j");
+    const auto result = checkEditorSql(unknown, quesail::DatabaseKind::PostgreSQL, {}, {}, cancel);
+    QCOMPARE(result.diagnostics.size(), 1);
+    const auto mark = result.diagnostics.front();
+    QCOMPARE(unknown.mid(mark.begin, mark.end - mark.begin), QStringLiteral("\"未知.别名\""));
+    QVERIFY(mark.error && mark.message.contains("作用域"));
 }
 
 void WorkbenchRegressionTest::testPostgresDateCastAndCteCompletion() {

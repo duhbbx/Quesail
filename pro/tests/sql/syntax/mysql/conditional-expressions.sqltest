@@ -1,0 +1,43 @@
+case conditional-null valid <<SQL
+SELECT IF(NULL, 10, 20), IFNULL(NULL, 42), IF(0, NULL, IF(1, 7, 8));
+SQL
+
+case conditional-column valid <<SQL
+SELECT IF(p.cost IS NULL, 0, p.cost), IFNULL(p.discount, 0) FROM products p;
+SQL
+
+case conditional-routine valid <<SQL
+CREATE FUNCTION sale_price(p_price INT, p_discount INT) RETURNS INT DETERMINISTIC
+BEGIN
+  IF p_price IS NULL THEN RETURN 0; END IF;
+  RETURN IF(p_price > 0, p_price - IFNULL(p_discount, 0), 0);
+END;
+SQL
+
+case if-missing-fallback semantic-error RoutineArgumentCount <<SQL
+SELECT IF(1, 2);
+SQL
+
+case ifnull-extra-fallback semantic-error RoutineArgumentCount <<SQL
+SELECT IFNULL(NULL, 0, 1);
+SQL
+
+case conditional-invalid-alias semantic-error UnknownColumn <<SQL
+SELECT IF(x.cost > 0, p.cost, 0) FROM products p;
+SQL
+
+case if-row-condition semantic-error InvalidQueryShape <<SQL
+SELECT IF((1, 2), 3, 4);
+SQL
+
+case if-row-result semantic-error InvalidQueryShape <<SQL
+SELECT IF(1, 2, (3, 4));
+SQL
+
+case ifnull-row-result semantic-error InvalidQueryShape <<SQL
+SELECT IFNULL((1, 2), 3);
+SQL
+
+case compared-rows valid <<SQL
+SELECT IF((1, 2) = (3, 4), 1, 0);
+SQL

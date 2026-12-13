@@ -1,3 +1,6 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "date_function.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "mysql_variables.hpp"
 #include "local_scope.hpp"
@@ -197,6 +200,11 @@ struct DepthGuard {
   ~DepthGuard() { --depth; }
 };
 } // namespace
+void Parser::checkCaseDepth() const {
+  if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None && caseDepth_ >= 10)
+    fail("SQL Server allows up to 10 nested CASE or IIF expressions", DiagnosticCode::ResourceLimit);
+}
+
 Parser::Parser(Compilation &c) : context_(c) {
   for (const auto &token : c.tokens)
     if (token.kind != TokenKind::Comment)
@@ -271,10 +279,21 @@ Token Parser::take() {
 }
 void Parser::expect(std::string_view value) {
   if (!eat(value))
-    fail("expected '" + std::string(value) + "'");
+    fail("expected '" + std::string(value) + "'", DiagnosticCode::ExpectedToken, std::string(value));
 }
-[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code) const {
-  context_.report(code, current().range, std::move(message));
+[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code, std::string expected) const {
+  const auto &token = current();
+  std::string found;
+  if (code == DiagnosticCode::ExpectedToken) {
+    if (token.kind == TokenKind::End) found = "<EOF>";
+    else if (token.kind == TokenKind::String) found = "<string>";
+    else if (token.kind == TokenKind::Number) found = "<number>";
+    else if (token.kind == TokenKind::Identifier) found = "<identifier>";
+    else if (token.kind == TokenKind::Symbol ||
+             (token.kind == TokenKind::Word && token.value.size() <= 48 && reserved(token.value)))
+      found = token.value;
+  }
+  context_.report(code, token.range, std::move(message), std::move(expected), std::move(found));
   throw ParseFailure{};
 }
 bool Parser::nameToken() const {
@@ -297,7 +316,7 @@ NamePart Parser::namePart(bool qualified) {
   if (!nameToken() && !qualifiedKeyword) {
     if (qualified && context_.dialect==Dialect::SQLServer && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
       fail("SQL Server implicit identity/rowguid column references require attribute binding",DiagnosticCode::UnsupportedSyntax);
-    fail("expected identifier (quote reserved names)");
+    fail("expected identifier (quote reserved names)", DiagnosticCode::ExpectedToken, "identifier");
   }
   auto token = take();
   context_.identifierRanges.push_back(token.range);
@@ -809,8 +828,15 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
         }
         const bool sqlite = context_.dialect == Dialect::SQLite;
-        const bool portableComparison = context_.dialect == Dialect::Firebird ||
+        const bool h2 = context_.dialect == Dialect::H2;
+        const bool portableComparison = h2 || context_.dialect == Dialect::Firebird ||
                                         context_.dialect == Dialect::Trino;
+        if (h2 && completionNameAhead()) {
+          auto &choices = nameCompletionProbe_->keywords;
+          choices = {"NULL", "TRUE", "FALSE", "UNKNOWN", "DISTINCT FROM"};
+          if (!negate) choices.insert(choices.end(), {"NOT NULL", "NOT TRUE", "NOT FALSE",
+                                                     "NOT UNKNOWN", "NOT DISTINCT FROM"});
+        }
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
         const bool distinctForm = (sqlite || portableComparison || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
@@ -838,7 +864,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             choices.insert(choices.end(), {"NOT NULL", "NOT TRUE", "NOT FALSE", "NOT UNKNOWN"});
           }
         }
-        if ((hsql || context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
+        if ((h2 || hsql || context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -1172,9 +1198,11 @@ bool Parser::typedLiteralAhead() const {
   auto word=[&](std::size_t at){return at<tokens_.size()?asciiUpper(tokens_[at].value):std::string{};};
   const auto base=word(cursor_);
   if (!ddlGrammar().postgres) {
-    if (base != "DATE" && base != "TIME" && base != "TIMESTAMP") return false;
+    const bool dm = context_.options.extension == SqlExtension::Dameng;
+    if (base != "DATE" && base != "TIME" && base != "TIMESTAMP" && !(dm && base == "DATETIME")) return false;
+    if (dm && tokens_[cursor_].kind == TokenKind::Identifier) return false;
     auto next = cursor_ + 1;
-    if ((ddlGrammar().h2 || context_.dialect == Dialect::Firebird) && base != "DATE" &&
+    if ((ddlGrammar().h2 || context_.dialect == Dialect::Firebird || dm) && base != "DATE" &&
         (word(next) == "WITH" || word(next) == "WITHOUT") &&
         word(next + 1) == "TIME" && word(next + 2) == "ZONE")
       next += 3;
@@ -1209,12 +1237,15 @@ bool Parser::typedLiteralAhead() const {
 ExprId Parser::typedLiteral() {
   const auto begin=current().range.begin;
   const auto base=asciiUpper(current().value);
-  if(ddlGrammar().sqlserver || ddlGrammar().sqlite || (ddlGrammar().oracle && base=="TIME"))
+  if (ddlGrammar().sqlserver || ddlGrammar().sqlite ||
+      (ddlGrammar().oracle && base == "TIME" && context_.options.extension != SqlExtension::Dameng))
     fail("typed temporal literal is unavailable in this dialect",DiagnosticCode::ExpectedToken);
   if (context_.dialect == Dialect::Firebird && (at("WITH", 1) || at("WITHOUT", 1))) {
     take();
     fail("Firebird temporal literals specify the zone inside the string. Use CAST for a type modifier");
   }
+  if (context_.options.extension == SqlExtension::Dameng && (at("WITH", 1) || at("WITHOUT", 1)))
+    fail("Dameng temporal literals specify the offset inside the string", DiagnosticCode::ExpectedToken);
   auto type=typeSpec(true);
   if(current().kind!=TokenKind::String)fail("typed literal requires a string value");
   if(type.arrayDimensions)fail("array typed literals require CAST or :: syntax",DiagnosticCode::ExpectedToken);
@@ -1482,8 +1513,11 @@ ExprId Parser::primary() {
   }
   if (context_.dialect == Dialect::H2 && h2RowFunctionAhead())
     fail("this H2 row function requires a FROM source");
-  if (eat("CASE"))
+  if (eat("CASE")) {
+    checkCaseDepth();
+    DepthGuard branch(caseDepth_);
     return caseExpression(token.range.begin);
+  }
   if (at("EXISTS") && at("(",1)) {
     take();
     expect("(");
@@ -1581,6 +1615,23 @@ ExprId Parser::primary() {
   }
   if (eat("NULL"))
     return node({ExprKind::Null, token.range, "", {}, {}});
+  if (context_.dialect == Dialect::H2 && eat("UNKNOWN")) {
+    // H2 exposes UNKNOWN as a typed boolean NULL. Preserve its type even if
+    // the target has no standalone UNKNOWN literal.
+    Expr null;
+    null.range = token.range;
+    const auto value = node(std::move(null));
+    BasicTypeSpec<QualifiedName> type;
+    type.origin = token.range;
+    type.name.push_back({context_.ast.intern("BOOLEAN"), false, token.range});
+    Expr result;
+    result.kind = ExprKind::Cast;
+    result.range = token.range;
+    result.name = type.name;
+    result.operands = {value};
+    result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    return node(std::move(result));
+  }
   if ((at("TRUE") || at("FALSE")) && context_.dialect!=Dialect::SQLServer) {
     if (context_.dialect == Dialect::Oracle &&
         context_.names.environment == SemanticEnvironment::Sql)
@@ -1676,10 +1727,11 @@ ExprId Parser::primary() {
       !nameToken() && functionNameToken() && at("(",1);
   const bool postgresSpecial=context_.dialect==Dialect::PostgreSQL && !redshiftNativeCall && nameToken() &&
       !functionNameToken() && at("(",1) && current().kind==TokenKind::Word;
-  const bool oracleMod = context_.dialect == Dialect::Oracle && at("MOD") && at("(", 1);
-  if (nameToken() || mysqlKeywordCall || postgresFunction || sqlServerKeywordFunction || oracleMod) {
+  const bool oracleKeywordCall = context_.dialect == Dialect::Oracle && at("(", 1) &&
+      (at("MOD") || (context_.options.extension == SqlExtension::Dameng && at("ISNULL")));
+  if (nameToken() || mysqlKeywordCall || postgresFunction || sqlServerKeywordFunction || oracleKeywordCall) {
     QualifiedName name;
-    if(sqlServerKeywordFunction || oracleMod) {
+    if(sqlServerKeywordFunction || oracleKeywordCall) {
       const auto part=take();context_.identifierRanges.push_back(part.range);
       name.push_back({context_.ast.intern(part.value),false,part.range});
     }
@@ -1781,8 +1833,46 @@ ExprId Parser::primary() {
       if (context_.dialect == Dialect::Oracle && name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "LISTAGG")
         return oracleListAgg(std::move(name), token.range.begin);
+      if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+          name.size() == 1 && !name.front().quoted && (at("*") || at("ALL") || at("DISTINCT")) &&
+          extremumName(asciiUpper(context_.ast.identifier(name.front().identifier))))
+        fail("GREATEST and LEAST require a list of scalar values");
       if (context_.dialect==Dialect::SQLServer && name.size()==1 && !name.front().quoted) {
         const auto function=asciiUpper(context_.ast.identifier(name.front().identifier));
+        if (extremumName(function) && context_.options.extension == SqlExtension::None) {
+          if (!context_.options.sqlServerAtLeast(16))
+            fail(function + " requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
+          if (at("DISTINCT") || at("ALL") || at("*"))
+            fail(function + " requires a list of scalar values");
+        }
+        if (function == "CHOOSE" && context_.options.extension == SqlExtension::None) {
+          if (!context_.options.sqlServerAtLeast(11))
+            fail("CHOOSE requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+          if (at("DISTINCT") || at("ALL") || at("*"))
+            fail("CHOOSE requires a scalar index and a list of values");
+        }
+        if (function == "IIF" && context_.options.extension == SqlExtension::None) {
+          if (!context_.options.sqlServerAtLeast(11))
+            fail("IIF requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+          checkCaseDepth();
+          DepthGuard branch(caseDepth_);
+          std::vector<ExprId> terms;
+          for (unsigned i = 0; i < 3; ++i) {
+            if (i) expect(",");
+            terms.push_back(expression());
+          }
+          expect(")");
+          // Retain the source spelling for the change report. A searched CASE
+          // already models the false branch for both FALSE and UNKNOWN.
+          Expr result;
+          result.kind = ExprKind::Case;
+          result.range = {token.range.begin, previous().range.end};
+          result.value = "searched";
+          result.name = std::move(name);
+          result.operands = std::move(terms);
+          result.explicitElse = true;
+          return node(std::move(result));
+        }
         if (function == "STRING_AGG") return sqlServerStringAgg(std::move(name), token.range.begin);
         if (function=="CONTAINS" || function=="FREETEXT")
           return sqlServerFullTextPredicate(std::move(name), token.range.begin);
@@ -1794,6 +1884,10 @@ ExprId Parser::primary() {
           fail("this SQL Server function requires a specialized grammar not implemented yet",DiagnosticCode::UnsupportedSyntax);
       }
       std::vector<ExprId> args;
+      if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None &&
+          name.size() == 1 && !name.front().quoted && (at("DISTINCT") || at("ALL")) &&
+          asciiUpper(context_.ast.identifier(name.front().identifier)) == "LNNVL")
+        fail("LNNVL expects a condition without an aggregate quantifier");
       const bool distinct = eat("DISTINCT") || (dmlGrammar().mysql && eat("DISTINCTROW"));
       if (distinct && at("ALL")) {
         if (name.size()!=1 || name.front().quoted ||
@@ -1808,6 +1902,13 @@ ExprId Parser::primary() {
         fail("function quantifier cannot combine DISTINCT and ALL");
       const auto nativeName=name.size()==1 && !name.front().quoted?
           asciiUpper(context_.ast.identifier(name.front().identifier)):std::string{};
+      if (context_.dialect == Dialect::Oracle && (distinct || all || at("*"))) {
+        const DialectProfile profile{context_.dialect, context_.options.extension};
+        if ((profile.extension == SqlExtension::None || profile.extension == SqlExtension::Dameng) &&
+            (extremumName(profile, nativeName) || oracleNullFunctionName(profile, nativeName)))
+          fail(nativeName + " requires positional scalar arguments");
+      }
+      const auto firstArgumentToken = cursor_;
       const bool nativeWindow=dmlGrammar().mysql &&
           (nativeName=="NTILE" || nativeName=="NTH_VALUE" || nativeName=="LAG" || nativeName=="LEAD");
       if (nativeWindow && (distinct || all)) fail("this window function has no aggregate quantifier production");
@@ -1911,8 +2012,71 @@ ExprId Parser::primary() {
         expect(")");
         if (!namedArguments.empty() && context_.dialect == Dialect::Oracle &&
             name.size() == 1 && !name.front().quoted &&
-            builtinOperator(context_.dialect, {nativeName}, {false}, args.size()))
+            builtinOperator({context_.dialect, context_.options.extension}, {nativeName}, {false}, args.size()))
           fail("Oracle SQL built-in functions use positional arguments");
+      }
+      if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+          (nativeName == "NULLIF" || nativeName == "COALESCE" || extremumName(nativeName))) {
+        // These are expression productions in PostgreSQL. A qualified or
+        // quoted identifier instead denotes an ordinary routine.
+        if (distinct || all || aggregateOrder)
+          fail("PostgreSQL " + nativeName + " does not accept aggregate modifiers");
+        for (const auto id : args) {
+          auto &argument = context_.ast.mutableExpression(id);
+          if ((argument.kind == ExprKind::Star && argument.name.size() < 2) ||
+              argument.kind == ExprKind::NamedArgument)
+            fail("PostgreSQL " + nativeName + " requires positional expressions");
+          // A qualified wildcard here denotes the composite row itself,
+          // not an expanded projection or COUNT(*).
+          if (argument.kind == ExprKind::Star) argument.value = "POSTGRES_WHOLE_ROW";
+        }
+        if (args.empty() || (nativeName == "NULLIF" && args.size() != 2))
+          fail("invalid PostgreSQL " + nativeName + " argument count");
+      }
+      if (const auto date = dateFunctionSyntax({context_.dialect, context_.options.extension}, nativeName)) {
+        if (date->sqlServerSince && !context_.options.sqlServerAtLeast(date->sqlServerSince)) {
+          context_.report(DiagnosticCode::UnsupportedVersion, name.front().range,
+                          nativeName + " requires SQL Server major version " + std::to_string(date->sqlServerSince));
+          throw ParseFailure{};
+        }
+        if (args.size() < date->minArgs || args.size() > date->maxArgs) {
+          context_.report(DiagnosticCode::ExpectedToken, name.front().range,
+                          nativeName + (date->minArgs != date->maxArgs ? " expects two or three arguments" :
+                                        date->maxArgs == 2 ? " expects two arguments" : " expects three arguments"));
+          throw ParseFailure{};
+        }
+        if (distinct || all || aggregateOrder) fail(nativeName + " requires positional scalar arguments");
+        for (const auto arg : args) {
+          const auto kind = context_.ast.expression(arg).kind;
+          if (kind == ExprKind::NamedArgument || kind == ExprKind::Star)
+            fail(nativeName + " requires positional scalar arguments");
+          requireScalar(arg);
+        }
+        // DM8 DATE_PART(date, 'unit') is date-first. Decide by the
+        // second operand before reclassifying a possible column named DD.
+        if (date->units == DateFunctionSyntax::Units::Dameng && nativeName == "DATE_PART" &&
+            context_.ast.expression(args.back()).kind == ExprKind::String) {
+          auto &unit = context_.ast.mutableExpression(args.back());
+          const auto spelling = asciiUpper(unit.value);
+          if (!date->acceptsPart(nativeName, spelling)) {
+            context_.report(DiagnosticCode::ExpectedToken, unit.range,
+                            "DATE_PART requires a quoted DM8 date part as its second argument", "date part");
+            throw ParseFailure{};
+          }
+          unit = Expr{ExprKind::DatePart, unit.range, spelling, {}, {}};
+        } else if (date->usesPart(args.size())) {
+          auto &unit = context_.ast.mutableExpression(args.front());
+          const auto &first = tokens_[firstArgumentToken];
+          const auto spelling = asciiUpper(first.value);
+          if (first.kind != TokenKind::Word || unit.kind != ExprKind::Name ||
+              first.range.end != unit.range.end || !date->acceptsPart(nativeName, spelling)) {
+            context_.report(DiagnosticCode::ExpectedToken, unit.range,
+                            nativeName + " requires a supported " + std::string(date->label()) +
+                            " date part as its first argument", "date part");
+            throw ParseFailure{};
+          }
+          unit = Expr{ExprKind::DatePart, first.range, spelling, {}, {}};
+        }
       }
       if (sqlServerKeywordFunction &&
           ((nativeName=="COALESCE" && args.size()<2) || (nativeName=="NULLIF" && args.size()!=2)))
@@ -1927,7 +2091,8 @@ ExprId Parser::primary() {
           (nativeName == "OBJECT_CONSTRUCT" || nativeName == "OBJECT_CONSTRUCT_KEEP_NULL");
       for (auto arg : args)
         if (const auto &argument = context_.ast.expression(arg);
-            argument.kind == ExprKind::Star && !(postgresReturning_ && !argument.name.empty()) &&
+            argument.kind == ExprKind::Star && argument.value != "POSTGRES_WHOLE_ROW" &&
+            !(postgresReturning_ && !argument.name.empty()) &&
             (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor)))
           fail("only a bare sole wildcard argument is supported",
                DiagnosticCode::UnsupportedSyntax);
@@ -2023,10 +2188,10 @@ ExprId Parser::primary() {
     fail("PostgreSQL quoted identifiers require double quotes");
   if (current().kind == TokenKind::End || at(";") || at(")") || at(",") ||
       at("FROM") || at("WHERE") || at("THEN") || at("ELSE") || at("END") ||
-      at("GROUP") || at("HAVING") || at("ORDER") || at("ESCAPE") ||
+      at("AND") || at("OR") || at("GROUP") || at("HAVING") || at("ORDER") || at("ESCAPE") ||
       (context_.dialect==Dialect::SQLite && at("GLOB")) ||
       (dmlGrammar().mysql && (at("XOR") || at("REGEXP") || at("RLIKE"))))
-    fail("expected expression");
+    fail("expected expression", DiagnosticCode::ExpectedToken, "expression");
   if (context_.dialect==Dialect::PostgreSQL && current().kind==TokenKind::Word &&
       (postgresKeywordClass(asciiUpper(current().value))==PostgreSqlKeywordClass::Reserved ||
        postgresKeywordClass(asciiUpper(current().value))==PostgreSqlKeywordClass::TypeFunction))
@@ -2755,6 +2920,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   }
   if (!compound)
     resolveWindows(s);
+  if (!embedded && !nested && !setOperand) sqlServerQueryHints(s);
   s.range.end = previous().range.end;
   if (!embedded)
     endStatement(nested);

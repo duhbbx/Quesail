@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include <algorithm>
 #include <iostream>
@@ -257,6 +258,28 @@ void calcitePivotIsBoundedAndRejectsUnverifiedComparisons() {
                             "SELECT p.* FROM src PIVOT (COUNT(*) FOR k IN ('A' a)) p",options);
   check(text->ok() && !interpret(text->model).ok(),"unverified text-collation comparison was executed locally");
 }
+void nullIfBindingMatrix() {
+  const LocalValue null;
+  const auto verify = [&](const std::string &type, const std::vector<LocalValue> &values) {
+    const auto term = "NULLIF($1::" + type + ", $2::" + type + ")";
+    const auto parsed = compile(Dialect::PostgreSQL, "SELECT " + term + ", " + term + " IS NULL");
+    check(parsed->ok(), "invalid typed NULLIF binding fixture");
+    const auto prepared = prepareLocalQuery(parsed->model);
+    check(prepared.ok(), "NULLIF local preparation failed for " + type);
+    for (const auto &left : values) for (const auto &right : values) {
+      // UNKNOWN equality keeps the first operand, including a null first operand.
+      const auto expected = left != null && right != null && left == right ? null : left;
+      const auto actual = executeLocalQuery(*prepared.query, {left, right});
+      check(actual.ok() && actual.rows == std::vector<LocalRow>{{expected, expected == null}},
+            "NULLIF failed with repeated " + type + " bindings: " + dumpInterpretation(actual));
+    }
+  };
+  verify("bigint", {null, std::numeric_limits<std::int64_t>::min(), std::int64_t{-1}, std::int64_t{0},
+                    std::int64_t{1}, std::numeric_limits<std::int64_t>::max()});
+  verify("numeric", {null, *LocalNumeric::parse("-2.30"), LocalNumeric(0), *LocalNumeric::parse("1.00"),
+                     LocalNumeric(1), *LocalNumeric::parse("0.000000000000000000000000001")});
+}
+
 void preparedBindings() {
   constexpr auto pg=Dialect::PostgreSQL;
   const auto model=compile(pg,
@@ -662,6 +685,7 @@ int main() {
     calciteUnpivotRows();
     calcitePivotIsBoundedAndRejectsUnverifiedComparisons();
     federatedScans();
+    nullIfBindingMatrix();
     preparedBindings();
     localExchangeDropsOnlyProvedConstantKeys();
     constexpr auto pg = Dialect::PostgreSQL, sqlite = Dialect::SQLite;
@@ -847,6 +871,198 @@ int main() {
           {{number(1),number(2)},{number(2),number(3)}});
     equal(pg,"SELECT t.n,(SELECT (SELECT t.n+10)) FROM (VALUES (1),(2)) t(n) ORDER BY t.n;",
           {{number(1),number(11)},{number(2),number(12)}});
+    equal(pg, "SELECT COALESCE(NULL, 5, 1 / 0), COALESCE(NULL, FALSE, TRUE), "
+              "COALESCE(0, 99), COALESCE(NULL::INTEGER, NULL), COALESCE(NULL, COALESCE(NULL, 3)) + 2",
+          {{number(5), false, number(0), null, number(5)}});
+    equal(pg, "SELECT COALESCE(v, 6) FROM (VALUES (NULL), (2)) t(v) ORDER BY 1", {{number(2)}, {number(6)}});
+    equal(pg, "SELECT COALESCE(NULL, 1, 2.5), COALESCE(NULL, 2.5, 1)",
+          {{LocalNumeric(1), *LocalNumeric::parse("2.5")}});
+    check(!run(pg, "SELECT COALESCE(NULL::INTEGER, 1 / 0)").ok(),
+          "COALESCE skipped an error in the selected branch");
+    equal(pg, "SELECT NULLIF(NULL, 3), NULLIF(1, NULL), NULLIF(2, 2), NULLIF(TRUE, FALSE), "
+              "NULLIF(FALSE, FALSE), NULLIF(2, 2.00), NULLIF(1, 2.5), NULLIF(1.50, 2), "
+              "COALESCE(NULLIF(0, 0), 9), NULLIF(2::smallint, 2147483648)",
+          {{null, number(1), null, true, null, null, LocalNumeric(1), *LocalNumeric::parse("1.50"), number(9), number(2)}});
+    equal(pg, "SELECT k, 12 / NULLIF(k, 0) FROM (VALUES (0), (2), (3)) AS a(k) ORDER BY k",
+          {{number(0), null}, {number(2), number(6)}, {number(3), number(4)}});
+    check(!run(pg, "SELECT NULLIF(NULL::int, 1/0)").ok(), "NULLIF skipped evaluation of its right operand");
+    check(!run(pg, "SELECT NULLIF('A','a')").ok(), "NULLIF guessed a text collation");
+    const auto bound = compile(pg, "SELECT NULLIF($1, 3), NULLIF(FALSE, $2)");
+    const auto preparedNullIf = prepareLocalQuery(bound->model);
+    check(preparedNullIf.ok(), "failed to prepare NULLIF parameters");
+    const auto matching = executeLocalQuery(*preparedNullIf.query, {number(3), false});
+    const auto distinct = executeLocalQuery(*preparedNullIf.query, {number(7), true});
+    check(matching.ok() && matching.rows == std::vector<LocalRow>{{null, null}} &&
+          distinct.ok() && distinct.rows == std::vector<LocalRow>{{number(7), false}},
+          "NULLIF did not resolve its parameter domains");
+    NameResolutionContext customEquality{"", "public", pg};
+    customEquality.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_ops"}, {"pg_catalog"}});
+    const auto customNullIf = compile(pg, "SELECT NULLIF(1, 2)", {}, nullptr, customEquality);
+    check(customNullIf->ok() && !interpret(customNullIf->model).ok(), "local NULLIF assumed built-in equality");
+    // Independent first-match oracle, including duplicate searches, signed
+    // values, a NULL selector, and both explicit and implicit defaults.
+    const std::string keys[]{"NULL", "0", "1", "-1"};
+    for (const auto &key : keys) for (const auto &a : keys) for (const auto &b : keys) {
+      for (bool fallback : {false, true}) {
+        const auto sql = "SELECT DECODE(" + key + ", " + a + ", 10, " + b +
+                         ", 20" + (fallback ? ", 30)" : ")");
+        const int expected = key == a ? 10 : key == b ? 20 : fallback ? 30 : 0;
+        const auto decoded = convertSql(Dialect::Oracle, pg, sql + " FROM SYS.DUAL");
+        check(decoded.ok(), "failed Oracle DECODE conversion " + sql);
+        equal(pg, decoded.sql, {{expected ? LocalValue{LocalNumeric(expected)} : null}});
+        if (key == "NULL" || a == "NULL" || b == "NULL") continue;
+        ConversionOptions options;
+        options.language.extension = SqlExtension::Dameng;
+        const auto dm = convertSql(Dialect::Oracle, pg, sql, options);
+        check(dm.ok(), "failed DM DECODE conversion " + sql);
+        equal(pg, dm.sql, {{expected ? number(expected) : null}});
+      }
+    }
+    for (const auto &[condition, expected] : std::vector<std::pair<std::string, bool>>{
+             {"1 = 1", false}, {"1 = 2", true}, {"NULL = 1", true}, {"NULL = NULL", true},
+             {"1 < NULL", true}, {"-2 < -1", false}, {"1 IS NULL", true}, {"NULL IS NOT NULL", true},
+             {"1.20 = 1.2", false}, {"-0.01 < 0", false}, {"0.01 > NULL", true},
+             {"1.25 IN (1.5,NULL)", true}, {"0.000000000000000000000000001 = 0", true},
+             {"NOT (1 = NULL)", true}, {"NOT (1 = 2)", false}, {"1 IN (NULL,1)", false},
+             {"3 IN (1,NULL)", true}, {"1 NOT IN (2,3)", false}, {"1 NOT IN (2,NULL)", true}}) {
+      const auto sql = "SELECT CASE WHEN LNNVL(" + condition + ") THEN 1 ELSE 0 END FROM SYS.DUAL";
+      const auto converted = convertSql(Dialect::Oracle, pg, sql);
+      check(converted.ok(), "failed LNNVL conversion " + sql);
+      equal(pg, converted.sql, {{number(expected ? 1 : 0)}});
+    }
+    // Include exact decimals close enough to round to the next ordinal
+    // in a binary float. NULL and out-of-list selectors never match.
+    for (const auto &[selector, ordinal] : std::vector<std::pair<std::string, int>>{
+             {"NULL",0}, {"-2",0}, {"-0.8",0}, {"0",0}, {"0.99",0}, {"1",1}, {"1.99",1},
+             {"1.999999999999999999999999999999",1}, {"2",2}, {"2.9",2}, {"3",3}, {"4",0}, {"2147483647",0}}) {
+      for (int mask = 0; mask < 7; ++mask) {
+        std::string source = "SELECT CHOOSE(" + selector;
+        LocalValue expected = null;
+        for (int j = 1; j <= 3; ++j) {
+          const bool missing = mask & (1 << (j-1));
+          source += missing ? ", NULL" : ", " + std::to_string(j * -10);
+          if (ordinal == j && !missing) expected = number(j * -10);
+        }
+        const auto mapped = convertSql(Dialect::SQLServer, pg, source + ")");
+        check(mapped.ok(), "failed CHOOSE conversion " + source);
+        equal(pg, mapped.sql, {{expected}});
+      }
+    }
+    equal(pg, "SELECT GREATEST(1,NULL,2),LEAST(TRUE,FALSE,NULL),GREATEST(1.00,2),LEAST(NULL,NULL)",
+          {{number(2),false,LocalNumeric(2),null}});
+    check(!run(pg,"SELECT GREATEST(1,1/0)").ok(), "GREATEST skipped an argument error");
+    check(!run(pg,"SELECT LEAST('a','A')").ok(), "LEAST assumed a collation");
+    const auto customMax = compile(pg, "SELECT GREATEST(1, 2)", {}, nullptr, customEquality);
+    check(customMax->ok() && !interpret(customMax->model).ok(), "GREATEST assumed native ordering");
+    for (const auto &x : keys) for (const auto &y : keys) for (const auto &z : keys) {
+      int lo = 2, hi = -2;
+      bool missing = false;
+      for (const auto &v : {x, y, z}) {
+        if (v == "NULL") { missing = true; continue; }
+        lo = std::min(lo, std::stoi(v));
+        hi = std::max(hi, std::stoi(v));
+      }
+      if (lo > hi) continue;
+      const auto args = "(" + x + "," + y + "," + z + ")";
+      const auto statement = "SELECT GREATEST" + args + ", LEAST" + args;
+      for (auto from : {Dialect::SQLServer, Dialect::MySQL}) {
+        const auto mapped = convertSql(from, pg, statement);
+        check(mapped.ok(), "failed extrema conversion " + statement);
+        const bool propagate = from == Dialect::MySQL && missing;
+        equal(pg, mapped.sql, {{propagate ? null : number(hi), propagate ? null : number(lo)}});
+      }
+    }
+    // Check all combinations independently of the conversion rules. NULLIF
+    // selects NULL on equality, COALESCE must then return the first fallback.
+    for (const auto &x : keys) for (const auto &y : keys) for (const auto &z : keys) {
+      if (x == "NULL") continue;
+      const auto expr = "NULLIF(" + x + "," + y + ")";
+      const auto source = "SELECT " + expr + ", COALESCE(" + expr + "," + z + ",99)";
+      const auto winner = x != y ? x : z == "NULL" ? "99" : z;
+      for (bool dm : {false,true}) {
+        ConversionOptions options;
+        if (dm) options.language.extension = SqlExtension::Dameng;
+        const auto mapped = convertSql(Dialect::Oracle, pg, source + (dm ? "" : " FROM SYS.DUAL"), options);
+        check(mapped.ok(), "failed numeric null-function transfer " + source);
+        const auto value = [&](const std::string &v) -> LocalValue {
+          return dm ? number(std::stoi(v)) : LocalValue{LocalNumeric(std::stoi(v))};
+        };
+        equal(pg, mapped.sql, {{x == y ? null : value(x), value(winner)}});
+      }
+    }
+    const auto exactNulls = convertSql(Dialect::Oracle, pg,
+        "SELECT COALESCE(NULLIF(1.25,1.250),2.5), NULLIF(1.50,1.51) FROM SYS.DUAL");
+    check(exactNulls.ok(), "failed exact Oracle decimal null-function transfer");
+    equal(pg, exactNulls.sql, {{*LocalNumeric::parse("2.5"), *LocalNumeric::parse("1.50")}});
+    // Oracle NUMBER and DM integer extrema have different target domains.
+    // Exhaust all signed triples and Oracle NULLs after a numeric first term.
+    for (const auto &x : keys) for (const auto &y : keys) for (const auto &z : keys) {
+      if (x == "NULL") continue;
+      const auto args = "(" + x + "," + y + "," + z + ")";
+      const auto statement = "SELECT GREATEST" + args + ", LEAST" + args;
+      const auto mapped = convertSql(Dialect::Oracle, pg, statement + " FROM SYS.DUAL");
+      check(mapped.ok(), "failed Oracle extremum " + statement);
+      if (y == "NULL" || z == "NULL") {
+        equal(pg, mapped.sql, {{null, null}});
+        continue;
+      }
+      const int a = std::stoi(x), b = std::stoi(y), c = std::stoi(z);
+      const int hi = std::max({a,b,c}), lo = std::min({a,b,c});
+      equal(pg, mapped.sql, {{LocalNumeric(hi), LocalNumeric(lo)}});
+      ConversionOptions dm;
+      dm.language.extension = SqlExtension::Dameng;
+      const auto other = convertSql(Dialect::Oracle, pg, statement + ", GREAT(" + x + "," + y + ")", dm);
+      check(other.ok(), "failed DM extremum " + statement);
+      equal(pg, other.sql, {{number(hi), number(lo), number(std::max(a,b))}});
+    }
+    const auto oracleConditions = convertSql(Dialect::Oracle, pg,
+        "SELECT NVL(NULL, 5), NVL2(0, 6, 7), NVL2(NULL, 8, 9), NVL2(1, NULL, 1) FROM SYS.DUAL");
+    check(oracleConditions.ok(), oracleConditions.diagnostics.empty() ? "missing Oracle conversion" :
+          oracleConditions.diagnostics.front().message);
+    equal(pg, oracleConditions.sql, {{LocalNumeric(5), LocalNumeric(6), LocalNumeric(9), null}});
+    const auto mysqlConditions = convertSql(Dialect::MySQL, pg,
+        "SELECT IF(3 < 5, 1, 2), IF(0, 3, 4), IF(-1, 5, 6), IF(NULL, 7, 8), "
+        "IF(NULL <=> NULL, IFNULL(NULL, 9), 10), IFNULL(IF(1, NULL, 11), 12)");
+    check(mysqlConditions.ok(), mysqlConditions.diagnostics.empty() ? "missing MySQL conversion" :
+          mysqlConditions.diagnostics.front().message);
+    equal(pg, mysqlConditions.sql, {{number(1), number(4), number(5), number(8), number(9), number(12)}});
+    // MySQL permits 30 fractional digits. Verify the maximum survives
+    // generation and reparsing, then execute at the local engine's 27-digit limit.
+    const std::string tiny = "0." + std::string(29, '0') + "1";
+    const auto fullScale = convertSql(Dialect::MySQL, pg, "SELECT IF(" + tiny + ", NULL, 3.00)");
+    check(fullScale.ok() && fullScale.sql.find(tiny) != std::string::npos && compile(pg, fullScale.sql)->ok(),
+          "MySQL decimal predicate was rounded during conversion");
+    const auto decimalConditions = convertSql(Dialect::MySQL, pg,
+        "SELECT IF(-0.01, 2.50, 0.00), IFNULL(NULL, 0.50), IF(-0.00, 1, 2), "
+        "IF(0.000000000000000000000000001, NULL, 3.00), IF(NULL, 1.00, 4.00)");
+    check(decimalConditions.ok(), decimalConditions.diagnostics.empty() ? "missing numeric conditional" :
+          decimalConditions.diagnostics.front().message);
+    equal(pg, decimalConditions.sql,
+          {{*LocalNumeric::parse("2.50"), *LocalNumeric::parse("0.50"), number(2), null, LocalNumeric(4)}});
+    const std::string arms[] = {"0.00", "-0.00", "1.00", "-1.25", "7500.99", "NULL"};
+    for (const std::string test : {"NULL", "0", "0.00", "-0.00", "1", "-3.10", "0.000000000000000000000000001"}) {
+      const bool truth = test != "NULL" && test != "0" && test != "0.00" && test != "-0.00";
+      for (const auto &left : arms) for (const auto &right : arms) {
+        if (left == "NULL" && right == "NULL") continue; // no target numeric type
+        const auto source = "SELECT IF(" + test + ", " + left + ", " + right + ")";
+        const auto target = convertSql(Dialect::MySQL, pg, source);
+        check(target.ok(), "conversion failed for " + source);
+        const auto &expected = truth ? left : right;
+        LocalValue value;
+        if (expected != "NULL") value = *LocalNumeric::parse(expected);
+        equal(pg, target.sql, {{value}});
+      }
+    }
+    const auto tsqlDefaults = convertSql(Dialect::SQLServer, pg,
+        "SELECT ISNULL(NULL, 3), ISNULL(0, 9), ISNULL(NULL, NULL), ISNULL(CAST(NULL AS BIGINT), 4)");
+    check(tsqlDefaults.ok(), tsqlDefaults.diagnostics.empty() ? "missing ISNULL conversion" :
+          tsqlDefaults.diagnostics.front().message);
+    equal(pg, tsqlDefaults.sql, {{number(3), number(0), null, number(4)}});
+    const auto conditional = convertSql(Dialect::SQLServer, pg,
+        "SELECT IIF(1 < 2, 10, 20), IIF(1 > 2, 10, 20), IIF(NULL < 2, 10, 20)");
+    check(conditional.ok(), conditional.diagnostics.empty() ? "missing IIF conversion" : conditional.diagnostics.front().message);
+    equal(pg, conditional.sql, {{number(10), number(20), number(20)}});
     equal(pg, "SELECT CASE WHEN FALSE THEN 2147483647+1 WHEN NULL THEN 9 ELSE 7 END AS x, "
               "CASE NULL WHEN NULL THEN 1 ELSE 2 END AS y, CASE 2 WHEN 1 THEN 9 END AS z;",
           {{number(7), number(2), null}});

@@ -1,0 +1,19 @@
+case numeric-fallback valid <<SQL
+SELECT NVL(NULL, 5), NVL(1, 2.5), NVL2(NULL, 7, 9) FROM SYS.DUAL;
+SQL
+
+case character-fallback valid <<SQL
+SELECT NVL('A', 2), NVL2('', 'A', 3) FROM SYS.DUAL;
+SQL
+
+case nvl-missing-result semantic-error RoutineArgumentCount <<SQL
+SELECT NVL(1) FROM SYS.DUAL;
+SQL
+
+case nvl2-missing-alternative semantic-error RoutineArgumentCount <<SQL
+SELECT NVL2(NULL, 1) FROM SYS.DUAL;
+SQL
+
+case nvl-row-value semantic-error InvalidQueryShape <<SQL
+SELECT NVL((1,2),3) FROM SYS.DUAL;
+SQL

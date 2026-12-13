@@ -237,15 +237,17 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     } while (eat(","));
     expect(")");
   }
-  if ((base == "TIME" || base == "TIMESTAMP") &&
-      (at("WITH") || at("WITHOUT"))) {
+  const bool damengDateTime = context_.options.extension == SqlExtension::Dameng && base == "DATETIME" &&
+      type.name.size() == 1 && !type.name.front().quoted;
+  if ((base == "TIME" || base == "TIMESTAMP" || damengDateTime) && (at("WITH") || at("WITHOUT"))) {
     std::string modifier = asciiUpper(take().value);
     if (eat("LOCAL"))
       modifier += " LOCAL";
     expect("TIME");
     expect("ZONE");
     if((ddlGrammar().postgres && modifier.find("LOCAL")!=std::string::npos) ||
-       (ddlGrammar().oracle && (base=="TIME" || modifier=="WITHOUT")))
+       (ddlGrammar().oracle && (modifier.rfind("WITHOUT", 0) == 0 ||
+          (base == "TIME" && (context_.options.extension != SqlExtension::Dameng || modifier != "WITH")))))
       fail("time zone type modifier is invalid in this dialect");
     type.modifiers.push_back(modifier + " TIME ZONE");
     if (context_.dialect == Dialect::Trino && modifier != "WITH")
@@ -2337,18 +2339,24 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     sqlServerTableSwitch(d);
     return;
   }
-  if (sqlServerTableMaintenance && at("WITH") && (at("CHECK", 1) || at("NOCHECK", 1)) && at("ADD", 2)) {
-    take();
-    const bool validate = eat("CHECK");
-    if (!validate) expect("NOCHECK");
+  const bool guardedAdd = at("WITH") && (at("CHECK", 1) || at("NOCHECK", 1)) && at("ADD", 2);
+  if (sqlServerTableMaintenance && (guardedAdd || (at("ADD") && !at("COLUMN", 1)))) {
+    bool validate = false;
+    if (guardedAdd) {
+      take();
+      validate = eat("CHECK");
+      if (!validate) expect("NOCHECK");
+    }
     expect("ADD");
     do {
       syntaxNode();
       auto &added = d.actions.emplace_back();
       added.origin.begin = current().range.begin;
-      auto &mode = added.tableConstraintMode.emplace();
-      mode.enabled = true;
-      mode.validateExisting = validate;
+      if (guardedAdd) {
+        auto &mode = added.tableConstraintMode.emplace();
+        mode.enabled = true;
+        mode.validateExisting = validate;
+      }
       if (constraintStart()) {
         added.kind = AlterKind::AddConstraint;
         added.constraint = constraintSpec();
@@ -2393,6 +2401,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
     if (mysqlAlterDirective(d)) continue;
+    if (g.mysql && at("COMMENT")) {
+      if (d.tableComment) fail("duplicate ALTER TABLE comment");
+      mysqlEngineOrCommentOption(d);
+      continue;
+    }
     if (alterDialectTableOption(d)) {
       while (alterDialectTableOption(d)) {}
       continue;

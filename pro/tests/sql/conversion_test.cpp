@@ -352,7 +352,352 @@ void standardTrimConversion() {
   bad(pg, my, "SELECT TRIM(LEADING 'x' FROM 'xxaxy')");
 }
 void nativeNullSafeComparisons() {
+  for (const auto dialect : {Dialect::H2, Dialect::Trino, Dialect::Firebird}) {
+    const auto input = std::string("SELECT 1") + (dialect == Dialect::Firebird ? " FROM RDB$DATABASE" : "") +
+                       " WHERE 3 IS NOT DISTINCT FROM 3";
+    const auto converted = good(dialect, Dialect::MySQL, input);
+    require(converted.sql.find("RDB$DATABASE") == std::string::npos, "source system table leaked");
+    require(converted.sql.find("<=>") != std::string::npos, "missing NULL-safe operator");
+    const auto reversed = good(Dialect::MySQL, dialect, "SELECT 1 WHERE 3 <=> 4");
+    require(reversed.sql.find("IS NOT DISTINCT FROM") != std::string::npos, "missing standard predicate");
+    bad(dialect, Dialect::MySQL, "SELECT id FROM t WHERE id IS DISTINCT FROM 'x'");
+  }
+  bad(Dialect::Firebird, Dialect::MySQL, "SELECT RDB$DESCRIPTION FROM RDB$DATABASE");
+  const auto unknown = good(Dialect::H2, Dialect::PostgreSQL, "SELECT UNKNOWN");
+  require(unknown.sql.find("CAST(NULL AS BOOLEAN)") != std::string::npos, "lost typed boolean NULL");
+  bad(Dialect::H2, Dialect::PostgreSQL, "SELECT CAST('maybe' AS BOOLEAN)");
+  good(Dialect::H2, Dialect::PostgreSQL, "SELECT 1 WHERE NULL IS NOT DISTINCT FROM 42");
+  good(Dialect::PostgreSQL, Dialect::H2, "SELECT 1 WHERE TRUE IS NOT UNKNOWN");
+  bad(Dialect::H2, Dialect::SQLServer, "SELECT 1 WHERE TRUE IS UNKNOWN");
   constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
+  for (auto source : {my, Dialect::TiDB, Dialect::MariaDB, Dialect::OceanBase}) {
+    const auto result = good(source, pg, "SELECT IF(0, IFNULL(NULL, 2), IF(1 < 2, 3, 4))");
+    require(result.sql.find("CASE WHEN") != std::string::npos && result.sql.find("<> 0") != std::string::npos &&
+            result.sql.find("COALESCE") != std::string::npos &&
+            std::count_if(result.changes.begin(), result.changes.end(), [](const auto &change) {
+              return change.kind == ConversionChangeKind::ConditionalExpression;
+            }) == 3, "nested IF or IFNULL mapping lost a branch or source location");
+    bad(source, pg, "SELECT IF('123abc', 1, 0)");
+    bad(source, pg, "SELECT IF(1, 1, '2')");
+    bad(source, pg, "SELECT IFNULL(NULL, NULL)");
+    bad(source, pg, "SELECT IF(1, NULL, NULL)");
+    bad(source, pg, "SELECT IF(1, 1/0, 0)");
+    bad(source, pg, "SELECT IF(x, 1, 0) FROM t");
+  }
+  const auto pgNulls = good(pg, my, "SELECT NULLIF(1, 2), NULLIF(2, NULL), NULLIF(-1.50, 3.00)");
+  require(compile(my, pgNulls.sql)->ok(), "converted NULLIF did not reparse");
+  for (const auto *sql : {"SELECT NULLIF(1, 2.5)", "SELECT NULLIF(NULL, 2)", "SELECT NULLIF('a', 'A')",
+                          "SELECT NULLIF(1.2, 2.00)", "SELECT NULLIF(x, 2) FROM t", "SELECT NULLIF(ABS(3), 1)",
+                          "SELECT NULLIF(1 / 0, 1)", "SELECT \"nullif\"(1, 2)", "SELECT \"coalesce\"(1, 2)"})
+    bad(pg, my, sql);
+  ConversionOptions shadowedEquality;
+  shadowedEquality.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+      std::vector<PgSearchPathEntry>{{"custom_ops"}, {"pg_catalog"}});
+  bad(pg, my, "SELECT NULLIF(1, 2)", shadowedEquality);
+  shadowedEquality.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+      std::vector<PgSearchPathEntry>{{"pg_catalog"}, {"custom_ops"}});
+  good(pg, my, "SELECT NULLIF(1, 2)", shadowedEquality);
+  const auto decimals = good(my, pg, "SELECT IF(-0.01, 2.50, 0.00), IFNULL(NULL, 0.50), IF(0.00, 1, 2)");
+  require(decimals.sql.find("2.50") != std::string::npos && decimals.sql.find("0.50") != std::string::npos &&
+          decimals.sql.find("COALESCE") != std::string::npos && compile(pg, decimals.sql)->ok(),
+          "fixed-point conditional lost precision or emitted invalid SQL");
+  for (const auto *sql : {"SELECT IF(1, 2.5, 2.50)", "SELECT IFNULL(1.3, 2)", "SELECT IF(1e2, 1, 2)",
+                          "SELECT IF(1, 2.0, 3e0)", "SELECT IF(1, _utf8mb4'a', _latin1'b')",
+                          "SELECT IFNULL(CAST('longer' AS CHAR(3)), 'abc')", "SELECT IF(1, IFNULL(NULL, 1.25), 2)",
+                          "SELECT IF(0.0000000000000000000000000000001, 1, 2)"})
+    bad(my, pg, sql);
+  good(my, pg, "SELECT NULLIF(1, 2), NULLIF(1.25, 2), NULLIF(2.1, 1.05), COALESCE(NULL, 3.25, 1.50)");
+  for (const auto *sql : {"SELECT NULLIF(1, 1.25)", "SELECT NULLIF(NULL, 2)", "SELECT NULLIF('a', 'A')",
+                          "SELECT NULLIF(value_col, 1) FROM t", "SELECT COALESCE(NULL, NULL)",
+                          "SELECT COALESCE(1.2, 3.45)", "SELECT COALESCE(1, 2.00)",
+                          "SELECT CASE WHEN 1=1 THEN 2.1 ELSE 1.00 END",
+                          "SELECT CASE 1 WHEN 1 THEN NULL ELSE NULL END"})
+    bad(my, pg, sql);
+  bad(my, pg, "SELECT app.IFNULL(NULL, 2)");
+  bad(my, pg, "SELECT `IF`(1, 2, 3)");
+  {
+    const auto r = good(my, pg, "SELECT GREATEST(1, NULL), LEAST(1, 2)");
+    require(r.sql.find("CAST(NULL AS BIGINT)") != std::string::npos &&
+            r.sql.find("CAST(LEAST(1, 2) AS BIGINT)") != std::string::npos,
+            "MySQL extremum lost integer width or NULL propagation");
+    good(sql, pg, "SELECT GREATEST(-1, NULL, 2), LEAST(1)");
+    good(pg, sql, "SELECT LEAST(NULL, 5), GREATEST(4, -3)");
+    ConversionOptions old;
+    old.targetLanguage.emplace().sqlServerMajor = 15;
+    bad(pg, sql, "SELECT GREATEST(1,2)", old);
+    bad(sql, sql, "SELECT LEAST(1,2)", old);
+    std::string many = "SELECT GREATEST(1";
+    for (int i = 1; i < 254; ++i) many += ",1";
+    good(pg, sql, many + ")");
+    bad(pg, sql, many + ",1)");
+    ConversionOptions shadowed;
+    shadowed.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_ops"}, {"pg_catalog"}});
+    bad(pg, sql, "SELECT GREATEST(1,2)", shadowed);
+    for (auto from : {pg, sql}) {
+      const auto to = from == pg ? sql : pg;
+      for (const auto *decl : {"SMALLINT", "INTEGER", "BIGINT", "VARCHAR(4)"}) {
+        const auto type = std::make_shared<const SqlType>(catalogTypeFromText(from, decl).value());
+        MemoryCatalog catalog;
+        catalog.tables.push_back({"", "", "items", {{"idx", valueCategory(*type), type, true}}});
+        ConversionOptions bound;
+        bound.catalog = &catalog;
+        if (type->family == TypeFamily::Integer) {
+          const auto columns = good(from, to, "SELECT LEAST(idx,NULL),GREATEST(1,idx) FROM items", bound);
+          require(columns.sql.find("idx") != std::string::npos && columns.sql.find("NULL") != std::string::npos,
+                  "extremum dropped a nullable bound column");
+        } else bad(from, to, "SELECT LEAST(idx,NULL) FROM items", bound);
+      }
+    }
+    for (auto from : {my, sql}) {
+      bad(from, pg, "SELECT GREATEST(NULL, NULL)");
+      bad(from, pg, "SELECT LEAST('a','b')");
+      bad(from, pg, "SELECT GREATEST(1,1/0,NULL)");
+      bad(from, pg, "SELECT LEAST(missing,1) FROM t");
+    }
+    bad(sql, pg, "SELECT dbo.GREATEST(1,2)");
+    bad(sql, pg, "SELECT [LEAST](1,2)");
+    bad(pg, sql, R"(SELECT "greatest"(1,2))");
+    bad(pg, my, "SELECT GREATEST(1,NULL)");
+  }
+  const auto lnnvl = good(Dialect::Oracle, pg, "SELECT 1 FROM SYS.DUAL WHERE LNNVL(NULL = 1)");
+  require(lnnvl.sql.find("IS NOT TRUE") != std::string::npos && lnnvl.sql.find("LNNVL") == std::string::npos,
+          "LNNVL lost UNKNOWN during conversion");
+  for (const auto *sql : {"SELECT 1 FROM t WHERE LNNVL(t.code = 1)",
+                          "SELECT 1 FROM SYS.DUAL WHERE LNNVL('A' = 'a')",
+                          "SELECT 1 FROM SYS.DUAL WHERE LNNVL('' IS NULL)",
+                          "SELECT 1 FROM SYS.DUAL WHERE LNNVL(1 IN (1, 2/0))",
+                          "SELECT 1 FROM SYS.DUAL WHERE LNNVL(1 IN (SELECT id FROM t))"})
+    bad(Dialect::Oracle, pg, sql);
+  bad(Dialect::Oracle, my, "SELECT 1 FROM SYS.DUAL WHERE LNNVL(1 = 2)");
+  for (const auto *declaration : {"NUMBER(9,2)", "NUMBER(38)", "NUMBER", "NUMBER(8,-2)",
+                                  "VARCHAR2(10)", "BINARY_FLOAT"}) {
+    MemoryCatalog catalog;
+    const auto type = std::make_shared<SqlType>(catalogTypeFromText(Dialect::Oracle, declaration).value());
+    catalog.tables.push_back({"", "", "ITEMS", {{"QTY", valueCategory(*type), type, true}}});
+    ConversionOptions options;
+    options.catalog = &catalog;
+    const auto sql = "SELECT qty FROM items WHERE LNNVL(qty < 0.25)";
+    if (std::string(declaration) == "NUMBER(9,2)" || std::string(declaration) == "NUMBER(38)") {
+      good(Dialect::Oracle, pg, "SELECT COALESCE(NULLIF(qty, 0), 0.25) FROM items", options);
+      const auto mapped = good(Dialect::Oracle, pg, sql, options);
+      require(mapped.sql.find("IS NOT TRUE") != std::string::npos &&
+              mapped.sql.find("0.25") != std::string::npos, "LNNVL dropped a decimal operand");
+    } else bad(Dialect::Oracle, pg, sql, options);
+  }
+  bad(Dialect::Oracle, pg, "SELECT 1 FROM SYS.DUAL WHERE LNNVL(123456789012345678901234567890123456789 = 1)");
+  const auto decoded = good(Dialect::Oracle, pg,
+      "SELECT DECODE(NULL, 1, 2, NULL, -3), DECODE(-2, -2, 8, -2, NULL, 0) FROM SYS.DUAL");
+  require(decoded.sql.find("NULL IS NULL") != std::string::npos &&
+          decoded.sql.find("ELSE NULL") != std::string::npos &&
+          decoded.sql.find("AS NUMERIC") != std::string::npos &&
+          decoded.sql.find("DECODE") == std::string::npos, "DECODE lost first-match, null or type semantics");
+  for (const char *sql : {"SELECT DECODE(1, 1, NULL, 2) FROM SYS.DUAL",
+                          "SELECT DECODE(1, '1', 3, 4) FROM SYS.DUAL",
+                          "SELECT DECODE(v, 1, 2, 3) FROM vals",
+                          "SELECT DECODE(1, 1, 2, 1 / 0) FROM SYS.DUAL",
+                          "SELECT DECODE(1, 1, 2, 2147483648) FROM SYS.DUAL",
+                          "SELECT app.DECODE(1, 1, 2) FROM SYS.DUAL"})
+    bad(Dialect::Oracle, pg, sql);
+  const auto nullFunctions = good(Dialect::Oracle, pg, "SELECT NVL(NULL, 7), NVL2(3, 8, 9) FROM SYS.DUAL");
+  require(nullFunctions.sql.find("COALESCE") != std::string::npos &&
+          nullFunctions.sql.find("IS NOT NULL") != std::string::npos &&
+          nullFunctions.sql.find("NUMERIC") != std::string::npos &&
+          nullFunctions.sql.find("DUAL") == std::string::npos, "Oracle numeric fallback lost type or singleton semantics");
+  for (auto statement : {"SELECT NVL(NULL, NULL) FROM SYS.DUAL", "SELECT NVL(1, 2 / 0) FROM SYS.DUAL",
+                         "SELECT NVL2(1, NULL, NULL) FROM SYS.DUAL", "SELECT NVL('', 3) FROM SYS.DUAL",
+                         "SELECT NVL2('text', 1, 0) FROM SYS.DUAL", "SELECT app.NVL(1, 2) FROM SYS.DUAL"})
+    bad(Dialect::Oracle, pg, statement);
+  ConversionOptions dmNulls;
+  dmNulls.language.extension = SqlExtension::Dameng;
+  for (const auto *sql : {"SELECT DATEADD(MONTH,1,d) FROM events", "SELECT DATEDIFF(WEEK,a,b) FROM events",
+                          "SELECT DATEPART(DW,d) FROM events", "SELECT BIGDATEDIFF(US,a,b) FROM events",
+                          "SELECT DATE_PART(WW,d) FROM events", "SELECT DATEDIFF(a,b) FROM events"}) {
+    bad(Dialect::Oracle, pg, sql, dmNulls);
+    bad(Dialect::Oracle, Dialect::SQLServer, sql, dmNulls);
+  }
+  {
+    const auto mapped = good(Dialect::Oracle, pg, "SELECT GREATEST(5,3), LEAST(1,NULL) FROM SYS.DUAL");
+    require(mapped.sql.find("CAST(GREATEST(5, 3) AS NUMERIC)") != std::string::npos &&
+            mapped.sql.find("CAST(NULL AS NUMERIC)") != std::string::npos, "Oracle extrema lost the NUMBER domain");
+    const auto dm = good(Dialect::Oracle, pg, "SELECT GREAT(1,2), GREATEST(1,2,3), LEAST(5)", dmNulls);
+    require(dm.sql.find("GREATEST(1, 2)") != std::string::npos && dm.sql.find("NUMERIC") == std::string::npos &&
+            std::any_of(dm.changes.begin(), dm.changes.end(), [](const auto &entry) {
+              return entry.before == "GREAT" && entry.after == "GREATEST";
+            }), "DM GREAT was not explicitly mapped");
+    for (const auto *expr : {"LEAST(NULL,1)", "GREATEST(NULL,NULL)", "GREATEST(1,'2')", "LEAST(1,2.0)",
+                             "LEAST(1,1/0,NULL)", "LEAST('',1)", "app.greatest(1,2)", R"("LEAST"(1,2))",
+                             "GREATEST(1,2147483648)"}) {
+      bad(Dialect::Oracle, pg, std::string("SELECT ") + expr + " FROM SYS.DUAL");
+      bad(Dialect::Oracle, pg, std::string("SELECT ") + expr, dmNulls);
+    }
+    bad(Dialect::Oracle, pg, "SELECT GREAT(1,2) FROM SYS.DUAL");
+    bad(Dialect::Oracle, pg, "SELECT GREAT(1,NULL)", dmNulls);
+    bad(Dialect::Oracle, pg, "SELECT GREATEST(1,NULL)", dmNulls);
+  }
+  {
+    constexpr auto ora = Dialect::Oracle;
+    const auto nested = good(ora, pg,
+        "SELECT COALESCE(NULLIF(1,1),-2.25), NULLIF(COALESCE(NULL,4),3) FROM SYS.DUAL");
+    require(nested.sql.find("CAST(COALESCE(CAST(NULLIF") != std::string::npos &&
+            nested.sql.find("CAST(NULLIF(CAST(COALESCE") != std::string::npos &&
+            std::count_if(nested.changes.begin(), nested.changes.end(), [](const auto &entry) {
+              return entry.kind == ConversionChangeKind::Type && entry.after == "NUMERIC";
+            }) == 4, "nested Oracle null functions lost a NUMBER boundary");
+    good(ora, pg, "SELECT COALESCE(COUNT(*),0) FROM items");
+    good(ora, pg, "SELECT NULLIF(12345678901234567890123456789012345678,1) FROM SYS.DUAL");
+    bad(ora, pg, "SELECT NULLIF(123456789012345678901234567890123456789,1) FROM SYS.DUAL");
+    const auto dm = good(ora, pg, "SELECT NULLIF(4,2), COALESCE(NULLIF(1,1),3)", dmNulls);
+    require(dm.sql.find("NUMERIC") == std::string::npos && dm.sql.find("NULLIF") != std::string::npos,
+            "DM result was silently widened");
+    for (const auto *expr : {"NULLIF('a','A')", "COALESCE(NULL,NULL)", "COALESCE(1,1/0)",
+                             "COALESCE(1,'')", "COALESCE(1, app.f())", "NULLIF(NULL,1)",
+                             "app.NULLIF(3,4)", "COALESCE(2,app.NULLIF(3,4))",
+                             R"("NULLIF"(1,2))", R"("COALESCE"(1,2))"}) {
+      bad(ora, pg, std::string("SELECT ") + expr + " FROM SYS.DUAL");
+      bad(ora, pg, std::string("SELECT ") + expr, dmNulls);
+    }
+    bad(ora, pg, "SELECT COALESCE(x, 0) FROM items");
+    bad(ora, pg, "SELECT NULLIF(1.1, 1.2)", dmNulls);
+    const auto intervals = good(ora, pg, "SELECT INTERVAL '-1-2' YEAR TO MONTH, "
+        "INTERVAL '-3 04:05:06.789' DAY(2) TO SECOND(3), INTERVAL '-0.000001' SECOND, "
+        "INTERVAL '24' HOUR, INTERVAL '0' SECOND(2,0)", dmNulls);
+    require(intervals.sql.find("-1 years -2 months") != std::string::npos &&
+            intervals.sql.find("-3 days -4 hours -5 minutes -6.789 seconds") != std::string::npos &&
+            intervals.sql.find("-0.000001 seconds") != std::string::npos &&
+            intervals.sql.find("24 hours") != std::string::npos &&
+            std::count_if(intervals.changes.begin(), intervals.changes.end(), [](const auto &entry) {
+              return entry.kind == ConversionChangeKind::Type;
+            }) == 5, "DM8 field signs or interval type changes were lost");
+    const auto pgIntervals = compile(pg, intervals.sql);
+    require(pgIntervals->ok(), "transferred interval qualifiers did not reparse");
+    const auto &stmt = pgIntervals->model.front();
+    const auto precision = [&](int i) {
+      return pgIntervals->model.types.get(stmt.expressions.at(stmt.projections.at(i).expression).sqlType).precision;
+    };
+    require(precision(1) == 3 && precision(2) == 6 && precision(4) == 0, "transferred SECOND scale changed");
+    good(ora, pg, "SELECT INTERVAL '178956970-7' YEAR TO MONTH", dmNulls);
+    for (const auto *expr : {"INTERVAL '178956970-8' YEAR TO MONTH", "INTERVAL '-999999999' YEAR",
+                             "INTERVAL '1.234' SECOND(2,1)", "INTERVAL '0.0000001' SECOND",
+                             "INTERVAL '2' DAY + INTERVAL '3' DAY", "INTERVAL '1' DAY IS NULL",
+                             "CAST(NULL AS INTERVAL HOUR TO SECOND)"})
+      bad(ora, pg, std::string("SELECT ") + expr, dmNulls);
+    bad(ora, Dialect::MySQL, "SELECT INTERVAL '2' DAY", dmNulls);
+    const auto oracleDurations = good(ora, pg,
+        "SELECT INTERVAL '2' DAY AS gap, INTERVAL '-0-11' YEAR TO MONTH, "
+        "INTERVAL '-2 03:04:05.006070' DAY(2) TO SECOND(6), INTERVAL '-0.123' SECOND(1,3) FROM SYS.DUAL");
+    require(oracleDurations.sql.find("2 days") != std::string::npos &&
+            oracleDurations.sql.find("-11 months") != std::string::npos &&
+            oracleDurations.sql.find("-2 days -3 hours -4 minutes -5.006070 seconds") != std::string::npos &&
+            oracleDurations.sql.find("-0.123 seconds") != std::string::npos &&
+            oracleDurations.sql.find("DUAL") == std::string::npos, "Oracle interval signs, units or row source lost");
+    good(ora, pg, "SELECT INTERVAL '178956970-7' YEAR(9) TO MONTH FROM SYS.DUAL");
+    for (const auto *expr : {"INTERVAL '178956970-8' YEAR(9) TO MONTH",
+                             "INTERVAL '0.000000001' SECOND(1,9)", "INTERVAL '0' SECOND(2,7)",
+                             "INTERVAL '30.12345' SECOND(2,4)", "INTERVAL '0.0000001' SECOND",
+                             "INTERVAL '1' HOUR + INTERVAL '2' MINUTE",
+                             "EXTRACT(MONTH FROM INTERVAL '5' YEAR)"})
+      bad(ora, pg, std::string("SELECT ") + expr + " FROM SYS.DUAL");
+    bad(ora, pg, "SELECT 1 FROM SYS.DUAL WHERE INTERVAL '2' DAY > INTERVAL '1' DAY");
+    bad(ora, pg, "SELECT INTERVAL '1' YEAR FROM SYS.DUAL UNION ALL SELECT INTERVAL '2' MONTH FROM SYS.DUAL");
+    bad(ora, Dialect::MySQL, "SELECT INTERVAL '2' DAY FROM SYS.DUAL");
+    bad(ora, Dialect::SQLServer, "SELECT INTERVAL '2' DAY FROM SYS.DUAL");
+    const auto dates = good(ora, pg, "SELECT DATE '2024-02-29', TIME '09:10:21.000100', "
+        "DATETIME '2024-02-29 09:10:21.004', TIMESTAMP '2024-02-29 12:00:00'", dmNulls);
+    require(dates.sql.find("DATETIME") == std::string::npos &&
+            std::count_if(dates.changes.begin(), dates.changes.end(), [](const auto &entry) {
+              return entry.kind == ConversionChangeKind::DateLiteral;
+            }) == 3, "DM timestamp conversion lost type or precision changes");
+    const auto replay = compile(pg, dates.sql);
+    require(replay->ok() && replay->model.front().projections.size() == 4, "DM timestamp reparse");
+    const auto domain = [&](std::size_t i) {
+      const auto &q = replay->model.front();
+      return replay->model.types.get(q.expressions.at(q.projections.at(i).expression).sqlType);
+    };
+    require(domain(0).family == TypeFamily::Date && domain(1).family == TypeFamily::Time &&
+            domain(1).precision == 6 && domain(2).family == TypeFamily::Timestamp &&
+            domain(2).precision == 3 && domain(2).timeZone == TimeZoneKind::Without &&
+            domain(3).precision == 0, "target timestamp type, precision or timezone changed");
+    for (const auto *expr : {"DATETIME '1582-10-14 23:59:59'", "DATE '1500-01-01'", "DATE '20240229'",
+                             "TIMESTAMP '2024-02-29 12:00:00.1234567'", "DATETIME '2024-02-29 12:00:00 +08:00'",
+                             "CURRENT_TIME", "CURTIME(3)", "DATE '2024-02-29' + 1", "CAST('12:00:00' AS TIME)"})
+      bad(ora, pg, std::string("SELECT ") + expr, dmNulls);
+    bad(ora, Dialect::MySQL, "SELECT DATETIME '2024-02-29 12:00:00'", dmNulls);
+    bad(ora, pg, "SELECT TIME '09:10:21 +8:00'", dmNulls);
+    bad(ora, pg, "SELECT COALESCE(NULL,TIME '09:30:00',TIME '12:00:00')", dmNulls);
+    bad(ora, pg, "SELECT COALESCE(1, 2147483648)", dmNulls);
+    ConversionOptions limited;
+    limited.targetLanguage.emplace().limits.nodes = 6;
+    bad(ora, pg, "SELECT COALESCE(1,2,3,4,5) FROM SYS.DUAL", limited);
+  }
+  const auto dmDecode = good(Dialect::Oracle, pg, "SELECT DECODE(0, 1, 3, 0, 4, 9)", dmNulls);
+  require(dmDecode.sql.find("CASE WHEN") != std::string::npos &&
+          dmDecode.sql.find("NUMERIC") == std::string::npos, "DM DECODE inherited Oracle numeric semantics");
+  bad(Dialect::Oracle, pg, "SELECT DECODE(NULL, NULL, 1, 2)", dmNulls);
+  bad(Dialect::Oracle, pg, "SELECT DECODE(1, NULL, 1, 2)", dmNulls);
+  const auto fallback = good(Dialect::Oracle, pg, "SELECT ISNULL(NULL, 1), IFNULL(2, 3), NVL(4, NULL)", dmNulls);
+  require(std::count_if(fallback.changes.begin(), fallback.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::ConditionalExpression && change.after == "COALESCE";
+  }) == 3, "Dameng native fallback changes were not recorded");
+  bad(Dialect::Oracle, pg, "SELECT ISNULL(NULL, '')", dmNulls);
+  bad(Dialect::Oracle, pg, "SELECT ISNULL(NULL, 2147483648)", dmNulls);
+  bad(Dialect::Oracle, pg, "SELECT IFNULL(NULL, SCOPE_IDENTITY())", dmNulls);
+  {
+    const auto choice = good(sql, pg, "SELECT CHOOSE(2.999, 5, -6, NULL), CHOOSE(NULL, 11, 22)");
+    require(choice.sql.find("CASE 2 WHEN 1 THEN") != std::string::npos &&
+            choice.sql.find("CASE 0 WHEN 1 THEN") != std::string::npos &&
+            choice.sql.find("ELSE NULL END") != std::string::npos &&
+            std::any_of(choice.changes.begin(), choice.changes.end(), [](const auto &entry) {
+              return entry.kind == ConversionChangeKind::ConditionalExpression && entry.before == "CHOOSE";
+            }), "CHOOSE must preserve one-based selection and a typed NULL fallback");
+    for (auto source : {"SELECT CHOOSE(1,1,2147483648)", "SELECT CHOOSE(1,1,2.0)",
+                        "SELECT CHOOSE(1, 3, 1/0)", "SELECT CHOOSE(1,'a','b')", "SELECT CHOOSE('1',1,2)",
+                        "SELECT CHOOSE(2147483648, 1,2)", "SELECT CHOOSE(1e0,1,2)",
+                        "SELECT CHOOSE(idx,1,2) FROM items", "SELECT dbo.CHOOSE(1,1,2)", "SELECT [CHOOSE](1,1,2)"})
+      bad(sql, pg, source);
+    bad(sql, my, "SELECT CHOOSE(1,10,20)");
+    for (const auto *declaration : {"INT", "SMALLINT", "BIGINT", "VARCHAR(3)"}) {
+      MemoryCatalog catalog;
+      const auto type = std::make_shared<SqlType>(catalogTypeFromText(sql, declaration).value());
+      catalog.tables.push_back({"", "", "items", {{"idx", valueCategory(*type), type, true}}});
+      ConversionOptions options;
+      options.catalog = &catalog;
+      const auto statement = "SELECT CHOOSE(idx, 3, NULL, 7) FROM items";
+      if (type->bits == 16 || type->bits == 32) good(sql, pg, statement, options);
+      else bad(sql, pg, statement, options);
+      const auto columnChoice = "SELECT CHOOSE(2, NULL, idx, 7) FROM items";
+      if (type->family == TypeFamily::Integer) {
+        const auto mapped = good(sql, pg, columnChoice, options);
+        require(mapped.sql.find("WHEN 2 THEN") != std::string::npos &&
+                mapped.sql.find("idx") != std::string::npos, "bound CHOOSE column lost during CASE generation");
+      } else bad(sql, pg, columnChoice, options);
+    }
+    ConversionOptions limited;
+    limited.targetLanguage.emplace().sqlServerMajor = 10;
+    bad(sql, sql, "SELECT CHOOSE(1,1,2)", limited);
+    limited.targetLanguage->sqlServerMajor = 11;
+    good(sql, sql, "SELECT CHOOSE(1,1,2)", limited);
+    limited.targetLanguage->limits.nodes = 8;
+    bad(sql, pg, "SELECT CHOOSE(1,1,2,3,4,5)", limited);
+  }
+  const auto tsqlDefaults = good(sql, pg, "SELECT ISNULL(NULL, 5), ISNULL(1, NULL), ISNULL(NULL, NULL)");
+  require(tsqlDefaults.sql.find("COALESCE") != std::string::npos &&
+          tsqlDefaults.sql.find("CAST(NULL AS INTEGER)") != std::string::npos,
+          "ISNULL lost its integer fallback or its two-NULL type");
+  good(sql, pg, "SELECT ISNULL(CAST(NULL AS BIGINT), 7)");
+  bad(sql, pg, "SELECT ISNULL(CAST(NULL AS SMALLINT), 32768)");
+  bad(sql, pg, "SELECT ISNULL(CAST(NULL AS VARCHAR(3)), 'longer')");
+  bad(sql, pg, "SELECT ISNULL(1, 2.5)");
+  bad(sql, pg, "SELECT ISNULL(1, 3 / 0)");
+  bad(sql, pg, "SELECT dbo.[ISNULL](NULL, 1)");
+  bad(sql, pg, "SELECT [ISNULL](NULL, 1)");
+  const auto conditional = good(sql, pg, "SELECT IIF(1 < 2, 10, 20)");
+  require(conditional.sql.find("CASE WHEN") != std::string::npos &&
+          conditional.sql.find("ELSE 20") != std::string::npos &&
+          std::any_of(conditional.changes.begin(), conditional.changes.end(), [](const auto &change) {
+            return change.kind == ConversionChangeKind::ConditionalExpression && change.before == "IIF";
+          }), "SQL Server IIF change report or ELSE branch missing");
+  bad(sql, pg, "SELECT IIF(1 < 2, 1, '2')");
   const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
   require(distinct.sql.find("<=>") != std::string::npos && distinct.sql.find("IS DISTINCT") == std::string::npos,
           "MySQL NULL-safe comparison was not emitted");

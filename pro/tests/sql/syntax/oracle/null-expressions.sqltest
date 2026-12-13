@@ -1,0 +1,191 @@
+catalog ledger <<DDL
+CREATE TABLE ledger (id INT, amount DECIMAL(12,2), discount DECIMAL(12,2), posted DATE, code VARCHAR(20));
+DDL
+
+case coalesce-two valid <<SQL
+SELECT COALESCE(NULL,0) FROM SYS.DUAL;
+SQL
+
+case coalesce-all-null valid <<SQL
+SELECT COALESCE(NULL,NULL,NULL) FROM SYS.DUAL;
+SQL
+
+case coalesce-order valid <<SQL
+SELECT COALESCE(NULL,0,-3,4) FROM SYS.DUAL;
+SQL
+
+case coalesce-strings valid <<SQL
+SELECT COALESCE('',NULL,'default') FROM SYS.DUAL;
+SQL
+
+case coalesce-dates valid <<SQL
+SELECT COALESCE(NULL,DATE '2026-04-03',DATE '2026-04-07') FROM SYS.DUAL;
+SQL
+
+case coalesce-bound valid catalog=ledger <<SQL
+SELECT COALESCE(t.discount,t.amount,0) FROM ledger t;
+SQL
+
+case nullif-signed valid <<SQL
+SELECT NULLIF(-1,0),NULLIF(-1,-1) FROM SYS.DUAL;
+SQL
+
+case nullif-null-search valid <<SQL
+SELECT NULLIF(3,NULL) FROM SYS.DUAL;
+SQL
+
+case nullif-string valid <<SQL
+SELECT NULLIF('a','A') FROM SYS.DUAL;
+SQL
+
+case nullif-decimal valid <<SQL
+SELECT NULLIF(2.500,2.50) FROM SYS.DUAL;
+SQL
+
+case nullif-typed-null valid <<SQL
+SELECT NULLIF(CAST(NULL AS INT),1) FROM SYS.DUAL;
+SQL
+
+case nullif-bound valid catalog=ledger <<SQL
+SELECT t.amount/NULLIF(t.discount,0) FROM ledger t;
+SQL
+
+case coalesce-grouped valid catalog=ledger <<SQL
+SELECT COALESCE(SUM(amount),0) FROM ledger;
+SQL
+
+case coalesce-nested valid catalog=ledger <<SQL
+SELECT COALESCE(NULLIF(t.amount,0),t.discount,0) FROM ledger t;
+SQL
+
+case nullif-nested valid catalog=ledger <<SQL
+SELECT NULLIF(COALESCE(discount,0),amount) FROM ledger;
+SQL
+
+case nullif-case valid <<SQL
+SELECT CASE WHEN NULLIF(1,2) IS NOT NULL THEN 1 ELSE 0 END FROM SYS.DUAL;
+SQL
+
+case coalesce-quoted valid <<SQL
+SELECT "COALESCE"(1), "NULLIF"(NULL,2) FROM SYS.DUAL;
+SQL
+
+case nullif-qualified valid <<SQL
+SELECT app.nullif(1), app.coalesce(1) FROM SYS.DUAL;
+SQL
+
+case coalesce-invalid-name semantic-error UnknownColumn catalog=ledger <<SQL
+SELECT COALESCE(2,t.unset_column) FROM ledger t;
+SQL
+
+case nullif-invalid-name semantic-error UnknownColumn catalog=ledger <<SQL
+SELECT NULLIF(t.amount,t.unset_column) FROM ledger t;
+SQL
+
+case coalesce-empty semantic-error RoutineArgumentCount <<SQL
+SELECT COALESCE() FROM SYS.DUAL;
+SQL
+
+case coalesce-one semantic-error RoutineArgumentCount <<SQL
+SELECT COALESCE(1) FROM SYS.DUAL;
+SQL
+
+case nullif-empty semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF() FROM SYS.DUAL;
+SQL
+
+case nullif-one semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF(1) FROM SYS.DUAL;
+SQL
+
+case nullif-three semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF(1,2,3) FROM SYS.DUAL;
+SQL
+
+case nullif-missing syntax-error ExpectedToken <<SQL
+SELECT NULLIF(1,) FROM SYS.DUAL;
+SQL
+
+case coalesce-all syntax-error ExpectedToken <<SQL
+SELECT COALESCE(ALL 1,2) FROM SYS.DUAL;
+SQL
+
+case nullif-distinct syntax-error ExpectedToken <<SQL
+SELECT NULLIF(DISTINCT 1,2) FROM SYS.DUAL;
+SQL
+
+case coalesce-star syntax-error ExpectedToken <<SQL
+SELECT COALESCE(*) FROM SYS.DUAL;
+SQL
+
+case coalesce-row semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(1,(2,3)) FROM SYS.DUAL;
+SQL
+
+case nullif-row semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF((1,2),3) FROM SYS.DUAL;
+SQL
+
+case nullif-named syntax-error ExpectedToken <<SQL
+SELECT NULLIF(a => 1,b => 2) FROM SYS.DUAL;
+SQL
+
+case nullif-window semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(1,2) OVER () FROM SYS.DUAL;
+SQL
+
+case coalesce-short-circuit valid <<SQL
+SELECT COALESCE(1,1/0) FROM SYS.DUAL;
+SQL
+
+case coalesce-binary-promotion valid <<SQL
+SELECT COALESCE(NULL,1,CAST(2 AS BINARY_FLOAT),CAST(3 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case nullif-binary-promotion valid <<SQL
+SELECT NULLIF(1,CAST(2 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case nullif-bind valid <<SQL
+SELECT NULLIF(:amount,0) FROM SYS.DUAL;
+SQL
+
+case nullif-no-type semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(NULL,1) FROM SYS.DUAL;
+SQL
+
+case nullif-null-null semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(NULL,NULL) FROM SYS.DUAL;
+SQL
+
+case nullif-incompatible-numeric semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF('1',1) FROM SYS.DUAL;
+SQL
+
+case nullif-incompatible-date semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(1,DATE '2026-03-01') FROM SYS.DUAL;
+SQL
+
+case nullif-incompatible-catalog semantic-error InvalidQueryShape catalog=ledger <<SQL
+SELECT NULLIF(t.amount,t.code) FROM ledger t;
+SQL
+
+case coalesce-incompatible-catalog semantic-error InvalidQueryShape catalog=ledger <<SQL
+SELECT COALESCE(NULL, t.posted, t.amount) FROM ledger t;
+SQL
+
+case coalesce-incompatible-skipped semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(1,DATE '2026-03-01') FROM SYS.DUAL;
+SQL
+
+case nullif-date valid catalog=ledger <<SQL
+SELECT NULLIF(posted,DATE '2000-01-01') FROM ledger;
+SQL
+
+case nullif-unknown valid <<SQL
+SELECT NULLIF(t.amount,t.code) FROM ledger t;
+SQL
+
+case coalesce-dm-time syntax-error ExpectedToken <<SQL
+SELECT COALESCE(NULL, TIME '09:30:00') FROM dual;
+SQL

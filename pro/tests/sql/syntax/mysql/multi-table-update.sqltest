@@ -1,0 +1,20 @@
+case joined-update valid <<SQL
+UPDATE accounts a JOIN tasks t ON t.uid=a.id SET a.total=1, t.checked=0 WHERE a.id=1;
+SQL
+
+case paired-update valid <<SQL
+UPDATE accounts a, tasks t SET a.total=1, t.checked=0 WHERE a.id=t.uid;
+SQL
+
+case joined-update-missing-value syntax-error ExpectedToken <<SQL
+UPDATE accounts a JOIN tasks t ON t.uid=a.id SET a.total= WHERE t.uid=1;
+SQL
+
+case joined-update-wrong-alias semantic-error UnknownColumn <<SQL
+UPDATE accounts a JOIN tasks t ON t.uid=a.id SET a.total=4 WHERE ghost.id=1;
+SQL
+
+case comment-then-invalid-statement script-error UnknownColumn <<SQL
+ALTER TABLE parcels COMMENT='sent; not a delimiter';
+SELECT z.name FROM parcels p;
+SQL

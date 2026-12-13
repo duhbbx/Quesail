@@ -1,0 +1,95 @@
+case statement-hint valid <<SQL
+SELECT account_id FROM dbo.journal OPTION (RECOMPILE);
+SQL
+
+case recursive-options valid <<SQL
+WITH tally AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM tally WHERE n < 12) SELECT n FROM tally OPTION (MAXRECURSION 12, MAXDOP 2);
+SQL
+
+case limit-zero valid <<SQL
+SELECT 1 OPTION (MAXRECURSION 0);
+SQL
+
+case option-function valid <<SQL
+SELECT option(flag) FROM flags;
+SQL
+
+case named-hints valid <<SQL
+SELECT * FROM dbo.ledger OPTION (HASH JOIN, USE HINT('DISABLE_OPTIMIZER_ROWGOAL'));
+SQL
+
+case named-hint-type syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION (USE HINT(42));
+SQL
+
+case old-named-hint syntax-error UnsupportedVersion version=12 <<SQL
+SELECT 1 OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'));
+SQL
+
+case unknown-hint unsupported <<SQL
+SELECT 1 OPTION (SOME_RANDOM_HINT);
+SQL
+
+case duplicate-option syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION (RECOMPILE) OPTION (MAXDOP 1);
+SQL
+
+case bad-recursion syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION (MAXRECURSION 32768);
+SQL
+
+case missing-value syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION (MAXDOP);
+SQL
+
+case duplicate-hint syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION (FAST 2, FAST 3);
+SQL
+
+case empty-options syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION ();
+SQL
+
+case update-hint valid <<SQL
+UPDATE dbo.shipment SET boxes = 7 WHERE id = 2 OPTION (OPTIMIZE FOR UNKNOWN);
+SQL
+
+case delete-hint valid <<SQL
+DELETE FROM dbo.shipment WHERE id = 2 OPTION (FORCE ORDER);
+SQL
+
+case insert-hint valid <<SQL
+INSERT INTO dbo.shipment(id) SELECT id FROM dbo.orders OPTION (RECOMPILE);
+SQL
+
+case cursor-hint valid <<SQL
+DECLARE backlog CURSOR LOCAL FAST_FORWARD FOR SELECT id FROM dbo.shipment OPTION (RECOMPILE);
+SQL
+
+case compound-add valid <<SQL
+ALTER TABLE dbo.shipment ADD boxes INT, mass DECIMAL(9,2), notes NVARCHAR(64) NULL;
+SQL
+
+case compound-add-constraint valid <<SQL
+ALTER TABLE dbo.shipment ADD boxes INT, CONSTRAINT positive_boxes CHECK (boxes > 0);
+SQL
+
+case compound-add-incomplete syntax-error <<SQL
+ALTER TABLE dbo.shipment ADD boxes INT, ;
+SQL
+
+case date-arguments valid <<SQL
+SELECT DATEADD(day, 7, created_at), DATEDIFF(month, created_at, GETDATE()) FROM dbo.shipment;
+SQL
+
+case three-part-name valid <<SQL
+SELECT p.id FROM [archive].[dbo].[parcels] p;
+SQL
+
+case nested-remarks valid <<SQL
+SELECT /* outer /* inner ; */ tail */ 2;
+SQL
+
+case procedure-shorthand routine-valid <<SQL
+CREATE OR ALTER PROC dbo.get_shipments AS BEGIN SELECT 1; END;
+SQL

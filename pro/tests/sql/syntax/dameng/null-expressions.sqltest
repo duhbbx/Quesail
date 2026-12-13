@@ -1,0 +1,155 @@
+catalog ledger <<DDL
+CREATE TABLE ledger (id INT, amount DECIMAL(12,2), discount DECIMAL(12,2), posted DATE, code VARCHAR(20));
+DDL
+
+case coalesce-two valid <<SQL
+SELECT COALESCE(NULL,0);
+SQL
+
+case coalesce-all-null valid <<SQL
+SELECT COALESCE(NULL,NULL,NULL);
+SQL
+
+case coalesce-order valid <<SQL
+SELECT COALESCE(NULL,0,-3,4);
+SQL
+
+case coalesce-strings valid <<SQL
+SELECT COALESCE('',NULL,'default');
+SQL
+
+case coalesce-dates valid <<SQL
+SELECT COALESCE(NULL,DATE '2026-04-03',DATE '2026-04-07');
+SQL
+
+case coalesce-bound valid catalog=ledger <<SQL
+SELECT COALESCE(t.discount,t.amount,0) FROM ledger t;
+SQL
+
+case nullif-signed valid <<SQL
+SELECT NULLIF(-1,0),NULLIF(-1,-1);
+SQL
+
+case nullif-null-search valid <<SQL
+SELECT NULLIF(3,NULL);
+SQL
+
+case nullif-string valid <<SQL
+SELECT NULLIF('a','A');
+SQL
+
+case nullif-decimal valid <<SQL
+SELECT NULLIF(2.500,2.50);
+SQL
+
+case nullif-typed-null valid <<SQL
+SELECT NULLIF(CAST(NULL AS INT),1);
+SQL
+
+case nullif-bound valid catalog=ledger <<SQL
+SELECT t.amount/NULLIF(t.discount,0) FROM ledger t;
+SQL
+
+case coalesce-grouped valid catalog=ledger <<SQL
+SELECT COALESCE(SUM(amount),0) FROM ledger;
+SQL
+
+case coalesce-nested valid catalog=ledger <<SQL
+SELECT COALESCE(NULLIF(t.amount,0),t.discount,0) FROM ledger t;
+SQL
+
+case nullif-nested valid catalog=ledger <<SQL
+SELECT NULLIF(COALESCE(discount,0),amount) FROM ledger;
+SQL
+
+case nullif-case valid <<SQL
+SELECT CASE WHEN NULLIF(1,2) IS NOT NULL THEN 1 ELSE 0 END;
+SQL
+
+case coalesce-quoted valid <<SQL
+SELECT "COALESCE"(1), "NULLIF"(NULL,2);
+SQL
+
+case nullif-qualified valid <<SQL
+SELECT app.nullif(1), app.coalesce(1);
+SQL
+
+case coalesce-invalid-name semantic-error UnknownColumn catalog=ledger <<SQL
+SELECT COALESCE(2,t.unset_column) FROM ledger t;
+SQL
+
+case nullif-invalid-name semantic-error UnknownColumn catalog=ledger <<SQL
+SELECT NULLIF(t.amount,t.unset_column) FROM ledger t;
+SQL
+
+case coalesce-empty semantic-error RoutineArgumentCount <<SQL
+SELECT COALESCE();
+SQL
+
+case coalesce-one semantic-error RoutineArgumentCount <<SQL
+SELECT COALESCE(1);
+SQL
+
+case nullif-empty semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF();
+SQL
+
+case nullif-one semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF(1);
+SQL
+
+case nullif-three semantic-error RoutineArgumentCount <<SQL
+SELECT NULLIF(1,2,3);
+SQL
+
+case nullif-missing syntax-error ExpectedToken <<SQL
+SELECT NULLIF(1,);
+SQL
+
+case coalesce-all syntax-error ExpectedToken <<SQL
+SELECT COALESCE(ALL 1,2);
+SQL
+
+case nullif-distinct syntax-error ExpectedToken <<SQL
+SELECT NULLIF(DISTINCT 1,2);
+SQL
+
+case coalesce-star syntax-error ExpectedToken <<SQL
+SELECT COALESCE(*);
+SQL
+
+case coalesce-row semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(1,(2,3));
+SQL
+
+case nullif-row semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF((1,2),3);
+SQL
+
+case nullif-named syntax-error ExpectedToken <<SQL
+SELECT NULLIF(a => 1,b => 2);
+SQL
+
+case nullif-window semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(1,2) OVER ();
+SQL
+
+case coalesce-time valid <<SQL
+SELECT COALESCE(NULL,TIME '09:30:00',TIME '12:00:00');
+SQL
+
+case dm-nvl valid <<SQL
+SELECT COALESCE(NULLIF(3,3),IFNULL(NULL,7));
+SQL
+
+case dm-isnull valid <<SQL
+SELECT NULLIF(ISNULL(NULL,2),3);
+SQL
+
+case dm-implicit valid <<SQL
+SELECT COALESCE(1,2.50);
+SQL
+
+case dm-empty-mode valid <<SQL
+SELECT NULLIF('','x');
+SQL

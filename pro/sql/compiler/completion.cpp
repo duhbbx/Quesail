@@ -1,7 +1,11 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "sqlserver_query_hints.hpp"
+#include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
 #include "firebird_temporal.hpp"
+#include "date_function.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -11,6 +15,7 @@
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "parser.hpp"
+#include "completion_recovery.hpp"
 #include "polardb_postgres.hpp"
 #include "oracle_collection.hpp"
 #include "sql_literal.hpp"
@@ -18,6 +23,9 @@
 #include "sqlserver_session.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
+#include "quesail/sql/compiler/oracle_calendar.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -874,10 +882,14 @@ class Completer {
         if (at >= cursor || d.range.end != source.size() || !routineDynamicPrefix(significant, at))
           continue;
         const bool alternative = d.message == "unterminated alternative string";
-        if (!alternative && (d.message != "unterminated quoted token" || source[at] != '\''))
+        const auto tail = std::string_view(source).substr(at);
+        const auto delimiter = quesail::sql::detail::alternativeQuoteOffset(tail, dialect == Dialect::Oracle);
+        const bool national = dialect == Dialect::Oracle && tail.size() >= 2 &&
+                              (tail[0] == 'n' || tail[0] == 'N') && tail[1] == '\'';
+        if (alternative ? !delimiter : (d.message != "unterminated quoted token" || (tail[0] != '\'' && !national)))
           continue;
         auto closed = source;
-        if (alternative) closed += oracleAlternativeQuoteCloser(source[at + 2]);
+        if (alternative) closed += oracleAlternativeQuoteCloser(tail[delimiter]);
         closed += '\'';
         result = Completer(dialect, std::move(closed), cursor, catalog, names,
                            options, true, false).run();
@@ -1618,6 +1630,16 @@ class Completer {
       fragment += documentSuffix;
       NameCompletionProbe probe{localBegin};
       parsed = compileWithNameCompletion(dialect, std::move(fragment), options.language, catalog, names, probe);
+      if (auto retry = detail::recoverQueryTail(*parsed, localBegin)) {
+        stop();
+        NameCompletionProbe retryProbe{localBegin};
+        auto recovered = compileWithNameCompletion(dialect, std::move(*retry), options.language,
+                                                   catalog, names, retryProbe);
+        if (recovered->syntaxValid && !recovered->model.empty()) {
+          parsed = std::move(recovered);
+          probe = std::move(retryProbe);
+        }
+      }
       nameSite = std::move(probe);
     }
     if (parsed && !declarations && !parsed->model.empty()) {
@@ -2032,6 +2054,10 @@ class Completer {
           continue;
         }
         auto name = index - 2;
+        // A derived table also needs an alias and possibly a join predicate.
+        // Leave the complete frame to the query recovery pass.
+        if ((wordAt(before, name, "LATERAL") || wordAt(before, name, "APPLY")) &&
+            (wordAt(before, index, "SELECT") || wordAt(before, index, "WITH"))) return 0;
         if (!ident(before[name]) || (dialect == Dialect::SQLite && !sqliteJsonWalkKind(before[name].value)))
           return 0;
         if (dialect == Dialect::Oracle && wordAt(before, name, "COLUMNS")) {
@@ -2462,7 +2488,71 @@ class Completer {
     return true;
   }
   bool temporalGrammar() {
-    if(dialect==Dialect::SQLServer || dialect==Dialect::SQLite || before.empty())return false;
+    if (dialect == Dialect::SQLite || before.empty()) return false;
+    const auto n = before.size();
+    if (n >= 2 && before.back().value == "(" && before[n-2].kind == TokenKind::Word &&
+        (n == 2 || before[n-3].value != ".")) {
+      const auto function = fold(before[n-2].value);
+      const auto date = dateFunctionSyntax({dialect, options.language.extension}, function);
+      if (date && date->usesPart(date->maxArgs) && options.language.sqlServerAtLeast(date->sqlServerSince)) {
+        date->visitParts(function, [&](auto spelling, auto unit) {
+          add(std::string(spelling), std::string(spelling), std::string(date->label()) + " " + std::string(unit),
+              CompletionKind::Keyword, spelling == unit ? 90 : 72);
+        });
+        const bool dateFirst = date->units == DateFunctionSyntax::Units::Dameng && function == "DATE_PART";
+        expect = date->minArgs == date->maxArgs && !dateFirst ? Expect::FixedKeywords : Expect::Expression;
+        return true;
+      }
+    }
+    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None &&
+        options.language.sqlServerAtLeast(11) && options.snippets && !quotedPrefix &&
+        isSymbol(before.back(), ",")) {
+      // Recover the current argument, ignoring nested commas. Do not
+      // suppress expression or column completion at other positions.
+      unsigned commas = 0, depth = 0;
+      const auto limit = n > 512 ? n - 512 : 0;
+      for (auto i = n; i > limit; ) {
+        const auto &token = before[--i];
+        if (isSymbol(token, ";")) break;
+        if (isSymbol(token, ")")) ++depth;
+        else if (isSymbol(token, "(")) {
+          if (depth) { --depth; continue; }
+          if (!i || before[i-1].kind != TokenKind::Word || (i >= 2 && isSymbol(before[i-2], "."))) break;
+          const auto *fn = sqlServerConstructor(fold(before[i-1].value));
+          if (fn && fn->precisionArgument && commas + 1 == fn->maxArgs) {
+            for (int scale = 0; scale <= 7; ++scale) {
+              const auto text = std::to_string(scale);
+              add(text, text, "SQL Server · fractional second precision", CompletionKind::Snippet, 100);
+            }
+          }
+          break;
+        } else if (!depth && isSymbol(token, ",")) ++commas;
+      }
+    }
+    // PostgreSQL accepts arbitrary text expressions, including columns.
+    // Offer string snippets without taking over ordinary name completion.
+    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        !quotedPrefix && n >= 2 && before.back().value == "(" && before[n-2].kind == TokenKind::Word &&
+        options.snippets && (n >= 3 && before[n-3].value == "." ?
+          n >= 4 && wordAt(before, n-4, "PG_CATALOG") && (n == 4 || before[n-5].value != ".") :
+          postgresCatalogOperatorsFirst(names))) {
+      const auto name = fold(before[n-2].value);
+      if (name == "DATE_TRUNC" || name == "DATE_PART") {
+        const auto offer = [&](std::string_view field) {
+          add(std::string(field), "'" + std::string(field) + "'", "PostgreSQL " + name + " field",
+              CompletionKind::Snippet, 95);
+        };
+        for (auto field : postgresTruncationFields) offer(field);
+        if (name == "DATE_PART")
+          for (auto field : postgresPartExtraFields) offer(field);
+      } else if (name == "DATE_BIN" && options.language.postgresAtLeast(14)) {
+        for (const auto *stride : {"1 second", "1 minute", "15 minutes", "1 hour", "1 day", "1 week"}) {
+          const auto text = std::string("INTERVAL '") + stride + "'";
+          add(text, text, "PostgreSQL DATE_BIN stride", CompletionKind::Snippet, 95);
+        }
+      }
+    }
+    if (dialect == Dialect::SQLServer) return false;
     auto word=[&](std::size_t i){return i<before.size() && before[i].kind==TokenKind::Word?fold(before[i].value):std::string{};};
     auto keywords=[&](std::vector<std::string> words){keywordChoices=std::move(words);expect=Expect::FixedKeywords;return true;};
     std::vector<std::size_t> open;
@@ -2471,11 +2561,62 @@ class Completer {
       if(before[i].value=="("){if(open.size()>=256)return false;open.push_back(i);}
       else if(before[i].value==")" && !open.empty())open.pop_back();
     }
+    if (options.language.extension == SqlExtension::Dameng && options.snippets && !quotedPrefix &&
+        !open.empty() && open.back() > 0 && word(open.back()-1) == "DATE_PART" &&
+        (open.back() < 2 || !isSymbol(before[open.back()-2], ".")) && isSymbol(before.back(), ",") &&
+        open.back() + 2 < n) {
+      int depth = 0;
+      bool second = true;
+      for (auto i = open.back()+1; i+1 < n; ++i) {
+        if ((i & 255u) == 0) stop();
+        if (isSymbol(before[i], "(")) ++depth;
+        else if (isSymbol(before[i], ")")) --depth;
+        else if (!depth && isSymbol(before[i], ",")) { second = false; break; }
+      }
+      if (second) {
+        for (const auto &part : damengDateParts) {
+          const auto label = std::string(part.spelling);
+          add(label, "'" + label + "'", "DM8 DATE_PART · " + std::string(part.unit),
+              CompletionKind::Snippet, part.spelling == part.unit ? 95 : 75);
+        }
+      }
+    }
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+        options.snippets && !quotedPrefix && !open.empty() && open.back() > 0 && isSymbol(before.back(), ",") &&
+        oracleRounding(word(open.back()-1)) &&
+        (!oracleDirectedRounding(word(open.back()-1)) || options.language.oracleAtLeast(23)) &&
+        (open.back() < 2 || !isSymbol(before[open.back()-2], "."))) {
+      // The format slot follows exactly one argument. Commas inside calls
+      // (e.g. ADD_MONTHS) do not advance the enclosing function's slot.
+      const auto first = open.back() + 1;
+      bool format = first < n - 1;
+      int depth = 0;
+      for (auto i = first; i + 1 < n && format; ++i) {
+        if ((i & 255u) == 0) stop();
+        if (isSymbol(before[i], "(")) ++depth;
+        else if (isSymbol(before[i], ")")) --depth;
+        else if (!depth && isSymbol(before[i], ",")) format = false;
+      }
+      if (format && ((first + 2 == n && before[first].kind == TokenKind::Number) ||
+                     word(first) == "MONTHS_BETWEEN" || word(first) == "TO_NUMBER")) format = false;
+      if (format) {
+        for (const auto &model : oracleDateModels) {
+          const auto label = std::string(model.text);
+          const auto detail = model.unit == OracleDateUnit::TerritoryWeek ?
+              "Oracle · start of week (NLS_TERRITORY)" : "Oracle · date format";
+          add(label, "'" + label + "'", detail, CompletionKind::Snippet, 90);
+        }
+      }
+    }
     if(!open.empty() && open.back()>0 && word(open.back()-1)=="EXTRACT") {
       const auto start=open.back()+1;
       if(start==before.size()) {
         std::vector<std::string> fields={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"};
         if(dialect==Dialect::PostgreSQL)for(auto f:{"CENTURY","DECADE","DOW","DOY","EPOCH","ISODOW","ISOYEAR","JULIAN","MICROSECONDS","MILLENNIUM","MILLISECONDS","QUARTER","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK"})fields.push_back(f);
+        else if (options.language.extension == SqlExtension::Dameng) {
+          fields.assign(damengExtractFields.begin(), damengExtractFields.end());
+          add("WEEK", "WEEK", "DM8 EXTRACT requires COMPATIBLE_MODE=4", CompletionKind::Keyword, 80);
+        }
         else if(dialect==Dialect::Oracle)for(auto f:{"TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"})fields.push_back(f);
         else if (dialect == Dialect::Firebird) {
           fields.assign(firebirdExtractFields.begin(), firebirdExtractFields.end());
@@ -2497,7 +2638,26 @@ class Completer {
       const auto boundary=word(head);
       if(boundary=="SELECT" || boundary=="FROM" || boundary=="WHERE" || boundary=="GROUP" || boundary=="ORDER" || boundary=="HAVING" || boundary=="LIMIT" || boundary=="AS" || boundary=="WHEN" || boundary=="THEN" || boundary=="ELSE" || boundary=="ON")break;
       if(word(head)!="INTERVAL")continue;
-      auto i=head+1;if(i>=before.size())return false;
+      auto i=head+1;
+      const bool dm = options.language.extension == SqlExtension::Dameng;
+      const bool oracle = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None;
+      const auto oracleTypeSlot = [&] {
+        if (!oracle || !head) return false;
+        if (word(head - 1) == "AS")
+          return !open.empty() && open.back() && word(open.back() - 1) == "CAST";
+        if (!ident(before[head - 1])) return false;
+        for (auto j = head; j > low; --j) {
+          if (before[j - 1].value == ";" || word(j - 1) == "SELECT" || word(j - 1) == "DEFAULT") return false;
+          if (word(j - 1) == "TABLE") return true;
+        }
+        return false;
+      };
+      if (i >= before.size()) {
+        if (oracleTypeSlot()) return keywords({"YEAR","DAY"});
+        if (dm && head && word(head - 1) != "SELECT")
+          return keywords({"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"});
+        return false;
+      }
       if(mysql(dialect)) {
         int nesting=0;for(std::size_t j=i;j<before.size();++j){if(before[j].value=="(")++nesting;else if(before[j].value==")")--nesting;}
         const auto &last=before.back();
@@ -2508,16 +2668,30 @@ class Completer {
         return keywords(std::move(units));
       }
       if(before[i].value=="(") {if(i+2>=before.size() || before[i+2].value!=")")return false;i+=3;}
-      if(i>=before.size() || before[i].kind!=TokenKind::String)return false;
-      ++i;
-      if(i==before.size())return keywords({"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","AS","FROM"});
+      if (i >= before.size()) return false;
+      const bool literal = before[i].kind == TokenKind::String;
+      if (!dm && !literal && !oracleTypeSlot()) return false;
+      if (literal) ++i;
+      if (i == before.size()) {
+        if (dm || oracle) return keywords({"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"});
+        return keywords({"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","AS","FROM"});
+      }
       IntervalField leading=IntervalField::None;
       for(int f=1;f<=static_cast<int>(IntervalField::Second);++f)if(word(i)==intervalFieldName(static_cast<IntervalField>(f)))leading=static_cast<IntervalField>(f);
       if(leading==IntervalField::None)return false;
       ++i;
       if(i<before.size() && before[i].value=="(") {while(i<before.size() && before[i].value!=")")++i;if(i==before.size())return false;++i;}
-      if(i==before.size())return leading==IntervalField::Second?false:keywords({"TO","AS","FROM"});
+      if (i == before.size()) {
+        if (leading == IntervalField::Second || ((dm || oracle) && leading == IntervalField::Month)) return false;
+        if (!literal) return keywords({"TO"});
+        return keywords({"TO","AS","FROM"});
+      }
       if(word(i)=="TO" && i+1==before.size()) {
+        if (oracle && !literal) {
+          if (leading == IntervalField::Day) return keywords({"SECOND"});
+          if (leading == IntervalField::Year) return keywords({"MONTH"});
+          return false;
+        }
         std::vector<std::string> fields;
         for(int f=static_cast<int>(leading)+1;f<=static_cast<int>(IntervalField::Second);++f) {
           if(static_cast<int>(leading)<=static_cast<int>(IntervalField::Month) && f>static_cast<int>(IntervalField::Month))break;
@@ -3271,6 +3445,21 @@ class Completer {
     const bool sqlServer = dialect == Dialect::SQLServer;
     if ((!sqlite && !sqlServer && !supportsMySqlIndexHints(dialect, options.language.extension)) ||
         before.size() < 2 || parameterPrefix || !qualifier.empty()) return false;
+    if (sqlServer && options.language.extension == SqlExtension::None &&
+        (isSymbol(before.back(), "(") || isSymbol(before.back(), ","))) {
+      const auto open = openingParenthesis(before.size());
+      if (open && *open >= 2 && hintWord(*open - 1, "OPTION") &&
+          !hintWord(*open - 2, "SELECT") && !hintWord(*open - 2, "WHERE") &&
+          (before[*open - 2].kind != TokenKind::Symbol || hintSymbol(*open - 2, ")") ||
+           hintSymbol(*open - 2, "*"))) {
+        std::vector<std::string> choices;
+        for (const auto &spec : sqlServerHintSpecs) {
+          if (spec.kind == SqlServerQueryHintKind::UseHint && !options.language.sqlServerAtLeast(13)) continue;
+          choices.emplace_back(spec.spelling);
+        }
+        return finishHintKeywords(std::move(choices));
+      }
+    }
     if (sqlServer) return sqlServerTableHintGrammar();
     const auto size = before.size();
     if (sqlite) {
@@ -4138,6 +4327,7 @@ class Completer {
     if (action==before.size() && qualifier.empty() && !quotedPrefix) {
       std::vector<std::string> choices{ms?"ADD":"ADD COLUMN","DROP COLUMN"};
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
+      if (family) choices.emplace_back("COMMENT");
       if (nativeSqlServer && action == at)
         choices.insert(choices.end(), {"CHECK CONSTRAINT", "NOCHECK CONSTRAINT", "WITH CHECK", "WITH NOCHECK", "SWITCH"});
       if (ora && action == at && (options.language.extension == SqlExtension::None ||
@@ -7441,6 +7631,7 @@ class Completer {
         for (const auto &builtin : builtinOperators({dialect, options.language.extension})) {
           stop();
           if (builtin.kind != RoutineKind::Scalar || builtin.volatility != FunctionVolatility::Immutable) continue;
+          if (builtin.name == "DATE_BIN" && !options.language.postgresAtLeast(14)) continue;
           const auto name = canonicalIdentifier(dialect, builtin.name, false);
           add(name, needsParentheses ? name + "()" : name, "immutable PostgreSQL built-in",
               CompletionKind::Function, 120, name.size() + std::size_t(needsParentheses));
@@ -10388,9 +10579,19 @@ class Completer {
     for (const auto &builtin:builtinOperators({dialect, options.language.extension})) {
       if (historicalTransaction && (builtin.name == "WITH_MIN_TIMESTAMP" || builtin.name == "WITH_MAX_STALENESS"))
         continue;
+      if (dialect == Dialect::PostgreSQL && builtin.name == "DATE_BIN" && !options.language.postgresAtLeast(14))
+        continue;
       if (dialect == Dialect::PostgreSQL && builtin.name == "RANDOM_NORMAL" &&
           (!usesCoreSqlGrammar(options.language.extension) || !options.language.postgresAtLeast(16))) continue;
       if (dialect == Dialect::SQLServer) {
+        if (extremumName(builtin.name) && (quotedPrefix || !options.language.sqlServerAtLeast(16))) continue;
+        if (sqlServerConstructor(builtin.name) && (quotedPrefix || !options.language.sqlServerAtLeast(11)))
+          continue;
+        if (const auto *fn = sqlServerDateFunction(builtin.name);
+            fn && (quotedPrefix || !options.language.sqlServerAtLeast(fn->since))) continue;
+        if (builtin.name == "ISNULL" && quotedPrefix) continue;
+        if ((builtin.name == "IIF" || builtin.name == "CHOOSE") && (quotedPrefix || options.language.extension != SqlExtension::None ||
+            !options.language.sqlServerAtLeast(11))) continue;
         if (builtin.name == "STRING_AGG" && (quotedPrefix ||
             featureStatus(dialect, options.language, SqlFeature::SqlServerStringAgg) != FeatureStatus::Available))
           continue;
@@ -10433,7 +10634,9 @@ class Completer {
             dialect == Dialect::SQLServer ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
             CompletionKind::Function,75,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
-      } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None) {
+      } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None ||
+                 (nativeScope && options.language.extension == SqlExtension::None &&
+                  postgresCalendarFunction(builtin.name))) {
         static const std::set<std::string> valueKeywords{
             "CURRENT_DATE","CURRENT_TIME","CURRENT_TIMESTAMP","CURRENT_USER","SESSION_USER","SYSTEM_USER",
             "CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER","LOCALTIME","LOCALTIMESTAMP","SYSDATE","SYSTIMESTAMP",
@@ -10550,7 +10753,7 @@ class Completer {
     }
     if (dialect == Dialect::Oracle)
       for (auto w :
-           {"DUAL", "CONNECT BY", "START WITH", "ROWNUM",
+           {"DUAL", "CONNECT BY", "START WITH", "ROWNUM", "ROWID",
             "ELSIF", "EXCEPTION", "LOOP", "AUTHID CURRENT_USER"})
         words.push_back(w);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
@@ -10827,6 +11030,9 @@ class Completer {
         words = {"NUMBER",      "VARCHAR2",  "NVARCHAR2", "CHAR",
                  "DATE",        "TIMESTAMP", "CLOB",      "BLOB",
                  "PLS_INTEGER", "BOOLEAN"};
+      if (options.language.extension == SqlExtension::Dameng)
+        words.insert(words.end(), {"INTERVAL", "TIME", "DATETIME", "TIME WITH TIME ZONE", "DATETIME WITH TIME ZONE",
+                                   "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH LOCAL TIME ZONE"});
       if (dialect == Dialect::SQLServer)
         for (auto w : {"NVARCHAR", "NCHAR", "BIT", "DATETIME2",
                        "UNIQUEIDENTIFIER", "VARBINARY", "MONEY", "HIERARCHYID", "XML"})
@@ -10916,7 +11122,10 @@ class Completer {
       if(!mysql(dialect))add("INTERVAL literal","INTERVAL '1' DAY","typed interval literal",CompletionKind::Snippet,80,10,1);
       else add("DATE_ADD template","DATE_ADD(CURRENT_DATE, INTERVAL 1 DAY)","date arithmetic",CompletionKind::Snippet,80,32,1);
       for(const auto &entry:std::vector<std::pair<std::string,std::string>>{{"DATE","2000-01-01"},{"TIME","12:00:00"},{"TIMESTAMP","2000-01-01 12:00:00"}}) {
-        if(dialect==Dialect::Oracle && entry.first=="TIME")continue;
+        if (dialect == Dialect::Oracle && entry.first == "TIME" && options.language.extension != SqlExtension::Dameng) continue;
+        if (options.language.extension == SqlExtension::Dameng && entry.first == "TIMESTAMP")
+          add("DATETIME literal", "DATETIME '" + entry.second + "'", "typed temporal literal",
+              CompletionKind::Snippet, 80, 10, entry.second.size());
         add(entry.first+" literal",entry.first+" '"+entry.second+"'","typed temporal literal",CompletionKind::Snippet,80,entry.first.size()+2,entry.second.size());
       }
     }

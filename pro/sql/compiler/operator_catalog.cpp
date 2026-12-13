@@ -1,4 +1,13 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
+#include "quesail/sql/compiler/oracle_calendar.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/mysql_temporal.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/null_comparison.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "firebird_numeric.hpp"
 #include "parser.hpp"
@@ -9,6 +18,14 @@
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
+bool oracleLnnvl(DialectProfile profile, const ModelExpression &e) {
+  return profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None &&
+         e.kind == ExprKind::Call && e.name.size() == 1 && e.operands.size() == 1 &&
+         (e.nameQuoted.empty() || !e.nameQuoted.front()) && !e.routineResolved &&
+         !e.oracleMacroExpansion && !e.oracleCollectionSubscript && !e.distinct &&
+         !e.aggregateInputOrder && !e.window && asciiUpper(e.name.front()) == "LNNVL";
+}
+
 namespace {
 using DialectMask = std::uint64_t;
 static_assert(static_cast<unsigned>(Dialect::Count) <= std::numeric_limits<DialectMask>::digits);
@@ -113,6 +130,7 @@ const std::unordered_map<std::string, Entries> &registry() {
       info.name = name;
       info.kind = kind;
       info.volatility = volatility;
+      if (dialects == PG && postgresCalendarFunction(name)) info.strict = true;
       info.minArguments = lo;
       info.maxArguments = hi;
       info.fixedResult = type;
@@ -162,7 +180,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("COUNT_DISTINCT", agg, KS, 1, 1, ValueType::Integer);
     add("GEN_ID",scalar,FB,2,2,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("RDB$GET_CONTEXT",scalar,FB,2,2,ValueType::String,false,false,false,FunctionVolatility::Stable);
-    add("IIF",scalar,FB,3,3);
+    add("IIF",scalar,FB|SS,3,3);
+    add("CHOOSE",scalar,SS,3,many);
     for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
       add(name, agg, PG, 1, 1);
     add("ARRAY_AGG", agg, CB, 1, 1);
@@ -249,13 +268,20 @@ const std::unordered_map<std::string, Entries> &registry() {
         FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
     for(auto name:{"TO_CHAR","TO_DATE","TO_NUMBER"})add(name,scalar,PG|ORA,1,3);
-    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY|H2,1,many,ValueType::Unknown,false,true,false);
-    for(auto name:{"DATE_TRUNC","EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);
+    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY|H2|SS,1,many,ValueType::Unknown,false,true,false);
+    for(auto name:{"EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);
+    add("DATE_TRUNC", scalar, PG, 2, 3, ValueType::Unknown, false, false, true, FunctionVolatility::Unknown);
+    add("DATE_PART", scalar, PG, 2, 2, ValueType::Unknown, false, false, true, FunctionVolatility::Unknown);
+    add("DATE_BIN", scalar, PG, 3, 3);
     for(auto name:{"DATE_FORMAT","DATE_ADD","DATE_SUB","ADDDATE","SUBDATE"})add(name,scalar,MY,2,2);
     for (auto name : {"DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "HOUR", "MICROSECOND",
                       "MINUTE", "MONTH", "QUARTER", "SECOND", "TO_DAYS", "TO_SECONDS", "WEEKDAY", "YEAR"})
       add(name,scalar,MY,1,1,ValueType::Integer);
     add("DATEDIFF",scalar,MY|KY,2,2,ValueType::Integer);
+    add("TIMESTAMPADD", scalar, mask(Dialect::MySQL), 3, 3, ValueType::Unknown,
+        false, false, false, FunctionVolatility::Stable);
+    add("TIMESTAMPDIFF", scalar, mask(Dialect::MySQL), 3, 3, ValueType::Integer,
+        false, false, false, FunctionVolatility::Stable);
     add("DAYOFWEEK",scalar,KY,1,1,ValueType::Integer);
     add("DAYS_BETWEEN",scalar,HA,2,2,ValueType::Integer);
     add("TO_NVARCHAR",scalar,HA,1,2,ValueType::String);
@@ -277,7 +303,19 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("JSON_VALUE", scalar, mask(Dialect::MySQL) | mask(Dialect::MariaDB), 2, 2, ValueType::String);
     for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS|MY,0,many,ValueType::String);
     for(auto name:{"ADD_MONTHS","MONTHS_BETWEEN","TRUNC"})add(name,scalar,ORA,1,2);
-    for(auto name:{"DATEADD","DATEDIFF","CONVERT","TRY_CONVERT","TRY_CAST"})add(name,scalar,SS,1,4);
+    add("LAST_DAY", scalar, ORA, 1, 1);
+    for (auto name : {"CEIL", "FLOOR"}) add(name, scalar, ORA, 1, 2);
+    add("TO_TIMESTAMP", scalar, ORA, 1, 3, ValueType::Unknown, false, false, false, FunctionVolatility::Stable);
+    for (const auto &fn : sqlServerConstructors)
+      add(fn.name.data(), scalar, SS, fn.minArgs, fn.maxArgs, ValueType::Unknown, false, false, false,
+          fn.name == "EOMONTH" ? FunctionVolatility::Stable : FunctionVolatility::Immutable);
+    for (const auto &fn : sqlServerDateFunctions) {
+      const auto result = fn.name == "DATENAME" ? ValueType::String :
+                          fn.name == "DATEADD" || fn.name == "DATETRUNC" ? ValueType::Unknown : ValueType::Integer;
+      add(fn.name.data(), scalar, SS, fn.arguments, fn.arguments, result, false, false, false,
+          FunctionVolatility::Stable);
+    }
+    for(auto name:{"CONVERT","TRY_CONVERT","TRY_CAST"})add(name,scalar,SS,1,4);
     for(auto name:{"ERROR_NUMBER","ERROR_SEVERITY","ERROR_STATE","ERROR_LINE"})
       add(name,scalar,SS,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Stable);
     for(auto name:{"ERROR_MESSAGE","ERROR_PROCEDURE"})
@@ -512,6 +550,19 @@ const std::unordered_map<std::string, Entries> &registry() {
                FunctionVolatility::Stable, text, false);
 
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
+    for (const auto name : {"ADD_DAYS", "ADD_WEEKS", "ADD_MONTHS"})
+      addProfile(dameng, name, scalar, 2, 2, FunctionVolatility::Stable, {}, false);
+    for (const auto name : {"DATEADD", "TIMESTAMPADD"})
+      addProfile(dameng, name, scalar, 3, 3, FunctionVolatility::Stable, {}, false);
+    addProfile(dameng, "TIMESTAMPDIFF", scalar, 3, 3, FunctionVolatility::Stable, int32, false);
+    addProfile(dameng, "DATEDIFF", scalar, 2, 3, FunctionVolatility::Stable, int32, false);
+    addProfile(dameng, "BIGDATEDIFF", scalar, 3, 3, FunctionVolatility::Stable, integer, false);
+    for (const auto name : {"DATEPART", "DATE_PART"})
+      addProfile(dameng, name, scalar, 2, 2, FunctionVolatility::Stable, int32, false);
+    for (const auto name : {"CURTIME", "GETDATE", "NOW"})
+      addProfile(dameng, name, scalar, 0, 1, FunctionVolatility::Stable, {}, false);
+    for (const auto name : {"IFNULL", "ISNULL", "GREAT"})
+      addProfile(dameng, name, scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
     auto nullableInteger = *integer;
     nullableInteger.nullability = Nullability::Nullable;
     const auto identityValue = std::make_shared<const SqlType>(std::move(nullableInteger));
@@ -548,6 +599,15 @@ const Entry *operatorVariant(DialectProfile profile, const Entries &variants) {
   const Entry *family = nullptr;
   for (const auto &entry : variants) {
     if (!(entry.dialects & mask(profile.dialect))) continue;
+    if (profile.dialect == Dialect::Oracle && profile.extension != SqlExtension::None &&
+        (entry.info.name == "LAST_DAY" || entry.info.name == "TO_TIMESTAMP" ||
+         oracleDirectedRounding(entry.info.name)) && entry.info.nativeProfile == SqlExtension::None) continue;
+    if (profile.dialect == Dialect::SQLServer && profile.extension != SqlExtension::None &&
+        (entry.info.name == "CHOOSE" || extremumName(entry.info.name) ||
+         sqlServerConstructor(entry.info.name))) continue;
+    if (profile.dialect == Dialect::PostgreSQL && profile.extension != SqlExtension::None &&
+        entry.info.nativeProfile == SqlExtension::None &&
+        (entry.info.name == "DATE_PART" || entry.info.name == "DATE_BIN")) continue;
     if (entry.info.nativeProfile == profile.extension) return &entry;
     if (entry.info.nativeProfile == SqlExtension::None) family = &entry;
   }
@@ -760,6 +820,39 @@ TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, 
   }
   return out;
 }
+// Completion and binding must agree on the active profile's signature.
+// Keep arity-dependent overload selection in builtinOperator below.
+static void applyProfileSignature(DialectProfile profile, OperatorInfo &info) {
+  if (extremumName(info.name)) {
+    if (profile.dialect == Dialect::MySQL) info.minArguments = 2;
+    if (profile.dialect == Dialect::SQLServer) info.maxArguments = 254;
+  }
+  if (oracleNullFunctionName(profile, info.name)) info.minArguments = 2;
+  if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None) {
+    if (info.name == "TO_DATE") info.volatility = FunctionVolatility::Stable;
+    if (oracleMonthFunction(info.name)) {
+      info.strict = true;
+      info.volatility = FunctionVolatility::Stable; // NLS_CALENDAR
+      if (info.name != "LAST_DAY") info.minArguments = info.maxArguments = 2;
+    }
+    if (oracleRounding(info.name)) {
+      info.strict = true;
+      info.resultFromFirst = false;
+      info.maxArguments = 2;
+      info.volatility = FunctionVolatility::Stable; // D, DY and DAY use NLS_TERRITORY.
+    }
+    if (info.name == "LNNVL") info.maxArguments = 1;
+    if (info.name == "DECODE") info.maxArguments = 255;
+  }
+  if (profile.dialect == Dialect::SQLServer) {
+    if (sqlServerExactPercentile(info.name)) {
+      info.kind = RoutineKind::Window;
+      info.volatility = FunctionVolatility::Volatile;
+    }
+    if (info.name == "STRING_AGG") info.volatility = FunctionVolatility::Volatile;
+  }
+}
+
 std::optional<OperatorInfo> builtinOperator(Dialect dialect, const std::vector<std::string> &name,
     const std::vector<bool> &quoted, std::size_t arguments) {
   return builtinOperator({dialect, SqlExtension::None}, name, quoted, arguments);
@@ -770,9 +863,29 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if(name.empty() || name.size()>2)return {};
   const auto last=name.size()-1;
   const auto uppercaseName = asciiUpper(name[last]);
+  if (profile == DialectProfile{Dialect::Oracle} && last < quoted.size() && quoted[last] &&
+      (oracleMonthFunction(uppercaseName) || oracleRounding(uppercaseName) ||
+       uppercaseName == "TO_DATE" || uppercaseName == "TO_TIMESTAMP")) return {};
+  if (dialect == Dialect::MySQL && last < quoted.size() && quoted[last] && mySqlDateFunction(uppercaseName))
+    return {};
+  if ((dialect == Dialect::MySQL || dialect == Dialect::Oracle) &&
+      last < quoted.size() && quoted[last] && extremumName(profile, uppercaseName))
+    return {};
+  if (last < quoted.size() && quoted[last] &&
+      ((profile.extension == SqlExtension::Dameng &&
+        (damengDateFunction(uppercaseName) || uppercaseName == "CURTIME" ||
+         uppercaseName == "GETDATE" || uppercaseName == "NOW" ||
+         uppercaseName == "CURRENT_TIME" || uppercaseName == "CURRENT_DATE" ||
+         uppercaseName == "CURRENT_TIMESTAMP" || uppercaseName == "LOCALTIME" || uppercaseName == "LOCALTIMESTAMP")) ||
+       oracleNullFunctionName(profile, uppercaseName) ||
+       (dialect == Dialect::Oracle && profile.extension == SqlExtension::None && uppercaseName == "LNNVL"))) return {};
+  if (dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None &&
+      (uppercaseName == "NULLIF" || uppercaseName == "COALESCE" || extremumName(uppercaseName)) &&
+      (name.size() != 1 || (last < quoted.size() && quoted[last]))) return {};
   if (dialect == Dialect::SQLServer && last < quoted.size() && quoted[last] &&
-      (uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
-       uppercaseName == "STRING_AGG" || sqlServerExactPercentile(uppercaseName) ||
+      (sqlServerConstructor(uppercaseName) || sqlServerDateFunction(uppercaseName) ||
+       extremumName(uppercaseName) || uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
+       uppercaseName == "STRING_AGG" || uppercaseName == "IIF" || uppercaseName == "CHOOSE" || uppercaseName == "ISNULL" || sqlServerExactPercentile(uppercaseName) ||
        sqlServerApproxPercentile(uppercaseName))) return {};
   if(last<quoted.size() && quoted[last] && canonicalIdentifier(dialect,name[last],false)!=name[last])return {};
   const bool qualified=name.size()==2;
@@ -784,12 +897,9 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
                                   : operatorVariant(profile, uppercaseName);
   if (!entry || (qualified && !entry->nativeQualified)) return {};
   auto out = entry->info;
-  if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {
-    out.kind = RoutineKind::Window;
-    out.volatility = FunctionVolatility::Volatile;
-  }
-  if (dialect == Dialect::SQLServer && out.name == "STRING_AGG")
-    out.volatility = FunctionVolatility::Volatile;
+  applyProfileSignature(profile, out);
+  if (dialect == Dialect::PostgreSQL && profile.extension != SqlExtension::None && out.name == "DATE_TRUNC")
+    out.minArguments = 1; // Profile-specific grammar retains its existing range.
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
   if ((dialect == Dialect::Db2 || dialect == Dialect::Firebird) && out.name == "COALESCE") out.minArguments = 2;
@@ -809,18 +919,12 @@ std::vector<OperatorInfo> builtinOperators(Dialect dialect) {
   return builtinOperators({dialect, SqlExtension::None});
 }
 std::vector<OperatorInfo> builtinOperators(DialectProfile profile) {
-  const auto dialect = profile.dialect;
   std::vector<OperatorInfo> out;
   for (const auto &entry : registry()) {
     const auto *variant = operatorVariant(profile, entry.second);
     if (!variant) continue;
     auto info = variant->info;
-    if (dialect == Dialect::SQLServer && sqlServerExactPercentile(info.name)) {
-      info.kind = RoutineKind::Window;
-      info.volatility = FunctionVolatility::Volatile;
-    }
-    if (dialect == Dialect::SQLServer && info.name == "STRING_AGG")
-      info.volatility = FunctionVolatility::Volatile;
+    applyProfileSignature(profile, info);
     out.push_back(std::move(info));
   }
   return out;
@@ -883,6 +987,9 @@ RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
   if(e.oracleCollectionSubscript)return FunctionVolatility::Unknown;
   if(e.routineResolved)return e.routineVolatility;
+  if (dialect == Dialect::PostgreSQL && !e.name.empty() &&
+      e.routineVolatility != FunctionVolatility::Unknown && postgresCalendarFunction(asciiUpper(e.name.back())))
+    return e.routineVolatility;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op?op->volatility:FunctionVolatility::Unknown;
 }

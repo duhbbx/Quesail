@@ -1,5 +1,16 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/mysql_temporal.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "optimizer_internal.hpp"
+#include "quesail/sql/compiler/literal_facts.hpp"
+#include "quesail/sql/compiler/null_comparison.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
+#include "quesail/sql/compiler/oracle_calendar.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <algorithm>
 #include <array>
@@ -184,14 +195,13 @@ class Memo {
   bool nullConstant(const ModelExpression &e) const {
     return e.kind == ExprKind::Null ||
            (e.kind == ExprKind::String && e.value.empty() &&
-            (logical.program.sourceDialect == Dialect::Oracle ||
-             logical.program.types.get(e.sqlType).family == TypeFamily::Null));
+            logical.program.types.get(e.sqlType).family == TypeFamily::Null);
   }
   std::optional<bool> standardNullEquality(QueryId id) const {
     if (logical.program.sourceDialect == Dialect::SQLServer) return query(id).context.sqlServerAnsiNulls;
     return true;
   }
-  // Exact, deliberately small constant domain. Never calls a function, folds
+  // Exact, deliberately small constant domain. Never invokes user code, folds
   // a subquery/cast, compares collation-sensitive strings or approximates a
   // decimal through floating point. -1 denotes SQL UNKNOWN.
   std::optional<int> constantPredicate(ExpressionRef ref, std::size_t depth,
@@ -235,6 +245,34 @@ class Memo {
         (isMySqlDialect(dialect) || dialect == Dialect::SQLite))
       if (auto value = scalar(e))
         return value->second == "0" ? 0 : 1;
+    if (compiler::oracleLnnvl(logical.program.sourceProfile(), e) ||
+        (dialect == Dialect::PostgreSQL && e.kind == ExprKind::TruthTest &&
+         e.value == "IS NOT TRUE" && e.operands.size() == 1)) {
+      const auto state = constantPredicate({ref.query, e.operands.front()}, depth + 1, visits);
+      if (!state) return {};
+      return *state == 1 ? 0 : 1;
+    }
+    if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None &&
+        e.kind == ExprKind::In && !e.query && e.operands.size() >= 2 &&
+        (e.value == "IN" || e.value == "NOT IN")) {
+      // A matching item wins over NULL. Validate the entire list before
+      // folding, including terms after the first match that could throw.
+      const auto &q = query(ref.query);
+      std::optional<std::int64_t> key;
+      bool matched = false, unknown = false;
+      for (std::size_t i = 0; i < e.operands.size(); ++i) {
+        if (++visits > c.options.maxNodes * 4) return {};
+        if ((i & 63u) == 0) c.stop();
+        const auto id = e.operands[i];
+        if (nullConstant(q.expressions.at(id))) { unknown = true; continue; }
+        const auto value = compiler::exactSignedIntegerLiteral(q, id);
+        if (!value) return {};
+        if (!i) key = value;
+        else if (key == value) matched = true;
+      }
+      if (!matched && unknown) return -1;
+      return matched == (e.value == "IN") ? 1 : 0;
+    }
     if (e.kind == ExprKind::Unary && e.value == "NOT" &&
         e.operands.size() == 1) {
       auto value =
@@ -244,7 +282,48 @@ class Memo {
     }
     if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
         (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
-      auto value = scalar(modelExpression(logical, {ref.query, e.operands[0]}));
+      const auto &input = modelExpression(logical, {ref.query, e.operands[0]});
+      if (input.kind == ExprKind::Interval && compiler::exactQualifiedInterval(logical.program.sourceProfile(), input))
+        return e.value == "IS NOT NULL" ? 1 : 0;
+      if (input.kind == ExprKind::TypedLiteral && compiler::portableDamengTemporalLiteral(logical.program, input))
+        return e.value == "IS NOT NULL" ? 1 : 0;
+      if (input.kind == ExprKind::Call) {
+        const auto policy = compiler::extremumNulls(logical.program.sourceProfile());
+        if (policy != compiler::ExtremumNulls::Unspecified &&
+            (dialect != Dialect::PostgreSQL || postgresOperatorsUnshadowed(logical, ref.query))) {
+          if (const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), query(ref.query), input))
+            return facts->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
+        }
+        if (dialect == Dialect::SQLServer && logical.program.sourceExtension == SqlExtension::None &&
+            input.name.size() == 1 && (input.nameQuoted.empty() || !input.nameQuoted.front()) &&
+            !input.routineResolved && !input.window && !input.distinct && uppercase(input.name.front()) == "CHOOSE") {
+          const auto &q = query(ref.query);
+          const auto position = compiler::sqlServerChoicePosition(q, input);
+          if (!position || !compiler::sqlServerIntegerChoices(q, input)) return {};
+          const bool isNull = !*position || nullConstant(q.expressions.at(input.operands[*position]));
+          return isNull == (e.value == "IS NULL") ? 1 : 0;
+        }
+        if (const auto parts = compiler::sqlServerConstructedValue(logical.program, query(ref.query), input))
+          return parts->isNull == (e.value == "IS NULL") ? 1 : 0;
+        if (compiler::oracleCalendarDate(logical.program, query(ref.query), input) ||
+            compiler::oracleRoundedNumber(logical.program, query(ref.query), input) ||
+            compiler::postgresCalendarInteger(logical.program, query(ref.query), input) ||
+            compiler::mySqlCalendarInteger(logical.program, query(ref.query), input) ||
+            compiler::mySqlCalendarDate(logical.program, query(ref.query), input) ||
+            compiler::damengTemporalValue(logical.program, query(ref.query), input) ||
+            compiler::damengCalendarInteger(logical.program, query(ref.query), input) ||
+            compiler::sqlServerCalendarInteger(logical.program, query(ref.query), input))
+          return e.value == "IS NOT NULL" ? 1 : 0;
+        if (const auto proof = compiler::oracleLiteralNullResult(logical.program.sourceProfile(), query(ref.query), input))
+          return proof->value.has_value() == (e.value == "IS NOT NULL") ? 1 : 0;
+        if (const auto decoded = compiler::literalDecode(logical.program.sourceProfile(), query(ref.query), input))
+          return decoded->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
+        const auto chosen = compiler::literalNullChoice(logical.program.sourceProfile(), query(ref.query), input);
+        if (!chosen) return {};
+        const bool isNull = nullConstant(modelExpression(logical, {ref.query, *chosen}));
+        return (e.value == "IS NOT NULL" ? !isNull : isNull) ? 1 : 0;
+      }
+      auto value = scalar(input);
       if (!value)
         return {};
       const bool isNull = value->first == -1;
@@ -265,14 +344,100 @@ class Memo {
     }
     if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, ref.query))
       return {};
-    const bool nullSafe = e.value == "NULL_SAFE_EQUAL" ||
-                          e.value == "IS DISTINCT FROM" ||
-                          e.value == "IS NOT DISTINCT FROM";
+    const bool nullSafe = compiler::nullComparison(e.value) != compiler::NullComparison::None;
     if (!nullSafe && e.value != "=" && e.value != "<>" && e.value != "<" &&
         e.value != ">" && e.value != "<=" && e.value != ">=")
       return {};
-    const auto a = scalar(modelExpression(logical, {ref.query, e.operands[0]})),
-               b = scalar(modelExpression(logical, {ref.query, e.operands[1]}));
+    const auto compare = [&](int comparison) {
+      if (e.value == "=" || e.value == "NULL_SAFE_EQUAL" ||
+          e.value == "IS NOT DISTINCT FROM")
+        return comparison == 0 ? 1 : 0;
+      if (e.value == "<>" || e.value == "IS DISTINCT FROM")
+        return comparison != 0 ? 1 : 0;
+      if (e.value == "<")
+        return comparison < 0 ? 1 : 0;
+      if (e.value == ">")
+        return comparison > 0 ? 1 : 0;
+      if (e.value == "<=")
+        return comparison <= 0 ? 1 : 0;
+      return comparison >= 0 ? 1 : 0;
+    };
+    const auto &q = query(ref.query);
+    const auto &left = q.expressions.at(e.operands[0]), &right = q.expressions.at(e.operands[1]);
+    if (left.kind == ExprKind::Interval && right.kind == ExprKind::Interval && !nullSafe) {
+      const auto profile = logical.program.sourceProfile();
+      const auto a = compiler::exactQualifiedInterval(profile, left);
+      const auto b = compiler::exactQualifiedInterval(profile, right);
+      if (!a || !b || a->leading != b->leading || a->trailing != b->trailing) return {};
+      // For matching ranges, every subfield is bounded and has the same
+      // sign as the leading field. Signed tuple order is interval order.
+      return compare(a->components < b->components ? -1 : a->components > b->components ? 1 : 0);
+    }
+    if (dialect == Dialect::SQLServer && !nullSafe &&
+        left.kind == ExprKind::Call && right.kind == ExprKind::Call) {
+      const auto a = compiler::sqlServerConstructedValue(logical.program, q, left);
+      const auto b = compiler::sqlServerConstructedValue(logical.program, q, right);
+      if (a && b && !a->isNull && !b->isNull && a->result == b->result)
+        return compare(a->fields < b->fields ? -1 : a->fields > b->fields ? 1 : 0);
+    }
+    if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None && !nullSafe &&
+        (left.kind == ExprKind::Call || right.kind == ExprKind::Call)) {
+      const auto a = compiler::oracleCalendarDate(logical.program, q, left);
+      const auto b = compiler::oracleCalendarDate(logical.program, q, right);
+      if (a && b) return compare(a->compare(*b));
+      if (const auto order = compiler::compareOracleRounding(logical.program, q, left, right))
+        return compare(*order);
+    }
+    if (dialect == Dialect::MySQL && logical.program.sourceExtension == SqlExtension::None &&
+        logical.program.types.get(left.sqlType).family == TypeFamily::Date &&
+        logical.program.types.get(right.sqlType).family == TypeFamily::Date) {
+      visits += left.operands.size() + right.operands.size();
+      if (visits > c.options.maxNodes * 4) return {};
+      const auto a = compiler::mySqlCalendarDate(logical.program, q, left);
+      const auto b = compiler::mySqlCalendarDate(logical.program, q, right);
+      if (!a || !b) return {};
+      // Both are non-null DATE values validated as fixed-width YYYY-MM-DD.
+      // Lexicographic order is calendar order, with no string coercions.
+      return compare(a->compare(*b));
+    }
+    if (logical.program.sourceExtension == SqlExtension::Dameng && !nullSafe &&
+        (left.kind == ExprKind::TypedLiteral || left.kind == ExprKind::Call) &&
+        (right.kind == ExprKind::TypedLiteral || right.kind == ExprKind::Call) &&
+        logical.program.types.get(left.sqlType).family == logical.program.types.get(right.sqlType).family &&
+        (logical.program.types.get(left.sqlType).family == compiler::TypeFamily::Date ||
+         logical.program.types.get(left.sqlType).family == compiler::TypeFamily::Timestamp ||
+         logical.program.types.get(left.sqlType).family == compiler::TypeFamily::Time)) {
+      const auto a = compiler::damengTemporalValue(logical.program, q, left);
+      const auto b = compiler::damengTemporalValue(logical.program, q, right);
+      if (!a || !b) return {};
+      // The tuple comparison uses normalized fractional seconds, not the
+      // text spelling. No string collation or date-to-timestamp cast.
+      return compare(a->fields < b->fields ? -1 : a->fields > b->fields ? 1 : 0);
+    }
+    if (left.kind == ExprKind::Call || right.kind == ExprKind::Call) {
+      // Do not compare a propagated NULL or a collation-sensitive value.
+      // Keep the comparison in the signed, cross-engine integer range.
+      const auto constant = [&](ExprId id) -> std::optional<std::int64_t> {
+        const auto &arg = q.expressions.at(id);
+        if (arg.kind == ExprKind::Call) {
+          visits += arg.operands.size();
+          if (visits > c.options.maxNodes * 4) return {};
+          if (const auto date = compiler::postgresCalendarInteger(logical.program, q, arg)) return date;
+          if (const auto date = compiler::mySqlCalendarInteger(logical.program, q, arg)) return date;
+          if (const auto date = compiler::damengCalendarInteger(logical.program, q, arg)) return date;
+          if (const auto date = compiler::sqlServerCalendarInteger(logical.program, q, arg)) return date;
+          if (const auto proof = compiler::oracleLiteralNullResult(logical.program.sourceProfile(), q, arg))
+            return proof->value;
+          const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), q, arg);
+          return facts ? facts->constant : std::nullopt;
+        }
+        return compiler::portableIntegerLiteral(q, id);
+      };
+      const auto a = constant(e.operands.front()), b = constant(e.operands.back());
+      if (!a || !b) return {};
+      return compare(*a < *b ? -1 : *a > *b ? 1 : 0);
+    }
+    const auto a = scalar(left), b = scalar(right);
     if (!a || !b)
       return {};
     if (dialect == Dialect::SQLite && nullSafe && b->first == 0) {
@@ -298,18 +463,7 @@ class Memo {
                            : a->second == b->second ? 0
                            : a->second < b->second  ? -1
                                                     : 1;
-    if (e.value == "=" || e.value == "NULL_SAFE_EQUAL" ||
-        e.value == "IS NOT DISTINCT FROM")
-      return comparison == 0 ? 1 : 0;
-    if (e.value == "<>" || e.value == "IS DISTINCT FROM")
-      return comparison != 0 ? 1 : 0;
-    if (e.value == "<")
-      return comparison < 0 ? 1 : 0;
-    if (e.value == ">")
-      return comparison > 0 ? 1 : 0;
-    if (e.value == "<=")
-      return comparison <= 0 ? 1 : 0;
-    return comparison >= 0 ? 1 : 0;
+    return compare(comparison);
   }
   std::optional<int> constantPredicate(ExpressionRef ref) {
     const auto key = std::make_pair(ref.query, ref.expression);
@@ -385,9 +539,9 @@ class Memo {
       const bool plainEquality = e.value == "=" || e.value == "<>" || e.value == "!=";
       const auto ansiNulls = hasNullLiteral && plainEquality ? standardNullEquality(ref.query) : std::optional<bool>{true};
       if (!ansiNulls) return {};
-      const bool distinct = e.value == "IS DISTINCT FROM" || (!*ansiNulls && e.value != "=");
-      const bool nullSafe = e.value == "NULL_SAFE_EQUAL" || distinct ||
-                            e.value == "IS NOT DISTINCT FROM" || !*ansiNulls;
+      const auto comparison = compiler::nullComparison(e.value);
+      const bool distinct = comparison == compiler::NullComparison::Different || (!*ansiNulls && e.value != "=");
+      const bool nullSafe = comparison != compiler::NullComparison::None || !*ansiNulls;
       auto polarity = [&](Truth value) {
         if (distinct)
           std::swap(value.yes, value.no);

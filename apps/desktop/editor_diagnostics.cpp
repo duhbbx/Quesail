@@ -32,6 +32,9 @@ bool isScriptColumnConflict(const Diagnostic &d) {
          (d.message == "column is already declared in this script context" ||
           d.message == "renamed column already exists in this script context");
 }
+bool unknownQualifier(const Diagnostic &d) {
+  return d.code == DiagnosticCode::UnknownColumn && d.message == "unknown or out-of-scope table qualifier";
+}
 QString message(const Diagnostic &d) {
   const auto detail = QString::fromStdString(d.message).left(512);
   switch (d.code) {
@@ -53,6 +56,7 @@ QString message(const Diagnostic &d) {
   case DiagnosticCode::UnknownTable:
     return "未找到该表或视图。";
   case DiagnosticCode::UnknownColumn:
+    if (unknownQualifier(d)) return "当前查询层找不到这个表名或别名，请检查 FROM、JOIN 和别名的作用域。";
     if (detail.startsWith("undeclared procedural variable: "))
       return "未声明的过程变量：" + detail.mid(32);
     return "字段未找到或不在当前作用域：" + detail;
@@ -600,11 +604,22 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                    d.code != DiagnosticCode::CursorRuntime &&
                    d.code != DiagnosticCode::PreparedRuntime &&
                    d.code != DiagnosticCode::DynamicSqlRuntime;
-      mark.metadata = catalogMarks[index];
+      mark.metadata = catalogMarks[index] && !unknownQualifier(d);
       if (mark.metadata)
         mark.error = false;
 
       mark.message = message(d);
+      if (!d.expected.empty() && !d.found.empty()) {
+        const auto expected = d.expected == "expression" ? QStringLiteral("表达式")
+                            : d.expected == "identifier" ? QStringLiteral("标识符")
+                            : QString::fromStdString(d.expected);
+        const auto found = d.found == "<EOF>" ? QStringLiteral("语句末尾")
+                         : d.found == "<string>" ? QStringLiteral("字符串")
+                         : d.found == "<number>" ? QStringLiteral("数值")
+                         : d.found == "<identifier>" ? QStringLiteral("标识符")
+                         : QString::fromStdString(d.found);
+        mark.message += QStringLiteral("\n需要 %1，实际遇到 %2").arg(expected, found);
+      }
       if (d.code == DiagnosticCode::UnknownTable)
         mark.message += "：" + QString::fromUtf8(
                                    bytes.mid(int(d.range.begin),
@@ -621,17 +636,26 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       if (mark.end == mark.begin) {
         // EOF/missing token has no glyph: underline the nearest complete code
         // point.
-        if (mark.begin < text.size())
-          mark.end =
-              mark.begin + (text.at(mark.begin).isHighSurrogate() ? 2 : 1);
+        if (d.found == "<EOF>") {
+          while (mark.begin > 0 && text.at(mark.begin - 1).isSpace()) --mark.begin;
+          mark.end = mark.begin;
+        }
+        if (d.found != "<EOF>" && mark.begin < text.size())
+          mark.end = mark.begin + (normalized.at(mark.begin).isHighSurrogate() ? 2 : 1);
         else if (mark.begin > 0) {
           --mark.begin;
           if (text.at(mark.begin).isLowSurrogate() && mark.begin > 0)
             --mark.begin;
         }
       }
-      if (mark.end > mark.begin)
-        out.diagnostics << mark;
+      // Script and fragment checks can both report the same token. Preserve
+      // different explanations even when they point at the same position.
+      if (mark.end <= mark.begin || std::any_of(out.diagnostics.cbegin(), out.diagnostics.cend(),
+          [&](const auto &old) {
+            return old.begin == mark.begin && old.end == mark.end && old.message == mark.message &&
+                   old.error == mark.error && old.warning == mark.warning && old.metadata == mark.metadata;
+          })) continue;
+      out.diagnostics << mark;
       if (mark.metadata)
         ++metadataIssues;
       else if (mark.error)

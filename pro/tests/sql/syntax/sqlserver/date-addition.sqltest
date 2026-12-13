@@ -1,0 +1,835 @@
+case yy-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(yy,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case yy-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(yy,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yy-truncate valid version=16 <<SQL
+SELECT DATEADD(yy,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yy-negative valid version=16 <<SQL
+SELECT DATEADD(yy,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yy-null valid version=16 <<SQL
+SELECT DATEADD(yy,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yyyy-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(yyyy,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case yyyy-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(yyyy,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yyyy-truncate valid version=16 <<SQL
+SELECT DATEADD(yyyy,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yyyy-negative valid version=16 <<SQL
+SELECT DATEADD(yyyy,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case yyyy-null valid version=16 <<SQL
+SELECT DATEADD(yyyy,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case year-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(year,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case year-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(year,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case year-truncate valid version=16 <<SQL
+SELECT DATEADD(year,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case year-negative valid version=16 <<SQL
+SELECT DATEADD(year,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case year-null valid version=16 <<SQL
+SELECT DATEADD(year,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(quarter,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case quarter-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(quarter,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-truncate valid version=16 <<SQL
+SELECT DATEADD(quarter,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-negative valid version=16 <<SQL
+SELECT DATEADD(quarter,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-null valid version=16 <<SQL
+SELECT DATEADD(quarter,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case qq-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(qq,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case qq-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(qq,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case qq-truncate valid version=16 <<SQL
+SELECT DATEADD(qq,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case qq-negative valid version=16 <<SQL
+SELECT DATEADD(qq,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case qq-null valid version=16 <<SQL
+SELECT DATEADD(qq,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case q-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(q,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case q-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(q,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case q-truncate valid version=16 <<SQL
+SELECT DATEADD(q,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case q-negative valid version=16 <<SQL
+SELECT DATEADD(q,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case q-null valid version=16 <<SQL
+SELECT DATEADD(q,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case mm-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mm,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case mm-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mm,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case mm-truncate valid version=16 <<SQL
+SELECT DATEADD(mm,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case mm-negative valid version=16 <<SQL
+SELECT DATEADD(mm,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case mm-null valid version=16 <<SQL
+SELECT DATEADD(mm,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case m-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(m,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case m-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(m,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case m-truncate valid version=16 <<SQL
+SELECT DATEADD(m,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case m-negative valid version=16 <<SQL
+SELECT DATEADD(m,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case m-null valid version=16 <<SQL
+SELECT DATEADD(m,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(month,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case month-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(month,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-truncate valid version=16 <<SQL
+SELECT DATEADD(month,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-negative valid version=16 <<SQL
+SELECT DATEADD(month,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-null valid version=16 <<SQL
+SELECT DATEADD(month,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case day-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-truncate valid version=16 <<SQL
+SELECT DATEADD(day,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-negative valid version=16 <<SQL
+SELECT DATEADD(day,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-null valid version=16 <<SQL
+SELECT DATEADD(day,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dd-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dd,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case dd-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dd,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dd-truncate valid version=16 <<SQL
+SELECT DATEADD(dd,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dd-negative valid version=16 <<SQL
+SELECT DATEADD(dd,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dd-null valid version=16 <<SQL
+SELECT DATEADD(dd,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case d-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(d,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case d-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(d,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case d-truncate valid version=16 <<SQL
+SELECT DATEADD(d,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case d-negative valid version=16 <<SQL
+SELECT DATEADD(d,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case d-null valid version=16 <<SQL
+SELECT DATEADD(d,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dayofyear-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dayofyear,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case dayofyear-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dayofyear,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dayofyear-truncate valid version=16 <<SQL
+SELECT DATEADD(dayofyear,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dayofyear-negative valid version=16 <<SQL
+SELECT DATEADD(dayofyear,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dayofyear-null valid version=16 <<SQL
+SELECT DATEADD(dayofyear,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dy-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dy,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case dy-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dy,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dy-truncate valid version=16 <<SQL
+SELECT DATEADD(dy,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dy-negative valid version=16 <<SQL
+SELECT DATEADD(dy,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dy-null valid version=16 <<SQL
+SELECT DATEADD(dy,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case y-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(y,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case y-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(y,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case y-truncate valid version=16 <<SQL
+SELECT DATEADD(y,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case y-negative valid version=16 <<SQL
+SELECT DATEADD(y,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case y-null valid version=16 <<SQL
+SELECT DATEADD(y,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case weekday-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(weekday,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case weekday-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(weekday,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case weekday-truncate valid version=16 <<SQL
+SELECT DATEADD(weekday,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case weekday-negative valid version=16 <<SQL
+SELECT DATEADD(weekday,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case weekday-null valid version=16 <<SQL
+SELECT DATEADD(weekday,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dw-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dw,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case dw-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dw,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dw-truncate valid version=16 <<SQL
+SELECT DATEADD(dw,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dw-negative valid version=16 <<SQL
+SELECT DATEADD(dw,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case dw-null valid version=16 <<SQL
+SELECT DATEADD(dw,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case w-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(w,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case w-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(w,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case w-truncate valid version=16 <<SQL
+SELECT DATEADD(w,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case w-negative valid version=16 <<SQL
+SELECT DATEADD(w,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case w-null valid version=16 <<SQL
+SELECT DATEADD(w,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(week,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case week-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(week,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-truncate valid version=16 <<SQL
+SELECT DATEADD(week,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-negative valid version=16 <<SQL
+SELECT DATEADD(week,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-null valid version=16 <<SQL
+SELECT DATEADD(week,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case wk-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(wk,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case wk-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(wk,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case wk-truncate valid version=16 <<SQL
+SELECT DATEADD(wk,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case wk-negative valid version=16 <<SQL
+SELECT DATEADD(wk,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case wk-null valid version=16 <<SQL
+SELECT DATEADD(wk,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case ww-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ww,-1.5,DATEFROMPARTS(1,1,1));
+SQL
+
+case ww-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ww,+1,DATEFROMPARTS(9999,12,31));
+SQL
+
+case ww-truncate valid version=16 <<SQL
+SELECT DATEADD(ww,0.999999999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case ww-negative valid version=16 <<SQL
+SELECT DATEADD(ww,-1.75,DATEFROMPARTS(9999,12,31));
+SQL
+
+case ww-null valid version=16 <<SQL
+SELECT DATEADD(ww,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case hh-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(hh,-1,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case hh-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(hh,1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case hh-time valid version=16 <<SQL
+SELECT DATEADD(hh,1,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case hh-stamp valid version=16 <<SQL
+SELECT DATEADD(hh,-1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case hh-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(hh,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case mi-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mi,-1,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case mi-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mi,1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case mi-time valid version=16 <<SQL
+SELECT DATEADD(mi,1,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case mi-stamp valid version=16 <<SQL
+SELECT DATEADD(mi,-1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case mi-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mi,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case ss-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,-1,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case ss-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ss-time valid version=16 <<SQL
+SELECT DATEADD(ss,1,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case ss-stamp valid version=16 <<SQL
+SELECT DATEADD(ss,-1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ss-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case ms-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ms,-1,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case ms-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ms,1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ms-time valid version=16 <<SQL
+SELECT DATEADD(ms,1,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case ms-stamp valid version=16 <<SQL
+SELECT DATEADD(ms,-1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ms-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ms,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case mcs-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mcs,-1,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case mcs-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mcs,1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case mcs-time valid version=16 <<SQL
+SELECT DATEADD(mcs,1,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case mcs-stamp valid version=16 <<SQL
+SELECT DATEADD(mcs,-1,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case mcs-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mcs,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case ns-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,-100,DATETIME2FROMPARTS(1,1,1,0,0,0,0,7));
+SQL
+
+case ns-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,100,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ns-time valid version=16 <<SQL
+SELECT DATEADD(ns,100,TIMEFROMPARTS(23,59,59,9999999,7));
+SQL
+
+case ns-stamp valid version=16 <<SQL
+SELECT DATEADD(ns,-100,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case ns-date semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,0,DATEFROMPARTS(1,1,1));
+SQL
+
+case year-upper-limit valid version=16 <<SQL
+SELECT DATEADD(year,9998,DATEFROMPARTS(1,1,1));
+SQL
+
+case year-lower-limit valid version=16 <<SQL
+SELECT DATEADD(year,-9998,DATEFROMPARTS(9999,12,31));
+SQL
+
+case year-beyond-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(year,9999,DATEFROMPARTS(1,1,1));
+SQL
+
+case year-below-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(year,-9999,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-upper-limit valid version=16 <<SQL
+SELECT DATEADD(month,119987,DATEFROMPARTS(1,1,1));
+SQL
+
+case month-lower-limit valid version=16 <<SQL
+SELECT DATEADD(month,-119987,DATEFROMPARTS(9999,12,31));
+SQL
+
+case month-beyond-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(month,119988,DATEFROMPARTS(1,1,1));
+SQL
+
+case month-below-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(month,-119988,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-upper-limit valid version=16 <<SQL
+SELECT DATEADD(day,3652058,DATEFROMPARTS(1,1,1));
+SQL
+
+case day-lower-limit valid version=16 <<SQL
+SELECT DATEADD(day,-3652058,DATEFROMPARTS(9999,12,31));
+SQL
+
+case day-beyond-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,3652059,DATEFROMPARTS(1,1,1));
+SQL
+
+case day-below-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,-3652059,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-upper-limit valid version=16 <<SQL
+SELECT DATEADD(week,521722,DATEFROMPARTS(1,1,1));
+SQL
+
+case week-lower-limit valid version=16 <<SQL
+SELECT DATEADD(week,-521722,DATEFROMPARTS(9999,12,31));
+SQL
+
+case week-beyond-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(week,521723,DATEFROMPARTS(1,1,1));
+SQL
+
+case week-below-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(week,-521723,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-upper-limit valid version=16 <<SQL
+SELECT DATEADD(quarter,39995,DATEFROMPARTS(1,1,1));
+SQL
+
+case quarter-lower-limit valid version=16 <<SQL
+SELECT DATEADD(quarter,-39995,DATEFROMPARTS(9999,12,31));
+SQL
+
+case quarter-beyond-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(quarter,39996,DATEFROMPARTS(1,1,1));
+SQL
+
+case quarter-below-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(quarter,-39996,DATEFROMPARTS(9999,12,31));
+SQL
+
+case wide-ns-max valid version=17 <<SQL
+SELECT DATEADD(ns,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-ns-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case wide-ns-min valid version=17 <<SQL
+SELECT DATEADD(ns,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-ns-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case wide-hh-max semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(hh,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-hh-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(hh,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case wide-day-min semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(day,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-day-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case wide-yy-max semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(yy,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-yy-max semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(yy,9223372036854775807,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case wide-week-min semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(week,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case narrow-week-min semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(week,-9223372036854775808,DATETIME2FROMPARTS(2000,1,1,0,0,0,0,7));
+SQL
+
+case year-1752 semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,-1,'17530101');
+SQL
+
+case literal-early semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,1,'17521231');
+SQL
+
+case literal-month semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,1,'20001301');
+SQL
+
+case literal-day semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(month,-1,'19000229');
+SQL
+
+case literal-year semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,1,'99991231');
+SQL
+
+case datetime-before semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(day,-1,DATETIMEFROMPARTS(1753,1,1,0,0,0,0));
+SQL
+
+case small-before semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(mi,-1,SMALLDATETIMEFROMPARTS(1900,1,1,0,0));
+SQL
+
+case small-after semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,30,SMALLDATETIMEFROMPARTS(2079,6,6,23,59));
+SQL
+
+case monthend-after semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(dd,1,EOMONTH('99991201'));
+SQL
+
+case max-ns-round semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ns,50,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case min-year valid version=16 <<SQL
+SELECT DATEADD(day,1,DATEFROMPARTS(1,1,1));
+SQL
+
+case date-time-range valid version=16 <<SQL
+SELECT DATEADD(month,1,'17530131');
+SQL
+
+case date-default-null valid version=16 <<SQL
+SELECT DATEADD(month,NULL,DATEFROMPARTS(9999,12,31));
+SQL
+
+case date-part-null valid version=16 <<SQL
+SELECT DATEADD(day,-1,DATEFROMPARTS(1,1,NULL));
+SQL
+
+case small-min valid version=16 <<SQL
+SELECT DATEADD(ss,-30,SMALLDATETIMEFROMPARTS(1900,1,1,0,0));
+SQL
+
+case small-max valid version=16 <<SQL
+SELECT DATEADD(ss,29,SMALLDATETIMEFROMPARTS(2079,6,6,23,59));
+SQL
+
+case max-ns-zero valid version=16 <<SQL
+SELECT DATEADD(ns,49,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7));
+SQL
+
+case session-literal valid version=16 <<SQL
+SELECT DATEADD(day,1,'03/02/2024');
+SQL
+
+case qualified-unbound semantic-error UnknownColumn version=16 <<SQL
+SELECT dbo.DATEADD(day,-1,DATEFROMPARTS(1,1,1));
+SQL
+
+case quoted-unbound semantic-error UnknownColumn version=16 <<SQL
+SELECT [DATEADD](day,-1,DATEFROMPARTS(1,1,1));
+SQL
+
+case dynamic valid version=16 <<SQL
+SELECT DATEADD(day,delta,DATEFROMPARTS(1,1,1)) FROM dbo.events;
+SQL
+
+case unknown-field valid version=16 <<SQL
+SELECT DATEADD(day,-1,DATEFROMPARTS(y,1,1)) FROM dbo.events;
+SQL
+
+case qualified-value valid version=16 <<SQL
+SELECT dbo.DATEADD('day',-1,DATEFROMPARTS(1,1,1));
+SQL
+
+case qualified-field valid version=16 <<SQL
+SELECT dbo.DATEADD(day,-1,DATEFROMPARTS(1,1,1)) FROM events;
+SQL
+
+case quoted-value valid version=16 <<SQL
+SELECT [DATEADD]('day',-1,DATEFROMPARTS(1,1,1));
+SQL
+
+case quoted-field valid version=16 <<SQL
+SELECT [DATEADD](day,-1,DATEFROMPARTS(1,1,1)) FROM events;
+SQL
+
+case literal-earliest valid version=16 <<SQL
+SELECT DATEADD(ms,10,'1753-01-01T00:00:00');
+SQL
+
+case literal-latest valid version=16 <<SQL
+SELECT DATEADD(ms,10,'9999-12-31T23:59:59.970');
+SQL
+
+case literal-leap valid version=16 <<SQL
+SELECT DATEADD(ms,10,'2000-02-29T12:34:56.120');
+SQL
+
+case literal-no-fraction valid version=16 <<SQL
+SELECT DATEADD(ms,10,'2024-12-31T23:59:59');
+SQL
+
+case literal-short-fraction valid version=16 <<SQL
+SELECT DATEADD(ms,10,'2000-02-29T12:34:56.1');
+SQL
+
+case literal-legacy-grid valid version=16 <<SQL
+SELECT DATEADD(ms,10,'2024-03-01T10:10:10.997');
+SQL
+
+case literal-session valid version=16 <<SQL
+SELECT DATEADD(ms,10,'03/04/2024 10:11:12');
+SQL
+
+case literal-offset-east semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2024-03-01T00:00:00+08:00');
+SQL
+
+case literal-offset-west semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2000-02-29T12:34:56.120-04:30');
+SQL
+
+case literal-scale semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2000-02-29T12:34:56.1234');
+SQL
+
+case literal-leap-bad semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'1900-02-29T00:00:00');
+SQL
+
+case literal-time-hour semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2024-03-01T24:00:00');
+SQL
+
+case literal-time-minute semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2024-03-01T00:60:00');
+SQL
+
+case literal-time-second semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'2024-03-01T00:00:60');
+SQL
+
+case literal-year-before semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'1752-12-31T23:59:59');
+SQL
+
+case literal-time-beyond semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(ss,0,'9999-12-31T23:59:59.999');
+SQL

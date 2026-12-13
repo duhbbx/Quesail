@@ -742,8 +742,8 @@ class Layout {
          token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
-    const bool damengAutoIncrementKeyword = options.language.extension == SqlExtension::Dameng &&
-        token.up == "AUTO_INCREMENT";
+    const bool damengKeyword = options.language.extension == SqlExtension::Dameng &&
+        (token.up == "AUTO_INCREMENT" || token.up == "DATETIME");
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
@@ -763,7 +763,7 @@ class Layout {
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !monetDbKeyword && !arithmeticKeyword && !questDbJoinKeyword &&
          !cnosDbKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
-         !hsqlPeriodKeyword && !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
+         !hsqlPeriodKeyword && !identityOverrideKeyword && !damengKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
@@ -1872,7 +1872,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
       const auto &expression=ast->ast.expression(id);
       if(expression.kind!=ExprKind::TypedLiteral || !expression.castType || expression.castType->name.size()!=1)continue;
       const auto &part=expression.castType->name[0];const auto spelling=asciiUpper(ast->ast.identifier(part.identifier));
-      if(!part.quoted && (spelling=="DATE" || spelling=="TIME" || spelling=="TIMESTAMP" || spelling=="INTERVAL"))names.erase(part.range.begin);
+      if (!part.quoted && (spelling == "DATE" || spelling == "TIME" || spelling == "TIMESTAMP" ||
+          spelling == "INTERVAL" || (ast->options.extension == SqlExtension::Dameng && spelling == "DATETIME")))
+        names.erase(part.range.begin);
     }
     const auto tokenAt = [&](std::size_t offset) {
       return std::lower_bound(tokens.begin(), tokens.end(), offset,
@@ -1963,19 +1965,6 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (intro != tokens.end() && intro->range.begin == value.range.begin)
           intro->adjacentStringIntroducer = true;
       }
-    if (dialect == Dialect::Oracle) {
-      const auto markTransactionName = [&](const SelectStatement &statement) {
-        if (!statement.transaction || !statement.transaction->oracleNationalName) return;
-        const auto start = statement.transaction->oracleTransactionNameRange.begin;
-        const auto token = std::lower_bound(tokens.begin(), tokens.end(), start,
-            [](const auto &entry, auto at) { return entry.range.begin < at; });
-        if (token != tokens.end() && token->range.begin == start && token != tokens.begin() &&
-            std::prev(token)->range.end == start)
-          std::prev(token)->adjacentStringIntroducer = true;
-      };
-      for (const auto &statement : ast->statements) markTransactionName(statement);
-      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) markTransactionName(ast->ast.query(id));
-    }
     if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
       for (ExprId id = 1; id <= ast->ast.size(); ++id) {
         const auto &value = ast->ast.expression(id);
@@ -2123,6 +2112,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
               token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
           }
         };
+        for (const auto &hint : statement.sqlServerQueryHints) markHints(hint.origin);
         const auto markSelection = [&](const TableSource &table) {
           for (const auto &hint : table.indexHints) markHints(hint.origin);
           if (!table.sqlServerHints.empty()) {

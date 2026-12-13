@@ -1,0 +1,135 @@
+catalog measures <<DDL
+CREATE TABLE measures (lo INT, hi INT, amount INT, region VARCHAR(24));
+DDL
+
+case extrema-single valid <<SQL
+SELECT LEAST(42), GREATEST(1);
+SQL
+
+case extrema-integers valid <<SQL
+SELECT GREATEST(3,-2,0,3), LEAST(7,1,9);
+SQL
+
+case extrema-decimal valid <<SQL
+SELECT LEAST(3.4, -2.1, 0.7), GREATEST(3.4, -2.1, 0.7);
+SQL
+
+case extrema-null valid <<SQL
+SELECT GREATEST(NULL,7), LEAST(5,NULL), GREATEST(NULL,NULL);
+SQL
+
+case extrema-strings valid <<SQL
+SELECT GREATEST('east','west'), LEAST('north','south'), GREATEST('', 's');
+SQL
+
+case extrema-date valid <<SQL
+SELECT GREATEST(DATE '2026-04-01',DATE '2026-04-30');
+SQL
+
+case extrema-case valid <<SQL
+SELECT CASE WHEN LEAST(1,2) < 2 THEN GREATEST(1,2) ELSE 0 END;
+SQL
+
+case extrema-catalog valid catalog=measures <<SQL
+SELECT GREATEST(m.lo,LEAST(m.amount,m.hi)) FROM measures m;
+SQL
+
+case extrema-bounds valid catalog=measures <<SQL
+SELECT m.amount FROM measures m WHERE LEAST(m.amount,m.hi) >= m.lo;
+SQL
+
+case extrema-aggregate valid catalog=measures <<SQL
+SELECT MAX(GREATEST(m.amount,m.lo)) FROM measures m;
+SQL
+
+case extrema-qualified valid <<SQL
+SELECT app.greatest(1,2), app.least(1,2);
+SQL
+
+case extrema-quoted valid <<SQL
+SELECT "GREATEST"(1,2), "LEAST"(1,2);
+SQL
+
+case extrema-unknown semantic-error UnknownColumn catalog=measures <<SQL
+SELECT LEAST(m.amount,m.absent) FROM measures m;
+SQL
+
+case extrema-empty semantic-error RoutineArgumentCount <<SQL
+SELECT GREATEST();
+SQL
+
+case extrema-missing-operand syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,);
+SQL
+
+case extrema-star syntax-error ExpectedToken <<SQL
+SELECT LEAST(*);
+SQL
+
+case extrema-row semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,(2,3));
+SQL
+
+case extrema-quantifier syntax-error ExpectedToken <<SQL
+SELECT GREATEST(DISTINCT 1,2);
+SQL
+
+case extrema-all syntax-error ExpectedToken <<SQL
+SELECT LEAST(ALL 1,2);
+SQL
+
+case extrema-order syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,2 ORDER BY 1);
+SQL
+
+case extrema-window semantic-error InvalidQueryShape <<SQL
+SELECT GREATEST(1,2) OVER ();
+SQL
+
+case extrema-named syntax-error ExpectedToken <<SQL
+SELECT GREATEST(a => 1,b => 2);
+SQL
+
+case great-two valid <<SQL
+SELECT GREAT(-7,11), GREAT(3.4, 2.1);
+SQL
+
+case great-text valid <<SQL
+SELECT GREAT('north','west');
+SQL
+
+case great-date valid <<SQL
+SELECT GREAT(DATE '2026-02-01',DATE '2026-02-28');
+SQL
+
+case great-bound valid catalog=measures <<SQL
+SELECT GREAT(m.amount, m.lo) FROM measures m;
+SQL
+
+case great-quoted valid <<SQL
+SELECT "GREAT"(1), app.great(1,2,3);
+SQL
+
+case great-no-operand semantic-error RoutineArgumentCount <<SQL
+SELECT GREAT();
+SQL
+
+case great-too-few semantic-error RoutineArgumentCount <<SQL
+SELECT GREAT(1);
+SQL
+
+case great-too-many semantic-error RoutineArgumentCount <<SQL
+SELECT GREAT(1,2,3);
+SQL
+
+case great-distinct syntax-error ExpectedToken <<SQL
+SELECT GREAT(DISTINCT 1,2);
+SQL
+
+case great-row semantic-error InvalidQueryShape <<SQL
+SELECT GREAT((1,2),3);
+SQL
+
+case great-named syntax-error ExpectedToken <<SQL
+SELECT GREAT(x => 1,y => 2);
+SQL

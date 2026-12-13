@@ -1,4 +1,12 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/mysql_temporal.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "bounded_output.hpp"
+#include "calendar_fields.hpp"
+#include "quesail/sql/compiler/null_comparison.hpp"
 #include "conversion_internal.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
 #include "firebird_temporal.hpp"
@@ -15,7 +23,11 @@
 #include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
+#include "quesail/sql/compiler/oracle_calendar.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <set>
 #include <ostream>
@@ -345,19 +357,6 @@ void mapType(BasicTypeSpec<std::vector<std::string>> &type, Dialect source,
               "; precision/time-zone/collation/domain semantics may differ");
 }
 } // namespace
-std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &q,
-                                                      ExprId id, bool allowString) {
-  if(!id || id>=q.expressions.size())return {};
-  const auto *e=&q.expressions[id];std::string sign;
-  if(e->kind==ExprKind::Unary && (e->value=="-" || e->value=="+") && e->operands.size()==1) {
-    sign=e->value;e=&q.expressions.at(e->operands[0]);if(e->kind!=ExprKind::Number)return {};
-  }
-  if (e->kind != ExprKind::Number && !(allowString && e->kind == ExprKind::String)) return {};
-  const auto text=sign+e->value;
-  const auto start=!text.empty() && (text[0]=='-' || text[0]=='+')?1u:0u;
-  if(text.size()<=start || text.size()>20 || text.find_first_not_of("0123456789",start)!=std::string::npos)return {};
-  try{return std::stoll(text);}catch(const std::exception &){return {};}
-}
 namespace {
 bool exactIntegerCast(const ModelProgram &program,const ModelStatement &q,const ModelExpression &e,
                       const SqlType &from,const SqlType &to) {
@@ -389,6 +388,21 @@ void convertCast(ModelProgram &program,ModelStatement &q,ModelExpression &e,Dial
     syntax.name={*original.type.bits==16?"SMALLINT":*original.type.bits==32?"INTEGER":"BIGINT"};syntax.nameQuoted={false};
   }
   const auto name=syntax.name.empty()?std::string{}:asciiUpper(syntax.name[0]);
+  if (((source == Dialect::H2 && target == Dialect::PostgreSQL) ||
+       (source == Dialect::PostgreSQL && target == Dialect::H2)) &&
+      name == "BOOLEAN" && syntax.name.size() == 1 && syntax.modifiers.empty() &&
+      !syntax.arrayDimensions && original.error.empty() && original.type.family == TypeFamily::Boolean &&
+      original.type.opaqueName.empty() && e.operands.size() == 1) {
+    const auto &input = q.expressions.at(e.operands.front());
+    if (input.kind == ExprKind::Null || (input.kind == ExprKind::Boolean && !input.unresolvedBooleanName)) {
+      syntax.name = {"BOOLEAN"};
+      syntax.nameQuoted = {false};
+      e.name = syntax.name;
+      e.nameQuoted = syntax.nameQuoted;
+      e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
+      return;
+    }
+  }
   if(source==Dialect::MySQL && name=="SIGNED" && (target==Dialect::PostgreSQL || target==Dialect::SQLServer)) {
     syntax.name={"BIGINT"};syntax.nameQuoted={false};
   } else if(target==Dialect::MySQL && original.type.family==TypeFamily::Integer && original.type.bits==64 && original.type.unsignedInteger==false) {
@@ -1410,12 +1424,10 @@ static void reverseWindowFrame(ModelExpression &window) {
   std::reverse(offsetStart, window.operands.end());
 }
 
-static bool nullSafeComparison(std::string_view spelling) {
-  return spelling == "NULL_SAFE_EQUAL" || spelling == "IS DISTINCT FROM" || spelling == "IS NOT DISTINCT FROM";
-}
 static bool nativeNullSafePredicate(Dialect dialect) {
   return mysqlFamily(dialect) || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
-         dialect == Dialect::SQLServer;
+         dialect == Dialect::SQLServer || dialect == Dialect::H2 || dialect == Dialect::Trino ||
+         dialect == Dialect::Firebird;
 }
 static std::vector<bool> predicateSites(const ModelStatement &q) {
   std::vector<bool> sites(q.expressions.size());
@@ -1451,6 +1463,537 @@ static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement
   return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type) &&
          (!repeatable || exactNullSafeOperand(model, q, e.operands.front(), target, true));
 }
+// The two databases agree on spelling, but not on the result domain.
+// MySQL can evaluate the first NULLIF operand twice and uses its original
+// type. PostgreSQL may promote it to satisfy the selected equality operator.
+static bool mysqlNullIfPortable(const ModelProgram &model, const ModelStatement &q,
+                                const ModelExpression &call) {
+  if (call.operands.size() != 2) return false;
+  const auto a = call.operands.front(), b = call.operands.back();
+  if (q.expressions.at(a).kind == ExprKind::Null) return false;
+  const auto firstDecimal = mySqlDecimalLiteral(q, a);
+  if (!firstDecimal && !exactNullSafeOperand(model, q, a, Dialect::PostgreSQL, true)) return false;
+  return exactNullSafeOperand(model, q, b, Dialect::PostgreSQL, true) ||
+         (firstDecimal && mySqlDecimalLiteral(q, b));
+}
+
+// In the reverse direction MySQL can read the first expression twice.
+// Do not expand a PostgreSQL expression with side effects or let the
+// target silently select a different collation or numeric result type.
+static bool postgresNullIfToMySql(const ModelProgram &model, const ModelStatement &q,
+                                  const ModelExpression &call) {
+  if (call.operands.size() != 2) return false;
+  const auto left = call.operands.front(), right = call.operands.back();
+  if (q.expressions.at(left).kind == ExprKind::Null) return false;
+  if (const auto a = mySqlDecimalLiteral(q, left)) {
+    const auto b = mySqlDecimalLiteral(q, right);
+    return q.expressions.at(right).kind == ExprKind::Null || (b && a->scale == b->scale);
+  }
+  return exactNullSafeOperand(model, q, left, Dialect::MySQL, true) &&
+         exactNullSafeOperand(model, q, right, Dialect::MySQL, true);
+}
+
+static bool mysqlResultScalePortable(const ModelProgram &model, const ModelStatement &q,
+                                     const std::vector<ExprId> &results) {
+  bool typed = false, decimal = false, unknownScale = false;
+  std::optional<int> scale;
+  for (const auto id : results) {
+    const auto &arm = q.expressions.at(id);
+    if (arm.kind == ExprKind::Null) continue;
+    typed = true;
+    const auto &type = model.types.get(arm.sqlType);
+    decimal |= type.family == TypeFamily::Decimal;
+    const auto current = type.family == TypeFamily::Integer ? std::optional<int>{0} : type.scale;
+    if (!current) unknownScale = true;
+    else if (scale && *scale != *current) unknownScale = true;
+    else scale = current;
+  }
+  return typed && !(decimal && unknownScale);
+}
+
+template <typename ExactOperand>
+static bool exactNumericPredicate(const ModelExpression &test, const ExactOperand &exact) {
+  if (test.kind == ExprKind::IsNull && test.operands.size() == 1)
+    return exact(test.operands.front());
+  if (test.kind != ExprKind::Binary || test.operands.size() != 2) return false;
+  const auto &op = test.value;
+  return (op == "=" || op == "<>" || op == "!=" || op == "<" || op == ">" ||
+          op == "<=" || op == ">=" || nullComparison(op) != NullComparison::None) &&
+         exact(test.operands[0]) && exact(test.operands[1]);
+}
+
+static bool oracleExactNumericOperand(const ModelProgram &model, const ModelStatement &q, ExprId operand) {
+  const auto &e = q.expressions.at(operand);
+  if (e.kind == ExprKind::Name && e.binding && !e.localSymbol && !e.outputColumn &&
+      e.coalescedBindings.empty()) {
+    // Bound NUMBER(p,s) is comparable as PostgreSQL NUMERIC without
+    // rounding. Do not assume a target scale for unconstrained NUMBER.
+    const auto &type = model.types.get(e.sqlType);
+    if (type.family == TypeFamily::Decimal && type.precision && type.scale &&
+        *type.precision >= 1 && *type.precision <= 38 && *type.scale >= 0 &&
+        *type.scale <= *type.precision && type.opaqueName.empty() &&
+        !type.arrayDimensions && !type.structured && type.flavor.empty()) return true;
+  }
+  if (exactNullSafeOperand(model, q, operand, Dialect::PostgreSQL, true)) return true;
+  const auto &literal = e.kind == ExprKind::Unary && (e.value == "-" || e.value == "+") &&
+      e.operands.size() == 1 ? q.expressions.at(e.operands.front()) : e;
+  if (literal.kind != ExprKind::Number) return false;
+  const auto &text = literal.value;
+  if (text.empty() || text.size() > 39 || text.find_first_not_of("0123456789.") != std::string::npos)
+    return false;
+  const auto dot = text.find('.');
+  return dot == std::string::npos ? text.size() <= 38 :
+      text.size() > 1 && text.find('.', dot + 1) == std::string::npos;
+}
+
+// PostgreSQL can apply a leading minus to only the day component,
+// depending on IntervalStyle. Spell each component with its own sign.
+// Never convert calendar months to days or a civil day to 24 hours.
+static bool lowerQualifiedInterval(DialectProfile profile, ModelExpression &expression, const ConversionChanges &change) {
+  const auto value = exactQualifiedInterval(profile, expression);
+  if (!value) return false;
+  const auto &parts = value->components;
+  const auto months = std::int64_t(parts[0]) * 12 + parts[1];
+  if (months < -2147483647LL || months > 2147483647LL) return false;
+  auto spec = *expression.interval;
+  spec.leading = value->leading;
+  spec.trailing = value->trailing;
+  const auto last = spec.trailing == IntervalField::None ? spec.leading : spec.trailing;
+  const int scale = spec.fractionalPrecision.value_or(6);
+  // Even exact whole seconds must not silently lose a declared 7..9
+  // digit type modifier. PostgreSQL accepts at most six fractional digits.
+  if (scale > 6 || parts[6] % 1000) return false;
+  std::string text;
+  constexpr const char *units[] = {"years", "months", "days", "hours", "minutes", "seconds"};
+  for (int i = static_cast<int>(spec.leading) - 1; i < static_cast<int>(last); ++i) {
+    if (!text.empty()) text += ' ';
+    if (parts[i] < 0 || (i == 5 && parts[6] < 0)) text += '-';
+    text += std::to_string(std::abs(parts[i]));
+    if (i == 5 && parts[6]) {
+      text += '.';
+      text += std::to_string(1000000000 + std::abs(parts[6])).substr(1, scale);
+    }
+    text += ' ';
+    text += units[i];
+  }
+  spec.leadingPrecision.reset();
+  if (last == IntervalField::Second) spec.fractionalPrecision = scale;
+  const auto describe = [](const IntervalSpec &s, const std::string &literal) {
+    auto out = "INTERVAL '" + literal + "' " + intervalFieldName(s.leading);
+    if (s.leadingPrecision) {
+      out += "(" + std::to_string(*s.leadingPrecision);
+      if (s.leading == IntervalField::Second && s.fractionalPrecision)
+        out += "," + std::to_string(*s.fractionalPrecision);
+      out += ")";
+    }
+    if (s.trailing != IntervalField::None) out += std::string(" TO ") + intervalFieldName(s.trailing);
+    if (s.fractionalPrecision && !(s.leading == IntervalField::Second && s.leadingPrecision))
+      out += "(" + std::to_string(*s.fractionalPrecision) + ")";
+    return out;
+  };
+  change(ConversionChangeKind::Type, expression.origin, describe(*expression.interval, expression.value),
+         describe(spec, text));
+  expression.value = std::move(text);
+  expression.interval = std::make_shared<const IntervalSpec>(std::move(spec));
+  return true;
+}
+
+// Mark eligible children before changing any expression. This keeps deeply
+// nested COALESCE/NULLIF linear, and never trusts a cast added by a rewrite.
+static std::vector<bool> oracleNullTransfers(const ModelProgram &model, const ModelStatement &q) {
+  const auto profile = model.sourceProfile(q);
+  const bool dm = profile.extension == SqlExtension::Dameng;
+  std::vector<bool> safe;
+  for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+    const auto &e = q.expressions[i];
+    if (e.kind != ExprKind::Call || e.name.size() != 1 || e.routineResolved ||
+        (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.distinct || e.window ||
+        e.aggregateInputOrder || e.oracleMacroExpansion || e.oracleCollectionSubscript) continue;
+    const auto name = asciiUpper(e.name.front());
+    if (!oracleNullFunctionName(profile, name) || e.operands.size() < 2) continue;
+    if (name == "NULLIF" && (e.operands.size() != 2 ||
+        q.expressions.at(e.operands.front()).kind == ExprKind::Null)) continue;
+    bool typed = false;
+    const bool proven = std::all_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
+      // Oracle 23ai can bind a HAVING argument to a projection. Verify the
+      // expression that the grouping-alias pass will substitute later.
+      const auto &use = q.expressions.at(id);
+      if (!dm && use.outputColumn && *use.outputColumn < q.projections.size())
+        id = q.projections[*use.outputColumn].expression;
+      const auto &arg = q.expressions.at(id);
+      if (arg.kind == ExprKind::Null) return true;
+      typed = true;
+      if (arg.kind == ExprKind::Call) {
+        if (!dm && arg.name.size() == 1 && asciiUpper(arg.name.front()) == "COUNT" &&
+            !arg.routineResolved && (arg.nameQuoted.empty() || !arg.nameQuoted.front()) &&
+            !arg.oracleMacroExpansion && !arg.oracleCollectionSubscript && !arg.window &&
+            !arg.distinct && arg.operands.size() == 1 &&
+            q.expressions.at(arg.operands.front()).kind == ExprKind::Star) return true;
+        return !safe.empty() && id < i && safe[id];
+      }
+      if (dm) return portableIntegerLiteral(q, id).has_value();
+      return oracleExactNumericOperand(model, q, id);
+    });
+    if (typed && proven) {
+      if (safe.empty()) safe.resize(q.expressions.size());
+      safe[i] = true;
+    }
+  }
+  return safe;
+}
+
+static bool oracleConditionPortable(const ModelProgram &model, const ModelStatement &q, ExprId id) {
+  const auto numeric = [&](ExprId operand) { return oracleExactNumericOperand(model, q, operand); };
+  // NOT preserves UNKNOWN. Keep it inside the truth test. Every operand
+  // precedes its parent in the lowered model, even when NOT is repeated.
+  while (id) {
+    const auto &test = q.expressions.at(id);
+    if (test.kind == ExprKind::Unary && test.value == "NOT" && test.operands.size() == 1 &&
+        test.operands.front() < id) {
+      id = test.operands.front();
+      continue;
+    }
+    if (test.kind == ExprKind::In && !test.query && test.operands.size() > 1)
+      return std::all_of(test.operands.begin(), test.operands.end(), numeric);
+    return exactNumericPredicate(test, numeric);
+  }
+  return false;
+}
+
+// Lower before collecting predicate sites: a NULL-safe comparison inside IF
+// is a search condition, even if the whole call is a projected value.
+static void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
+                                   std::size_t nodeLimit, std::vector<Diagnostic> &errors,
+                                   const ConversionChanges &change) {
+  const auto size = q.expressions.size();
+  std::vector<bool> converted;
+  const auto integer = [&](ExprId id) {
+    return (!converted.empty() && id < size && converted[id]) ||
+           exactNullSafeOperand(model, q, id, Dialect::PostgreSQL, true);
+  };
+  const auto predicate = [&](const ModelExpression &test) {
+    return test.kind == ExprKind::Boolean || exactNumericPredicate(test, integer);
+  };
+  // Operands precede their parent in the lowered model. Only propagate
+  // evidence for already verified nested calls, never for arbitrary routines.
+  for (ExprId id = 1; id < size; ++id) {
+    const auto &call = q.expressions[id];
+    if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
+        (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.window) continue;
+    const auto name = asciiUpper(call.name.front());
+    if (model.sourceDialect == Dialect::MySQL && name == "NULLIF" && !mysqlNullIfPortable(model, q, call))
+      issue(errors, call.origin, "NULLIF requires a repeatable operand and equivalent comparison, collation and result types");
+    if (model.sourceDialect == Dialect::MySQL && name == "COALESCE" && !mysqlResultScalePortable(model, q, call.operands))
+      issue(errors, call.origin, "COALESCE requires a typed result and matching decimal scales");
+    const bool conditional = name == "IF";
+    if ((!conditional && name != "IFNULL") || call.operands.size() != (conditional ? 3u : 2u)) continue;
+    const auto left = call.operands[conditional ? 1 : 0], right = call.operands.back();
+    const bool leftNull = q.expressions[left].kind == ExprKind::Null;
+    const bool rightNull = q.expressions[right].kind == ExprKind::Null;
+    if (leftNull && rightNull) continue;
+    const bool integral = integer(left) && integer(right);
+    if (!integral) {
+      // PostgreSQL numeric preserves the scale of the selected literal.
+      // MySQL aggregates scale across all branches, including skipped ones.
+      if (model.sourceDialect != Dialect::MySQL) continue;
+      const auto a = mySqlDecimalLiteral(q, left), b = mySqlDecimalLiteral(q, right);
+      if ((!leftNull && !a) || (!rightNull && !b) || (a && b && a->scale != b->scale)) continue;
+    }
+    ModelExpression result;
+    result.origin = call.origin;
+    result.type = call.type;
+    result.sqlType = call.sqlType;
+    result.operands = call.operands;
+    if (conditional) {
+      result.kind = ExprKind::Case;
+      result.value = "searched";
+      const auto condition = result.operands.front();
+      const auto &test = q.expressions[condition];
+      if (!predicate(test)) {
+        if (!integer(condition) &&
+            !(model.sourceDialect == Dialect::MySQL && mySqlDecimalLiteral(q, condition))) continue;
+        if (q.expressions.size() + 2 > nodeLimit) {
+          errors.push_back({DiagnosticCode::ResourceLimit, result.origin, "IF predicate rewrite exceeds expression node limit"});
+          return;
+        }
+        // A nullable number is true exactly when it is nonzero. Comparing
+        // once preserves UNKNOWN, which selects the ELSE branch.
+        ModelExpression zero, comparison;
+        zero.kind = ExprKind::Number;
+        zero.value = "0";
+        zero.type = ValueType::Integer;
+        zero.origin = test.origin;
+        comparison.kind = ExprKind::Binary;
+        comparison.value = "<>";
+        comparison.type = ValueType::Boolean;
+        comparison.origin = test.origin;
+        comparison.operands = {condition, static_cast<ExprId>(q.expressions.size())};
+        q.expressions.push_back(std::move(zero));
+        result.operands.front() = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(comparison));
+        change(ConversionChangeKind::ConditionalExpression, result.origin, name, "CASE WHEN ... <> 0 THEN ... ELSE ... END");
+      } else {
+        change(ConversionChangeKind::ConditionalExpression, result.origin, name, "CASE WHEN ... THEN ... ELSE ... END");
+      }
+    } else {
+      result.kind = ExprKind::Call;
+      result.name = {"COALESCE"};
+      result.nameQuoted = {false};
+      change(ConversionChangeKind::ConditionalExpression, result.origin, name, "COALESCE");
+    }
+    q.expressions[id] = std::move(result);
+    if (integral) {
+      if (converted.empty()) converted.resize(size);
+      converted[id] = true;
+    }
+  }
+}
+
+// COALESCE widens its result while SQL Server ISNULL keeps the first
+// argument's type. Prove that no narrowing, truncation or re-evaluation can
+// occur before accepting a bound column or explicit integer cast.
+static bool sqlServerIntegerFallback(const ModelProgram &model, const ModelStatement &q,
+                                     const ModelExpression &call) {
+  if (call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "ISNULL" ||
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.routineResolved || call.distinct ||
+      call.window || call.operands.size() != 2) return false;
+  const auto width = [&](ExprId id) -> int {
+    const auto &value = q.expressions.at(id);
+    if (value.kind == ExprKind::Null) return 0;
+    const auto &type = model.types.get(value.sqlType);
+    if (!exactNullSafeOperand(model, q, id, Dialect::PostgreSQL, true) ||
+        type.family != TypeFamily::Integer || type.unsignedInteger != false ||
+        (type.bits != 16 && type.bits != 32 && type.bits != 64)) return -1;
+    return *type.bits;
+  };
+  const auto first = width(call.operands.front()), second = width(call.operands.back());
+  return first >= 0 && second >= 0 && (!first || first >= second);
+}
+
+// PostgreSQL and SQL Server ignore NULL; MySQL propagates it. Never
+// discard an expression or rely on the target's implicit string ordering.
+static void transferExtremum(const ModelProgram &model, const ModelStatement &q, ModelExpression &call,
+                             DialectProfile target, bool shadowed, std::vector<ModelExpression> &appended,
+                             std::size_t limit, std::vector<Diagnostic> &errors, const ConversionChanges &change) {
+  const auto profile = model.sourceProfile(q);
+  const auto from = extremumNulls(profile), to = extremumNulls(target);
+  const auto name = asciiUpper(call.name.front());
+  const auto facts = integerExtremum(profile, q, call, &model);
+  const bool oracleNumber = profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None;
+  if (shadowed || !facts || !facts->hasValue || to != ExtremumNulls::Ignore ||
+      (oracleNumber && (target.dialect != Dialect::PostgreSQL ||
+                        q.expressions.at(call.operands.front()).kind == ExprKind::Null)) ||
+      (target.dialect == Dialect::SQLServer && call.operands.size() > 254)) {
+    issue(errors, call.origin, name + " requires proven integer comparisons, matching NULL rules and target arity");
+    return;
+  }
+  call.name = {name == "GREAT" ? "GREATEST" : name};
+  call.nameQuoted = {false};
+  if (name == "GREAT")
+    change(ConversionChangeKind::ConditionalExpression, call.origin, name, call.name.front());
+  if (from == to || from == ExtremumNulls::NonNullOnly) return;
+  // Oracle returns NUMBER and MySQL returns a 64-bit integer for these
+  // literals. Restore the result domain before any parent arithmetic.
+  // All inputs have been proved nonthrowing, so a known NULL can replace
+  // the whole expression without skipping side effects or errors.
+  if (q.expressions.size() + appended.size() >= limit) {
+    errors.push_back({DiagnosticCode::ResourceLimit, call.origin, "extremum rewrite exceeds expression node limit"});
+    return;
+  }
+  ModelExpression value;
+  if (facts->resultIsNull) {
+    value.kind = ExprKind::Null;
+    value.type = ValueType::Null;
+    value.origin = call.origin;
+    change(ConversionChangeKind::ConditionalExpression, call.origin, name, "NULL");
+  } else value = call;
+  ModelExpression cast;
+  cast.kind = ExprKind::Cast;
+  cast.origin = call.origin;
+  cast.type = oracleNumber ? ValueType::Decimal : ValueType::Integer;
+  cast.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+  BasicTypeSpec<std::vector<std::string>> type;
+  type.name = {oracleNumber ? "NUMERIC" : "BIGINT"};
+  type.origin = call.origin;
+  cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+  appended.push_back(std::move(value));
+  change(ConversionChangeKind::Type, call.origin, name, oracleNumber ? "CAST(... AS NUMERIC)" : "CAST(... AS BIGINT)");
+  call = std::move(cast);
+}
+
+// CHOOSE indexes from one. A simple CASE evaluates its selector once. Do
+// not synthesize a PostgreSQL integer cast for a decimal index: it rounds,
+// whereas SQL Server truncates. Only normalize a proven literal index.
+static void lowerSqlServerChoice(const ModelProgram &model, const ModelStatement &q, ModelExpression &call,
+                                 std::vector<ModelExpression> &appended, std::size_t limit,
+                                 std::vector<Diagnostic> &errors, const ConversionChanges &change) {
+  if (call.operands.size() < 3 || call.window || call.distinct || call.aggregateInputOrder) {
+    issue(errors, call.origin, "CHOOSE requires a scalar index and candidate values");
+    return;
+  }
+  const auto selector = call.operands.front();
+  const auto &index = q.expressions.at(selector);
+  const auto position = sqlServerChoicePosition(q, call);
+  const auto &type = model.types.get(index.sqlType);
+  const bool bound = index.kind == ExprKind::Name && (type.bits == 16 || type.bits == 32) &&
+                     !type.structured && type.flavor.empty() &&
+                     exactNullSafeOperand(model, q, selector, Dialect::PostgreSQL, true);
+  if ((!position && !bound) || !sqlServerIntegerChoices(q, call, &model)) {
+    issue(errors, call.origin, "CHOOSE needs a proven INT index and signed integer choices or NULL to preserve coercion and evaluation");
+    return;
+  }
+  // A bare NULL selector would become text in PostgreSQL's simple CASE.
+  // Ordinal zero matches no arm, just like a missing or NULL index.
+  const bool normalize = position && !exactSignedIntegerLiteral(q, selector);
+  const auto needed = call.operands.size() + std::size_t(normalize);
+  if (q.expressions.size() + appended.size() + needed > limit) {
+    errors.push_back({DiagnosticCode::ResourceLimit, call.origin, "CHOOSE rewrite exceeds expression node limit"});
+    return;
+  }
+  const auto append = [&](ModelExpression node) {
+    const auto id = static_cast<ExprId>(q.expressions.size() + appended.size());
+    appended.push_back(std::move(node));
+    return id;
+  };
+  const auto number = [&](std::size_t n, SourceRange origin) {
+    ModelExpression literal;
+    literal.kind = ExprKind::Number;
+    literal.type = ValueType::Integer;
+    literal.value = std::to_string(n);
+    literal.origin = origin;
+    return append(std::move(literal));
+  };
+  ModelExpression result;
+  result.kind = ExprKind::Case;
+  result.value = "simple";
+  result.origin = call.origin;
+  result.type = ValueType::Integer;
+  result.sqlType = call.sqlType;
+  result.operands.push_back(normalize ? number(*position, index.origin) : selector);
+  for (std::size_t i = 1; i < call.operands.size(); ++i) {
+    result.operands.push_back(number(i, q.expressions.at(call.operands[i]).origin));
+    result.operands.push_back(call.operands[i]);
+  }
+  ModelExpression fallback;
+  fallback.origin = call.origin;
+  fallback.kind = ExprKind::Null;
+  fallback.type = ValueType::Null;
+  result.operands.push_back(append(std::move(fallback)));
+  change(ConversionChangeKind::ConditionalExpression, call.origin, "CHOOSE", "CASE ... WHEN 1 THEN ... ELSE NULL END");
+  if (normalize)
+    change(ConversionChangeKind::Type, index.origin,
+           index.kind == ExprKind::Null ? "CHOOSE NULL index" : "CHOOSE decimal index",
+           *position ? "INT ordinal " + std::to_string(*position) : "no matching ordinal (0)");
+  call = std::move(result);
+}
+
+static void lowerNullFunction(const ModelStatement &q, ModelExpression &call, bool oracleNumber,
+                                     std::vector<ModelExpression> &appended, std::size_t limit,
+                                     std::vector<Diagnostic> &errors, const ConversionChanges &change) {
+  const auto name = asciiUpper(call.name.front());
+  const bool choose = name == "NVL2";
+  if (name == "ISNULL" && q.expressions.at(call.operands.front()).kind == ExprKind::Null &&
+      q.expressions.at(call.operands.back()).kind == ExprKind::Null) {
+    // Only T-SQL admits a fully untyped pair through the mapping guard.
+    BasicTypeSpec<std::vector<std::string>> type;
+    type.name = {"INTEGER"};
+    type.origin = call.origin;
+    ModelExpression cast;
+    cast.kind = ExprKind::Cast;
+    cast.type = ValueType::Integer;
+    cast.origin = call.origin;
+    cast.operands = {call.operands.front()};
+    cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+    change(ConversionChangeKind::ConditionalExpression, call.origin, name, "CAST(NULL AS INTEGER)");
+    call = std::move(cast);
+    return;
+  }
+  const bool decode = name == "DECODE";
+  const bool implicitNull = decode && call.operands.size() % 2 != 0;
+  const auto tests = decode ? (call.operands.size() - 1) / 2 : std::size_t(choose);
+  const auto needed = tests + std::size_t(implicitNull) + std::size_t(oracleNumber);
+  if (q.expressions.size() + appended.size() + needed > limit) {
+    errors.push_back({DiagnosticCode::ResourceLimit, call.origin, "null function rewrite exceeds expression node limit"});
+    return;
+  }
+  const auto put = [&](ModelExpression expression) {
+    const auto id = static_cast<ExprId>(q.expressions.size() + appended.size());
+    appended.push_back(std::move(expression));
+    return id;
+  };
+  ModelExpression result;
+  result.origin = call.origin;
+  result.type = ValueType::Integer;
+  if (decode) {
+    // DECODE matches the first equal search and treats two NULLs as
+    // equal in Oracle. A simple CASE would lose that match. Only literal
+    // selectors reach this point, so repeating the selector is harmless.
+    result.kind = ExprKind::Case;
+    result.value = "searched";
+    const auto key = call.operands.front();
+    for (std::size_t i = 1; i + 1 < call.operands.size(); i += 2) {
+      const auto search = call.operands[i];
+      ModelExpression predicate;
+      predicate.origin = q.expressions.at(search).origin;
+      predicate.type = ValueType::Boolean;
+      if (q.expressions.at(search).kind == ExprKind::Null) {
+        predicate.kind = ExprKind::IsNull;
+        predicate.value = "IS NULL";
+        predicate.operands = {key};
+      } else {
+        predicate.kind = ExprKind::Binary;
+        predicate.value = "=";
+        predicate.operands = {key, search};
+      }
+      result.operands.push_back(put(std::move(predicate)));
+      result.operands.push_back(call.operands[i + 1]);
+    }
+    if (implicitNull) {
+      ModelExpression fallback;
+      fallback.kind = ExprKind::Null;
+      fallback.type = ValueType::Null;
+      fallback.origin = call.origin;
+      result.operands.push_back(put(std::move(fallback)));
+    } else result.operands.push_back(call.operands.back());
+  } else if (choose) {
+    result.operands = call.operands;
+    ModelExpression test;
+    test.kind = ExprKind::IsNull;
+    test.type = ValueType::Boolean;
+    test.value = "IS NOT NULL";
+    test.origin = q.expressions.at(call.operands.front()).origin;
+    test.operands = {call.operands.front()};
+    result.operands.front() = put(std::move(test));
+    result.kind = ExprKind::Case;
+    result.value = "searched";
+  } else {
+    result.kind = ExprKind::Call;
+    result.name = {name == "NULLIF" ? "NULLIF" : "COALESCE"};
+    result.nameQuoted = {false};
+    result.operands = call.operands;
+  }
+  if (oracleNumber) {
+    // Oracle integer literals belong to NUMBER. Restore the numeric domain
+    // before the parent expression can apply PostgreSQL integer arithmetic.
+    BasicTypeSpec<std::vector<std::string>> type;
+    type.name = {"NUMERIC"};
+    type.origin = call.origin;
+    ModelExpression cast;
+    cast.kind = ExprKind::Cast;
+    cast.type = ValueType::Decimal;
+    cast.origin = call.origin;
+    cast.operands = {put(std::move(result))};
+    cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+    result = std::move(cast);
+    change(ConversionChangeKind::Type, call.origin, "NUMBER", "NUMERIC");
+  }
+  if (name != "COALESCE" && name != "NULLIF")
+    change(ConversionChangeKind::ConditionalExpression, call.origin, name,
+           decode ? "CASE WHEN ... THEN ... ELSE ... END" :
+           choose ? "CASE WHEN ... IS NOT NULL THEN ... ELSE ... END" : "COALESCE");
+  call = std::move(result);
+}
+
 static bool sqlServerNullSensitive(const ModelStatement &q, const ModelExpression &e, Dialect source) {
   const auto couldBeNull = [&](ExprId id) {
     const auto &value = q.expressions.at(id);
@@ -1935,6 +2478,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         q.groupQuantifier.reset();
       }
     }
+    if (!q.sqlServerQueryHints.empty() && source != target)
+      issue(errors, q.sqlServerQueryHints.front().origin, "OPTION hints require SQL Server execution semantics");
     if (q.sqlServerOutput && source != target)
       issue(errors, q.sqlServerOutput->origin, "SQL Server FOR output requires equivalent serialization or cursor semantics");
     if (q.hierarchy && source != target)
@@ -2265,6 +2810,107 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (source != target && (source == Dialect::Trino || target == Dialect::Trino) &&
         q.kind != StatementKind::Select)
       issue(errors, q.origin, "cross-engine Trino writes require connector-specific DDL, DML and transaction mappings");
+    const bool dmSource = model.sourceExtension == SqlExtension::Dameng;
+    const bool convertLiteralNulls = (source == Dialect::Oracle || source == Dialect::SQLServer) &&
+        target == Dialect::PostgreSQL &&
+        (dmSource || model.sourceExtension == SqlExtension::None) && targetLanguage.extension == SqlExtension::None;
+    const auto nativeNulls = convertLiteralNulls && source == Dialect::Oracle
+                                 ? oracleNullTransfers(model, q) : std::vector<bool>{};
+    const auto transferableNull = [&](const ModelExpression &e) {
+      const auto id = static_cast<std::size_t>(&e - q.expressions.data());
+      return id < nativeNulls.size() && nativeNulls[id];
+    };
+    const auto decodeToCase = [&](const ModelExpression &e) {
+      return convertLiteralNulls && source == Dialect::Oracle && e.kind == ExprKind::Call &&
+          e.name.size() == 1 && asciiUpper(e.name.front()) == "DECODE" &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front()) && !e.routineResolved;
+    };
+    // A projected literal has no enclosing operator with additional
+    // coercions. Nested queries and set operands can impose another type.
+    std::vector<bool> projectedTemporal;
+    std::set<ExprId> consumedConstructors;
+    const bool wideOffsets = options.language.sqlServerMajor && options.language.sqlServerAtLeast(17);
+    const bool nativeOracle = source == Dialect::Oracle && model.sourceExtension == SqlExtension::None;
+    const bool nativeTsql = source == Dialect::SQLServer && model.sourceExtension == SqlExtension::None;
+    const bool nativeMySql = model.sourceProfile(q) == DialectProfile{Dialect::MySQL};
+    if ((dmSource || nativeOracle || nativeTsql || nativeMySql) &&
+        target == Dialect::PostgreSQL && targetLanguage.extension == SqlExtension::None &&
+        model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
+      for (const auto &column : q.projections) {
+        const auto id = column.expression;
+        const auto &literal = q.expressions.at(id);
+        if (nativeOracle && literal.kind == ExprKind::Call &&
+            (oracleCalendarDate(model, q, literal) || oracleRoundedNumber(model, q, literal))) {
+          if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+          projectedTemporal[id] = true;
+          for (const auto arg : literal.operands) projectedTemporal.at(arg) = true;
+          continue;
+        }
+        if (nativeTsql || nativeMySql) {
+          if (literal.kind != ExprKind::Call) continue;
+          const auto built = nativeTsql ? sqlServerConstructedValue(model, q, literal, wideOffsets) : std::nullopt;
+          if (nativeTsql ? (built && built->mapsToPostgres()) || sqlServerCalendarInteger(model, q, literal) :
+              (mySqlCalendarInteger(model, q, literal) || mySqlCalendarDate(model, q, literal))) {
+            if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+            projectedTemporal[id] = true;
+            // A proven calendar projection consumes these literal inputs.
+            // Never convert an unsupported timestamp independently.
+            for (const auto arg : literal.operands) {
+              projectedTemporal.at(arg) = true;
+              // Preserve the whole proven constructor subtree until its
+              // projection is rewritten, including DATETRUNC over EOMONTH.
+              if (nativeTsql && q.expressions.at(arg).kind == ExprKind::Call) {
+                std::vector<ExprId> pending{arg};
+                while (!pending.empty()) {
+                  const auto next = pending.back();
+                  pending.pop_back();
+                  if (!consumedConstructors.insert(next).second) continue;
+                  for (const auto part : q.expressions.at(next).operands)
+                    if (q.expressions.at(part).kind == ExprKind::Call) pending.push_back(part);
+                }
+              }
+            }
+          }
+          continue;
+        }
+        if (dmSource && literal.kind == ExprKind::Call &&
+            (damengTemporalValue(model, q, literal) ||
+             (literal.name.size() == 1 && (literal.name.front() == "DATEPART" || literal.name.front() == "DATE_PART" ||
+                                           literal.name.front() == "TIMESTAMPDIFF") &&
+              damengCalendarInteger(model, q, literal)))) {
+          if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+          projectedTemporal[id] = true;
+          for (const auto arg : literal.operands) {
+            projectedTemporal.at(arg) = true;
+            if (q.expressions.at(arg).kind == ExprKind::TypedLiteral) consumedConstructors.insert(arg);
+          }
+          continue;
+        }
+        if (const auto dates = damengDayDifference(model, q, literal)) {
+          if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+          projectedTemporal[id] = projectedTemporal[dates->minuend] = projectedTemporal[dates->subtrahend] = true;
+          continue;
+        }
+        if (literal.kind != ExprKind::Interval && !(dmSource && portableDamengTemporalLiteral(model, literal))) continue;
+        if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+        projectedTemporal[id] = true;
+      }
+    }
+    const bool nativePgCalendar = model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL};
+    if (nativePgCalendar && target == Dialect::SQLServer && targetLanguage.extension == SqlExtension::None &&
+        model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
+      for (const auto &column : q.projections) {
+        const auto &call = q.expressions.at(column.expression);
+        if (!postgresCalendarInteger(model, q, call)) continue;
+        if (projectedTemporal.empty()) projectedTemporal.resize(q.expressions.size());
+        projectedTemporal[column.expression] = true;
+        for (const auto id : call.operands) projectedTemporal.at(id) = true;
+      }
+    }
+    const auto transferableTemporal = [&](const ModelExpression &e) {
+      const auto id = static_cast<std::size_t>(&e - q.expressions.data());
+      return id < projectedTemporal.size() && projectedTemporal[id];
+    };
     if (model.sourceExtension == SqlExtension::Dameng &&
         targetLanguage.extension != SqlExtension::Dameng) {
       if (q.kind != StatementKind::Select || q.hierarchy || !q.rowLocks.empty())
@@ -2274,7 +2920,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       for (const auto &expression : q.expressions) {
         const bool pseudocolumn = expression.kind == ExprKind::Name && expression.name.size() == 1 &&
             (expression.name.front() == "ROWNUM" || expression.name.front() == "ROWID");
-        if (expression.castType || expression.kind == ExprKind::Call || pseudocolumn)
+        const bool unmappedCall = expression.kind == ExprKind::Call && !transferableTemporal(expression) &&
+            !decodeToCase(expression) &&
+            !transferableNull(expression) &&
+            !(convertLiteralNulls && (literalNullChoice(model.sourceProfile(), q, expression) ||
+                                       integerExtremum(model.sourceProfile(q), q, expression)));
+        if (expression.kind == ExprKind::TypedLiteral) {
+          if (!transferableTemporal(expression))
+            issue(errors, expression.origin, "Dameng temporal conversion requires a direct ISO literal projection "
+                  "in the Gregorian range without a zone and at most six fractional digits, targeting PostgreSQL");
+          continue;
+        }
+        if (expression.castType || unmappedCall || pseudocolumn)
           issue(errors, expression.origin, "Dameng casts, routines and pseudocolumns require an explicit type mapping");
       }
     }
@@ -2581,6 +3238,26 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         q.from = RelationId(q.relations.size());
         change(Change::OneRowSource, q.origin, "SELECT",
                target == Dialect::Firebird ? "SELECT … FROM RDB$DATABASE" : "SELECT … FROM SYS.DUAL");
+      } else if (source == Dialect::Firebird && target != Dialect::Firebird &&
+                 q.tables.size() == 1 && !q.tables.front().query &&
+                 q.tables.front().name == std::vector<std::string>{"RDB$DATABASE"}) {
+        // This singleton may expose real system columns. Only remove it for
+        // independent scalar queries without nested references.
+        const bool independent = model.queries.size() == 1 && q.relations.size() == 1 &&
+            !q.tables.front().sampling && std::none_of(q.expressions.begin(), q.expressions.end(),
+                [](const auto &e) { return e.kind == ExprKind::Star || e.kind == ExprKind::Name; });
+        if (!independent) {
+          issue(errors, q.origin, "RDB$DATABASE references require a target system catalog mapping");
+        } else if (target == Dialect::Oracle) {
+          q.tables.front().name = {"SYS", "DUAL"};
+          change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE", "FROM SYS.DUAL");
+        } else {
+          q.tables.clear();
+          q.scope.tables.clear();
+          q.relations.clear();
+          q.from = 0;
+          change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE", "SELECT without FROM");
+        }
       } else if (source == Dialect::Oracle && target != Dialect::Oracle &&
                  q.tables.size() == 1 &&
                  q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {
@@ -2603,6 +3280,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
     }
+    if (isMySqlDialect(source) && model.sourceExtension == SqlExtension::None &&
+        target == Dialect::PostgreSQL && targetLanguage.extension == SqlExtension::None)
+      lowerMySqlConditionals(model, q, std::min(options.language.limits.nodes, targetLanguage.limits.nodes),
+                             errors, change);
     if (!family && (mysqlFamily(source) || source == Dialect::SQLite) &&
         (target == Dialect::PostgreSQL || target == Dialect::Oracle ||
          target == Dialect::SQLServer)) {
@@ -2747,6 +3428,402 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if ((nativeMySql || nativePgCalendar || nativeOracle) &&
+          e.kind == ExprKind::TypedLiteral && transferableTemporal(e)) continue;
+      if (nativeOracle && source == target && targetLanguage.extension == SqlExtension::None &&
+          !targetLanguage.oracleAtLeast(23) && e.kind == ExprKind::Call && !e.routineResolved &&
+          e.name.size() == 1 && (e.nameQuoted.empty() || !e.nameQuoted.front()) &&
+          oracleDirectedRounding(asciiUpper(e.name.front())) &&
+          (e.argumentCount() == 2 || model.types.get(e.sqlType).flavor == "oracle-date"))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                          "CEIL and FLOOR on datetime require Oracle 23 or later"});
+      if (nativeOracle && (source != target || targetLanguage.extension != SqlExtension::None) &&
+          e.kind == ExprKind::Call && e.name.size() == 1 && !e.routineResolved &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front())) {
+        const auto name = asciiUpper(e.name.front());
+        if (oracleMonthFunction(name)) {
+          issue(errors, e.origin, name + " depends on Oracle NLS_CALENDAR and month-end semantics");
+          continue;
+        }
+        if (oracleRounding(name)) {
+          const auto date = transferableTemporal(e) ? oracleCalendarDate(model, q, e) : std::nullopt;
+          const auto number = !date && transferableTemporal(e) ? oracleRoundedNumber(model, q, e) : std::nullopt;
+          if (!date && !number) {
+            issue(errors, e.origin, name + " needs a direct projection with a proven Oracle date format or exact numeric scale");
+            continue;
+          }
+          ModelExpression replacement;
+          replacement.origin = e.origin;
+          BasicTypeSpec<std::vector<std::string>> type;
+          type.origin = e.origin;
+          if (date) {
+            // Oracle DATE stores the time of day, to whole seconds.
+            type.name = {"TIMESTAMP"};
+            type.arguments.push_back({TokenKind::Number, "0"});
+            replacement.kind = ExprKind::TypedLiteral;
+            replacement.value = *date;
+            change(Change::DateLiteral, e.origin, name + "(...)", "TIMESTAMP(0) '" + *date + "'");
+          } else {
+            if (q.expressions.size() + appended.size() >= targetNodeLimit) {
+              errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "numeric rewrite exceeds expression node limit"});
+              continue;
+            }
+            type.name = {"NUMERIC"};
+            ModelExpression value;
+            value.origin = e.origin;
+            value.kind = ExprKind::String;
+            value.type = ValueType::String;
+            value.value = *number;
+            replacement.kind = ExprKind::Cast;
+            replacement.type = ValueType::Decimal;
+            replacement.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+            appended.push_back(std::move(value));
+            change(Change::Type, e.origin, name + "(...)", "CAST('" + *number + "' AS NUMERIC)");
+          }
+          replacement.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+          e = std::move(replacement);
+          continue;
+        }
+      }
+      if (nativePgCalendar && e.kind == ExprKind::Call && !e.name.empty() &&
+          postgresCalendarFunction(asciiUpper(e.name.back()))) {
+        if (target == source && targetLanguage.extension == SqlExtension::None) {
+          const auto since = postgresCalendarVersion(asciiUpper(e.name.back()), e.argumentCount());
+          if (postgresCalendarCall(q, e) && !targetLanguage.postgresAtLeast(since))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              e.name.back() + " is unavailable on this PostgreSQL version"});
+          continue;
+        }
+        const auto exact = transferableTemporal(e) ? postgresCalendarInteger(model, q, e) : std::nullopt;
+        if (!exact) {
+          issue(errors, e.origin, e.name.back() + " needs an exact temporal overload, time zone and result type mapping");
+          continue;
+        }
+        // Every selected field is exactly representable in PostgreSQL float8
+        // and T-SQL FLOAT (default precision 53). Preserve that type for 0 too.
+        if (q.expressions.size() + appended.size() >= targetNodeLimit) {
+          errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "calendar rewrite exceeds expression node limit"});
+          continue;
+        }
+        ModelExpression value;
+        value.kind = ExprKind::Number;
+        value.type = ValueType::Integer;
+        value.origin = e.origin;
+        value.value = std::to_string(*exact);
+        ModelExpression cast;
+        cast.kind = ExprKind::Cast;
+        cast.type = ValueType::Decimal;
+        cast.origin = e.origin;
+        cast.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+        BasicTypeSpec<std::vector<std::string>> type;
+        type.name = {"FLOAT"};
+        type.origin = e.origin;
+        change(Change::DateLiteral, e.origin, "DATE_PART(" + q.expressions.at(e.operands.front()).value + ", ...)",
+               "CAST(" + value.value + " AS FLOAT)");
+        cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+        appended.push_back(std::move(value));
+        e = std::move(cast);
+        continue;
+      }
+      if ((nativeTsql || nativeMySql) && e.kind == ExprKind::Call && !e.routineResolved && e.name.size() == 1 &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front())) {
+        const auto name = asciiUpper(e.name.front());
+        if (nativeTsql && (sqlServerConstructor(name) ||
+                           ((name == "DATETRUNC" || name == "DATEADD") && target == Dialect::PostgreSQL))) {
+          if (target == source && targetLanguage.extension == SqlExtension::None) {
+            if (!targetLanguage.sqlServerAtLeast(11))
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                                name + " requires SQL Server 2012 or later"});
+            continue;
+          }
+          if (consumedConstructors.count(static_cast<ExprId>(&e - q.expressions.data()))) continue;
+          const auto value = transferableTemporal(e) ? sqlServerConstructedValue(model, q, e, wideOffsets) : std::nullopt;
+          if (!value || !value->mapsToPostgres()) {
+            issue(errors, e.origin, name == "DATETIMEOFFSETFROMPARTS" ?
+                  "DATETIMEOFFSETFROMPARTS requires a target that preserves the original time zone offset" :
+                  name == "DATEADD" ? "DATEADD requires an exact offset, a known date and a lossless PostgreSQL projection. Offsets outside int require SQL Server 2025" :
+                  name == "DATETRUNC" ? "DATETRUNC requires a session-independent unit, an exact constructor and a PostgreSQL projection with at most six fractional digits" :
+                  name + " requires a direct PostgreSQL projection with exact components and at most six fractional digits");
+            continue;
+          }
+          ModelExpression replacement;
+          replacement.origin = e.origin;
+          BasicTypeSpec<std::vector<std::string>> type;
+          type.origin = e.origin;
+          type.name = {value->result == "DATE" ? "DATE" : value->result == "TIME" ? "TIME" : "TIMESTAMP"};
+          auto after = type.name.front();
+          if (value->result != "DATE") {
+            const auto scale = std::to_string(value->precision);
+            type.arguments.push_back({TokenKind::Number, scale});
+            after += "(" + scale + ")";
+          }
+          if (value->isNull) {
+            if (q.expressions.size() + appended.size() >= targetNodeLimit) {
+              errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "temporal rewrite exceeds expression node limit"});
+              continue;
+            }
+            ModelExpression null;
+            null.kind = ExprKind::Null;
+            null.type = ValueType::Null;
+            null.origin = e.origin;
+            replacement.kind = ExprKind::Cast;
+            replacement.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+            appended.push_back(std::move(null));
+            after = "CAST(NULL AS " + after + ")";
+          } else {
+            replacement.kind = ExprKind::TypedLiteral;
+            replacement.value = value->isoText();
+            after += " '" + replacement.value + "'";
+          }
+          change(Change::DateLiteral, e.origin, name + "(...)", after);
+          replacement.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+          e = std::move(replacement);
+          continue;
+        }
+        const auto *fn = nativeTsql ? sqlServerDateFunction(name) : nullptr;
+        if (fn || (nativeMySql && mySqlDateFunction(name))) {
+          if (target == source && targetLanguage.extension == SqlExtension::None) {
+            if (nativeMySql) continue;
+            if (!targetLanguage.sqlServerAtLeast(fn->since))
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                                e.name.front() + " is unavailable on this SQL Server version"});
+            else if (fn->name == "DATEADD" && options.language.sqlServerAtLeast(17) &&
+                     !targetLanguage.sqlServerAtLeast(17) && e.operands.size() == 3) {
+              const auto &offset = q.expressions.at(e.operands[1]);
+              const auto &domain = model.types.get(offset.sqlType);
+              const bool narrow = domain.family == TypeFamily::Integer && domain.bits &&
+                  (*domain.bits < 32 || (*domain.bits == 32 && domain.unsignedInteger == false));
+              if (!narrow && offset.kind != ExprKind::Null && sqlServerOffsetFits(q, e, false) != true)
+                errors.push_back({DiagnosticCode::UnsupportedVersion, offset.origin,
+                                  "cannot prove DATEADD offset fits int before SQL Server 2025"});
+            }
+            continue;
+          }
+          if (nativeMySql && name == "TIMESTAMPADD") {
+            const auto date = transferableTemporal(e) ? mySqlCalendarDate(model, q, e) : std::nullopt;
+            if (!date) {
+              issue(errors, e.origin, "TIMESTAMPADD requires a direct DATE projection, integral calendar offset and in-range result");
+              continue;
+            }
+            auto result = q.expressions.at(e.operands.back());
+            result.origin = e.origin;
+            result.value = *date;
+            change(Change::DateLiteral, e.origin, name + "(" + q.expressions.at(e.operands.front()).value + ", ...)",
+                   "DATE '" + *date + "'");
+            e = std::move(result);
+            continue;
+          }
+          const auto fact = !transferableTemporal(e) ? std::nullopt :
+              nativeMySql ? mySqlCalendarInteger(model, q, e) : sqlServerCalendarInteger(model, q, e);
+          if (!fact) {
+            issue(errors, e.origin, e.name.front() + " needs a proven calendar boundary, input type and session mapping");
+            continue;
+          }
+          if (q.expressions.size() + appended.size() >= targetNodeLimit) {
+            errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "calendar rewrite exceeds expression node limit"});
+            continue;
+          }
+          // A generated signed decimal text cast preserves int vs bigint
+          // even for negative differences and zero. No source text is parsed
+          // according to the destination session's date settings.
+          ModelExpression value;
+          value.kind = ExprKind::String;
+          value.origin = e.origin;
+          value.type = ValueType::String;
+          value.value = std::to_string(*fact);
+          ModelExpression cast;
+          cast.kind = ExprKind::Cast;
+          cast.type = ValueType::Integer;
+          cast.origin = e.origin;
+          cast.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+          BasicTypeSpec<std::vector<std::string>> type;
+          type.name = {nativeMySql || name == "DATEDIFF_BIG" ? "BIGINT" : "INTEGER"};
+          type.origin = e.origin;
+          const auto &part = q.expressions.at(e.operands.front());
+          const auto before = part.kind == ExprKind::DatePart ? name + "(" + part.value + ", ...)" : name + "(...)";
+          change(Change::DateLiteral, e.origin, before,
+                 "CAST('" + value.value + "' AS " + type.name.front() + ")");
+          cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+          appended.push_back(std::move(value));
+          e = std::move(cast);
+          continue;
+        }
+      }
+      if (dmSource && e.kind == ExprKind::Call && transferableTemporal(e)) {
+        if (const auto date = damengTemporalValue(model, q, e)) {
+          const auto resultFamily = model.types.get(e.sqlType).family;
+          const bool time = resultFamily == TypeFamily::Time;
+          const bool dateOnly = resultFamily == TypeFamily::Date;
+          const auto &f = date->fields;
+          const auto pad = [](int value, unsigned width = 2) {
+            const auto s = std::to_string(value);
+            return std::string(width - s.size(), '0') + s;
+          };
+          ModelExpression replacement;
+          replacement.kind = ExprKind::TypedLiteral;
+          replacement.origin = e.origin;
+          BasicTypeSpec<std::vector<std::string>> type;
+          type.name = {dateOnly ? "DATE" : time ? "TIME" : "TIMESTAMP"};
+          type.origin = e.origin;
+          if (!time) replacement.value = pad(f[0],4) + "-" + pad(f[1]) + "-" + pad(f[2]);
+          if (!dateOnly) {
+            type.arguments.push_back({TokenKind::Number, "6"});
+            if (!time) replacement.value += " ";
+            replacement.value += pad(f[3]) + ":" + pad(f[4]) + ":" + pad(f[5]) + "." + pad(f[6]/1000,6);
+          }
+          const auto &first = q.expressions.at(e.operands.front());
+          const auto before = e.name.front() + (first.kind == ExprKind::DatePart ? "(" + first.value + ", ...)" : "(...)");
+          change(Change::DateLiteral, e.origin, before,
+                 type.name.front() + (dateOnly ? " '" : "(6) '") + replacement.value + "'");
+          replacement.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+          e = std::move(replacement);
+          continue;
+        }
+        if (e.name.size() == 1 && e.name.front() == "TIMESTAMPDIFF") {
+          const auto amount = damengCalendarInteger(model, q, e);
+          if (!amount) {
+            issue(errors, e.origin, "TIMESTAMPDIFF needs an exact signed integer duration");
+            continue;
+          }
+          if (q.expressions.size() + appended.size() >= targetNodeLimit) {
+            errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "DM8 duration rewrite exceeds expression node limit"});
+            continue;
+          }
+          ModelExpression value;
+          value.kind = ExprKind::String;
+          value.origin = e.origin;
+          value.value = std::to_string(*amount);
+          value.type = ValueType::String;
+          ModelExpression cast;
+          cast.origin = e.origin;
+          cast.kind = ExprKind::Cast;
+          cast.type = ValueType::Integer;
+          cast.operands = {static_cast<ExprId>(q.expressions.size() + appended.size())};
+          BasicTypeSpec<std::vector<std::string>> type;
+          type.name = {"INTEGER"};
+          type.origin = e.origin;
+          cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+          change(Change::DateLiteral, e.origin, "TIMESTAMPDIFF(" + q.expressions.at(e.operands.front()).value + ", ...)",
+                 "CAST('" + value.value + "' AS INTEGER)");
+          appended.push_back(std::move(value));
+          e = std::move(cast);
+          continue;
+        }
+        if (e.name.size() == 1 && (e.name.front() == "DATEPART" || e.name.front() == "DATE_PART")) {
+          if (const auto field = damengCalendarInteger(model, q, e)) {
+            // All extracted fields in this subset are nonnegative int4.
+            ModelExpression replacement;
+            replacement.kind = ExprKind::Number;
+            replacement.origin = e.origin;
+            replacement.value = std::to_string(*field);
+            replacement.type = ValueType::Integer;
+            change(Change::DateLiteral, e.origin, e.name.front() + "(...)", replacement.value);
+            e = std::move(replacement);
+            continue;
+          }
+        }
+        const auto dates = damengDayDifference(model, q, e);
+        if (!dates) {
+          issue(errors, e.origin, "DATEDIFF requires two unzoned DATE literals and day units");
+          continue;
+        }
+        // A date minus a date yields int4 on PostgreSQL. This never
+        // subtracts timestamps, changes units or invokes a session cast.
+        const auto &lhs = q.expressions.at(dates->minuend).value;
+        const auto &rhs = q.expressions.at(dates->subtrahend).value;
+        const auto before = e.operands.size() == 2
+            ? "DATEDIFF(DATE '" + lhs + "', DATE '" + rhs + "')"
+            : "DATEDIFF(" + q.expressions.at(e.operands.front()).value + ", DATE '" + rhs + "', DATE '" + lhs + "')";
+        change(Change::DateLiteral, e.origin, before, "DATE '" + lhs + "' - DATE '" + rhs + "'");
+        ModelExpression difference;
+        difference.origin = e.origin;
+        difference.kind = ExprKind::Binary;
+        difference.value = "-";
+        difference.operands = {dates->minuend, dates->subtrahend};
+        difference.type = e.type;
+        difference.sqlType = e.sqlType;
+        e = std::move(difference);
+        continue;
+      }
+      if (e.kind == ExprKind::Call && e.name.size() == 1 &&
+          extremumName(model.sourceProfile(q), asciiUpper(e.name.front())) &&
+          extremumNulls(model.sourceProfile(q)) != ExtremumNulls::Unspecified &&
+          (target == Dialect::SQLServer || target == Dialect::PostgreSQL) &&
+          targetLanguage.extension == SqlExtension::None) {
+        if (target == Dialect::SQLServer && !targetLanguage.sqlServerAtLeast(16) &&
+            !e.routineResolved && (e.nameQuoted.empty() || !e.nameQuoted.front()))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                            "GREATEST and LEAST require SQL Server 2022 or later"});
+        else if (source != target)
+          transferExtremum(model, q, e, {target, targetLanguage.extension}, postgresComparisonMayBeShadowed,
+                           appended, targetNodeLimit, errors, change);
+        continue;
+      }
+      if (source == Dialect::SQLServer && model.sourceExtension == SqlExtension::None &&
+          e.kind == ExprKind::Call && e.name.size() == 1 && !e.routineResolved &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front()) && asciiUpper(e.name.front()) == "CHOOSE") {
+        if (convertLiteralNulls)
+          lowerSqlServerChoice(model, q, e, appended, targetNodeLimit, errors, change);
+        else if (target != source || targetLanguage.extension != SqlExtension::None)
+          issue(errors, e.origin, "CHOOSE requires a target with compatible index and result type semantics");
+        else if (!targetLanguage.sqlServerAtLeast(11))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "CHOOSE requires SQL Server 2012 or later"});
+        continue;
+      }
+      if (source != target && oracleLnnvl(model.sourceProfile(q), e)) {
+        if (!convertLiteralNulls || !oracleConditionPortable(model, q, e.operands.front())) {
+          issue(errors, e.origin, "Oracle LNNVL requires PostgreSQL and an exact numeric comparison, IN list or null test");
+          continue;
+        }
+        ModelExpression test;
+        test.kind = ExprKind::TruthTest;
+        test.origin = e.origin;
+        test.type = ValueType::Boolean;
+        test.sqlType = e.sqlType;
+        test.value = "IS NOT TRUE";
+        test.operands = e.operands;
+        change(Change::ConditionalExpression, e.origin, "LNNVL", test.value);
+        e = std::move(test);
+        continue;
+      }
+      if (source == Dialect::Oracle && source != target && e.kind == ExprKind::Call &&
+          e.name.size() == 1 && oracleNullFunctionName(model.sourceProfile(q), asciiUpper(e.name.front()))) {
+        if (!transferableNull(e)) {
+          issue(errors, e.origin, "Oracle and Dameng NULLIF/COALESCE require proven numeric types, compatible "
+                                  "NULL handling and repeatable operands for PostgreSQL");
+        } else if (!dmSource) {
+          lowerNullFunction(q, e, true, appended, targetNodeLimit, errors, change);
+        }
+        continue;
+      }
+      if (decodeToCase(e)) {
+        const auto proof = literalDecode(model.sourceProfile(), q, e);
+        if (!proof || !proof->numericResult) {
+          issue(errors, e.origin, dmSource ?
+              "Dameng DECODE requires non-null integer searches and an exact integer result mapping" :
+              "Oracle DECODE requires proven search coercions, first-result type and repeatable inputs");
+        } else {
+          lowerNullFunction(q, e, !dmSource, appended, targetNodeLimit, errors, change);
+        }
+        continue;
+      }
+      if (convertLiteralNulls && e.kind == ExprKind::Call &&
+          (literalNullChoice(model.sourceProfile(), q, e) ||
+           (source == Dialect::SQLServer && sqlServerIntegerFallback(model, q, e)))) {
+        lowerNullFunction(q, e, source == Dialect::Oracle && !dmSource, appended, targetNodeLimit, errors, change);
+        continue;
+      }
+      if (source == Dialect::SQLServer && source != target && e.kind == ExprKind::Call && !e.routineResolved &&
+          e.name.size() == 1 && (e.nameQuoted.empty() || !e.nameQuoted.front()) && asciiUpper(e.name.front()) == "ISNULL") {
+        issue(errors, e.origin, "ISNULL preserves the first argument's type and may truncate the replacement; "
+                                "an explicit target type and length policy is required");
+        continue;
+      }
+      if (source == Dialect::SQLServer && source != target && e.kind == ExprKind::Case &&
+          e.name.size() == 1 && asciiUpper(e.name.front()) == "IIF") {
+        change(Change::ConditionalExpression, e.origin, "IIF", "CASE WHEN ... THEN ... ELSE ... END");
+        e.name.clear();
+      }
       if (source == Dialect::Firebird && source != target &&
           ((e.kind == ExprKind::Number && firebirdHexInteger(e.value)) ||
            model.types.get(e.sqlType).flavor == "firebird-decfloat")) {
@@ -2826,11 +3903,30 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
       }
+      if (source == Dialect::PostgreSQL && source != target && e.kind == ExprKind::Call &&
+          e.name.size() == 1 && (asciiUpper(e.name.front()) == "NULLIF" || asciiUpper(e.name.front()) == "COALESCE")) {
+        if (std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
+              const auto &operand = q.expressions.at(id);
+              return operand.rowBinding || operand.kind == ExprKind::Row || operand.kind == ExprKind::Star;
+            })) {
+          issue(errors, e.origin, "conditional expressions on whole PostgreSQL rows require a composite type mapping");
+          continue;
+        }
+        if (e.routineResolved || (!e.nameQuoted.empty() && e.nameQuoted.front())) {
+          issue(errors, e.origin, "a PostgreSQL routine cannot be converted into a conditional keyword expression");
+          continue;
+        }
+        if (asciiUpper(e.name.front()) == "NULLIF" && (postgresComparisonMayBeShadowed ||
+            (isMySqlDialect(target) && !postgresNullIfToMySql(model, q, e)))) {
+          issue(errors, e.origin, "NULLIF requires unshadowed equality, repeatable inputs and matching result types");
+          continue;
+        }
+      }
       if (postgresComparisonMayBeShadowed &&
           (e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
            (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=" ||
                 e.value == "<" || e.value == "<=" || e.value == ">" || e.value == ">=" ||
-                nullSafeComparison(e.value))))) {
+                nullComparison(e.value) != NullComparison::None)))) {
         issue(errors, e.origin, "PostgreSQL comparison conversion needs pg_catalog ahead of custom operators");
         continue;
       }
@@ -2918,7 +4014,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if (source != target && e.kind == ExprKind::TruthTest) {
         const auto type = q.expressions.at(e.operands.front()).type;
-        if ((target != Dialect::PostgreSQL && !mysqlFamily(target)) ||
+        if ((target != Dialect::PostgreSQL && target != Dialect::H2 && !mysqlFamily(target)) ||
             (!family && type != ValueType::Boolean && type != ValueType::Null))
           issue(errors, e.origin, "IS TRUE/FALSE/UNKNOWN requires a compatible Boolean operand and target truth semantics");
       }
@@ -2939,6 +4035,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         } else {
           issue(errors, e.origin, "BETWEEN SYMMETRIC needs exact integer bounds to preserve comparison and evaluation");
         }
+      }
+      if ((dmSource || nativeOracle) && e.kind == ExprKind::Interval &&
+          (source != target || model.sourceExtension != targetLanguage.extension)) {
+        if (!transferableTemporal(e) || !lowerQualifiedInterval(model.sourceProfile(q), e, change))
+          issue(errors, e.origin, "interval conversion requires a direct PostgreSQL projection with at most "
+                                  "six fractional digits, no rounding and a month count in range");
+        continue;
       }
       if(source!=target && (e.kind==ExprKind::Interval || e.kind==ExprKind::Extract)) {
         issue(errors,e.origin,"interval / EXTRACT conversion requires an explicit calendar, field, precision and result-type mapping");continue;
@@ -2971,21 +4074,29 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
         continue;
       }
+      if (dmSource && e.kind == ExprKind::TypedLiteral && source != target) {
+        if (consumedConstructors.count(static_cast<ExprId>(&e - q.expressions.data()))) continue;
+        // The profile check above has already diagnosed any unsafe site.
+        if (!transferableTemporal(e)) continue;
+        const auto &domain = model.types.get(e.sqlType);
+        if (domain.family == TypeFamily::Date) continue;
+        auto syntax = *e.castType;
+        const auto oldName = syntax.name.front();
+        syntax.name.front() = domain.family == TypeFamily::Time ? "TIME" : "TIMESTAMP";
+        const auto precision = std::to_string(*domain.precision);
+        syntax.arguments.push_back({TokenKind::Number, precision});
+        change(Change::DateLiteral, e.origin, oldName + " '" + e.value + "'",
+               syntax.name.front() + "(" + precision + ") '" + e.value + "'");
+        e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
+        continue;
+      }
       if(e.kind==ExprKind::TypedLiteral && source!=target) {
         const auto &t=e.castType;
         // Only an explicit Gregorian ISO DATE is portable without session
         // DateStyle/NLS/time-zone/precision or custom input-function policy.
-        auto portableDate=[](const std::string &s) {
-          if(s.size()!=10 || s[4]!='-' || s[7]!='-')return false;
-          for(std::size_t i=0;i<s.size();++i)if(i!=4 && i!=7 && (s[i]<'0' || s[i]>'9'))return false;
-          const int y=std::stoi(s.substr(0,4)),m=std::stoi(s.substr(5,2)),d=std::stoi(s.substr(8,2));
-          if(y<1000 || m<1 || m>12 || d<1)return false;
-          const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};
-          return d<=days[m-1]+(m==2 && y%4==0 && (y%100!=0 || y%400==0));
-        };
         const bool date=t && t->name.size()==1 && asciiUpper(t->name[0])=="DATE" &&
           (t->nameQuoted.empty() || !t->nameQuoted[0]) && t->arguments.empty() &&
-          t->modifiers.empty() && !t->arrayDimensions && portableDate(e.value);
+          t->modifiers.empty() && !t->arrayDimensions && gregorianDateFields(e.value);
         if(!date || target==Dialect::SQLite) {
           issue(errors,e.origin,"typed literal requires an explicit target input/type/time-zone policy; only Gregorian DATE literals (1000..9999) have a proven mapping");
         } else if(target==Dialect::SQLServer) {
@@ -3139,7 +4250,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         change(Change::Type,e.origin,before,e.castType?typeSpelling(*e.castType):joinNames(e.name));
         continue;
       }
-      if (e.kind == ExprKind::Binary && nullSafeComparison(e.value)) {
+      if (e.kind == ExprKind::Binary && nullComparison(e.value) != NullComparison::None) {
         if (!family || legacySqlServer) {
           if (!predicateContext) predicateContext = predicateSites(q);
           const auto id = static_cast<std::size_t>(&e - q.expressions.data());
@@ -3274,7 +4385,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           values.push_back(e.operands[i]);
         if (!e.operands.empty())
           values.push_back(e.operands.back());
-        if (mixed(values))
+        if (source == Dialect::MySQL && target == Dialect::PostgreSQL &&
+            !mysqlResultScalePortable(model, q, values))
+          issue(errors, e.origin, "CASE requires a typed result and matching decimal scales");
+        else if (mixed(values))
           issue(errors, e.origin,
                 "mixed-type CASE results require an explicit result/coercion "
                 "policy");
@@ -3303,9 +4417,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             " needs an explicit target mapping for its operand types and result semantics");
       if (e.kind == ExprKind::String && e.value.empty() &&
           (source == Dialect::Oracle || target == Dialect::Oracle))
-        issue(errors, e.origin,
-              "Oracle empty string is NULL; an explicit string/null policy is "
-              "required");
+        issue(errors, e.origin, dmSource || targetLanguage.extension == SqlExtension::Dameng
+              ? "Dameng empty strings depend on COMPATIBLE_MODE; an explicit string/null policy is required"
+              : "Oracle empty string is NULL; an explicit string/null policy is required");
       if (e.kind == ExprKind::Call) {
         auto n = e.name.empty() ? "" : asciiUpper(e.name.back());
         if (transferredWindowCalls.count(static_cast<ExprId>(&e - q.expressions.data()))) {
@@ -3401,7 +4515,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         e=std::move(call);
       }
       if (e.kind == ExprKind::Boolean && target != Dialect::PostgreSQL &&
-          target != Dialect::SQLite)
+          target != Dialect::SQLite && target != Dialect::H2)
         issue(errors, e.origin,
               "target SQL boolean representation needs context-aware mapping");
     }

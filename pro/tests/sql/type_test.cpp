@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include <future>
 #include <iostream>
@@ -20,6 +21,999 @@ SqlType declared(Dialect d,const std::string &text) {
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
 }
+void damengIntervalDomains() {
+  const DialectProfile dm{Dialect::Oracle, SqlExtension::Dameng};
+  LanguageOptions language;
+  language.extension = dm.extension;
+  const struct { const char *fields; const char *literal; } cases[] = {
+      {"YEAR", "123"}, {"YEAR TO MONTH", "-10-11"}, {"MONTH", "1234"}, {"DAY", "1234"},
+      {"DAY TO HOUR", "1 20"}, {"DAY TO MINUTE", "4 5:06"}, {"DAY TO SECOND", "-5 6:07:08.1"},
+      {"HOUR", "9000"}, {"HOUR TO MINUTE", "25:12"}, {"HOUR TO SECOND", "23:12:14.125"},
+      {"MINUTE", "9000"}, {"MINUTE TO SECOND", "-111:52.1"}, {"SECOND", "999999999.999999"}};
+  for (const auto &sample : cases) {
+    const auto declaration = std::string("INTERVAL ") + sample.fields;
+    const auto catalog = catalogTypeFromText(dm, declaration);
+    check(catalog && catalog->family == TypeFamily::Interval && catalog->intervalLeadingPrecision == 2,
+          "DM8 interval declaration default");
+    const auto sql = std::string("SELECT INTERVAL '") + sample.literal + "' " + sample.fields +
+        ",CAST(NULL AS " + declaration + ")";
+    const auto parsed = compile(dm.dialect, sql, language);
+    check(parsed->ok(), "DM8 interval expression");
+    const auto &literal = projected(*parsed,0), &cast = projected(*parsed,1);
+    check(literal.intervalLeadingPrecision == 9 && cast.intervalLeadingPrecision == 2 &&
+          literal.intervalLeading == catalog->intervalLeading && literal.intervalTrailing == catalog->intervalTrailing &&
+          literal.nullability == Nullability::NotNull && cast.nullability != Nullability::NotNull &&
+          literal.flavor == catalog->flavor && cast.flavor == catalog->flavor, "DM8 interval domains mixed");
+    const bool seconds = declaration.find("SECOND") != std::string::npos;
+    check((seconds ? literal.precision == 6 : !literal.precision) && literal.precision == catalog->precision &&
+          cast.precision == catalog->precision, "DM8 interval precision without SECOND");
+    const auto emitted = generateSql(parsed->model, dm);
+    check(emitted.ok(), "DM8 native interval print");
+    const auto again = compile(dm.dialect, emitted.sql, language);
+    check(again->ok() && projected(*again,0) == literal && projected(*again,1) == cast,
+          "DM8 interval roundtrip lost type details");
+  }
+  const auto fraction = catalogTypeFromText(dm, "INTERVAL SECOND(5,0)");
+  check(fraction && fraction->precision == 0 && fraction->intervalLeadingPrecision == 5 &&
+        !catalogTypeFromText(dm, "INTERVAL SECOND(0,2)") && !catalogTypeFromText(dm, "INTERVAL SECOND(1,7)") &&
+        !catalogTypeFromText(dm, "INTERVAL YEAR TO DAY") && !catalogTypeFromText(dm, "INTERVAL DAY TO SECOND(9)"),
+        "DM8 invalid qualifiers or scale");
+  check(!catalogTypeFromText(dm.dialect, "INTERVAL SECOND(5,0)") &&
+        catalogTypeFromText(dm.dialect, "INTERVAL DAY TO SECOND(9)"), "changed the Oracle type grammar");
+  ScriptContext script(dm.dialect, nullptr, {});
+  for (const auto *ddl : {"CREATE TABLE durations (a INTERVAL SECOND(5,0), b INTERVAL DAY(4) TO MINUTE)",
+                          "ALTER TABLE durations ADD (c INTERVAL MINUTE(3) TO SECOND(2))"}) {
+    const auto parsed = compile(dm.dialect, ddl, language, &script);
+    check(parsed->ok() && !script.observe(parsed->model, parsed->model.roots.back()), "DM8 script intervals");
+    const auto replay = generateSql(parsed->model, dm);
+    check(replay.ok() && compile(dm.dialect, replay.sql, language)->ok(), "DM8 interval DDL roundtrip");
+  }
+  const auto columns = compile(dm.dialect, "SELECT a,b,c FROM durations", language, &script);
+  check(columns->ok() && projected(*columns,0).precision == 0 && projected(*columns,1).intervalLeadingPrecision == 4 &&
+        projected(*columns,2).intervalLeading == IntervalField::Minute && projected(*columns,2).precision == 2,
+        "DM8 script lost interval precision");
+}
+
+void oracleCalendar() {
+  constexpr auto ora = Dialect::Oracle, pg = Dialect::PostgreSQL;
+  const std::string sql =
+      "SELECT TRUNC(TIMESTAMP '2024-02-29 19:22:57', 'HH24'), ROUND(DATE '2024-01-16', 'mm'), "
+      "ADD_MONTHS(SYSTIMESTAMP, 3), LAST_DAY(CURRENT_DATE), MONTHS_BETWEEN(CURRENT_DATE, SYSDATE), "
+      "TRUNC(CAST(1.234 AS BINARY_FLOAT)), ROUND(CAST(1.234 AS BINARY_DOUBLE)), "
+      "ROUND(CAST(1.234 AS BINARY_DOUBLE), 1), TRUNC(125.56, -1), TRUNC(SYSDATE, ''), "
+      "ROUND(CAST(NULL AS DATE), 'YYYY') FROM SYS.DUAL";
+  const auto c = parse(ora, sql);
+  for (int i : {0,1,2,3,9,10})
+    check(projected(*c,i).family == TypeFamily::Timestamp && projected(*c,i).flavor == "oracle-date",
+          "Oracle DATE result lost whole-second time");
+  for (int i : {4,7,8})
+    check(projected(*c,i).family == TypeFamily::Decimal && !projected(*c,i).scale &&
+          !projected(*c,i).precision, "Oracle NUMBER unexpectedly retained input scale");
+  check(projected(*c,5).family == TypeFamily::Floating && projected(*c,5).bits == 32 &&
+        projected(*c,6).family == TypeFamily::Floating && projected(*c,6).bits == 64,
+        "Oracle unary numeric overload lost floating precision");
+  check(projected(*c,0).nullability == Nullability::NotNull &&
+        projected(*c,9).nullability == Nullability::Nullable && projected(*c,10).nullability == Nullability::Nullable,
+        "Oracle date format failed to preserve empty string or typed NULL");
+  const auto formatted = formatSql(ora, sql, {}, {});
+  const auto printed = generateSql(c->model, ora);
+  check(formatted.ok() && printed.ok(), "Oracle calendar rendering failed");
+  for (const auto &text : {printed.sql, formatted.sql}) {
+    const auto again = parse(ora, text);
+    for (int i = 0; i < 11; ++i)
+      check(projected(*c,i) == projected(*again,i), "Oracle date overload changed on replay");
+  }
+  const auto dates = parse(ora, "SELECT CEIL(TO_DATE('2024-01-01','YYYY-MM-DD'), 'YEAR'), "
+      "FLOOR(TO_TIMESTAMP('2024-01-01','YYYY-MM-DD'), 'HH24'), FLOOR(2.3), CEIL(-2.3) FROM SYS.DUAL");
+  check(projected(*dates,0).flavor == "oracle-date" && projected(*dates,1).flavor == "oracle-date" &&
+        projected(*dates,2).family == TypeFamily::Decimal && projected(*dates,3).family == TypeFamily::Decimal,
+        "Oracle date and numeric CEIL/FLOOR overloads");
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().oracleMajor = 21;
+  check(!convertSql(ora, ora, "SELECT FLOOR(SYSDATE) FROM SYS.DUAL", legacy).ok() &&
+        !convertSql(ora, ora, "SELECT CEIL(SYSDATE,'MM') FROM SYS.DUAL", legacy).ok() &&
+        convertSql(ora, ora, "SELECT FLOOR(1.2), CEIL(3) FROM SYS.DUAL", legacy).ok(),
+        "Oracle 21 target must accept only numeric FLOOR and CEIL");
+  const std::string invalid = "SELECT TRUNC(SYSDATE, 'SS') FROM SYS.DUAL";
+  const auto error = compile(ora, invalid);
+  check(!error->ok() && !error->diagnostics.empty() && error->diagnostics.front().range.begin == invalid.find("'SS'"),
+        "Oracle date format diagnostic should point at the offending argument");
+  LanguageOptions dm;
+  dm.extension = SqlExtension::Dameng;
+  check(compile(ora, "SELECT TRUNC(CURRENT_DATE, 'vendor'), LAST_DAY(1, 2) FROM SYS.DUAL", dm)->ok(),
+        "Oracle calendar semantics escaped into Dameng");
+  const auto output = convertSql(ora, pg,
+      "SELECT TRUNC(DATE '2021-01-01', 'IYYY') AS start_dt, ROUND(TIMESTAMP '2024-02-29 23:59:30', 'MI'), "
+      "TRUNC(TIMESTAMP '2024-02-29 13:22:58', 'HH24'), ROUND(DATE '2024-11-16', 'Q'), "
+      "ROUND(-1.005, 2), TRUNC(999.95, -2), ROUND(999.95, 1), ROUND(999999999999999999.5) FROM SYS.DUAL");
+  if (!output.ok()) throw std::runtime_error("Oracle calendar conversion failed: " + output.diagnostics.front().message);
+  for (const auto *needle : {"2019-12-30 00:00:00", "2024-03-01 00:00:00", "2024-02-29 13:00:00",
+                            "2025-01-01 00:00:00", "'-1.01'", "'900'", "'1000'", "'1000000000000000000'"})
+    check(output.sql.find(needle) != std::string::npos, "Oracle numeric tie or date boundary changed");
+  const auto translated = parse(pg, output.sql);
+  check(projected(*translated).family == TypeFamily::Timestamp && projected(*translated).precision == 0 &&
+        projected(*translated).timeZone == TimeZoneKind::Without &&
+        projected(*translated,4).family == TypeFamily::Decimal, "Oracle conversion lost target types");
+  for (const auto *term : {"ADD_MONTHS(DATE '2023-01-31', 1)", "LAST_DAY(DATE '2024-02-01')",
+                           "MONTHS_BETWEEN(SYSDATE, SYSDATE)", "TRUNC(DATE '2024-02-19', 'DAY')",
+                           "TRUNC(DATE '2024-01-01', '')", "TRUNC(NULL)", "ROUND(NULL, 2)",
+                           "ROUND(DATE '9999-12-31', 'YEAR')", "ROUND(5, 0.5)", "ROUND(1 / 0, 1)",
+                           "TRUNC(TIMESTAMP '2024-02-01 01:02:03.123')", "TRUNC(12.34, 1) + 2",
+                           "TRUNC(DATE '2023-02-29')", "ROUND(SYSDATE)", "app.ROUND(1.2)"}) {
+    const auto rejected = convertSql(ora, pg, std::string("SELECT ") + term + " FROM SYS.DUAL");
+    check(!rejected.ok() && rejected.sql.empty(), "unsafe Oracle calendar expression was converted");
+  }
+}
+
+void postgresCalendar() {
+  constexpr auto pg = Dialect::PostgreSQL, ms = Dialect::SQLServer;
+  const std::string sql =
+      "SELECT date_part('month', DATE '2024-01-01'), date_part('year', NULL::date), "
+      "date_trunc('hour', TIME '12:00:00'), date_trunc('day', DATE '2024-02-29'), "
+      "date_trunc('day', TIMESTAMP '2024-02-29'), date_trunc('day', TIMESTAMP '2024-02-29','UTC'), "
+      "date_bin('1 day', DATE '2020-01-01', DATE '2020-01-01'), "
+      "date_bin('1 day', DATE '2020-01-01', TIMESTAMP '2020-01-01'), "
+      "date_bin('1 day', TIMESTAMP '2020-01-01', TIMESTAMPTZ '2020-01-01 00:00+00')";
+  const auto c = parse(pg, sql);
+  check(projected(*c,0).family == TypeFamily::Floating && projected(*c,0).bits == 64 &&
+        projected(*c,1).nullability != Nullability::NotNull && projected(*c,2).family == TypeFamily::Interval,
+        "PostgreSQL DATE_PART or TIME overload");
+  for (int i = 3; i < 9; ++i)
+    check(projected(*c,i).family == TypeFamily::Timestamp &&
+          projected(*c,i).timeZone == ((i == 4 || i == 7) ? TimeZoneKind::Without : TimeZoneKind::With),
+          "PostgreSQL date overload chose wrong time zone");
+  const auto formatted = formatSql(pg, sql, {}, {});
+  const auto printed = generateSql(c->model, pg);
+  check(formatted.ok() && printed.ok(), "PostgreSQL calendar replay failed");
+  for (const auto &text : {printed.sql, formatted.sql}) {
+    const auto again = parse(pg, text);
+    for (int i = 0; i < 9; ++i)
+      check(projected(*c,i) == projected(*again,i), "PostgreSQL calendar changed type on replay");
+  }
+  NameResolutionContext names{"", "public", pg};
+  names.postgresSearchPathUnknown = true;
+  check(compile(pg, "SELECT date_bin(1), date_part('day', 2)", {}, nullptr, names)->ok() &&
+        !compile(pg, "SELECT pg_catalog.date_part('day', 2)", {}, nullptr, names)->ok(),
+        "PostgreSQL date overload ignored search path");
+  const auto result = convertSql(pg, ms,
+      "SELECT date_part('doy', DATE '2000-02-29') AS ordinal_day, pg_catalog.date_part('dow', DATE '2024-03-03')");
+  check(result.ok() && result.sql.find("ordinal_day") != std::string::npos &&
+        result.sql.find("60") != std::string::npos && result.sql.find("DATE_PART") == std::string::npos,
+        "PostgreSQL DATE_PART projection conversion failed");
+  const auto translated = parse(ms, result.sql);
+  check(projected(*translated).family == TypeFamily::Floating && projected(*translated).bits == 64,
+        "DATE_PART lost float8 result");
+  for (const auto *input : {"SELECT date_part('year', DATE '2021-02-29')",
+                             "SELECT date_part('year', NULL::date)", "SELECT date_part('year', CURRENT_DATE)",
+                             "SELECT date_part('day', DATE '2024-01-01') + 1",
+                             "SELECT date_trunc('day', CURRENT_TIMESTAMP)",
+                             "SELECT date_bin('1 day', CURRENT_TIMESTAMP, CURRENT_DATE)"}) {
+    const auto unsafe = convertSql(pg, ms, input);
+    check(!unsafe.ok() && unsafe.sql.empty(), "unsafe PostgreSQL date transfer generated SQL");
+  }
+  ConversionOptions options;
+  options.targetLanguage.emplace().postgresMajor = 11;
+  check(!convertSql(pg, pg, "SELECT date_trunc('hour', CURRENT_TIMESTAMP, 'UTC')", options).ok() &&
+        !convertSql(pg, pg, "SELECT date_bin('1 day', CURRENT_TIMESTAMP, CURRENT_DATE)", options).ok() &&
+        convertSql(pg, pg, "SELECT date_trunc('hour', CURRENT_TIMESTAMP)", options).ok(),
+        "PostgreSQL destination calendar version check failed");
+}
+
+void mysqlTimestampArithmetic() {
+  constexpr auto mysql = Dialect::MySQL;
+  constexpr auto pg = Dialect::PostgreSQL;
+  ScriptContext script(mysql, nullptr, {});
+  const auto ddl = compile(mysql, "CREATE TABLE events (day DATE, finish DATETIME(4), delta INT)", {}, &script);
+  check(ddl->ok() && !script.observe(ddl->model, ddl->model.roots.back()), "MySQL calendar catalog");
+  const std::string sql =
+      "SELECT TIMESTAMPDIFF(day, day, finish), DATEDIFF(day, finish), "
+      "TIMESTAMPADD(sql_tsi_month, delta, day), TIMESTAMPADD(HOUR, 1, finish), "
+      "TIMESTAMPADD(SECOND, 0.125, day), TIMESTAMPADD(MICROSECOND, 1, finish), "
+      "TIMESTAMPADD(SECOND, 5, TIME '00:00:00.002'), TIMESTAMPADD(WEEK, 1, TIME '00:00:00'), "
+      "TIMESTAMPADD(MONTH, 1, '2024-03-30'), TIMESTAMPDIFF(DAY, NULL, day) FROM events";
+  const auto c = compile(mysql, sql, {}, &script);
+  check(c->ok(), "MySQL date expression binding");
+  const auto &q = c->model.front();
+  const auto arg = [&](int column, int pos) -> const ModelExpression & {
+    const auto &call = q.expressions.at(q.projections.at(column).expression);
+    return q.expressions.at(call.operands.at(pos));
+  };
+  check(arg(0,0).kind == ExprKind::DatePart && !arg(0,0).binding && arg(0,1).binding && arg(1,0).binding &&
+        arg(2,0).value == "SQL_TSI_MONTH" && dumpAST(*c).find("datePart") != std::string::npos &&
+        dumpModel(*c).find("datePart") != std::string::npos, "MySQL DAY unit, alias and column conflated");
+  check(projected(*c,0).bits == 64 && projected(*c,1).bits == 64 && projected(*c,2).family == TypeFamily::Date &&
+        projected(*c,3).precision == 4 && projected(*c,3).flavor == "datetime" &&
+        projected(*c,4).family == TypeFamily::Timestamp && projected(*c,4).precision == 3 &&
+        projected(*c,5).precision == 6 && projected(*c,6).family == TypeFamily::Time &&
+        projected(*c,6).precision == 3 && projected(*c,7).family == TypeFamily::Timestamp &&
+        projected(*c,8).family == TypeFamily::VarCharacter && projected(*c,9).nullability == Nullability::Nullable,
+        "MySQL timestamp domain or fractional precision");
+  const auto printed = generateSql(c->model, mysql);
+  const auto formatted = formatSql(mysql, sql, {}, {});
+  check(printed.ok() && formatted.ok(), "MySQL date function replay failed");
+  for (const auto &text : {printed.sql, formatted.sql}) {
+    const auto again = compile(mysql, text, {}, &script);
+    check(again->ok(), "MySQL date function did not rebind");
+    for (int i = 0; i < 10; ++i)
+      check(projected(*c,i) == projected(*again,i), "MySQL date function lost its result type");
+  }
+  const std::string badUnit = "SELECT TIMESTAMPDIFF(quarter_hour, a, b) FROM events";
+  const auto invalid = compile(mysql, badUnit);
+  check(!invalid->ok() && !invalid->diagnostics.empty() &&
+        invalid->diagnostics.front().range.begin == badUnit.find("quarter_hour") &&
+        invalid->diagnostics.front().range.end == badUnit.find(','), "MySQL unit error location");
+  for (const auto *prefix : {"app.TIMESTAMPDIFF", "`TIMESTAMPDIFF`"}) {
+    const auto user = compile(mysql, std::string("SELECT ") + prefix + "(day, day, finish) FROM events", {}, &script);
+    check(user->ok(), "quoted routine accepted as date function");
+    const auto &query = user->model.front();
+    const auto &call = query.expressions.at(query.projections.front().expression);
+    check(query.expressions.at(call.operands[0]).binding.has_value(), "MySQL routine argument lost its binding");
+  }
+  const auto result = convertSql(mysql, pg,
+      "SELECT TIMESTAMPDIFF(DAY, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01') AS elapsed, "
+      "DATEDIFF(DATE '2024-02-29', DATE '2024-03-01'), "
+      "TIMESTAMPDIFF(MICROSECOND, '1000-01-01', '9999-12-31 23:59:59.999999'), "
+      "TIMESTAMPADD(MONTH, 1, DATE '2024-01-31'), TIMESTAMPADD(YEAR, -1, DATE '2024-02-29'), "
+      "TIMESTAMPADD(SQL_TSI_WEEK, -1, DATE '2000-03-06'), TIMESTAMPADD(DAY, 1, DATE '1900-02-28')");
+  check(result.ok() && result.sql.find("elapsed") != std::string::npos && result.sql.find("'0'") != std::string::npos &&
+        result.sql.find("'-1'") != std::string::npos && result.sql.find("'284012524799999999'") != std::string::npos &&
+        result.sql.find("'2024-02-29'") != std::string::npos && result.sql.find("'2023-02-28'") != std::string::npos &&
+        result.sql.find("'2000-02-28'") != std::string::npos && result.sql.find("'1900-03-01'") != std::string::npos,
+        "MySQL projected calendar result changed");
+  const auto out = parse(pg, result.sql);
+  check(projected(*out,0).bits == 64 && projected(*out,3).family == TypeFamily::Date,
+        "MySQL date transfer lost result domain");
+  for (const auto *input : {"SELECT TIMESTAMPDIFF(day, NULL, '2024-01-01')",
+                             "SELECT TIMESTAMPDIFF(day, '2024-01-01', '2024-01-02') + 1",
+                             "SELECT TIMESTAMPDIFF(MINUTE, '2024-01-01', NOW())",
+                             "SELECT TIMESTAMPDIFF(HOUR, '2024-01-01 01:00:00+01:00', '2024-01-01')",
+                             "SELECT TIMESTAMPADD(month, 1, '2024-03-31')",
+                             "SELECT TIMESTAMPADD(day, 0.5, DATE '2024-01-01')",
+                             "SELECT TIMESTAMPADD(year, 1, DATE '9999-01-01')",
+                             "SELECT TIMESTAMPADD(day, -1, DATE '1000-01-01')",
+                             "SELECT TIMESTAMPADD(hour, 1, DATE '2024-01-01')",
+                             "SELECT DATEDIFF('2023-02-29', '2024-01-01')",
+                             "SELECT DATEDIFF('0000-00-00', '2024-01-01')"}) {
+    const auto unsafe = convertSql(mysql, pg, input);
+    check(!unsafe.ok() && unsafe.sql.empty() && !unsafe.diagnostics.empty(), input);
+  }
+}
+
+void sqlServerConstructorsTest() {
+  constexpr auto ms = Dialect::SQLServer, pg = Dialect::PostgreSQL;
+  const std::string sql =
+      "SELECT DATEFROMPARTS(1,1,1), EOMONTH('20240229', -12), TIMEFROMPARTS(13,30,22,9999999,7), "
+      "DATETIME2FROMPARTS(2024,1,1,0,1,2,3,4), DATETIMEOFFSETFROMPARTS(2024,1,1,0,1,2,0,-3,-30,0), "
+      "DATETIMEFROMPARTS(2024,1,1,0,1,2,120), SMALLDATETIMEFROMPARTS(2024,1,1,0,1), "
+      "TIMEFROMPARTS(NULL,0,0,0,3), EOMONTH(NULL), DATEFROMPARTS(NULL,1,1)";
+  const auto c = parse(ms, sql);
+  check(projected(*c).family == TypeFamily::Date && projected(*c).nullability == Nullability::NotNull &&
+        projected(*c,1).family == TypeFamily::Date && projected(*c,2).family == TypeFamily::Time &&
+        projected(*c,2).precision == 7 && projected(*c,3).precision == 4 &&
+        projected(*c,3).timeZone == TimeZoneKind::Without && projected(*c,4).timeZone == TimeZoneKind::With &&
+        projected(*c,4).precision == 0 && projected(*c,5).flavor == "datetime" &&
+        projected(*c,6).flavor == "smalldatetime", "T-SQL constructor result types or precision");
+  for (int i : {7,8,9})
+    check(projected(*c,i).nullability == Nullability::Nullable, "constructed NULL inferred as not null");
+  const auto generated = generateSql(c->model, ms);
+  const auto pretty = formatSql(ms, sql, {}, {});
+  check(generated.ok() && pretty.ok(), "T-SQL date constructor rendering");
+  for (const auto &text : {generated.sql, pretty.sql}) {
+    const auto replay = parse(ms, text);
+    for (int i = 0; i < 10; ++i)
+      check(projected(*c,i) == projected(*replay,i), "date constructor type changed on replay");
+  }
+  const std::string invalid = "SELECT TIMEFROMPARTS(12,0,0,1000,3)";
+  const auto error = compile(ms, invalid);
+  check(!error->ok() && !error->diagnostics.empty() &&
+        error->diagnostics[0].range.begin == invalid.find("1000") &&
+        error->diagnostics[0].range.end == invalid.find("1000") + 4,
+        "fractional error lost source location");
+  const auto result = convertSql(ms, pg,
+      "SELECT DATEFROMPARTS(1,1,1) AS epoch_dt, EOMONTH(DATEFROMPARTS(2000,3,30),-1), "
+      "TIMEFROMPARTS(1,2,3,4,6), DATETIME2FROMPARTS(2024,2,29,1,2,3,0,0), "
+      "DATETIMEFROMPARTS(2020,4,30,23,59,59,120), SMALLDATETIMEFROMPARTS(2079,6,6,11,59), "
+      "TIMEFROMPARTS(NULL,0,0,0,4), DATEPART(day, EOMONTH(DATEFROMPARTS(1900,2,1)))");
+  if (!result.ok()) throw std::runtime_error("date constructor conversion failed: " + result.diagnostics.front().message);
+  for (const auto *needle : {"epoch_dt", "0001-01-01", "2000-02-29", "01:02:03.000004", "2024-02-29 01:02:03",
+                             "2020-04-30 23:59:59.120", "2079-06-06 11:59:00", "NULL", "'28'"})
+    check(result.sql.find(needle) != std::string::npos, "date conversion lost digits or calendar boundaries");
+  const auto replay = parse(pg, result.sql);
+  check(projected(*replay).family == TypeFamily::Date && projected(*replay,2).family == TypeFamily::Time &&
+        projected(*replay,2).precision == 6 && projected(*replay,3).precision == 0 &&
+        projected(*replay,3).family == TypeFamily::Timestamp && projected(*replay,4).precision == 3 &&
+        projected(*replay,6).precision == 4 && projected(*replay,7).bits == 32, "date constructor lost target type");
+  const auto truncation = convertSql(ms, pg,
+      "SELECT DATETRUNC(isowk,DATEFROMPARTS(2021,1,1)), "
+      "DATETRUNC(ms,DATETIME2FROMPARTS(2024,2,29,1,2,3,456999,6)), "
+      "DATETRUNC(mi,TIMEFROMPARTS(22,23,24,1,3)), DATEPART(day,DATETRUNC(isowk,EOMONTH(DATEFROMPARTS(2024,3,1)))), "
+      "DATETRUNC(yy,DATEFROMPARTS(NULL,1,1))");
+  check(truncation.ok() && truncation.sql.find("2020-12-28") != std::string::npos &&
+        truncation.sql.find("2024-02-29 01:02:03.456000") != std::string::npos &&
+        truncation.sql.find("22:23:00.000") != std::string::npos && truncation.sql.find("'25'") != std::string::npos,
+        "T-SQL truncation changed ISO week or scale");
+  const auto truncReplay = parse(pg, truncation.sql);
+  check(projected(*truncReplay,1).precision == 6 && projected(*truncReplay,2).precision == 3 &&
+        projected(*truncReplay,4).family == TypeFamily::Date, "T-SQL truncation result type");
+  const auto clocks = convertSql(ms, pg,
+      "SELECT DATEPART(ns,TIMEFROMPARTS(1,2,3,4567891,7)) AS exact_ns, "
+      "DATEDIFF_BIG(ns,DATETIME2FROMPARTS(9999,12,31,0,0,0,0,0),"
+      "DATETIME2FROMPARTS(9999,12,30,23,59,59,9999999,7)), "
+      "DATEDIFF(mcs,TIMEFROMPARTS(0,35,47,483648,6),TIMEFROMPARTS(0,0,0,0,0)), "
+      "DATEDIFF(mcs,TIMEFROMPARTS(0,0,0,0,0),TIMEFROMPARTS(0,35,47,483647,6))");
+  check(clocks.ok() && clocks.sql.find("exact_ns") != std::string::npos &&
+        clocks.sql.find("'456789100'") != std::string::npos && clocks.sql.find("'-100'") != std::string::npos &&
+        clocks.sql.find("'-2147483648'") != std::string::npos && clocks.sql.find("'2147483647'") != std::string::npos,
+        "T-SQL tick and integer boundaries");
+  const auto clockReplay = parse(pg, clocks.sql);
+  check(projected(*clockReplay).bits == 32 && projected(*clockReplay,1).bits == 64 &&
+        projected(*clockReplay,2).bits == 32, "T-SQL clock conversion changed result width");
+  for (const auto *expr : {"DATETRUNC(week,DATEFROMPARTS(2024,1,1))",
+                           "DATETRUNC(second,TIMEFROMPARTS(1,1,1,1,7))",
+                           "DATETRUNC(month,DATEFROMPARTS(y,m,d))", "EOMONTH('01/02/2024')", "DATEFROMPARTS(yy,mm,dd)", "EOMONTH(GETDATE())",
+                           "dbo.DATEFROMPARTS(2024,1,1)", "DATEFROMPARTS(2024,2,29) + 1",
+                           "DATEDIFF(mcs,TIMEFROMPARTS(0,0,0,0,0),TIMEFROMPARTS(0,35,47,483648,6))",
+                           "DATEDIFF(mcs,TIMEFROMPARTS(0,35,47,483649,6),TIMEFROMPARTS(0,0,0,0,0))",
+                           "DATEDIFF_BIG(ns,DATETIME2FROMPARTS(1,1,1,0,0,0,0,0),DATETIME2FROMPARTS(9999,1,1,0,0,0,0,0))",
+                           "DATEPART(ns,TIMEFROMPARTS(NULL,0,0,1,7))",
+                           "DATEDIFF(ss,TIMEFROMPARTS(0,0,0,0,0),DATETIME2FROMPARTS(1900,1,1,0,0,0,0,0))",
+                           "TIMEFROMPARTS(11,0,0,1,7)", "DATETIME2FROMPARTS(2024,2,29,0,0,0,0,7)",
+                           "DATETIMEOFFSETFROMPARTS(2024,2,29,0,0,0,0,8,0,0)",
+                           "DATETIMEFROMPARTS(2024,2,29,0,0,0,997)", "DATEFROMPARTS(NULL,1/0,1)"}) {
+    const auto unsafe = convertSql(ms, pg, std::string("SELECT ") + expr);
+    check(!unsafe.ok() && unsafe.sql.empty(), "unsafe T-SQL construction converted");
+  }
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().sqlServerMajor = 10;
+  check(!convertSql(ms, ms, sql, legacy).ok() && convertSql(ms, ms, sql).ok(),
+        "T-SQL constructors escaped destination version guard");
+}
+
+void sqlServerDateAdditionTest() {
+  constexpr auto ms = Dialect::SQLServer, pg = Dialect::PostgreSQL;
+  const std::string sql =
+      "SELECT DATEADD(mm,1.99,DATEFROMPARTS(2024,1,31)) AS clipped, "
+      "DATEADD(yy,-1.9,DATEFROMPARTS(2000,2,29)), DATEADD(day,1,'20240229'), "
+      "DATEADD(ss,1,DATETIME2FROMPARTS(1999,12,31,23,59,59,456789,6)), "
+      "DATEADD(mcs,-1,TIMEFROMPARTS(0,0,0,0,6)), DATEADD(day,NULL,DATEFROMPARTS(1,1,1)), "
+      "DATEADD(mi,1,SMALLDATETIMEFROMPARTS(1900,1,1,0,0)), "
+      "DATEPART(ns,DATEADD(ns,50,DATETIME2FROMPARTS(2024,1,1,0,0,0,0,7)))";
+  const auto model = parse(ms, sql);
+  check(projected(*model).family == TypeFamily::Date && projected(*model,2).flavor == "datetime" &&
+        projected(*model,3).precision == 6 && projected(*model,4).family == TypeFamily::Time &&
+        projected(*model,5).nullability == Nullability::Nullable &&
+        projected(*model,6).flavor == "smalldatetime", "T-SQL date offset lost source type");
+  const auto pretty = formatSql(ms, sql, {}, {});
+  const auto native = generateSql(model->model, ms);
+  check(pretty.ok() && native.ok(), "DATEADD native rendering");
+  for (const auto &text : {native.sql, pretty.sql}) {
+    const auto replay = parse(ms, text);
+    for (int i = 0; i < 8; ++i)
+      check(projected(*model,i) == projected(*replay,i), "DATEADD source type changed on replay");
+  }
+  const auto result = convertSql(ms, pg, sql);
+  if (!result.ok()) throw std::runtime_error("DATEADD conversion: " + result.diagnostics.front().message);
+  for (const auto *needle : {"clipped", "2024-02-29", "1999-02-28", "2024-03-01 00:00:00.000",
+                             "2000-01-01 00:00:00.456789", "23:59:59.999999", "NULL", "1900-01-01 00:01:00", "'100'"})
+    check(result.sql.find(needle) != std::string::npos, needle);
+  const auto replay = parse(pg, result.sql);
+  check(projected(*replay).family == TypeFamily::Date && projected(*replay,2).precision == 3 &&
+        projected(*replay,3).precision == 6 && projected(*replay,4).family == TypeFamily::Time &&
+        projected(*replay,5).family == TypeFamily::Date && projected(*replay,6).precision == 0 &&
+        projected(*replay,7).bits == 32, "DATEADD PostgreSQL type regression");
+  for (const auto *expr : {"DATEADD(day,1,'02/03/2024')", "DATEADD(day,delta,DATEFROMPARTS(2024,1,1))",
+                           "DATEADD(day,1/0,DATEFROMPARTS(NULL,1,1))", "DATEADD(day,NULL,DATEFROMPARTS(1/0,1,1))",
+                           "DATEADD(day,1,DATEFROMPARTS(9999,12,31))", "dbo.DATEADD(day,1,DATEFROMPARTS(2024,1,1))",
+                           "DATEADD(ns,50,TIMEFROMPARTS(1,2,3,4,7))", "DATEADD(ms,1,TIMEFROMPARTS(1,2,3,0,0))",
+                           "DATEADD(day,1,DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,8,0,0))",
+                           "DATEADD(day,1,DATEFROMPARTS(2024,1,1)) + 1", "DATEADD(ms,1,'20240229')"}) {
+    const auto unsafe = convertSql(ms, pg, std::string("SELECT ") + expr);
+    check(!unsafe.ok() && !unsafe.diagnostics.empty() && unsafe.sql.empty(), expr);
+  }
+  const auto iso = convertSql(ms, pg,
+      "SELECT DATEADD(ms,10,'2024-02-29T23:59:59.990'), DATEADD(q,-1,'2024-05-31T12:34:56.12')");
+  check(iso.ok() && iso.sql.find("2024-03-01 00:00:00.000") != std::string::npos &&
+        iso.sql.find("2024-02-29 12:34:56.120") != std::string::npos, "DATEADD ISO timestamp");
+  check(!convertSql(ms, pg, "SELECT DATEADD(dd,0,'2024-01-01T00:00:00.997')").ok(),
+        "legacy datetime rounding lost in translation");
+  const std::string large = "SELECT DATEADD(ss,2147483648,DATETIME2FROMPARTS(1970,1,1,0,0,0,0,0))";
+  ConversionOptions options;
+  options.language.sqlServerMajor = 16;
+  check(!convertSql(ms, pg, large, options).ok() && !convertSql(ms, pg, large).ok(), "DATEADD offset version");
+  options.language.sqlServerMajor = 17;
+  const auto wide = convertSql(ms, pg, large, options);
+  check(wide.ok() && wide.sql.find("2038-01-19 03:14:08") != std::string::npos, "DATEADD bigint offset");
+  for (const auto &test : {std::pair{"SELECT DATEADD(day,3652059,DATEFROMPARTS(1,1,1))","3652059"},
+                           std::pair{"SELECT DATEADD(day,1,'19000229')","'19000229'"}}) {
+    const auto invalid = compile(ms, test.first);
+    const std::string term(test.second);
+    const auto at = std::string(test.first).find(term);
+    check(!invalid->ok() && !invalid->diagnostics.empty() && invalid->diagnostics.front().range.begin == at &&
+          invalid->diagnostics.front().range.end == at + term.size(), "DATEADD diagnostic lost source span");
+  }
+}
+
+void sqlServerDateFunctionsTest() {
+  const auto ms = Dialect::SQLServer;
+  LanguageOptions language;
+  language.sqlServerMajor = 16;
+  ScriptContext script(ms, nullptr, {});
+  const auto ddl = compile(ms, "CREATE TABLE events (dd DATE, finish DATETIMEOFFSET(4), n INT)", language, &script);
+  check(ddl->ok() && !script.observe(ddl->model, ddl->model.roots.back()), "T-SQL calendar catalog");
+  const std::string sql =
+      "SELECT DATEDIFF(dd, dd, finish), DATEADD(DAY, n, dd), DATEDIFF_BIG(mcs, dd, finish), "
+      "DATETRUNC(ms, finish), DATENAME(mm, dd), DATEPART(tz, finish), "
+      "DATETRUNC(ISO_WEEK, '20241231'), DATEADD(mm, 2, '20240201'), DATEPART(yy, NULL) FROM events";
+  const auto c = compile(ms, sql, language, &script);
+  check(c->ok(), "T-SQL date function binding");
+  const auto &q = c->model.front();
+  const auto &args = q.expressions.at(q.projections.at(0).expression).operands;
+  check(q.expressions.at(args[0]).kind == ExprKind::DatePart && !q.expressions.at(args[0]).binding &&
+        q.expressions.at(args[1]).binding && q.expressions.at(args[2]).binding &&
+        dumpAST(*c).find("datePart") != std::string::npos && dumpModel(*c).find("datePart") != std::string::npos,
+        "T-SQL date part confused with column dd");
+  check(projected(*c,0).bits == 32 && projected(*c,1).family == TypeFamily::Date && projected(*c,2).bits == 64 &&
+        projected(*c,3).timeZone == TimeZoneKind::With && projected(*c,3).precision == 4 &&
+        projected(*c,4).nationalCharacter == true && projected(*c,5).bits == 32 &&
+        projected(*c,6).precision == 7 && projected(*c,7).flavor == "datetime" &&
+        projected(*c,8).nullability == Nullability::Nullable, "T-SQL temporal result domain");
+  FormatOptions format;
+  format.language = language;
+  const auto printed = generateSql(c->model, ms);
+  const auto formatted = formatSql(ms, sql, {}, format);
+  check(printed.ok() && formatted.ok(), "T-SQL unit generation or formatting failed");
+  for (const auto &text : {printed.sql, formatted.sql}) {
+    const auto again = compile(ms, text, language, &script);
+    check(again->ok(), "T-SQL date replay failed");
+    for (int i = 0; i < 9; ++i)
+      check(projected(*c,i) == projected(*again,i), "T-SQL temporal type lost on replay");
+  }
+  for (const auto *prefix : {"dbo.DATEPART", "[DATEPART]"}) {
+    const auto parsed = parse(ms, std::string("SELECT ") + prefix + "(dd, finish) FROM events");
+    const auto &query = parsed->model.front();
+    const auto &call = query.expressions.at(query.projections.front().expression);
+    check(query.expressions.at(call.operands.front()).kind == ExprKind::Name,
+          "user-defined date routine argument lost its column");
+  }
+  const std::string invalid = "SELECT DATETRUNC(nanosecond, SYSDATETIME())";
+  const auto diag = compile(ms, invalid, language);
+  check(!diag->ok() && !diag->diagnostics.empty() && diag->diagnostics.front().range.begin == invalid.find("nanosecond")
+        && diag->diagnostics.front().range.end == invalid.find(','), "DATETRUNC diagnostic misses the unit");
+  const auto pg = Dialect::PostgreSQL;
+  const auto result = convertSql(ms, pg, "SELECT DATEDIFF(dd, '20000228', '20000301') AS leap_days, "
+      "DATEDIFF_BIG(mm, '20240101', '20231231'), DATEPART(dy, '20241231')");
+  check(result.ok() && result.sql.find("DATEDIFF") == std::string::npos &&
+        result.sql.find("leap_days") != std::string::npos && result.sql.find("'-1'") != std::string::npos &&
+        result.sql.find("'366'") != std::string::npos, "T-SQL date transfer changed boundary count");
+  const auto target = parse(pg, result.sql);
+  check(projected(*target,0).bits == 32 && projected(*target,1).bits == 64 && projected(*target,2).bits == 32,
+        "T-SQL date transfer lost integer width");
+  for (const auto *input : {"SELECT DATEDIFF(day, '20240101', '20240202') + 1",
+                             "SELECT DATEDIFF(day, '20240101', NULL)", "SELECT DATEPART(dw, '20240101')",
+                             "SELECT DATEDIFF(dd, '19000229', '19000301')", "SELECT DATENAME(month, '20240101')",
+                             "SELECT DATEDIFF(hour, '20240101', '20240102')", "SELECT DATETRUNC(week, '20240101')",
+                             "SELECT DATEPART(day, '01/02/03')", "SELECT DATEADD(day, 1, GETDATE())"}) {
+    const auto unsafe = convertSql(ms, pg, input);
+    check(!unsafe.ok() && unsafe.sql.empty() && !unsafe.diagnostics.empty(), input);
+  }
+  ConversionOptions options;
+  options.language.sqlServerMajor = 17;
+  options.targetLanguage.emplace().sqlServerMajor = 12;
+  check(!convertSql(ms, ms, "SELECT DATEADD(ms, CAST(n AS BIGINT), GETDATE()) FROM events", options).ok() &&
+        convertSql(ms, ms, "SELECT DATEADD(ms, CAST(n AS INT), GETDATE()) FROM events", options).ok() &&
+        convertSql(ms, ms, "SELECT DATEADD(ms, -2147483648.9, GETDATE())", options).ok(),
+        "DATEADD downgrade did not distinguish narrow and wide offsets");
+  for (const auto *input : {"SELECT DATEDIFF_BIG(yy, '20230101', '20230101')",
+                             "SELECT DATETRUNC(week, GETDATE())",
+                             "SELECT DATEADD(ms, 2147483648, GETDATE())"}) {
+    check(!convertSql(ms, ms, input, options).ok(), "date function escaped target version guard");
+    check(convertSql(ms, ms, input).ok(), "date function failed native transfer");
+  }
+}
+
+void damengDateFunctions() {
+  constexpr DialectProfile dm{Dialect::Oracle, SqlExtension::Dameng};
+  LanguageOptions language;
+  language.extension = dm.extension;
+  ScriptContext script(dm.dialect, nullptr, {});
+  const std::string invalid = "SELECT DATEADD(unsupported_unit, 1, CURRENT_DATE)";
+  const auto error = compile(dm.dialect, invalid, language);
+  check(!error->ok() && !error->diagnostics.empty() &&
+        error->diagnostics.front().range.begin == invalid.find("unsupported_unit") &&
+        error->diagnostics.front().range.end == invalid.find(','), "DM8 unit diagnostic missed invalid token");
+  const auto ddl = compile(dm.dialect, "CREATE TABLE events (dd DATE, finish DATE, n INT)", language, &script);
+  check(ddl->ok() && !script.observe(ddl->model, ddl->model.roots.back()), "DM8 date columns");
+  const std::string sql =
+      "SELECT DATEDIFF(dd, finish), DATEDIFF(dd, dd, finish), "
+      "DATEADD(SQL_TSI_MONTH, n, dd), DATEADD(SS, 4, TIME '09:00:00'), "
+      "BIGDATEDIFF(US, dd, finish), DATEPART(yy, NULL), DATE_PART(DY, dd) FROM events";
+  const auto c = compile(dm.dialect, sql, language, &script);
+  check(c->ok(), "DM8 date function binding");
+  const auto &q = c->model.front();
+  const auto argument = [&](int p, int i) -> const ModelExpression & {
+    return q.expressions.at(q.expressions.at(q.projections.at(p).expression).operands.at(i));
+  };
+  check(argument(0,0).binding && argument(0,0).kind == ExprKind::Name &&
+        argument(1,0).kind == ExprKind::DatePart && !argument(1,0).binding &&
+        argument(1,0).value == "DD" && argument(1,1).binding && argument(1,2).binding,
+        "DM8 DATEDIFF unit shadowed by column or implicit date treated as unit");
+  check(dumpAST(*c).find("datePart") != std::string::npos && dumpModel(*c).find("datePart") != std::string::npos,
+        "date part missing from AST or IR");
+  check(projected(*c,0).bits == 32 && projected(*c,1).bits == 32 &&
+        projected(*c,2).family == TypeFamily::Timestamp && projected(*c,3).family == TypeFamily::Time &&
+        projected(*c,4).bits == 64 && projected(*c,5).nullability == Nullability::Nullable &&
+        projected(*c,6).family == TypeFamily::Integer, "DM8 date function type or NULL semantics");
+  const auto replay = generateSql(c->model, dm);
+  FormatOptions format;
+  format.language = language;
+  const auto formatted = formatSql(dm.dialect, sql, {}, format);
+  check(replay.ok() && formatted.ok(), "DM8 date unit generation or formatting");
+  for (const auto &text : {formatted.sql, replay.sql}) {
+    const auto again = compile(dm.dialect, text, language, &script);
+    check(again->ok(), "DM8 date function replay");
+    for (int i = 0; i < 7; ++i)
+      check(projected(*c,i) == projected(*again,i), "DM8 date function domain changed");
+  }
+  const auto oracle = parse(Dialect::Oracle, "SELECT DATEPART(dd, finish) FROM events");
+  const auto &native = oracle->model.front();
+  check(native.expressions.at(native.expressions.at(native.projections.front().expression).operands[0]).kind ==
+        ExprKind::Name, "DM8 date grammar leaked into Oracle");
+  ConversionOptions options;
+  options.language = language;
+  const std::string firstSql = "SELECT DATE_PART(dd, 'year'), DATE_PART(COALESCE(dd,finish),'month') FROM events";
+  const auto first = compile(dm.dialect, firstSql, language, &script);
+  check(first->ok(), "DM8 date-first signature");
+  const auto &query = first->model.front();
+  const auto &args = query.expressions.at(query.projections.front().expression).operands;
+  check(query.expressions.at(args[0]).binding && query.expressions.at(args[1]).kind == ExprKind::DatePart &&
+        query.expressions.at(args[1]).value == "YEAR" && projected(*first).bits == 32,
+        "DM8 date-first binding or date unit");
+  const auto printed = generateSql(first->model, dm);
+  const auto pretty = formatSql(dm.dialect, firstSql, {}, format);
+  check(printed.ok() && pretty.ok() && printed.sql.find("'YEAR'") != std::string::npos &&
+        compile(dm.dialect, printed.sql, language, &script)->ok() &&
+        compile(dm.dialect, pretty.sql, language, &script)->ok(), "DM8 date-first replay");
+  const std::string intervals =
+      "SELECT TIMESTAMPADD(SQL_TSI_FRAC_SECOND,5,TIMESTAMP '2023-02-10 08:12:20.300'), "
+      "TIMESTAMPDIFF(SQL_TSI_FRAC_SECOND,TIMESTAMP '2023-02-14 12:10:10.000',TIMESTAMP '2023-02-14 12:09:09.300'), "
+      "ADD_MONTHS(DATE '2024-02-29',1), ADD_DAYS(TIMESTAMP '2024-02-28 10:22:33',1), ADD_WEEKS(DATE '2024-01-01',1)";
+  const auto source = compile(dm.dialect, intervals, language);
+  check(source->ok(), "DM8 interval function signatures");
+  const auto nativeSql = generateSql(source->model, dm);
+  const auto intervalFormat = formatSql(dm.dialect, intervals, {}, format);
+  check(nativeSql.ok() && intervalFormat.ok(), "DM8 interval function replay");
+  for (const auto &text : {nativeSql.sql, intervalFormat.sql}) {
+    const auto again = compile(dm.dialect, text, language);
+    check(again->ok(), "DM8 interval function round trip");
+    for (int i = 0; i < 5; ++i)
+      check(projected(*source,i) == projected(*again,i), "DM8 interval function type changed");
+  }
+  const auto converted = convertSql(dm.dialect, Dialect::PostgreSQL, intervals, options);
+  if (!converted.ok()) throw std::runtime_error("DM8 time conversion: " + converted.diagnostics.front().message);
+  for (const auto *needle : {"2023-02-10 08:12:20.305000", "-60700", "2024-03-31", "2024-02-29", "2024-01-08"})
+    check(converted.sql.find(needle) != std::string::npos, needle);
+  const auto convertedPg = parse(Dialect::PostgreSQL, converted.sql);
+  check(projected(*convertedPg,0).family == TypeFamily::Timestamp && projected(*convertedPg,0).precision == 6 &&
+        projected(*convertedPg,1).bits == 32 && projected(*convertedPg,2).family == TypeFamily::Date &&
+        projected(*convertedPg,3).family == TypeFamily::Date && projected(*convertedPg,4).family == TypeFamily::Date,
+        "DM8 interval conversion changed result type");
+  const auto shifted = convertSql(dm.dialect, Dialect::PostgreSQL,
+      "SELECT DATEADD(HH,4,TIMESTAMP '2022-09-19 16:09:35'), DATEADD(SS,10,TIME '14:05:47.555'), "
+      "DATEADD(WW,15,DATE '2023-06-09'), DATE_PART(DATE '2024-02-29','dy'), "
+      "DATEPART(MI, TIMESTAMP '2024-02-29 00:58:59.001')", options);
+  if (!shifted.ok()) throw std::runtime_error("DM8 DATEADD: " + shifted.diagnostics.front().message);
+  for (const auto *needle : {"2022-09-19 20:09:35.000000", "14:05:57.555000", "2023-09-22 00:00:00.000000", "60", "58"})
+    check(shifted.sql.find(needle) != std::string::npos, needle);
+  const auto shiftedPg = parse(Dialect::PostgreSQL, shifted.sql);
+  check(projected(*shiftedPg,0).family == TypeFamily::Timestamp && projected(*shiftedPg,0).precision == 6 &&
+        projected(*shiftedPg,1).family == TypeFamily::Time && projected(*shiftedPg,1).precision == 6 &&
+        projected(*shiftedPg,2).family == TypeFamily::Timestamp && projected(*shiftedPg,3).bits == 32,
+        "DM8 date transfer changed output type");
+  for (const auto *expr : {"DATEADD(month,1,DATE '2024-02-29')",
+                           "ADD_MONTHS(TIMESTAMP '2024-02-29 11:00:00',1)",
+                           "TIMESTAMPDIFF(month,DATE '2024-01-31',DATE '2024-02-29')",
+                           "TIMESTAMPDIFF(day,DATE '2024-01-31',TIMESTAMP '2024-02-29 00:00:00')",
+                           "TIMESTAMPADD(day,NULL,DATE '2000-01-01')", "ADD_DAYS(DATE '1582-10-15',-1)", "DATEADD(ss,1,TIME '23:59:59')",
+                           "DATEADD(dd,-1,DATE '1582-10-15')", "DATEADD(dd,1.5,DATE '2000-01-01')",
+                           "DATEADD(dd,NULL,DATE '2024-02-29')", "DATE_PART(DATE '2024-01-01','weekday')",
+                           "DATEADD(day,1,TIMESTAMP '2000-01-01 12:00:00+01:00')",
+                           "DATEADD(dd,1,DATE '2024-02-29') + 1"}) {
+    const auto denied = convertSql(dm.dialect, Dialect::PostgreSQL, std::string("SELECT ") + expr, options);
+    check(!denied.ok() && denied.sql.empty() && !denied.diagnostics.empty(), expr);
+  }
+  const auto transfer = convertSql(dm.dialect, Dialect::PostgreSQL,
+      "SELECT DATEDIFF(DATE '2024-03-01', DATE '2024-02-28'), "
+      "DATEDIFF(dd, DATE '2024-02-28', DATE '2024-03-01')", options);
+  check(transfer.ok() && transfer.sql.find("DATEDIFF") == std::string::npos, "DM8 DATEDIFF transfer rejected");
+  const auto dates = parse(Dialect::PostgreSQL, transfer.sql);
+  const auto &target = dates->model.front();
+  for (const auto &column : target.projections) {
+    const auto &delta = target.expressions.at(column.expression);
+    check(delta.kind == ExprKind::Binary && delta.value == "-" &&
+          target.expressions.at(delta.operands[0]).value == "2024-03-01" &&
+          target.expressions.at(delta.operands[1]).value == "2024-02-28", "DM8 date subtraction reversed");
+  }
+  for (const auto *sql : {"SELECT DATEDIFF(MONTH, DATE '2024-02-28', DATE '2024-03-01')",
+                          "SELECT DATEDIFF(DAY, DATE '1500-01-01', DATE '2020-01-02')",
+                          "SELECT DATEDIFF(DAY, TIMESTAMP '2020-01-01 23:59:00', DATE '2020-01-02')",
+                          "SELECT DATEDIFF(NULL, DATE '2020-01-02')",
+                          "SELECT DATEDIFF(DATE '2020-01-01', DATE '2020-01-02') + 1"}) {
+    const auto rejected = convertSql(dm.dialect, Dialect::PostgreSQL, sql, options);
+    check(!rejected.ok() && rejected.sql.empty() && !rejected.diagnostics.empty(), sql);
+  }
+}
+
+void damengCalendarDomains() {
+  constexpr auto ora = Dialect::Oracle;
+  const DialectProfile dm{ora, SqlExtension::Dameng};
+  LanguageOptions language;
+  language.extension = dm.extension;
+  const auto ts = catalogTypeFromText(dm, "TIMESTAMP");
+  const auto dt = catalogTypeFromText(dm, "DATETIME");
+  const auto date = catalogTypeFromText(dm, "DATE");
+  const auto local = catalogTypeFromText(dm, "TIMESTAMP(9) WITH LOCAL TIME ZONE");
+  const auto zone = catalogTypeFromText(dm, "DATETIME WITH TIME ZONE");
+  check(ts && dt && *ts == *dt && ts->precision == 6 && ts->timeZone == TimeZoneKind::Without &&
+        date && date->family == TypeFamily::Date && local && local->precision == 9 &&
+        local->timeZone == TimeZoneKind::Local && zone && zone->timeZone == TimeZoneKind::With &&
+        !catalogTypeFromText(dm, "TIMESTAMP(10)"), "DM8 catalog temporal domains");
+  const std::string sql = "select datetime '2020-02-29 00:01:02.034', timestamp '2020-02-29 00:01:02.034', "
+      "date '2020-02-29', datetime '2020/2/29 0:01:02.123456789 +08:00', "
+      "current_date, current_time, curtime(0), localtime(5), current_timestamp(9), localtimestamp, "
+      "cast('2020-02-29 00:01:02' as timestamp(9) with local time zone)";
+  const auto original = compile(ora, sql, language);
+  check(original->ok(), "DM8 native temporal expressions");
+  const auto type = [&](int id) -> const SqlType & { return projected(*original, id); };
+  check(type(0) == type(1) && type(1).precision == 3 && type(2).family == TypeFamily::Date &&
+        type(3).precision == 9 && type(3).timeZone == TimeZoneKind::With &&
+        type(4).family == TypeFamily::Date && type(5).precision == 6 && type(5).timeZone == TimeZoneKind::With &&
+        type(6).precision == 0 && type(6).timeZone == TimeZoneKind::With &&
+        type(7).precision == 5 && type(7).timeZone == TimeZoneKind::Without &&
+        type(8).precision == 9 && type(8).timeZone == TimeZoneKind::With &&
+        type(9).precision == 6 && type(9).timeZone == TimeZoneKind::Without &&
+        type(10).timeZone == TimeZoneKind::Local, "DM8 clock precision or time zone lost");
+  const auto emitted = generateSql(original->model, dm);
+  FormatOptions format;
+  format.language = language;
+  const auto formatted = formatSql(ora, sql, {}, format);
+  check(emitted.ok() && formatted.ok() && formatted.sql.find("DATETIME '2020-02-29") != std::string::npos,
+        "DM8 native generation or literal formatting");
+  for (const auto &replay : {emitted.sql, formatted.sql}) {
+    const auto reparsed = compile(ora, replay, language);
+    check(reparsed->ok(), "DM8 temporal reparse");
+    for (int i=0; i<11; ++i)
+      check(type(i) == projected(*reparsed, i), "DM8 temporal domain changed on replay");
+  }
+  ScriptContext script(ora, nullptr, {});
+  for (const auto *ddl : {"CREATE TABLE agenda (a DATE, b DATETIME, c TIME)",
+                          "ALTER TABLE agenda ADD (d DATETIME WITH TIME ZONE)"}) {
+    const auto entry = compile(ora, ddl, language, &script);
+    check(entry->ok() && !script.observe(entry->model, entry->model.roots.back()),
+          "DM8 calendar declaration in script");
+  }
+  const auto query = compile(ora, "SELECT a,b,c,d FROM agenda", language, &script);
+  check(query->ok() && projected(*query,0).family == TypeFamily::Date &&
+        projected(*query,1).precision == 6 && projected(*query,2).precision == 0 &&
+        projected(*query,3).precision == 6 && projected(*query,3).timeZone == TimeZoneKind::With,
+        "script DDL lost the DM8 profile");
+  const auto fields = compile(ora,
+      "SELECT EXTRACT(YEAR FROM DATE '2024-02-29'), EXTRACT(SECOND FROM TIME '12:00:01.35'), "
+      "EXTRACT(WEEK FROM DATE '2024-12-11'), EXTRACT(MINUTE FROM NULL), NOW(9), GETDATE()", language);
+  check(fields->ok() && projected(*fields,0).family == TypeFamily::Integer &&
+        projected(*fields,1).family == TypeFamily::Decimal && projected(*fields,1).scale == 2 &&
+        projected(*fields,2).family == TypeFamily::Integer && projected(*fields,3).nullability == Nullability::Nullable &&
+        projected(*fields,4).precision == 9 && projected(*fields,5).precision == 6, "DM8 EXTRACT types or clocks");
+  const auto emittedFields = generateSql(fields->model, dm);
+  check(emittedFields.ok() && compile(ora, emittedFields.sql, language)->ok(), "DM8 EXTRACT native replay");
+  const auto oracle = parse(ora, "SELECT DATE '2020-02-29', CURRENT_DATE FROM SYS.DUAL");
+  check(projected(*oracle,0).flavor == "oracle-date" && projected(*oracle,1).flavor == "oracle-date",
+        "DM8 clock semantics leaked into Oracle");
+}
+
+void damengTimeDomains() {
+  const DialectProfile dm{Dialect::Oracle, SqlExtension::Dameng};
+  const auto plain = catalogTypeFromText(dm, "TIME");
+  const auto zoned = catalogTypeFromText(dm, "TIME(6) WITH TIME ZONE");
+  check(plain && plain->precision == 0 && zoned && zoned->precision == 6 &&
+        zoned->timeZone == TimeZoneKind::With && !catalogTypeFromText(dm, "TIME(7)"),
+        "DM8 TIME catalog precision and offset");
+  LanguageOptions options;
+  options.extension = SqlExtension::Dameng;
+  const auto sample = compile(Dialect::Oracle,
+      "SELECT TIME '09:10:21 +8:00', COALESCE(NULL,TIME '12:01:01.123',TIME '00:00:00.000')", options);
+  check(sample->ok() && projected(*sample,0).timeZone == TimeZoneKind::With &&
+        projected(*sample,1).family == TypeFamily::Time && projected(*sample,1).precision == 3 &&
+        projected(*sample,1).timeZone == TimeZoneKind::Without, "DM8 TIME literal and COALESCE type");
+  const auto emitted = generateSql(sample->model, dm);
+  check(emitted.ok(), "DM8 TIME native generation");
+  const auto again = compile(Dialect::Oracle, emitted.sql, options);
+  check(again->ok() && projected(*again,0) == projected(*sample,0) &&
+        projected(*again,1) == projected(*sample,1), "DM8 TIME offset or fraction lost on reparse");
+  check(!catalogTypeFromText(dm, "TIME WITH LOCAL TIME ZONE") &&
+        !catalogTypeFromText(dm, "TIME WITHOUT TIME ZONE"), "DM8 catalog accepted an unsupported zone");
+  const auto mixed = compile(Dialect::Oracle,
+      "SELECT COALESCE(TIME '00:00:00',TIME '12:00:00.125 +08:00'), "
+      "CAST('12:00:00' AS TIME), CAST('09:30:00 -02:00' AS TIME(6) WITH TIME ZONE)", options);
+  check(mixed->ok() && projected(*mixed).family == TypeFamily::Time &&
+        projected(*mixed).timeZone == TimeZoneKind::Unknown && !projected(*mixed).precision &&
+        projected(*mixed,1).precision == 0 && projected(*mixed,1).timeZone == TimeZoneKind::Without &&
+        projected(*mixed,2).precision == 6 && projected(*mixed,2).timeZone == TimeZoneKind::With,
+        "DM8 mixed zones need a session policy and explicit casts must preserve their declared type");
+}
+void oracleNullExpressions() {
+  constexpr auto ora = Dialect::Oracle;
+  for (const auto extension : {SqlExtension::None, SqlExtension::Dameng}) {
+    const DialectProfile profile{ora, extension};
+    bool coalesce = false, nullif = false;
+    for (const auto &entry : builtinOperators(profile)) {
+      if (entry.name == "COALESCE") coalesce = entry.minArguments == 2 && entry.maxArguments > 2;
+      if (entry.name == "NULLIF") nullif = entry.minArguments == 2 && entry.maxArguments == 2;
+    }
+    check(coalesce && nullif, "NULLIF/COALESCE completion and binder signatures disagree");
+    LanguageOptions language;
+    language.extension = extension;
+    const bool dm = extension == SqlExtension::Dameng;
+    const auto c = compile(ora,
+        std::string("SELECT COALESCE(NULL,0,1), COALESCE(NULL,NULL), NULLIF(-1,-1), NULLIF(0,-1), "
+                    "NULLIF(7,NULL), COALESCE(NULLIF(1,1), 5), COALESCE('',NULL)") + (dm ? "" : " FROM SYS.DUAL"),
+        language);
+    check(c->ok(), "native null function types");
+    const auto domain = dm ? TypeFamily::Integer : TypeFamily::Decimal;
+    for (int i : {0,2,3,4,5}) check(projected(*c,i).family == domain, "conditional lost numeric domain");
+    for (int i : {0,3,4,5})
+      check(projected(*c,i).nullability == Nullability::NotNull, "conditional lost nonnull result");
+    for (int i : {1,2,6})
+      check(projected(*c,i).nullability != Nullability::NotNull, "conditional declared a nullable result nonnull");
+    const auto emitted = generateSql(c->model, profile);
+    check(emitted.ok(), "native null expression generation");
+    const auto again = compile(ora, emitted.sql, language);
+    check(again->ok(), "native null expression reparse");
+    for (std::size_t i=0; i<7; ++i)
+      check(projected(*c,i) == projected(*again,i), "native null expression changed on reparse");
+  }
+  const auto c = parse(ora, "SELECT NULLIF(1,CAST(2 AS BINARY_FLOAT)), "
+      "COALESCE(1,CAST(3 AS BINARY_DOUBLE),CAST(2 AS BINARY_FLOAT)), COALESCE(2, 4.5), "
+      "NULLIF(CAST(NULL AS NUMBER),4), COALESCE(7,1/0), NULLIF(2,1.25) FROM SYS.DUAL");
+  check(projected(*c).bits == 32 && projected(*c,1).bits == 64 &&
+        projected(*c,2).family == TypeFamily::Decimal && projected(*c,5).family == TypeFamily::Decimal,
+        "Oracle COALESCE and NULLIF must promote numeric arguments");
+  check(projected(*c,3).nullability == Nullability::Nullable &&
+        projected(*c,4).nullability == Nullability::NotNull, "typed NULL or short circuit was lost");
+}
+void oracleExtrema() {
+  constexpr auto oracle = Dialect::Oracle;
+  const auto c = parse(oracle,
+      "SELECT GREATEST(10,'3'), LEAST('3',10), GREATEST(1,2.5,NULL), LEAST(3,''), "
+      "GREATEST(1,CAST(3 AS BINARY_FLOAT)), LEAST(CAST(4 AS BINARY_FLOAT),CAST(3 AS BINARY_DOUBLE)), "
+      "LEAST(CAST('x' AS NVARCHAR2(1)), 'longer'), GREATEST(DATE '2024-02-01', DATE '2024-02-29'), "
+      "LEAST(NULL,1) FROM SYS.DUAL");
+  check(projected(*c).family == TypeFamily::Decimal && projected(*c).nullability == Nullability::NotNull &&
+        projected(*c,1).family == TypeFamily::VarCharacter, "Oracle extremum ignored the first expression");
+  check(projected(*c,2).family == TypeFamily::Decimal && projected(*c,2).nullability == Nullability::Nullable &&
+        projected(*c,3).nullability == Nullability::Nullable && projected(*c,8).nullability == Nullability::Nullable,
+        "Oracle extremum lost a NULL or empty string");
+  check(projected(*c,4).family == TypeFamily::Floating && projected(*c,4).bits == 32 &&
+        projected(*c,5).family == TypeFamily::Floating && projected(*c,5).bits == 64,
+        "Oracle extremum binary float precedence");
+  check(projected(*c,6).family == TypeFamily::VarCharacter && projected(*c,6).nationalCharacter == true &&
+        !projected(*c,6).length && projected(*c,7).flavor == "oracle-date",
+        "Oracle extremum changed character set, length or DATE domain");
+  LanguageOptions dm;
+  dm.extension = SqlExtension::Dameng;
+  const auto d = compile(oracle, "SELECT GREAT(1,3), GREATEST(1,NULL), LEAST('','z'), GREAT(3,2.5)", dm);
+  check(d->ok() && projected(*d).family == TypeFamily::Integer && projected(*d).nullability == Nullability::NotNull &&
+        projected(*d,1).nullability == Nullability::Unknown && projected(*d,2).nullability == Nullability::Unknown &&
+        projected(*d,3).family == TypeFamily::Numeric, "DM extrema assumed an Oracle compatibility mode");
+  for (const auto *item : {c.get(), d.get()}) {
+    const auto profile = item->model.sourceProfile();
+    const auto generated = generateSql(item->model, profile);
+    check(generated.ok(), "extremum generation");
+    const auto recompiled = compile(oracle, generated.sql, profile.extension == SqlExtension::Dameng ? dm : LanguageOptions{});
+    check(recompiled->ok() && recompiled->model.front().projections.size() == item->model.front().projections.size(),
+          "extremum reparse");
+    for (std::size_t i=0; i<item->model.front().projections.size(); ++i)
+      check(projected(*recompiled,i) == projected(*item,i), "extremum result changed after round trip");
+  }
+}
+void extremeTypes() {
+  constexpr auto sql = Dialect::SQLServer;
+  const auto c = parse(sql, "SELECT GREATEST(1,NULL), LEAST(NULL,NULL), GREATEST(1,CAST(2 AS BIGINT))");
+  check(projected(*c).family == TypeFamily::Integer && projected(*c).nullability == Nullability::NotNull &&
+        projected(*c,1).bits == 32 && projected(*c,1).nullability == Nullability::Nullable &&
+        projected(*c,2).bits == 64, "T-SQL extrema precedence or NULL handling");
+  std::string args = "SELECT GREATEST(1";
+  for (int i=1; i<254; ++i) args += ",1";
+  check(compile(sql,args + ")")->ok() && !compile(sql,args + ",1)")->ok(), "T-SQL extrema argument limit");
+  const auto my = parse(Dialect::MySQL, "SELECT GREATEST(1,NULL), LEAST(1,2)");
+  check(projected(*my).nullability == Nullability::Nullable && projected(*my).bits == 64 &&
+        projected(*my,1).nullability == Nullability::NotNull, "MySQL extrema must propagate NULL");
+  const auto pg = parse(Dialect::PostgreSQL, "SELECT GREATEST(1,NULL), LEAST(NULL,NULL)");
+  check(projected(*pg).nullability == Nullability::NotNull && projected(*pg).bits == 32 &&
+        projected(*pg,1).flavor == "TEXT" && projected(*pg,1).nullability == Nullability::Nullable,
+        "PostgreSQL extrema common type or NULL handling");
+}
+void sqlServerChoose() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const auto c = parse(dialect,
+      "SELECT CHOOSE(1,10,NULL), CHOOSE(2,10,NULL), CHOOSE(0,10,20), CHOOSE(3,10,20), "
+      "CHOOSE(NULL,10,20), CHOOSE(1.999,123,NULL), CHOOSE(2.9,NULL,4), CHOOSE(-1,1,2), "
+      "CHOOSE(1,CAST(1 AS SMALLINT), CAST(2 AS BIGINT)), CHOOSE(1, N'ab', N'longer'), "
+      "CHOOSE(1,1.2,34.56), CHOOSE(1,1,'2'), CHOOSE(1.2, 'ab','cde')");
+  for (auto i : {0, 5, 6})
+    check(projected(*c,i).nullability == Nullability::NotNull, "CHOOSE missed selected branch");
+  for (auto i : {1, 2, 3, 4, 7})
+    check(projected(*c,i).nullability == Nullability::Nullable, "CHOOSE lost implicit or selected NULL");
+  check(projected(*c,8).bits == 64 && projected(*c,9).nationalCharacter == true &&
+        projected(*c,9).length == 6, "CHOOSE lost result width");
+  check(projected(*c,10).precision == 4 && projected(*c,10).scale == 2 &&
+        projected(*c,11).family == TypeFamily::Integer &&
+        projected(*c,12).family == TypeFamily::VarCharacter && projected(*c,12).length == 3,
+        "CHOOSE included index in type precedence or lost branch precision");
+  const auto dynamic = parse(dialect, "SELECT CHOOSE(t.pos,1,2) FROM slots AS t");
+  check(projected(*dynamic).nullability == Nullability::Nullable, "CHOOSE dynamic index can miss");
+  const auto native = generateSql(c->model, dialect);
+  check(native.ok() && native.sql.find("CHOOSE(") != std::string::npos, "CHOOSE native spelling");
+  const auto copy = parse(dialect, native.sql);
+  for (std::size_t i = 0; i < c->model.front().projections.size(); ++i) {
+    const auto &a = projected(*c,i), &b = projected(*copy,i);
+    check(a.family == b.family && a.nullability == b.nullability && a.length == b.length &&
+          a.precision == b.precision && a.scale == b.scale, "CHOOSE result changed during native round trip");
+  }
+}
+void sqlServerNullReplacement() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const auto c = parse(dialect, "SELECT ISNULL(NULL, 1), ISNULL(NULL, NULL), "
+      "ISNULL(CAST(NULL AS VARCHAR(3)), 'longer'), ISNULL(NULL, N'你好'), "
+      "ISNULL(CAST(NULL AS SMALLINT), 42), ISNULL(CAST(NULL AS DECIMAL(9,2)), 3.14159)");
+  check(projected(*c).family == TypeFamily::Integer && projected(*c).bits == 32 &&
+        projected(*c).nullability == Nullability::NotNull, "ISNULL untyped first argument");
+  check(projected(*c, 1).bits == 32 && projected(*c, 1).nullability == Nullability::Nullable,
+        "ISNULL two NULL constants");
+  check(projected(*c, 2).length == 3 && projected(*c, 2).lengthUnit == LengthUnit::Bytes,
+        "ISNULL widened fixed replacement length");
+  check(projected(*c, 3).length == 2 && projected(*c, 3).nationalCharacter == true,
+        "ISNULL lost Unicode replacement");
+  check(projected(*c, 4).bits == 16 && projected(*c, 4).nullability == Nullability::NotNull,
+        "ISNULL widened first integer argument");
+  check(projected(*c, 5).precision == 9 && projected(*c, 5).scale == 2, "ISNULL changed fixed precision");
+  const auto sql = generateSql(c->model, dialect);
+  check(sql.ok() && compile(dialect, sql.sql)->ok(), "ISNULL round trip failed");
+  const auto cases = parse(dialect,
+      "SELECT IIF(1 < 2, CAST(1 AS smallint), CAST(2 AS bigint)), IIF(1 < 2, 'ab', 'longer'), "
+      "COALESCE(CAST(NULL AS int), CAST(2 AS bigint)), CASE 1 WHEN 2 THEN 1.25 WHEN 3 THEN 987.1 ELSE NULL END, "
+      "IIF(1 < 2, 1, 2.5), IIF(1 < 2, N'你好', N'文档说明')");
+  check(projected(*cases).bits == 64 && projected(*cases, 2).bits == 64, "SQL Server integer precedence");
+  check(projected(*cases, 1).length == 6 && projected(*cases, 5).length == 4 &&
+        projected(*cases, 5).nationalCharacter == true, "SQL Server branch text width");
+  check(projected(*cases, 3).precision == 5 && projected(*cases, 3).scale == 2 &&
+        projected(*cases, 3).nullability == Nullability::Nullable, "SQL Server decimal branch shape");
+  check(projected(*cases, 4).family == TypeFamily::Decimal && !projected(*cases, 4).precision,
+        "SQL Server parameterization-dependent precision must stay unknown");
+}
+void oracleConditionalTypes() {
+  bool lnnvlSignature = false, decodeSignature = false;
+  for (const auto &entry : builtinOperators(Dialect::Oracle)) {
+    if (entry.name == "LNNVL") lnnvlSignature = entry.minArguments == 1 && entry.maxArguments == 1;
+    if (entry.name == "DECODE") decodeSignature = entry.minArguments == 3 && entry.maxArguments == 255;
+  }
+  check(lnnvlSignature && decodeSignature, "Oracle completion and binding disagree on arity");
+  const auto lnnvl = parse(Dialect::Oracle,
+      "SELECT CASE WHEN LNNVL(NULL = 0) THEN 1 ELSE 0 END FROM SYS.DUAL");
+  const auto &q = lnnvl->model.front();
+  const auto &condition = q.expressions.at(q.expressions.at(q.projections.front().expression).operands.front());
+  const auto &type = lnnvl->model.types.get(condition.sqlType);
+  check(condition.kind == ExprKind::Call && condition.type == ValueType::Boolean &&
+        type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull,
+        "LNNVL returns a non-null truth value");
+  const auto rendered = generateSql(lnnvl->model, Dialect::Oracle);
+  check(rendered.ok() && rendered.sql.find("LNNVL(") != std::string::npos &&
+        compile(Dialect::Oracle, rendered.sql)->ok(), "native LNNVL round trip");
+  const auto decoded = parse(Dialect::Oracle,
+      "SELECT DECODE(NULL,NULL,7,99), DECODE(1,2,7), DECODE(1,1,NULL,42), "
+      "DECODE(1,1,CAST(2 AS BINARY_FLOAT),4), DECODE(1,1,2,1,NULL) FROM SYS.DUAL");
+  check(projected(*decoded).family == TypeFamily::Decimal &&
+        projected(*decoded).nullability == Nullability::NotNull &&
+        projected(*decoded, 1).nullability == Nullability::Nullable &&
+        projected(*decoded, 4).nullability == Nullability::NotNull, "Oracle DECODE selected branch");
+  check(projected(*decoded, 2).family == TypeFamily::VarCharacter &&
+        projected(*decoded, 3).family == TypeFamily::Floating, "Oracle DECODE coercion");
+  std::string limit = "SELECT DECODE(0";
+  for (int pair = 0; pair < 127; ++pair) limit += ",1,2";
+  check(compile(Dialect::Oracle, limit + ") FROM SYS.DUAL")->ok() &&
+        !compile(Dialect::Oracle, limit + ",0) FROM SYS.DUAL")->ok(), "Oracle DECODE component limit");
+  auto c = parse(Dialect::Oracle, "SELECT NVL(NULL, 1), NVL('A', 3), NVL(1, 2.5), "
+                 "NVL2('X', 1, NULL), NVL2('', NULL, 3), NVL2(NULL, 7, NULL) FROM SYS.DUAL");
+  check(projected(*c).family == TypeFamily::Integer && projected(*c).nullability == Nullability::NotNull,
+        "NVL lost its non-null fallback");
+  check(projected(*c, 1).family == TypeFamily::VarCharacter &&
+        valueCategory(projected(*c, 2)) == ValueType::Decimal, "Oracle NVL coercion direction");
+  check(projected(*c, 3).nullability == Nullability::NotNull &&
+        projected(*c, 4).nullability == Nullability::NotNull &&
+        projected(*c, 5).nullability == Nullability::Nullable, "NVL2 selected the wrong nullable branch");
+  LanguageOptions dm;
+  dm.extension = SqlExtension::Dameng;
+  auto dmDecode = compile(Dialect::Oracle, "SELECT DECODE(1,1,7), DECODE(1,2,7)", dm);
+  check(dmDecode->ok() && projected(*dmDecode).family == TypeFamily::Integer &&
+        projected(*dmDecode).nullability == Nullability::NotNull &&
+        projected(*dmDecode, 1).nullability == Nullability::Nullable, "DM DECODE result domain");
+  for (const auto *fixture : {decoded.get(), dmDecode.get()}) {
+    const auto profile = fixture->model.sourceProfile();
+    const auto rewritten = generateSql(fixture->model, profile);
+    check(rewritten.ok() && rewritten.sql.find("DECODE(") != std::string::npos, "native DECODE generation");
+    const auto roundTrip = compile(Dialect::Oracle, rewritten.sql,
+                                   profile.extension == SqlExtension::Dameng ? dm : LanguageOptions{});
+    check(roundTrip->ok() && roundTrip->model.front().projections.size() == fixture->model.front().projections.size(),
+          "native DECODE reparse");
+    for (std::size_t i = 0; i < fixture->model.front().projections.size(); ++i) {
+      const auto &before = projected(*fixture, i), &after = projected(*roundTrip, i);
+      check(before.family == after.family && before.nullability == after.nullability && before.bits == after.bits,
+            "DECODE result changed after round trip");
+    }
+  }
+  const auto bytes = parse(Dialect::PostgreSQL, "SELECT decode('41','hex')");
+  check(valueCategory(projected(*bytes)) == ValueType::Binary, "native PostgreSQL decode lost byte result");
+  auto native = compile(Dialect::Oracle, "SELECT '', ISNULL(NULL, 3), IFNULL(4, NULL), NVL('', NULL)", dm);
+  check(native->ok(), "Dameng fallback fixture");
+  check(projected(*native).nullability == Nullability::Unknown &&
+        projected(*native, 1).nullability == Nullability::NotNull &&
+        projected(*native, 2).family == TypeFamily::Integer &&
+        projected(*native, 3).nullability != Nullability::NotNull, "Dameng empty-string or fallback type");
+  auto sql = generateSql(native->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  check(sql.ok() && compile(Dialect::Oracle, sql.sql, dm)->ok(), "Dameng fallback round trip");
+  check(!compile(Dialect::Oracle, "SELECT ISNULL(1,2) FROM SYS.DUAL")->syntaxValid, "ISNULL escaped Dameng profile");
+}
+
+void mysqlConditionalTypes() {
+  for (auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+    auto c = parse(dialect, "SELECT IF(2 < 3, 11, 22), IF(NULL, 'a', 'b'), IF(1 < 2, NULL, 3), "
+                            "IF(1 = 2, NULL, NULL), IFNULL(NULL, 4), IFNULL(NULL, NULL), IF(0, 'abc', 2)");
+    const auto &q = c->model.front();
+    auto category = [&](std::size_t i) { return q.expressions.at(q.projections.at(i).expression).type; };
+    check(category(0) == ValueType::Integer && projected(*c).family == TypeFamily::Integer &&
+          projected(*c).nullability == Nullability::NotNull, "IF condition polluted integer result");
+    check(category(1) == ValueType::String && projected(*c, 1).nullability == Nullability::NotNull,
+          "NULL condition made both string branches nullable");
+    check(projected(*c, 2).family == TypeFamily::Integer && projected(*c, 2).nullability == Nullability::Nullable,
+          "IF lost nullable result");
+    check(category(3) == ValueType::Null && projected(*c, 3).family == TypeFamily::Null,
+          "IF returned the predicate type for two NULL branches");
+    check(projected(*c, 4).family == TypeFamily::Integer && projected(*c, 4).nullability == Nullability::NotNull,
+          "IFNULL lost the non-null fallback");
+    check(projected(*c, 5).nullability == Nullability::Nullable, "IFNULL(NULL,NULL) must stay nullable");
+    check(projected(*c, 6).family == (dialect == Dialect::MySQL ? TypeFamily::String : TypeFamily::Unknown),
+          "mixed IF results used the wrong dialect's coercion policy");
+  }
+  constexpr auto my = Dialect::MySQL;
+  const auto numbers = parse(my, "SELECT IF(1, 1.25, 12.345), IFNULL(1.2, 22), IF(0, 1.1, 1e2), "
+      "IF(0, 5, 9223372036854775808), CASE 7 WHEN 1 THEN 0.123 ELSE 456 END, "
+      "COALESCE(NULL, 3.00, 124), IF(1, CAST(12 AS DECIMAL(7,2)), 0), "
+      "IF(NULL, IF(1, 12.3, 0.04), 1000)");
+  const auto exact = [&](int i, int precision, int scale) {
+    const auto &type = projected(*numbers, i);
+    return type.family == TypeFamily::Decimal && type.precision == precision && type.scale == scale;
+  };
+  check(exact(0, 5, 3) && exact(1, 3, 1), "MySQL decimal branch shape");
+  check(projected(*numbers, 2).family == TypeFamily::Floating && projected(*numbers, 2).bits == 64,
+        "MySQL approximate branch lost double precision");
+  check(exact(3, 19, 0), "MySQL unsigned BIGINT and signed result wrapped to signed integer");
+  check(exact(4, 6, 3) && exact(5, 5, 2) && exact(6, 7, 2) && exact(7, 6, 2),
+        "MySQL CASE/COALESCE selected the wrong operands");
+  const auto text = parse(my, "SELECT IF(1, _utf8mb4'测试', _utf8mb4'猫'), IFNULL(_binary't', _binary'abc'), "
+      "IF(0, CAST('foo' AS CHAR(3)), CAST('longer' AS CHAR(12))), IF(1, _latin1'a', _utf8mb4'b'), "
+      "IFNULL('value', 23), IF(1, 'xyz', 123), IF(1, 'abc', 'defgh')");
+  check(projected(*text).length == 2 && projected(*text).lengthUnit == LengthUnit::Characters &&
+        projected(*text).characterSet == std::vector<std::string>{"utf8mb4"}, "UTF8MB4 measured in bytes");
+  check(projected(*text, 1).length == 3 && projected(*text, 1).lengthUnit == LengthUnit::Bytes,
+        "binary fallback lost its byte width");
+  check(projected(*text, 2).length == 12, "CHAR fallback truncated to first argument");
+  check(!projected(*text, 3).length && projected(*text, 3).characterSet.empty() &&
+        projected(*text, 3).collation.empty(), "mixed charset acquired a definite width or encoding");
+  check(projected(*text, 4).family == TypeFamily::String && !projected(*text, 4).length &&
+        projected(*text, 4).nullability == Nullability::NotNull && projected(*text, 6).length == 5 &&
+        text->model.front().expressions.at(text->model.front().projections[5].expression).type == ValueType::String,
+        "conditional text domain lost width or nullability");
+}
+
 void h2PostgresTypeAndCatalogModes() {
   const auto compiled = parse(Dialect::H2,
       "SET MODE PostgreSQL; CREATE TABLE ledger (value_num NUMERIC); "
@@ -637,6 +1631,51 @@ void postgresNumericResolution() {
         "PostgreSQL VALUES dropped its wider numeric type");
   check(projected(*parse(pg,"SELECT 1 UNION ALL SELECT 2.5;")).family==TypeFamily::Decimal,
         "PostgreSQL UNION lost its numeric common type");
+  const auto equality = parse(pg, "SELECT NULLIF(1, 2.5), NULLIF(NULL, 1), NULLIF(7, NULL), "
+      "NULLIF('a'::varchar(4), 'b'::varchar), NULLIF(1::smallint, 2::bigint), NULLIF(NULL, NULL)");
+  const auto &eq = equality->model.front();
+  check(eq.expressions.at(eq.projections[0].expression).type == ValueType::Decimal &&
+        eq.expressions.at(eq.projections[1].expression).type == ValueType::Integer &&
+        projected(*equality, 1).nullability == Nullability::Nullable &&
+        projected(*equality, 2).nullability == Nullability::NotNull && projected(*equality, 3).flavor == "TEXT" &&
+        !projected(*equality, 3).length && projected(*equality, 4).bits == 16 &&
+        projected(*equality, 5).flavor == "TEXT", "NULLIF value category or equality domain mismatch");
+  const std::string routineSql = R"(SELECT NULLIF(1, 2), "nullif"(1), COALESCE(NULL, 2), "coalesce"(2), GREATEST(1,2), "greatest"(1), LEAST(3,4), "least"(2))";
+  MemoryCatalog named;
+  for (const auto *name : {"nullif", "coalesce", "greatest", "least"}) {
+    RoutineDefinition f;
+    f.name = name;
+    f.kind = RoutineKind::Scalar;
+    f.minArguments = f.maxArguments = 1;
+    f.resultType = ValueType::String;
+    f.sqlType = std::make_shared<const SqlType>(declared(pg, "TEXT"));
+    named.routines.push_back(f);
+  }
+  const auto routines = parse(pg, routineSql, &named);
+  check(projected(*routines).bits == 32 && projected(*routines, 1).flavor == "TEXT" &&
+        projected(*routines, 2).bits == 32 && projected(*routines, 3).flavor == "TEXT" &&
+        projected(*routines, 4).bits == 32 && projected(*routines, 5).flavor == "TEXT" &&
+        projected(*routines, 6).bits == 32 && projected(*routines, 7).flavor == "TEXT",
+        "quoted routine shadowed a PostgreSQL conditional expression");
+  const auto roundtrip = generateSql(routines->model, pg);
+  check(roundtrip.ok() && parse(pg, roundtrip.sql, &named)->ok(), "NULLIF round trip lost routine quoting");
+  const auto rows = parse(pg, "SELECT NULLIF(a.*, b.*), COALESCE(b.*, a.*) FROM sales a, sales b");
+  const auto &query = rows->model.front();
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto &call = query.expressions.at(query.projections.at(i).expression);
+    for (std::size_t j = 0; j < 2; ++j) {
+      const auto &arg = query.expressions.at(call.operands.at(j));
+      check(arg.rowBinding && arg.rowBinding->scope == query.id && arg.rowBinding->table == (i ^ j),
+            "conditional whole-row argument lost its alias binding");
+    }
+  }
+  const auto rowSql = generateSql(rows->model, pg);
+  check(rowSql.ok() && compile(pg, rowSql.sql)->ok(), "whole-row conditional expression did not round trip");
+  check(!convertSql(pg, Dialect::MySQL, "SELECT COALESCE(t.*, t.*) FROM sales t").ok(),
+        "whole-row conditional expression crossed a dialect boundary");
+  const auto mismatch = compile(pg, "SELECT NULLIF(1, TRUE)");
+  check(mismatch->diagnostics.size() == 1 && mismatch->source.slice(mismatch->diagnostics.front().range) == "TRUE",
+        "NULLIF equality error did not identify the conflicting operand");
   const auto contextual=parse(pg,
       "SELECT CASE WHEN TRUE THEN '2' ELSE 1 END,COALESCE(NULL,'value'),"
       "GREATEST('2',1),NULLIF(NULL,1),NULLIF(1,2.2),NULLIF(1,2147483648),"
@@ -695,6 +1734,18 @@ void postgresParameterTypes() {
       }
     check(uses==expectedUses, "prepared-parameter scope lost a reference");
   };
+  const auto equality = parse(pg, "SELECT NULLIF($1, 12::bigint), NULLIF(TRUE, $2), NULLIF($3, $4), "
+      "NULLIF($5, 1.50), (SELECT NULLIF(1::bigint, $1))");
+  checkParameter(*equality, "$1", TypeFamily::Integer, 64, 2);
+  checkParameter(*equality, "$2", TypeFamily::Boolean, {}, 1);
+  checkParameter(*equality, "$3", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*equality, "$4", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*equality, "$5", TypeFamily::Decimal, {}, 1);
+  NameResolutionContext shadowed{"", "public", pg};
+  shadowed.postgresSearchPathUnknown = true;
+  const auto unresolved = parse(pg, "SELECT NULLIF($1, 1), NULLIF(1, TRUE)", nullptr, shadowed);
+  check(projected(*unresolved).family == TypeFamily::Unknown &&
+        projected(*unresolved, 1).family == TypeFamily::Unknown, "assumed equality under unknown search_path");
   checkParameter(*source,"$1",TypeFamily::Integer,64,2);
   checkParameter(*source,"$2",TypeFamily::Integer,32,2);
   checkParameter(*source,"$3",TypeFamily::Boolean,{},1);
@@ -845,6 +1896,29 @@ void intervalAndExtractContexts() {
   check(projected(*dateTime,1).family==TypeFamily::Timestamp && projected(*dateTime,1).timeZone==TimeZoneKind::With,"PG NOW timezone lost");
   check(projected(*dateTime,2).family==TypeFamily::Time && projected(*dateTime,2).timeZone==TimeZoneKind::With,"PG CURRENT_TIME timezone lost");
   check(projected(*dateTime,3).family==TypeFamily::Integer,"PG date difference domain lost");
+  const auto precise = parse(Dialect::Oracle, "SELECT INTERVAL '-0.000000001' SECOND(1,9), "
+      "INTERVAL '1' MONTH, INTERVAL '0.99999995' SECOND(2,6), "
+      "CAST(NULL AS INTERVAL DAY(4) TO SECOND(0)) FROM SYS.DUAL");
+  check(projected(*precise).precision == 9 && projected(*precise).intervalLeadingPrecision == 1 &&
+        projected(*precise).nullability == Nullability::NotNull &&
+        projected(*precise,1).flavor == "oracle-interval-year-month" &&
+        projected(*precise,2).precision == 6 && projected(*precise,3).precision == 0,
+        "Oracle interval precision, family or nullability changed");
+  const auto carried = convertSql(Dialect::Oracle, Dialect::PostgreSQL,
+      "SELECT INTERVAL '-25' HOUR, INTERVAL '26' MONTH, INTERVAL '-86400.1' SECOND(5,1) FROM SYS.DUAL");
+  check(carried.ok() && carried.sql.find("-1 days -1 hours") != std::string::npos &&
+        carried.sql.find("2 years 2 months") != std::string::npos &&
+        carried.sql.find("-1 days 0 hours 0 minutes -0.1 seconds") != std::string::npos,
+        "Oracle shorthand interval calendar fields changed on PostgreSQL");
+  const auto targetIntervals = parse(Dialect::PostgreSQL, carried.sql);
+  check(projected(*targetIntervals).intervalLeading == IntervalField::Day &&
+        projected(*targetIntervals,1).intervalTrailing == IntervalField::Month &&
+        projected(*targetIntervals,2).precision == 1, "PostgreSQL interval type mapping lost fields");
+  const auto normalized = generateSql(precise->model, Dialect::Oracle);
+  check(normalized.ok() && normalized.sql.find("0.99999995") != std::string::npos, "rounded literal changed on print");
+  const auto roundTrip = parse(Dialect::Oracle, normalized.sql);
+  for (std::size_t i = 0; i < 4; ++i)
+    check(projected(*precise,i) == projected(*roundTrip,i), "Oracle interval IR did not round trip");
   auto ora=parse(Dialect::Oracle,"SELECT INTERVAL '123-2' YEAR(3) TO MONTH,INTERVAL '1' DAY FROM SYS.DUAL;");
   check(projected(*ora).intervalLeading==IntervalField::Year && projected(*ora).intervalTrailing==IntervalField::Month && projected(*ora).intervalLeadingPrecision==3 && !projected(*ora).scale,"interval leading precision hidden in decimal scale");
   check(projected(*ora,1).intervalLeadingPrecision==2 && projected(*ora,1).precision==6,"Oracle interval defaults lost");
@@ -1116,6 +2190,23 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  damengIntervalDomains();
+  oracleCalendar();
+  postgresCalendar();
+  mysqlTimestampArithmetic();
+  sqlServerConstructorsTest();
+  sqlServerDateAdditionTest();
+  sqlServerDateFunctionsTest();
+  damengDateFunctions();
+  damengCalendarDomains();
+  damengTimeDomains();
+  oracleNullExpressions();
+  oracleExtrema();
+  extremeTypes();
+  sqlServerChoose();
+  sqlServerNullReplacement();
+  oracleConditionalTypes();
+  mysqlConditionalTypes();
   h2PostgresTypeAndCatalogModes();
   h2MySqlModeTypes();
   h2MsSqlServerModeTypes();

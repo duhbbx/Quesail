@@ -59,8 +59,50 @@ void expect(const CompletionResult &r, const std::string &label,
         "missing " + label + " after " + lastCompletionInput + "; " +
             (r.diagnostics.empty() ? "" : r.diagnostics.front().message));
 }
+void incompleteQueryScopes() {
+  auto catalog = fixture();
+  const auto pg = Dialect::PostgreSQL;
+  const auto column = CompletionKind::Column;
+  auto excludes = [&](const CompletionResult &r, const char *name) {
+    check(!find(r, name, column), "unexpected column " + std::string(name) + " after " + lastCompletionInput);
+  };
+  for (auto d : {pg, Dialect::MySQL, Dialect::SQLServer, Dialect::SQLite}) {
+    auto outer = complete(d, "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE u.|", &catalog);
+    expect(outer, "name", column);
+    excludes(outer, "amount");
+    auto shadow = complete(d, "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders u WHERE u.|", &catalog);
+    expect(shadow, "amount", column);
+    excludes(shadow, "name");
+  }
+  for (const auto &sql : {
+         "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE EXISTS (SELECT u.|",
+         "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE u.| -- ) ;",
+         "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE u.|; SELECT 1",
+         "SELECT u.id FROM users u JOIN LATERAL (SELECT u.| FROM orders o",
+         "SELECT u.id FROM users u LEFT JOIN LATERAL (SELECT u.|",
+         "WITH owners AS (SELECT name FROM users) SELECT x.| FROM owners x WHERE",
+         "SELECT q.| FROM (SELECT id, name FROM users) q(key_id)"})
+    expect(complete(pg, sql, &catalog), "name", column);
+  expect(complete(Dialect::SQLServer, "SELECT u.id FROM users u CROSS APPLY (SELECT u.|", &catalog), "name", column);
+  for (const auto &sql : {
+         "SELECT u.id FROM users u JOIN (SELECT u.| FROM orders o",
+         "SELECT (SELECT u.| FROM orders o), (SELECT u.id FROM users u)",
+         "WITH q AS (SELECT u.| FROM orders o) SELECT * FROM users u",
+         "SELECT * FROM users u; SELECT u.| FROM orders o WHERE"})
+    excludes(complete(pg, sql, &catalog), "name");
+  expect(complete(Dialect::H2, "SELECT 1 WHERE 2 IS NOT dis|", &catalog), "DISTINCT FROM", CompletionKind::Keyword);
+  expect(complete(Dialect::H2, "SELECT 1 WHERE 2 IS DISTINCT fr|", &catalog), "FROM", CompletionKind::Keyword);
+  auto projection = complete(pg, "SELECT d.| FROM ((SELECT name AS \"OwnerName\" FROM users)) d", &catalog);
+  expect(projection, "OwnerName", column);
+  excludes(projection, "name");
+  expect(complete(Dialect::MySQL, "ALTER TABLE users comm|", &catalog), "COMMENT", CompletionKind::Keyword);
+  check(!find(complete(Dialect::SQLServer, "SELECT option(maxr|) FROM users", &catalog),
+              "MAXRECURSION", CompletionKind::Keyword), "ordinary function call got query hints");
+  expect(complete(Dialect::SQLServer, "SELECT id FROM users OPTION (maxr|", &catalog), "MAXRECURSION", CompletionKind::Keyword);
+}
 int main() {
   try {
+    incompleteQueryScopes();
     {
       CompletionOptions options;
       options.language.extension = SqlExtension::PolarDbPostgres;
@@ -566,6 +608,107 @@ int main() {
              "ROW_COUNT", CompletionKind::Keyword);
     }
     {
+      auto catalog = fixture();
+      const auto suggest = [&](std::string sql, int major = 16) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.sqlServerMajor = major;
+        return completeSql(Dialect::SQLServer, sql, cursor, &catalog, {"app", "public", Dialect::SQLServer}, options);
+      };
+      for (const auto *fn : {"DATEFROMPARTS", "EOMONTH", "DATETIMEFROMPARTS", "SMALLDATETIMEFROMPARTS",
+                             "TIMEFROMPARTS", "DATETIME2FROMPARTS", "DATETIMEOFFSETFROMPARTS"}) {
+        auto prefix = "SELECT " + std::string(fn);
+        prefix.back() = '|';
+        expect(suggest(prefix, 11), fn, CompletionKind::Function);
+        check(!find(suggest(prefix, 10), fn, CompletionKind::Function), "SQL Server 2008 constructor leaked");
+      }
+      expect(suggest("SELECT DATEFROMPARTS(u.i|,1,1) FROM users u"), "id", CompletionKind::Column);
+      expect(suggest("SELECT EOMONTH(u.i|) FROM users u"), "id", CompletionKind::Column);
+      expect(suggest("SELECT TIMEFROMPARTS(1,2,3,ISNULL(ms,0), |"), "7", CompletionKind::Snippet);
+      expect(suggest("SELECT DATETIME2FROMPARTS(2024,1,1,0,0,0,0, |"), "0", CompletionKind::Snippet);
+      expect(suggest("SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,8,0, |"), "3", CompletionKind::Snippet);
+      check(!find(suggest("SELECT dbo.TIMEFROMPARTS(1,2,3,4, |"), "7", CompletionKind::Snippet) &&
+            !find(suggest("SELECT TIMEFROMPARTS(1,2,3,4, |",10), "7", CompletionKind::Snippet) &&
+            !find(suggest("SELECT TIMEFROMPARTS(1,2,3, |"), "7", CompletionKind::Snippet) &&
+            !find(suggest("SELECT DATEFROMPARTS(ye|"), "YEAR", CompletionKind::Keyword),
+            "T-SQL constructor completion ignored the argument slot, version or schema");
+      expect(suggest("SELECT DATEDIFF_B|", 13), "DATEDIFF_BIG", CompletionKind::Function);
+      expect(suggest("SELECT DATETR|"), "DATETRUNC", CompletionKind::Function);
+      check(!find(suggest("SELECT DATETR|", 15), "DATETRUNC", CompletionKind::Function) &&
+            !find(suggest("SELECT DATEDIFF_B|", 12), "DATEDIFF_BIG", CompletionKind::Function),
+            "T-SQL version filter missing from date functions");
+      expect(suggest("SELECT DATEPART(TZ|"), "TZOFFSET", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEADD(MC|"), "MCS", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEDIFF_BIG(NS|"), "NS", CompletionKind::Keyword);
+      expect(suggest("SELECT DATETRUNC(ISO|"), "ISO_WEEK", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEDIFF(dd, DATEADD(MIC|"), "MICROSECOND", CompletionKind::Keyword);
+      check(!find(suggest("SELECT DATETRUNC(NAN|"), "NANOSECOND", CompletionKind::Keyword) &&
+            !find(suggest("SELECT DATETRUNC(WEEKD|"), "WEEKDAY", CompletionKind::Keyword) &&
+            !find(suggest("SELECT DATEADD(TZ|"), "TZOFFSET", CompletionKind::Keyword) &&
+            !find(suggest("SELECT dbo.DATEPART(ISOW|"), "ISOWW", CompletionKind::Keyword),
+            "T-SQL date part suggested outside its grammar");
+      expect(suggest("SELECT DATEADD(dd, u.i|, GETDATE()) FROM users u"), "id", CompletionKind::Column);
+    }
+    {
+      auto catalog = fixture();
+      const auto suggest = [&](const std::string &sql) { return complete(Dialect::MySQL, sql, &catalog); };
+      expect(suggest("SELECT TIMESTAMPD|"), "TIMESTAMPDIFF", CompletionKind::Function);
+      expect(suggest("SELECT TIMESTAMPA|"), "TIMESTAMPADD", CompletionKind::Function);
+      expect(suggest("SELECT TIMESTAMPDIFF(MIC|"), "MICROSECOND", CompletionKind::Keyword);
+      expect(suggest("SELECT TIMESTAMPADD(SQL_TSI_Q|"), "SQL_TSI_QUARTER", CompletionKind::Keyword);
+      expect(suggest("SELECT TIMESTAMPDIFF(day, TIMESTAMPADD(W|"), "WEEK", CompletionKind::Keyword);
+      expect(suggest("SELECT TIMESTAMPADD(MONTH, u.i|, CURRENT_DATE) FROM users u"), "id", CompletionKind::Column);
+      expect(suggest("SELECT DATEDIFF(u.i|, CURRENT_DATE) FROM users u"), "id", CompletionKind::Column);
+      check(!find(suggest("SELECT TIMESTAMPADD(SQL_TSI_F|"), "SQL_TSI_FRAC_SECOND", CompletionKind::Keyword) &&
+            !find(suggest("SELECT TIMESTAMPDIFF(DA|"), "DAY_HOUR", CompletionKind::Keyword) &&
+            !find(suggest("SELECT app.TIMESTAMPDIFF(SQL_TSI_D|"), "SQL_TSI_DAY", CompletionKind::Keyword),
+            "MySQL offered a date part outside the single-interval grammar");
+    }
+    {
+      auto catalog = fixture();
+      const auto suggest = [&](std::string sql, int major = 15) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.postgresMajor = major;
+        return completeSql(Dialect::PostgreSQL, sql, cursor, &catalog, {"app", "public", Dialect::PostgreSQL}, options);
+      };
+      expect(suggest("SELECT date_p|"), "DATE_PART", CompletionKind::Function);
+      expect(suggest("SELECT pg_catalog.date_b|",14), "DATE_BIN", CompletionKind::Function);
+      check(!find(suggest("SELECT date_b|",13), "DATE_BIN", CompletionKind::Function), "date_bin suggested before PG14");
+      const auto month = suggest("SELECT date_trunc(mon|");
+      const auto item = find(month, "month", CompletionKind::Snippet);
+      check(item && item->insertText == "'month'", "PostgreSQL date_trunc needs quoted text");
+      expect(suggest("SELECT pg_catalog.date_part(iso|"), "isodow", CompletionKind::Snippet);
+      expect(suggest("SELECT date_bin(int|"), "INTERVAL '15 minutes'", CompletionKind::Snippet);
+      expect(suggest("SELECT date_trunc(na|, CURRENT_DATE) FROM users"), "name", CompletionKind::Column);
+      check(!find(suggest("SELECT app.date_part(iso|"), "isodow", CompletionKind::Snippet) &&
+            !find(suggest("SELECT date_trunc(iso|"), "isodow", CompletionKind::Snippet) &&
+            !find(suggest("SELECT date_bin(int|", 13), "INTERVAL '1 day'", CompletionKind::Snippet),
+            "PostgreSQL date hints leaked between functions or versions");
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      expect(complete(ora, "SELECT last_d| FROM DUAL"), "LAST_DAY", CompletionKind::Function);
+      expect(complete(ora, "SELECT CEIL(SYSDATE, hh|) FROM DUAL"), "HH24", CompletionKind::Snippet);
+      CompletionOptions older;
+      older.language.oracleMajor = 21;
+      const std::string oldText = "SELECT FLOOR(SYSDATE, iw";
+      check(!find(completeSql(ora, oldText, oldText.size(), nullptr, {"", "APP", ora}, older),
+                  "IW", CompletionKind::Snippet), "Oracle 21 suggested datetime FLOOR");
+      const auto hints = complete(ora, "SELECT TRUNC(ADD_MONTHS(SYSDATE, 1), iw|) FROM DUAL");
+      const auto *week = find(hints, "IW", CompletionKind::Snippet);
+      check(week && week->insertText == "'IW'", "Oracle date formats must insert quoted strings");
+      expect(complete(ora, "SELECT ROUND(DATE '2024-02-29', yy|) FROM DUAL"), "YYYY", CompletionKind::Snippet);
+      for (const auto *query : {"SELECT TRUNC(1.25, iw|)", "SELECT ROUND(MONTHS_BETWEEN(a,b), iw|)",
+                                 "SELECT TRUNC(col, fmt, iw|)", "SELECT app.TRUNC(dt, iw|)",
+                                 "SELECT LAST_DAY(dt, iw|)"})
+        check(!find(complete(ora, query), "IW", CompletionKind::Snippet), "Oracle format hint escaped its slot");
+    }
+    {
       constexpr auto dameng = Dialect::Oracle;
       CompletionOptions options;
       options.language.extension = SqlExtension::Dameng;
@@ -577,6 +720,41 @@ int main() {
         sql.erase(cursor, 1);
         return completeSql(dameng, std::move(sql), cursor, &catalog, {"app", "DEMO", dameng}, options);
       };
+      expect(suggest("SELECT CAST(1 AS DATET|)"), "DATETIME", CompletionKind::Type);
+      expect(suggest("SELECT CAST(1 AS TIM|)"), "TIME WITH TIME ZONE", CompletionKind::Type);
+      expect(suggest("SELECT CAST(1 AS TIMEST|)"), "TIMESTAMP WITH LOCAL TIME ZONE", CompletionKind::Type);
+      expect(suggest("SELECT DATET|"), "DATETIME literal", CompletionKind::Snippet);
+      expect(suggest("SELECT TIM|"), "TIME literal", CompletionKind::Snippet);
+      expect(suggest("SELECT EXTRACT(TIMEZONE_H|"), "TIMEZONE_HOUR", CompletionKind::Keyword);
+      expect(suggest("SELECT EXTRACT(WE|"), "WEEK", CompletionKind::Keyword);
+      check(!find(suggest("SELECT EXTRACT(TIMEZONE_R|"), "TIMEZONE_REGION", CompletionKind::Keyword),
+            "Oracle EXTRACT field leaked into DM8");
+      expect(suggest("SELECT GETDA|"), "GETDATE", CompletionKind::Function);
+      expect(suggest("SELECT DATEA|"), "DATEADD", CompletionKind::Function);
+      expect(suggest("SELECT BIGDATE|"), "BIGDATEDIFF", CompletionKind::Function);
+      expect(suggest("SELECT DATEADD(SQL_TSI_F|"), "SQL_TSI_FRAC_SECOND", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEPART(WE|"), "WEEKDAY", CompletionKind::Keyword);
+      expect(suggest("SELECT DATE_PART(DY|"), "DY", CompletionKind::Keyword);
+      expect(suggest("SELECT DATE_PART(I|, 'year') FROM LEDGER"), "ID", CompletionKind::Column);
+      expect(suggest("SELECT DATE_PART(COALESCE(a,b), YEA|)"), "YEAR", CompletionKind::Snippet);
+      check(!find(suggest("SELECT app.DATE_PART(a, YEA|)"), "YEAR", CompletionKind::Snippet) &&
+            !find(suggest("SELECT DATE_PART(a,b, YEA|)"), "YEAR", CompletionKind::Snippet),
+            "DM date field snippet appeared outside its argument");
+      expect(suggest("SELECT BIGDATEDIFF(MIC|"), "MICROSECOND", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEDIFF(Q|"), "QUARTER", CompletionKind::Keyword);
+      expect(suggest("SELECT DATEDIFF(I|, CURRENT_DATE) FROM LEDGER"), "ID", CompletionKind::Column);
+      expect(suggest("SELECT DATEADD(DAY, I|, CURRENT_DATE) FROM LEDGER"), "ID", CompletionKind::Column);
+      check(!find(suggest("SELECT app.DATEADD(SQL_TSI_F|"), "SQL_TSI_FRAC_SECOND", CompletionKind::Keyword),
+            "DM date unit suggested in schema-qualified routine");
+      expect(suggest("SELECT CAST(1 AS INTERV|)"), "INTERVAL", CompletionKind::Type);
+      expect(suggest("SELECT INTERVAL '1' DA|"), "DAY", CompletionKind::Keyword);
+      expect(suggest("SELECT INTERVAL '1-2' YEAR TO M|"), "MONTH", CompletionKind::Keyword);
+      expect(suggest("SELECT CAST(NULL AS INTERVAL DAY(3) TO S|)"), "SECOND", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE t (duration INTERVAL HOUR TO MI|)"), "MINUTE", CompletionKind::Keyword);
+      check(!find(suggest("SELECT INTERVAL '1' YEAR TO H|"), "HOUR", CompletionKind::Keyword),
+            "DM8 offered a day-time field in a year-month interval");
+      expect(suggest("SELECT CURTI|"), "CURTIME", CompletionKind::Function);
+      expect(suggest("SELECT CURRENT_TIMES|"), "CURRENT_TIMESTAMP", CompletionKind::Function);
       expect(suggest("SET IDEN|"), "IDENTITY_INSERT", CompletionKind::Keyword);
       expect(suggest("SET IDENTITY_INSERT LED|"), "LEDGER", CompletionKind::Table);
       expect(suggest("SET IDENTITY_INSERT LEDGER OF|"), "OFF", CompletionKind::Keyword);
@@ -585,6 +763,13 @@ int main() {
       expect(suggest("CREATE TABLE LEDGER (ID INT AUTO_|)"), "AUTO_INCREMENT", CompletionKind::Keyword);
       expect(suggest("ALTER TABLE LEDGER AUTO_|"), "AUTO_INCREMENT", CompletionKind::Keyword);
       expect(suggest("SELECT IDENT_SE| FROM DUAL"), "IDENT_SEED", CompletionKind::Function);
+      expect(suggest("SELECT GREA| FROM DUAL"), "GREAT", CompletionKind::Function);
+      expect(suggest("SELECT GREA| FROM DUAL"), "GREATEST", CompletionKind::Function);
+      expect(suggest("SELECT LEAS| FROM DUAL"), "LEAST", CompletionKind::Function);
+      expect(suggest("SELECT GREAT(1,I|) FROM LEDGER"), "ID", CompletionKind::Column);
+      expect(suggest("SELECT IFN| FROM DUAL"), "IFNULL", CompletionKind::Function);
+      expect(suggest("SELECT DECOD| FROM DUAL"), "DECODE", CompletionKind::Function);
+      expect(suggest("SELECT ISN| FROM DUAL"), "ISNULL", CompletionKind::Function);
       expect(suggest("SELECT I| FROM LEDGER"), "ID", CompletionKind::Column);
       expect(suggest("SELECT TO| FROM LEDGER"), "TOP", CompletionKind::Keyword);
     }
@@ -1504,6 +1689,13 @@ int main() {
         options.language.sqlServerMajor = major;
         return completeSql(dialect, sql, cursor, nullptr, {}, options);
       };
+      check(!find(suggest(Dialect::Oracle, "SELECT CURTI| FROM SYS.DUAL"), "CURTIME", CompletionKind::Function),
+            "DM CURTIME leaked into Oracle suggestions");
+      expect(suggest(Dialect::Oracle, "SELECT GREA| FROM SYS.DUAL"), "GREATEST", CompletionKind::Function);
+      check(!find(suggest(Dialect::Oracle, "SELECT GREA| FROM SYS.DUAL"), "GREAT", CompletionKind::Function),
+            "DM GREAT leaked into Oracle suggestions");
+      expect(suggest(Dialect::Oracle, "SELECT DECOD| FROM SYS.DUAL"), "DECODE", CompletionKind::Function);
+      expect(suggest(Dialect::Oracle, "SELECT 1 FROM SYS.DUAL WHERE LNN|"), "LNNVL", CompletionKind::Function);
       expect(suggest(Dialect::Oracle, "SELECT FIRST_VALUE(v IG|) OVER (ORDER BY id) FROM t"),
              "IGNORE NULLS", CompletionKind::Keyword);
       expect(suggest(Dialect::Oracle, "SELECT LAST_VALUE(v) RES| OVER (ORDER BY id) FROM t"),
@@ -5522,6 +5714,20 @@ int main() {
       expect(complete(Dialect::PostgreSQL,"SELECT EXTRACT(YEAR F|)", &catalog),"FROM",CompletionKind::Keyword);
       expect(complete(Dialect::PostgreSQL,"SELECT EXTRACT(YEAR FROM u.|) FROM users u;",&catalog),"id",CompletionKind::Column);
       expect(complete(Dialect::PostgreSQL,"SELECT INTERVAL '1' DAY TO S|"),"SECOND",CompletionKind::Keyword);
+      const auto intervalType = complete(Dialect::Oracle, "CREATE TABLE t (d INTERVAL |)");
+      expect(intervalType, "DAY", CompletionKind::Keyword);
+      expect(intervalType, "YEAR", CompletionKind::Keyword);
+      check(!find(intervalType, "HOUR", CompletionKind::Keyword), "Oracle type narrowed to literal");
+      const auto dayType = complete(Dialect::Oracle, "SELECT CAST(NULL AS INTERVAL DAY(4) TO |) FROM SYS.DUAL");
+      expect(dayType, "SECOND", CompletionKind::Keyword);
+      check(!find(dayType, "MINUTE", CompletionKind::Keyword), "Oracle interval column permits partial qualifier");
+      expect(complete(Dialect::Oracle, "CREATE TABLE t (d INTERVAL YEAR(3) TO M|)"), "MONTH", CompletionKind::Keyword);
+      const auto dayLiteral = complete(Dialect::Oracle, "SELECT INTERVAL '3 04:05' DAY TO | FROM SYS.DUAL");
+      expect(dayLiteral, "MINUTE", CompletionKind::Keyword);
+      expect(dayLiteral, "HOUR", CompletionKind::Keyword);
+      const auto qualifier = complete(Dialect::Oracle, "SELECT INTERVAL '2' | FROM SYS.DUAL");
+      expect(qualifier, "MONTH", CompletionKind::Keyword);
+      check(!find(qualifier, "AS", CompletionKind::Keyword), "Oracle literal missing qualifier");
       auto year=complete(Dialect::Oracle,"SELECT INTERVAL '1' YEAR TO | FROM SYS.DUAL;");
       expect(year,"MONTH",CompletionKind::Keyword);
       check(!find(year,"DAY",CompletionKind::Keyword),"year-month qualifier suggested a day-time field");
@@ -6616,6 +6822,10 @@ int main() {
              "TOTAL_FOR", CompletionKind::Function);
       expect(oracle(block + "EXECUTE IMMEDIATE q'!BEGIN PROCESS_IT|(:id); END;!' USING 1; END;"),
              "PROCESS_ITEM", CompletionKind::Procedure);
+      expect(oracle(block + "EXECUTE IMMEDIATE NQ'[SELECT * FROM OWNED.IT|"),
+             "ITEMS", CompletionKind::Table);
+      expect(oracle(block + "EXECUTE IMMEDIATE N'SELECT * FROM OWNED.IT|' INTO payload; END;"),
+             "ITEMS", CompletionKind::Table);
       expect(oracle(block + "EXECUTE IMMEDIATE q'[SELECT * FROM OWNED.IT|"),
              "ITEMS", CompletionKind::Table);
       expect(oracle(block + "EXECUTE IMMEDIATE 'SELECT 1 FROM dual' INTO RESULT_V|; END;"),
@@ -7083,6 +7293,20 @@ int main() {
       };
       auto legacyEngine = current;
       legacyEngine.language.sqlServerMajor = 15;
+      expect(at("SELECT ISN|", legacyEngine), "ISNULL", CompletionKind::Function);
+      expect(at("SELECT II|", legacyEngine), "IIF", CompletionKind::Function);
+      auto beforeIif = legacyEngine;
+      beforeIif.language.sqlServerMajor = 10;
+      check(!find(at("SELECT II|", beforeIif), "IIF", CompletionKind::Function), "IIF before SQL Server 2012");
+      auto currentExtreme = legacyEngine;
+      currentExtreme.language.sqlServerMajor = 16;
+      expect(at("SELECT GREATE|", currentExtreme), "GREATEST", CompletionKind::Function);
+      expect(at("SELECT LEAS|", currentExtreme), "LEAST", CompletionKind::Function);
+      check(!find(at("SELECT LEAS|", legacyEngine), "LEAST", CompletionKind::Function), "LEAST before SQL Server 2022");
+      expect(at("SELECT CHOO|", legacyEngine), "CHOOSE", CompletionKind::Function);
+      expect(at("SELECT CHOOSE(2, o.re|, NULL) FROM orders o", legacyEngine), "region", CompletionKind::Column);
+      check(!find(at("SELECT CHOO|", beforeIif), "CHOOSE", CompletionKind::Function), "CHOOSE before SQL Server 2012");
+      check(!find(at("SELECT dbo.CHOO|", legacyEngine), "CHOOSE", CompletionKind::Function), "qualified CHOOSE offered");
       expect(at("SELECT STRING_AG|", legacyEngine), "STRING_AGG", CompletionKind::Function);
       expect(at("SELECT STRING_AGG(amount, ',') W| FROM orders", legacyEngine), "WITHIN GROUP", CompletionKind::Keyword);
       expect(at("SELECT STRING_AGG(amount, ',') WITHIN GROUP (ORDER BY o.re|) FROM orders o", legacyEngine),

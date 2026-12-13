@@ -1,0 +1,975 @@
+case add-year valid <<SQL
+SELECT TIMESTAMPADD(year, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-year valid <<SQL
+SELECT TIMESTAMPDIFF(year, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-year valid <<SQL
+SELECT TIMESTAMPADD(YEAR,e.delta,e.started), TIMESTAMPDIFF(year,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-yyyy valid <<SQL
+SELECT TIMESTAMPADD(yyyy, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-yyyy valid <<SQL
+SELECT TIMESTAMPDIFF(yyyy, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-yyyy valid <<SQL
+SELECT TIMESTAMPADD(YYYY,e.delta,e.started), TIMESTAMPDIFF(yyyy,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-yy valid <<SQL
+SELECT TIMESTAMPADD(yy, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-yy valid <<SQL
+SELECT TIMESTAMPDIFF(yy, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-yy valid <<SQL
+SELECT TIMESTAMPADD(YY,e.delta,e.started), TIMESTAMPDIFF(yy,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_year, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_year, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_YEAR,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_year,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-month valid <<SQL
+SELECT TIMESTAMPADD(month, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-month valid <<SQL
+SELECT TIMESTAMPDIFF(month, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-month valid <<SQL
+SELECT TIMESTAMPADD(MONTH,e.delta,e.started), TIMESTAMPDIFF(month,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-mm valid <<SQL
+SELECT TIMESTAMPADD(mm, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-mm valid <<SQL
+SELECT TIMESTAMPDIFF(mm, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-mm valid <<SQL
+SELECT TIMESTAMPADD(MM,e.delta,e.started), TIMESTAMPDIFF(mm,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-m valid <<SQL
+SELECT TIMESTAMPADD(m, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-m valid <<SQL
+SELECT TIMESTAMPDIFF(m, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-m valid <<SQL
+SELECT TIMESTAMPADD(M,e.delta,e.started), TIMESTAMPDIFF(m,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_month, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_month, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_MONTH,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_month,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-day valid <<SQL
+SELECT TIMESTAMPADD(day, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-day valid <<SQL
+SELECT TIMESTAMPDIFF(day, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-day valid <<SQL
+SELECT TIMESTAMPADD(DAY,e.delta,e.started), TIMESTAMPDIFF(day,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-dd valid <<SQL
+SELECT TIMESTAMPADD(dd, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-dd valid <<SQL
+SELECT TIMESTAMPDIFF(dd, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-dd valid <<SQL
+SELECT TIMESTAMPADD(DD,e.delta,e.started), TIMESTAMPDIFF(dd,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-d valid <<SQL
+SELECT TIMESTAMPADD(d, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-d valid <<SQL
+SELECT TIMESTAMPDIFF(d, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-d valid <<SQL
+SELECT TIMESTAMPADD(D,e.delta,e.started), TIMESTAMPDIFF(d,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_day, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_day, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_DAY,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_day,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-hour valid <<SQL
+SELECT TIMESTAMPADD(hour, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-hour valid <<SQL
+SELECT TIMESTAMPDIFF(hour, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-hour valid <<SQL
+SELECT TIMESTAMPADD(HOUR,e.delta,e.started), TIMESTAMPDIFF(hour,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-hh valid <<SQL
+SELECT TIMESTAMPADD(hh, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-hh valid <<SQL
+SELECT TIMESTAMPDIFF(hh, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-hh valid <<SQL
+SELECT TIMESTAMPADD(HH,e.delta,e.started), TIMESTAMPDIFF(hh,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_hour, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_hour, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_HOUR,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_hour,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-minute valid <<SQL
+SELECT TIMESTAMPADD(minute, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-minute valid <<SQL
+SELECT TIMESTAMPDIFF(minute, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-minute valid <<SQL
+SELECT TIMESTAMPADD(MINUTE,e.delta,e.started), TIMESTAMPDIFF(minute,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-mi valid <<SQL
+SELECT TIMESTAMPADD(mi, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-mi valid <<SQL
+SELECT TIMESTAMPDIFF(mi, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-mi valid <<SQL
+SELECT TIMESTAMPADD(MI,e.delta,e.started), TIMESTAMPDIFF(mi,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-n valid <<SQL
+SELECT TIMESTAMPADD(n, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-n valid <<SQL
+SELECT TIMESTAMPDIFF(n, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-n valid <<SQL
+SELECT TIMESTAMPADD(N,e.delta,e.started), TIMESTAMPDIFF(n,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_minute, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_minute, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_MINUTE,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_minute,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-second valid <<SQL
+SELECT TIMESTAMPADD(second, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-second valid <<SQL
+SELECT TIMESTAMPDIFF(second, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-second valid <<SQL
+SELECT TIMESTAMPADD(SECOND,e.delta,e.started), TIMESTAMPDIFF(second,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-s valid <<SQL
+SELECT TIMESTAMPADD(s, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-s valid <<SQL
+SELECT TIMESTAMPDIFF(s, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-s valid <<SQL
+SELECT TIMESTAMPADD(S,e.delta,e.started), TIMESTAMPDIFF(s,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-ss valid <<SQL
+SELECT TIMESTAMPADD(ss, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-ss valid <<SQL
+SELECT TIMESTAMPDIFF(ss, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-ss valid <<SQL
+SELECT TIMESTAMPADD(SS,e.delta,e.started), TIMESTAMPDIFF(ss,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_second, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_second, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_SECOND,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_second,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-millisecond valid <<SQL
+SELECT TIMESTAMPADD(millisecond, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-millisecond valid <<SQL
+SELECT TIMESTAMPDIFF(millisecond, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-millisecond valid <<SQL
+SELECT TIMESTAMPADD(MILLISECOND,e.delta,e.started), TIMESTAMPDIFF(millisecond,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-ms valid <<SQL
+SELECT TIMESTAMPADD(ms, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-ms valid <<SQL
+SELECT TIMESTAMPDIFF(ms, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-ms valid <<SQL
+SELECT TIMESTAMPADD(MS,e.delta,e.started), TIMESTAMPDIFF(ms,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_frac_second valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_frac_second, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_frac_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_frac_second, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_frac_second valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_FRAC_SECOND,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_frac_second,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-microsecond valid <<SQL
+SELECT TIMESTAMPADD(microsecond, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-microsecond valid <<SQL
+SELECT TIMESTAMPDIFF(microsecond, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-microsecond valid <<SQL
+SELECT TIMESTAMPADD(MICROSECOND,e.delta,e.started), TIMESTAMPDIFF(microsecond,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-us valid <<SQL
+SELECT TIMESTAMPADD(us, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-us valid <<SQL
+SELECT TIMESTAMPDIFF(us, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-us valid <<SQL
+SELECT TIMESTAMPADD(US,e.delta,e.started), TIMESTAMPDIFF(us,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-quarter valid <<SQL
+SELECT TIMESTAMPADD(quarter, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-quarter valid <<SQL
+SELECT TIMESTAMPDIFF(quarter, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-quarter valid <<SQL
+SELECT TIMESTAMPADD(QUARTER,e.delta,e.started), TIMESTAMPDIFF(quarter,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-qq valid <<SQL
+SELECT TIMESTAMPADD(qq, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-qq valid <<SQL
+SELECT TIMESTAMPDIFF(qq, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-qq valid <<SQL
+SELECT TIMESTAMPADD(QQ,e.delta,e.started), TIMESTAMPDIFF(qq,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-q valid <<SQL
+SELECT TIMESTAMPADD(q, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-q valid <<SQL
+SELECT TIMESTAMPDIFF(q, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-q valid <<SQL
+SELECT TIMESTAMPADD(Q,e.delta,e.started), TIMESTAMPDIFF(q,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_quarter, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_quarter, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_QUARTER,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_quarter,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-dayofyear valid <<SQL
+SELECT TIMESTAMPADD(dayofyear, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-dayofyear valid <<SQL
+SELECT TIMESTAMPDIFF(dayofyear, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-dayofyear valid <<SQL
+SELECT TIMESTAMPADD(DAYOFYEAR,e.delta,e.started), TIMESTAMPDIFF(dayofyear,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-dy valid <<SQL
+SELECT TIMESTAMPADD(dy, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-dy valid <<SQL
+SELECT TIMESTAMPDIFF(dy, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-dy valid <<SQL
+SELECT TIMESTAMPADD(DY,e.delta,e.started), TIMESTAMPDIFF(dy,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-y valid <<SQL
+SELECT TIMESTAMPADD(y, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-y valid <<SQL
+SELECT TIMESTAMPDIFF(y, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-y valid <<SQL
+SELECT TIMESTAMPADD(Y,e.delta,e.started), TIMESTAMPDIFF(y,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-week valid <<SQL
+SELECT TIMESTAMPADD(week, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-week valid <<SQL
+SELECT TIMESTAMPDIFF(week, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-week valid <<SQL
+SELECT TIMESTAMPADD(WEEK,e.delta,e.started), TIMESTAMPDIFF(week,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-wk valid <<SQL
+SELECT TIMESTAMPADD(wk, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-wk valid <<SQL
+SELECT TIMESTAMPDIFF(wk, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-wk valid <<SQL
+SELECT TIMESTAMPADD(WK,e.delta,e.started), TIMESTAMPDIFF(wk,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-ww valid <<SQL
+SELECT TIMESTAMPADD(ww, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-ww valid <<SQL
+SELECT TIMESTAMPDIFF(ww, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-ww valid <<SQL
+SELECT TIMESTAMPADD(WW,e.delta,e.started), TIMESTAMPDIFF(ww,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_week, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_week, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_WEEK,e.delta,e.started), TIMESTAMPDIFF(sql_tsi_week,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-weekday valid <<SQL
+SELECT TIMESTAMPADD(weekday, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-weekday valid <<SQL
+SELECT TIMESTAMPDIFF(weekday, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-weekday valid <<SQL
+SELECT TIMESTAMPADD(WEEKDAY,e.delta,e.started), TIMESTAMPDIFF(weekday,e.started,e.finished) FROM ledger e;
+SQL
+
+case add-dw valid <<SQL
+SELECT TIMESTAMPADD(dw, -1, TIMESTAMP '2020-02-29 12:34:56.123456');
+SQL
+
+case diff-dw valid <<SQL
+SELECT TIMESTAMPDIFF(dw, TIMESTAMP '2024-02-29 12:34:56.123', TIMESTAMP '2024-02-29 12:34:56.999999');
+SQL
+
+case column-dw valid <<SQL
+SELECT TIMESTAMPADD(DW,e.delta,e.started), TIMESTAMPDIFF(dw,e.started,e.finished) FROM ledger e;
+SQL
+
+case timestampadd-invalid syntax-error ExpectedToken <<SQL
+SELECT timestampadd(epoch,a,b) FROM ledger e;
+SQL
+
+case timestampadd-fraction syntax-error ExpectedToken <<SQL
+SELECT timestampadd(SQL_TSI_MICROSECOND,a,b) FROM ledger e;
+SQL
+
+case timestampadd-ns syntax-error ExpectedToken <<SQL
+SELECT timestampadd(NANOSECOND,a,b) FROM ledger e;
+SQL
+
+case timestampadd-qualified syntax-error ExpectedToken <<SQL
+SELECT timestampadd(e.mm,a,b) FROM ledger e;
+SQL
+
+case timestampadd-literal syntax-error ExpectedToken <<SQL
+SELECT timestampadd('MONTH',a,b) FROM ledger e;
+SQL
+
+case timestampadd-delimited syntax-error ExpectedToken <<SQL
+SELECT timestampadd("YEAR",a,b) FROM ledger e;
+SQL
+
+case timestampadd-computed syntax-error ExpectedToken <<SQL
+SELECT timestampadd(DD + 1,a,b) FROM ledger e;
+SQL
+
+case timestampadd-missing syntax-error ExpectedToken <<SQL
+SELECT timestampadd() FROM ledger e;
+SQL
+
+case timestampadd-short syntax-error ExpectedToken <<SQL
+SELECT timestampadd(dd,a) FROM ledger e;
+SQL
+
+case timestampadd-long syntax-error ExpectedToken <<SQL
+SELECT timestampadd(ms,a,b,c) FROM ledger e;
+SQL
+
+case timestampadd-distinct syntax-error ExpectedToken <<SQL
+SELECT timestampadd(DISTINCT dd,a,b) FROM ledger e;
+SQL
+
+case timestampadd-star syntax-error ExpectedToken <<SQL
+SELECT timestampadd(dd,*,b) FROM ledger e;
+SQL
+
+case timestampadd-shadow valid <<SQL
+SELECT app.timestampadd(col), "TIMESTAMPADD"(col) FROM ledger;
+SQL
+
+case timestampadd-nulls valid <<SQL
+SELECT timestampadd(dd,NULL,NULL);
+SQL
+
+case timestampadd-interval semantic-error InvalidQueryShape <<SQL
+SELECT timestampadd(hh,INTERVAL '1' DAY,CURRENT_TIMESTAMP);
+SQL
+
+case timestampdiff-invalid syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(epoch,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-fraction syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(SQL_TSI_MICROSECOND,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-ns syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(NANOSECOND,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-qualified syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(e.mm,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-literal syntax-error ExpectedToken <<SQL
+SELECT timestampdiff('MONTH',a,b) FROM ledger e;
+SQL
+
+case timestampdiff-delimited syntax-error ExpectedToken <<SQL
+SELECT timestampdiff("YEAR",a,b) FROM ledger e;
+SQL
+
+case timestampdiff-computed syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(DD + 1,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-missing syntax-error ExpectedToken <<SQL
+SELECT timestampdiff() FROM ledger e;
+SQL
+
+case timestampdiff-short syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(dd,a) FROM ledger e;
+SQL
+
+case timestampdiff-long syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(ms,a,b,c) FROM ledger e;
+SQL
+
+case timestampdiff-distinct syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(DISTINCT dd,a,b) FROM ledger e;
+SQL
+
+case timestampdiff-star syntax-error ExpectedToken <<SQL
+SELECT timestampdiff(dd,*,b) FROM ledger e;
+SQL
+
+case timestampdiff-shadow valid <<SQL
+SELECT app.timestampdiff(col), "TIMESTAMPDIFF"(col) FROM ledger;
+SQL
+
+case timestampdiff-nulls valid <<SQL
+SELECT timestampdiff(dd,NULL,NULL);
+SQL
+
+case timestampdiff-interval semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(hh,INTERVAL '1' DAY,CURRENT_TIMESTAMP);
+SQL
+
+case add_days-date valid <<SQL
+SELECT add_days(DATE '2000-02-29',-1);
+SQL
+
+case add_days-leap valid <<SQL
+SELECT add_days(DATE '1900-02-28',-1);
+SQL
+
+case add_days-year-end valid <<SQL
+SELECT add_days(DATE '2024-12-31',-1);
+SQL
+
+case add_days-timestamp valid <<SQL
+SELECT add_days(TIMESTAMP '2024-02-29 12:34:56.123',-1);
+SQL
+
+case add_days-null valid <<SQL
+SELECT add_days(NULL,-1);
+SQL
+
+case add_days-today valid <<SQL
+SELECT add_days(CURRENT_DATE,-1);
+SQL
+
+case add_days-nullable valid <<SQL
+SELECT add_days(CURRENT_DATE,NULL);
+SQL
+
+case add_days-bound valid <<SQL
+SELECT add_days(dd,n) FROM ledger;
+SQL
+
+case add_days-shadow valid <<SQL
+SELECT app.add_days(dd), "ADD_DAYS"(dd) FROM ledger;
+SQL
+
+case add_days-short syntax-error ExpectedToken <<SQL
+SELECT add_days(CURRENT_DATE);
+SQL
+
+case add_days-long syntax-error ExpectedToken <<SQL
+SELECT add_days(CURRENT_DATE,1,2);
+SQL
+
+case add_days-distinct syntax-error ExpectedToken <<SQL
+SELECT add_days(DISTINCT CURRENT_DATE,1);
+SQL
+
+case add_days-time semantic-error InvalidQueryShape <<SQL
+SELECT add_days(TIME '12:00:00',1);
+SQL
+
+case add_days-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_days(CURRENT_DATE,CURRENT_DATE);
+SQL
+
+case add_days-datetime-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_days(CURRENT_TIMESTAMP,TIMESTAMP '2024-01-01 12:00:00');
+SQL
+
+case add_days-interval semantic-error InvalidQueryShape <<SQL
+SELECT add_days(CURRENT_DATE,INTERVAL '1' DAY);
+SQL
+
+case add_weeks-date valid <<SQL
+SELECT add_weeks(DATE '2000-02-29',-1);
+SQL
+
+case add_weeks-leap valid <<SQL
+SELECT add_weeks(DATE '1900-02-28',-1);
+SQL
+
+case add_weeks-year-end valid <<SQL
+SELECT add_weeks(DATE '2024-12-31',-1);
+SQL
+
+case add_weeks-timestamp valid <<SQL
+SELECT add_weeks(TIMESTAMP '2024-02-29 12:34:56.123',-1);
+SQL
+
+case add_weeks-null valid <<SQL
+SELECT add_weeks(NULL,-1);
+SQL
+
+case add_weeks-today valid <<SQL
+SELECT add_weeks(CURRENT_DATE,-1);
+SQL
+
+case add_weeks-nullable valid <<SQL
+SELECT add_weeks(CURRENT_DATE,NULL);
+SQL
+
+case add_weeks-bound valid <<SQL
+SELECT add_weeks(dd,n) FROM ledger;
+SQL
+
+case add_weeks-shadow valid <<SQL
+SELECT app.add_weeks(dd), "ADD_WEEKS"(dd) FROM ledger;
+SQL
+
+case add_weeks-short syntax-error ExpectedToken <<SQL
+SELECT add_weeks(CURRENT_DATE);
+SQL
+
+case add_weeks-long syntax-error ExpectedToken <<SQL
+SELECT add_weeks(CURRENT_DATE,1,2);
+SQL
+
+case add_weeks-distinct syntax-error ExpectedToken <<SQL
+SELECT add_weeks(DISTINCT CURRENT_DATE,1);
+SQL
+
+case add_weeks-time semantic-error InvalidQueryShape <<SQL
+SELECT add_weeks(TIME '12:00:00',1);
+SQL
+
+case add_weeks-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_weeks(CURRENT_DATE,CURRENT_DATE);
+SQL
+
+case add_weeks-datetime-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_weeks(CURRENT_TIMESTAMP,TIMESTAMP '2024-01-01 12:00:00');
+SQL
+
+case add_weeks-interval semantic-error InvalidQueryShape <<SQL
+SELECT add_weeks(CURRENT_DATE,INTERVAL '1' DAY);
+SQL
+
+case add_months-date valid <<SQL
+SELECT add_months(DATE '2000-02-29',-1);
+SQL
+
+case add_months-leap valid <<SQL
+SELECT add_months(DATE '1900-02-28',-1);
+SQL
+
+case add_months-year-end valid <<SQL
+SELECT add_months(DATE '2024-12-31',-1);
+SQL
+
+case add_months-timestamp valid <<SQL
+SELECT add_months(TIMESTAMP '2024-02-29 12:34:56.123',-1);
+SQL
+
+case add_months-null valid <<SQL
+SELECT add_months(NULL,-1);
+SQL
+
+case add_months-today valid <<SQL
+SELECT add_months(CURRENT_DATE,-1);
+SQL
+
+case add_months-nullable valid <<SQL
+SELECT add_months(CURRENT_DATE,NULL);
+SQL
+
+case add_months-bound valid <<SQL
+SELECT add_months(dd,n) FROM ledger;
+SQL
+
+case add_months-shadow valid <<SQL
+SELECT app.add_months(dd), "ADD_MONTHS"(dd) FROM ledger;
+SQL
+
+case add_months-short syntax-error ExpectedToken <<SQL
+SELECT add_months(CURRENT_DATE);
+SQL
+
+case add_months-long syntax-error ExpectedToken <<SQL
+SELECT add_months(CURRENT_DATE,1,2);
+SQL
+
+case add_months-distinct syntax-error ExpectedToken <<SQL
+SELECT add_months(DISTINCT CURRENT_DATE,1);
+SQL
+
+case add_months-time semantic-error InvalidQueryShape <<SQL
+SELECT add_months(TIME '12:00:00',1);
+SQL
+
+case add_months-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_months(CURRENT_DATE,CURRENT_DATE);
+SQL
+
+case add_months-datetime-offset semantic-error InvalidQueryShape <<SQL
+SELECT add_months(CURRENT_TIMESTAMP,TIMESTAMP '2024-01-01 12:00:00');
+SQL
+
+case add_months-interval semantic-error InvalidQueryShape <<SQL
+SELECT add_months(CURRENT_DATE,INTERVAL '1' DAY);
+SQL
+
+case timestampdiff-us-max valid <<SQL
+SELECT timestampdiff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483647');
+SQL
+
+case timestampdiff-us-min valid <<SQL
+SELECT timestampdiff(us,TIMESTAMP '2000-01-01 00:35:47.483648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampdiff-us-overflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483648');
+SQL
+
+case timestampdiff-us-underflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(us,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-us-max valid <<SQL
+SELECT datediff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483647');
+SQL
+
+case datediff-us-min valid <<SQL
+SELECT datediff(us,TIMESTAMP '2000-01-01 00:35:47.483648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-us-overflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483648');
+SQL
+
+case datediff-us-underflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(us,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-us-max valid <<SQL
+SELECT bigdatediff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483647');
+SQL
+
+case bigdatediff-us-min valid <<SQL
+SELECT bigdatediff(us,TIMESTAMP '2000-01-01 00:35:47.483648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-us-overflow valid <<SQL
+SELECT bigdatediff(us,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-01 00:35:47.483648');
+SQL
+
+case bigdatediff-us-underflow valid <<SQL
+SELECT bigdatediff(us,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampdiff-ms-max valid <<SQL
+SELECT timestampdiff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.647');
+SQL
+
+case timestampdiff-ms-min valid <<SQL
+SELECT timestampdiff(ms,TIMESTAMP '2000-01-25 20:31:23.648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampdiff-ms-overflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.648');
+SQL
+
+case timestampdiff-ms-underflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(ms,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-ms-max valid <<SQL
+SELECT datediff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.647');
+SQL
+
+case datediff-ms-min valid <<SQL
+SELECT datediff(ms,TIMESTAMP '2000-01-25 20:31:23.648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-ms-overflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.648');
+SQL
+
+case datediff-ms-underflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(ms,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-ms-max valid <<SQL
+SELECT bigdatediff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.647');
+SQL
+
+case bigdatediff-ms-min valid <<SQL
+SELECT bigdatediff(ms,TIMESTAMP '2000-01-25 20:31:23.648',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-ms-overflow valid <<SQL
+SELECT bigdatediff(ms,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2000-01-25 20:31:23.648');
+SQL
+
+case bigdatediff-ms-underflow valid <<SQL
+SELECT bigdatediff(ms,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampdiff-ss-max valid <<SQL
+SELECT timestampdiff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:07');
+SQL
+
+case timestampdiff-ss-min valid <<SQL
+SELECT timestampdiff(ss,TIMESTAMP '2068-01-19 03:14:08',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampdiff-ss-overflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:08');
+SQL
+
+case timestampdiff-ss-underflow semantic-error InvalidQueryShape <<SQL
+SELECT timestampdiff(ss,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-ss-max valid <<SQL
+SELECT datediff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:07');
+SQL
+
+case datediff-ss-min valid <<SQL
+SELECT datediff(ss,TIMESTAMP '2068-01-19 03:14:08',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case datediff-ss-overflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:08');
+SQL
+
+case datediff-ss-underflow semantic-error InvalidQueryShape <<SQL
+SELECT datediff(ss,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-ss-max valid <<SQL
+SELECT bigdatediff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:07');
+SQL
+
+case bigdatediff-ss-min valid <<SQL
+SELECT bigdatediff(ss,TIMESTAMP '2068-01-19 03:14:08',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case bigdatediff-ss-overflow valid <<SQL
+SELECT bigdatediff(ss,TIMESTAMP '2000-01-01 00:00:00.000000',TIMESTAMP '2068-01-19 03:14:08');
+SQL
+
+case bigdatediff-ss-underflow valid <<SQL
+SELECT bigdatediff(ss,TIMESTAMP '2070-01-01 00:00:00',TIMESTAMP '2000-01-01 00:00:00.000000');
+SQL
+
+case timestampadd-date-offset semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPADD(day, DATE '2024-02-29',CURRENT_TIMESTAMP);
+SQL
+
+case timestampadd-nested valid <<SQL
+SELECT TIMESTAMPADD(sql_tsi_day,TIMESTAMPDIFF(day,a,b),ADD_DAYS(c,1)) FROM ledger;
+SQL
+
+case duration-column-name valid <<SQL
+SELECT TIMESTAMPDIFF(dd,dd,hh), ADD_MONTHS(mm,dd) FROM events;
+SQL
+
+case quarter-crossing valid <<SQL
+SELECT TIMESTAMPDIFF(quarter,DATE '2024-06-30',DATE '2024-07-01'), DATEDIFF(quarter,DATE '2024-06-30',DATE '2024-07-01');
+SQL
+
+case week-crossing valid <<SQL
+SELECT TIMESTAMPDIFF(ww,DATE '2024-06-29',DATE '2024-06-30'), DATEDIFF(ww,DATE '2024-06-29',DATE '2024-06-30');
+SQL
+
+case signed-fraction valid <<SQL
+SELECT TIMESTAMPDIFF(SQL_TSI_FRAC_SECOND, TIMESTAMP '2023-02-14 12:10:10.000', TIMESTAMP '2023-02-14 12:09:09.300');
+SQL
+
+case fractional-add valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_FRAC_SECOND,5,TIMESTAMP '2023-02-10 08:12:20.300');
+SQL

@@ -1,0 +1,47 @@
+case decode-basic valid <<SQL
+SELECT DECODE(1,1,42,7);
+SQL
+
+case decode-first-match valid <<SQL
+SELECT DECODE(1,1,10,1,20,30);
+SQL
+
+case decode-implicit-null valid <<SQL
+SELECT DECODE(-1,0,7,1,8);
+SQL
+
+case decode-null-selector valid <<SQL
+SELECT DECODE(NULL,NULL,1,0);
+SQL
+
+case decode-null-result valid <<SQL
+SELECT DECODE(2,1,NULL,2,7,NULL);
+SQL
+
+case decode-strings valid <<SQL
+SELECT DECODE('Q','A','draft','Q','queued','unknown');
+SQL
+
+case decode-nested valid <<SQL
+SELECT DECODE(1,1,DECODE(3,3,5),0);
+SQL
+
+case decode-no-pair semantic-error RoutineArgumentCount <<SQL
+SELECT DECODE(1,2);
+SQL
+
+case decode-row-key semantic-error InvalidQueryShape <<SQL
+SELECT DECODE((1,2),1,2);
+SQL
+
+case decode-row-value semantic-error InvalidQueryShape <<SQL
+SELECT DECODE(1,1,(2,3));
+SQL
+
+case decode-distinct semantic-error InvalidQueryShape <<SQL
+SELECT DECODE(DISTINCT 1,1,2);
+SQL
+
+case decode-column-aggregate valid <<SQL
+SELECT SUM(DECODE(t.state,'active',1,0)) FROM tasks t;
+SQL

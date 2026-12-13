@@ -1,0 +1,551 @@
+case add-year valid <<SQL
+SELECT DATEADD(YEAR, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-year valid <<SQL
+SELECT DATEPART(year, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-yyyy valid <<SQL
+SELECT DATEADD(YYYY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-yyyy valid <<SQL
+SELECT DATEPART(yyyy, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-yy valid <<SQL
+SELECT DATEADD(YY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-yy valid <<SQL
+SELECT DATEPART(yy, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-year valid <<SQL
+SELECT DATEADD(SQL_TSI_YEAR, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-year valid <<SQL
+SELECT DATEPART(sql_tsi_year, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-year valid <<SQL
+SELECT DATEDIFF(YEAR, created_at, completed_at), BIGDATEDIFF(YEAR, a, b) FROM events;
+SQL
+
+case add-month valid <<SQL
+SELECT DATEADD(MONTH, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-month valid <<SQL
+SELECT DATEPART(month, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-mm valid <<SQL
+SELECT DATEADD(MM, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-mm valid <<SQL
+SELECT DATEPART(mm, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-m valid <<SQL
+SELECT DATEADD(M, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-m valid <<SQL
+SELECT DATEPART(m, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-month valid <<SQL
+SELECT DATEADD(SQL_TSI_MONTH, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-month valid <<SQL
+SELECT DATEPART(sql_tsi_month, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-month valid <<SQL
+SELECT DATEDIFF(MONTH, created_at, completed_at), BIGDATEDIFF(MONTH, a, b) FROM events;
+SQL
+
+case add-day valid <<SQL
+SELECT DATEADD(DAY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-day valid <<SQL
+SELECT DATEPART(day, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-dd valid <<SQL
+SELECT DATEADD(DD, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-dd valid <<SQL
+SELECT DATEPART(dd, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-d valid <<SQL
+SELECT DATEADD(D, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-d valid <<SQL
+SELECT DATEPART(d, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-day valid <<SQL
+SELECT DATEADD(SQL_TSI_DAY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-day valid <<SQL
+SELECT DATEPART(sql_tsi_day, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-day valid <<SQL
+SELECT DATEDIFF(DAY, created_at, completed_at), BIGDATEDIFF(DAY, a, b) FROM events;
+SQL
+
+case add-hour valid <<SQL
+SELECT DATEADD(HOUR, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-hour valid <<SQL
+SELECT DATEPART(hour, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-hh valid <<SQL
+SELECT DATEADD(HH, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-hh valid <<SQL
+SELECT DATEPART(hh, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-hour valid <<SQL
+SELECT DATEADD(SQL_TSI_HOUR, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-hour valid <<SQL
+SELECT DATEPART(sql_tsi_hour, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-hour valid <<SQL
+SELECT DATEDIFF(HOUR, created_at, completed_at), BIGDATEDIFF(HOUR, a, b) FROM events;
+SQL
+
+case add-minute valid <<SQL
+SELECT DATEADD(MINUTE, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-minute valid <<SQL
+SELECT DATEPART(minute, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-mi valid <<SQL
+SELECT DATEADD(MI, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-mi valid <<SQL
+SELECT DATEPART(mi, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-n valid <<SQL
+SELECT DATEADD(N, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-n valid <<SQL
+SELECT DATEPART(n, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-minute valid <<SQL
+SELECT DATEADD(SQL_TSI_MINUTE, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-minute valid <<SQL
+SELECT DATEPART(sql_tsi_minute, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-minute valid <<SQL
+SELECT DATEDIFF(MINUTE, created_at, completed_at), BIGDATEDIFF(MINUTE, a, b) FROM events;
+SQL
+
+case add-second valid <<SQL
+SELECT DATEADD(SECOND, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-second valid <<SQL
+SELECT DATEPART(second, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-s valid <<SQL
+SELECT DATEADD(S, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-s valid <<SQL
+SELECT DATEPART(s, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-ss valid <<SQL
+SELECT DATEADD(SS, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-ss valid <<SQL
+SELECT DATEPART(ss, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-second valid <<SQL
+SELECT DATEADD(SQL_TSI_SECOND, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-second valid <<SQL
+SELECT DATEPART(sql_tsi_second, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-second valid <<SQL
+SELECT DATEDIFF(SECOND, created_at, completed_at), BIGDATEDIFF(SECOND, a, b) FROM events;
+SQL
+
+case add-millisecond valid <<SQL
+SELECT DATEADD(MILLISECOND, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-millisecond valid <<SQL
+SELECT DATEPART(millisecond, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-ms valid <<SQL
+SELECT DATEADD(MS, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-ms valid <<SQL
+SELECT DATEPART(ms, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-frac-second valid <<SQL
+SELECT DATEADD(SQL_TSI_FRAC_SECOND, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-frac-second valid <<SQL
+SELECT DATEPART(sql_tsi_frac_second, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-millisecond valid <<SQL
+SELECT DATEDIFF(MILLISECOND, created_at, completed_at), BIGDATEDIFF(MILLISECOND, a, b) FROM events;
+SQL
+
+case add-microsecond valid <<SQL
+SELECT DATEADD(MICROSECOND, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-microsecond valid <<SQL
+SELECT DATEPART(microsecond, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-us valid <<SQL
+SELECT DATEADD(US, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-us valid <<SQL
+SELECT DATEPART(us, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-microsecond valid <<SQL
+SELECT DATEDIFF(MICROSECOND, created_at, completed_at), BIGDATEDIFF(MICROSECOND, a, b) FROM events;
+SQL
+
+case add-quarter valid <<SQL
+SELECT DATEADD(QUARTER, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-quarter valid <<SQL
+SELECT DATEPART(quarter, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-qq valid <<SQL
+SELECT DATEADD(QQ, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-qq valid <<SQL
+SELECT DATEPART(qq, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-q valid <<SQL
+SELECT DATEADD(Q, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-q valid <<SQL
+SELECT DATEPART(q, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-quarter valid <<SQL
+SELECT DATEADD(SQL_TSI_QUARTER, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-quarter valid <<SQL
+SELECT DATEPART(sql_tsi_quarter, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-quarter valid <<SQL
+SELECT DATEDIFF(QUARTER, created_at, completed_at), BIGDATEDIFF(QUARTER, a, b) FROM events;
+SQL
+
+case add-dayofyear valid <<SQL
+SELECT DATEADD(DAYOFYEAR, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-dayofyear valid <<SQL
+SELECT DATEPART(dayofyear, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-dy valid <<SQL
+SELECT DATEADD(DY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-dy valid <<SQL
+SELECT DATEPART(dy, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-y valid <<SQL
+SELECT DATEADD(Y, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-y valid <<SQL
+SELECT DATEPART(y, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-dayofyear valid <<SQL
+SELECT DATEDIFF(DAYOFYEAR, created_at, completed_at), BIGDATEDIFF(DAYOFYEAR, a, b) FROM events;
+SQL
+
+case add-week valid <<SQL
+SELECT DATEADD(WEEK, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-week valid <<SQL
+SELECT DATEPART(week, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-wk valid <<SQL
+SELECT DATEADD(WK, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-wk valid <<SQL
+SELECT DATEPART(wk, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-ww valid <<SQL
+SELECT DATEADD(WW, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-ww valid <<SQL
+SELECT DATEPART(ww, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-sql-tsi-week valid <<SQL
+SELECT DATEADD(SQL_TSI_WEEK, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-sql-tsi-week valid <<SQL
+SELECT DATEPART(sql_tsi_week, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-week valid <<SQL
+SELECT DATEDIFF(WEEK, created_at, completed_at), BIGDATEDIFF(WEEK, a, b) FROM events;
+SQL
+
+case add-weekday valid <<SQL
+SELECT DATEADD(WEEKDAY, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-weekday valid <<SQL
+SELECT DATEPART(weekday, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case add-dw valid <<SQL
+SELECT DATEADD(DW, -3, TIMESTAMP '2024-03-31 23:59:59.003');
+SQL
+
+case part-dw valid <<SQL
+SELECT DATEPART(dw, DATETIME '2024-01-15 01:02:03.456');
+SQL
+
+case diff-weekday valid <<SQL
+SELECT DATEDIFF(WEEKDAY, created_at, completed_at), BIGDATEDIFF(WEEKDAY, a, b) FROM events;
+SQL
+
+case time-add valid <<SQL
+SELECT DATEADD(SS, 10, TIME '14:05:47.555');
+SQL
+
+case date-add valid <<SQL
+SELECT DATEADD(WW, 15, DATE '2023-06-09');
+SQL
+
+case calendar-diff valid <<SQL
+SELECT DATEDIFF(QQ, '2024-06-01', DATE '2023-01-01');
+SQL
+
+case implicit-days valid <<SQL
+SELECT DATEDIFF(DATE '2023-12-31', DATE '2023-01-01');
+SQL
+
+case implicit-unit-column valid <<SQL
+SELECT DATEDIFF(dd, finish) FROM tasks;
+SQL
+
+case explicit-unit-column valid <<SQL
+SELECT DATEDIFF(dd, dd, finish) FROM tasks;
+SQL
+
+case nested-first valid <<SQL
+SELECT DATEDIFF(DATEADD(DD, n, finish), start_at) FROM tasks;
+SQL
+
+case nested-last valid <<SQL
+SELECT DATEDIFF(ms, created_at, DATEADD(mi, 2, created_at)) FROM events;
+SQL
+
+case nested-args valid <<SQL
+SELECT DATEDIFF(COALESCE(a,b), COALESCE(c,d)) FROM test_t;
+SQL
+
+case nested-part valid <<SQL
+SELECT DATE_PART(DY, DATEADD(M, -1, CURRENT_TIMESTAMP));
+SQL
+
+case null-date valid <<SQL
+SELECT DATEPART(YY, NULL), DATEADD(DD, NULL, start_at), DATEDIFF(NULL, NULL) FROM tasks;
+SQL
+
+case bound-offset valid <<SQL
+SELECT DATEADD(DAY, :n, :d);
+SQL
+
+case qualified-routine valid <<SQL
+SELECT app.DATEADD(unknown_unit,1,d) FROM things;
+SQL
+
+case quoted-routine valid <<SQL
+SELECT "DATEPART"(field_name,d) FROM things;
+SQL
+
+case outer-scope valid <<SQL
+SELECT (SELECT DATEPART(M, t.event_date) FROM SYS.DUAL) FROM events t;
+SQL
+
+case filter valid <<SQL
+SELECT id FROM events WHERE DATE_PART(year, created_at) > 2020;
+SQL
+
+case window valid <<SQL
+SELECT id, COUNT(*) OVER (PARTITION BY DATEPART(MONTH, created_at)) FROM events;
+SQL
+
+case group-by valid <<SQL
+SELECT DATEPART(MONTH, created_at), COUNT(*) FROM events GROUP BY DATEPART(MONTH, created_at);
+SQL
+
+case missing-add syntax-error ExpectedToken <<SQL
+SELECT DATEADD() FROM events t;
+SQL
+
+case missing-offset syntax-error ExpectedToken <<SQL
+SELECT DATEADD(day,d) FROM events t;
+SQL
+
+case extra-offset syntax-error ExpectedToken <<SQL
+SELECT DATEADD(day,1,2,d) FROM events t;
+SQL
+
+case missing-big-unit syntax-error ExpectedToken <<SQL
+SELECT BIGDATEDIFF(a,b) FROM events t;
+SQL
+
+case missing-day syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(d) FROM events t;
+SQL
+
+case extra-day syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(day,a,b,c) FROM events t;
+SQL
+
+case missing-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(d) FROM events t;
+SQL
+
+case extra-part syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(dd,d,d) FROM events t;
+SQL
+
+case invalid-dateadd-unit syntax-error ExpectedToken <<SQL
+SELECT DATEADD(nanosecond,1,d) FROM events t;
+SQL
+
+case invalid-diff-unit syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(error_unit,a,b) FROM events t;
+SQL
+
+case invalid-big-unit syntax-error ExpectedToken <<SQL
+SELECT BIGDATEDIFF(mcs,a,b) FROM events t;
+SQL
+
+case invalid-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(epoch,d) FROM events t;
+SQL
+
+case invalid-underlined syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(timezone_hour,d) FROM events t;
+SQL
+
+case qualified-part syntax-error ExpectedToken <<SQL
+SELECT DATEADD(t.dd, 1, d) FROM events t;
+SQL
+
+case quoted-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART("DAY",d) FROM events t;
+SQL
+
+case expression-part syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(dd+1,a,b) FROM events t;
+SQL
+
+case bind-part syntax-error ExpectedToken <<SQL
+SELECT DATEADD(:unit,1,d) FROM events t;
+SQL
+
+case function-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(f(),d) FROM events t;
+SQL
+
+case all-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(ALL dd,d) FROM events t;
+SQL
+
+case distinct-part syntax-error ExpectedToken <<SQL
+SELECT DATE_PART(DISTINCT dd,d) FROM events t;
+SQL
+
+case wildcard syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(*,d) FROM events t;
+SQL
+
+case temporal-offset semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(DAY, DATE '2023-12-31', CURRENT_DATE);
+SQL
+
+case interval-offset semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(YEAR, INTERVAL '2' DAY, CURRENT_DATE);
+SQL
+
+case bad-part semantic-error InvalidQueryShape <<SQL
+SELECT DATEPART(YY, INTERVAL '2' YEAR);
+SQL
+
+case bad-diff-original semantic-error InvalidQueryShape <<SQL
+SELECT DATEDIFF(INTERVAL '1' DAY, CURRENT_DATE);
+SQL
+
+case bad-diff-end semantic-error InvalidQueryShape <<SQL
+SELECT BIGDATEDIFF(DD, CURRENT_DATE, INTERVAL '1' DAY);
+SQL

@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
@@ -38,7 +39,7 @@ enum class Op {
   TypedNumeric, NumericToInteger, NumericNegative, Not, IsNull, IsNotNull,
   Add, Subtract, NumericAdd, NumericSubtract, NumericMultiply, NumericDivide, NumericModulo,
   Multiply, Divide, Modulo, And, Or,
-  Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Distinct, NotDistinct,
+  Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Distinct, NotDistinct, NullIf, Greatest, Least,
   SqliteTruthEqual, SqliteTruthDifferent, TruthTest, Between, In, Like,
   ScalarSubquery, ExistsSubquery, InSubquery, ArrayIndex, ArrayCompare
 };
@@ -454,6 +455,80 @@ class Interpreter {
       instruction(out, {Op::Load, e.origin, std::monostate{}, slot});
       return;
     }
+    case ExprKind::Call: {
+      // Native conditional expressions have different evaluation contracts.
+      if (!nativePostgres(plan.program.sourceProfile()) || e.routineResolved || e.name.size() != 1 ||
+          (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.window || e.distinct || e.operands.empty()) break;
+      const auto &result = plan.program.types.get(e.sqlType);
+      const auto name = uppercase(e.name.front());
+      if (!signedIntegerBits(result) && !numericType(result) && !plainBoolean(result)) {
+        // PG resolves an all-NULL list to text, but no collation comparison
+        // occurs. Only admit actual NULL tokens, never nullable expressions.
+        if (!compiler::extremumName(name) || !std::all_of(e.operands.begin(), e.operands.end(), [&](auto id) {
+              return modelExpression(plan, {ref.query, id}).kind == ExprKind::Null;
+            })) break;
+      }
+      if (compiler::extremumName(name)) {
+        if (!postgresOperatorsUnshadowed(plan, ref.query)) break;
+        // Unlike COALESCE, every argument must be evaluated. Reduce in
+        // input order without building a temporary vector of local values.
+        bool first = true;
+        for (const auto id : e.operands) {
+          const ExpressionRef arg{ref.query, id};
+          const auto &value = modelExpression(plan, arg);
+          const auto &type = plan.program.types.get(value.sqlType);
+          if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
+              (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
+            fail(value.origin, "extremum requires a supported scalar comparison domain");
+          compileScalar(out, arg, input, projected, depth + 1, aggregate);
+          if (!first) instruction(out, {name == "GREATEST" ? Op::Greatest : Op::Least, e.origin});
+          first = false;
+        }
+        if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
+        return;
+      }
+      if (name == "NULLIF") {
+        if (e.operands.size() != 2 || !postgresOperatorsUnshadowed(plan, ref.query)) break;
+        // Both arguments execute once, including the right side when the
+        // left is NULL. Preserve the promoted left value for an unknown test.
+        for (const auto id : e.operands) {
+          const ExpressionRef arg{ref.query, id};
+          const auto &value = modelExpression(plan, arg);
+          const auto &type = plan.program.types.get(value.sqlType);
+          if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
+              (signedIntegerBits(type) || numericType(type))))
+            fail(value.origin, "NULLIF equality requires a supported native scalar domain");
+          compileScalar(out, arg, input, projected, depth + 1, aggregate);
+        }
+        instruction(out, {Op::NullIf, e.origin});
+        if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
+        return;
+      }
+      if (name != "COALESCE") break;
+      std::vector<std::size_t> finish;
+      charge(e.origin, e.operands.size() * sizeof(std::size_t));
+      for (std::size_t i = 0; i < e.operands.size(); ++i) {
+        const ExpressionRef arg{ref.query, e.operands[i]};
+        const auto &value = modelExpression(plan, arg);
+        const auto &type = plan.program.types.get(value.sqlType);
+        if (value.kind != ExprKind::Null &&
+            !(plainBoolean(result) ? plainBoolean(type) :
+              (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
+          fail(value.origin, "COALESCE operand requires a native type coercion");
+        compileScalar(out, arg, input, projected, depth + 1, aggregate);
+        if (i + 1 == e.operands.size()) break;
+        // Test a copy. Keep the original non-null value on the stack and
+        // jump past all remaining alternatives without evaluating them.
+        instruction(out, {Op::Duplicate, value.origin});
+        instruction(out, {Op::IsNull, value.origin});
+        finish.push_back(out.size());
+        instruction(out, {Op::JumpUnlessTrue, value.origin});
+        instruction(out, {Op::Pop, value.origin});
+      }
+      for (auto jump : finish) out[jump].argument = out.size();
+      if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
+      return;
+    }
     case ExprKind::Case:
       compileCase(out,ref.query,e,input,projected,depth+1,aggregate);
       if (!sqlite && numericType(plan.program.types.get(e.sqlType)))
@@ -736,6 +811,14 @@ class Interpreter {
   LocalValue binary(const Instruction &instruction,const LocalValue &a,const LocalValue &b) {
     const auto op = instruction.op;
     const auto at = instruction.origin;
+    if (op == Op::Greatest || op == Op::Least) {
+      if (isNull(a)) return b;
+      if (isNull(b)) return a;
+      const auto comparison = op == Op::Greatest ? Op::Greater : Op::Less;
+      return truth(binary({comparison, at}, b, a), at) == Truth::True ? b : a;
+    }
+    if (op == Op::NullIf)
+      return truth(binary({Op::Equal, at}, a, b), at) == Truth::True ? LocalValue{} : a;
     if (op == Op::And || op == Op::Or) {
       const auto l = truth(a, at), r = truth(b, at);
       const auto decisive = op == Op::And ? Truth::False : Truth::True;

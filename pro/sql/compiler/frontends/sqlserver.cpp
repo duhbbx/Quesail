@@ -1,3 +1,4 @@
+#include "../sqlserver_query_hints.hpp"
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
 #include "../sqlserver_type_methods.hpp"
@@ -771,8 +772,9 @@ ExprId SQLServerParser::postfix(ExprId base) {
   }
 }
 bool SQLServerParser::functionNameToken() const {
-  if (current().kind==TokenKind::Word && (at("COALESCE") || at("NULLIF") || at("LEFT") ||
-      at("RIGHT") || at("CONTAINS") || at("FREETEXT") || at("CONVERT") || at("TRY_CONVERT"))) return true;
+  if (current().kind==TokenKind::Word && (at("COALESCE") || at("NULLIF") || at("ISNULL") || at("LEFT") ||
+      at("RIGHT") || at("CONTAINS") || at("FREETEXT") || at("CONVERT") || at("TRY_CONVERT") ||
+      (at("OPTION") && at("(", 1)))) return true;
   return Parser::functionNameToken();
 }
 bool SQLServerParser::contextualIdentifier(std::string_view word) const {
@@ -889,6 +891,59 @@ void SQLServerParser::pagination(SelectStatement &s) {
     }
   }
 }
+void Parser::sqlServerQueryHints(Statement &s) {
+  if (context_.dialect != Dialect::SQLServer || context_.options.extension != SqlExtension::None ||
+      !eat("OPTION")) return;
+  expect("(");
+  using Kind = SqlServerQueryHintKind;
+  std::set<Kind> seen;
+  do {
+    const auto begin = current().range.begin;
+    const SqlServerHintSpec *match = nullptr;
+    for (const auto &spec : sqlServerHintSpecs) {
+      const auto count = keywordPhraseLength(spec.spelling);
+      if (!count) continue;
+      match = &spec;
+      if (!seen.insert(spec.kind).second)
+        fail("duplicate SQL Server query hint");
+      for (std::size_t i = 0; i < count; ++i) take();
+      break;
+    }
+    if (!match) {
+      if (at(")") || at(",") || current().kind == TokenKind::End)
+        fail("expected a query hint");
+      fail("unsupported SQL Server query hint", DiagnosticCode::UnsupportedSyntax);
+    }
+    SqlServerQueryHint hint{match->kind, {}, {}, {begin, 0}};
+    if (match->kind == Kind::UseHint) {
+      if (!context_.options.sqlServerAtLeast(13))
+        fail("USE HINT requires SQL Server 2016 SP1 or later", DiagnosticCode::UnsupportedVersion);
+      expect("(");
+      do {
+        if (current().kind != TokenKind::String || current().value.empty())
+          fail("USE HINT requires a non-empty string for each hint name");
+        syntaxNode();
+        hint.names.push_back(take().value);
+      } while (eat(","));
+      expect(")");
+    }
+    if (match->number) {
+      const auto argument = current().range;
+      const auto value = ddlUnsignedInteger();
+      if (value > 2147483647u || (match->kind == Kind::MaxRecursion && value > 32767)) {
+        context_.report(DiagnosticCode::ExpectedToken, argument, "query hint argument outside the supported range",
+                        match->kind == Kind::MaxRecursion ? "0..32767" : "0..2147483647", "<number>");
+        throw ParseFailure{};
+      }
+      hint.argument = static_cast<std::uint32_t>(value);
+    }
+    hint.origin.end = previous().range.end;
+    s.sqlServerQueryHints.push_back(hint);
+  } while (eat(","));
+  expect(")");
+  if (at("OPTION")) fail("expected only one OPTION clause");
+}
+
 void SQLServerParser::queryTail(SelectStatement &s) {
   Parser::queryTail(s);
   if (!at("FOR") || (!at("JSON", 1) && !at("XML", 1) && !at("BROWSE", 1))) return;

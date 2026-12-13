@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_type_methods.hpp"
@@ -1536,6 +1537,34 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
+    if (name == "INTERVAL") {
+      if (!syntax.intervalType || !syntax.arguments.empty())
+        return {{}, "DM8 INTERVAL requires a structured field qualifier"};
+      const auto &spec = *syntax.intervalType;
+      if (const auto error = validateDamengInterval(spec); !error.empty()) return {{}, error};
+      return {damengIntervalType(spec, use == TypeUse::Literal), {}};
+    }
+    if (name == "DATE" || name == "TIMESTAMP" || name == "DATETIME") {
+      auto result = resolveDeclaredType(syntax, profile.dialect, use);
+      if (!result.error.empty()) return result;
+      // DATETIME and TIMESTAMP are aliases. Keep the declared spelling in
+      // the syntax for native printing, but give them one semantic domain.
+      result.type.flavor.clear();
+      if (name == "DATE") result.type.family = TypeFamily::Date;
+      else if (use != TypeUse::Literal && !result.type.precision) result.type.precision = 6;
+      return result;
+    }
+    if (name == "TIME") {
+      auto result = resolveDeclaredType(syntax, profile.dialect, use);
+      if (!result.error.empty()) return result;
+      if (result.type.precision.value_or(0) > 6)
+        result.error = "Dameng TIME precision must be between 0 and 6";
+      else if (result.type.timeZone == TimeZoneKind::Local)
+        result.error = "Dameng TIME does not support WITH LOCAL TIME ZONE";
+      else if (use != TypeUse::Literal && !result.type.precision)
+        result.type.precision = 0;
+      return result;
+    }
     const auto width = [&]() -> int {
       if (name == "BIT" || name == "BOOLEAN") return 1;
       if (name == "BYTE" || name == "TINYINT") return 8;

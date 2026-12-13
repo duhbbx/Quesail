@@ -1,0 +1,382 @@
+case columns valid <<SQL
+CREATE TABLE appointments (id INT, business_day DATE, start_time DATETIME, finish_time TIMESTAMP(9));
+SQL
+
+case zoned-columns valid <<SQL
+CREATE TABLE clocks (a DATETIME(0) WITH TIME ZONE, b TIMESTAMP(9) WITH TIME ZONE, c TIMESTAMP WITH LOCAL TIME ZONE);
+SQL
+
+case alter-zone valid <<SQL
+ALTER TABLE clocks ADD (d DATETIME(6) WITH TIME ZONE);
+SQL
+
+case timestamp-default valid <<SQL
+CREATE TABLE changes (changed_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP, posted_on DATE DEFAULT CURRENT_DATE);
+SQL
+
+case insert valid <<SQL
+INSERT INTO appointments(id,business_day,start_time,finish_time)
+VALUES (1,DATE '2024-02-29',DATETIME '2024-02-29 9:00:00 +8:00',TIMESTAMP '2024-02-29 18:30:00');
+SQL
+
+case update valid <<SQL
+UPDATE appointments SET finish_time = LOCALTIMESTAMP(9)
+WHERE business_day = DATE '2024-02-29';
+SQL
+
+case column-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_precision (a DATETIME(10));
+SQL
+
+case date-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_precision (d DATE(3));
+SQL
+
+case timestamp-without syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_zone (d TIMESTAMP WITHOUT TIME ZONE);
+SQL
+
+case timestamp-without-local syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_zone (d TIMESTAMP WITHOUT LOCAL TIME ZONE);
+SQL
+
+case datetime-without syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_zone (d DATETIME WITHOUT TIME ZONE);
+SQL
+
+case calendar-bounds valid <<SQL
+SELECT DATE '-4712-01-01', DATE '9999-12-31';
+SQL
+
+case calendar-compact valid <<SQL
+SELECT DATE '20240229', DATE '2024.2.29', DATE '2024/02/29', DATE '1-1-1';
+SQL
+
+case calendar-delimiters valid <<SQL
+SELECT DATE '2000 2 29', DATE '2000*02*29', DATE '2000:2:29';
+SQL
+
+case calendar-transition valid <<SQL
+SELECT DATE '1500-02-29', DATE '1582-10-05', DATE '1582-10-14', DATE '1582-10-15';
+SQL
+
+case leap valid <<SQL
+SELECT DATE '2000-02-29', DATE '2024-02-29';
+SQL
+
+case timestamp-bounds valid <<SQL
+SELECT TIMESTAMP '-4712-01-01 00:00:00', DATETIME '9999-12-31 23:59:59.999999999';
+SQL
+
+case offset-bounds valid <<SQL
+SELECT DATETIME '2000/2/29 9:04:06.100 +14:00', TIMESTAMP '2000.02.29 09:04:06 -12:59';
+SQL
+
+case timestamp-compact valid <<SQL
+SELECT TIMESTAMP '20240229 11:22:33.333333';
+SQL
+
+case timestamp-whitespace valid <<SQL
+SELECT DATETIME '2024 02 29   23:11:02 +08:00';
+SQL
+
+case timestamp-cast valid <<SQL
+SELECT CAST('2024-02-29' AS TIMESTAMP(9) WITH LOCAL TIME ZONE);
+SQL
+
+case datetime-cast valid <<SQL
+SELECT CAST('2024-02-29 08:00:00' AS DATETIME(3) WITH TIME ZONE);
+SQL
+
+case choosing-timestamps valid <<SQL
+SELECT COALESCE(NULL, DATETIME '2024-02-29 08:00:00', TIMESTAMP '2024-03-01 00:00:00');
+SQL
+
+case date-comparison valid <<SQL
+SELECT 1 WHERE DATE '2024-02-29' < DATE '2024-03-01';
+SQL
+
+case clock-bare valid <<SQL
+SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP, LOCALTIME, LOCALTIMESTAMP;
+SQL
+
+case clock-parentheses valid <<SQL
+SELECT CURRENT_DATE(), CURRENT_TIME(), CURTIME(), CURRENT_TIMESTAMP(), LOCALTIME(), LOCALTIMESTAMP();
+SQL
+
+case clock-zero valid <<SQL
+SELECT CURTIME(0), CURRENT_TIME(0), CURRENT_TIMESTAMP(0), LOCALTIME(0), LOCALTIMESTAMP(0);
+SQL
+
+case clock-maximum valid <<SQL
+SELECT CURTIME(6), CURRENT_TIME(6), CURRENT_TIMESTAMP(9), LOCALTIME(6), LOCALTIMESTAMP(9);
+SQL
+
+case user-routines valid <<SQL
+SELECT app.CURTIME(8), "CURTIME"(8);
+SQL
+
+case curtime-range semantic-error InvalidQueryShape <<SQL
+SELECT CURTIME(7);
+SQL
+
+case curtime-negative semantic-error InvalidQueryShape <<SQL
+SELECT CURTIME(-1);
+SQL
+
+case curtime-arity semantic-error RoutineArgumentCount <<SQL
+SELECT CURTIME(1,2);
+SQL
+
+case current_time-range semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIME(7);
+SQL
+
+case current_time-negative semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIME(-1);
+SQL
+
+case current_time-arity semantic-error RoutineArgumentCount <<SQL
+SELECT CURRENT_TIME(1,2);
+SQL
+
+case localtime-range semantic-error InvalidQueryShape <<SQL
+SELECT LOCALTIME(7);
+SQL
+
+case localtime-negative semantic-error InvalidQueryShape <<SQL
+SELECT LOCALTIME(-1);
+SQL
+
+case localtime-arity semantic-error RoutineArgumentCount <<SQL
+SELECT LOCALTIME(1,2);
+SQL
+
+case current_timestamp-range semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP(10);
+SQL
+
+case current_timestamp-negative semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP(-1);
+SQL
+
+case current_timestamp-arity semantic-error RoutineArgumentCount <<SQL
+SELECT CURRENT_TIMESTAMP(1,2);
+SQL
+
+case localtimestamp-range semantic-error InvalidQueryShape <<SQL
+SELECT LOCALTIMESTAMP(10);
+SQL
+
+case localtimestamp-negative semantic-error InvalidQueryShape <<SQL
+SELECT LOCALTIMESTAMP(-1);
+SQL
+
+case localtimestamp-arity semantic-error RoutineArgumentCount <<SQL
+SELECT LOCALTIMESTAMP(1,2);
+SQL
+
+case date-before-bc semantic-error InvalidQueryShape <<SQL
+SELECT DATE '-4713-01-01';
+SQL
+
+case date-after-limit semantic-error InvalidQueryShape <<SQL
+SELECT DATE '10000-01-01';
+SQL
+
+case date-invalid-month semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024-13-01';
+SQL
+
+case date-month-zero semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024-00-10';
+SQL
+
+case date-invalid-day semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024/04/31';
+SQL
+
+case date-day-zero semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024-03-00';
+SQL
+
+case date-leap-century semantic-error InvalidQueryShape <<SQL
+SELECT DATE '1900-02-29';
+SQL
+
+case date-leap-year semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2023-02-29';
+SQL
+
+case date-short semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024-01';
+SQL
+
+case date-compact semantic-error InvalidQueryShape <<SQL
+SELECT DATE '20240230';
+SQL
+
+case date-trailing semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2024-01-01 foo';
+SQL
+
+case date-empty semantic-error InvalidQueryShape <<SQL
+SELECT DATE '';
+SQL
+
+case timestamp-invalid-day semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2023-02-29 00:00:00';
+SQL
+
+case timestamp-invalid-hour semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2000-02-29 24:59:59';
+SQL
+
+case timestamp-invalid-second semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2000-02-29 15:10:60';
+SQL
+
+case timestamp-invalid-minute semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2000-02-29 12:60:00';
+SQL
+
+case timestamp-east semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-02-29 08:00:00 +14:01';
+SQL
+
+case timestamp-west semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-02-29 08:00:00 -13:00';
+SQL
+
+case timestamp-incomplete semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-02-29 08:00:00 +10:';
+SQL
+
+case timestamp-bad-fraction semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-02-29 08:00:00.';
+SQL
+
+case timestamp-trailing semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-02-29 08:00:00 +01:00 xyz';
+SQL
+
+case datetime-precision semantic-error InvalidQueryShape <<SQL
+SELECT CAST('2020-01-01' AS DATETIME(10));
+SQL
+
+case timestamp-precision semantic-error InvalidQueryShape <<SQL
+SELECT CAST('2020-01-01' AS TIMESTAMP(10) WITH TIME ZONE);
+SQL
+
+case timestamp-zone-prefix syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMP WITH TIME ZONE '2024-02-29 12:00:00 +08:00';
+SQL
+
+case datetime-zone-prefix syntax-error ExpectedToken <<SQL
+SELECT DATETIME WITH TIME ZONE '2024-02-29 12:00:00 +08:00';
+SQL
+
+case clock-now valid <<SQL
+SELECT NOW(), NOW(0), NOW(9), GETDATE(), GETDATE(0), GETDATE(9);
+SQL
+
+case now-range semantic-error InvalidQueryShape <<SQL
+SELECT NOW(10);
+SQL
+
+case now-negative semantic-error InvalidQueryShape <<SQL
+SELECT NOW(-1);
+SQL
+
+case now-arity semantic-error RoutineArgumentCount <<SQL
+SELECT NOW(1,2);
+SQL
+
+case getdate-range semantic-error InvalidQueryShape <<SQL
+SELECT GETDATE(10);
+SQL
+
+case getdate-negative semantic-error InvalidQueryShape <<SQL
+SELECT GETDATE(-1);
+SQL
+
+case getdate-arity semantic-error RoutineArgumentCount <<SQL
+SELECT GETDATE(1,2);
+SQL
+
+case extract-year valid <<SQL
+SELECT EXTRACT(YEAR FROM DATE '2000-02-29');
+SQL
+
+case extract-week-mode-4 valid <<SQL
+SELECT EXTRACT(WEEK FROM DATE '2024-12-11');
+SQL
+
+case extract-day valid <<SQL
+SELECT EXTRACT(DAY FROM DATETIME '2023-10-01 00:00:00');
+SQL
+
+case extract-hour valid <<SQL
+SELECT EXTRACT(HOUR FROM TIME '01:02:03');
+SQL
+
+case extract-second valid <<SQL
+SELECT EXTRACT(SECOND FROM TIMESTAMP '2023-01-01 12:00:01.35');
+SQL
+
+case extract-tz-hour valid <<SQL
+SELECT EXTRACT(TIMEZONE_HOUR FROM TIME '12:00:01.35 +9:30');
+SQL
+
+case extract-tz-minute valid <<SQL
+SELECT EXTRACT(TIMEZONE_MINUTE FROM DATETIME '2024-01-01 12:00:01.35 +9:30');
+SQL
+
+case extract-interval valid <<SQL
+SELECT EXTRACT(SECOND FROM INTERVAL '-05:01:22.01' HOUR TO SECOND);
+SQL
+
+case extract-null valid <<SQL
+SELECT EXTRACT(MINUTE FROM NULL);
+SQL
+
+case extract-region syntax-error ExpectedToken <<SQL
+SELECT EXTRACT(TIMEZONE_REGION FROM CURRENT_TIMESTAMP);
+SQL
+
+case extract-abbr syntax-error ExpectedToken <<SQL
+SELECT EXTRACT(TIMEZONE_ABBR FROM CURRENT_TIMESTAMP);
+SQL
+
+case extract-missing-year semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(YEAR FROM TIME '01:02:03');
+SQL
+
+case extract-missing-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(HOUR FROM DATE '2024-02-29');
+SQL
+
+case calendar-catalog valid <<SQL
+SELECT EXTRACT(YEAR FROM a.d), EXTRACT(MINUTE FROM a.t) FROM agenda a;
+SQL
+
+case calendar-alias valid <<SQL
+SELECT a.datetime, a."DATETIME", a."TIME" FROM agenda a;
+SQL
+
+case calendar-in-cte valid <<SQL
+WITH days AS (SELECT DATE '2024-02-29' AS business_day FROM SYS.DUAL)
+SELECT EXTRACT(MONTH FROM business_day) FROM days;
+SQL
+
+case zone-missing-keyword syntax-error ExpectedToken <<SQL
+CREATE TABLE appointments (meeting DATETIME WITH TIME);
+SQL
+
+case timestamp-empty semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '';
+SQL
+
+case datetime-empty semantic-error InvalidQueryShape <<SQL
+SELECT DATETIME '';
+SQL

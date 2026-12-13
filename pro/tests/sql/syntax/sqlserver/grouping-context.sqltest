@@ -1,0 +1,11 @@
+case same-column-different-qualifier semantic-error InvalidQueryShape <<SQL
+SELECT a.id, b.id FROM parcels a JOIN refs b ON a.id=b.id GROUP BY a.id;
+SQL
+
+case expression-with-ungrouped-value semantic-error InvalidQueryShape <<SQL
+SELECT a.id, SUM(a.qty) + a.fee FROM parcels a GROUP BY a.id;
+SQL
+
+case aggregate-operand valid <<SQL
+SELECT a.id, SUM(a.qty + a.fee) FROM parcels a GROUP BY a.id;
+SQL

@@ -104,10 +104,10 @@ Compilation::Compilation(Dialect d, std::string sql, LanguageOptions o,
   model.mysqlPipesAsConcat = options.mysqlPipesAsConcat;
 }
 void Compilation::report(DiagnosticCode code, SourceRange range,
-                         std::string message) {
+                         std::string message, std::string expected, std::string found) {
   // Keep at least one error even if a caller sets diagnostics=0.
   if (diagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
-    diagnostics.push_back({code, range, std::move(message)});
+    diagnostics.push_back({code, range, std::move(message), std::move(expected), std::move(found)});
 }
 std::string asciiUpper(std::string_view s) {
   std::string result(s);

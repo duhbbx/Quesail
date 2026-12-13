@@ -1,0 +1,931 @@
+catalog ledger <<DDL
+CREATE TABLE events (yy int, mm int, dd int, stamp datetime2(6), shift_months int);
+DDL
+
+case datefromparts-2012 valid version=11 <<SQL
+SELECT DATEFROMPARTS(2024,2,29);
+SQL
+
+case datefromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT DATEFROMPARTS(2024,2,29);
+SQL
+
+case datefromparts-qualified valid version=10 <<SQL
+SELECT dbo.DATEFROMPARTS(1);
+SQL
+
+case datefromparts-quoted valid version=10 <<SQL
+SELECT [DATEFROMPARTS](1);
+SQL
+
+case datefromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATEFROMPARTS(2024,2,29,1,2);
+SQL
+
+case datefromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATEFROMPARTS(2024,2);
+SQL
+
+case datefromparts-null-0 valid version=11 <<SQL
+SELECT DATEFROMPARTS(NULL,2,29);
+SQL
+
+case datefromparts-null-1 valid version=11 <<SQL
+SELECT DATEFROMPARTS(2024,NULL,29);
+SQL
+
+case datefromparts-null-2 valid version=11 <<SQL
+SELECT DATEFROMPARTS(2024,2,NULL);
+SQL
+
+case eomonth-2012 valid version=11 <<SQL
+SELECT EOMONTH('20240130');
+SQL
+
+case eomonth-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT EOMONTH('20240130');
+SQL
+
+case eomonth-qualified valid version=10 <<SQL
+SELECT dbo.EOMONTH(1);
+SQL
+
+case eomonth-quoted valid version=10 <<SQL
+SELECT [EOMONTH](1);
+SQL
+
+case eomonth-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT EOMONTH('20240130',1,2);
+SQL
+
+case eomonth-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT EOMONTH();
+SQL
+
+case datetimefromparts-2012 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,59,997);
+SQL
+
+case datetimefromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,59,997);
+SQL
+
+case datetimefromparts-qualified valid version=10 <<SQL
+SELECT dbo.DATETIMEFROMPARTS(1);
+SQL
+
+case datetimefromparts-quoted valid version=10 <<SQL
+SELECT [DATETIMEFROMPARTS](1);
+SQL
+
+case datetimefromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,59,997,1,2);
+SQL
+
+case datetimefromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,59);
+SQL
+
+case datetimefromparts-null-0 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(NULL,2,29,23,59,59,997);
+SQL
+
+case datetimefromparts-null-1 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,NULL,29,23,59,59,997);
+SQL
+
+case datetimefromparts-null-2 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,NULL,23,59,59,997);
+SQL
+
+case datetimefromparts-null-3 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,NULL,59,59,997);
+SQL
+
+case datetimefromparts-null-4 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,NULL,59,997);
+SQL
+
+case datetimefromparts-null-5 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,NULL,997);
+SQL
+
+case datetimefromparts-null-6 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,29,23,59,59,NULL);
+SQL
+
+case smalldatetimefromparts-2012 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,23,59);
+SQL
+
+case smalldatetimefromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,23,59);
+SQL
+
+case smalldatetimefromparts-qualified valid version=10 <<SQL
+SELECT dbo.SMALLDATETIMEFROMPARTS(1);
+SQL
+
+case smalldatetimefromparts-quoted valid version=10 <<SQL
+SELECT [SMALLDATETIMEFROMPARTS](1);
+SQL
+
+case smalldatetimefromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,23,59,1,2);
+SQL
+
+case smalldatetimefromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,23);
+SQL
+
+case smalldatetimefromparts-null-0 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(NULL,2,29,23,59);
+SQL
+
+case smalldatetimefromparts-null-1 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,NULL,29,23,59);
+SQL
+
+case smalldatetimefromparts-null-2 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,NULL,23,59);
+SQL
+
+case smalldatetimefromparts-null-3 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,NULL,59);
+SQL
+
+case smalldatetimefromparts-null-4 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2024,2,29,23,NULL);
+SQL
+
+case timefromparts-2012 valid version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,1000,4);
+SQL
+
+case timefromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,1000,4);
+SQL
+
+case timefromparts-qualified valid version=10 <<SQL
+SELECT dbo.TIMEFROMPARTS(1);
+SQL
+
+case timefromparts-quoted valid version=10 <<SQL
+SELECT [TIMEFROMPARTS](1);
+SQL
+
+case timefromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,1000,4,1,2);
+SQL
+
+case timefromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,1000);
+SQL
+
+case timefromparts-null-0 valid version=11 <<SQL
+SELECT TIMEFROMPARTS(NULL,59,59,1000,4);
+SQL
+
+case timefromparts-null-1 valid version=11 <<SQL
+SELECT TIMEFROMPARTS(23,NULL,59,1000,4);
+SQL
+
+case timefromparts-null-2 valid version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,NULL,1000,4);
+SQL
+
+case timefromparts-null-3 valid version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,NULL,4);
+SQL
+
+case timefromparts-null-4 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(23,59,59,1000,NULL);
+SQL
+
+case datetime2fromparts-2012 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-qualified valid version=10 <<SQL
+SELECT dbo.DATETIME2FROMPARTS(1);
+SQL
+
+case datetime2fromparts-quoted valid version=10 <<SQL
+SELECT [DATETIME2FROMPARTS](1);
+SQL
+
+case datetime2fromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,1234567,7,1,2);
+SQL
+
+case datetime2fromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,1234567);
+SQL
+
+case datetime2fromparts-null-0 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(NULL,2,29,23,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-null-1 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,NULL,29,23,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-null-2 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,NULL,23,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-null-3 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,NULL,59,59,1234567,7);
+SQL
+
+case datetime2fromparts-null-4 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,NULL,59,1234567,7);
+SQL
+
+case datetime2fromparts-null-5 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,NULL,1234567,7);
+SQL
+
+case datetime2fromparts-null-6 valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,NULL,7);
+SQL
+
+case datetime2fromparts-null-7 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,1234567,NULL);
+SQL
+
+case datetimeoffsetfromparts-2012 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-2008 semantic-error UnsupportedVersion version=10 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-qualified valid version=10 <<SQL
+SELECT dbo.DATETIMEOFFSETFROMPARTS(1);
+SQL
+
+case datetimeoffsetfromparts-quoted valid version=10 <<SQL
+SELECT [DATETIMEOFFSETFROMPARTS](1);
+SQL
+
+case datetimeoffsetfromparts-excess semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,-30,4,1,2);
+SQL
+
+case datetimeoffsetfromparts-missing semantic-error RoutineArgumentCount version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,-30);
+SQL
+
+case datetimeoffsetfromparts-null-0 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(NULL,2,29,23,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-1 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,NULL,29,23,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-2 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,NULL,23,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-3 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,NULL,59,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-4 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,NULL,59,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-5 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,NULL,1234,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-6 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,NULL,-8,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-7 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,NULL,-30,4);
+SQL
+
+case datetimeoffsetfromparts-null-8 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,NULL,4);
+SQL
+
+case datetimeoffsetfromparts-null-9 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,1234,-8,-30,NULL);
+SQL
+
+case date-1-1-1 valid version=11 <<SQL
+SELECT DATEFROMPARTS(1,1,1);
+SQL
+
+case date-9999-12-31 valid version=11 <<SQL
+SELECT DATEFROMPARTS(9999,12,31);
+SQL
+
+case date-0-1-1 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(0,1,1);
+SQL
+
+case date-10000-1-1 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(10000,1,1);
+SQL
+
+case date-2024-0-1 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,0,1);
+SQL
+
+case date-2024-13-1 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,13,1);
+SQL
+
+case date-2024-1-0 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,1,0);
+SQL
+
+case date-2024-2-30 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,2,30);
+SQL
+
+case date-2024-4-31 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,4,31);
+SQL
+
+case date-1900-2-29 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(1900,2,29);
+SQL
+
+case date-2000-2-29 valid version=11 <<SQL
+SELECT DATEFROMPARTS(2000,2,29);
+SQL
+
+case date-2100-2-29 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2100,2,29);
+SQL
+
+case date-2024-12-32 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(2024,12,32);
+SQL
+
+case temporal-0 valid version=11 <<SQL
+SELECT EOMONTH('20240229');
+SQL
+
+case temporal-1 valid version=11 <<SQL
+SELECT EOMONTH('03/04/2024', -2);
+SQL
+
+case temporal-2 valid version=11 <<SQL
+SELECT EOMONTH(NULL, 1);
+SQL
+
+case temporal-3 valid version=11 <<SQL
+SELECT EOMONTH('20240101', NULL);
+SQL
+
+case temporal-4 valid version=11 <<SQL
+SELECT EOMONTH(DATEFROMPARTS(1,1,1));
+SQL
+
+case temporal-5 valid version=11 <<SQL
+SELECT EOMONTH(DATEFROMPARTS(9999,1,1), 11);
+SQL
+
+case temporal-6 valid version=11 <<SQL
+SELECT EOMONTH(DATEFROMPARTS(2024,NULL,1));
+SQL
+
+case temporal-7 valid version=11 <<SQL
+SELECT EOMONTH(DATEFROMPARTS(2024,2,29),-12);
+SQL
+
+case temporal-8 valid version=11 <<SQL
+SELECT DATETIMEFROMPARTS(1753,1,1,0,0,0,0);
+SQL
+
+case temporal-9 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(1900,1,1,0,0);
+SQL
+
+case temporal-10 valid version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2079,6,6,23,59);
+SQL
+
+case temporal-11 valid version=11 <<SQL
+SELECT DATEPART(day,EOMONTH('20240201'));
+SQL
+
+case temporal-12 valid version=11 <<SQL
+SELECT DATEDIFF(day,DATEFROMPARTS(2000,2,28),DATEFROMPARTS(2000,3,1));
+SQL
+
+case invalid-component-0 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT EOMONTH('20230229');
+SQL
+
+case invalid-component-1 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT EOMONTH('20241301');
+SQL
+
+case invalid-component-2 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT EOMONTH('99991201',1);
+SQL
+
+case invalid-component-3 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT EOMONTH(DATEFROMPARTS(1,1,1), -1);
+SQL
+
+case invalid-component-4 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT EOMONTH('20240301', 2147483648);
+SQL
+
+case invalid-component-5 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEFROMPARTS(1752,12,31,23,59,59,0);
+SQL
+
+case invalid-component-6 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEFROMPARTS(9999,12,31,23,59,59,999);
+SQL
+
+case invalid-component-7 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEFROMPARTS(2024,2,28,0,0,0,1000);
+SQL
+
+case invalid-component-8 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(1899,12,31,23,59);
+SQL
+
+case invalid-component-9 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2079,6,7,0,0);
+SQL
+
+case invalid-component-10 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT SMALLDATETIMEFROMPARTS(2079,7,1,0,0);
+SQL
+
+case invalid-component-11 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(24,0,0,0,6);
+SQL
+
+case invalid-component-12 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(0,60,0,0,6);
+SQL
+
+case invalid-component-13 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(0,0,60,0,6);
+SQL
+
+case invalid-component-14 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(-1,0,0,0,6);
+SQL
+
+case invalid-component-15 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(0,0,0,-1,6);
+SQL
+
+case invalid-component-16 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(0,0,0,0,8);
+SQL
+
+case invalid-component-17 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(0,0,0,0,-1);
+SQL
+
+case invalid-component-18 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2024,2,29,23,59,59,0,2.5);
+SQL
+
+case invalid-component-19 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATEFROMPARTS(CAST('20240101' AS date),1,1);
+SQL
+
+case timefromparts-scale-0-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,0,0);
+SQL
+
+case timefromparts-scale-0-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,1,0);
+SQL
+
+case datetime2fromparts-scale-0-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,0,0);
+SQL
+
+case datetime2fromparts-scale-0-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,1,0);
+SQL
+
+case datetimeoffsetfromparts-scale-0-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,0,8,30,0);
+SQL
+
+case datetimeoffsetfromparts-scale-0-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,1,8,30,0);
+SQL
+
+case timefromparts-scale-1-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,9,1);
+SQL
+
+case timefromparts-scale-1-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,10,1);
+SQL
+
+case datetime2fromparts-scale-1-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,9,1);
+SQL
+
+case datetime2fromparts-scale-1-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,10,1);
+SQL
+
+case datetimeoffsetfromparts-scale-1-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,9,8,30,1);
+SQL
+
+case datetimeoffsetfromparts-scale-1-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,10,8,30,1);
+SQL
+
+case timefromparts-scale-2-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,99,2);
+SQL
+
+case timefromparts-scale-2-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,100,2);
+SQL
+
+case datetime2fromparts-scale-2-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,99,2);
+SQL
+
+case datetime2fromparts-scale-2-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,100,2);
+SQL
+
+case datetimeoffsetfromparts-scale-2-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,99,8,30,2);
+SQL
+
+case datetimeoffsetfromparts-scale-2-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,100,8,30,2);
+SQL
+
+case timefromparts-scale-3-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,999,3);
+SQL
+
+case timefromparts-scale-3-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,1000,3);
+SQL
+
+case datetime2fromparts-scale-3-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,999,3);
+SQL
+
+case datetime2fromparts-scale-3-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,1000,3);
+SQL
+
+case datetimeoffsetfromparts-scale-3-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,999,8,30,3);
+SQL
+
+case datetimeoffsetfromparts-scale-3-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,1000,8,30,3);
+SQL
+
+case timefromparts-scale-4-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,9999,4);
+SQL
+
+case timefromparts-scale-4-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,10000,4);
+SQL
+
+case datetime2fromparts-scale-4-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,9999,4);
+SQL
+
+case datetime2fromparts-scale-4-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,10000,4);
+SQL
+
+case datetimeoffsetfromparts-scale-4-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,9999,8,30,4);
+SQL
+
+case datetimeoffsetfromparts-scale-4-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,10000,8,30,4);
+SQL
+
+case timefromparts-scale-5-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,99999,5);
+SQL
+
+case timefromparts-scale-5-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,100000,5);
+SQL
+
+case datetime2fromparts-scale-5-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,99999,5);
+SQL
+
+case datetime2fromparts-scale-5-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,100000,5);
+SQL
+
+case datetimeoffsetfromparts-scale-5-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,99999,8,30,5);
+SQL
+
+case datetimeoffsetfromparts-scale-5-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,100000,8,30,5);
+SQL
+
+case timefromparts-scale-6-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,999999,6);
+SQL
+
+case timefromparts-scale-6-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,1000000,6);
+SQL
+
+case datetime2fromparts-scale-6-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,999999,6);
+SQL
+
+case datetime2fromparts-scale-6-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,1000000,6);
+SQL
+
+case datetimeoffsetfromparts-scale-6-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,999999,8,30,6);
+SQL
+
+case datetimeoffsetfromparts-scale-6-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,1000000,8,30,6);
+SQL
+
+case timefromparts-scale-7-fits valid version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,9999999,7);
+SQL
+
+case timefromparts-scale-7-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT TIMEFROMPARTS(12,34,56,10000000,7);
+SQL
+
+case datetime2fromparts-scale-7-fits valid version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,9999999,7);
+SQL
+
+case datetime2fromparts-scale-7-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIME2FROMPARTS(2000,2,29,12,34,56,10000000,7);
+SQL
+
+case datetimeoffsetfromparts-scale-7-fits valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,9999999,8,30,7);
+SQL
+
+case datetimeoffsetfromparts-scale-7-overflow semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2000,2,29,12,34,56,10000000,8,30,7);
+SQL
+
+case zone-0 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,14,0,0);
+SQL
+
+case zone-1 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,-14,0,0);
+SQL
+
+case zone-2 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,14,1,0);
+SQL
+
+case zone-3 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,-14,-1,0);
+SQL
+
+case zone-4 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,15,0,0);
+SQL
+
+case zone-5 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,-15,0,0);
+SQL
+
+case zone-6 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,0,60,0);
+SQL
+
+case zone-7 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,0,-60,0);
+SQL
+
+case zone-8 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,1,-30,0);
+SQL
+
+case zone-9 semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,-1,30,0);
+SQL
+
+case zone-10 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,0,-30,0);
+SQL
+
+case zone-11 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,0,30,0);
+SQL
+
+case zone-12 valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(2024,1,1,0,0,0,0,-3,-30,0);
+SQL
+
+case utc-before-min semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(1,1,1,0,0,0,0,1,0,0);
+SQL
+
+case utc-after-max semantic-error InvalidQueryShape version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(9999,12,31,23,59,59,0,-1,0,0);
+SQL
+
+case utc-min valid version=11 <<SQL
+SELECT DATETIMEOFFSETFROMPARTS(1,1,1,14,0,0,0,14,0,0);
+SQL
+
+case fields valid version=11 catalog=ledger <<SQL
+SELECT DATEFROMPARTS(yy,mm,dd), EOMONTH(stamp,shift_months) FROM events;
+SQL
+
+case dynamic-years valid version=11 catalog=ledger <<SQL
+SELECT DATEFROMPARTS(yy,2,29) FROM events;
+SQL
+
+case partial-date semantic-error InvalidQueryShape version=11 catalog=ledger <<SQL
+SELECT DATEFROMPARTS(yy,2,30) FROM events;
+SQL
+
+case unknown-column semantic-error UnknownColumn version=11 catalog=ledger <<SQL
+SELECT DATEFROMPARTS(yy,mm,dummy) FROM events;
+SQL
+
+case dynamic-precision semantic-error InvalidQueryShape version=11 catalog=ledger <<SQL
+SELECT TIMEFROMPARTS(10,20,33,0,dd) FROM events;
+SQL
+
+case dynamic-fractions valid version=11 catalog=ledger <<SQL
+SELECT TIMEFROMPARTS(10,20,33,dd,5) FROM events;
+SQL
+
+case trunc-date-year valid version=16 <<SQL
+SELECT DATETRUNC(year,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-year semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(year,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-year valid version=16 <<SQL
+SELECT DATETRUNC(year,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-q valid version=16 <<SQL
+SELECT DATETRUNC(q,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-q semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(q,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-q valid version=16 <<SQL
+SELECT DATETRUNC(q,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-mm valid version=16 <<SQL
+SELECT DATETRUNC(mm,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-mm semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(mm,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-mm valid version=16 <<SQL
+SELECT DATETRUNC(mm,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-dy valid version=16 <<SQL
+SELECT DATETRUNC(dy,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-dy semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(dy,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-dy valid version=16 <<SQL
+SELECT DATETRUNC(dy,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-day valid version=16 <<SQL
+SELECT DATETRUNC(day,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-day semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(day,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-day valid version=16 <<SQL
+SELECT DATETRUNC(day,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-wk valid version=16 <<SQL
+SELECT DATETRUNC(wk,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-wk semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(wk,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-wk valid version=16 <<SQL
+SELECT DATETRUNC(wk,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-isoww valid version=16 <<SQL
+SELECT DATETRUNC(isoww,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-isoww semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(isoww,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-isoww valid version=16 <<SQL
+SELECT DATETRUNC(isoww,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-hh semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(hh,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-hh valid version=16 <<SQL
+SELECT DATETRUNC(hh,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-hh valid version=16 <<SQL
+SELECT DATETRUNC(hh,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-mi semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(mi,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-mi valid version=16 <<SQL
+SELECT DATETRUNC(mi,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-mi valid version=16 <<SQL
+SELECT DATETRUNC(mi,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-ss semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(ss,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-ss valid version=16 <<SQL
+SELECT DATETRUNC(ss,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-ss valid version=16 <<SQL
+SELECT DATETRUNC(ss,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-ms semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(ms,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-ms valid version=16 <<SQL
+SELECT DATETRUNC(ms,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-ms valid version=16 <<SQL
+SELECT DATETRUNC(ms,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL
+
+case trunc-date-mcs semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(mcs,DATEFROMPARTS(2024,2,29));
+SQL
+
+case trunc-time-mcs semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATETRUNC(mcs,TIMEFROMPARTS(1,2,3,4567,4));
+SQL
+
+case trunc-stamp-mcs valid version=16 <<SQL
+SELECT DATETRUNC(mcs,DATETIME2FROMPARTS(2024,2,29,23,59,59,123456,6));
+SQL

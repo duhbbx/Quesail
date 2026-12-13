@@ -1,8 +1,13 @@
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/sqlserver_constructors.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "aggregate_functions.hpp"
 #include "db2i.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/postgres_calendar.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
@@ -88,7 +93,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       continue;
     }
     if (e.kind == ExprKind::TypedLiteral) {
-      e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,dialect,TypeUse::Literal).type):ValueType::Unknown;
+      e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,profile,TypeUse::Literal).type):ValueType::Unknown;
       continue;
     }
     if (e.kind == ExprKind::Cast || e.kind == ExprKind::Convert) {
@@ -151,10 +156,19 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
     auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)continue;
     if(op->fixedResult!=ValueType::Unknown)e.type=op->fixedResult;
+    else if (dialect == Dialect::SQLServer && op->name == "ISNULL" && e.argumentCount() == 2 &&
+             query.expressions.at(e.operands.front()).kind == ExprKind::Null) {
+      e.type = child(1) == ValueType::Null ? ValueType::Integer : child(1);
+    }
     else if(op->resultFromFirst)e.type=child(0);
+    else if (dialect == Dialect::Oracle && op->name == "NVL2" && e.argumentCount() == 3)
+      e.type = common(child(1), child(2));
     else if(op->commonResult) {
       auto type=ValueType::Null;
-      for(std::size_t i=0;i<e.argumentCount();++i)type=common(type,child(i));
+      // MySQL IF chooses between arguments 2 and 3. Its predicate never
+      // contributes a value, even when both result arguments are NULL.
+      const std::size_t first = isMySqlDialect(dialect) && op->name == "IF" ? 1 : 0;
+      for (std::size_t i = first; i < e.argumentCount(); ++i) type = common(type, child(i));
       e.type=type;
     }
   }
@@ -349,8 +363,45 @@ class Semantics {
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
     auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+    if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} &&
+        postgresCalendarFunction(op->name) && !postgresCalendarCall(q, e)) return;
     if (!op || (op->nativeProfile != SqlExtension::None && e.name.size() == 1 &&
                 !postgresCatalogOperatorsFirst(q.context))) return;
+    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None && op->name == "LNNVL") {
+      if (e.operands.size() == 1) {
+        const auto input = e.operands.front();
+        condition(q, input);
+        // Follow the condition spine only. Predicates inside a scalar CASE
+        // or the WHERE clause of an EXISTS query have their own scope.
+        auto id = input;
+        while (id) {
+          checkExpressionBudget();
+          const auto &term = expr(q, id);
+          if (term.kind == ExprKind::Between ||
+              (term.kind == ExprKind::Binary && (term.value == "AND" || term.value == "OR")))
+            report(term, "LNNVL does not accept AND, OR or BETWEEN conditions");
+          if (term.kind != ExprKind::Unary || term.value != "NOT" || term.operands.size() != 1) break;
+          id = term.operands.front();
+        }
+      }
+    }
+    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
+        op->name == "NULLIF" && e.operands.size() == 2 && expr(q, e.operands.front()).kind == ExprKind::Null)
+      report(expr(q, e.operands.front()), "Oracle NULLIF requires a typed first argument, not a NULL literal");
+    if (oracleNullFunctionName(c.model.sourceProfile(q), op->name) ||
+        (isMySqlDialect(c.dialect) && (op->name == "IF" || op->name == "IFNULL" ||
+         op->name == "COALESCE" || op->name == "NULLIF" || extremumName(op->name))) ||
+        (c.dialect == Dialect::Oracle && (op->name == "NVL" || op->name == "NVL2" ||
+          ((c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::Dameng) &&
+           (op->name == "DECODE" || extremumName(c.model.sourceProfile(), op->name))) ||
+          (c.options.extension == SqlExtension::Dameng && (op->name == "IFNULL" || op->name == "ISNULL"))))) {
+      if (e.distinct) report(e, op->name + " does not accept DISTINCT");
+      for (auto id : e.operands) {
+        const auto &arg = expr(q, id);
+        if (arg.kind == ExprKind::Row || arg.kind == ExprKind::Star)
+          report(arg, op->name + " requires scalar arguments");
+      }
+    }
     if (c.dialect == Dialect::SQLServer && op->name == "STRING_AGG" && e.argumentCount() == 2) {
       std::vector<ExprId> work{e.operands[1]};
       while (!work.empty()) {
@@ -460,7 +511,7 @@ class Semantics {
         const auto name = asciiUpper(e.name.back());
         predicateCall = c.dialect == Dialect::SQLServer
                             ? (name == "CONTAINS" || name == "FREETEXT")
-                            : (name == "REGEXP_LIKE" || name == "LNNVL" ||
+                            : (name == "REGEXP_LIKE" || (name == "LNNVL" && !e.routineResolved) ||
                                name == "JSON_EXISTS" || name == "XMLEXISTS");
       }
       const bool predicate =
@@ -544,8 +595,19 @@ class Semantics {
         !(c.dialect == Dialect::Oracle &&
           q.context.environment == SemanticEnvironment::Sql))
       return;
+    const bool tsql = c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None;
+    const auto scalarCall = [&](const ModelExpression &e) -> std::string {
+      if (!tsql || e.kind != ExprKind::Call || e.name.size() != 1 || e.routineResolved ||
+          (!e.nameQuoted.empty() && e.nameQuoted.front())) return {};
+      const auto name = asciiUpper(e.name.front());
+      return (name == "ISNULL" || name == "COALESCE" || name == "NULLIF" || name == "CHOOSE" ||
+              sqlServerDateFunction(name) || sqlServerConstructor(name) || extremumName(name))
+          ? name : std::string{};
+    };
     auto value = [&](ExprId id) {
       if (id && expr(q, id).type == ValueType::Boolean) {
+        // These wrappers are checked at the originating argument below.
+        if (tsql && (expr(q, id).kind == ExprKind::Case || !scalarCall(expr(q, id)).empty())) return;
         if (expr(q, id).kind == ExprKind::Boolean) {
           report(
               expr(q, id),
@@ -557,6 +619,36 @@ class Semantics {
                "scalar value; use an explicit CASE expression");
       }
     };
+    if (tsql) {
+      for (const auto &e : q.expressions) {
+        if (const auto name = scalarCall(e); !name.empty() && !e.operands.empty()) {
+          bool untyped = true;
+          for (std::size_t i = 0; i < e.operands.size(); ++i) {
+            const auto id = e.operands[i];
+            value(id);
+            const auto &arg = expr(q, id);
+            if (arg.kind == ExprKind::Row) report(arg, name + " requires scalar arguments");
+            if (name == "CHOOSE" && i == 0) continue;
+            if (arg.kind != ExprKind::Null) untyped = false;
+          }
+          if ((name == "COALESCE" || (name == "CHOOSE" && e.operands.size() >= 3)) && untyped)
+            report(e, "SQL Server " + name + " requires at least one typed result");
+          if (name == "NULLIF" && expr(q, e.operands.front()).kind == ExprKind::Null)
+            report(expr(q, e.operands.front()), "SQL Server NULLIF requires a typed first argument");
+        }
+        if (e.kind != ExprKind::Case || e.operands.empty()) continue;
+        bool allNull = true;
+        auto result = [&](ExprId id) {
+          value(id);
+          if (expr(q, id).kind == ExprKind::Row) report(expr(q, id), "SQL Server CASE requires scalar results");
+          if (expr(q, id).kind != ExprKind::Null) allNull = false;
+        };
+        for (std::size_t i = e.value == "simple" ? 2 : 1; i + 1 < e.operands.size(); i += 2)
+          result(e.operands[i]);
+        result(e.operands.back());
+        if (allNull) report(e, "SQL Server CASE or IIF requires at least one result other than a NULL constant");
+      }
+    }
     if (q.context.environment != SemanticEnvironment::ProceduralCondition)
       for (const auto &p : q.projections)
         value(p.expression);
@@ -665,6 +757,13 @@ class Semantics {
           (e.kind == ExprKind::TruthTest && c.dialect == Dialect::PostgreSQL))
         for (auto child : e.operands)
           condition(q, child);
+      if (e.kind == ExprKind::Case && isMySqlDialect(c.dialect)) {
+        // A row comparison is a scalar condition. A bare row cannot be
+        // used as a CASE argument, including the final ELSE value.
+        for (const auto id : e.operands)
+          if (id && expr(q, id).kind == ExprKind::Row)
+            report(expr(q, id), "MySQL CASE requires scalar arguments");
+      }
       if (e.kind == ExprKind::Case && e.value == "searched")
         for (std::size_t i = 0; i + 1 < e.operands.size(); i += 2)
           condition(q, e.operands[i]);

@@ -380,6 +380,7 @@ Statement Parser::merge() {
   if (at("OUTPUT") || at("RETURNING"))
     fail("MERGE output clauses require additional pseudo-column/version rules",
          DiagnosticCode::UnsupportedSyntax);
+  if (grammar.sqlserver) sqlServerQueryHints(s);
   if (grammar.sqlserver && !at(";"))
     fail("SQL Server MERGE requires a terminating semicolon");
   return s;

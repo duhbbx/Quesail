@@ -1,3 +1,4 @@
+#include "sqlserver_query_hints.hpp"
 #include "cockroach_explain.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
@@ -17,6 +18,10 @@
 #include "firebird_numeric.hpp"
 #include "firebird_session.hpp"
 #include "firebird_temporal.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/sqlserver_temporal.hpp"
+#include "quesail/sql/compiler/mysql_temporal.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
@@ -285,8 +290,8 @@ class Printer {
   void literal(const std::string &value, bool unicode = false) {
     const bool postgresEscapeString = pg() && value.find('\\') != std::string::npos;
     if (unicode) {
-      if (!mssql())
-        fail("Unicode literal prefix is SQL Server-specific");
+      if ((!mssql() && !oracle()) || dialect != program.sourceDialect)
+        fail("national character literal requires its source dialect");
       put("N");
     } else if (postgresEscapeString) put("E");
     put("'");
@@ -354,7 +359,7 @@ class Printer {
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
       return pg() && usesCoreSqlGrammar(program.sourceProfile().extension) &&
              program.sourceDialect == dialect;
-    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino();
+    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino() || h2();
     return operators.count(op);
   }
   static int portableBinaryPriority(std::string_view op) {
@@ -554,7 +559,7 @@ class Printer {
       if (action.cast) {
         const auto &e = expression(q, action.cast);
         if(e.castType) {
-          const auto resolved=resolveDeclaredType(*e.castType,dialect,TypeUse::Cast);
+          const auto resolved = resolveDeclaredType(*e.castType, DialectProfile{dialect, targetExtension}, TypeUse::Cast);
           if(!resolved.error.empty())fail(resolved.error,DiagnosticCode::InvalidQueryShape);
           type(*e.castType);continue;
         }
@@ -579,7 +584,7 @@ class Printer {
             start = comma + 1;
           }
         }
-        const auto resolved=resolveDeclaredType(t,dialect,TypeUse::Cast);
+        const auto resolved = resolveDeclaredType(t, DialectProfile{dialect, targetExtension}, TypeUse::Cast);
         if(!resolved.error.empty())fail(resolved.error,DiagnosticCode::InvalidQueryShape);
         type(t);
         continue;
@@ -697,6 +702,16 @@ class Printer {
         }
         break;
       }
+      case ExprKind::DatePart:
+        if (!e.operands.empty() || !e.name.empty() ||
+            !((dameng() && program.sourceExtension == SqlExtension::Dameng && !damengDatePart(e.value).empty()) ||
+              (dialect == Dialect::MySQL && targetExtension == SqlExtension::None &&
+               program.sourceProfile() == DialectProfile{Dialect::MySQL} && !mySqlDatePart(e.value).empty()) ||
+              (mssql() && targetExtension == SqlExtension::None &&
+               program.sourceProfile() == DialectProfile{Dialect::SQLServer} && !sqlServerDatePart(e.value).empty())))
+          fail("invalid or unmapped date part", DiagnosticCode::InvalidQueryShape);
+        put(e.value);
+        break;
       case ExprKind::SqlServerPartitionValue:
         if (!mssql() || targetExtension != SqlExtension::None ||
             program.sourceProfile() != DialectProfile{Dialect::SQLServer} ||
@@ -720,6 +735,16 @@ class Printer {
         else fail("MERGE action expression requires its native output clause", DiagnosticCode::InvalidQueryShape);
         break;
       case ExprKind::Name:
+        if (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM") {
+          if (!oracle() || program.sourceDialect != dialect || e.name.empty())
+            fail("Oracle pseudocolumn requires native row semantics");
+          if (e.name.size() > 1) {
+            name(std::vector<std::string>(e.name.begin(), e.name.end() - 1));
+            put(".");
+          }
+          put(e.value == "ORACLE_ROWID" ? "ROWID" : "ROWNUM");
+          break;
+        }
         if (e.exasolLocalAlias) {
           if (dialect != Dialect::Exasol || program.sourceDialect != dialect || e.name.size() != 1)
             fail("Exasol LOCAL alias references require their query scope");
@@ -840,7 +865,7 @@ class Printer {
             (!mysql() && !oracle() && !h2() && !trino() && dialect != Dialect::PostgreSQL && dialect != Dialect::HsqlDb))
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
-        if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+        if (const auto error = dameng() ? validateDamengInterval(s) : validateIntervalSpec(s, dialect); !error.empty()) fail(error, DiagnosticCode::InvalidQueryShape);
         if ((program.sourceDialect == Dialect::HsqlDb || dialect == Dialect::HsqlDb) &&
             program.sourceDialect != dialect) fail("HyperSQL interval arithmetic uses native semantics");
         const bool hsql = dialect == Dialect::HsqlDb;
@@ -872,7 +897,8 @@ class Printer {
       case ExprKind::Extract:
         if(e.operands.size()!=1 || mssql() || sqlite())fail("invalid EXTRACT target shape");
         // Parser supplied a dialect-validated field; reject malformed external IR.
-        if(!validExtractField(e.value,dialect))fail("invalid EXTRACT field");
+        if (!(dameng() ? damengExtractField(e.value) : validExtractField(e.value, dialect)))
+          fail("invalid EXTRACT field");
         put("EXTRACT("+e.value+" FROM ");text(")");child(e.operands[0]);
         break;
       case ExprKind::TypedLiteral:
@@ -1384,6 +1410,19 @@ class Printer {
           const auto builtin = builtinOperator(program.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
           if (builtin && builtin->nativeProfile != SqlExtension::None)
             fail(builtin->name + " requires the source product or an explicit function mapping");
+        }
+        if (dameng() && program.sourceExtension == SqlExtension::Dameng && e.name.size() == 1 &&
+            (e.nameQuoted.empty() || !e.nameQuoted.front()) && !e.routineResolved &&
+            asciiUpper(e.name.front()) == "DATE_PART" && e.operands.size() == 2 &&
+            expression(q, e.operands.back()).kind == ExprKind::DatePart) {
+          const auto &part = expression(q, e.operands.back());
+          if (damengDatePart(part.value).empty() || !part.operands.empty() || !part.name.empty() ||
+              e.distinct || e.window || e.withinGroup || e.aggregateInputOrder)
+            fail("invalid DM8 DATE_PART arguments", DiagnosticCode::InvalidQueryShape);
+          put("DATE_PART(");
+          text(", '" + part.value + "')");
+          child(e.operands.front());
+          break;
         }
         if (e.oracleMacroOperand && e.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames) {
           if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension ||
@@ -1980,7 +2019,7 @@ class Printer {
         if ((program.sourceDialect == Dialect::HsqlDb || dialect == Dialect::HsqlDb) &&
             program.sourceDialect != dialect)
           fail("HyperSQL truth tests have distinct null and type semantics");
-        if ((!pg() && !mysql() && dialect != Dialect::HsqlDb) || e.operands.size() != 1 ||
+        if ((!pg() && !mysql() && !h2() && dialect != Dialect::HsqlDb) || e.operands.size() != 1 ||
             (e.value != "IS TRUE" && e.value != "IS FALSE" && e.value != "IS UNKNOWN" &&
              e.value != "IS NOT TRUE" && e.value != "IS NOT FALSE" && e.value != "IS NOT UNKNOWN"))
           fail("invalid truth test for target dialect", DiagnosticCode::InvalidQueryShape);
@@ -7427,6 +7466,26 @@ public:
     default:
       ddl(q);
     }
+    if (!q.sqlServerQueryHints.empty()) {
+      if (!mssql() || targetExtension != SqlExtension::None || program.sourceDialect != dialect)
+        fail("OPTION requires native SQL Server query hint semantics");
+      put(" OPTION (");
+      separated(q.sqlServerQueryHints, [&](const SqlServerQueryHint &hint) {
+        const auto *spec = sqlServerHintSpec(hint.kind);
+        if (!spec || spec->number != hint.argument.has_value())
+          fail("invalid query hint model", DiagnosticCode::InvalidQueryShape);
+        if ((hint.kind == SqlServerQueryHintKind::UseHint) != !hint.names.empty())
+          fail("invalid USE HINT model", DiagnosticCode::InvalidQueryShape);
+        put(spec->spelling);
+        if (!hint.names.empty()) {
+          put("(");
+          separated(hint.names, [&](const auto &name) { literal(name); });
+          put(")");
+        }
+        if (hint.argument) { put(" "); put(std::to_string(*hint.argument)); }
+      });
+      put(")");
+    }
     active.pop_back();
     origin = oldOrigin;
   }
@@ -7686,17 +7745,17 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
   if(t.intervalType) {
     const auto &s=*t.intervalType;
     if(upper(t.name.back())!="INTERVAL" || t.name.size()!=1 || (!t.nameQuoted.empty() && t.nameQuoted[0]) || !t.arguments.empty())fail("invalid structured interval type");
-    if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+    if (const auto error = dameng() ? validateDamengInterval(s) : validateIntervalSpec(s, dialect); !error.empty()) fail(error, DiagnosticCode::InvalidQueryShape);
     if ((trino() || program.sourceDialect == Dialect::Trino) && program.sourceDialect != dialect)
       fail("Trino interval types require native field range and precision semantics");
     if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
         !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
       fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
-    if(oracle() && !((s.leading==IntervalField::Year && s.trailing==IntervalField::Month) || (s.leading==IntervalField::Day && s.trailing==IntervalField::Second)))fail("invalid Oracle interval type range");
+    if(oracle() && !dameng() && !((s.leading==IntervalField::Year && s.trailing==IntervalField::Month) || (s.leading==IntervalField::Day && s.trailing==IntervalField::Second)))fail("invalid Oracle interval type range");
     if(s.prefixPrecision)put("("+std::to_string(*s.fractionalPrecision)+")");
     if(s.leading!=IntervalField::None) {
       put(std::string(" ")+intervalFieldName(s.leading));
-      const bool combined = (h2() || trino()) && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
+      const bool combined = (h2() || trino() || dameng()) && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
       if(s.leadingPrecision) {
         put("("+std::to_string(*s.leadingPrecision));
         if(combined)put(","+std::to_string(*s.fractionalPrecision));
@@ -10763,7 +10822,7 @@ void Printer::ddl(const ModelStatement &q) {
       return;
     }
     if (d.object != ObjectKind::Table ||
-        (d.actions.empty() && !d.partition && !d.partitionOperation && d.mysqlAlterDirectives.empty()))
+        (d.actions.empty() && !d.partition && !d.partitionOperation && !d.tableComment && d.mysqlAlterDirectives.empty()))
       fail("unsupported ALTER shape");
     if (!d.actions.empty() && d.actions.front().tableConstraintMode &&
         d.actions.front().kind != AlterKind::TableConstraintMode) {
@@ -10779,6 +10838,19 @@ void Printer::ddl(const ModelStatement &q) {
         if (action.kind == AlterKind::AddConstraint && action.constraint) constraint(q, *action.constraint);
         else if (action.kind == AlterKind::AddColumn && action.column) column(q, *action.column);
         else fail("invalid SQL Server guarded ADD action", DiagnosticCode::InvalidQueryShape);
+      });
+      return;
+    }
+    if (d.actions.size() > 1 && mssql() && targetExtension == SqlExtension::None &&
+        std::all_of(d.actions.begin(), d.actions.end(), [](const auto &action) {
+          return !action.tableConstraintMode && !action.ifNotExists &&
+              ((action.kind == AlterKind::AddColumn && action.column) ||
+               (action.kind == AlterKind::AddConstraint && action.constraint));
+        })) {
+      put(" ADD ");
+      separated(d.actions, [&](const auto &action) {
+        if (action.kind == AlterKind::AddColumn) column(q, *action.column);
+        else constraint(q, *action.constraint);
       });
       return;
     }
@@ -11246,12 +11318,18 @@ void Printer::ddl(const ModelStatement &q) {
       }
       behavior(a.dropBehavior);
     });
+    if (d.tableComment) {
+      if (!mysql() || !d.engine.empty() || d.mysqlNdbStorage)
+        fail("ALTER TABLE COMMENT requires a supported MySQL table option list");
+      put(d.actions.empty() ? " COMMENT=" : ", COMMENT=");
+      literal(*d.tableComment);
+    }
     if (!d.mysqlAlterDirectives.empty()) {
       if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlOnlineDdl))
         fail("online ALTER TABLE controls require the native source engine");
       if (const auto error = mysqlAlterDirectiveError(dialect, {}, d.mysqlAlterDirectives))
         fail(error->message, error->code);
-      put(d.actions.empty() ? " " : ", ");
+      put(d.actions.empty() && !d.tableComment ? " " : ", ");
       separated(d.mysqlAlterDirectives, [&](const auto &directive) {
         if (const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value)) {
           const auto value = mysqlAlterAlgorithmName(*algorithm);

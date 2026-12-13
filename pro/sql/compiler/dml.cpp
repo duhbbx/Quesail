@@ -355,8 +355,10 @@ Statement Parser::statement(bool nested) {
     throw ParseFailure{};
   }
   if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
-      s.kind == StatementKind::Delete)
+      s.kind == StatementKind::Delete) {
     writeStatementTail(s);
+    if (!nested) sqlServerQueryHints(s);
+  }
   if (recursive && s.kind == StatementKind::Merge && context_.dialect == Dialect::PostgreSQL)
     fail("PostgreSQL MERGE does not allow WITH RECURSIVE", DiagnosticCode::InvalidQueryShape);
   if (!ctes.empty()) {

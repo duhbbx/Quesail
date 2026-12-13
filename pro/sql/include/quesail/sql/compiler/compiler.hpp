@@ -131,6 +131,8 @@ struct Diagnostic {
   DiagnosticCode code;
   SourceRange range;
   std::string message;
+  // Optional syntax detail. Never retain a string literal's payload.
+  std::string expected = {}, found = {};
 };
 struct Limits {
   std::size_t sourceBytes = 4 * 1024 * 1024, tokens = 250000, nodes = 100000;
@@ -527,6 +529,7 @@ enum class ExprKind {
   CubridCollectionPredicate, // Native membership and set comparisons, with two operands.
   CrateObject, // The written keys are names, in the same order as the value operands.
   SqlServerPartitionValue, // [database.]$PARTITION.function(value).
+  DatePart, // A validated unit keyword. Not a column reference or string literal.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -915,6 +918,16 @@ struct BasicIndexHint {
   IndexHintKind kind;
   IndexHintScope scope = IndexHintScope::Default;
   std::vector<Name> indexes;
+  SourceRange origin;
+};
+enum class SqlServerQueryHintKind {
+  Recompile, ForceOrder, KeepPlan, KeepFixedPlan, OptimizeUnknown, MaxDop, MaxRecursion,
+  Fast, HashJoin, MergeJoin, LoopJoin, HashGroup, OrderGroup, HashUnion, MergeUnion, ConcatUnion, UseHint
+};
+struct SqlServerQueryHint {
+  SqlServerQueryHintKind kind;
+  std::optional<std::uint32_t> argument;
+  std::vector<std::string> names;
   SourceRange origin;
 };
 enum class SqlServerTableHintKind {
@@ -5999,6 +6012,7 @@ struct Statement {
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
+  std::vector<SqlServerQueryHint> sqlServerQueryHints;
   std::optional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::shared_ptr<const TeradataSample> teradataSample;
@@ -6987,6 +7001,7 @@ struct ModelStatement {
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
+  std::vector<SqlServerQueryHint> sqlServerQueryHints;
   std::optional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::shared_ptr<const TeradataSample> teradataSample;
@@ -7076,7 +7091,8 @@ struct Compilation {
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
   bool syntaxValid = false;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
-  void report(DiagnosticCode code, SourceRange range, std::string message);
+  void report(DiagnosticCode code, SourceRange range, std::string message,
+              std::string expected = {}, std::string found = {});
 };
 std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
                                      LanguageOptions options = {},

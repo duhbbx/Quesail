@@ -1,0 +1,19 @@
+case null-fallback valid <<SQL
+SELECT IFNULL(NULL, 5), ISNULL(1, 2), NVL(NULL, 3);
+SQL
+
+case fallback-column valid <<SQL
+SELECT ISNULL(t.a, IFNULL(t.b, 0)) FROM amounts t;
+SQL
+
+case empty-string-mode valid <<SQL
+SELECT NVL('', 'replacement'), IFNULL('', 'alternative'), ISNULL('', 'other');
+SQL
+
+case ifnull-missing-fallback semantic-error RoutineArgumentCount <<SQL
+SELECT IFNULL(1);
+SQL
+
+case isnull-extra-fallback semantic-error RoutineArgumentCount <<SQL
+SELECT ISNULL(NULL, 1, 2);
+SQL

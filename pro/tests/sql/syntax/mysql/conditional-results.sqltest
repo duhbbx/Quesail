@@ -1,0 +1,71 @@
+case if-exact-results valid <<SQL
+SELECT IF(-0.01, 2.50, 0.00), IFNULL(NULL, 0.50), IF(0.00, 1, 2);
+SQL
+
+case if-decimal-promotion valid <<SQL
+SELECT IF(0, 5, 9223372036854775808), IFNULL(1.2, 22), IF(0, 1.1, 1e2);
+SQL
+
+case simple-case-result-shape valid <<SQL
+SELECT CASE 7 WHEN 1 THEN 0.123 WHEN 2 THEN 456 ELSE NULL END;
+SQL
+
+case mixed-text-numeric valid <<SQL
+SELECT IFNULL('value', 23), IF(1, 'xyz', 123), COALESCE(NULL, 3.00, 124);
+SQL
+
+case if-binary-text valid <<SQL
+SELECT IFNULL(_binary'x', _binary'longer'), IF(0, CAST('abc' AS CHAR(3)), CAST('longer' AS CHAR(12)));
+SQL
+
+case if-utf8-results valid <<SQL
+SELECT IF(1, _utf8mb4'测试', _utf8mb4'猫'), IF(1, _latin1'a', _utf8mb4'b');
+SQL
+
+case if-same-collation valid <<SQL
+SELECT IF(1, _utf8mb4'a' COLLATE utf8mb4_bin, _utf8mb4'b' COLLATE UTF8MB4_BIN);
+SQL
+
+case equivalent-utf8-collation-aliases valid <<SQL
+SELECT IF(1, _utf8'a' COLLATE utf8_bin, _utf8mb3'b' COLLATE utf8mb3_bin);
+SQL
+
+case if-explicit-collation-conflict semantic-error InvalidQueryShape <<SQL
+SELECT IF(1, _utf8mb4'a' COLLATE utf8mb4_bin, _utf8mb4'b' COLLATE utf8mb4_general_ci);
+SQL
+
+case ifnull-explicit-collation-conflict semantic-error InvalidQueryShape <<SQL
+SELECT IFNULL(_utf8mb4'a' COLLATE utf8mb4_bin, _utf8mb4'b' COLLATE utf8mb4_general_ci);
+SQL
+
+case case-explicit-collation-conflict semantic-error InvalidQueryShape <<SQL
+SELECT CASE WHEN 0 THEN _utf8mb4'a' COLLATE utf8mb4_bin ELSE _utf8mb4'b' COLLATE utf8mb4_general_ci END;
+SQL
+
+case coalesce-explicit-collation-conflict semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(NULL, _utf8mb4'a' COLLATE utf8mb4_general_ci, _utf8mb4'b' COLLATE utf8mb4_bin);
+SQL
+
+case coalesce-row semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(NULL, (1, 2));
+SQL
+
+case nullif-row semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF((1, 2), (3, 4));
+SQL
+
+case coalesce-row-comparison valid <<SQL
+SELECT COALESCE(NULL, (1, 2) = (3, 4));
+SQL
+
+case case-row-result semantic-error InvalidQueryShape <<SQL
+SELECT CASE WHEN 1 = 2 THEN (1, 2) ELSE NULL END;
+SQL
+
+case simple-case-row-else semantic-error InvalidQueryShape <<SQL
+SELECT CASE 1 WHEN 1 THEN NULL ELSE (1, 2) END;
+SQL
+
+case case-row-predicate valid <<SQL
+SELECT CASE WHEN (1, 2) = (1, 2) THEN 'yes' ELSE 'no' END;
+SQL

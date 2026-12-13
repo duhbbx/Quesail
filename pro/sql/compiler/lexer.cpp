@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/alternative_quote.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -355,23 +356,23 @@ public:
           continue;
         }
       }
-      if ((oracle || c.dialect == Dialect::Firebird) &&
-          (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() &&
-          s[i + 1] == '\'') {
-        char open = s[i + 2];
+      if (const auto delimiter = (oracle || c.dialect == Dialect::Firebird)
+              ? quesail::sql::detail::alternativeQuoteOffset(std::string_view(s).substr(i), oracle) : 0) {
+        const char open = s[i + delimiter];
+        const auto payload = i + delimiter + 1;
         const char close = oracleAlternativeQuoteCloser(open);
         if (space(open) || open == '\'') {
-          i += 3;
+          i = payload;
           error(start, "invalid alternative quote delimiter");
           continue;
         }
-        auto end = s.find(std::string(1, close) + "'", i + 3);
+        auto end = s.find(std::string(1, close) + "'", payload);
         if (end == std::string::npos) {
           i = s.size();
           error(start, "unterminated alternative string");
         } else {
           i = end + 2;
-          emit(TokenKind::String, start, s.substr(start + 3, end - start - 3));
+          emit(TokenKind::String, start, s.substr(payload, end - payload));
         }
         continue;
       }
@@ -406,7 +407,7 @@ public:
         }
       }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
-          ((mssql || sqlAnywhere || h2) && (s[i] == 'n' || s[i] == 'N'))) {
+          ((mssql || sqlAnywhere || h2 || oracle) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
           const bool escapes = pg;
           ++i;

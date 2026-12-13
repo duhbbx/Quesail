@@ -77,6 +77,12 @@ std::optional<std::pair<ColumnRef, ColumnRef>> membershipColumns(const LogicalPl
 bool nullAwareAntiJoin(const LogicalPlan &, const RelNode &);
 std::optional<std::pair<ColumnRef, ColumnRef>> correlationColumns(const LogicalPlan &, const RelNode &);
 std::vector<ColumnRef> referencedColumns(PlannerContext &, ExpressionRef);
+struct ScalarNullTest {
+  ExpressionRef argument;
+  bool testsNull;
+  bool alwaysNull = false; // The tested expression is NULL even for a non-null column.
+};
+std::optional<ScalarNullTest> scalarNullTest(const LogicalPlan &, ExpressionRef);
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, ExpressionRef);
 bool totalPostgresIntegerSearch(const LogicalPlan &, ExpressionRef);
 bool movableExpression(PlannerContext &, ExpressionRef);

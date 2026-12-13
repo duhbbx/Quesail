@@ -1,0 +1,683 @@
+case add-year valid <<SQL
+SELECT TIMESTAMPADD(YEAR, -3, DATE '2024-02-29');
+SQL
+
+case diff-year valid <<SQL
+SELECT TIMESTAMPDIFF(year, started_at, finished_at) FROM events;
+SQL
+
+case nested-year valid <<SQL
+SELECT TIMESTAMPDIFF(year, starts, TIMESTAMPADD(year, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-year valid <<SQL
+SELECT TIMESTAMPDIFF(year, NULL, NOW()), TIMESTAMPADD(year, NULL, CURRENT_DATE);
+SQL
+
+case clock-year valid <<SQL
+SELECT TIMESTAMPDIFF(year, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-quarter valid <<SQL
+SELECT TIMESTAMPADD(QUARTER, -3, DATE '2024-02-29');
+SQL
+
+case diff-quarter valid <<SQL
+SELECT TIMESTAMPDIFF(quarter, started_at, finished_at) FROM events;
+SQL
+
+case nested-quarter valid <<SQL
+SELECT TIMESTAMPDIFF(quarter, starts, TIMESTAMPADD(quarter, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-quarter valid <<SQL
+SELECT TIMESTAMPDIFF(quarter, NULL, NOW()), TIMESTAMPADD(quarter, NULL, CURRENT_DATE);
+SQL
+
+case clock-quarter valid <<SQL
+SELECT TIMESTAMPDIFF(quarter, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-month valid <<SQL
+SELECT TIMESTAMPADD(MONTH, -3, DATE '2024-02-29');
+SQL
+
+case diff-month valid <<SQL
+SELECT TIMESTAMPDIFF(month, started_at, finished_at) FROM events;
+SQL
+
+case nested-month valid <<SQL
+SELECT TIMESTAMPDIFF(month, starts, TIMESTAMPADD(month, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-month valid <<SQL
+SELECT TIMESTAMPDIFF(month, NULL, NOW()), TIMESTAMPADD(month, NULL, CURRENT_DATE);
+SQL
+
+case clock-month valid <<SQL
+SELECT TIMESTAMPDIFF(month, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-week valid <<SQL
+SELECT TIMESTAMPADD(WEEK, -3, DATE '2024-02-29');
+SQL
+
+case diff-week valid <<SQL
+SELECT TIMESTAMPDIFF(week, started_at, finished_at) FROM events;
+SQL
+
+case nested-week valid <<SQL
+SELECT TIMESTAMPDIFF(week, starts, TIMESTAMPADD(week, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-week valid <<SQL
+SELECT TIMESTAMPDIFF(week, NULL, NOW()), TIMESTAMPADD(week, NULL, CURRENT_DATE);
+SQL
+
+case clock-week valid <<SQL
+SELECT TIMESTAMPDIFF(week, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-day valid <<SQL
+SELECT TIMESTAMPADD(DAY, -3, DATE '2024-02-29');
+SQL
+
+case diff-day valid <<SQL
+SELECT TIMESTAMPDIFF(day, started_at, finished_at) FROM events;
+SQL
+
+case nested-day valid <<SQL
+SELECT TIMESTAMPDIFF(day, starts, TIMESTAMPADD(day, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-day valid <<SQL
+SELECT TIMESTAMPDIFF(day, NULL, NOW()), TIMESTAMPADD(day, NULL, CURRENT_DATE);
+SQL
+
+case clock-day valid <<SQL
+SELECT TIMESTAMPDIFF(day, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-hour valid <<SQL
+SELECT TIMESTAMPADD(HOUR, -3, DATE '2024-02-29');
+SQL
+
+case diff-hour valid <<SQL
+SELECT TIMESTAMPDIFF(hour, started_at, finished_at) FROM events;
+SQL
+
+case nested-hour valid <<SQL
+SELECT TIMESTAMPDIFF(hour, starts, TIMESTAMPADD(hour, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-hour valid <<SQL
+SELECT TIMESTAMPDIFF(hour, NULL, NOW()), TIMESTAMPADD(hour, NULL, CURRENT_DATE);
+SQL
+
+case clock-hour valid <<SQL
+SELECT TIMESTAMPDIFF(hour, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-minute valid <<SQL
+SELECT TIMESTAMPADD(MINUTE, -3, DATE '2024-02-29');
+SQL
+
+case diff-minute valid <<SQL
+SELECT TIMESTAMPDIFF(minute, started_at, finished_at) FROM events;
+SQL
+
+case nested-minute valid <<SQL
+SELECT TIMESTAMPDIFF(minute, starts, TIMESTAMPADD(minute, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-minute valid <<SQL
+SELECT TIMESTAMPDIFF(minute, NULL, NOW()), TIMESTAMPADD(minute, NULL, CURRENT_DATE);
+SQL
+
+case clock-minute valid <<SQL
+SELECT TIMESTAMPDIFF(minute, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-second valid <<SQL
+SELECT TIMESTAMPADD(SECOND, -3, DATE '2024-02-29');
+SQL
+
+case diff-second valid <<SQL
+SELECT TIMESTAMPDIFF(second, started_at, finished_at) FROM events;
+SQL
+
+case nested-second valid <<SQL
+SELECT TIMESTAMPDIFF(second, starts, TIMESTAMPADD(second, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-second valid <<SQL
+SELECT TIMESTAMPDIFF(second, NULL, NOW()), TIMESTAMPADD(second, NULL, CURRENT_DATE);
+SQL
+
+case clock-second valid <<SQL
+SELECT TIMESTAMPDIFF(second, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-microsecond valid <<SQL
+SELECT TIMESTAMPADD(MICROSECOND, -3, DATE '2024-02-29');
+SQL
+
+case diff-microsecond valid <<SQL
+SELECT TIMESTAMPDIFF(microsecond, started_at, finished_at) FROM events;
+SQL
+
+case nested-microsecond valid <<SQL
+SELECT TIMESTAMPDIFF(microsecond, starts, TIMESTAMPADD(microsecond, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-microsecond valid <<SQL
+SELECT TIMESTAMPDIFF(microsecond, NULL, NOW()), TIMESTAMPADD(microsecond, NULL, CURRENT_DATE);
+SQL
+
+case clock-microsecond valid <<SQL
+SELECT TIMESTAMPDIFF(microsecond, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_YEAR, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_year, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_year, starts, TIMESTAMPADD(sql_tsi_year, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_year, NULL, NOW()), TIMESTAMPADD(sql_tsi_year, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_year valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_year, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_QUARTER, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_quarter, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_quarter, starts, TIMESTAMPADD(sql_tsi_quarter, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_quarter, NULL, NOW()), TIMESTAMPADD(sql_tsi_quarter, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_quarter valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_quarter, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_MONTH, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_month, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_month, starts, TIMESTAMPADD(sql_tsi_month, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_month, NULL, NOW()), TIMESTAMPADD(sql_tsi_month, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_month valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_month, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_WEEK, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_week, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_week, starts, TIMESTAMPADD(sql_tsi_week, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_week, NULL, NOW()), TIMESTAMPADD(sql_tsi_week, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_week valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_week, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_DAY, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_day, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_day, starts, TIMESTAMPADD(sql_tsi_day, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_day, NULL, NOW()), TIMESTAMPADD(sql_tsi_day, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_day valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_day, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_HOUR, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_hour, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_hour, starts, TIMESTAMPADD(sql_tsi_hour, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_hour, NULL, NOW()), TIMESTAMPADD(sql_tsi_hour, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_hour valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_hour, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_MINUTE, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_minute, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_minute, starts, TIMESTAMPADD(sql_tsi_minute, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_minute, NULL, NOW()), TIMESTAMPADD(sql_tsi_minute, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_minute valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_minute, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case add-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPADD(SQL_TSI_SECOND, -3, DATE '2024-02-29');
+SQL
+
+case diff-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_second, started_at, finished_at) FROM events;
+SQL
+
+case nested-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_second, starts, TIMESTAMPADD(sql_tsi_second, delta + 1, starts)) FROM windows_log;
+SQL
+
+case null-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_second, NULL, NOW()), TIMESTAMPADD(sql_tsi_second, NULL, CURRENT_DATE);
+SQL
+
+case clock-sql_tsi_second valid <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_second, TIMESTAMP '2024-02-29 23:59:59.999999', DATE '2024-03-01');
+SQL
+
+case timestampdiff-dm-micro syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(us, a, b) FROM t;
+SQL
+
+case timestampadd-dm-micro syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(us, a, b) FROM t;
+SQL
+
+case timestampdiff-sqlserver-micro syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(mcs, a, b) FROM t;
+SQL
+
+case timestampadd-sqlserver-micro syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(mcs, a, b) FROM t;
+SQL
+
+case timestampdiff-ms syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(millisecond, a, b) FROM t;
+SQL
+
+case timestampadd-ms syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(millisecond, a, b) FROM t;
+SQL
+
+case timestampdiff-tz syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(tzoffset, a, b) FROM t;
+SQL
+
+case timestampadd-tz syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(tzoffset, a, b) FROM t;
+SQL
+
+case timestampdiff-week syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(iso_week, a, b) FROM t;
+SQL
+
+case timestampadd-week syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(iso_week, a, b) FROM t;
+SQL
+
+case timestampdiff-dy syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(dayofyear, a, b) FROM t;
+SQL
+
+case timestampadd-dy syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(dayofyear, a, b) FROM t;
+SQL
+
+case timestampdiff-abbr syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(dd, a, b) FROM t;
+SQL
+
+case timestampadd-abbr syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(dd, a, b) FROM t;
+SQL
+
+case timestampdiff-odbc syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(sql_tsi_frac_second, a, b) FROM t;
+SQL
+
+case timestampadd-odbc syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(sql_tsi_frac_second, a, b) FROM t;
+SQL
+
+case timestampdiff-unknown syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(fortnight, a, b) FROM t;
+SQL
+
+case timestampadd-unknown syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(fortnight, a, b) FROM t;
+SQL
+
+case timestampdiff-compound syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(minute_second, a, b) FROM t;
+SQL
+
+case timestampadd-compound syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(minute_second, a, b) FROM t;
+SQL
+
+case timestampdiff-interval syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(year_month, a, b) FROM t;
+SQL
+
+case timestampadd-interval syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(year_month, a, b) FROM t;
+SQL
+
+case timestampdiff-compound-us syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(day_microsecond, a, b) FROM t;
+SQL
+
+case timestampadd-compound-us syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(day_microsecond, a, b) FROM t;
+SQL
+
+case timestampdiff-quoted syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF('day', a, b) FROM t;
+SQL
+
+case timestampadd-quoted syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD('day', a, b) FROM t;
+SQL
+
+case timestampdiff-identifier syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(`hour`, a, b) FROM t;
+SQL
+
+case timestampadd-identifier syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(`hour`, a, b) FROM t;
+SQL
+
+case timestampdiff-qualified syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(t.day, a, b) FROM t;
+SQL
+
+case timestampadd-qualified syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(t.day, a, b) FROM t;
+SQL
+
+case timestampdiff-expression syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(hour + 1, a, b) FROM t;
+SQL
+
+case timestampadd-expression syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(hour + 1, a, b) FROM t;
+SQL
+
+case timestampdiff-paren syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF((month), a, b) FROM t;
+SQL
+
+case timestampadd-paren syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD((month), a, b) FROM t;
+SQL
+
+case timestampdiff-bind syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(?, a, b) FROM t;
+SQL
+
+case timestampadd-bind syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(?, a, b) FROM t;
+SQL
+
+case timestampdiff-variable syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(@unit, a, b) FROM t;
+SQL
+
+case timestampadd-variable syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(@unit, a, b) FROM t;
+SQL
+
+case timestampdiff-keyword syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(NULL, a, b) FROM t;
+SQL
+
+case timestampadd-keyword syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(NULL, a, b) FROM t;
+SQL
+
+case timestampdiff-number syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(1, a, b) FROM t;
+SQL
+
+case timestampadd-number syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(1, a, b) FROM t;
+SQL
+
+case timestampdiff-star syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(*, a, b) FROM t;
+SQL
+
+case timestampadd-star syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(*, a, b) FROM t;
+SQL
+
+case date-reverse valid <<SQL
+SELECT DATEDIFF(DATE '2024-03-01', DATE '2024-02-28');
+SQL
+
+case date-string valid <<SQL
+SELECT DATEDIFF('2024-03-01 00:00:00', '2024-02-29 23:59:59.999999');
+SQL
+
+case shadow-column valid <<SQL
+SELECT TIMESTAMPDIFF(day, day, finished), DATEDIFF(day, finished) FROM events;
+SQL
+
+case shadow-quoted valid <<SQL
+SELECT `TIMESTAMPADD`(u, a, b) FROM events;
+SQL
+
+case shadow-qualified valid <<SQL
+SELECT app.timestampdiff(u, a, b) FROM events;
+SQL
+
+case shadow-arity valid <<SQL
+SELECT app.datediff(u, a, b) FROM events;
+SQL
+
+case microseconds valid <<SQL
+SELECT TIMESTAMPADD(microsecond, 1, TIME '12:00:00.001');
+SQL
+
+case seconds valid <<SQL
+SELECT TIMESTAMPADD(SECOND, 0.123, DATE '2024-02-29');
+SQL
+
+case days valid <<SQL
+SELECT TIMESTAMPADD(day, 1, TIME '23:59:59');
+SQL
+
+case time-params valid <<SQL
+SELECT TIMESTAMPADD(HOUR, ?, ?), TIMESTAMPDIFF(day, ?, ?);
+SQL
+
+case scalar-subquery valid <<SQL
+SELECT TIMESTAMPDIFF(DAY, (SELECT MIN(t) FROM events), CURRENT_DATE);
+SQL
+
+case comment valid <<SQL
+SELECT TIMESTAMPADD(/*unit*/ SQL_TSI_DAY, 1, CURRENT_TIMESTAMP);
+SQL
+
+case computed-amount valid <<SQL
+SELECT TIMESTAMPADD(MONTH, CASE WHEN n > 0 THEN n ELSE 1 END, start_at) FROM events;
+SQL
+
+case derived valid <<SQL
+SELECT s.diff FROM (SELECT TIMESTAMPDIFF(MONTH, starts, finish) AS diff FROM events) s;
+SQL
+
+case aggregate valid <<SQL
+SELECT TIMESTAMPDIFF(day, MIN(starts), MAX(finish)) FROM events;
+SQL
+
+case column-date-null valid <<SQL
+SELECT DATEDIFF(dt,NULL) FROM events;
+SQL
+
+case clock-null valid <<SQL
+SELECT TIMESTAMPDIFF(MICROSECOND,NULL,NULL);
+SQL
+
+case no-date syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF();
+SQL
+
+case one-date syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(d) FROM t;
+SQL
+
+case three-dates syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(dd, t1, t2) FROM events;
+SQL
+
+case add-empty syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD();
+SQL
+
+case add-short syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(day, 1);
+SQL
+
+case add-long syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(year, 2, a, b) FROM events;
+SQL
+
+case diff-short syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(a, b) FROM events;
+SQL
+
+case diff-long syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(hour, a, b, c) FROM events;
+SQL
+
+case add-modifier syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPADD(DISTINCT day, 1, CURRENT_DATE);
+SQL
+
+case diff-modifier syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(ALL day, a, b) FROM events;
+SQL
+
+case date-modifier syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(ALL a, b) FROM events;
+SQL
+
+case wildcard syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMPDIFF(day, *, dt) FROM events;
+SQL
+
+case interval-amount semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPADD(DAY, INTERVAL 2 DAY, CURRENT_DATE);
+SQL
+
+case interval-date semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPDIFF(DAY, INTERVAL 1 MONTH, CURRENT_TIMESTAMP);
+SQL
+
+case date-row semantic-error InvalidQueryShape <<SQL
+SELECT DATEDIFF((a,b), finish) FROM events;
+SQL
+
+case amount-row semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPADD(QUARTER, (1,2), CURRENT_DATE);
+SQL
+
+case nested-window semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPDIFF(MONTH, a, b) OVER () FROM events;
+SQL
+
+case month-outside-mode-range semantic-error InvalidQueryShape <<SQL
+SELECT DATEDIFF(DATE '2024-13-31', CURRENT_DATE);
+SQL
+
+case day-outside-mode-range semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPADD(DAY, 1, DATE '2024-02-32');
+SQL
+
+case invalid-hour semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMPDIFF(SECOND, TIMESTAMP '2024-02-10 24:01:00', NOW());
+SQL
+
+case invalid-minute semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-06-30 12:60:00.123456';
+SQL
+
+case invalid-second semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2024-01-31 12:14:60';
+SQL
+
+case valid-max-clock valid <<SQL
+SELECT TIMESTAMP '2024-06-30 23:59:59.999999';
+SQL
+
+case allow-invalid-dates-unknown valid <<SQL
+SELECT DATE '2024-02-31';
+SQL
+
+case allow-zero-in-date-unknown valid <<SQL
+SELECT DATE '2024-00-01';
+SQL

@@ -1,0 +1,55 @@
+case replace-untyped-null valid <<SQL
+SELECT ISNULL(NULL, N'unknown'), ISNULL(NULL, NULL);
+SQL
+
+case replace-typed-null valid <<SQL
+SELECT ISNULL(CAST(NULL AS varchar(3)), 'longer'), ISNULL(CAST(NULL AS smallint), 5);
+SQL
+
+case replace-column valid <<SQL
+SELECT ISNULL(p.amount, 0) AS actual FROM dbo.payments AS p WHERE ISNULL(p.amount, 0) > 1;
+SQL
+
+case replace-nested valid <<SQL
+SELECT IIF(1 > 0, ISNULL(NULL, 4), ISNULL(NULL, 3));
+SQL
+
+case missing-value semantic-error RoutineArgumentCount <<SQL
+SELECT ISNULL(NULL);
+SQL
+
+case extra-value semantic-error RoutineArgumentCount <<SQL
+SELECT ISNULL(NULL, 2, 3);
+SQL
+
+case predicate-not-value semantic-error InvalidQueryShape <<SQL
+SELECT ISNULL(1 = 1, 4);
+SQL
+
+case row-not-value semantic-error InvalidQueryShape <<SQL
+SELECT ISNULL((1,2),3);
+SQL
+
+case typed-null-coalesce valid <<SQL
+SELECT COALESCE(NULL, CAST(NULL AS int)), NULLIF(CAST(NULL AS int), 2);
+SQL
+
+case untyped-null-coalesce semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(NULL, NULL);
+SQL
+
+case untyped-null-nullif semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(NULL, 2);
+SQL
+
+case coalesce-predicate semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(1 < 2, 1);
+SQL
+
+case nullif-row semantic-error InvalidQueryShape <<SQL
+SELECT NULLIF(1, (2, 3));
+SQL
+
+case iif-row semantic-error InvalidQueryShape <<SQL
+SELECT IIF(1 < 2, (1, 2), 0);
+SQL

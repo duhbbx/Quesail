@@ -1,0 +1,19 @@
+case region valid <<SQL
+SELECT EXTRACT(TIMEZONE_REGION FROM CURRENT_TIMESTAMP) FROM SYS.DUAL;
+SQL
+
+case abbreviation valid <<SQL
+SELECT EXTRACT(TIMEZONE_ABBR FROM SYSTIMESTAMP) FROM SYS.DUAL;
+SQL
+
+case date-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(HOUR FROM DATE '2024-12-31') FROM SYS.DUAL;
+SQL
+
+case dameng-week syntax-error ExpectedToken <<SQL
+SELECT EXTRACT(WEEK FROM DATE '2024-12-31') FROM SYS.DUAL;
+SQL
+
+case dameng-datetime syntax-error ExpectedToken <<SQL
+SELECT DATETIME '2024-02-29 12:00:00' FROM SYS.DUAL;
+SQL

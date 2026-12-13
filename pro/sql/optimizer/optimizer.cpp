@@ -1,4 +1,6 @@
 #include "optimizer_internal.hpp"
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/null_comparison.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -548,6 +550,68 @@ integerNullSafeEqualityColumns(const LogicalPlan &plan,ExpressionRef ref) {
   if (!a || !b) return {};
   return std::make_pair(std::move(*a),std::move(*b));
 }
+// Keep the source expression intact. Only use an equivalent NULL test when
+// proving filter facts, never for rows, unknown types or overloaded operators.
+std::optional<ScalarNullTest> scalarNullTest(const LogicalPlan &plan, ExpressionRef ref) {
+  using namespace compiler;
+  const auto &e = modelExpression(plan, ref);
+  if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+      (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
+    const ExpressionRef arg{ref.query, e.operands.front()};
+    const auto &value = modelExpression(plan, arg);
+    const bool testsNull = e.value == "IS NULL";
+    if (value.kind == ExprKind::Call && value.name.size() == 1 && extremumName(uppercase(value.name.front())) &&
+        postgresOperatorsUnshadowed(plan, ref.query) &&
+        integerExtremum(plan.program.sourceProfile(), modelQuery(plan, ref.query), value, &plan.program)) {
+      // NULLs do not contribute to PostgreSQL extrema. A list made of
+      // exactly one repeated binding and NULLs has the column's NULL test.
+      std::optional<ExpressionRef> first;
+      for (const auto id : value.operands) {
+        const ExpressionRef term{ref.query, id};
+        const auto &operand = modelExpression(plan, term);
+        if (operand.kind == ExprKind::Null) continue;
+        if (!boundScalarColumn(plan, term)) return {};
+        if (first) {
+          const auto &previous = modelExpression(plan, *first);
+          if (previous.binding->table != operand.binding->table ||
+              previous.binding->column != operand.binding->column) return {};
+        } else first = term;
+      }
+      if (first) return ScalarNullTest{*first, testsNull};
+    }
+    if (value.kind == ExprKind::Call && value.name.size() == 1 && uppercase(value.name.front()) == "NULLIF" &&
+        (value.nameQuoted.empty() || !value.nameQuoted.front()) && !value.routineResolved && !value.distinct &&
+        !value.window && value.operands.size() == 2 && postgresOperatorsUnshadowed(plan, ref.query)) {
+      const ExpressionRef left{ref.query, value.operands[0]}, right{ref.query, value.operands[1]};
+      const auto &a = modelExpression(plan, left), &b = modelExpression(plan, right);
+      // Built-in signed integer equality is strict and reflexive. Require
+      // the exact binding so two aliases or an outer reference cannot match.
+      if (boundScalarColumn(plan, left) && signedIntegerBits(plan.program.types.get(a.sqlType))) {
+        if (b.kind == ExprKind::Null) return ScalarNullTest{left, testsNull};
+        if (boundScalarColumn(plan, right) && sameIntegerType(plan, left, right) &&
+            a.binding->table == b.binding->table && a.binding->column == b.binding->column)
+          return ScalarNullTest{left, testsNull, true};
+      }
+    }
+    return ScalarNullTest{arg, testsNull};
+  }
+  if (e.kind != ExprKind::Binary || e.operands.size() != 2) return {};
+  const auto comparison = nullComparison(e.value);
+  if (comparison == NullComparison::None || plan.program.sourceExtension != SqlExtension::None) return {};
+  switch (plan.program.sourceDialect) {
+  case Dialect::PostgreSQL:
+    if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
+    break;
+  case Dialect::MySQL: case Dialect::MariaDB: case Dialect::TiDB:
+  case Dialect::H2: case Dialect::SQLServer: break;
+  default: return {};
+  }
+  ExpressionRef column{ref.query, e.operands.front()}, other{ref.query, e.operands.back()};
+  if (modelExpression(plan, column).kind == ExprKind::Null) std::swap(column, other);
+  if (modelExpression(plan, other).kind != ExprKind::Null || !boundScalarColumn(plan, column) ||
+      !signedIntegerBits(plan.program.types.get(modelExpression(plan, column).sqlType))) return {};
+  return ScalarNullTest{column, comparison == NullComparison::Same};
+}
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &plan,
                                                                ExpressionRef ref) {
   using compiler::Dialect;
@@ -558,10 +622,9 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
     if (condition.unresolvedBooleanName) return {};
     return std::vector<ColumnRef>{};
   }
-  if (condition.kind == ExprKind::IsNull && condition.operands.size() == 1 &&
-      (condition.value == "IS NULL" || condition.value == "IS NOT NULL") &&
+  if (const auto test = scalarNullTest(plan, ref); test &&
       (plan.program.sourceDialect == Dialect::PostgreSQL || plan.program.sourceDialect == Dialect::SQLServer)) {
-    if (auto column = boundScalarColumn(plan, {ref.query, condition.operands[0]}))
+    if (auto column = boundScalarColumn(plan, test->argument))
       return std::vector<ColumnRef>{std::move(*column)};
     return {};
   }
@@ -812,6 +875,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "composite expansion uses the database's field and evaluation order");
     if (!q.distinctOn.empty())
       context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
+    if (!q.sqlServerQueryHints.empty())
+      context.fail(q.sqlServerQueryHints.front().origin, "SQL Server query hints require the server optimizer");
     if (q.sqlServerOutput)
       context.fail(q.sqlServerOutput->origin, "SQL Server FOR output must use the database optimizer");
     if (q.teradataSample)
@@ -975,6 +1040,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     for (const auto &e : q.expressions) {
       if (e.kind == compiler::ExprKind::SequenceValue || e.kind == compiler::ExprKind::OracleSequenceValue)
         context.fail(e.origin, "sequence values depend on native evaluation order and session state");
+      if (e.kind == compiler::ExprKind::Name && (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM"))
+        context.fail(e.origin, "Oracle pseudocolumns require native row semantics");
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
       if (e.kind == compiler::ExprKind::Db2SpecialRegister)

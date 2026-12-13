@@ -5863,7 +5863,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
             program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::SpannerPostgres ||
             program.sourceExtension == SqlExtension::MySqlNdb || program.sourceExtension == SqlExtension::Redshift ||
-            isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
+            program.sourceExtension == SqlExtension::Dameng || isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
           table.columns.push_back(declaredColumn(col, program.sourceProfile(q)));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -6098,6 +6098,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceProfile(q) == DialectProfile{Dialect::MySQL} &&
         ddl.object == ObjectKind::Table && !ddl.tablespace.empty())
       table.mySqlTablespace = ddl.tablespace;
+    if (ddl.tableComment) table.comment = *ddl.tableComment;
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::MaterializedView)
       table.postgresMaterializedViewPopulated = !ddl.withNoData;
     if (d->dialect == Dialect::Oracle && ddl.object == ObjectKind::Table) {
@@ -6692,7 +6693,7 @@ std::optional<Diagnostic> applyTableAlterations(
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
       profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer ||
       profile.extension == SqlExtension::MySqlNdb || profile.extension == SqlExtension::SpannerPostgres ||
-      profile.extension == SqlExtension::Redshift || dialect == Dialect::H2
+      profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::Dameng || dialect == Dialect::H2
           ? profile : DialectProfile{dialect};
   if (dialect == Dialect::Ydb)
     if (auto error = applyYdbIndexChanges(table, ddl)) return error;
@@ -6812,8 +6813,9 @@ std::optional<Diagnostic> applyTableAlterations(
     table.spannerTtlColumn = ddl.spannerTtl->column.value_or(std::string{});
     return {};
   }
-  const bool ndbOptionsOnly = profile.extension == SqlExtension::MySqlNdb && (!ddl.engine.empty() || ddl.tableComment);
-  if (ddl.actions.empty() && (ndbOptionsOnly || !ddl.mysqlAlterDirectives.empty()) && !ddl.partition && !ddl.partitionOperation)
+  if (ddl.tableComment) table.comment = *ddl.tableComment;
+  const bool ndbOptionsOnly = profile.extension == SqlExtension::MySqlNdb && !ddl.engine.empty();
+  if (ddl.actions.empty() && (ndbOptionsOnly || ddl.tableComment || !ddl.mysqlAlterDirectives.empty()) && !ddl.partition && !ddl.partitionOperation)
     return {};
   for (const auto &action : ddl.actions) {
     if (action.kind != AlterKind::PostgresSetLogged && action.kind != AlterKind::PostgresSetUnlogged) continue;
@@ -6965,7 +6967,8 @@ std::optional<Diagnostic> applyTableAlterations(
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
-        const bool nativeType = profile.extension == SqlExtension::EdbAdvancedServer || dialect == Dialect::H2;
+        const bool nativeType = profile.extension == SqlExtension::EdbAdvancedServer ||
+                                profile.extension == SqlExtension::Dameng || dialect == Dialect::H2;
         auto type = resolveDeclaredType(*action.type, nativeType ? profile : DialectProfile{dialect}).type;
         if (nativeType) column->type = valueCategory(type);
         if(column->sqlType)type.nullability=column->sqlType->nullability;

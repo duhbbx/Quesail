@@ -1,5 +1,7 @@
 #include "parser.hpp"
 #include "firebird_temporal.hpp"
+#include "quesail/sql/compiler/dameng_temporal.hpp"
+#include "quesail/sql/compiler/qualified_interval.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
@@ -209,9 +211,11 @@ ExprId Parser::intervalExpression() {
       }
       if(spec.prefixPrecision && spec.trailing!=IntervalField::Second && spec.leading!=IntervalField::Second)
         fail("PostgreSQL interval fractional precision requires a SECOND field");
-    } else if(ddlGrammar().oracle)fail("Oracle interval literal requires leading YEAR, MONTH, DAY, HOUR, MINUTE or SECOND");
+    } else if (ddlGrammar().oracle) fail("INTERVAL requires a leading YEAR, MONTH, DAY, HOUR, MINUTE or SECOND");
   }
-  if(const auto error=validateIntervalSpec(spec,context_.dialect);!error.empty())fail(error);
+  const auto error = context_.options.extension == SqlExtension::Dameng
+      ? validateDamengInterval(spec) : validateIntervalSpec(spec, context_.dialect);
+  if (!error.empty()) fail(error);
   result.interval=std::make_shared<const IntervalSpec>(std::move(spec));
   result.range.end=previous().range.end;return node(std::move(result));
 }
@@ -221,6 +225,7 @@ void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
     return;
   }
   const bool h2 = context_.dialect == Dialect::H2;
+  const bool dm = context_.options.extension == SqlExtension::Dameng;
   const bool standardPrecision = ddlGrammar().oracle || h2;
   if(!ddlGrammar().postgres && !standardPrecision)fail("INTERVAL types are unavailable in this dialect",DiagnosticCode::ExpectedToken);
   IntervalSpec spec;
@@ -230,27 +235,31 @@ void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
     const auto value=std::stoi(take().value);if(value>maximum)fail("interval type precision is outside this dialect's supported range");return value;
   };
   if(ddlGrammar().postgres && eat("(")) {spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");}
-  spec.leading=field(current().value);
+  spec.leading = ddlGrammar().oracle && current().kind != TokenKind::Word ? IntervalField::None : field(current().value);
   if(spec.leading!=IntervalField::None) {
     if(spec.prefixPrecision)fail("PostgreSQL interval type precision must follow field qualifiers");
     take();
     if(standardPrecision && eat("(")) {
       spec.leadingPrecision=precision(h2?18:9);
-      if (h2 && spec.leading==IntervalField::Second && eat(",")) spec.fractionalPrecision=precision(9);
+      if ((h2 || dm) && spec.leading==IntervalField::Second && eat(",")) spec.fractionalPrecision=precision(9);
       expect(")");
     }
     if(eat("TO")) {
-      spec.trailing=field(current().value);if(spec.trailing==IntervalField::None)fail("expected trailing interval type field");take();
+      spec.trailing = ddlGrammar().oracle && current().kind != TokenKind::Word ? IntervalField::None : field(current().value);
+      if (spec.trailing == IntervalField::None) fail("expected trailing interval type field");
+      take();
     }
     if(eat("(")) {
       const auto end=spec.trailing==IntervalField::None?spec.leading:spec.trailing;
-      if(end!=IntervalField::Second || (h2 && spec.trailing==IntervalField::None))fail("interval type fractional precision requires a trailing SECOND field");
+      if(end!=IntervalField::Second || ((h2 || dm) && spec.trailing==IntervalField::None))fail("interval type fractional precision requires a trailing SECOND field");
       spec.fractionalPrecision=precision(standardPrecision?9:6);expect(")");
     }
   }
-  if(ddlGrammar().oracle && !((spec.leading==IntervalField::Year && spec.trailing==IntervalField::Month) || (spec.leading==IntervalField::Day && spec.trailing==IntervalField::Second)))
+  if(ddlGrammar().oracle && !dm && !((spec.leading==IntervalField::Year && spec.trailing==IntervalField::Month) || (spec.leading==IntervalField::Day && spec.trailing==IntervalField::Second)))
     fail("Oracle interval type requires YEAR TO MONTH or DAY TO SECOND");
-  if(const auto error=validateIntervalSpec(spec,context_.dialect);!error.empty())fail(error);
+  const auto error = context_.options.extension == SqlExtension::Dameng
+      ? validateDamengInterval(spec) : validateIntervalSpec(spec, context_.dialect);
+  if (!error.empty()) fail(error);
   type.intervalType=std::make_shared<const IntervalSpec>(std::move(spec));
 }
 ExprId Parser::extractExpression() {
@@ -261,7 +270,8 @@ ExprId Parser::extractExpression() {
   const auto part=current();
   if(part.kind!=TokenKind::Word && part.kind!=TokenKind::String)fail("expected EXTRACT field");
   const auto spelling=asciiUpper(part.value);
-  const bool valid=validExtractField(spelling,context_.dialect);
+  const bool valid = context_.options.extension == SqlExtension::Dameng
+      ? damengExtractField(spelling) : validExtractField(spelling, context_.dialect);
   if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && context_.dialect != Dialect::H2))fail("invalid EXTRACT field for this dialect");
   if (context_.dialect == Dialect::Firebird &&
       (spelling == "TIMEZONE_HOUR" || spelling == "TIMEZONE_MINUTE") &&

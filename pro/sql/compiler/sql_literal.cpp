@@ -1,4 +1,8 @@
+#include "quesail/sql/compiler/literal_facts.hpp"
+#include "quesail/sql/compiler/extremum.hpp"
+#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "sql_literal.hpp"
+#include "quesail/sql/alternative_quote.hpp"
 #include "sqlserver_dynamic.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -7,6 +11,231 @@
 #include <limits>
 
 namespace quesail::sql::compiler {
+std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &q,
+                                                      ExprId id, bool allowString) {
+  if(!id || id>=q.expressions.size())return {};
+  const auto *e=&q.expressions[id];std::string sign;
+  if(e->kind==ExprKind::Unary && (e->value=="-" || e->value=="+") && e->operands.size()==1) {
+    sign=e->value;e=&q.expressions.at(e->operands[0]);if(e->kind!=ExprKind::Number)return {};
+  }
+  if (e->kind != ExprKind::Number && !(allowString && e->kind == ExprKind::String)) return {};
+  const auto text=sign+e->value;
+  const auto start=!text.empty() && (text[0]=='-' || text[0]=='+')?1u:0u;
+  if(text.size()<=start || text.size()>20 || text.find_first_not_of("0123456789",start)!=std::string::npos)return {};
+  try{return std::stoll(text);}catch(const std::exception &){return {};}
+}
+
+std::optional<MySqlDecimalLiteral> mySqlDecimalLiteral(const ModelStatement &q, ExprId id) {
+  if (!id || id >= q.expressions.size()) return {};
+  const auto *e = &q.expressions[id];
+  if (e->kind == ExprKind::Unary && (e->value == "-" || e->value == "+") && e->operands.size() == 1)
+    e = &q.expressions.at(e->operands.front());
+  if (e->kind != ExprKind::Number || e->value.size() > 66) return {};
+  const std::string_view digits = e->value;
+  const auto point = digits.find('.');
+  if (point == std::string_view::npos || !point || point + 1 == digits.size() ||
+      digits.substr(0, point).find_first_not_of("0123456789") != std::string_view::npos ||
+      digits.find_first_not_of("0123456789", point + 1) != std::string_view::npos)
+    return {};
+  const auto scale = digits.size() - point - 1;
+  if (scale > 30) return {};
+  return MySqlDecimalLiteral{scale, digits.find_first_not_of("0.") != std::string_view::npos};
+}
+
+static std::optional<ExprId> mysqlLiteralChoice(const ModelStatement &q, const ModelExpression &call,
+                                                std::string_view name) {
+  const bool conditional = name == "IF";
+  if ((!conditional && name != "IFNULL") || call.operands.size() != (conditional ? 3u : 2u)) return {};
+  const auto left = call.operands[conditional ? 1 : 0], right = call.operands.back();
+  std::optional<std::size_t> scale;
+  for (const auto id : {left, right}) {
+    if (q.expressions.at(id).kind == ExprKind::Null) continue;
+    const auto decimal = mySqlDecimalLiteral(q, id);
+    if (!decimal && !exactSignedIntegerLiteral(q, id)) return {};
+    const auto current = decimal ? decimal->scale : 0u;
+    if (scale && *scale != current) return {};
+    scale = current;
+  }
+  if (!conditional) return q.expressions.at(left).kind == ExprKind::Null ? right : left;
+  const auto test = call.operands.front();
+  if (q.expressions.at(test).kind == ExprKind::Null) return right;
+  if (auto value = exactSignedIntegerLiteral(q, test)) return *value ? left : right;
+  if (auto decimal = mySqlDecimalLiteral(q, test)) return decimal->nonzero ? left : right;
+  return {};
+}
+
+std::optional<std::size_t> sqlServerChoicePosition(const ModelStatement &q, const ModelExpression &call) {
+  if (call.operands.size() < 3) return {};
+  const auto *arg = &q.expressions.at(call.operands.front());
+  if (arg->kind == ExprKind::Null) return 0;
+  bool negative = false;
+  if (arg->kind == ExprKind::Unary && (arg->value == "-" || arg->value == "+") && arg->operands.size() == 1) {
+    negative = arg->value == "-";
+    arg = &q.expressions.at(arg->operands.front());
+  }
+  // DECIMAL to INT truncates toward zero. Work directly on the digits,
+  // without rounding a long fractional part to the next index.
+  if (arg->kind != ExprKind::Number || arg->value.empty() || arg->value.size() > 39) return {};
+  const std::string_view text = arg->value;
+  const auto dot = text.find('.');
+  if (text.find_first_not_of("0123456789.") != std::string_view::npos ||
+      (dot != std::string_view::npos && text.find('.', dot + 1) != std::string_view::npos) ||
+      text.size() - (dot != std::string_view::npos) > 38) return {};
+  const auto digits = text.substr(0, dot);
+  std::uint64_t magnitude = 0;
+  if (!digits.empty() && std::from_chars(digits.data(), digits.data() + digits.size(), magnitude).ec != std::errc{})
+    return {};
+  if (magnitude > 2147483647ULL + negative) return {};
+  if (negative || magnitude >= call.operands.size()) return 0;
+  return static_cast<std::size_t>(magnitude);
+}
+
+static bool portableIntegerColumn(const ModelExpression &arg, const ModelProgram *model) {
+  if (model && arg.kind == ExprKind::Name && arg.binding && !arg.localSymbol &&
+      !arg.outputColumn && arg.coalescedBindings.empty()) {
+    const auto &type = model->types.get(arg.sqlType);
+    return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
+           (type.bits == 16 || type.bits == 32 || type.bits == 64) && !type.structured &&
+           !type.arrayDimensions && type.opaqueName.empty() && type.flavor.empty();
+  }
+  return false;
+}
+
+std::optional<std::int64_t> portableIntegerLiteral(const ModelStatement &q, ExprId id) {
+  const auto n = exactSignedIntegerLiteral(q, id);
+  if (!n || *n < -2147483647 || *n > 2147483647) return {};
+  return n;
+}
+
+bool sqlServerIntegerChoices(const ModelStatement &q, const ModelExpression &call, const ModelProgram *model) {
+  // Even an unselected arm can change the type or introduce a conversion
+  // error. Never fold or translate by examining only the matching arm.
+  bool typed = false;
+  for (std::size_t i = 1; i < call.operands.size(); ++i) {
+    const auto id = call.operands[i];
+    if (q.expressions.at(id).kind == ExprKind::Null) continue;
+    if (!portableIntegerColumn(q.expressions.at(id), model) && !portableIntegerLiteral(q, id)) return false;
+    typed = true;
+  }
+  return typed;
+}
+
+std::optional<IntegerExtremum> integerExtremum(DialectProfile profile, const ModelStatement &q,
+                                              const ModelExpression &call, const ModelProgram *model) {
+  const auto policy = extremumNulls(profile);
+  if (policy == ExtremumNulls::Unspecified) return {};
+  if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.aggregateInputOrder ||
+      call.window || call.oracleMacroExpansion || call.oracleCollectionSubscript || call.operands.empty()) return {};
+  const auto name = asciiUpper(call.name.front());
+  if (!extremumName(profile, name)) return {};
+  IntegerExtremum facts;
+  bool hasNull = false, hasColumn = false;
+  for (const auto id : call.operands) {
+    const auto &term = q.expressions.at(id);
+    if (term.kind == ExprKind::Null) hasNull = true;
+    else if (policy == ExtremumNulls::Ignore && portableIntegerColumn(term, model)) hasColumn = true;
+    else if (const auto n = portableIntegerLiteral(q, id)) {
+      if (!facts.constant || (name == "LEAST" ? *n < *facts.constant : *n > *facts.constant))
+        facts.constant = n;
+    } else return {};
+  }
+  if (hasNull && policy == ExtremumNulls::NonNullOnly) return {};
+  facts.hasValue = hasColumn || facts.constant.has_value();
+  facts.resultIsNull = policy == ExtremumNulls::Propagate ? hasNull : !facts.hasValue;
+  if (facts.resultIsNull || hasColumn) facts.constant.reset();
+  return facts;
+}
+
+std::optional<LiteralNullResult> oracleLiteralNullResult(DialectProfile profile, const ModelStatement &q,
+                                                         const ModelExpression &call) {
+  if (profile.dialect != Dialect::Oracle || call.kind != ExprKind::Call || call.name.size() != 1 ||
+      call.routineResolved || (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
+      call.oracleMacroExpansion || call.oracleCollectionSubscript || call.window || call.distinct ||
+      call.aggregateInputOrder || call.operands.size() < 2) return {};
+  const auto name = asciiUpper(call.name.front());
+  if (!oracleNullFunctionName(profile, name)) return {};
+  const bool compare = name == "NULLIF";
+  if (compare && (call.operands.size() != 2 ||
+      q.expressions.at(call.operands.front()).kind == ExprKind::Null)) return {};
+  LiteralNullResult result;
+  // Validate even a skipped COALESCE arm. It participates in type resolution
+  // and may raise an error if evaluated early by a target planner.
+  for (const auto id : call.operands) {
+    if (q.expressions.at(id).kind == ExprKind::Null) continue;
+    const auto n = portableIntegerLiteral(q, id);
+    if (!n) return {};
+    if (!result.value) result.value = n;
+    else if (compare && result.value == n) result.value.reset();
+  }
+  return result;
+}
+
+std::optional<LiteralDecode> literalDecode(DialectProfile profile, const ModelStatement &q,
+                                           const ModelExpression &call) {
+  const bool dameng = profile.extension == SqlExtension::Dameng;
+  if (profile.dialect != Dialect::Oracle || (!dameng && profile.extension != SqlExtension::None) ||
+      call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "DECODE" ||
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.routineResolved ||
+      call.window || call.distinct || call.oracleMacroExpansion || call.oracleCollectionSubscript ||
+      call.operands.size() < 3 || (!dameng && call.operands.size() > 255)) return {};
+
+  // Verify even the skipped arms. A volatile expression, conversion or
+  // out-of-domain number can change both return type and error behavior.
+  const auto &args = call.operands;
+  const auto isNull = [&](std::size_t i) { return q.expressions.at(args[i]).kind == ExprKind::Null; };
+  const auto key = exactSignedIntegerLiteral(q, args.front());
+  bool matched = false, resultNull = args.size() % 2 || isNull(args.size() - 1);
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto number = exactSignedIntegerLiteral(q, args[i]);
+    if (!isNull(i) && (!number || *number < -2147483647 || *number > 2147483647)) return {};
+    if (i % 2 && i + 1 < args.size()) {
+      // DM compatibility settings are not part of the dialect profile.
+      // Do not assume that a NULL key can match a NULL search in DM.
+      if (dameng && (!key || !number)) return {};
+      if (!matched && key == number) {
+        matched = true;
+        resultNull = isNull(i + 1);
+      }
+    }
+  }
+  return LiteralDecode{resultNull, !isNull(2)};
+}
+
+// NVL can evaluate a fallback which COALESCE would skip. Restrict these
+// rewrites to side-effect-free literals, without strings, implicit conversions,
+// calls, casts, untyped result pairs or mode-dependent empty-string semantics.
+std::optional<ExprId> literalNullChoice(DialectProfile profile, const ModelStatement &q,
+                                        const ModelExpression &call) {
+  const bool dameng = profile.extension == SqlExtension::Dameng;
+  const bool tsql = profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None;
+  const bool mysql = profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None;
+  if (!mysql && !tsql && (profile.dialect != Dialect::Oracle || !(dameng || profile.extension == SqlExtension::None))) return {};
+  if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.window || call.distinct ||
+      call.oracleMacroExpansion || call.oracleCollectionSubscript) return {};
+  const auto name = asciiUpper(call.name.front());
+  if (mysql) return mysqlLiteralChoice(q, call, name);
+  const bool choose = !tsql && !dameng && name == "NVL2";
+  if (tsql) {
+    if (name != "ISNULL") return {};
+  } else if (!choose && name != "NVL" && !(dameng && (name == "ISNULL" || name == "IFNULL"))) return {};
+  if (call.operands.size() != (choose ? 3u : 2u)) return {};
+  bool typed = false;
+  for (std::size_t i = 0; i < call.operands.size(); ++i) {
+    const auto id = call.operands[i];
+    if (q.expressions.at(id).kind == ExprKind::Null) continue;
+    const auto value = exactSignedIntegerLiteral(q, id, false);
+    if (!value || *value < -2147483647 || *value > 2147483647) return {};
+    if (i || !choose) typed = true;
+  }
+  // SQL Server supplies INT even for ISNULL(NULL, NULL).
+  if (!typed && !tsql) return {};
+  const bool firstNull = q.expressions.at(call.operands.front()).kind == ExprKind::Null;
+  if (choose) return call.operands[firstNull ? 2 : 1];
+  return call.operands[firstNull ? 1 : 0];
+}
+
 namespace {
 int hexDigit(char ch) {
   if (ch >= '0' && ch <= '9') return ch - '0';
@@ -327,15 +556,15 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
     map.delimiter = text.substr(0, opening);
     if (text.size() < opening + closing || text.substr(text.size() - closing) != map.delimiter)
       return {};
-  } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
-             (initial == 'q' || initial == 'Q')) {
-    opening = 3;
+  } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
+                 ? quesail::sql::detail::alternativeQuoteOffset(text, dialect == Dialect::Oracle) : 0) {
+    opening = delimiter + 1;
     closing = 2;
-    if (text.size() < opening + closing || text[1] != '\'' || text.back() != '\'' ||
-        text[text.size() - 2] != oracleAlternativeQuoteCloser(text[2])) return {};
+    if (text.size() < opening + closing || text.back() != '\'' ||
+        text[text.size() - 2] != oracleAlternativeQuoteCloser(text[delimiter])) return {};
     map.delimiter = text.substr(text.size() - closing);
   } else if ((dialect == Dialect::PostgreSQL && (initial == 'E' || initial == 'e')) ||
-             (dialect == Dialect::SQLServer && (initial == 'N' || initial == 'n'))) {
+             ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && (initial == 'N' || initial == 'n'))) {
     opening = 2;
     if (text.size() < opening + closing || text[1] != '\'') return {};
     map.quote = '\'';

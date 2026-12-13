@@ -3863,6 +3863,27 @@ private slots:
     void oracleDescriptorsCoverSidServiceTnsAndTls(){
         using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.host="db.example";p.database="FREEPDB1";p.port=1521;auto text=oracleConnectDescriptor(p);QVERIFY(text.contains("(SERVICE_NAME=FREEPDB1)"));p.oracle.addressKind=OracleAddressKind::SID;QVERIFY(oracleConnectDescriptor(p).contains("(SID=FREEPDB1)"));p.transportHost="127.0.0.1";p.transportPort=41111;QVERIFY(oracleConnectDescriptor(p).contains("(HOST=127.0.0.1)(PORT=41111)"));p.tls=true;p.ssl.verification=SslVerification::Identity;p.ssl.serverDN="CN=db.example";QVERIFY(oracleConnectDescriptor(p).contains("(SSL_SERVER_CERT_DN=\"CN=db.example\")"));p.oracle.addressKind=OracleAddressKind::TNS;p.database="owned_alias";QCOMPARE(oracleConnectDescriptor(p),QString("owned_alias"));p.ssh.enabled=true;QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));p.ssh.enabled=false;p.database="alias)(HOST=evil";QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));
     }
+    void scriptDelimitersInsideTokens(){
+        using namespace quesail::sql;
+        const auto check = [](Dialect dialect, std::string first) {
+            const auto text = first + "; SELECT 2;";
+            const auto spans = splitStatements(text, dialect);
+            QCOMPARE(spans.size(), std::size_t(2));
+            // The SQL Server execution path preserves the terminating semicolon.
+            const auto terminator = dialect == Dialect::SQLServer ? ";" : "";
+            const auto expectedFirst = first + terminator;
+            const auto expectedSecond = std::string(" SELECT 2") + terminator;
+            QCOMPARE(statementSource(text, spans[0], dialect), std::string_view(expectedFirst));
+            QCOMPARE(statementSource(text, spans[1], dialect), std::string_view(expectedSecond));
+        };
+        check(Dialect::Oracle, "SELECT NQ'[don't; split 你好]' FROM dual");
+        check(Dialect::Oracle, "SELECT nq'!a';b!' FROM dual");
+        check(Dialect::SQLServer, "SELECT [a]];b] /* one /* two; */ three; */ FROM [t;1]");
+        check(Dialect::PostgreSQL, "SELECT E'don\\'t; split', $note$; /*$note$");
+        check(Dialect::MySQL, "SELECT 1 AS `qty;left`");
+        check(Dialect::SQLite, "SELECT 'x;y' AS \"a;b\"");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, splitStatements("SELECT NQ'[a';b' FROM dual;", Dialect::Oracle));
+    }
     void scriptsRespectQuotedBodiesAndClientDelimiters(){
         using namespace quesail::sql;auto text=std::string("SELECT ';'; -- ; comment\n SELECT 2;");auto spans=splitStatements(text,Dialect::SQLite);QCOMPARE(spans.size(),std::size_t(2));QCOMPARE(text.substr(spans[1].begin,spans[1].end-spans[1].begin),std::string(" -- ; comment\n SELECT 2"));
         text="CREATE TRIGGER owned AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 2 END; SELECT 2; END; SELECT 3;";spans=splitStatements(text,Dialect::SQLite);QCOMPARE(spans.size(),std::size_t(2));QVERIFY(spans[0].compound);QVERIFY(!spans[1].compound);

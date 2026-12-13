@@ -1,0 +1,33 @@
+case composite-key-implies-label script-valid <<SQL
+CREATE TABLE bays(zone integer, slot integer, label text, PRIMARY KEY(zone,slot));
+SELECT zone, label, COUNT(*) FROM bays GROUP BY zone,slot;
+SQL
+
+case partial-key-misses-label script-error InvalidQueryShape <<SQL
+CREATE TABLE bays(zone integer, slot integer, label text, PRIMARY KEY(zone,slot));
+SELECT zone, label, COUNT(*) FROM bays GROUP BY zone;
+SQL
+
+case grouping-alias-after-string script-valid <<SQL
+CREATE TABLE parcels(code int, qty int);
+SELECT ';' AS separator, code AS k, SUM(qty) FROM parcels GROUP BY k ORDER BY k;
+SELECT code AS z, COUNT(*) FROM parcels GROUP BY z;
+SQL
+
+case derived-key-has-no-dependency semantic-error InvalidQueryShape <<SQL
+SELECT p.id, p.qty+1 FROM (SELECT 1 AS id, 2 AS qty) p GROUP BY p.id;
+SQL
+
+case grouping-has-local-subquery valid <<SQL
+SELECT p.id, (SELECT max(l.price) FROM charges l) FROM parcels p GROUP BY p.id;
+SQL
+
+case grouped-window valid <<SQL
+SELECT p.id, COUNT(*) OVER (PARTITION BY p.id) FROM parcels p GROUP BY p.id;
+SQL
+
+case unknown-after-grouping script-error UnknownColumn <<SQL
+CREATE TABLE parcels(code int, qty int);
+SELECT code AS k, SUM(qty) FROM parcels GROUP BY k;
+SELECT code AS z, COUNT(*) FROM parcels GROUP BY not_a_column;
+SQL

@@ -1,0 +1,67 @@
+case time-columns valid <<SQL
+CREATE TABLE shift_hours (start_at TIME(3) WITH TIME ZONE, end_at TIME, break_at TIME(0));
+SQL
+
+case time-cast valid <<SQL
+SELECT CAST('12:00:00' AS TIME(6)), CAST('20:13:10 +8:00' AS TIME WITH TIME ZONE);
+SQL
+
+case time-offset-bounds valid <<SQL
+SELECT TIME '00:00:00 -12:59', TIME '23:59:59.999999 +14:00', TIME '9:10:21.49';
+SQL
+
+case time-comparison valid <<SQL
+SELECT NULLIF(TIME '00:00:00', TIME '01:00:00');
+SQL
+
+case time-precision semantic-error InvalidQueryShape <<SQL
+SELECT CAST('09:01:02' AS TIME(7));
+SQL
+
+case time-column-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shift_hours (start_at TIME(9) WITH TIME ZONE);
+SQL
+
+case time-hour semantic-error InvalidQueryShape <<SQL
+SELECT TIME '24:00:00';
+SQL
+
+case time-minute semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:60:00';
+SQL
+
+case time-second semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:34:60';
+SQL
+
+case time-fraction semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:34:56.ab';
+SQL
+
+case time-offset-east semantic-error InvalidQueryShape <<SQL
+SELECT TIME '09:00:00 +14:01';
+SQL
+
+case time-offset-west semantic-error InvalidQueryShape <<SQL
+SELECT TIME '09:00:00 -13:00';
+SQL
+
+case time-offset-minute semantic-error InvalidQueryShape <<SQL
+SELECT TIME '09:00:00 +8:60';
+SQL
+
+case time-offset-incomplete semantic-error InvalidQueryShape <<SQL
+SELECT TIME '09:00:00 +8:';
+SQL
+
+case time-local syntax-error ExpectedToken <<SQL
+CREATE TABLE shift_hours (start_at TIME WITH LOCAL TIME ZONE);
+SQL
+
+case time-without syntax-error ExpectedToken <<SQL
+CREATE TABLE shift_hours (start_at TIME WITHOUT TIME ZONE);
+SQL
+
+case time-zone-prefix syntax-error ExpectedToken <<SQL
+SELECT TIME WITH TIME ZONE '12:00:00 +8:00';
+SQL

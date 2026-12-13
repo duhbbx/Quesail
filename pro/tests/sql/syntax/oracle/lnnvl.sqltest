@@ -1,0 +1,105 @@
+catalog pay <<DDL
+CREATE TABLE invoices (id NUMBER, fee NUMBER, state VARCHAR2(10));
+CREATE TABLE receipts (invoice_id NUMBER, paid NUMBER);
+DDL
+
+case null-aware-filter valid version=19 catalog=pay <<SQL
+SELECT i.id FROM invoices i WHERE LNNVL(i.fee < 10);
+SQL
+
+case decimal-comparison valid catalog=pay <<SQL
+SELECT i.id FROM invoices i WHERE LNNVL(i.fee < 0.25);
+SQL
+
+case update-condition valid catalog=pay <<SQL
+UPDATE invoices SET state = 'review' WHERE LNNVL(fee >= 0.01);
+SQL
+
+case searched-case valid catalog=pay <<SQL
+SELECT CASE WHEN LNNVL(fee = 0) THEN 'charge' ELSE 'free' END FROM invoices;
+SQL
+
+case join-predicate valid catalog=pay <<SQL
+SELECT i.id FROM invoices i LEFT JOIN receipts r ON r.invoice_id = i.id AND LNNVL(r.paid < i.fee);
+SQL
+
+case condition-on-aggregate valid catalog=pay <<SQL
+SELECT state, SUM(fee) FROM invoices GROUP BY state HAVING LNNVL(SUM(fee) > 0);
+SQL
+
+case null-comparison valid <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(NULL = 1) AND NOT LNNVL(NULL IS NULL);
+SQL
+
+case membership valid catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(fee NOT IN (0,1,NULL));
+SQL
+
+case nested-case-scope valid catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(CASE WHEN id > 0 AND fee > 0 THEN fee END = 5);
+SQL
+
+case nested-query-scope valid catalog=pay <<SQL
+SELECT i.id FROM invoices i WHERE LNNVL(EXISTS
+  (SELECT 1 FROM receipts r WHERE r.invoice_id = i.id AND r.paid > 0));
+SQL
+
+case outer-and-or valid catalog=pay <<SQL
+SELECT id FROM invoices WHERE (LNNVL(fee = 1) OR id = 2) AND LNNVL(state LIKE 'a%');
+SQL
+
+case quoted-routine valid <<SQL
+SELECT "LNNVL"(1, 2), app.lnnvl(1, 2) FROM SYS.DUAL;
+SQL
+
+case missing-condition semantic-error RoutineArgumentCount <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL();
+SQL
+
+case too-many-conditions semantic-error RoutineArgumentCount <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(1=2, 3=4);
+SQL
+
+case scalar-condition semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(fee);
+SQL
+
+case bare-null semantic-error InvalidQueryShape <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(NULL);
+SQL
+
+case missing-name semantic-error UnknownColumn catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(unknown_fee < 4);
+SQL
+
+case disallow-and semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(fee > 0 AND id < 5);
+SQL
+
+case disallow-or semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL((fee > 0 OR id < 5));
+SQL
+
+case disallow-negated-compound semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(NOT (fee > 0 AND id < 5));
+SQL
+
+case disallow-between semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(fee BETWEEN 0 AND 10);
+SQL
+
+case disallow-not-between semantic-error InvalidQueryShape catalog=pay <<SQL
+SELECT id FROM invoices WHERE LNNVL(fee NOT BETWEEN 2 AND 7);
+SQL
+
+case disallow-distinct syntax-error ExpectedToken <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(DISTINCT 2 = 3);
+SQL
+
+case disallow-all syntax-error ExpectedToken <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(ALL 1 = 2);
+SQL
+
+case incomplete-predicate syntax-error ExpectedToken <<SQL
+SELECT 1 FROM SYS.DUAL WHERE LNNVL(1 = );
+SQL

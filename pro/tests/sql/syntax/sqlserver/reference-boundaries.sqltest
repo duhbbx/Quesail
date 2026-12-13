@@ -1,0 +1,39 @@
+case condition-needs-operand syntax-error ExpectedToken <<SQL
+SELECT p.code FROM parcels p WHERE p.units = AND p.code IS NOT NULL;
+SQL
+
+case missing-last-operand syntax-error ExpectedToken <<SQL
+SELECT * FROM parcels p WHERE p.units >=
+SQL
+
+case unclosed-text syntax-error LexicalError <<SQL
+SELECT code FROM parcels WHERE label = 'unfinished
+SQL
+
+case sibling-subquery-alias semantic-error UnknownColumn <<SQL
+SELECT (SELECT z.code FROM zones z), (SELECT z.code FROM depots d) FROM parcels p;
+SQL
+
+case inner-reference-to-parent valid <<SQL
+SELECT p.code FROM parcels p WHERE EXISTS (SELECT 1 FROM parcels_log l WHERE l.ref_id = p.id);
+SQL
+
+case unknown-qualifier semantic-error UnknownColumn <<SQL
+SELECT ghost.code FROM parcels p;
+SQL
+
+case alias-hides-base semantic-error UnknownColumn <<SQL
+SELECT parcels.code FROM parcels p;
+SQL
+
+case derived-table-hides-source semantic-error UnknownColumn <<SQL
+SELECT p.code FROM (SELECT p.code FROM parcels p) q;
+SQL
+
+case same-alias-different-level valid <<SQL
+SELECT p.code FROM parcels p WHERE p.id IN (SELECT p.ref_id FROM parcel_log p);
+SQL
+
+case quoted-punctuation valid <<SQL
+SELECT 'a;/*not a comment*/' FROM parcels p /* WHERE ; */ WHERE p.units > 1;
+SQL

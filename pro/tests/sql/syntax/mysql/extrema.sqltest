@@ -1,0 +1,59 @@
+catalog measures <<DDL
+CREATE TABLE measures (low_bound INT, high_bound INT, amount INT);
+DDL
+
+case extrema-null valid <<SQL
+SELECT GREATEST(1,2,NULL), LEAST(NULL,NULL);
+SQL
+
+case extrema-nested valid <<SQL
+SELECT LEAST(100, GREATEST(-10, 1, 0)), GREATEST(1.20,3,4.7);
+SQL
+
+case extrema-text valid <<SQL
+SELECT LEAST('green', 'blue'), GREATEST('A','Z');
+SQL
+
+case extrema-clamp valid catalog=measures <<SQL
+SELECT LEAST(m.high_bound,GREATEST(m.low_bound,m.amount)) FROM measures m;
+SQL
+
+case extrema-predicate valid catalog=measures <<SQL
+SELECT amount FROM measures WHERE GREATEST(low_bound,amount) < high_bound;
+SQL
+
+case extrema-missing semantic-error UnknownColumn catalog=measures <<SQL
+SELECT GREATEST(NULL,bad_col) FROM measures;
+SQL
+
+case extrema-missing-argument syntax-error ExpectedToken <<SQL
+SELECT LEAST(1,);
+SQL
+
+case extrema-empty semantic-error RoutineArgumentCount <<SQL
+SELECT GREATEST();
+SQL
+
+case extrema-star syntax-error <<SQL
+SELECT LEAST(*);
+SQL
+
+case extrema-distinct syntax-error <<SQL
+SELECT GREATEST(DISTINCT 5,10);
+SQL
+
+case extrema-row semantic-error InvalidQueryShape <<SQL
+SELECT LEAST((1,2),3);
+SQL
+
+case extrema-one semantic-error RoutineArgumentCount <<SQL
+SELECT GREATEST(1);
+SQL
+
+case extrema-boolean valid <<SQL
+SELECT LEAST(1>2,2<3);
+SQL
+
+case extrema-qualified valid <<SQL
+SELECT app.greatest(1);
+SQL

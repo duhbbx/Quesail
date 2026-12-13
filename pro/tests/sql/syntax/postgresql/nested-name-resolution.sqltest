@@ -1,0 +1,38 @@
+case concurrent-index valid <<SQL
+DROP INDEX CONCURRENTLY IF EXISTS ledger.idx_entry_flag;
+SQL
+
+case return-projection valid <<SQL
+DELETE FROM parcel_log WHERE retries > 4 RETURNING ref_id, retries;
+SQL
+
+case hidden-parent semantic-error UnknownColumn <<SQL
+SELECT p.id FROM parcels p CROSS JOIN (SELECT p.id) q;
+SQL
+
+case visible-parent valid <<SQL
+SELECT p.id FROM parcels p CROSS JOIN LATERAL (SELECT p.id) q;
+SQL
+
+case cte-with-local-alias valid <<SQL
+WITH inner_set AS (SELECT i.id FROM items i) SELECT x.id FROM inner_set x;
+SQL
+
+case cte-leaked-alias semantic-error UnknownColumn <<SQL
+WITH inner_set AS (SELECT x.id FROM items i) SELECT x.id FROM inner_set x;
+SQL
+
+case nested-remarks valid <<SQL
+SELECT /* outer /* SELECT invalid; */ next */ 'ok';
+SQL
+
+case dollar-quoted valid <<SQL
+SELECT $body$don''t; -- comment $body$ AS fragment;
+SQL
+
+case routine-interior routine-valid <<SQL
+CREATE FUNCTION normalize_units(units integer) RETURNS integer LANGUAGE sql STRICT AS $b$
+  -- A semicolon ; inside a comment must not end this body.
+  SELECT COALESCE(units, 1);
+$b$;
+SQL

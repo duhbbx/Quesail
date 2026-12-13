@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/extremum.hpp"
 #include "db2i.hpp"
 #include "vitess_vschema.hpp"
 #include "vitess_inspection.hpp"
@@ -886,6 +887,7 @@ public:
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "Oracle FOR UPDATE cannot be combined with OFFSET or FETCH in the 19c baseline");
     m.sqlServerValueConstructor = s.sqlServerValueConstructor;
+    m.sqlServerQueryHints = s.sqlServerQueryHints;
     m.routine = qualified(c, s.routine);
     m.sourceFile = c.source.name();
     m.origin = s.range;
@@ -1545,7 +1547,7 @@ public:
             }
           }
       }
-      if (c.dialect == Dialect::SQLServer && e.kind == ExprKind::String) {
+      if ((c.dialect == Dialect::SQLServer || c.dialect == Dialect::Oracle) && e.kind == ExprKind::String) {
         const auto raw = c.source.slice(e.range);
         out.unicodeString =
             !raw.empty() && (raw.front() == 'N' || raw.front() == 'n');
@@ -11226,8 +11228,12 @@ private:
     const bool qualified = e.name.size() > 1, star = e.kind == ExprKind::Star;
     const auto versionColumn = c.dialect == Dialect::Oracle && !star
         ? oracleVersionColumnType(e.name.back()) : std::optional<SqlType>{};
+    const bool oracleImplicit = c.dialect == Dialect::Oracle && !star && !local &&
+        (e.nameQuoted.empty() || !e.nameQuoted.back()) &&
+        (m.kind == StatementKind::Select || m.kind == StatementKind::Update || m.kind == StatementKind::Delete);
     const bool returningRowid = returningColumn && e.name.back() == "ROWID";
-    const std::vector<std::string> prefix = (versionColumn || returningRowid) && qualified
+    const bool rowLocator = returningRowid || (oracleImplicit && e.name.back() == "ROWID");
+    const std::vector<std::string> prefix = (versionColumn || rowLocator) && qualified
         ? std::vector<std::string>(e.name.begin(), e.name.end() - 1) : std::vector<std::string>{};
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
       if (c.dialect == Dialect::GoogleSql && e.name.size() <= 2) {
@@ -11278,7 +11284,14 @@ private:
       }
       if (qualified && !found.qualifier)
         continue;
-      if (returningRowid && found.bindings.empty()) {
+      // ROWID belongs to a row source. ROWNUM belongs to the query block.
+      // Never manufacture either column in the catalog or expand it in SELECT *.
+      if (oracleImplicit && !qualified && e.name.back() == "ROWNUM" && found.bindings.empty()) {
+        e.value = "ORACLE_ROWNUM";
+        e.type = ValueType::Integer;
+        return;
+      }
+      if (rowLocator && found.bindings.empty()) {
         std::size_t sources = 0;
         for (const auto i : it->visible) {
           const auto &table = it->query->tables[i];
@@ -11286,11 +11299,11 @@ private:
               (!qualified || matchesTable(*it->query, i, prefix))) ++sources;
         }
         if (sources == 1) {
-          e.value = "ORACLE_RETURNING_ROWID";
+          e.value = returningRowid ? "ORACLE_RETURNING_ROWID" : "ORACLE_ROWID";
           return;
         }
         if (sources > 1) {
-          c.report(DiagnosticCode::AmbiguousColumn, e.origin, "ROWID in RETURNING names more than one relation");
+          c.report(DiagnosticCode::AmbiguousColumn, e.origin, "ROWID names more than one relation");
           return;
         }
       }
@@ -11321,7 +11334,14 @@ private:
         if (e.localRecordMember && m.context.localPolicy == LocalNamePolicy::ErrorOnConflict)
           c.report(DiagnosticCode::AmbiguousColumn, e.origin,
                    "procedural record conflicts with relation: " + e.name.front());
-        else if (e.name.size() == 2) bindRow();
+        else if (e.value == "POSTGRES_WHOLE_ROW" && qualified) {
+          const std::vector<std::string> qualifier(e.name.begin(), e.name.end() - 1);
+          for (const auto index : it->visible) {
+            if (!matchesTable(*it->query, index, qualifier)) continue;
+            e.rowBinding = RowBinding{index, it->query->id};
+            break;
+          }
+        } else if (e.name.size() == 2) bindRow();
         return;
       }
       if (versionColumn && found.bindings.empty() && !local) {
@@ -11407,7 +11427,20 @@ private:
                "field not found in procedural record: " + e.name.back());
       return;
     }
-    c.report(DiagnosticCode::UnknownColumn, e.origin,
+    // For an unresolved a.column, highlight just a (including its quotes).
+    // Do not split dotted or quoted identifiers by searching the source text.
+    auto range = e.origin;
+    if (qualified && e.name.size() == 2) {
+      auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), range.begin,
+          [](const Token &t, std::size_t offset) { return t.range.begin < offset; });
+      while (token != c.tokens.end() && token->range.end <= range.end &&
+             (token->kind == TokenKind::Comment ||
+              (token->kind == TokenKind::Symbol && token->value == "("))) ++token;
+      if (token != c.tokens.end() && token->range.end <= range.end &&
+          (token->kind == TokenKind::Identifier || token->kind == TokenKind::Word))
+        range = token->range;
+    }
+    c.report(DiagnosticCode::UnknownColumn, range,
              qualified ? "unknown or out-of-scope table qualifier"
                        : "column not found: " + e.name.back());
   }
@@ -11562,6 +11595,13 @@ private:
                             bool executedModule = false, ModelSelect *owner = nullptr,
                             bool rowSource = false,
                             std::shared_ptr<const std::vector<RoutineFormalParameter>> *macroFormals = nullptr) {
+    // An unqualified PostgreSQL keyword expression cannot be shadowed
+    // by a routine with the same name. Quoted and qualified calls can.
+    if (!procedure && call && c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None &&
+        name.size() == 1 && (call->nameQuoted.empty() || !call->nameQuoted.front())) {
+      const auto keyword = asciiUpper(name.front());
+      if (keyword == "NULLIF" || keyword == "COALESCE" || extremumName(keyword)) return ValueType::Unknown;
+    }
     const auto scalarModule = [&](const RoutineDefinition &routine) {
       return executedModule && !routine.procedure &&
           (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown);

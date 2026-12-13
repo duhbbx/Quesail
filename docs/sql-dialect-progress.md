@@ -1,8 +1,10 @@
 # SQL 方言接入进度
 
-2026-12-12 · 0.59.50 累计 14,786 条 SQL 回归用例。当前优先补 MySQL、PostgreSQL、Oracle、达梦和 SQL Server 的语法、绑定及 IR。各方言的最新验证范围见「最近完成」，桌面驱动验收见 [驱动验收记录](native-driver-validation.md)。
+2026-12-13 · 0.59.62 累计 17,269 条 SQL 回归用例。当前优先补 MySQL、PostgreSQL、Oracle、达梦和 SQL Server 的语法、绑定及 IR。各方言的最新验证范围见「最近完成」，桌面驱动验收见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
+
+接续工作优先用达梦实库核对兼容模式、非完整时间单位和月末的返回值与类型。只有能证明结果、求值和类型一致时才转换。保留混合类型、空字符串和重载运算符的反例。
 
 按表中顺序推进。每完成一项，就在此处记录已验收的范围，并写清下一段尚待处理的工作。
 
@@ -147,20 +149,20 @@
 
 ## 当前覆盖
 
-前端和兼容 profile 以 [注册表](../src/sql/compiler/frontends/registry.cpp) 为准。每组列出已有代表用例，其他回归可在 [语法用例目录](../tests/sql/syntax) 和 [编译器专项测试](../tests/sql/compiler_test.cpp) 中查找。
+前端和兼容 profile 以 [注册表](../pro/sql/compiler/frontends/registry.cpp) 为准。每组列出已有代表用例，其他回归可在 [语法用例目录](../pro/tests/sql/syntax) 和 [编译器专项测试](../pro/tests/sql/compiler_test.cpp) 中查找。
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 1,002 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值、会话切库、InnoDB 普通与 undo 表空间 |
+| MySQL | 1,240 | 日期加减、完整时间单位与小数秒精度、`GREATEST`、`LEAST`、条件函数、分支类型和排序规则、DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值、会话切库、InnoDB 普通与 undo 表空间 |
 | Dolt | 10 | MySQL 查询基线、表级 `AS OF` 的分支与时间表达式、同一查询的不同快照、CTE 引用和历史表写入诊断 |
 | GreatSQL | 3 | MySQL 模式的带引号标识符、窗口查询、UPSERT 和目录绑定 |
 | PolarDB MySQL | 4 | MySQL 基线、参数、库表目录绑定，5.7 和 8.0 的锁定语法边界 |
-| PostgreSQL | 1,229 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM`、表持久性、表空间和访问方法、传统表继承 |
+| PostgreSQL | 1,418 | 日期截断、取值、分桶及时区重载、`GREATEST`、`LEAST`、`NULLIF`、`COALESCE`、`RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM`、表持久性、表空间和访问方法、传统表继承 |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | TimescaleDB | 12 | PostgreSQL 基线、连续聚合选项、`WITH NO DATA`、按表达式、别名或列位置分组的语义校验，以及两实参 `time_bucket` 的返回类型推导 |
-| Oracle | 1,017 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组、约束时机、校验及启用状态 |
-| SQL Server | 980 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引、BULK INSERT 的选项及版本边界、分区函数和方案、表分区切换、百分比与表达式分页 |
-| SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
+| Oracle | 1,520 | 日期和数值取整重载、月份函数、间隔字面量与字段范围、日期与时区提取、`NULLIF`、`COALESCE`、`GREATEST`、`LEAST`、`LNNVL`、`DECODE`、`NVL`、`NVL2`、`MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组、约束时机、校验及启用状态 |
+| SQL Server | 1,774 | 日期偏移与结果范围、日期时间构造、月末、ISO 周截断、100 纳秒时间边界、日期单位与版本校验、日期边界计数、`GREATEST`、`LEAST`、`CHOOSE`、空值函数、条件表达式、`OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引、BULK INSERT 的选项及版本边界、分区函数和方案、表分区切换、百分比与表达式分页 |
+| SQLite | 271 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | Turso / libSQL | 4 | SQLite 基线、具名参数、`RETURNING`、向量构造、提取和距离函数的类型 |
 | Cloudflare D1 | 8 | SQLite 基线、`?` 和 `?NNN`，按 D1 接口限制诊断具名参数与 SQL 事务控制 |
 | rqlite | 3 | SQLite 基线、CTE、参数、`PRAGMA table_info` 和目录绑定 |
@@ -169,7 +171,7 @@
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
-| 达梦 DM8 | 142 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器、约束替换、列可见性和默认值策略 |
+| 达梦 DM8 | 880 | 时间戳加减、月末与周偏移、日期在前的 `DATE_PART`、日期偏移、日期单位、日期差与字段提取、13 类 `INTERVAL`、`DATE`、`DATETIME`、`TIMESTAMP`、时钟函数、`EXTRACT`、`TIME`、`TIME WITH TIME ZONE`、`NULLIF`、`COALESCE`、`GREAT`、`GREATEST`、`LEAST`、`DECODE`、`ISNULL`、`IFNULL`、`NVL`、`IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器、约束替换、列可见性和默认值策略 |
 | Trino | 226 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句、ROW 命名成员、位置下标、星号展开与输出列别名 |
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
@@ -256,7 +258,7 @@
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 57 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异、ROW 命名成员、位置下标和星号展开 |
-| H2 Regular | 130 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Regular | 137 | 空值安全比较和真假测试、查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | H2 PostgreSQL 模式 | 37 | 模式切换、兼容类型、EXTRACT、数值推导、分组序号与有限的 upsert、UPDATE FROM |
@@ -290,7 +292,7 @@
 2. 涉及 AST、IR、补全或格式化时，补对应的 C++ 回归。需要验证同方言生成时，检查重新解析后的类型、作用域和关键属性；跨方言转换则记录等价条件与拒绝条件。
 3. 跑下面的回归，再更新表中用例数和「下次从这里开始」。有真库结果时记录数据库版本及验证范围；只有本地测试时，实库验收仍保留为待做。
 
-当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
+当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../pro/tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
 
 ```sh
 cmake -S . -B build/compiler -DQUESAIL_COMPILER_ONLY=ON -DQUESAIL_BUILD_TESTS=ON
@@ -301,6 +303,49 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-13 · 0.59.62 累计新增 2,359 条语法用例。本轮新增达梦 244 条。按照[达梦日期函数手册](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)接入 `TIMESTAMPADD`、`TIMESTAMPDIFF`、`ADD_MONTHS`、`ADD_DAYS`、`ADD_WEEKS`，覆盖单位绑定、返回类型、格式化回写、跨周与跨季度边界、负毫秒差、闰月月末以及 PostgreSQL 转换。对依赖兼容模式或无法确定舍入规则的表达式保留转换诊断，达梦源端待实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增达梦 60 条。按[达梦日期函数手册](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)接入 `DATE_PART(date, 'year')`，首参保留列绑定，第二个参数按带引号的日期单位补全和回写。保留已有的单位在前写法。支持部分 `DATEADD` 和日期字段提取的常量判断与转换，跳过月末歧义、时间跨日、历法切换、时区和动态偏移。在隔离 PostgreSQL 15.17 上对照独立日期运算，166 组日期的 5,596 个结果和类型一致，达梦源端仍待实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 SQL Server 209 条。参照 [DATEADD](https://learn.microsoft.com/en-us/sql/t-sql/functions/dateadd-transact-sql?view=sql-server-ver17) 和 [datetime](https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql?view=sql-server-ver17)，区分整数偏移越界、结果超出日期类型范围、字符串精度和时区错误。MySQL 和 SQL Server 共享有界的公历日期加减，分别校验日期范围。大偏移直接转换须明确源版本至少为 SQL Server 2025。对照 Python 公历与整数运算，在隔离 PostgreSQL 15.17 上实测 254 组日期的 7,492 个结果与类型，尚未在 SQL Server 实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 SQL Server 232 条。按 [DATEFROMPARTS](https://learn.microsoft.com/en-us/sql/t-sql/functions/datefromparts-transact-sql?view=sql-server-ver17)、[EOMONTH](https://learn.microsoft.com/en-us/sql/t-sql/functions/eomonth-transact-sql?view=sql-server-ver17)、[DATETRUNC](https://learn.microsoft.com/en-us/sql/t-sql/functions/datetrunc-transact-sql?view=sql-server-ver17) 和 [DATEDIFF_BIG](https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-big-transact-sql?view=sql-server-ver17) 补充构造、截断、边界计数和类型检查。时间差按各端点跨过的边界计算，保留 100 纳秒精度并检查整数溢出。会话周首日、动态参数、原始时区偏移及无法保留的时间精度不做常量转换。以 Python 日历和整数时间差为独立参照，隔离 PostgreSQL 15.17 单用户实例核对 254 组日期，共 13,864 个转换结果与类型一致。尚未在 SQL Server 源端实例验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 Oracle 238 条。按 [Oracle 19c 日期格式](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ROUND-and-TRUNC-Date-Functions.html)、[数值舍入](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ROUND-number.html)和[日期向下取整](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/floor-datetime.html)区分日期、数值重载和 23 起的版本门槛。检查月份函数签名，对 NLS_CALENDAR、NLS_TERRITORY 相关语义保留服务器判断。常量验证使用独立日期与十进制计算，对照隔离 PostgreSQL 15.17 单用户实例执行转换结果，160 组日期和 858 组数值共 7,912 个结果及类型一致。尚未在 Oracle 源端实例验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 PostgreSQL 109 条。按 [日期与时间函数](https://www.postgresql.org/docs/current/functions-datetime.html)补充 `date_trunc`、`date_part` 和 `date_bin` 的重载、字段提示、严格 NULL 求值、时区与索引检查。字段参数仍可绑定列。隔离 PostgreSQL 15.17 单用户实例对照 106 条，接受或拒绝的结果全部一致，另有两条旧版门槛和一条同名用户函数仅做本地测试。优化与 SQL Server 转换共用 ISO 日期常量验证，转换仅处理直接投影的年、季度、月、日、年内日及两种星期编号，通过 300 个日期对照 PostgreSQL 实际返回值与转换后 FLOAT 常量，2,100 项全部一致。目标 SQL 已重新解析校验，未在 SQL Server 实例执行。
+
+- 2026-12-13 · 0.59.62 本轮新增 MySQL 171 条。按照 [MySQL 8.4 日期函数](https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html)与[词法表](https://github.com/mysql/mysql-server/blob/8.4/sql/lex.h)校验九种单一单位和八种 `SQL_TSI_` 别名。MySQL、SQL Server、达梦复用单位解析与补全入口，按方言和参数个数决定首参数是否绑定字段。校验日期和时钟范围，为 SQL 模式相关日期保留服务器判断。优化区分 `TIMESTAMPDIFF` 的完整单位和 `DATEDIFF` 的日历差，覆盖跨年、月末、闰日、负数和微秒。仅将能确定结果的直接投影转换为 PostgreSQL 的 BIGINT 或 DATE。用独立日历计算对照隔离 PostgreSQL 15 单用户实例，250 对日期共 3,750 项结果和类型全部符合预期。尚未运行 MySQL 源端实库对照。
+
+- 2026-12-13 · 0.59.62 本轮新增 SQL Server 244 条。日期单位复用 `DatePart` 节点，和同名字段分别绑定。按[日期加法](https://learn.microsoft.com/en-us/sql/t-sql/functions/dateadd-transact-sql?view=sql-server-ver17)、[大整数日期差](https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-big-transact-sql?view=sql-server-ver17)及[日期截断](https://learn.microsoft.com/en-us/sql/t-sql/functions/datetrunc-transact-sql?view=sql-server-ver17)校验函数版本、时间精度与偏移字面量范围。优化和跨方言转换仅对无歧义的八位日期计算年、季度、月、日边界及日期分量，保留 NULL、会话相关周数和未知表达式。仅转换直接投影到 PostgreSQL 的已证实整数结果。隔离 PostgreSQL 15 单用户实例核对 184 对日期共 2,392 项结果和类型，全部符合独立日期计算。SQL Server 源端仍需实库核验。
+
+- 2026-12-13 · 0.59.62 本轮新增达梦 138 条。参照[达梦日期函数](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)的表 8.3.1，覆盖 `DATEADD`、`DATEDIFF`、`BIGDATEDIFF`、`DATEPART` 和 `DATE_PART`。单位在 AST 和 IR 中使用独立节点，双参数日期差保留首参列绑定。常量化简限于明确的公历 DATE，跳过周规则、隐式日期字符串和时区。仅直接投影的两个 DATE 字面量按天求差时转换成 PostgreSQL 日期减法，并区分双参数与三参数的方向。在隔离的 PostgreSQL 15 单用户实例中，以 262 对日期、5 种写法和 3 种 DateStyle 做了 3,930 次独立日期差对照，结果全部一致。达梦源端行为仍待实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 Oracle 112 条。依据 [Oracle 间隔字面量](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Literals.html)、[列类型](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html)和 [EXTRACT](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/EXTRACT-datetime.html) 检查前导精度、从属字段、年月和日秒类型。保留原文及最多九位小数秒，遇到舍入交由服务端处理。81 组日秒常量比较按独立纳秒值对照。原生 Oracle 和达梦共用字段解析，按各自方言处理缩写与精度。针对直接投影到 [PostgreSQL](https://www.postgresql.org/docs/current/datatype-datetime.html) 的间隔常量，用 1,556 个 Oracle 样本和 788 个达梦样本覆盖正负号和四种 IntervalStyle，在独立的 PostgreSQL 15 单用户实例上对照二进制值，18,752 次对照均通过。Oracle、达梦源端仍待实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增达梦 96 条。按[达梦时间间隔类型](https://eco.dameng.com/document/dm/zh-cn/pm/dm_sql-introduction.html)补齐 13 类间隔的列定义、CAST、字面量、提示和原方言回写。区分列和字面量的默认前导精度，检查从属字段范围。只化简同范围且无需舍入的常量比较。直接投影转换到 [PostgreSQL 间隔](https://www.postgresql.org/docs/current/datatype-datetime.html) 时逐字段保留符号，拒绝月数溢出及有损精度。用隔离的 PostgreSQL 15 单用户实例验证 20 个边界样本和 768 个固定种子随机样本，各取正负值和四种 IntervalStyle，6,304 次二进制值对照均通过。达梦服务端仍待验证。
+
+- 2026-12-13 · 0.59.62 本轮新增达梦 95 条、Oracle 5 条。参照[达梦日期时间类型](https://eco.dameng.com/document/dm/zh-cn/pm/dm_sql-introduction.html)，统一 `DATETIME` 与 `TIMESTAMP` 的语义类型，区分日期、时间、带时区和本地时区，验证建表、加列、后续查询、格式化和原方言回写。[时钟函数与 EXTRACT](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)区分时钟精度与时区，`WEEK` 候选提示需要 `COMPATIBLE_MODE=4`。常量比较和 PostgreSQL 投影转换只采用规范格式、无时区、最多 6 位小数秒的值，日期从 1582-10-15 起。服务器兼容模式和高精度系统函数的实际行为仍需实库验证。
+
+- 2026-12-13 · 0.59.62 本轮新增 Oracle 47 条、达梦 55 条。按 [Oracle NULLIF](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/NULLIF.html) 和 [COALESCE](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/COALESCE.html) 检查参数个数、首参 NULL 限制与数值优先级，区分用于推断类型的分支与实际求值的分支。[达梦条件函数](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)覆盖时间值回退。[达梦时间类型](https://eco.dameng.com/document/dm/zh-cn/pm/dm_sql-introduction.html)覆盖 0 到 6 位小数秒、偏移范围、目录类型和原方言回写。两种方言的常量化简限定在可证明的整数和 NULL，向 PostgreSQL 转换时拒绝未知类型、未映射时区和可能改变求值结果的表达式。
+
+- 2026-12-13 · 0.59.62 本轮新增 Oracle 37 条、达梦 33 条。[Oracle GREATEST](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/GREATEST.html) 与 [LEAST](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/LEAST.html) 按首参数和数值优先级推断返回类型，依据[隐式转换矩阵](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Type-Comparison-Rules.html)标出日期与数值混用的参数。[达梦极值函数](https://eco.dameng.com/document/dm/zh-cn/pm/function.html)新增二元 `GREAT`，保留模式未知时的 NULL 和空串限制。五个方言可化简带符号整数常量的极值比较。Oracle 的整数字面量极值转 PostgreSQL 时保留 NUMBER 域，达梦仅转换非空整数常量。本地解释器核对 Oracle 48 组和达梦 27 组目标结果，未连接实库。
+
+- 2026-12-13 · 本轮极值函数新增 55 条。[MySQL](https://dev.mysql.com/doc/refman/8.4/en/comparison-operators.html) 要求至少两个参数，任一 NULL 使结果为 NULL。[SQL Server 2022](https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-greatest-transact-sql) 检查 1 至 254 个参数、版本和 XML 类型。[PostgreSQL](https://www.postgresql.org/docs/current/functions-conditional.html) 与 SQL Server 忽略 NULL。PostgreSQL 区分同名例程，校验数组、记录和 JSON 的比较边界。优化器仅在绑定一致且内置运算符可确认时处理重复列极值的空值判断。跨方言转换限制在可证明的整数域，本地解释器核对 MySQL 和 SQL Server 转 PostgreSQL 共 126 组结果。尚未实库对照。
+
+- 2026-12-13 · SQL Server 新增 33 条 [CHOOSE](https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-choose-transact-sql) 用例，覆盖 2012 版本边界、限定名、目录绑定、下标和候选项的标量检查。IR 按[类型优先级](https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql)推导候选结果，排除下标。按[数值转换规则](https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql)用十进制数字截去下标小数部分，避免浮点舍入。优化器核验全部整数或 NULL 字面量后再判断分支。转 PostgreSQL 时保留从 1 开始的序号及越界 NULL，仅接受可证明的下标与整数结果。本地解释器校验 13 种下标、7 种候选空值组合，共 91 组，尚未实库对照。
+
+- 2026-12-13 · 本轮新增 25 条 [Oracle LNNVL](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/LNNVL.html) 用例。检查单个条件参数、聚合修饰符、复合条件和作用域，允许参数中的子查询和标量 CASE 拥有自己的条件。IR 保留原调用，结果为非空布尔值。可证明精确的数值比较、IN 列表和空值判断转 PostgreSQL 时用 `IS NOT TRUE`，让输入 UNKNOWN 与 FALSE 一样命中。对未绑定列、浮点数、隐式字符转换及不明确的精度保留拒绝路径。用目标方言本地解释器验证 19 组结果，另测两种方言的常量过滤和自定义运算符保护，尚未实库对照。
+
+- 2026-12-13 · Oracle 与达梦各增加 12 条 `DECODE` 回归，校验标量参数、同名函数隔离、首个命中和隐式默认值。依据 [Oracle DECODE](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/DECODE.html) 检查 255 个参数边界、NULL 匹配与首个结果类型，依据[达梦函数说明](https://eco.dameng.com/document/dm/zh-cn/pm/function)保留达梦自身的结果类型推导。仅对可证明的整数字面量及 NULL 化简空值判断，转 PostgreSQL 时要求首个结果为整数，并排除达梦比较端含 NULL 的情况。用本地解释器核对 128 组 Oracle 和 54 组达梦转换结果，尚未对照实库。
+
+- 2026-12-13 · PostgreSQL 增加 30 条条件表达式回归，按[条件表达式](https://www.postgresql.org/docs/current/functions-conditional.html)和[运算符解析](https://www.postgresql.org/docs/current/typeconv-oper.html)区分关键字、同名例程及相等运算符的参数类型。验证整行别名、NULL、数值提升、相等运算符遮蔽及过滤条件化简，另用 72 组参数组合验证整型边界、小数精度与重复执行。向 MySQL 转换时检查[重复求值风险](https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html)。
+- 2026-12-13 · MySQL 增加 18 条条件分支回归，依据 [MySQL 控制流函数](https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html) 补充分支数值提升、字符宽度、排序规则冲突和标量校验。转 PostgreSQL 时核对各分支的小数位数。优化器验证 30 位小数条件，本地解释器在支持的 27 位小数范围内校验 245 组分支组合的转换结果。
+- 2026-12-13 · SQL Server 增加 14 条空值函数回归，区分无类型 NULL 与显式类型，拒绝将行值和条件用作标量，并限制可能改变结果宽度的转换。参照 [ISNULL](https://learn.microsoft.com/en-us/sql/t-sql/functions/isnull-transact-sql?view=sql-server-ver17)、[COALESCE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/coalesce-transact-sql?view=sql-server-ver17) 和 [IIF](https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-iif-transact-sql?view=sql-server-ver17) 区分首参数类型和多分支类型。
+- 2026-12-13 · Oracle 和达梦的空值函数复用整数字面量判定，转换与优化均排除未绑定的列、字符串转换和可能有副作用的分支。依据 [Oracle NVL](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/NVL.html)、[Oracle NVL2](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/NVL2.html) 校验条件和结果参数。参考[达梦空值函数](https://eco.dameng.com/document/dm/zh-cn/pm/function)及[兼容模式说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-databse.html)，未确定兼容模式时避免推断空串等于 NULL。
+- 2026-12-13 · 0.59.62 MySQL 系列条件函数区分条件与分支类型，支持整数和 NULL 的保守转换，使用 PostgreSQL 本地解释器验证转换结果与短路行为。H2 空值安全比较、布尔 UNKNOWN 和 SQL Server 条件表达式接入解析与 IR。空值安全比较接入转换和过滤条件推断。H2 2.3.232 已在内存库核对布尔空值和列名区别，其余数据库仍需真机验证。详见 [版本说明](release-0.59.62.md)。
+- 2026-12-13 · 0.59.62 新增 122 条方言回归，覆盖分组与名称绑定、作用域、表注释、SQL Server 查询提示及 Oracle 伪列等。详见 [版本说明](release-0.59.62.md)。
 
 - 2026-12-12 · 0.59.50 新增 23 条回归，正式套件 14,786 条全部通过。PostgreSQL `CREATE TABLE ... INHERITS` 支持多父表、继承列的类型与顺序、补全、SQL 导航和同方言生成。脚本上下文跟踪父子表重命名、限制删除及事务回滚，父表结构变更时会使子表的旧列信息失效。已与 PostgreSQL 15.17 实库对照。下一步补 `ALTER TABLE ... INHERIT / NO INHERIT`、继承默认值和 CHECK 约束的合并。 [PostgreSQL CREATE TABLE](https://www.postgresql.org/docs/19/sql-createtable.html) [PostgreSQL 表继承](https://www.postgresql.org/docs/19/ddl-inherit.html)
 

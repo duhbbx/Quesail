@@ -4842,13 +4842,21 @@ class HepPlanner {
       auto reduced = n;
       reduced.predicates.clear();
       for(auto ref:n.predicates) {
-        c.stop();const auto &e=modelExpression(plan,ref);
-        if(e.kind!=compiler::ExprKind::IsNull || e.operands.size()!=1 ||
-           (e.value!="IS NULL" && e.value!="IS NOT NULL")) {pureNullTests=false;reduced.predicates.push_back(ref);continue;}
-        const ExpressionRef value{ref.query,e.operands[0]};
+        c.stop();
+        const auto test = scalarNullTest(plan, ref);
+        if (!test) {pureNullTests=false;reduced.predicates.push_back(ref);continue;}
+        const auto value = test->argument;
         const auto identity=columnIdentity(value);const auto col=resolveColumn(plan,value);
         if(!identity || !col || (plan.program.sourceDialect!=compiler::Dialect::SQLite && !scalarType(value))) {pureNullTests=false;reduced.predicates.push_back(ref);continue;}
-        const bool testsNull = e.value == "IS NULL";
+        const bool testsNull = test->testsNull;
+        if (test->alwaysNull) {
+          if (testsNull) continue;
+          // Retain the predicate unless the whole filtered scan can be
+          // skipped, including its row policies and every other conjunct.
+          contradictory = true;
+          reduced.predicates.push_back(ref);
+          continue;
+        }
         if (ref.query == n.query && std::get<0>(*identity) == n.query && scalarType(value)) {
           const auto [known, inserted] = tests.try_emplace(*identity, testsNull);
           if (inserted) c.charge(sizeof(Binding) + 64);

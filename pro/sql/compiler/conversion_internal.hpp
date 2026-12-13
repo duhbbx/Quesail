@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/literal_facts.hpp"
 #include "mysql_variables.hpp"
 #include <set>
 namespace quesail::sql::compiler {
@@ -296,8 +297,6 @@ bool lowerTarget(ModelProgram &, Dialect, const ConversionOptions &,
                  std::vector<Diagnostic> &);
 bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &, Dialect,
                      Dialect, std::vector<Diagnostic> &);
-std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &,
-                                                      ExprId, bool allowString = false);
 GeneratedSql emitRoutine(const RoutineModel &, Dialect,
                          const ConversionOptions &);
 } // namespace quesail::sql::compiler

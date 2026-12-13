@@ -1,0 +1,33 @@
+case implicit-columns script-valid <<SQL
+CREATE TABLE crates(code NUMBER);
+SELECT ROWID, ROWNUM, c.code FROM crates c;
+SQL
+
+case quoted-reference script-error UnknownColumn <<SQL
+CREATE TABLE crates(code NUMBER);
+SELECT "rownum" FROM crates;
+SQL
+
+case national-transaction-name valid <<SQL
+SET TRANSACTION NAME nq'[owner's report]';
+SQL
+
+case row-locator-on-alias script-valid <<SQL
+CREATE TABLE crates(code NUMBER);
+SELECT c.ROWID FROM crates c WHERE ROWNUM < 5;
+SQL
+
+case wrong-row-locator-alias script-error UnknownColumn <<SQL
+CREATE TABLE crates(code NUMBER);
+SELECT missing.ROWID FROM crates c;
+SQL
+
+case ambiguous-row-locator script-error AmbiguousColumn <<SQL
+CREATE TABLE crates(code NUMBER);
+SELECT ROWID FROM crates a JOIN crates b ON b.code=a.code;
+SQL
+
+case quoted-real-column script-valid <<SQL
+CREATE TABLE crates("rownum" NUMBER);
+SELECT "rownum" FROM crates;
+SQL

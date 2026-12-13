@@ -1,3 +1,4 @@
+#include "sqlserver_query_hints.hpp"
 #include "vitess_inspection.hpp"
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
@@ -453,6 +454,8 @@ const char *kind(ExprKind k) {
     return "truthTest";
   case ExprKind::VitessOffset:
     return "vitessOffset";
+  case ExprKind::DatePart:
+    return "datePart";
   case ExprKind::SqlServerPartitionValue:
     return "sqlServerPartitionValue";
   case ExprKind::VitessSequenceValue:
@@ -1002,6 +1005,29 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
       write(lock.targets[j]);
     }
     out << "]}";
+  }
+  out << ']';
+}
+void queryHintsJson(std::ostream &out, const std::vector<SqlServerQueryHint> &hints) {
+  if (hints.empty()) return;
+  out << ",\"sqlServerQueryHints\":[";
+  bool comma = false;
+  for (const auto &hint : hints) {
+    if (comma) out << ',';
+    comma = true;
+    const auto *spec = sqlServerHintSpec(hint.kind);
+    out << "{\"kind\":" << json(spec ? spec->spelling : "unknown") << ",\"range\":";
+    range(out, hint.origin);
+    if (hint.argument) out << ",\"argument\":" << *hint.argument;
+    if (!hint.names.empty()) {
+      out << ",\"names\":[";
+      for (std::size_t i = 0; i < hint.names.size(); ++i) {
+        if (i) out << ',';
+        out << json(hint.names[i]);
+      }
+      out << ']';
+    }
+    out << '}';
   }
   out << ']';
 }
@@ -3893,7 +3919,10 @@ void header(std::ostream &out, const Compilation &c) {
     comma = true;
     out << "{\"code\":" << int(d.code) << ",\"range\":";
     range(out, d.range);
-    out << ",\"message\":" << json(d.message) << '}';
+    out << ",\"message\":" << json(d.message);
+    if (!d.expected.empty()) out << ",\"expected\":" << json(d.expected);
+    if (!d.found.empty()) out << ",\"found\":" << json(d.found);
+    out << '}';
   }
   out << ']';
 }
@@ -5483,6 +5512,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2LockTimeoutJson(out, s.db2SetLockTimeout);
   firebirdSessionJson(out, s.firebirdSession);
   db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
+  queryHintsJson(out, s.sqlServerQueryHints);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
   exasolSkylineJson(out, s.exasolSkyline);
@@ -6167,6 +6197,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       }
       out << ']';
     }
+    queryHintsJson(out, m.sqlServerQueryHints);
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     exasolSkylineJson(out, m.exasolSkyline);

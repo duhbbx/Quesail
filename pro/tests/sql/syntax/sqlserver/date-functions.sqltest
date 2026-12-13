@@ -1,0 +1,975 @@
+case offset-year valid <<SQL
+SELECT DATEADD(year, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-year valid <<SQL
+SELECT DATEDIFF(year, starts, finish) FROM dbo.events;
+SQL
+
+case big-year valid version=13 <<SQL
+SELECT DATEDIFF_BIG(YEAR, starts, finish) FROM dbo.events;
+SQL
+
+case offset-yy valid <<SQL
+SELECT DATEADD(yy, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-yy valid <<SQL
+SELECT DATEDIFF(yy, starts, finish) FROM dbo.events;
+SQL
+
+case big-yy valid version=13 <<SQL
+SELECT DATEDIFF_BIG(YY, starts, finish) FROM dbo.events;
+SQL
+
+case offset-yyyy valid <<SQL
+SELECT DATEADD(yyyy, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-yyyy valid <<SQL
+SELECT DATEDIFF(yyyy, starts, finish) FROM dbo.events;
+SQL
+
+case big-yyyy valid version=13 <<SQL
+SELECT DATEDIFF_BIG(YYYY, starts, finish) FROM dbo.events;
+SQL
+
+case offset-quarter valid <<SQL
+SELECT DATEADD(quarter, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-quarter valid <<SQL
+SELECT DATEDIFF(quarter, starts, finish) FROM dbo.events;
+SQL
+
+case big-quarter valid version=13 <<SQL
+SELECT DATEDIFF_BIG(QUARTER, starts, finish) FROM dbo.events;
+SQL
+
+case offset-qq valid <<SQL
+SELECT DATEADD(qq, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-qq valid <<SQL
+SELECT DATEDIFF(qq, starts, finish) FROM dbo.events;
+SQL
+
+case big-qq valid version=13 <<SQL
+SELECT DATEDIFF_BIG(QQ, starts, finish) FROM dbo.events;
+SQL
+
+case offset-q valid <<SQL
+SELECT DATEADD(q, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-q valid <<SQL
+SELECT DATEDIFF(q, starts, finish) FROM dbo.events;
+SQL
+
+case big-q valid version=13 <<SQL
+SELECT DATEDIFF_BIG(Q, starts, finish) FROM dbo.events;
+SQL
+
+case offset-month valid <<SQL
+SELECT DATEADD(month, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-month valid <<SQL
+SELECT DATEDIFF(month, starts, finish) FROM dbo.events;
+SQL
+
+case big-month valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MONTH, starts, finish) FROM dbo.events;
+SQL
+
+case offset-mm valid <<SQL
+SELECT DATEADD(mm, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-mm valid <<SQL
+SELECT DATEDIFF(mm, starts, finish) FROM dbo.events;
+SQL
+
+case big-mm valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MM, starts, finish) FROM dbo.events;
+SQL
+
+case offset-m valid <<SQL
+SELECT DATEADD(m, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-m valid <<SQL
+SELECT DATEDIFF(m, starts, finish) FROM dbo.events;
+SQL
+
+case big-m valid version=13 <<SQL
+SELECT DATEDIFF_BIG(M, starts, finish) FROM dbo.events;
+SQL
+
+case offset-dayofyear valid <<SQL
+SELECT DATEADD(dayofyear, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-dayofyear valid <<SQL
+SELECT DATEDIFF(dayofyear, starts, finish) FROM dbo.events;
+SQL
+
+case big-dayofyear valid version=13 <<SQL
+SELECT DATEDIFF_BIG(DAYOFYEAR, starts, finish) FROM dbo.events;
+SQL
+
+case offset-dy valid <<SQL
+SELECT DATEADD(dy, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-dy valid <<SQL
+SELECT DATEDIFF(dy, starts, finish) FROM dbo.events;
+SQL
+
+case big-dy valid version=13 <<SQL
+SELECT DATEDIFF_BIG(DY, starts, finish) FROM dbo.events;
+SQL
+
+case offset-y valid <<SQL
+SELECT DATEADD(y, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-y valid <<SQL
+SELECT DATEDIFF(y, starts, finish) FROM dbo.events;
+SQL
+
+case big-y valid version=13 <<SQL
+SELECT DATEDIFF_BIG(Y, starts, finish) FROM dbo.events;
+SQL
+
+case offset-day valid <<SQL
+SELECT DATEADD(day, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-day valid <<SQL
+SELECT DATEDIFF(day, starts, finish) FROM dbo.events;
+SQL
+
+case big-day valid version=13 <<SQL
+SELECT DATEDIFF_BIG(DAY, starts, finish) FROM dbo.events;
+SQL
+
+case offset-dd valid <<SQL
+SELECT DATEADD(dd, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-dd valid <<SQL
+SELECT DATEDIFF(dd, starts, finish) FROM dbo.events;
+SQL
+
+case big-dd valid version=13 <<SQL
+SELECT DATEDIFF_BIG(DD, starts, finish) FROM dbo.events;
+SQL
+
+case offset-d valid <<SQL
+SELECT DATEADD(d, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-d valid <<SQL
+SELECT DATEDIFF(d, starts, finish) FROM dbo.events;
+SQL
+
+case big-d valid version=13 <<SQL
+SELECT DATEDIFF_BIG(D, starts, finish) FROM dbo.events;
+SQL
+
+case offset-week valid <<SQL
+SELECT DATEADD(week, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-week valid <<SQL
+SELECT DATEDIFF(week, starts, finish) FROM dbo.events;
+SQL
+
+case big-week valid version=13 <<SQL
+SELECT DATEDIFF_BIG(WEEK, starts, finish) FROM dbo.events;
+SQL
+
+case offset-wk valid <<SQL
+SELECT DATEADD(wk, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-wk valid <<SQL
+SELECT DATEDIFF(wk, starts, finish) FROM dbo.events;
+SQL
+
+case big-wk valid version=13 <<SQL
+SELECT DATEDIFF_BIG(WK, starts, finish) FROM dbo.events;
+SQL
+
+case offset-ww valid <<SQL
+SELECT DATEADD(ww, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-ww valid <<SQL
+SELECT DATEDIFF(ww, starts, finish) FROM dbo.events;
+SQL
+
+case big-ww valid version=13 <<SQL
+SELECT DATEDIFF_BIG(WW, starts, finish) FROM dbo.events;
+SQL
+
+case offset-weekday valid <<SQL
+SELECT DATEADD(weekday, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-weekday valid <<SQL
+SELECT DATEDIFF(weekday, starts, finish) FROM dbo.events;
+SQL
+
+case offset-dw valid <<SQL
+SELECT DATEADD(dw, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-dw valid <<SQL
+SELECT DATEDIFF(dw, starts, finish) FROM dbo.events;
+SQL
+
+case offset-w valid <<SQL
+SELECT DATEADD(w, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-w valid <<SQL
+SELECT DATEDIFF(w, starts, finish) FROM dbo.events;
+SQL
+
+case offset-hour valid <<SQL
+SELECT DATEADD(hour, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-hour valid <<SQL
+SELECT DATEDIFF(hour, starts, finish) FROM dbo.events;
+SQL
+
+case big-hour valid version=13 <<SQL
+SELECT DATEDIFF_BIG(HOUR, starts, finish) FROM dbo.events;
+SQL
+
+case offset-hh valid <<SQL
+SELECT DATEADD(hh, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-hh valid <<SQL
+SELECT DATEDIFF(hh, starts, finish) FROM dbo.events;
+SQL
+
+case big-hh valid version=13 <<SQL
+SELECT DATEDIFF_BIG(HH, starts, finish) FROM dbo.events;
+SQL
+
+case offset-minute valid <<SQL
+SELECT DATEADD(minute, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-minute valid <<SQL
+SELECT DATEDIFF(minute, starts, finish) FROM dbo.events;
+SQL
+
+case big-minute valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MINUTE, starts, finish) FROM dbo.events;
+SQL
+
+case offset-mi valid <<SQL
+SELECT DATEADD(mi, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-mi valid <<SQL
+SELECT DATEDIFF(mi, starts, finish) FROM dbo.events;
+SQL
+
+case big-mi valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MI, starts, finish) FROM dbo.events;
+SQL
+
+case offset-n valid <<SQL
+SELECT DATEADD(n, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-n valid <<SQL
+SELECT DATEDIFF(n, starts, finish) FROM dbo.events;
+SQL
+
+case big-n valid version=13 <<SQL
+SELECT DATEDIFF_BIG(N, starts, finish) FROM dbo.events;
+SQL
+
+case offset-second valid <<SQL
+SELECT DATEADD(second, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-second valid <<SQL
+SELECT DATEDIFF(second, starts, finish) FROM dbo.events;
+SQL
+
+case big-second valid version=13 <<SQL
+SELECT DATEDIFF_BIG(SECOND, starts, finish) FROM dbo.events;
+SQL
+
+case offset-ss valid <<SQL
+SELECT DATEADD(ss, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-ss valid <<SQL
+SELECT DATEDIFF(ss, starts, finish) FROM dbo.events;
+SQL
+
+case big-ss valid version=13 <<SQL
+SELECT DATEDIFF_BIG(SS, starts, finish) FROM dbo.events;
+SQL
+
+case offset-s valid <<SQL
+SELECT DATEADD(s, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-s valid <<SQL
+SELECT DATEDIFF(s, starts, finish) FROM dbo.events;
+SQL
+
+case big-s valid version=13 <<SQL
+SELECT DATEDIFF_BIG(S, starts, finish) FROM dbo.events;
+SQL
+
+case offset-millisecond valid <<SQL
+SELECT DATEADD(millisecond, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-millisecond valid <<SQL
+SELECT DATEDIFF(millisecond, starts, finish) FROM dbo.events;
+SQL
+
+case big-millisecond valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MILLISECOND, starts, finish) FROM dbo.events;
+SQL
+
+case offset-ms valid <<SQL
+SELECT DATEADD(ms, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-ms valid <<SQL
+SELECT DATEDIFF(ms, starts, finish) FROM dbo.events;
+SQL
+
+case big-ms valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MS, starts, finish) FROM dbo.events;
+SQL
+
+case offset-microsecond valid <<SQL
+SELECT DATEADD(microsecond, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-microsecond valid <<SQL
+SELECT DATEDIFF(microsecond, starts, finish) FROM dbo.events;
+SQL
+
+case big-microsecond valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MICROSECOND, starts, finish) FROM dbo.events;
+SQL
+
+case offset-mcs valid <<SQL
+SELECT DATEADD(mcs, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-mcs valid <<SQL
+SELECT DATEDIFF(mcs, starts, finish) FROM dbo.events;
+SQL
+
+case big-mcs valid version=13 <<SQL
+SELECT DATEDIFF_BIG(MCS, starts, finish) FROM dbo.events;
+SQL
+
+case offset-nanosecond valid <<SQL
+SELECT DATEADD(nanosecond, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-nanosecond valid <<SQL
+SELECT DATEDIFF(nanosecond, starts, finish) FROM dbo.events;
+SQL
+
+case big-nanosecond valid version=13 <<SQL
+SELECT DATEDIFF_BIG(NANOSECOND, starts, finish) FROM dbo.events;
+SQL
+
+case offset-ns valid <<SQL
+SELECT DATEADD(ns, -3.75, CAST('20240229' AS datetime2(7)));
+SQL
+
+case boundaries-ns valid <<SQL
+SELECT DATEDIFF(ns, starts, finish) FROM dbo.events;
+SQL
+
+case big-ns valid version=13 <<SQL
+SELECT DATEDIFF_BIG(NS, starts, finish) FROM dbo.events;
+SQL
+
+case part-year valid <<SQL
+SELECT DATEPART(year, SYSDATETIMEOFFSET()), DATENAME(year, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-year valid version=16 <<SQL
+SELECT DATETRUNC(year, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-yy valid <<SQL
+SELECT DATEPART(yy, SYSDATETIMEOFFSET()), DATENAME(yy, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-yy valid version=16 <<SQL
+SELECT DATETRUNC(yy, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-yyyy valid <<SQL
+SELECT DATEPART(yyyy, SYSDATETIMEOFFSET()), DATENAME(yyyy, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-yyyy valid version=16 <<SQL
+SELECT DATETRUNC(yyyy, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-quarter valid <<SQL
+SELECT DATEPART(quarter, SYSDATETIMEOFFSET()), DATENAME(quarter, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-quarter valid version=16 <<SQL
+SELECT DATETRUNC(quarter, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-qq valid <<SQL
+SELECT DATEPART(qq, SYSDATETIMEOFFSET()), DATENAME(qq, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-qq valid version=16 <<SQL
+SELECT DATETRUNC(qq, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-q valid <<SQL
+SELECT DATEPART(q, SYSDATETIMEOFFSET()), DATENAME(q, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-q valid version=16 <<SQL
+SELECT DATETRUNC(q, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-month valid <<SQL
+SELECT DATEPART(month, SYSDATETIMEOFFSET()), DATENAME(month, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-month valid version=16 <<SQL
+SELECT DATETRUNC(month, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-mm valid <<SQL
+SELECT DATEPART(mm, SYSDATETIMEOFFSET()), DATENAME(mm, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-mm valid version=16 <<SQL
+SELECT DATETRUNC(mm, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-m valid <<SQL
+SELECT DATEPART(m, SYSDATETIMEOFFSET()), DATENAME(m, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-m valid version=16 <<SQL
+SELECT DATETRUNC(m, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-dayofyear valid <<SQL
+SELECT DATEPART(dayofyear, SYSDATETIMEOFFSET()), DATENAME(dayofyear, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-dayofyear valid version=16 <<SQL
+SELECT DATETRUNC(dayofyear, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-dy valid <<SQL
+SELECT DATEPART(dy, SYSDATETIMEOFFSET()), DATENAME(dy, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-dy valid version=16 <<SQL
+SELECT DATETRUNC(dy, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-y valid <<SQL
+SELECT DATEPART(y, SYSDATETIMEOFFSET()), DATENAME(y, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-y valid version=16 <<SQL
+SELECT DATETRUNC(y, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-day valid <<SQL
+SELECT DATEPART(day, SYSDATETIMEOFFSET()), DATENAME(day, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-day valid version=16 <<SQL
+SELECT DATETRUNC(day, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-dd valid <<SQL
+SELECT DATEPART(dd, SYSDATETIMEOFFSET()), DATENAME(dd, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-dd valid version=16 <<SQL
+SELECT DATETRUNC(dd, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-d valid <<SQL
+SELECT DATEPART(d, SYSDATETIMEOFFSET()), DATENAME(d, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-d valid version=16 <<SQL
+SELECT DATETRUNC(d, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-week valid <<SQL
+SELECT DATEPART(week, SYSDATETIMEOFFSET()), DATENAME(week, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-week valid version=16 <<SQL
+SELECT DATETRUNC(week, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-wk valid <<SQL
+SELECT DATEPART(wk, SYSDATETIMEOFFSET()), DATENAME(wk, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-wk valid version=16 <<SQL
+SELECT DATETRUNC(wk, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-ww valid <<SQL
+SELECT DATEPART(ww, SYSDATETIMEOFFSET()), DATENAME(ww, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-ww valid version=16 <<SQL
+SELECT DATETRUNC(ww, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-weekday valid <<SQL
+SELECT DATEPART(weekday, SYSDATETIMEOFFSET()), DATENAME(weekday, SYSDATETIMEOFFSET());
+SQL
+
+case part-dw valid <<SQL
+SELECT DATEPART(dw, SYSDATETIMEOFFSET()), DATENAME(dw, SYSDATETIMEOFFSET());
+SQL
+
+case part-hour valid <<SQL
+SELECT DATEPART(hour, SYSDATETIMEOFFSET()), DATENAME(hour, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-hour valid version=16 <<SQL
+SELECT DATETRUNC(hour, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-hh valid <<SQL
+SELECT DATEPART(hh, SYSDATETIMEOFFSET()), DATENAME(hh, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-hh valid version=16 <<SQL
+SELECT DATETRUNC(hh, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-minute valid <<SQL
+SELECT DATEPART(minute, SYSDATETIMEOFFSET()), DATENAME(minute, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-minute valid version=16 <<SQL
+SELECT DATETRUNC(minute, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-mi valid <<SQL
+SELECT DATEPART(mi, SYSDATETIMEOFFSET()), DATENAME(mi, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-mi valid version=16 <<SQL
+SELECT DATETRUNC(mi, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-n valid <<SQL
+SELECT DATEPART(n, SYSDATETIMEOFFSET()), DATENAME(n, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-n valid version=16 <<SQL
+SELECT DATETRUNC(n, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-second valid <<SQL
+SELECT DATEPART(second, SYSDATETIMEOFFSET()), DATENAME(second, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-second valid version=16 <<SQL
+SELECT DATETRUNC(second, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-ss valid <<SQL
+SELECT DATEPART(ss, SYSDATETIMEOFFSET()), DATENAME(ss, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-ss valid version=16 <<SQL
+SELECT DATETRUNC(ss, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-s valid <<SQL
+SELECT DATEPART(s, SYSDATETIMEOFFSET()), DATENAME(s, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-s valid version=16 <<SQL
+SELECT DATETRUNC(s, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-millisecond valid <<SQL
+SELECT DATEPART(millisecond, SYSDATETIMEOFFSET()), DATENAME(millisecond, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-millisecond valid version=16 <<SQL
+SELECT DATETRUNC(millisecond, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-ms valid <<SQL
+SELECT DATEPART(ms, SYSDATETIMEOFFSET()), DATENAME(ms, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-ms valid version=16 <<SQL
+SELECT DATETRUNC(ms, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-microsecond valid <<SQL
+SELECT DATEPART(microsecond, SYSDATETIMEOFFSET()), DATENAME(microsecond, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-microsecond valid version=16 <<SQL
+SELECT DATETRUNC(microsecond, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-mcs valid <<SQL
+SELECT DATEPART(mcs, SYSDATETIMEOFFSET()), DATENAME(mcs, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-mcs valid version=16 <<SQL
+SELECT DATETRUNC(mcs, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-nanosecond valid <<SQL
+SELECT DATEPART(nanosecond, SYSDATETIMEOFFSET()), DATENAME(nanosecond, SYSDATETIMEOFFSET());
+SQL
+
+case part-ns valid <<SQL
+SELECT DATEPART(ns, SYSDATETIMEOFFSET()), DATENAME(ns, SYSDATETIMEOFFSET());
+SQL
+
+case part-tzoffset valid <<SQL
+SELECT DATEPART(tzoffset, SYSDATETIMEOFFSET()), DATENAME(tzoffset, SYSDATETIMEOFFSET());
+SQL
+
+case part-tz valid <<SQL
+SELECT DATEPART(tz, SYSDATETIMEOFFSET()), DATENAME(tz, SYSDATETIMEOFFSET());
+SQL
+
+case part-iso_week valid <<SQL
+SELECT DATEPART(iso_week, SYSDATETIMEOFFSET()), DATENAME(iso_week, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-iso_week valid version=16 <<SQL
+SELECT DATETRUNC(iso_week, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-isowk valid <<SQL
+SELECT DATEPART(isowk, SYSDATETIMEOFFSET()), DATENAME(isowk, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-isowk valid version=16 <<SQL
+SELECT DATETRUNC(isowk, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case part-isoww valid <<SQL
+SELECT DATEPART(isoww, SYSDATETIMEOFFSET()), DATENAME(isoww, SYSDATETIMEOFFSET());
+SQL
+
+case trunc-isoww valid version=16 <<SQL
+SELECT DATETRUNC(isoww, CAST('20240229' AS datetimeoffset(7)));
+SQL
+
+case quoted syntax-error ExpectedToken <<SQL
+SELECT DATEPART('month', GETDATE());
+SQL
+
+case column-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(e.mm, e.finish) FROM events e;
+SQL
+
+case parameter-part syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(@part, started, finished) FROM dbo.events;
+SQL
+
+case nested-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART((day), GETDATE());
+SQL
+
+case bracketed syntax-error ExpectedToken <<SQL
+SELECT DATEADD([day], 3, GETDATE());
+SQL
+
+case invalid-part syntax-error ExpectedToken <<SQL
+SELECT DATEPART(fortnight, GETDATE());
+SQL
+
+case expression-part syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(mm+1, a, b) FROM events;
+SQL
+
+case dm-unit syntax-error ExpectedToken <<SQL
+SELECT DATEADD(SQL_TSI_DAY, 1, GETDATE());
+SQL
+
+case dm-us syntax-error ExpectedToken <<SQL
+SELECT DATEPART(us, SYSDATETIME());
+SQL
+
+case trunc-weekday syntax-error ExpectedToken <<SQL
+SELECT DATETRUNC(dw, GETDATE());
+SQL
+
+case trunc-tz syntax-error ExpectedToken <<SQL
+SELECT DATETRUNC(tzoffset, GETDATE());
+SQL
+
+case trunc-ns syntax-error ExpectedToken <<SQL
+SELECT DATETRUNC(ns, SYSDATETIME());
+SQL
+
+case add-iso syntax-error ExpectedToken <<SQL
+SELECT DATEADD(isowk, 1, GETDATE());
+SQL
+
+case diff-zone syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(tz, a,b) FROM events;
+SQL
+
+case diff-big-iso syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF_BIG(iso_week, a,b) FROM events;
+SQL
+
+case quantifier syntax-error ExpectedToken <<SQL
+SELECT DATEPART(DISTINCT dd, GETDATE());
+SQL
+
+case all syntax-error ExpectedToken <<SQL
+SELECT DATEPART(ALL dd, GETDATE());
+SQL
+
+case wildcard syntax-error ExpectedToken <<SQL
+SELECT DATEADD(dd, *, GETDATE());
+SQL
+
+case diff-two syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(a,b) FROM events;
+SQL
+
+case diff-extra syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF(dd, a,b,c) FROM events;
+SQL
+
+case add-empty syntax-error ExpectedToken <<SQL
+SELECT DATEADD();
+SQL
+
+case trunc-three syntax-error ExpectedToken <<SQL
+SELECT DATETRUNC(yy, 1, GETDATE());
+SQL
+
+case part-one syntax-error ExpectedToken <<SQL
+SELECT DATEPART(yyyy);
+SQL
+
+case name-extra syntax-error ExpectedToken <<SQL
+SELECT DATENAME(tz, SYSDATETIMEOFFSET(), 1);
+SQL
+
+case big-two syntax-error ExpectedToken <<SQL
+SELECT DATEDIFF_BIG(yy, GETDATE());
+SQL
+
+case old-big syntax-error UnsupportedVersion version=12 <<SQL
+SELECT DATEDIFF_BIG(dd, start_at, end_at) FROM events;
+SQL
+
+case old-trunc syntax-error UnsupportedVersion version=15 <<SQL
+SELECT DATETRUNC(mm, start_at) FROM events;
+SQL
+
+case offset-16-max valid version=16 <<SQL
+SELECT DATEADD(NANOSECOND, 2147483647, SYSDATETIME());
+SQL
+
+case offset-16-max-fraction valid version=16 <<SQL
+SELECT DATEADD(NANOSECOND, 2147483647.75, SYSDATETIME());
+SQL
+
+case offset-16-min valid version=16 <<SQL
+SELECT DATEADD(NANOSECOND, -2147483648, SYSDATETIME());
+SQL
+
+case offset-16-min-fraction valid version=16 <<SQL
+SELECT DATEADD(NANOSECOND, -2147483648.75, SYSDATETIME());
+SQL
+
+case offset-16-over semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(NANOSECOND, 2147483648, SYSDATETIME());
+SQL
+
+case offset-16-over-fraction semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(NANOSECOND, 2147483648.75, SYSDATETIME());
+SQL
+
+case offset-16-under semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(NANOSECOND, -2147483649, SYSDATETIME());
+SQL
+
+case offset-16-under-fraction semantic-error InvalidQueryShape version=16 <<SQL
+SELECT DATEADD(NANOSECOND, -2147483649.75, SYSDATETIME());
+SQL
+
+case offset-17-max valid version=17 <<SQL
+SELECT DATEADD(NANOSECOND, 9223372036854775807, SYSDATETIME());
+SQL
+
+case offset-17-max-fraction valid version=17 <<SQL
+SELECT DATEADD(NANOSECOND, 9223372036854775807.75, SYSDATETIME());
+SQL
+
+case offset-17-min valid version=17 <<SQL
+SELECT DATEADD(NANOSECOND, -9223372036854775808, SYSDATETIME());
+SQL
+
+case offset-17-min-fraction valid version=17 <<SQL
+SELECT DATEADD(NANOSECOND, -9223372036854775808.75, SYSDATETIME());
+SQL
+
+case offset-17-over semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(NANOSECOND, 9223372036854775808, SYSDATETIME());
+SQL
+
+case offset-17-over-fraction semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(NANOSECOND, 9223372036854775808.75, SYSDATETIME());
+SQL
+
+case offset-17-under semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(NANOSECOND, -9223372036854775809, SYSDATETIME());
+SQL
+
+case offset-17-under-fraction semantic-error InvalidQueryShape version=17 <<SQL
+SELECT DATEADD(NANOSECOND, -9223372036854775809.75, SYSDATETIME());
+SQL
+
+case trunc-scale semantic-error InvalidQueryShape <<SQL
+SELECT DATETRUNC(mcs, CAST(t AS datetime2(5))) FROM events;
+SQL
+
+case trunc-ms semantic-error InvalidQueryShape <<SQL
+SELECT DATETRUNC(ms, CAST(t AS time(2))) FROM events;
+SQL
+
+case trunc-ms-date semantic-error InvalidQueryShape <<SQL
+SELECT DATETRUNC(ms, CAST(t AS date)) FROM events;
+SQL
+
+case trunc-mm-time semantic-error InvalidQueryShape <<SQL
+SELECT DATETRUNC(mm, CAST(t AS time)) FROM events;
+SQL
+
+case part-time semantic-error InvalidQueryShape <<SQL
+SELECT DATEPART(year, CAST(t AS time(5))) FROM events;
+SQL
+
+case name-time semantic-error InvalidQueryShape <<SQL
+SELECT DATENAME(day, CAST(t AS time)) FROM events;
+SQL
+
+case trunc-datetime semantic-error InvalidQueryShape <<SQL
+SELECT DATETRUNC(mcs, GETDATE());
+SQL
+
+case add-date semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(ss, 1, CAST(t AS date)) FROM events;
+SQL
+
+case add-time semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(year, 1, CAST(t AS time)) FROM events;
+SQL
+
+case add-offset-type semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(year, CAST(t AS date), SYSDATETIME()) FROM events;
+SQL
+
+case add-legacy semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(ns, 1, GETDATE());
+SQL
+
+case nested valid <<SQL
+SELECT DATETRUNC(mcs, DATEADD(ns, -1, CAST(t AS datetimeoffset(6)))) FROM events;
+SQL
+
+case time-scale valid <<SQL
+SELECT DATETRUNC(ms, CAST(t AS time(3))) FROM events;
+SQL
+
+case date-implicit valid <<SQL
+SELECT DATEADD(month, DATEDIFF(month, 0, GETDATE()), 0);
+SQL
+
+case dates-mixed valid <<SQL
+SELECT DATEDIFF(day, CAST(a AS time), CAST(b AS date)) FROM events;
+SQL
+
+case null-inputs valid <<SQL
+SELECT DATEPART(dd, NULL), DATEDIFF_BIG(mcs, NULL, NULL), DATEADD(day, NULL, GETDATE());
+SQL
+
+case shadow-local valid <<SQL
+SELECT dbo.DATEPART(field, finish), [DATETRUNC](field, finish) FROM events;
+SQL
+
+case qualified valid <<SQL
+SELECT dbo.DATEDIFF(a, b), dbo.DATENAME(a) FROM events;
+SQL
+
+case same-spelling valid <<SQL
+SELECT DATEDIFF(dd, dd, y), DATEPART(y, dd) FROM events;
+SQL
+
+case all-cases valid <<SQL
+SELECT dAtEaDd(McS, 1, SYSDATETIME());
+SQL
+
+case comment valid <<SQL
+SELECT DATENAME(/*unit*/ dw, GETDATE());
+SQL
+
+case offset-predicate semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(day, a = b, GETDATE()) FROM events;
+SQL
+
+case end-predicate semantic-error InvalidQueryShape <<SQL
+SELECT DATEDIFF(dd, GETDATE(), n > 2) FROM events;
+SQL
+
+case calendar-predicate semantic-error InvalidQueryShape <<SQL
+SELECT DATEPART(month, GETDATE() IS NULL);
+SQL
+
+case small-time-offset semantic-error InvalidQueryShape <<SQL
+SELECT DATEADD(mcs, 1, CAST(t AS smalldatetime)) FROM events;
+SQL
+
+case case-offset valid <<SQL
+SELECT DATEADD(month, CASE WHEN dir < 0 THEN -1 ELSE 1 END, dt) FROM events;
+SQL
+
+case big-preserved valid version=17 <<SQL
+SELECT DATEADD(ns, CAST(n AS bigint), SYSDATETIMEOFFSET()) FROM events;
+SQL

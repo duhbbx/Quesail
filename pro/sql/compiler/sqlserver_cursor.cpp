@@ -94,6 +94,8 @@ Statement Parser::sqlServerCursor() {
     words({"SELECT", "WITH"});
     if (!queryAhead() && !at("WITH")) fail("a cursor declaration requires SELECT or WITH");
     auto source = select(false, true);
+    sqlServerQueryHints(source);
+    source.range.end = previous().range.end;
     if (source.kind != StatementKind::Select || source.target)
       fail("a cursor definition cannot use SELECT INTO", DiagnosticCode::InvalidQueryShape);
     result.source = storeQuery(std::move(source));

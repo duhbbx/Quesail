@@ -713,6 +713,10 @@ void branchUnionExtrema() {
           "UNION preaggregation crossed a type, DISTINCT, effect or row limit boundary");
   }
 }
+static bool hasPlanRule(const opt::OptimizationResult &result, const std::string &name) {
+  return std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &entry) { return entry.rule == name; });
+}
+
 void operatorNamespaceRules() {
   constexpr auto pg = sc::Dialect::PostgreSQL;
   sc::MemoryCatalog catalog;
@@ -734,35 +738,82 @@ void operatorNamespaceRules() {
     check(result.ok(), "operator fixture did not get a plan");
     return result;
   };
-  const auto rule = [](const opt::OptimizationResult &result, const std::string &name) {
-    return std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &entry) { return entry.rule == name; });
-  };
   const std::vector<sc::PgSearchPathEntry> builtins{{"pg_catalog"}, {"app_operators"}};
   const std::vector<sc::PgSearchPathEntry> overloads{{"app_operators"}, {"pg_catalog"}};
   const auto decimal = "SELECT n FROM public.observed_values WHERE CAST(n AS NUMERIC(12,0)) = 5.0";
-  check(rule(plan(decimal, builtins), "ReduceDecimals"), "built-in decimal comparison was not available for reduction");
-  check(!rule(plan(decimal, overloads), "ReduceDecimals"), "decimal reduction changed an overloadable PostgreSQL comparison");
-  for (const auto *predicate : {"1 = 1", "5.0 = 5.0", "2 BETWEEN 1 AND 3", "2 IN (1,2,3)"}) {
+  check(hasPlanRule(plan(decimal, builtins), "ReduceDecimals"), "built-in decimal comparison was not available for reduction");
+  check(!hasPlanRule(plan(decimal, overloads), "ReduceDecimals"), "decimal reduction changed an overloadable PostgreSQL comparison");
+  for (const auto *predicate : {"1 = 1", "5.0 = 5.0", "2 BETWEEN 1 AND 3", "2 IN (1,2,3)",
+                                "GREATEST(1,NULL,-3) = 1", "LEAST(-3,0) < GREATEST(NULL,2)",
+                                "(NULL = 1) IS NOT TRUE", "(1 IN (2,NULL)) IS NOT TRUE"}) {
     const auto sql = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
-    check(rule(plan(sql, builtins), "FilterRemoveTrue"), "built-in constant predicate did not fold");
+    check(hasPlanRule(plan(sql, builtins), "FilterRemoveTrue"), "built-in constant predicate did not fold");
     const auto unresolved = plan(sql, overloads);
-    check(!rule(unresolved, "FilterRemoveTrue") && !rule(unresolved, "FilterToEmpty"),
+    check(!hasPlanRule(unresolved, "FilterRemoveTrue") && !hasPlanRule(unresolved, "FilterToEmpty"),
           "constant folding assumed the built-in PostgreSQL comparison");
   }
-  check(rule(plan("SELECT 1 WHERE NULL IS NULL", overloads), "FilterRemoveTrue"),
+  check(hasPlanRule(plan("SELECT 1 WHERE NULL IS NULL", overloads), "FilterRemoveTrue"),
         "non-overloadable NULL syntax was disabled by PostgreSQL search_path");
 
   const std::string contradiction = "SELECT n AS kept FROM public.observed_values WHERE n IS NULL AND n IS NOT NULL";
   opt::PlannerOptions nullTestsOnly;
   nullTestsOnly.heuristic.rules = {opt::HepRule::FilterNullability};
+  for (const auto &predicate : {"n IS DISTINCT FROM NULL AND n IS NULL",
+                                "NULL IS NOT DISTINCT FROM n AND n IS NOT NULL",
+                                "n IS NOT DISTINCT FROM NULL AND NULL IS DISTINCT FROM n"}) {
+    const auto query = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    const auto folded = plan(query, builtins, nullTestsOnly);
+    check(hasPlanRule(folded, "HepFilterNullability") &&
+          folded.logical.nodes.at(folded.heuristicRoot).kind == opt::RelKind::Project,
+          "NULL-safe contradiction did not preserve projection");
+    check(!hasPlanRule(plan(query, overloads, nullTestsOnly), "HepFilterNullability"),
+          "overloadable comparison was treated as a NULL test");
+  }
+  check(!hasPlanRule(plan("SELECT n FROM public.observed_values WHERE n IS DISTINCT FROM 1 AND n IS NULL",
+                   builtins, nullTestsOnly), "HepFilterNullability"), "nullable rows were incorrectly discarded");
+  for (const auto *predicate : {"GREATEST(n,NULL,n) IS NULL AND n IS NOT NULL",
+                                "LEAST(NULL,n) IS NOT NULL AND n IS NULL"}) {
+    const auto sql = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    check(hasPlanRule(plan(sql, builtins, nullTestsOnly), "HepFilterNullability"),
+          "extremum of the same binding and NULL lost column nullability");
+    check(!hasPlanRule(plan(sql, overloads, nullTestsOnly), "HepFilterNullability"),
+          "extremum assumed built-in ordering");
+  }
+  for (const auto *predicate : {"LEAST(n, 0) IS NOT NULL AND n IS NULL",
+                                "GREATEST(n, 1/0) IS NULL AND n IS NOT NULL",
+                                "GREATEST(n,NULL) IS NULL AND n IS NOT NULL AND CAST('bad' AS INT) > 0"}) {
+    const auto sql = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    check(!hasPlanRule(plan(sql, builtins, nullTestsOnly), "HepFilterNullability"),
+          "unsafe extremum nullability rewrite");
+  }
+  for (const auto *predicate : {"NULLIF(n, n) IS NULL", "NULLIF(n, n) IS NOT NULL",
+                                "NULLIF(n, NULL) IS NOT NULL AND n IS NULL"}) {
+    const auto statement = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    check(hasPlanRule(plan(statement, builtins, nullTestsOnly), "HepFilterNullability"),
+          "bound NULLIF filter was not simplified");
+    check(!hasPlanRule(plan(statement, overloads, nullTestsOnly), "HepFilterNullability"),
+          "NULLIF filter ignored equality search path");
+  }
+  for (const auto *statement : {
+      "SELECT n FROM public.observed_values WHERE NULLIF(n, 0) IS NOT NULL",
+      "SELECT n FROM public.observed_values WHERE NULLIF(n, n) IS NOT NULL AND CAST('bad' AS INTEGER) > 0",
+      "SELECT a.n FROM public.observed_values a, public.observed_values b WHERE NULLIF(a.n, b.n) IS NULL"})
+    check(!hasPlanRule(plan(statement, builtins, nullTestsOnly), "HepFilterNullability"),
+          "unsafe NULLIF filter simplification");
   const auto pruned = plan(contradiction, overloads, nullTestsOnly);
   const auto &output = pruned.logical.nodes.at(pruned.heuristicRoot);
-  check(rule(pruned, "HepFilterNullability") && output.outputs.front().name == "kept",
+  check(hasPlanRule(pruned, "HepFilterNullability") && output.outputs.front().name == "kept",
         "mutually exclusive scalar NULL tests did not preserve output identity");
   const auto risky = plan(contradiction + " AND CAST('bad' AS INTEGER) = 10", overloads, nullTestsOnly);
-  check(!rule(risky, "HepFilterNullability"), "contradiction skipped a potentially failing conjunct");
+  check(!hasPlanRule(risky, "HepFilterNullability"), "contradiction skipped a potentially failing conjunct");
   catalog.tables.front().rowSecurityDisabledKnown = false;
-  check(!rule(plan(contradiction, overloads, nullTestsOnly), "HepFilterNullability"),
+  check(!hasPlanRule(plan("SELECT n FROM public.observed_values WHERE LEAST(n,NULL) IS NULL AND n IS NOT NULL",
+                           builtins, nullTestsOnly), "HepFilterNullability"),
+        "extremum pruned a scan with unknown row policies");
+  check(!hasPlanRule(plan("SELECT n FROM public.observed_values WHERE NULLIF(n, n) IS NOT NULL",
+                           builtins, nullTestsOnly), "HepFilterNullability"),
+        "NULLIF pruned a scan with unknown row policies");
+  check(!hasPlanRule(plan(contradiction, overloads, nullTestsOnly), "HepFilterNullability"),
         "contradiction pruning skipped an unverified PostgreSQL row policy");
 
   catalog.tables.front().postgresForeignServer = "warehouse";
@@ -1062,13 +1113,34 @@ int main() {
     auto ordinalOrder=opt::optimize(parse("SELECT id FROM a ORDER BY 1;"),&stats);
     check(ordinalOrder.ok() && opt::dumpOptimization(ordinalOrder).find("required ordering already provided")!=std::string::npos,
           "positional ORDER BY did not reuse index ordering");
-    for(auto predicate:{"1=0","NULL=1","NOT(TRUE OR NULL)","TRUE AND FALSE"}) {
+    for(auto predicate:{"1=0","NULL=1","NOT(TRUE OR NULL)","TRUE AND FALSE",
+                        "COALESCE(NULL, FALSE)", "COALESCE(0, 1) = 1",
+                        "NULLIF(1, 1) IS NOT NULL", "NULLIF(3, 4.0) = 8", "NULLIF(TRUE, TRUE)"}) {
       auto constant=opt::optimize(parse(std::string("SELECT id FROM a WHERE ")+predicate+";"),&stats);
       check(constant.ok(),"constant predicate analysis failed");
       check(constant.best.nodes.at(constant.best.root).rows==0,"constant FALSE/UNKNOWN produced rows");
       check(opt::dumpOptimization(constant).find("FilterToEmpty")!=std::string::npos,"constant filter did not create an empty alternative");
       check(std::any_of(constant.advice.begin(),constant.advice.end(),[](const auto &a){return a.kind==opt::AdviceKind::ConstantPredicate;}),"constant filter advice missing");
     }
+    {
+      const auto sql = "SELECT id FROM a WHERE NULLIF(1, 1) IS NULL";
+      const auto folded = opt::optimize(parse(sql), &stats);
+      check(folded.ok() && hasPlanRule(folded, "FilterRemoveTrue"), "NULLIF constant equality was not folded");
+      sc::NameResolutionContext names{"", "public", sc::Dialect::PostgreSQL};
+      names.postgresSearchPathUnknown = true;
+      const auto shadowed = sc::compile(sc::Dialect::PostgreSQL, sql, {}, nullptr, names);
+      const auto protectedPlan = opt::optimize(shadowed->model, &stats);
+      check(shadowed->ok() && protectedPlan.ok() && !hasPlanRule(protectedPlan, "FilterRemoveTrue") &&
+            !hasPlanRule(protectedPlan, "FilterToEmpty"), "NULLIF assumed the equality search path");
+      const auto mayThrow = opt::optimize(parse("SELECT id FROM a WHERE NULLIF(NULL::int, 1/0) IS NULL"), &stats);
+      check(mayThrow.ok() && !hasPlanRule(mayThrow, "FilterRemoveTrue") && !hasPlanRule(mayThrow, "FilterToEmpty"),
+            "NULLIF suppressed a potential evaluation error");
+    }
+    const auto fallback = opt::optimize(parse("SELECT id FROM a WHERE COALESCE(NULL, TRUE);"), &stats);
+    check(fallback.ok() && hasPlanRule(fallback, "FilterRemoveTrue"), "constant COALESCE failed to remove true predicate");
+    const auto conditional = opt::optimize(parse("SELECT id FROM a WHERE COALESCE(id, 1) = 1;"), &stats);
+    check(conditional.ok() && !hasPlanRule(conditional, "FilterRemoveTrue") && !hasPlanRule(conditional, "FilterToEmpty"),
+          "COALESCE with a column was treated as a constant");
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
     {
@@ -1187,13 +1259,444 @@ int main() {
     opt::PlannerOptions noReduction;noReduction.filterPushdown=false;
     auto unchanged=opt::optimize(parse("SELECT id FROM a WHERE 1=0;"),&stats,noReduction);
     check(unchanged.ok() && opt::dumpOptimization(unchanged).find("FilterToEmpty")==std::string::npos,"disabled filter rules still reduced constants");
+    {
+      const auto calendarPlan = [&](const char *term) {
+        const auto plan = opt::optimize(parse(std::string("SELECT id FROM a WHERE ") + term), &stats);
+        check(plan.ok(), "PostgreSQL temporal predicate optimization failed");
+        return plan;
+      };
+      for (const auto *term : {"date_part('dow', DATE '2024-03-03') = 0",
+                               "pg_catalog.date_part('isodow', DATE '2024-03-03') = 7",
+                               "60 = date_part('doy', DATE '2000-02-29')",
+                               "date_part('quarter', DATE '2025-08-01') IS NOT NULL"})
+        check(hasPlanRule(calendarPlan(term), "FilterRemoveTrue"), "PostgreSQL calendar proof failed");
+      check(hasPlanRule(calendarPlan("date_part('doy', DATE '1900-03-01') = 61"), "FilterToEmpty"),
+            "non-leap century folded as leap year");
+      for (const auto *term : {"date_part('year', DATE '2023-02-29') = 2023",
+                               "date_part('year', NULL::date) IS NOT NULL",
+                               "date_part('hour', TIMESTAMPTZ '2023-01-01 12:00:00+00') = 12",
+                               "app.date_part('year', DATE '2020-05-01') = 2020"}) {
+        const auto result = calendarPlan(term);
+        check(!hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "calendar proof crossed input validity, NULL, time zone or scope");
+      }
+    }
+    const auto verifyExtremum = [](const auto &plan) {
+      for (const auto *term : {"GREATEST(2,-11,7) >= 7", "-10 > LEAST(-11, -2)", "LEAST(-10,2) < GREATEST(-11,0)",
+                               "LEAST(2147483647,2147483646) <> 2147483647", "GREATEST(-7,-2,-2) = -2"})
+        check(hasPlanRule(plan(term), "FilterRemoveTrue"), "extremum did not preserve signed comparison");
+      for (const auto *term : {"LEAST(4,2) > 2", "GREATEST(3,4) <= 3", "GREATEST(-9,-2) = -9",
+                               "LEAST(1,2) = GREATEST(1,2)"})
+        check(hasPlanRule(plan(term), "FilterToEmpty"), "unsatisfiable extremum comparison not detected");
+      for (const auto *term : {"GREATEST(2,1/0) = 2", "LEAST(1,id) <= 1", "LEAST('x','y') = 1",
+                               "LEAST(1,9999999999999999999) = 1", "app.GREATEST(1,2) = 2"}) {
+        const auto result = plan(term);
+        check(!hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "extremum constant folding discarded an unverified argument");
+      }
+    };
     auto effects=opt::optimize(parse("SELECT id FROM a WHERE random()>0 AND FALSE;"),&stats);
     check(effects.ok() && opt::dumpOptimization(effects).find("FilterToEmpty")==std::string::npos,"unknown/volatile predicate was removed");
+    {
+      const auto conditional = [&](const char *predicate) {
+        const auto parsed = sc::compile(sc::Dialect::MySQL, std::string("SELECT id FROM a WHERE ") + predicate);
+        check(parsed->ok(), "MySQL conditional predicate fixture failed");
+        auto result = opt::optimize(parsed->model, &stats);
+        check(result.ok(), "MySQL conditional analysis failed");
+        return result;
+      };
+      verifyExtremum(conditional);
+      for (const auto *term : {
+          "TIMESTAMPADD(month, 1, DATE '2024-01-31') IS NOT NULL",
+          "TIMESTAMPADD(month, 1, DATE '2024-01-31') = DATE '2024-02-29'",
+          "TIMESTAMPADD(year, -1, DATE '2024-02-29') < TIMESTAMPADD(day, 1, DATE '2023-02-28')",
+          "DATE '2000-02-29' <=> TIMESTAMPADD(SQL_TSI_WEEK, -1, DATE '2000-03-07')",
+          "DATE '2025-01-01' > DATE '2024-12-31'",
+          "DATEDIFF('2024-03-01 00:00:00','2024-02-29 23:59:59') = 1",
+          "TIMESTAMPDIFF(day,'2024-02-29 23:59:59','2024-03-01 00:00:00') = 0",
+          "TIMESTAMPDIFF(month,'2024-02-29','2024-01-31') = 0",
+          "TIMESTAMPDIFF(month,'2024-02-29 01:00:00.000001','2024-03-29 01:00:00') = 0",
+          "TIMESTAMPDIFF(SQL_TSI_QUARTER,'2024-07-01','2024-01-02') = -1",
+          "TIMESTAMPDIFF(year,'2024-02-29','2025-02-28') = 0",
+          "TIMESTAMPDIFF(microsecond,'2024-01-01 00:00:00.000001','2024-01-01') = -1",
+          "TIMESTAMPDIFF(week, DATE '2024-02-29', DATE '2024-03-07') IS NOT NULL"})
+        check(hasPlanRule(conditional(term), "FilterRemoveTrue"), term);
+      check(hasPlanRule(conditional("TIMESTAMPDIFF(second,'2024-01-01 00:00:00.9','2024-01-01') = -1"),
+                        "FilterToEmpty"), "MySQL negative fractional second rounded away from zero");
+      check(hasPlanRule(conditional("TIMESTAMPADD(day, 1, DATE '1900-02-28') < DATE '1900-03-01'"),
+                        "FilterToEmpty"), "MySQL incorrectly treated 1900 as a leap year");
+      for (const auto *term : {"TIMESTAMPADD(day, 1, DATE '9999-12-31') IS NOT NULL",
+                               "TIMESTAMPADD(day, -1, DATE '1000-01-01') < DATE '1000-01-01'",
+                               "DATE '2024-02-31' > DATE '2024-01-01'",
+                               "DATE '2024-01-01' = '2024-01-01'",
+                               "TIMESTAMPADD(year, id, DATE '2020-01-01') IS NOT NULL",
+                               "DATEDIFF(NULL, '2024-01-01') = 1",
+                               "DATEDIFF('2023-02-29','2023-03-01') IS NULL",
+                               "TIMESTAMPDIFF(day, '0000-00-00', '2024-01-02') = 1",
+                               "TIMESTAMPDIFF(second, '2024-01-01 00:00:00.9999999', '2024-01-01') = -1",
+                               "TIMESTAMPDIFF(day, '2024-01-01 00:00:00+02:00', '2024-01-01') = 0",
+                               "TIMESTAMPDIFF(year, NOW(), '2024-01-01') = 0",
+                               "TIMESTAMPDIFF(month, '2024-01-01', id) = 2"}) {
+        const auto result = conditional(term);
+        check(!hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "MySQL eliminated date expression requiring server evaluation");
+      }
+      check(hasPlanRule(conditional("GREATEST(1,NULL) IS NULL"), "FilterRemoveTrue"), "MySQL NULL discarded");
+      check(hasPlanRule(conditional("LEAST(1,2) IS NULL"), "FilterToEmpty"), "MySQL nonnull LEAST");
+      for (const auto *predicate : {"IF(NULL, 1, NULL) IS NULL", "IF(-0.00, NULL, 1) IS NOT NULL",
+                                    "IF(0.000000000000000000000000000001, NULL, 2.0) IS NULL",
+                                    "IFNULL(NULL, NULL) IS NULL"})
+        check(hasPlanRule(conditional(predicate), "FilterRemoveTrue"), "MySQL constant IF did not simplify");
+      for (const auto *predicate : {"IFNULL(NULL, 1.20) IS NULL", "IF(-2, 1, NULL) IS NULL"})
+        check(hasPlanRule(conditional(predicate), "FilterToEmpty"), "MySQL constant false IF did not simplify");
+      for (const auto *guard : {"IF(id, NULL, 1) IS NULL", "IF('x', 1, NULL) IS NULL",
+                                "IFNULL(1, 1 / 0) IS NULL", "IF(0, 1e2, NULL) IS NULL"}) {
+        const auto plan = conditional(guard);
+        check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"),
+              "MySQL simplified an unproven branch");
+      }
+    }
+    {
+      const auto fallbackPlan = [&](const char *predicate) {
+        const auto parsed = sc::compile(sc::Dialect::SQLServer, std::string("SELECT id FROM a WHERE ") + predicate);
+        check(parsed->ok(), "T-SQL null replacement fixture failed");
+        auto result = opt::optimize(parsed->model, &stats);
+        check(result.ok(), "T-SQL null replacement analysis failed");
+        return result;
+      };
+      verifyExtremum(fallbackPlan);
+      for (const auto *term : {"EOMONTH('20240331', -1) = DATEFROMPARTS(2024,2,29)",
+                               "DATEPART(day,EOMONTH(DATEFROMPARTS(1900,2,1))) = 28",
+                               "DATEDIFF(day,DATEFROMPARTS(2000,2,28),DATEFROMPARTS(2000,3,1)) = 2",
+                               "DATEADD(mm,1.999,DATEFROMPARTS(2024,1,31)) = DATEFROMPARTS(2024,2,29)",
+                               "DATEADD(qq,-1.99,EOMONTH('19000501')) = DATEFROMPARTS(1900,2,28)",
+                               "DATEADD(dw,1,DATEFROMPARTS(2024,3,1)) = DATEFROMPARTS(2024,3,2)",
+                               "DATEADD(day,3652058,DATEFROMPARTS(1,1,1)) = DATEFROMPARTS(9999,12,31)",
+                               "DATEADD(day,-3652058,DATEFROMPARTS(9999,12,31)) = DATEFROMPARTS(1,1,1)",
+                               "DATEADD(ns,49,TIMEFROMPARTS(1,2,3,0,7)) = TIMEFROMPARTS(1,2,3,0,7)",
+                               "DATEADD(ns,50,TIMEFROMPARTS(1,2,3,0,7)) = TIMEFROMPARTS(1,2,3,1,7)",
+                               "DATEADD(ns,-100,TIMEFROMPARTS(0,0,0,0,7)) = TIMEFROMPARTS(23,59,59,9999999,7)",
+                               "DATEADD(ss,-30,SMALLDATETIMEFROMPARTS(1900,1,1,0,1)) = SMALLDATETIMEFROMPARTS(1900,1,1,0,1)",
+                               "DATEADD(ss,-31,SMALLDATETIMEFROMPARTS(1900,1,1,0,1)) = SMALLDATETIMEFROMPARTS(1900,1,1,0,0)",
+                               "DATEADD(day,NULL,DATEFROMPARTS(1,1,1)) IS NULL",
+                               "DATEADD(day,1,DATEFROMPARTS(NULL,1,1)) IS NULL",
+                               "DATEDIFF(dd,DATEFROMPARTS(2024,3,1),DATEADD(wk,-1,DATEFROMPARTS(2024,3,1))) = -7",
+                               "DATETRUNC(isowk,DATEFROMPARTS(1,1,1)) = DATEFROMPARTS(1,1,1)",
+                               "DATETRUNC(isoww,DATEFROMPARTS(2024,3,1)) = DATEFROMPARTS(2024,2,26)",
+                               "DATETRUNC(qq,EOMONTH('20240801')) = DATEFROMPARTS(2024,7,1)",
+                               "DATETRUNC(mcs,TIMEFROMPARTS(23,59,59,9999999,7)) = TIMEFROMPARTS(23,59,59,999999,6)",
+                               "DATETRUNC(yy,DATEFROMPARTS(NULL,1,1)) IS NULL",
+                               "DATEPART(ns,TIMEFROMPARTS(23,59,59,9999999,7)) = 999999900",
+                               "DATEPART(mcs,TIMEFROMPARTS(0,0,0,1234569,7)) = 123456",
+                               "DATEPART(ms,DATETIME2FROMPARTS(1900,1,1,2,3,4,56,2)) = 560",
+                               "DATEDIFF(ss,DATETIME2FROMPARTS(1999,12,31,23,59,59,9999999,7),"
+                               "DATETIME2FROMPARTS(2000,1,1,0,0,0,0,0)) = 1",
+                               "DATEDIFF(mi,TIMEFROMPARTS(0,2,0,0,0),TIMEFROMPARTS(0,1,59,999,3)) = -1",
+                               "DATEDIFF(hh,TIMEFROMPARTS(0,59,59,999,3),TIMEFROMPARTS(1,0,0,0,0)) = 1",
+                               "DATEDIFF_BIG(ns,TIMEFROMPARTS(1,0,0,0,0),TIMEFROMPARTS(1,0,0,1,7)) = 100",
+                               "TIMEFROMPARTS(0,0,0,1,1) = TIMEFROMPARTS(0,0,0,10,2)",
+                               "TIMEFROMPARTS(0,0,0,1,7) < TIMEFROMPARTS(0,0,0,1,6)",
+                               "DATEFROMPARTS(NULL,1,1) IS NULL", "EOMONTH('20240201',NULL) IS NULL",
+                               "SMALLDATETIMEFROMPARTS(2079,6,6,23,59) IS NOT NULL",
+                               "DATEDIFF(dd, '20000228', '20000301') = 2",
+                               "DATEDIFF(yyyy, '20231231', '20240101') = 1",
+                               "DATEDIFF_BIG(mm, '20240101', '20231231') = -1",
+                               "DATEDIFF(quarter, '20240331', '20240401') = 1",
+                               "DATEPART(dayofyear, '20241231') = 366",
+                               "DATEDIFF(day, '20240229', '20240229') IS NOT NULL"})
+        check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), term);
+      check(hasPlanRule(fallbackPlan("DATEDIFF(day, '19000228', '19000301') = 2"), "FilterToEmpty"),
+            "T-SQL leap year exception");
+      check(hasPlanRule(fallbackPlan("DATEADD(mm,1,DATEFROMPARTS(2024,2,29)) = DATEFROMPARTS(2024,3,31)"),
+                        "FilterToEmpty"), "T-SQL does not propagate end-of-month to longer months");
+      check(hasPlanRule(fallbackPlan("DATEFROMPARTS(2024,2,28) = EOMONTH('20240201')"), "FilterToEmpty"),
+            "T-SQL constructor lost a leap day");
+      for (const auto *term : {"DATEFROMPARTS(id,1,1) IS NOT NULL", "EOMONTH('01/02/2024') IS NOT NULL",
+                               "DATEFROMPARTS(NULL,1/0,1) IS NULL", "dbo.DATEFROMPARTS(2024,1,1) IS NOT NULL",
+                               "DATETIMEFROMPARTS(2000,2,28,0,0,0,1) IS NOT NULL",
+                               "DATEPART(dw, '20240229') = 5", "DATEPART(wk, '20240229') = 9",
+                               "DATEDIFF(mm, NULL, '20240503') = 3", "DATEPART(yy, '19000229') = 1900",
+                               "DATEDIFF(dd, '02/03/2024', '20240203') = 0",
+                               "DATEDIFF(ns,TIMEFROMPARTS(0,0,0,0,0),TIMEFROMPARTS(0,0,3,0,0)) > 1",
+                               "DATEDIFF_BIG(ns,DATETIME2FROMPARTS(9999,1,1,0,0,0,0,0),"
+                               "DATETIME2FROMPARTS(1,1,1,0,0,0,0,0)) < 0",
+                               "DATEADD(day,id,DATEFROMPARTS(2024,2,29)) IS NOT NULL",
+                               "DATEADD(day,1/0,DATEFROMPARTS(NULL,1,1)) IS NULL",
+                               "DATEADD(day,NULL,DATEFROMPARTS(id,1,1)) IS NULL",
+                               "DATEADD(ms,1,DATETIMEFROMPARTS(2000,1,1,0,0,0,0)) IS NOT NULL",
+                               "DATEADD(mcs,1,TIMEFROMPARTS(0,0,0,0,3)) IS NOT NULL",
+                               "DATEADD(day,1,'01/02/2024') IS NOT NULL",
+                               "DATETRUNC(week,DATEFROMPARTS(2024,2,29)) IS NOT NULL",
+                               "DATETRUNC(day,DATEFROMPARTS(id,1,1)) IS NOT NULL",
+                               "DATEPART(ns,TIMEFROMPARTS(id,0,0,0,7)) = 0",
+                               "DATEDIFF(second, '19000101', '21000101') > 1",
+                               "DATEDIFF_BIG(dd, GETDATE(), '20240229') IS NOT NULL"}) {
+        const auto result = fallbackPlan(term);
+        check(!hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "T-SQL date predicate erased nulls, ambiguity, session state or errors");
+      }
+      check(hasPlanRule(fallbackPlan("GREATEST(1,NULL) IS NULL"), "FilterToEmpty"), "T-SQL NULL propagated");
+      check(hasPlanRule(fallbackPlan("GREATEST(-9,NULL,2) = 2"), "FilterRemoveTrue"), "T-SQL skipped NULL");
+      check(hasPlanRule(fallbackPlan("LEAST(NULL,NULL) IS NULL"), "FilterRemoveTrue"), "all NULL LEAST");
+      const auto uncertain = fallbackPlan("LEAST(NULL, 1/0) IS NULL");
+      check(!hasPlanRule(uncertain, "FilterRemoveTrue") && !hasPlanRule(uncertain, "FilterToEmpty"),
+            "extremum elided a failing expression");
+      check(hasPlanRule(fallbackPlan("ISNULL(NULL, 5) IS NULL"), "FilterToEmpty"), "ISNULL constant false");
+      check(hasPlanRule(fallbackPlan("ISNULL(NULL, NULL) IS NULL"), "FilterRemoveTrue"), "ISNULL constant true");
+      for (auto term : {"CHOOSE(NULL, 1, 2) IS NULL", "CHOOSE(-1, 1, 2) IS NULL",
+                        "CHOOSE(2.99, 1, NULL) IS NULL", "CHOOSE(3, 1, 2) IS NULL",
+                        "CHOOSE(1.9999999999999999999999999999, 7, NULL) IS NOT NULL"})
+        check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), "incorrect CHOOSE index truncation or miss");
+      for (auto term : {"CHOOSE(1,7,NULL) IS NULL", "CHOOSE(0,7,8) IS NOT NULL", "CHOOSE(2,7,NULL) IS NOT NULL"})
+        check(hasPlanRule(fallbackPlan(term), "FilterToEmpty"), "CHOOSE selected the wrong arm");
+      for (const auto *predicate : {"CHOOSE(id, 1, 2) IS NULL", "CHOOSE(1, 1, 1 / 0) IS NULL",
+                                    "CHOOSE(0, 1, 'bad') IS NULL", "CHOOSE(2147483648,1,2) IS NULL",
+                                    "ISNULL(id, 1) IS NULL", "ISNULL(1, 1 / 0) IS NULL"}) {
+        const auto result = fallbackPlan(predicate);
+        check(!hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "ISNULL pruned a nonliteral or failing fallback");
+      }
+    }
     opt::MemoryStatistics oracleStats;auto oracleTable=a;oracleTable.name="A";oracleTable.columns={{"ID",100000,0,{}}};oracleTable.indexes.clear();oracleStats.tables.push_back(oracleTable);
+    for (const auto extension : {sc::SqlExtension::None, sc::SqlExtension::Dameng}) {
+      const bool dameng = extension == sc::SqlExtension::Dameng;
+      sc::LanguageOptions language;
+      language.extension = extension;
+      const auto fallbackPlan = [&](const char *predicate) {
+        const auto parsed = sc::compile(sc::Dialect::Oracle, std::string("SELECT id FROM a WHERE ") + predicate, language);
+        check(parsed->ok(), "null fallback optimizer fixture did not bind");
+        auto result = opt::optimize(parsed->model, &oracleStats);
+        check(result.ok(), "null fallback optimization failed");
+        return result;
+      };
+      for (const auto *term : {"NULLIF(2,2) IS NULL", "COALESCE(NULL,NULL) IS NULL",
+                               "NULLIF(-3,0) = -3", "NULLIF(7,NULL) = 7", "COALESCE(NULL,0,2) = 0",
+                               "COALESCE(NULL,7,3) > NULLIF(4,5)"})
+        check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), "conditional lost a signed or NULL result");
+      for (const auto *term : {"NULLIF(1,2) IS NULL", "NULLIF(-1,-1) IS NOT NULL", "COALESCE(NULL,2,1) = 1"})
+        check(hasPlanRule(fallbackPlan(term), "FilterToEmpty"), "conditional selected the wrong operand");
+      for (const auto *term : {"COALESCE(1,1/0) = 1", "COALESCE(NULL,id) IS NULL", "NULLIF(1,id) = 1",
+                               "app.COALESCE(1,2) = 1", "NULLIF('x','X') IS NULL"}) {
+        const auto plan = fallbackPlan(term);
+        check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"),
+              "conditional assumed safe coercion, binding or evaluation");
+      }
+      verifyExtremum(fallbackPlan);
+      check(hasPlanRule(fallbackPlan("LEAST(1,2,3) IS NULL"), "FilterToEmpty"), "nonnull extremum");
+      check(hasPlanRule(fallbackPlan("GREATEST(-2,1) IS NOT NULL"), "FilterRemoveTrue"), "signed extremum");
+      const auto testNull = fallbackPlan("GREATEST(2,NULL) IS NULL");
+      if (!dameng) {
+        for (const auto *term : {"TRUNC(DATE '2024-02-29','MONTH') = DATE '2024-02-01'",
+                                 "DATE '2024-01-01' = TRUNC(DATE '2024-02-15','Q')",
+                                 "TRUNC(DATE '2021-01-01','IW') = DATE '2020-12-28'",
+                                 "TRUNC(DATE '2024-01-16','W') = DATE '2024-01-15'",
+                                 "ROUND(DATE '2024-06-30','YYYY') < ROUND(DATE '2024-07-01','YYYY')",
+                                 "ROUND(TIMESTAMP '2024-02-29 12:00:00') = DATE '2024-03-01'",
+                                 "TRUNC(TIMESTAMP '2024-02-29 00:01:29','MI') IS NOT NULL",
+                                 "ROUND(-1.25, 1) IS NOT NULL",
+                                 "ROUND(-1.005, 2) = -1.01", "TRUNC(-0.32) = 0",
+                                 "ROUND(999999999999999999.5) = 1000000000000000000",
+                                 "ROUND(-900.12, 1) < TRUNC(-89.99, 1)", "TRUNC(1.234, 2) < 1.231",
+                                 "ROUND(999.99, -2) > 999", "CEIL(-0.025) = 0", "FLOOR(-0.025) = -1",
+                                 "CEIL(DATE '2025-01-01', 'YEAR') = DATE '2025-01-01'",
+                                 "FLOOR(DATE '2024-12-31', 'MM') = DATE '2024-12-01'"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), "Oracle rounding proof missing");
+        check(hasPlanRule(fallbackPlan("ROUND(DATE '2024-01-16','MM') = DATE '2024-01-01'"), "FilterToEmpty"),
+              "Oracle month rounded down on day 16");
+        for (const auto *term : {"TRUNC(DATE '2024-01-01', 'DY') = DATE '2024-01-01'",
+                                 "ROUND(DATE '9999-10-01','YYYY') IS NOT NULL",
+                                 "TRUNC(DATE '2024-01-01', '') IS NOT NULL",
+                                 "LAST_DAY(DATE '2024-02-01') IS NOT NULL",
+                                 "TRUNC(id, 2) IS NOT NULL", "ROUND(NULL) IS NULL", "TRUNC(1 / 0) = 1",
+                                 "ROUND(1.25, 1) = NULL", "ROUND(1.25, 1) = '1.3'",
+                                 "app.TRUNC(DATE '2024-02-01') IS NOT NULL"}) {
+          const auto plan = fallbackPlan(term);
+          check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"),
+                "Oracle optimizer ignored NLS settings, nulls, overloads or invalid dates");
+        }
+        const struct { const char *literal; std::int64_t nanos; } durations[] = {
+            {"'-1' DAY", -86400000000000LL}, {"'-24' HOUR", -86400000000000LL},
+            {"'-1:30' MINUTE TO SECOND", -90000000000LL}, {"'-0.000000001' SECOND(1,9)", -1},
+            {"'0' DAY", 0}, {"'0.000000001' SECOND(1,9)", 1}, {"'0.000001' SECOND", 1000},
+            {"'24' HOUR", 86400000000000LL}, {"'1 00:00:00.000000001' DAY TO SECOND(9)", 86400000000001LL}};
+        for (const auto &a : durations) for (const auto &b : durations) {
+          const auto term = std::string("INTERVAL ") + a.literal + " <= INTERVAL " + b.literal;
+          const auto plan = fallbackPlan(term.c_str());
+          check(hasPlanRule(plan, "FilterRemoveTrue") == (a.nanos <= b.nanos) &&
+                hasPlanRule(plan, "FilterToEmpty") == (a.nanos > b.nanos), term);
+        }
+        for (const auto *term : {"INTERVAL '1' YEAR = INTERVAL '12' MONTH",
+                                 "INTERVAL '-1-1' YEAR TO MONTH < INTERVAL '-12' MONTH",
+                                 "INTERVAL '999999999' DAY(9) > INTERVAL '999999999' HOUR(9)",
+                                 "INTERVAL '2.000000000' SECOND(1,9) IS NOT NULL"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), term);
+        for (const auto *term : {"INTERVAL '0.9999999' SECOND = INTERVAL '1' SECOND",
+                                 "INTERVAL '0.000000001' SECOND IS NOT NULL"}) {
+          const auto plan = fallbackPlan(term);
+          check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"), term);
+        }
+      }
+      if (dameng) {
+        const struct { const char *day; int ordinal; } days[] = {
+            {"1899-12-31", -1}, {"1900-02-28", 58}, {"1900-03-01", 59},
+            {"2000-01-01", 36524}, {"2000-02-29", 36583}, {"2000-03-01", 36584}};
+        for (const auto &a : days) for (const auto &b : days) {
+          const auto lhs = std::string("DATE '") + a.day + "'";
+          const auto rhs = std::string("DATE '") + b.day + "'";
+          const auto eq = " = " + std::to_string(a.ordinal - b.ordinal);
+          for (const auto &test : {"DATEDIFF(" + lhs + "," + rhs + ")" + eq,
+                                   "DATEDIFF(dd," + rhs + "," + lhs + ")" + eq})
+            check(hasPlanRule(fallbackPlan(test.c_str()), "FilterRemoveTrue"), test);
+        }
+        for (const auto *term : {"DATE_PART(DATE '2000-02-29','dayofyear') = 60",
+                                 "TIMESTAMPDIFF(quarter,DATE '2024-06-30',DATE '2024-07-01') = 0",
+                                 "DATEDIFF(quarter,DATE '2024-06-30',DATE '2024-07-01') = 1",
+                                 "TIMESTAMPDIFF(ww,DATE '2024-06-29',DATE '2024-06-30') = 0",
+                                 "DATEDIFF(ww,DATE '2024-06-29',DATE '2024-06-30') = 1",
+                                 "ADD_MONTHS(DATE '2024-02-29',1) = DATE '2024-03-31'",
+                                 "ADD_DAYS(TIMESTAMP '2024-02-28 13:00:00',1) = DATE '2024-02-29'",
+                                 "TIMESTAMPDIFF(ms,TIMESTAMP '2023-02-14 12:10:10',TIMESTAMP '2023-02-14 12:09:09.300') = -60700",
+                                 "DATE_PART(TIMESTAMP '2023-02-02 13:33:40','second') = 40",
+                                 "DATEADD(dd,1,DATE '2024-02-28') = TIMESTAMP '2024-02-29 00:00:00'",
+                                 "DATEADD(ss,10,TIME '14:05:47.555') = TIME '14:05:57.555000'",
+                                 "DATEADD(us,-1,TIMESTAMP '2000-03-01 00:00:00') = TIMESTAMP '2000-02-29 23:59:59.999999'",
+                                 "DATEADD(WW,15,DATE '2023-06-09') IS NOT NULL",
+                                 "DATEPART(DY, DATE '2024-02-29') = 60", "DATE_PART(Q, DATE '2024-12-01') = 4",
+                                 "DATEDIFF(MM, DATE '2023-12-31', DATE '2024-01-01') = 1",
+                                 "BIGDATEDIFF(YY, DATE '2023-12-31', DATE '2024-01-01') = 1",
+                                 "DATEPART(YEAR, DATE '2024-01-01') IS NOT NULL"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), term);
+        for (const auto *term : {"DATEDIFF(DAY, NULL, DATE '2024-02-29') = 0",
+                                 "DATEADD(day,id,DATE '2020-02-29') IS NOT NULL",
+                                 "DATEADD(mm,1,DATE '2024-02-29') IS NOT NULL",
+                                 "DATEADD(dd,-1,DATE '1582-10-15') IS NOT NULL",
+                                 "DATE_PART(DATE '2024-02-29','weekday') = 5",
+                                 "DATEPART(WK, DATE '2023-12-31') = 1",
+                                 "DATEDIFF(DAY, '2023-01-01', '2023-01-02') = 1",
+                                 "DATEPART(DAY, DATE '1500-01-01') = 1",
+                                 "app.DATEPART(id, DATE '2024-02-29') = 29"}) {
+          const auto plan = fallbackPlan(term);
+          check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"), term);
+        }
+        check(!hasPlanRule(testNull, "FilterRemoveTrue") && !hasPlanRule(testNull, "FilterToEmpty"),
+              "DM extremum assumed a session NULL policy");
+        const struct { const char *value; std::int64_t micros; } offsets[] = {
+            {"-1 00:00:00", -86400000000LL}, {"-0 00:00:01.005", -1005000},
+            {"-0 00:00:00.000001", -1}, {"-0 00:00:00", 0}, {"0 00:00:00", 0},
+            {"0 00:00:00.001", 1000}, {"1 02:03:04.5", 93784500000LL}};
+        for (const auto &a : offsets) for (const auto &b : offsets) {
+          const auto term = std::string("INTERVAL '") + a.value + "' DAY TO SECOND < INTERVAL '" +
+                            b.value + "' DAY TO SECOND";
+          const auto plan = fallbackPlan(term.c_str());
+          check(hasPlanRule(plan, "FilterRemoveTrue") == (a.micros < b.micros) &&
+                hasPlanRule(plan, "FilterToEmpty") == (a.micros >= b.micros), term);
+        }
+        for (const auto *term : {"INTERVAL '-2-1' YEAR TO MONTH < INTERVAL '-2-0' YEAR TO MONTH",
+                                 "INTERVAL '999999999 23:59:59.999999' DAY TO SECOND > INTERVAL '1 00:00:00' DAY TO SECOND",
+                                 "INTERVAL '0.1000' SECOND(1,2) = INTERVAL '0.1' SECOND",
+                                 "INTERVAL '-1' MONTH IS NOT NULL"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), term);
+        for (const auto *term : {"INTERVAL '1' MONTH = INTERVAL '30' DAY",
+                                 "INTERVAL '24' HOUR = INTERVAL '1' DAY",
+                                 "INTERVAL '0.001' SECOND(2,2) = INTERVAL '0' SECOND",
+                                 "INTERVAL '0.0000001' SECOND IS NOT NULL"}) {
+          const auto plan = fallbackPlan(term);
+          check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"), term);
+        }
+        // Independently specified microseconds around midnight, including
+        // two spellings for the same instant. Exercise all comparison signs.
+        const struct { const char *sql; std::int64_t micros; } instants[] = {
+            {"TIMESTAMP '2024-02-28 23:59:59.999999'", -1},
+            {"DATETIME '2024-02-29 00:00:00'", 0},
+            {"TIMESTAMP '2024-02-29 00:00:00.10'", 100000},
+            {"DATETIME '2024-02-29 00:00:00.100000'", 100000},
+            {"DATETIME '2024-03-01 00:00:00'", 86400000000LL}};
+        for (const auto &a : instants) for (const auto &b : instants) {
+          const std::pair<const char *,bool> cases[] = {
+              {"=", a.micros == b.micros}, {"<>", a.micros != b.micros},
+              {"<", a.micros < b.micros}, {">", a.micros > b.micros},
+              {"<=", a.micros <= b.micros}, {">=", a.micros >= b.micros}};
+          for (const auto &[op, keep] : cases) {
+            const auto predicate = std::string(a.sql) + " " + op + " " + b.sql;
+            const auto result = fallbackPlan(predicate.c_str());
+            check(hasPlanRule(result, "FilterRemoveTrue") == keep &&
+                  hasPlanRule(result, "FilterToEmpty") != keep, "DM calendar equivalence: " + predicate);
+          }
+        }
+        for (const auto *term : {"DATE '2024-02-29' < DATE '2024-03-01'",
+                                 "TIME '09:00:00.12' = TIME '09:00:00.120000'",
+                                 "TIMESTAMP '2024-02-29 12:00:00.000001' > DATETIME '2024-02-29 12:00:00'",
+                                 "DATETIME '2024-02-29 12:00:00' IS NOT NULL"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), std::string("DM temporal proof: ") + term);
+        for (const auto *term : {"DATE '2023-12-31' >= DATE '2024-01-01'",
+                                 "TIME '12:00:00.001' <> TIME '12:00:00.0010'",
+                                 "DATETIME '2024-02-29 23:59:59' <= TIMESTAMP '2024-02-29 00:00:01'",
+                                 "DATE '2000-02-29' IS NULL"})
+          check(hasPlanRule(fallbackPlan(term), "FilterToEmpty"), std::string("DM temporal order: ") + term);
+        for (const auto *term : {"DATE '1582-10-10' = DATE '1582-10-15'",
+                                 "DATE '2024-01-01' = TIMESTAMP '2024-01-01 00:00:00'",
+                                 "TIME '01:00:00 +01:00' = TIME '00:00:00 +00:00'",
+                                 "DATETIME '2024-02-29 00:00:00.000000001' IS NULL",
+                                 "CURRENT_TIME IS NULL", "DATE '2024/02/29' IS NOT NULL"}) {
+          const auto plan = fallbackPlan(term);
+          check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"),
+                std::string("unverified DM temporal rewrite: ") + term);
+        }
+        check(hasPlanRule(fallbackPlan("GREAT(-5,-2) >= -2"), "FilterRemoveTrue"), "DM maximum ordering");
+        check(hasPlanRule(fallbackPlan("GREAT(1,3) IS NULL"), "FilterToEmpty"), "DM two-argument maximum");
+      } else check(hasPlanRule(testNull, "FilterRemoveTrue"), "Oracle extremum discarded NULL");
+      for (const auto *term : {"GREATEST(1,1/0,NULL) IS NULL", "LEAST(NULL,id) IS NULL",
+                               "LEAST(1,'bad') IS NULL", "app.GREATEST(2,NULL) IS NULL"}) {
+        const auto plan = fallbackPlan(term);
+        check(!hasPlanRule(plan, "FilterRemoveTrue") && !hasPlanRule(plan, "FilterToEmpty"),
+              "extremum skipped a nonliteral or assumed built-in coercion");
+      }
+      if (!dameng) {
+        for (auto term : {"LNNVL(NULL = 1)", "LNNVL(2 < 1)", "LNNVL(NULL IS NOT NULL)",
+                          "LNNVL(1 NOT IN (2,NULL))", "LNNVL(NULL IN (1,2))", "LNNVL(1 IN (2,NULL))"})
+          check(hasPlanRule(fallbackPlan(term), "FilterRemoveTrue"), "LNNVL lost false or unknown");
+        for (auto term : {"LNNVL(1=1)", "LNNVL(NULL IS NULL)", "LNNVL(1 IN (NULL,1))",
+                          "LNNVL(1 NOT IN (2,3))", "NOT LNNVL(NULL = 1)"})
+          check(hasPlanRule(fallbackPlan(term), "FilterToEmpty"), "LNNVL accepted a true input");
+        for (auto term : {"LNNVL(id=1)", "LNNVL(1 IN (1, 2/0))", "LNNVL('a' = 'A')"}) {
+          const auto result = fallbackPlan(term);
+          check(!hasPlanRule(result, "FilterToEmpty") && !hasPlanRule(result, "FilterRemoveTrue"),
+                "LNNVL removed a non-constant, exceptional or collation-sensitive input");
+        }
+      }
+      check(hasPlanRule(fallbackPlan("NVL(NULL, 7) IS NOT NULL"), "FilterRemoveTrue"),
+            "constant NVL did not simplify");
+      check(hasPlanRule(fallbackPlan(dameng ? "ISNULL(NULL, 3) IS NULL" : "NVL2(0, NULL, 3) IS NOT NULL"),
+                        "FilterToEmpty"), "constant fallback did not reject all rows");
+      check(hasPlanRule(fallbackPlan("DECODE(1, 1, 5, 1, NULL) IS NULL"), "FilterToEmpty"),
+            "DECODE did not respect the first matching pair");
+      check(hasPlanRule(fallbackPlan("DECODE(-1, 2, 3) IS NULL"), "FilterRemoveTrue"),
+            "missing DECODE default was not NULL");
+      const auto nullMatch = fallbackPlan("DECODE(NULL, NULL, 5, NULL) IS NULL");
+      check(hasPlanRule(nullMatch, "FilterToEmpty") == !dameng &&
+            !hasPlanRule(nullMatch, "FilterRemoveTrue"), "DECODE NULL match escaped dialect profile");
+      for (const char *guard : {"DECODE(id, 1, 2) IS NULL", "DECODE(1, 1, 2, 1 / 0) IS NULL",
+                                "NVL(id, 1) IS NULL", "NVL(1, 1 / 0) IS NULL", "NVL('', 'abc') IS NULL"}) {
+        const auto result = fallbackPlan(guard);
+        check(!hasPlanRule(result, "FilterToEmpty") && !hasPlanRule(result, "FilterRemoveTrue"),
+              "unverified null fallback was folded");
+      }
+    }
     for(auto predicate:{"'' IS NULL","id NOT IN(1,'')"}) {
       auto oracle=sc::compile(sc::Dialect::Oracle,std::string("SELECT id FROM a WHERE ")+predicate+";");check(oracle->ok(),"Oracle null fixture failed");
       auto nulls=opt::optimize(oracle->model,&oracleStats);check(nulls.ok(),"Oracle null analysis failed");
       check(nulls.best.nodes.at(nulls.best.root).rows==(std::string(predicate)=="'' IS NULL"?a.rows:0),"Oracle empty string did not retain NULL semantics");
+    }
+    {
+      sc::LanguageOptions dm;
+      dm.extension = sc::SqlExtension::Dameng;
+      for (auto predicate : {"'' IS NULL", "'' IS NOT NULL"}) {
+        auto parsed = sc::compile(sc::Dialect::Oracle, std::string("SELECT id FROM a WHERE ") + predicate, dm);
+        check(parsed->ok(), "Dameng empty string fixture did not bind");
+        const auto result = opt::optimize(parsed->model, &oracleStats);
+        check(result.ok() && !hasPlanRule(result, "FilterRemoveTrue") && !hasPlanRule(result, "FilterToEmpty"),
+              "Dameng empty string was folded without a known compatibility mode");
+      }
     }
     auto ordered =
         opt::optimize(parse("SELECT id FROM a ORDER BY id;"), &stats);

@@ -463,6 +463,8 @@ protected:
   Compilation &context_;
   std::vector<Token> tokens_;
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0;
+  std::size_t caseDepth_ = 0;
+  void checkCaseDepth() const;
   std::vector<std::size_t> mysqlClosingParens_;
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
@@ -491,7 +493,8 @@ protected:
   Token take();
   void expect(std::string_view spelling);
   [[noreturn]] void fail(std::string message,
-                         DiagnosticCode code = DiagnosticCode::ExpectedToken) const;
+                         DiagnosticCode code = DiagnosticCode::ExpectedToken,
+                         std::string expected = {}) const;
   virtual bool nameToken() const;
   virtual bool functionNameToken() const { return nameToken(); }
   virtual bool typeNameToken() const { return nameToken(); }
@@ -1042,6 +1045,7 @@ private:
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
   RelationId tableFactor(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);
   void endStatement(bool nested = false);
+  void sqlServerQueryHints(Statement &);
 
   TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,
                     SqlServerHintSite hintSite=SqlServerHintSite::From, bool rowSource=false);

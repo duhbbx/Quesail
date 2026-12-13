@@ -1,0 +1,7 @@
+case conflict-values valid <<SQL
+INSERT INTO ledger(id,amount) VALUES (8,9) ON CONFLICT(id) DO UPDATE SET amount=excluded.amount;
+SQL
+
+case wrong-source semantic-error UnknownColumn <<SQL
+INSERT INTO ledger(id,amount) VALUES (8,9) ON CONFLICT(id) DO UPDATE SET amount=mistake.amount;
+SQL

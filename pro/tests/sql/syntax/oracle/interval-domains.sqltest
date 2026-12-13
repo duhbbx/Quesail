@@ -1,0 +1,447 @@
+case year-literal valid <<SQL
+SELECT INTERVAL '2026' YEAR(4) FROM SYS.DUAL;
+SQL
+
+case year-negative valid <<SQL
+SELECT INTERVAL '-2026' YEAR(4) FROM SYS.DUAL;
+SQL
+
+case year-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123' YEAR FROM SYS.DUAL;
+SQL
+
+case year-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123' YEAR(2) FROM SYS.DUAL;
+SQL
+
+case year-month-literal valid <<SQL
+SELECT INTERVAL '125-11' YEAR(3) TO MONTH FROM SYS.DUAL;
+SQL
+
+case year-month-negative valid <<SQL
+SELECT INTERVAL '-125-11' YEAR(3) TO MONTH FROM SYS.DUAL;
+SQL
+
+case year-month-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123-11' YEAR TO MONTH FROM SYS.DUAL;
+SQL
+
+case year-month-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123-11' YEAR(2) TO MONTH FROM SYS.DUAL;
+SQL
+
+case month-literal valid <<SQL
+SELECT INTERVAL '12345' MONTH(5) FROM SYS.DUAL;
+SQL
+
+case month-negative valid <<SQL
+SELECT INTERVAL '-12345' MONTH(5) FROM SYS.DUAL;
+SQL
+
+case month-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123' MONTH FROM SYS.DUAL;
+SQL
+
+case month-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123' MONTH(2) FROM SYS.DUAL;
+SQL
+
+case day-literal valid <<SQL
+SELECT INTERVAL '150' DAY(3) FROM SYS.DUAL;
+SQL
+
+case day-negative valid <<SQL
+SELECT INTERVAL '-150' DAY(3) FROM SYS.DUAL;
+SQL
+
+case day-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123' DAY FROM SYS.DUAL;
+SQL
+
+case day-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123' DAY(2) FROM SYS.DUAL;
+SQL
+
+case day-hour-literal valid <<SQL
+SELECT INTERVAL '9 23' DAY(1) TO HOUR FROM SYS.DUAL;
+SQL
+
+case day-hour-negative valid <<SQL
+SELECT INTERVAL '-9 23' DAY(1) TO HOUR FROM SYS.DUAL;
+SQL
+
+case day-hour-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123 23' DAY TO HOUR FROM SYS.DUAL;
+SQL
+
+case day-hour-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123 23' DAY(2) TO HOUR FROM SYS.DUAL;
+SQL
+
+case day-minute-literal valid <<SQL
+SELECT INTERVAL '9 23:12' DAY(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case day-minute-negative valid <<SQL
+SELECT INTERVAL '-9 23:12' DAY(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case day-minute-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123 23:12' DAY TO MINUTE FROM SYS.DUAL;
+SQL
+
+case day-minute-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123 23:12' DAY(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case day-second-literal valid <<SQL
+SELECT INTERVAL '9 23:12:01.1' DAY(2) TO SECOND(1) FROM SYS.DUAL;
+SQL
+
+case day-second-negative valid <<SQL
+SELECT INTERVAL '-9 23:12:01.1' DAY(2) TO SECOND(1) FROM SYS.DUAL;
+SQL
+
+case day-second-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123 23:12:01.1' DAY TO SECOND FROM SYS.DUAL;
+SQL
+
+case day-second-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123 23:12:01.1' DAY(2) TO SECOND FROM SYS.DUAL;
+SQL
+
+case hour-literal valid <<SQL
+SELECT INTERVAL '5000' HOUR(4) FROM SYS.DUAL;
+SQL
+
+case hour-negative valid <<SQL
+SELECT INTERVAL '-5000' HOUR(4) FROM SYS.DUAL;
+SQL
+
+case hour-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123' HOUR FROM SYS.DUAL;
+SQL
+
+case hour-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123' HOUR(2) FROM SYS.DUAL;
+SQL
+
+case hour-minute-literal valid <<SQL
+SELECT INTERVAL '23:12' HOUR(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case hour-minute-negative valid <<SQL
+SELECT INTERVAL '-23:12' HOUR(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case hour-minute-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123:12' HOUR TO MINUTE FROM SYS.DUAL;
+SQL
+
+case hour-minute-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123:12' HOUR(2) TO MINUTE FROM SYS.DUAL;
+SQL
+
+case hour-second-literal valid <<SQL
+SELECT INTERVAL '23:12:01.1' HOUR(2) TO SECOND(1) FROM SYS.DUAL;
+SQL
+
+case hour-second-negative valid <<SQL
+SELECT INTERVAL '-23:12:01.1' HOUR(2) TO SECOND(1) FROM SYS.DUAL;
+SQL
+
+case hour-second-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123:12:01.1' HOUR TO SECOND FROM SYS.DUAL;
+SQL
+
+case hour-second-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123:12:01.1' HOUR(2) TO SECOND FROM SYS.DUAL;
+SQL
+
+case minute-literal valid <<SQL
+SELECT INTERVAL '599' MINUTE(3) FROM SYS.DUAL;
+SQL
+
+case minute-negative valid <<SQL
+SELECT INTERVAL '-599' MINUTE(3) FROM SYS.DUAL;
+SQL
+
+case minute-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123' MINUTE FROM SYS.DUAL;
+SQL
+
+case minute-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123' MINUTE(2) FROM SYS.DUAL;
+SQL
+
+case minute-second-literal valid <<SQL
+SELECT INTERVAL '999999999:59.123456' MINUTE(9) TO SECOND(6) FROM SYS.DUAL;
+SQL
+
+case minute-second-negative valid <<SQL
+SELECT INTERVAL '-999999999:59.123456' MINUTE(9) TO SECOND(6) FROM SYS.DUAL;
+SQL
+
+case minute-second-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123:59.123456' MINUTE TO SECOND FROM SYS.DUAL;
+SQL
+
+case minute-second-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123:59.123456' MINUTE(2) TO SECOND FROM SYS.DUAL;
+SQL
+
+case second-literal valid <<SQL
+SELECT INTERVAL '51.1' SECOND(2,1) FROM SYS.DUAL;
+SQL
+
+case second-negative valid <<SQL
+SELECT INTERVAL '-51.1' SECOND(2,1) FROM SYS.DUAL;
+SQL
+
+case second-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123.1' SECOND FROM SYS.DUAL;
+SQL
+
+case second-explicit-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-123.1' SECOND(2) FROM SYS.DUAL;
+SQL
+
+case default-year valid <<SQL
+SELECT INTERVAL '4' YEAR FROM SYS.DUAL;
+SQL
+
+case two-digit-month valid <<SQL
+SELECT INTERVAL '50' MONTH FROM SYS.DUAL;
+SQL
+
+case zero-leading valid <<SQL
+SELECT INTERVAL '0-2' YEAR(0) TO MONTH FROM SYS.DUAL;
+SQL
+
+case positive valid <<SQL
+SELECT INTERVAL ' +3 12:13:14 ' DAY TO SECOND FROM SYS.DUAL;
+SQL
+
+case zero-day valid <<SQL
+SELECT INTERVAL '0 23:59:59' DAY(0) TO SECOND FROM SYS.DUAL;
+SQL
+
+case max-nanos valid <<SQL
+SELECT INTERVAL '999999999 23:59:59.999999999' DAY(9) TO SECOND(9) FROM SYS.DUAL;
+SQL
+
+case fraction-rounding valid <<SQL
+SELECT INTERVAL '30.12345' SECOND(2,4) FROM SYS.DUAL;
+SQL
+
+case fraction-carry valid <<SQL
+SELECT INTERVAL '59.9999999' SECOND FROM SYS.DUAL;
+SQL
+
+case zero-nanos valid <<SQL
+SELECT INTERVAL '-0.000000001' SECOND(1,9) FROM SYS.DUAL;
+SQL
+
+case leading-hour valid <<SQL
+SELECT INTERVAL '25' HOUR FROM SYS.DUAL;
+SQL
+
+case long-month valid <<SQL
+SELECT INTERVAL '300' MONTH(3) FROM SYS.DUAL;
+SQL
+
+case leading-zeros valid <<SQL
+SELECT INTERVAL '0000000002' DAY FROM SYS.DUAL;
+SQL
+
+case zero-precision semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1' YEAR(0) FROM SYS.DUAL;
+SQL
+
+case zero-fraction semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1' SECOND(1,0) FROM SYS.DUAL;
+SQL
+
+case invalid-submonth semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1-12' YEAR TO MONTH FROM SYS.DUAL;
+SQL
+
+case negative-submonth semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1--1' YEAR TO MONTH FROM SYS.DUAL;
+SQL
+
+case invalid-subhour semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1 24' DAY TO HOUR FROM SYS.DUAL;
+SQL
+
+case invalid-subminute semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1:60' HOUR TO MINUTE FROM SYS.DUAL;
+SQL
+
+case invalid-subsecond semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1:60.1' MINUTE TO SECOND FROM SYS.DUAL;
+SQL
+
+case invalid-sign semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1 -01' DAY TO HOUR FROM SYS.DUAL;
+SQL
+
+case invalid-y-m-separator semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1:11' YEAR TO MONTH FROM SYS.DUAL;
+SQL
+
+case invalid-d-h-separator semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '2:23' DAY TO HOUR FROM SYS.DUAL;
+SQL
+
+case embedded-sign semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1:+22' MINUTE TO SECOND FROM SYS.DUAL;
+SQL
+
+case wrong-fraction semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '10.5' MINUTE FROM SYS.DUAL;
+SQL
+
+case duplicate-fraction semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '10.5.3' SECOND FROM SYS.DUAL;
+SQL
+
+case empty semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '' MONTH FROM SYS.DUAL;
+SQL
+
+case space semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL ' ' YEAR FROM SYS.DUAL;
+SQL
+
+case units semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1 hour' HOUR FROM SYS.DUAL;
+SQL
+
+case exponent semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1e3' SECOND FROM SYS.DUAL;
+SQL
+
+case overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1000000000' DAY(9) FROM SYS.DUAL;
+SQL
+
+case ddl-year syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL YEAR);
+SQL
+
+case ddl-month syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL MONTH);
+SQL
+
+case ddl-day syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL DAY);
+SQL
+
+case ddl-hour syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL HOUR TO MINUTE);
+SQL
+
+case ddl-year-quoted syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL "YEAR" TO MONTH);
+SQL
+
+case ddl-second-quoted syntax-error ExpectedToken <<SQL
+CREATE TABLE events (d INTERVAL DAY TO "SECOND");
+SQL
+
+case ddl-precision valid <<SQL
+CREATE TABLE events (y INTERVAL YEAR(4) TO MONTH,d INTERVAL DAY(3) TO SECOND(0));
+SQL
+
+case extract-ym-year valid <<SQL
+SELECT EXTRACT(YEAR FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-month valid <<SQL
+SELECT EXTRACT(MONTH FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-day semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(DAY FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(HOUR FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-minute semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(MINUTE FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-second semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(SECOND FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-timezone-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(TIMEZONE_HOUR FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ym-timezone-abbr semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(TIMEZONE_ABBR FROM INTERVAL '1' YEAR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-year semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(YEAR FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-month semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(MONTH FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-day valid <<SQL
+SELECT EXTRACT(DAY FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-hour valid <<SQL
+SELECT EXTRACT(HOUR FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-minute valid <<SQL
+SELECT EXTRACT(MINUTE FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-second valid <<SQL
+SELECT EXTRACT(SECOND FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-timezone-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(TIMEZONE_HOUR FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case extract-ds-timezone-abbr semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(TIMEZONE_ABBR FROM INTERVAL '2' HOUR) FROM SYS.DUAL;
+SQL
+
+case cast-month-hour semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(HOUR FROM CAST(NULL AS INTERVAL YEAR TO MONTH)) FROM SYS.DUAL;
+SQL
+
+case cast-day-year semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(YEAR FROM CAST(NULL AS INTERVAL DAY TO SECOND)) FROM SYS.DUAL;
+SQL
+
+case period-arithmetic valid <<SQL
+SELECT INTERVAL '1' YEAR + INTERVAL '12' MONTH FROM SYS.DUAL;
+SQL
+
+case mixed-sum semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1' YEAR + INTERVAL '2' DAY FROM SYS.DUAL;
+SQL
+
+case mixed-difference semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1' HOUR - INTERVAL '2' MONTH FROM SYS.DUAL;
+SQL
+
+case mixed-equal semantic-error InvalidQueryShape <<SQL
+SELECT 1 FROM SYS.DUAL WHERE INTERVAL '1' YEAR = INTERVAL '12' DAY;
+SQL
+
+case mixed-compare semantic-error InvalidQueryShape <<SQL
+SELECT 1 FROM SYS.DUAL WHERE INTERVAL '1' HOUR > INTERVAL '2' MONTH;
+SQL

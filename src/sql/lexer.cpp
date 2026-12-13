@@ -1,4 +1,5 @@
 #include "quesail/sql.hpp"
+#include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
@@ -119,11 +120,11 @@ LexResult lex(std::string_view s, Dialect dialect) {
             const bool string = opening == '\'' || opening == '#' ||
                 (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access || tdengine));
             emit(string ? TokenKind::String : TokenKind::Identifier, start);
-        } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
-                   (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
-            const char opening = s[i+2];
+        } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
+                       ? detail::alternativeQuoteOffset(s.substr(i), dialect == Dialect::Oracle) : 0) {
+            const char opening = s[i + delimiter];
             const char closing = opening == '[' ? ']' : opening == '{' ? '}' : opening == '(' ? ')' : opening == '<' ? '>' : opening;
-            i += 3; bool closed = false;
+            i += delimiter + 1; bool closed = false;
             while (i + 1 < s.size()) {
                 if (s[i] == closing && s[i+1] == '\'') { i += 2; closed = true; break; }
                 ++i;

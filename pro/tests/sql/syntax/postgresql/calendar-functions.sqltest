@@ -1,0 +1,435 @@
+case truncate-microseconds valid version=15 <<SQL
+SELECT date_trunc('microseconds', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-microseconds valid version=15 <<SQL
+SELECT pg_catalog.date_part('microseconds', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-milliseconds valid version=15 <<SQL
+SELECT date_trunc('milliseconds', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-milliseconds valid version=15 <<SQL
+SELECT pg_catalog.date_part('milliseconds', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-second valid version=15 <<SQL
+SELECT date_trunc('second', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-second valid version=15 <<SQL
+SELECT pg_catalog.date_part('second', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-minute valid version=15 <<SQL
+SELECT date_trunc('minute', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-minute valid version=15 <<SQL
+SELECT pg_catalog.date_part('minute', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-hour valid version=15 <<SQL
+SELECT date_trunc('hour', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-hour valid version=15 <<SQL
+SELECT pg_catalog.date_part('hour', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-day valid version=15 <<SQL
+SELECT date_trunc('day', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-day valid version=15 <<SQL
+SELECT pg_catalog.date_part('day', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-week valid version=15 <<SQL
+SELECT date_trunc('week', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-week valid version=15 <<SQL
+SELECT pg_catalog.date_part('week', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-month valid version=15 <<SQL
+SELECT date_trunc('month', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-month valid version=15 <<SQL
+SELECT pg_catalog.date_part('month', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-quarter valid version=15 <<SQL
+SELECT date_trunc('quarter', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-quarter valid version=15 <<SQL
+SELECT pg_catalog.date_part('quarter', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-year valid version=15 <<SQL
+SELECT date_trunc('year', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-year valid version=15 <<SQL
+SELECT pg_catalog.date_part('year', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-decade valid version=15 <<SQL
+SELECT date_trunc('decade', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-decade valid version=15 <<SQL
+SELECT pg_catalog.date_part('decade', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-century valid version=15 <<SQL
+SELECT date_trunc('century', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-century valid version=15 <<SQL
+SELECT pg_catalog.date_part('century', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case truncate-millennium valid version=15 <<SQL
+SELECT date_trunc('millennium', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case extract-millennium valid version=15 <<SQL
+SELECT pg_catalog.date_part('millennium', TIMESTAMP '2024-02-29 12:34:56.123456');
+SQL
+
+case part-dow valid version=15 <<SQL
+SELECT date_part('dow', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-dow semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('dow', TIMESTAMP '2024-02-29');
+SQL
+
+case part-isodow valid version=15 <<SQL
+SELECT date_part('isodow', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-isodow semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('isodow', TIMESTAMP '2024-02-29');
+SQL
+
+case part-doy valid version=15 <<SQL
+SELECT date_part('doy', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-doy semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('doy', TIMESTAMP '2024-02-29');
+SQL
+
+case part-isoyear valid version=15 <<SQL
+SELECT date_part('isoyear', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-isoyear semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('isoyear', TIMESTAMP '2024-02-29');
+SQL
+
+case part-epoch valid version=15 <<SQL
+SELECT date_part('epoch', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-epoch semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('epoch', TIMESTAMP '2024-02-29');
+SQL
+
+case part-julian valid version=15 <<SQL
+SELECT date_part('julian', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-julian semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('julian', TIMESTAMP '2024-02-29');
+SQL
+
+case part-timezone valid version=15 <<SQL
+SELECT date_part('timezone', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-timezone semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('timezone', TIMESTAMP '2024-02-29');
+SQL
+
+case part-timezone_hour valid version=15 <<SQL
+SELECT date_part('timezone_hour', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-timezone_hour semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('timezone_hour', TIMESTAMP '2024-02-29');
+SQL
+
+case part-timezone_minute valid version=15 <<SQL
+SELECT date_part('timezone_minute', TIMESTAMPTZ '2024-01-01 18:00:00+01');
+SQL
+
+case unsupported-truncate-timezone_minute semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('timezone_minute', TIMESTAMP '2024-02-29');
+SQL
+
+case date_part-missing semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_part('hour');
+SQL
+
+case date_part-excess semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_part('hour',CURRENT_DATE,'UTC','Europe/Paris');
+SQL
+
+case date_part-number-first semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part(1, CURRENT_TIMESTAMP);
+SQL
+
+case date_part-array semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('1 minute', ARRAY[CURRENT_TIMESTAMP]);
+SQL
+
+case date_part-text semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('day', '2023-10-01'::text);
+SQL
+
+case date_part-positional semantic-error RoutineArgumentName version=15 <<SQL
+SELECT date_part(unit => 'day', value_arg => CURRENT_DATE);
+SQL
+
+case date_trunc-missing semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_trunc('hour');
+SQL
+
+case date_trunc-excess semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_trunc('hour',CURRENT_DATE,'UTC','Europe/Paris');
+SQL
+
+case date_trunc-number-first semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc(1, CURRENT_TIMESTAMP);
+SQL
+
+case date_trunc-array semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('1 minute', ARRAY[CURRENT_TIMESTAMP]);
+SQL
+
+case date_trunc-text semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('day', '2023-10-01'::text);
+SQL
+
+case date_trunc-positional semantic-error RoutineArgumentName version=15 <<SQL
+SELECT date_trunc(unit => 'day', value_arg => CURRENT_DATE);
+SQL
+
+case date_bin-missing semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_bin('hour');
+SQL
+
+case date_bin-excess semantic-error RoutineArgumentCount version=15 <<SQL
+SELECT date_bin('hour',CURRENT_DATE,'UTC','Europe/Paris');
+SQL
+
+case date_bin-number-first semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+SQL
+
+case date_bin-array semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin('1 minute', ARRAY[CURRENT_TIMESTAMP], CURRENT_TIMESTAMP);
+SQL
+
+case date_bin-text semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin('day', '2023-10-01'::text, CURRENT_TIMESTAMP);
+SQL
+
+case date_bin-positional semantic-error RoutineArgumentName version=15 <<SQL
+SELECT date_bin(unit => 'day', value_arg => CURRENT_DATE, anchor => CURRENT_TIMESTAMP);
+SQL
+
+case date_part-ambiguous-null semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('day', NULL);
+SQL
+
+case date_part-ambiguous-literal semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('day', '2024-01-01');
+SQL
+
+case date_part-text-field valid version=15 <<SQL
+SELECT date_part(unit, date_value) FROM (VALUES ('day',DATE '2024-02-29')) AS x(unit,date_value);
+SQL
+
+case date_part-cast-null valid version=15 <<SQL
+SELECT date_part('day', NULL::timestamp);
+SQL
+
+case date_part-interval valid version=15 <<SQL
+SELECT date_part('hour', INTERVAL '90 minutes');
+SQL
+
+case date_part-time valid version=15 <<SQL
+SELECT date_part('minute', TIME '10:30:00');
+SQL
+
+case date_part-date valid version=15 <<SQL
+SELECT date_part('day', CURRENT_DATE);
+SQL
+
+case date_trunc-ambiguous-null semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('day', NULL);
+SQL
+
+case date_trunc-ambiguous-literal semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('day', '2024-01-01');
+SQL
+
+case date_trunc-text-field valid version=15 <<SQL
+SELECT date_trunc(unit, date_value) FROM (VALUES ('day',DATE '2024-02-29')) AS x(unit,date_value);
+SQL
+
+case date_trunc-cast-null valid version=15 <<SQL
+SELECT date_trunc('day', NULL::timestamp);
+SQL
+
+case date_trunc-interval valid version=15 <<SQL
+SELECT date_trunc('hour', INTERVAL '90 minutes');
+SQL
+
+case date_trunc-time valid version=15 <<SQL
+SELECT date_trunc('minute', TIME '10:30:00');
+SQL
+
+case date_trunc-date valid version=15 <<SQL
+SELECT date_trunc('day', CURRENT_DATE);
+SQL
+
+case zone-before-12 semantic-error UnsupportedVersion version=11 <<SQL
+SELECT date_trunc('day', CURRENT_TIMESTAMP, 'UTC');
+SQL
+
+case zone-on-12 valid version=12 <<SQL
+SELECT date_trunc('day', CURRENT_TIMESTAMP, 'UTC');
+SQL
+
+case bad-zone semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('day', CURRENT_TIMESTAMP, 18);
+SQL
+
+case bad-zone-interval semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('hour', INTERVAL '1 day', 'UTC');
+SQL
+
+case bad-zone-date-part semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('timezone', DATE '2023-01-01');
+SQL
+
+case bad-week-interval semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_trunc('week', INTERVAL '1 day');
+SQL
+
+case bad-year-time semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_part('year', TIME '10:20');
+SQL
+
+case strict-null valid version=15 <<SQL
+SELECT date_trunc('epoch', NULL::date);
+SQL
+
+case bin-before-14 semantic-error UnsupportedVersion version=13 <<SQL
+SELECT date_bin('1 day', CURRENT_TIMESTAMP, CURRENT_DATE);
+SQL
+
+case bin-on-14 valid version=14 <<SQL
+SELECT date_bin('1 day', CURRENT_TIMESTAMP, CURRENT_DATE);
+SQL
+
+case bin-origin-time semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin('1 day', CURRENT_TIMESTAMP, TIME '12:00:00');
+SQL
+
+case bin-interval-source semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin('1 day', INTERVAL '1 hour', CURRENT_TIMESTAMP);
+SQL
+
+case bin-strict valid version=15 <<SQL
+SELECT date_bin('0 day', NULL, CURRENT_TIMESTAMP);
+SQL
+
+case bin-composite valid version=15 <<SQL
+SELECT date_bin('1 day -1 hour', TIMESTAMP '2024-02-29', DATE '2000-01-01');
+SQL
+
+case bin-qualified valid version=15 <<SQL
+SELECT pg_catalog.date_bin(INTERVAL '1' DAY, TIMESTAMP '2024-02-29', DATE '2000-01-01');
+SQL
+
+case bin-bad-stride-0 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '0 seconds', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-1 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '-2 days', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-2 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '3 months', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-3 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '1 year', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-4 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '-1 week', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-5 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '0', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-bad-stride-6 semantic-error InvalidQueryShape version=15 <<SQL
+SELECT date_bin(INTERVAL '00 hours', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-stride-0 valid version=15 <<SQL
+SELECT date_bin(INTERVAL '1 microsecond', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-stride-1 valid version=15 <<SQL
+SELECT date_bin(INTERVAL '15 minutes', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-stride-2 valid version=15 <<SQL
+SELECT date_bin(INTERVAL '6 hours', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-stride-3 valid version=15 <<SQL
+SELECT date_bin(INTERVAL '1 day', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case bin-stride-4 valid version=15 <<SQL
+SELECT date_bin(INTERVAL '2 weeks', TIMESTAMP '2024-02-29', TIMESTAMP '1999-12-31');
+SQL
+
+case user-functions valid version=11 <<SQL
+SELECT app.date_bin(1), app.date_trunc(1), "DATE_PART"(1);
+SQL
+
+case strict-cast-origin valid version=14 <<SQL
+SELECT date_bin('0 second', TIMESTAMP '2023-01-01', NULL::timestamp);
+SQL
+
+case date-part-index valid <<SQL
+CREATE INDEX idx_part ON events (date_part('month', DATE '2022-09-18'));
+SQL
+
+case timestamp-index valid <<SQL
+CREATE INDEX idx_trunc ON events (date_trunc('hour', TIMESTAMP '2022-09-18'));
+SQL
+
+case zoned-index semantic-error InvalidQueryShape <<SQL
+CREATE INDEX idx_trunc ON events (date_trunc('hour', TIMESTAMPTZ '2022-09-18 12:00:00+00'));
+SQL
+
+case implicit-zone-index semantic-error InvalidQueryShape <<SQL
+CREATE INDEX idx_trunc ON events (date_trunc('day', DATE '2022-09-18'));
+SQL

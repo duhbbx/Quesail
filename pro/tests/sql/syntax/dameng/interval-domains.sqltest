@@ -1,0 +1,383 @@
+case year-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL YEAR, delta INTERVAL YEAR(4));
+SQL
+
+case year-literal valid <<SQL
+SELECT INTERVAL '2026' YEAR, INTERVAL '2026' YEAR(4);
+SQL
+
+case year-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL YEAR(4));
+SQL
+
+case year-month-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL YEAR TO MONTH, delta INTERVAL YEAR(3) TO MONTH);
+SQL
+
+case year-month-literal valid <<SQL
+SELECT INTERVAL '-125-11' YEAR TO MONTH, INTERVAL '-125-11' YEAR(3) TO MONTH;
+SQL
+
+case year-month-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL YEAR(3) TO MONTH);
+SQL
+
+case month-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL MONTH, delta INTERVAL MONTH(5));
+SQL
+
+case month-literal valid <<SQL
+SELECT INTERVAL '12345' MONTH, INTERVAL '12345' MONTH(5);
+SQL
+
+case month-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL MONTH(5));
+SQL
+
+case day-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL DAY, delta INTERVAL DAY(3));
+SQL
+
+case day-literal valid <<SQL
+SELECT INTERVAL '150' DAY, INTERVAL '150' DAY(3);
+SQL
+
+case day-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL DAY(3));
+SQL
+
+case day-hour-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL DAY TO HOUR, delta INTERVAL DAY(1) TO HOUR);
+SQL
+
+case day-hour-literal valid <<SQL
+SELECT INTERVAL '9 23' DAY TO HOUR, INTERVAL '9 23' DAY(1) TO HOUR;
+SQL
+
+case day-hour-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL DAY(1) TO HOUR);
+SQL
+
+case day-minute-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL DAY TO MINUTE, delta INTERVAL DAY(2) TO MINUTE);
+SQL
+
+case day-minute-literal valid <<SQL
+SELECT INTERVAL '9 23:12' DAY TO MINUTE, INTERVAL '9 23:12' DAY(2) TO MINUTE;
+SQL
+
+case day-minute-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL DAY(2) TO MINUTE);
+SQL
+
+case day-second-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL DAY TO SECOND, delta INTERVAL DAY(2) TO SECOND(1));
+SQL
+
+case day-second-literal valid <<SQL
+SELECT INTERVAL '-9 23:12:01.1' DAY TO SECOND, INTERVAL '-9 23:12:01.1' DAY(2) TO SECOND(1);
+SQL
+
+case day-second-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL DAY(2) TO SECOND(1));
+SQL
+
+case hour-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL HOUR, delta INTERVAL HOUR(4));
+SQL
+
+case hour-literal valid <<SQL
+SELECT INTERVAL '5000' HOUR, INTERVAL '5000' HOUR(4);
+SQL
+
+case hour-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL HOUR(4));
+SQL
+
+case hour-minute-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL HOUR TO MINUTE, delta INTERVAL HOUR(2) TO MINUTE);
+SQL
+
+case hour-minute-literal valid <<SQL
+SELECT INTERVAL '23:12' HOUR TO MINUTE, INTERVAL '23:12' HOUR(2) TO MINUTE;
+SQL
+
+case hour-minute-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL HOUR(2) TO MINUTE);
+SQL
+
+case hour-second-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL HOUR TO SECOND, delta INTERVAL HOUR(2) TO SECOND(1));
+SQL
+
+case hour-second-literal valid <<SQL
+SELECT INTERVAL '23:12:01.1' HOUR TO SECOND, INTERVAL '23:12:01.1' HOUR(2) TO SECOND(1);
+SQL
+
+case hour-second-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL HOUR(2) TO SECOND(1));
+SQL
+
+case minute-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL MINUTE, delta INTERVAL MINUTE(3));
+SQL
+
+case minute-literal valid <<SQL
+SELECT INTERVAL '599' MINUTE, INTERVAL '599' MINUTE(3);
+SQL
+
+case minute-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL MINUTE(3));
+SQL
+
+case minute-second-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL MINUTE TO SECOND, delta INTERVAL MINUTE(9) TO SECOND(6));
+SQL
+
+case minute-second-literal valid <<SQL
+SELECT INTERVAL '-999999999:59.123456' MINUTE TO SECOND, INTERVAL '-999999999:59.123456' MINUTE(9) TO SECOND(6);
+SQL
+
+case minute-second-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL MINUTE(9) TO SECOND(6));
+SQL
+
+case second-column valid <<SQL
+CREATE TABLE windows_t (duration INTERVAL SECOND, delta INTERVAL SECOND(2,1));
+SQL
+
+case second-literal valid <<SQL
+SELECT INTERVAL '51.1' SECOND, INTERVAL '51.1' SECOND(2,1);
+SQL
+
+case second-cast valid <<SQL
+SELECT CAST(NULL AS INTERVAL SECOND(2,1));
+SQL
+
+case add-column valid <<SQL
+ALTER TABLE shifts ADD (elapsed INTERVAL SECOND(5,2));
+SQL
+
+case zero-scale valid <<SQL
+SELECT INTERVAL '0' SECOND(1,0), INTERVAL '-10 00:00:03' DAY TO SECOND(0);
+SQL
+
+case positive-sign valid <<SQL
+SELECT INTERVAL '+0-11' YEAR TO MONTH, INTERVAL '+20:03' HOUR TO MINUTE;
+SQL
+
+case padding valid <<SQL
+SELECT INTERVAL '0001-01' YEAR(1) TO MONTH, INTERVAL '-00.001' SECOND(1,3);
+SQL
+
+case fractional-limit valid <<SQL
+SELECT INTERVAL '999999999.999999' SECOND(9,6);
+SQL
+
+case leading-limit valid <<SQL
+SELECT INTERVAL '999999999 23:59:59.999999' DAY TO SECOND;
+SQL
+
+case nullable valid <<SQL
+SELECT COALESCE(CAST(NULL AS INTERVAL DAY), INTERVAL '1' DAY);
+SQL
+
+case arithmetic valid <<SQL
+SELECT TIMESTAMP '2024-04-03 17:42:00' + INTERVAL '2:30' HOUR TO MINUTE;
+SQL
+
+case negative-subsecond valid <<SQL
+SELECT INTERVAL '-0.000001' SECOND, INTERVAL '-0 00:00:00.000001' DAY TO SECOND;
+SQL
+
+case same-type valid <<SQL
+SELECT 1 WHERE INTERVAL '2-1' YEAR TO MONTH > INTERVAL '2-0' YEAR TO MONTH;
+SQL
+
+case ddl-bare syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL );
+SQL
+
+case ddl-year-to-hour syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL YEAR TO HOUR);
+SQL
+
+case ddl-year-to-day syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL YEAR TO DAY);
+SQL
+
+case ddl-month-to-day syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL MONTH TO DAY);
+SQL
+
+case ddl-day-to-month syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY TO MONTH);
+SQL
+
+case ddl-minute-to-hour syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL MINUTE TO HOUR);
+SQL
+
+case ddl-day-to-day syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY TO DAY);
+SQL
+
+case ddl-second-to-second syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL SECOND TO SECOND);
+SQL
+
+case ddl-missing-field syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY TO);
+SQL
+
+case ddl-leading-zero syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL YEAR(0));
+SQL
+
+case ddl-leading-ten syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY(10));
+SQL
+
+case ddl-fraction-seven syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL SECOND(3,7));
+SQL
+
+case ddl-fraction-overflow syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL HOUR TO SECOND(7));
+SQL
+
+case ddl-fraction-day syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY(2,1));
+SQL
+
+case ddl-fraction-minute syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY TO MINUTE(2));
+SQL
+
+case ddl-double-second syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL SECOND(2)(3));
+SQL
+
+case ddl-quoted syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL "DAY");
+SQL
+
+case ddl-quoted-tail syntax-error ExpectedToken <<SQL
+CREATE TABLE invalid_t (i INTERVAL DAY TO "SECOND");
+SQL
+
+case literal-leading-zero syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' YEAR(0);
+SQL
+
+case literal-leading-overflow syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' HOUR(10);
+SQL
+
+case literal-second-range syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' SECOND(1,7);
+SQL
+
+case literal-fractional-range syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' MINUTE TO SECOND(7);
+SQL
+
+case literal-mixed syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' MONTH TO SECOND;
+SQL
+
+case literal-reversed syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' DAY TO YEAR;
+SQL
+
+case literal-non-second syntax-error ExpectedToken <<SQL
+SELECT INTERVAL '1' HOUR TO MINUTE(2);
+SQL
+
+case value-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '100' DAY(2);
+SQL
+
+case value-negative-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '-100' MINUTE(2);
+SQL
+
+case value-default-overflow semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1000000000' MONTH;
+SQL
+
+case value-overflow-year semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '123-2' YEAR(2) TO MONTH;
+SQL
+
+case value-submonth semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1-12' YEAR TO MONTH;
+SQL
+
+case value-negative-month semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1--1' YEAR TO MONTH;
+SQL
+
+case value-subhour semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '9 24' DAY TO HOUR;
+SQL
+
+case value-subminute semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '23:60' HOUR TO MINUTE;
+SQL
+
+case value-subsecond semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '59:60' MINUTE TO SECOND;
+SQL
+
+case value-day-sign semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1 -12' DAY TO HOUR;
+SQL
+
+case value-missing-hour semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1' DAY TO HOUR;
+SQL
+
+case value-missing-second semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1:23' HOUR TO SECOND;
+SQL
+
+case value-bad-fraction semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1.' SECOND;
+SQL
+
+case value-wrong-fraction semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1.2' HOUR;
+SQL
+
+case value-empty semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '' MINUTE;
+SQL
+
+case value-bad-sign semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '--3' SECOND;
+SQL
+
+case value-bad-separator semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1/4' YEAR TO MONTH;
+SQL
+
+case value-trailing semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '9:03abc' HOUR TO MINUTE;
+SQL
+
+case value-missing-first semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL ':04' HOUR TO MINUTE;
+SQL
+
+case value-bad-decimal semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '1.2.3' SECOND;
+SQL
+
+case value-wrong-unit semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '3 days' DAY;
+SQL
+
+case value-exponent semantic-error InvalidQueryShape <<SQL
+SELECT INTERVAL '2e3' DAY;
+SQL

@@ -1,0 +1,955 @@
+catalog ledger <<DDL
+CREATE TABLE movements (posted DATE, recorded TIMESTAMP(6), amount NUMBER(12,2), fmt VARCHAR2(8), n NUMBER);
+DDL
+
+case trunc-cc valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'CC') FROM SYS.DUAL;
+SQL
+
+case trunc-scc valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'SCC') FROM SYS.DUAL;
+SQL
+
+case trunc-yyyy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'YYYY') FROM SYS.DUAL;
+SQL
+
+case trunc-syyyy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'SYYYY') FROM SYS.DUAL;
+SQL
+
+case trunc-year valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'YEAR') FROM SYS.DUAL;
+SQL
+
+case trunc-syear valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'SYEAR') FROM SYS.DUAL;
+SQL
+
+case trunc-yyy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'YYY') FROM SYS.DUAL;
+SQL
+
+case trunc-yy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'YY') FROM SYS.DUAL;
+SQL
+
+case trunc-y valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'Y') FROM SYS.DUAL;
+SQL
+
+case trunc-iyyy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'IYYY') FROM SYS.DUAL;
+SQL
+
+case trunc-iyy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'IYY') FROM SYS.DUAL;
+SQL
+
+case trunc-iy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'IY') FROM SYS.DUAL;
+SQL
+
+case trunc-i valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'I') FROM SYS.DUAL;
+SQL
+
+case trunc-q valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'Q') FROM SYS.DUAL;
+SQL
+
+case trunc-month valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'MONTH') FROM SYS.DUAL;
+SQL
+
+case trunc-mon valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'MON') FROM SYS.DUAL;
+SQL
+
+case trunc-mm valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'MM') FROM SYS.DUAL;
+SQL
+
+case trunc-rm valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'RM') FROM SYS.DUAL;
+SQL
+
+case trunc-ww valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'WW') FROM SYS.DUAL;
+SQL
+
+case trunc-iw valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'IW') FROM SYS.DUAL;
+SQL
+
+case trunc-w valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'W') FROM SYS.DUAL;
+SQL
+
+case trunc-ddd valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'DDD') FROM SYS.DUAL;
+SQL
+
+case trunc-dd valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'DD') FROM SYS.DUAL;
+SQL
+
+case trunc-j valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'J') FROM SYS.DUAL;
+SQL
+
+case trunc-day valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'DAY') FROM SYS.DUAL;
+SQL
+
+case trunc-dy valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'DY') FROM SYS.DUAL;
+SQL
+
+case trunc-d valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'D') FROM SYS.DUAL;
+SQL
+
+case trunc-hh valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'HH') FROM SYS.DUAL;
+SQL
+
+case trunc-hh12 valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'HH12') FROM SYS.DUAL;
+SQL
+
+case trunc-hh24 valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'HH24') FROM SYS.DUAL;
+SQL
+
+case trunc-mi valid version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2024-02-29 18:30:29', 'MI') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-0 valid version=19 <<SQL
+SELECT TRUNC(DATE '2024-01-31') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-1 valid version=19 <<SQL
+SELECT TRUNC(DATE '2024-02-01', 'iw') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-2 valid version=19 <<SQL
+SELECT TRUNC(DATE '2024-01-01', '') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-3 valid version=19 <<SQL
+SELECT TRUNC(SYSDATE, 'MM') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-4 valid version=19 <<SQL
+SELECT TRUNC(SYSTIMESTAMP, 'HH24') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-5 valid version=19 <<SQL
+SELECT TRUNC(CURRENT_DATE) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-6 valid version=19 <<SQL
+SELECT TRUNC(1.2345) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-7 valid version=19 <<SQL
+SELECT TRUNC(1234.56, -2) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-8 valid version=19 <<SQL
+SELECT TRUNC(-0.125, 2) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-9 valid version=19 <<SQL
+SELECT TRUNC(CAST(9.875 AS BINARY_DOUBLE), 1) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-10 valid version=19 <<SQL
+SELECT TRUNC(CAST(1 AS BINARY_FLOAT)) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-11 valid version=19 <<SQL
+SELECT TRUNC(123, '2') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-12 valid version=19 <<SQL
+SELECT TRUNC(NULL) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-13 valid version=19 <<SQL
+SELECT TRUNC(NULL, 1) FROM SYS.DUAL;
+SQL
+
+case trunc-overload-14 valid version=19 <<SQL
+SELECT TRUNC(CAST(NULL AS DATE), 'DD') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-15 valid version=19 <<SQL
+SELECT TRUNC(LAST_DAY(DATE '2020-02-02'), 'YEAR') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-16 valid version=19 <<SQL
+SELECT TRUNC(ADD_MONTHS(DATE '2024-02-29', 1), 'MONTH') FROM SYS.DUAL;
+SQL
+
+case trunc-overload-17 valid version=19 <<SQL
+SELECT TRUNC(MONTHS_BETWEEN(SYSDATE, CURRENT_DATE), 2) FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-0 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(DATE '2024-01-01', 'SECOND') FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-1 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(SYSDATE, 'YYYY-MM-DD') FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-2 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(CURRENT_DATE, 'SS') FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-3 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(TIMESTAMP '2023-01-01 01:23:45', 'FF3') FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-4 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(SYSDATE, 2) FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-5 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(42, 'MON') FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-6 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(1, CURRENT_DATE) FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-7 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(INTERVAL '1' DAY) FROM SYS.DUAL;
+SQL
+
+case trunc-bad-argument-8 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT TRUNC(ADD_MONTHS(CURRENT_DATE, 1), 'TZR') FROM SYS.DUAL;
+SQL
+
+case trunc-three-args semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT TRUNC(123, 2, 1) FROM SYS.DUAL;
+SQL
+
+case trunc-empty semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT TRUNC() FROM SYS.DUAL;
+SQL
+
+case trunc-columns valid version=19 catalog=ledger <<SQL
+SELECT TRUNC(posted, fmt), TRUNC(recorded, 'MM'), TRUNC(amount, n) FROM movements;
+SQL
+
+case trunc-column-bad semantic-error InvalidQueryShape version=19 catalog=ledger <<SQL
+SELECT TRUNC(recorded, 'MMDD') FROM movements;
+SQL
+
+case trunc-numeric-column-bad semantic-error InvalidQueryShape version=19 catalog=ledger <<SQL
+SELECT TRUNC(amount, 'MM') FROM movements;
+SQL
+
+case trunc-qualified valid version=19 catalog=ledger <<SQL
+SELECT ledger_tools.TRUNC(posted, 'special', 3) FROM movements;
+SQL
+
+case trunc-quoted valid version=19 <<SQL
+SELECT "TRUNC"(1,2,3) FROM SYS.DUAL;
+SQL
+
+case round-cc valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'CC') FROM SYS.DUAL;
+SQL
+
+case round-scc valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'SCC') FROM SYS.DUAL;
+SQL
+
+case round-yyyy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'YYYY') FROM SYS.DUAL;
+SQL
+
+case round-syyyy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'SYYYY') FROM SYS.DUAL;
+SQL
+
+case round-year valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'YEAR') FROM SYS.DUAL;
+SQL
+
+case round-syear valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'SYEAR') FROM SYS.DUAL;
+SQL
+
+case round-yyy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'YYY') FROM SYS.DUAL;
+SQL
+
+case round-yy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'YY') FROM SYS.DUAL;
+SQL
+
+case round-y valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'Y') FROM SYS.DUAL;
+SQL
+
+case round-iyyy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'IYYY') FROM SYS.DUAL;
+SQL
+
+case round-iyy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'IYY') FROM SYS.DUAL;
+SQL
+
+case round-iy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'IY') FROM SYS.DUAL;
+SQL
+
+case round-i valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'I') FROM SYS.DUAL;
+SQL
+
+case round-q valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'Q') FROM SYS.DUAL;
+SQL
+
+case round-month valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'MONTH') FROM SYS.DUAL;
+SQL
+
+case round-mon valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'MON') FROM SYS.DUAL;
+SQL
+
+case round-mm valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'MM') FROM SYS.DUAL;
+SQL
+
+case round-rm valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'RM') FROM SYS.DUAL;
+SQL
+
+case round-ww valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'WW') FROM SYS.DUAL;
+SQL
+
+case round-iw valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'IW') FROM SYS.DUAL;
+SQL
+
+case round-w valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'W') FROM SYS.DUAL;
+SQL
+
+case round-ddd valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'DDD') FROM SYS.DUAL;
+SQL
+
+case round-dd valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'DD') FROM SYS.DUAL;
+SQL
+
+case round-j valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'J') FROM SYS.DUAL;
+SQL
+
+case round-day valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'DAY') FROM SYS.DUAL;
+SQL
+
+case round-dy valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'DY') FROM SYS.DUAL;
+SQL
+
+case round-d valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'D') FROM SYS.DUAL;
+SQL
+
+case round-hh valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'HH') FROM SYS.DUAL;
+SQL
+
+case round-hh12 valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'HH12') FROM SYS.DUAL;
+SQL
+
+case round-hh24 valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'HH24') FROM SYS.DUAL;
+SQL
+
+case round-mi valid version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2024-02-29 18:30:29', 'MI') FROM SYS.DUAL;
+SQL
+
+case round-overload-0 valid version=19 <<SQL
+SELECT ROUND(DATE '2024-01-31') FROM SYS.DUAL;
+SQL
+
+case round-overload-1 valid version=19 <<SQL
+SELECT ROUND(DATE '2024-02-01', 'iw') FROM SYS.DUAL;
+SQL
+
+case round-overload-2 valid version=19 <<SQL
+SELECT ROUND(DATE '2024-01-01', '') FROM SYS.DUAL;
+SQL
+
+case round-overload-3 valid version=19 <<SQL
+SELECT ROUND(SYSDATE, 'MM') FROM SYS.DUAL;
+SQL
+
+case round-overload-4 valid version=19 <<SQL
+SELECT ROUND(SYSTIMESTAMP, 'HH24') FROM SYS.DUAL;
+SQL
+
+case round-overload-5 valid version=19 <<SQL
+SELECT ROUND(CURRENT_DATE) FROM SYS.DUAL;
+SQL
+
+case round-overload-6 valid version=19 <<SQL
+SELECT ROUND(1.2345) FROM SYS.DUAL;
+SQL
+
+case round-overload-7 valid version=19 <<SQL
+SELECT ROUND(1234.56, -2) FROM SYS.DUAL;
+SQL
+
+case round-overload-8 valid version=19 <<SQL
+SELECT ROUND(-0.125, 2) FROM SYS.DUAL;
+SQL
+
+case round-overload-9 valid version=19 <<SQL
+SELECT ROUND(CAST(9.875 AS BINARY_DOUBLE), 1) FROM SYS.DUAL;
+SQL
+
+case round-overload-10 valid version=19 <<SQL
+SELECT ROUND(CAST(1 AS BINARY_FLOAT)) FROM SYS.DUAL;
+SQL
+
+case round-overload-11 valid version=19 <<SQL
+SELECT ROUND(123, '2') FROM SYS.DUAL;
+SQL
+
+case round-overload-12 valid version=19 <<SQL
+SELECT ROUND(NULL) FROM SYS.DUAL;
+SQL
+
+case round-overload-13 valid version=19 <<SQL
+SELECT ROUND(NULL, 1) FROM SYS.DUAL;
+SQL
+
+case round-overload-14 valid version=19 <<SQL
+SELECT ROUND(CAST(NULL AS DATE), 'DD') FROM SYS.DUAL;
+SQL
+
+case round-overload-15 valid version=19 <<SQL
+SELECT ROUND(LAST_DAY(DATE '2020-02-02'), 'YEAR') FROM SYS.DUAL;
+SQL
+
+case round-overload-16 valid version=19 <<SQL
+SELECT ROUND(ADD_MONTHS(DATE '2024-02-29', 1), 'MONTH') FROM SYS.DUAL;
+SQL
+
+case round-overload-17 valid version=19 <<SQL
+SELECT ROUND(MONTHS_BETWEEN(SYSDATE, CURRENT_DATE), 2) FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-0 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(DATE '2024-01-01', 'SECOND') FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-1 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(SYSDATE, 'YYYY-MM-DD') FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-2 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(CURRENT_DATE, 'SS') FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-3 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(TIMESTAMP '2023-01-01 01:23:45', 'FF3') FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-4 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(SYSDATE, 2) FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-5 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(42, 'MON') FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-6 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(1, CURRENT_DATE) FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-7 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(INTERVAL '1' DAY) FROM SYS.DUAL;
+SQL
+
+case round-bad-argument-8 semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ROUND(ADD_MONTHS(CURRENT_DATE, 1), 'TZR') FROM SYS.DUAL;
+SQL
+
+case round-three-args semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT ROUND(123, 2, 1) FROM SYS.DUAL;
+SQL
+
+case round-empty semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT ROUND() FROM SYS.DUAL;
+SQL
+
+case round-columns valid version=19 catalog=ledger <<SQL
+SELECT ROUND(posted, fmt), ROUND(recorded, 'MM'), ROUND(amount, n) FROM movements;
+SQL
+
+case round-column-bad semantic-error InvalidQueryShape version=19 catalog=ledger <<SQL
+SELECT ROUND(recorded, 'MMDD') FROM movements;
+SQL
+
+case round-numeric-column-bad semantic-error InvalidQueryShape version=19 catalog=ledger <<SQL
+SELECT ROUND(amount, 'MM') FROM movements;
+SQL
+
+case round-qualified valid version=19 catalog=ledger <<SQL
+SELECT ledger_tools.ROUND(posted, 'special', 3) FROM movements;
+SQL
+
+case round-quoted valid version=19 <<SQL
+SELECT "ROUND"(1,2,3) FROM SYS.DUAL;
+SQL
+
+case add_months-empty semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT ADD_MONTHS() FROM SYS.DUAL;
+SQL
+
+case add_months-excess semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT ADD_MONTHS(SYSDATE, SYSDATE, 1) FROM SYS.DUAL;
+SQL
+
+case add_months-number semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ADD_MONTHS(10, 1) FROM SYS.DUAL;
+SQL
+
+case add_months-qualified valid version=19 catalog=ledger <<SQL
+SELECT custom.ADD_MONTHS(amount, n, fmt) FROM movements;
+SQL
+
+case add_months-quoted valid version=19 <<SQL
+SELECT "ADD_MONTHS"(1,2,3) FROM SYS.DUAL;
+SQL
+
+case last_day-empty semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT LAST_DAY() FROM SYS.DUAL;
+SQL
+
+case last_day-excess semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT LAST_DAY(SYSDATE, SYSDATE, 1) FROM SYS.DUAL;
+SQL
+
+case last_day-number semantic-error InvalidQueryShape version=19 <<SQL
+SELECT LAST_DAY(10) FROM SYS.DUAL;
+SQL
+
+case last_day-qualified valid version=19 catalog=ledger <<SQL
+SELECT custom.LAST_DAY(amount, n, fmt) FROM movements;
+SQL
+
+case last_day-quoted valid version=19 <<SQL
+SELECT "LAST_DAY"(1,2,3) FROM SYS.DUAL;
+SQL
+
+case months_between-empty semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT MONTHS_BETWEEN() FROM SYS.DUAL;
+SQL
+
+case months_between-excess semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT MONTHS_BETWEEN(SYSDATE, SYSDATE, 1) FROM SYS.DUAL;
+SQL
+
+case months_between-number semantic-error InvalidQueryShape version=19 <<SQL
+SELECT MONTHS_BETWEEN(10, 1) FROM SYS.DUAL;
+SQL
+
+case months_between-qualified valid version=19 catalog=ledger <<SQL
+SELECT custom.MONTHS_BETWEEN(amount, n, fmt) FROM movements;
+SQL
+
+case months_between-quoted valid version=19 <<SQL
+SELECT "MONTHS_BETWEEN"(1,2,3) FROM SYS.DUAL;
+SQL
+
+case add_months-missing semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT ADD_MONTHS(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case months_between-missing semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT MONTHS_BETWEEN(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case last-day-too-many semantic-error RoutineArgumentCount version=19 <<SQL
+SELECT LAST_DAY(SYSDATE, 1) FROM SYS.DUAL;
+SQL
+
+case month-offset-date semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ADD_MONTHS(SYSDATE, DATE '2020-01-31') FROM SYS.DUAL;
+SQL
+
+case months-between-number semantic-error InvalidQueryShape version=19 <<SQL
+SELECT MONTHS_BETWEEN(CURRENT_DATE, 3) FROM SYS.DUAL;
+SQL
+
+case month-offset-interval semantic-error InvalidQueryShape version=19 <<SQL
+SELECT ADD_MONTHS(SYSDATE, INTERVAL '1' MONTH) FROM SYS.DUAL;
+SQL
+
+case last-day-interval semantic-error InvalidQueryShape version=19 <<SQL
+SELECT LAST_DAY(INTERVAL '3' DAY) FROM SYS.DUAL;
+SQL
+
+case month-functions-0 valid version=19 <<SQL
+SELECT LAST_DAY(CURRENT_DATE) FROM SYS.DUAL;
+SQL
+
+case month-functions-1 valid version=19 <<SQL
+SELECT LAST_DAY(NULL) FROM SYS.DUAL;
+SQL
+
+case month-functions-2 valid version=19 <<SQL
+SELECT LAST_DAY('31-JAN-24') FROM SYS.DUAL;
+SQL
+
+case month-functions-3 valid version=19 <<SQL
+SELECT ADD_MONTHS(DATE '2024-02-29', -1) FROM SYS.DUAL;
+SQL
+
+case month-functions-4 valid version=19 <<SQL
+SELECT ADD_MONTHS(SYSDATE, '3') FROM SYS.DUAL;
+SQL
+
+case month-functions-5 valid version=19 <<SQL
+SELECT ADD_MONTHS(NULL, 0) FROM SYS.DUAL;
+SQL
+
+case month-functions-6 valid version=19 <<SQL
+SELECT ADD_MONTHS(TIMESTAMP '2024-03-01 12:00:00', 1) FROM SYS.DUAL;
+SQL
+
+case month-functions-7 valid version=19 <<SQL
+SELECT MONTHS_BETWEEN(DATE '2024-02-29', DATE '2024-01-31') FROM SYS.DUAL;
+SQL
+
+case month-functions-8 valid version=19 <<SQL
+SELECT MONTHS_BETWEEN(CURRENT_DATE, SYSTIMESTAMP) FROM SYS.DUAL;
+SQL
+
+case month-functions-9 valid version=19 <<SQL
+SELECT MONTHS_BETWEEN(NULL, NULL) FROM SYS.DUAL;
+SQL
+
+case calendar-columns valid version=19 catalog=ledger <<SQL
+SELECT ADD_MONTHS(posted, n), LAST_DAY(recorded), MONTHS_BETWEEN(recorded,posted) FROM movements;
+SQL
+
+case missing-column semantic-error UnknownColumn version=19 catalog=ledger <<SQL
+SELECT TRUNC(missing_column, 'MM') FROM movements;
+SQL
+
+case ceil-yyyy valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'YYYY') FROM SYS.DUAL;
+SQL
+
+case ceil-year valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'YEAR') FROM SYS.DUAL;
+SQL
+
+case ceil-iyyy valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'IYYY') FROM SYS.DUAL;
+SQL
+
+case ceil-q valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'Q') FROM SYS.DUAL;
+SQL
+
+case ceil-month valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'MONTH') FROM SYS.DUAL;
+SQL
+
+case ceil-mon valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'MON') FROM SYS.DUAL;
+SQL
+
+case ceil-mm valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'MM') FROM SYS.DUAL;
+SQL
+
+case ceil-ww valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'WW') FROM SYS.DUAL;
+SQL
+
+case ceil-iw valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'IW') FROM SYS.DUAL;
+SQL
+
+case ceil-w valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'W') FROM SYS.DUAL;
+SQL
+
+case ceil-ddd valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'DDD') FROM SYS.DUAL;
+SQL
+
+case ceil-dd valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'DD') FROM SYS.DUAL;
+SQL
+
+case ceil-day valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'DAY') FROM SYS.DUAL;
+SQL
+
+case ceil-dy valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'DY') FROM SYS.DUAL;
+SQL
+
+case ceil-d valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'D') FROM SYS.DUAL;
+SQL
+
+case ceil-hh valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'HH') FROM SYS.DUAL;
+SQL
+
+case ceil-hh12 valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'HH12') FROM SYS.DUAL;
+SQL
+
+case ceil-hh24 valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'HH24') FROM SYS.DUAL;
+SQL
+
+case ceil-mi valid version=23 <<SQL
+SELECT CEIL(TIMESTAMP '2024-01-23 12:34:56', 'MI') FROM SYS.DUAL;
+SQL
+
+case ceil-numeric-19 valid version=19 <<SQL
+SELECT CEIL(-2.5) FROM SYS.DUAL;
+SQL
+
+case ceil-float-19 valid version=19 <<SQL
+SELECT CEIL(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case ceil-sysdate-19 semantic-error UnsupportedVersion version=19 <<SQL
+SELECT CEIL(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case ceil-format-19 semantic-error UnsupportedVersion version=19 <<SQL
+SELECT CEIL(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case ceil-numeric-21 valid version=21 <<SQL
+SELECT CEIL(-2.5) FROM SYS.DUAL;
+SQL
+
+case ceil-float-21 valid version=21 <<SQL
+SELECT CEIL(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case ceil-sysdate-21 semantic-error UnsupportedVersion version=21 <<SQL
+SELECT CEIL(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case ceil-format-21 semantic-error UnsupportedVersion version=21 <<SQL
+SELECT CEIL(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case ceil-numeric-23 valid version=23 <<SQL
+SELECT CEIL(-2.5) FROM SYS.DUAL;
+SQL
+
+case ceil-float-23 valid version=23 <<SQL
+SELECT CEIL(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case ceil-sysdate-23 valid version=23 <<SQL
+SELECT CEIL(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case ceil-format-23 valid version=23 <<SQL
+SELECT CEIL(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case ceil-empty semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT CEIL() FROM SYS.DUAL;
+SQL
+
+case ceil-numeric-scale semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT CEIL(2.5, 1) FROM SYS.DUAL;
+SQL
+
+case ceil-too-many semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT CEIL(SYSDATE, 2, 1) FROM SYS.DUAL;
+SQL
+
+case ceil-bad-unit semantic-error InvalidQueryShape version=23 <<SQL
+SELECT CEIL(TO_TIMESTAMP('2024-02-01','YYYY-MM-DD'), 'SS') FROM SYS.DUAL;
+SQL
+
+case ceil-date-text valid version=23 <<SQL
+SELECT CEIL(TO_DATE('2024-02-29', 'YYYY-MM-DD'), 'Q') FROM SYS.DUAL;
+SQL
+
+case ceil-typed-null valid version=23 <<SQL
+SELECT CEIL(CAST(NULL AS TIMESTAMP), 'DD') FROM SYS.DUAL;
+SQL
+
+case floor-yyyy valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'YYYY') FROM SYS.DUAL;
+SQL
+
+case floor-year valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'YEAR') FROM SYS.DUAL;
+SQL
+
+case floor-iyyy valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'IYYY') FROM SYS.DUAL;
+SQL
+
+case floor-q valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'Q') FROM SYS.DUAL;
+SQL
+
+case floor-month valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'MONTH') FROM SYS.DUAL;
+SQL
+
+case floor-mon valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'MON') FROM SYS.DUAL;
+SQL
+
+case floor-mm valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'MM') FROM SYS.DUAL;
+SQL
+
+case floor-ww valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'WW') FROM SYS.DUAL;
+SQL
+
+case floor-iw valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'IW') FROM SYS.DUAL;
+SQL
+
+case floor-w valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'W') FROM SYS.DUAL;
+SQL
+
+case floor-ddd valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'DDD') FROM SYS.DUAL;
+SQL
+
+case floor-dd valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'DD') FROM SYS.DUAL;
+SQL
+
+case floor-day valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'DAY') FROM SYS.DUAL;
+SQL
+
+case floor-dy valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'DY') FROM SYS.DUAL;
+SQL
+
+case floor-d valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'D') FROM SYS.DUAL;
+SQL
+
+case floor-hh valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'HH') FROM SYS.DUAL;
+SQL
+
+case floor-hh12 valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'HH12') FROM SYS.DUAL;
+SQL
+
+case floor-hh24 valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'HH24') FROM SYS.DUAL;
+SQL
+
+case floor-mi valid version=23 <<SQL
+SELECT FLOOR(TIMESTAMP '2024-01-23 12:34:56', 'MI') FROM SYS.DUAL;
+SQL
+
+case floor-numeric-19 valid version=19 <<SQL
+SELECT FLOOR(-2.5) FROM SYS.DUAL;
+SQL
+
+case floor-float-19 valid version=19 <<SQL
+SELECT FLOOR(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case floor-sysdate-19 semantic-error UnsupportedVersion version=19 <<SQL
+SELECT FLOOR(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case floor-format-19 semantic-error UnsupportedVersion version=19 <<SQL
+SELECT FLOOR(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case floor-numeric-21 valid version=21 <<SQL
+SELECT FLOOR(-2.5) FROM SYS.DUAL;
+SQL
+
+case floor-float-21 valid version=21 <<SQL
+SELECT FLOOR(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case floor-sysdate-21 semantic-error UnsupportedVersion version=21 <<SQL
+SELECT FLOOR(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case floor-format-21 semantic-error UnsupportedVersion version=21 <<SQL
+SELECT FLOOR(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case floor-numeric-23 valid version=23 <<SQL
+SELECT FLOOR(-2.5) FROM SYS.DUAL;
+SQL
+
+case floor-float-23 valid version=23 <<SQL
+SELECT FLOOR(CAST(5.6 AS BINARY_DOUBLE)) FROM SYS.DUAL;
+SQL
+
+case floor-sysdate-23 valid version=23 <<SQL
+SELECT FLOOR(SYSDATE) FROM SYS.DUAL;
+SQL
+
+case floor-format-23 valid version=23 <<SQL
+SELECT FLOOR(DATE '2024-02-29','MM') FROM SYS.DUAL;
+SQL
+
+case floor-empty semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT FLOOR() FROM SYS.DUAL;
+SQL
+
+case floor-numeric-scale semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT FLOOR(2.5, 1) FROM SYS.DUAL;
+SQL
+
+case floor-too-many semantic-error RoutineArgumentCount version=23 <<SQL
+SELECT FLOOR(SYSDATE, 2, 1) FROM SYS.DUAL;
+SQL
+
+case floor-bad-unit semantic-error InvalidQueryShape version=23 <<SQL
+SELECT FLOOR(TO_TIMESTAMP('2024-02-01','YYYY-MM-DD'), 'SS') FROM SYS.DUAL;
+SQL
+
+case floor-date-text valid version=23 <<SQL
+SELECT FLOOR(TO_DATE('2024-02-29', 'YYYY-MM-DD'), 'Q') FROM SYS.DUAL;
+SQL
+
+case floor-typed-null valid version=23 <<SQL
+SELECT FLOOR(CAST(NULL AS TIMESTAMP), 'DD') FROM SYS.DUAL;
+SQL
