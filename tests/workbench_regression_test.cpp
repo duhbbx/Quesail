@@ -14,11 +14,13 @@
 #include "quesail/cloud_auth.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/database.hpp"
 #include "quesail/fk_navigation.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/keymap_presets.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/namespace_design.hpp"
 #include "quesail/navigation_display.hpp"
 #include "quesail/pii_masking.hpp"
 #include "quesail/query_safety.hpp"
@@ -79,6 +81,8 @@ private slots:
     void testSprintHImportPreviewCompileErrorsAndFuzzyJump();
     void testSprintIMcpMaskingFkJumpCopyPasteJsonTreeAndEmacs();
     void testSprintIBugRegressions();
+    void testSprintJUuidInvisibleCharsHoverImportIgnoreAndMultiSql();
+    void testSprintJBugRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -1424,6 +1428,155 @@ void WorkbenchRegressionTest::testSprintIBugRegressions() {
         QVERIFY(pane.hasActiveFilter());
         QCOMPARE(pane.filterColumn->currentText(), QStringLiteral("body"));
         QCOMPARE(pane.filterValue->text(), QStringLiteral("second"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintJUuidInvisibleCharsHoverImportIgnoreAndMultiSql() {
+    // 1. UUID display formatting for RAW(16) / BINARY(16) / hex (#16619)
+    {
+        const QByteArray raw = QByteArray::fromHex("2aa8e2903ab140c7b5889ced0009e8c1");
+        const auto formattedBytes = ResultModel::formatUuidValue(raw);
+        QVERIFY(formattedBytes.has_value());
+        QCOMPARE(*formattedBytes, QStringLiteral("2aa8e290-3ab1-40c7-b588-9ced0009e8c1"));
+
+        const auto formattedHex = ResultModel::formatUuidValue(QStringLiteral("0x2AA8E2903AB140C7B5889CED0009E8C1"));
+        QVERIFY(formattedHex.has_value());
+        QCOMPARE(*formattedHex, QStringLiteral("2aa8e290-3ab1-40c7-b588-9ced0009e8c1"));
+        QVERIFY(!ResultModel::formatUuidValue(QStringLiteral("not-a-uuid")).has_value());
+
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("uid")};
+        qr.columnTypes = {QStringLiteral("RAW(16)")};
+        qr.rows = {{raw}};
+        model.setResult(qr);
+        model.setColumnFormat(0, ResultModel::ColumnDisplayFormat::Uuid);
+        QCOMPARE(model.data(model.index(0, 0), Qt::DisplayRole).toString(),
+                 QStringLiteral("2aa8e290-3ab1-40c7-b588-9ced0009e8c1"));
+        QCOMPARE(model.data(model.index(0, 0), Qt::UserRole).toByteArray(), raw);
+
+        quesail::ConnectionProfile oracle;
+        oracle.driver = quesail::DatabaseKind::Oracle;
+        quesail::CatalogNode tbl;
+        tbl.kind = QStringLiteral("table");
+        tbl.schema = QStringLiteral("HR");
+        tbl.name = tbl.object = QStringLiteral("SESSIONS");
+        quesail::QueryService service;
+        DataPane pane(oracle, tbl, service, [oracle] { return oracle; });
+        quesail::DataPageResult page;
+        quesail::TableColumn cUid;
+        cUid.name = QStringLiteral("uid");
+        cUid.type = QStringLiteral("RAW(16)");
+        page.schema.exists = true;
+        page.schema.node = tbl;
+        page.schema.columns = {cUid};
+        page.result = qr;
+        pane.acceptPage(page);
+        pane.model->setColumnFormat(0, ResultModel::ColumnDisplayFormat::Uuid);
+        QCOMPARE(pane.model->data(pane.model->index(0, 0), Qt::DisplayRole).toString(),
+                 QStringLiteral("2aa8e290-3ab1-40c7-b588-9ced0009e8c1"));
+    }
+
+    // 2. Zero-width & invisible character visualization (#16507) + rich hover tooltip (#16672)
+    {
+        const QString dirty = QStringLiteral("ab") + QChar(0x200B) + QStringLiteral("cd") + QChar(0xFEFF) + QChar(0x00A0);
+        const QString marked = ResultModel::visualizeInvisibleChars(dirty);
+        QCOMPARE(marked, QStringLiteral("ab[ZWSP]cd[BOM][NBSP]"));
+
+        const QString longBody = QString(1400, QLatin1Char('X')) + QStringLiteral("\nTAIL_LINE");
+        const QString tip = ResultModel::formatHoverTooltip(longBody);
+        QVERIFY(tip.size() > 1024);
+        QVERIFY(tip.contains(QStringLiteral("TAIL_LINE")));
+
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("val")};
+        qr.rows = {{dirty}, {longBody}};
+        model.setResult(qr);
+        model.setShowInvisibleChars(true);
+        QVERIFY(model.showInvisibleChars());
+        QCOMPARE(model.data(model.index(0, 0), Qt::DisplayRole).toString(),
+                 QStringLiteral("ab[ZWSP]cd[BOM][NBSP]"));
+        QCOMPARE(model.data(model.index(0, 0), Qt::UserRole).toString(), dirty);
+        QVERIFY(model.data(model.index(1, 0), Qt::ToolTipRole).toString().contains(QStringLiteral("TAIL_LINE")));
+    }
+
+    // 3. Import Wizard duplicate conflict ignore SQL + empty-string preservation (#16680, #11870)
+    {
+        const QStringList cols{QStringLiteral("id"), QStringLiteral("icon")};
+        const QList<QStringList> rows{{QStringLiteral("1"), QStringLiteral("")}};
+
+        const QString mysqlIgnore = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("items"),
+            cols, rows, false, false, 20, true);
+        QVERIFY(mysqlIgnore.contains(QStringLiteral("INSERT IGNORE INTO `app`.`items`")));
+        QVERIFY(mysqlIgnore.contains(QStringLiteral("VALUES ('1', '');")));
+
+        const QString sqliteIgnore = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::SQLite, {}, QStringLiteral("items"),
+            cols, rows, false, false, 20, true);
+        QVERIFY(sqliteIgnore.contains(QStringLiteral("INSERT OR IGNORE INTO \"items\"")));
+
+        const QString pgIgnore = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("public"), QStringLiteral("items"),
+            cols, rows, false, false, 20, true);
+        QVERIFY(pgIgnore.contains(QStringLiteral("ON CONFLICT DO NOTHING;")));
+    }
+
+    // 4. SqlEditor objectImportRequested signal (#16610)
+    {
+        SqlEditor editor;
+        QSignalSpy spy(&editor, &SqlEditor::objectImportRequested);
+        emit editor.objectImportRequested(QStringLiteral("sales"), QStringLiteral("orders"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("sales"));
+        QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("orders"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintJBugRegressions() {
+    // Bug #16767: Empty schema name guard + valid identifier quoting in PostgreSQL
+    {
+        quesail::ConnectionProfile pg;
+        pg.driver = quesail::DatabaseKind::PostgreSQL;
+        quesail::NamespaceDraft badDraft;
+        badDraft.kind = quesail::NamespaceKind::Schema;
+        badDraft.name = QStringLiteral("   ");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::namespaceSql(pg, badDraft));
+        QCOMPARE(quesail::quoteIdentifier(QStringLiteral("app_v2"), quesail::DatabaseKind::PostgreSQL),
+                 QStringLiteral("\"app_v2\""));
+    }
+
+    // Bug #14252: Column names containing parentheses are quoted cleanly in MySQL/PG
+    {
+        QCOMPARE(quesail::quoteIdentifier(QStringLiteral("amount(usd)"), quesail::DatabaseKind::MySQL,
+                                          quesail::IdentifierQuoting::Minimal),
+                 QStringLiteral("`amount(usd)`"));
+        QCOMPARE(quesail::quoteIdentifier(QStringLiteral("rate(pct)"), quesail::DatabaseKind::PostgreSQL,
+                                          quesail::IdentifierQuoting::Minimal),
+                 QStringLiteral("\"rate(pct)\""));
+    }
+
+    // Bug #88: Non-existent SQLite file never succeeds as a bogus connection
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile missing;
+        missing.driver = quesail::DatabaseKind::SQLite;
+        missing.database = dir.filePath(QStringLiteral("does_not_exist_12345.sqlite"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::connectDatabase(missing));
+    }
+
+    // Bug #16621: ResultModel exposes searchable raw column names via headerData(Qt::UserRole)
+    {
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("cust_id"), QStringLiteral("order_total")};
+        qr.rows = {{1, QStringLiteral("99.50")}};
+        model.setResult(qr);
+        model.setColumnComments({QStringLiteral("客户编号"), QStringLiteral("订单总额")});
+        QCOMPARE(model.headerData(0, Qt::Horizontal, Qt::UserRole).toString(), QStringLiteral("cust_id"));
+        QCOMPARE(model.headerData(1, Qt::Horizontal, Qt::UserRole).toString(), QStringLiteral("order_total"));
     }
 }
 

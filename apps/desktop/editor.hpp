@@ -140,6 +140,7 @@ signals:
     void diagnosticStatusChanged(const QString&);
     void insertPairHintChanged(const QString&);
     void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign);
+    void objectImportRequested(const QString& schema, const QString& object);
     void conversionRequested();
     void saveSnippetRequested();
     void aiSelectionRequested();

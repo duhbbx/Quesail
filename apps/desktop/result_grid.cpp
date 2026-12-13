@@ -644,6 +644,7 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
                 addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
                 addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
                 formatMenu->addSeparator();
                 auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
                     resultModel->setTypeColorCodingEnabled(checked);
@@ -657,6 +658,12 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 });
                 highlightAct->setCheckable(true);
                 highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [resultModel](bool checked) {
+                    resultModel->setShowInvisibleChars(checked);
+                });
+                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
+                invisibleAct->setCheckable(true);
+                invisibleAct->setChecked(resultModel->showInvisibleChars());
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

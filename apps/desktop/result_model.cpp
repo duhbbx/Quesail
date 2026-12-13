@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QPalette>
 #include <QTime>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -164,6 +165,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     const bool null = !value.isValid() || value.isNull();
     const auto fmt = indexedColumnFormats_.value(index.column(), ColumnDisplayFormat::Default);
     const auto tsText = formatUnixTimestamp(value, fmt);
+    const auto uuidText = fmt == ColumnDisplayFormat::Uuid ? formatUuidValue(value) : std::nullopt;
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
         if (null) return QStringLiteral("NULL");
         if (tsText) {
@@ -171,10 +173,23 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
                 return *tsText + QStringLiteral("\n原始值: ") + value.toString();
             return *tsText;
         }
+        if (uuidText) {
+            if (role == Qt::ToolTipRole) {
+                const QString raw = value.userType() == QMetaType::QByteArray
+                    ? QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex())
+                    : value.toString();
+                return QStringLiteral("UUID: ") + *uuidText + QStringLiteral("\n原始值: ") + raw;
+            }
+            return *uuidText;
+        }
         if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
         auto text = value.toString();
-        const int max = role == Qt::ToolTipRole ? 1024 : 150;
-        return text.size() > max ? text.left(max) + "…" : text;
+        if (showInvisibleChars_)
+            text = visualizeInvisibleChars(text);
+        if (role == Qt::ToolTipRole)
+            return formatHoverTooltip(text);
+        constexpr int kMaxDisplayChars = 150;
+        return text.size() > kMaxDisplayChars ? text.left(kMaxDisplayChars) + QStringLiteral("…") : text;
     }
     if (role == Qt::ForegroundRole) {
         static const QColor lightNull("#8291a1"), darkNull("#8b9bb0");
@@ -185,6 +200,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         const bool dark = isDarkPalette();
         if (null) return dark ? darkNull : lightNull;
         if (!typeColorCoding_) return {};
+        if (uuidText) return {};
         if (tsText || looksLikeTemporalValue(value, columnTypeIsTemporal_.value(index.column(), false)))
             return dark ? darkTemporal : lightTemporal;
         const auto type = value.userType();
@@ -204,7 +220,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     }
     if (role == Qt::TextAlignmentRole) {
         const auto type = value.userType();
-        const bool numeric = !tsText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
+        const bool numeric = !tsText && !uuidText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
                                          type == QMetaType::UInt || type == QMetaType::ULongLong);
         return int((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     }
@@ -315,8 +331,21 @@ void ResultModel::setTypeColorCodingEnabled(bool enabled) {
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::ForegroundRole});
 }
 
+void ResultModel::setShowInvisibleChars(bool show) {
+    if (showInvisibleChars_ == show)
+        return;
+    showInvisibleChars_ = show;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
+                         {Qt::DisplayRole, Qt::ToolTipRole});
+}
+
 std::optional<QString> ResultModel::formatUnixTimestamp(const QVariant& value, ColumnDisplayFormat format) {
-    if (format == ColumnDisplayFormat::Default || isNull(value))
+    if ((format != ColumnDisplayFormat::UnixSeconds &&
+         format != ColumnDisplayFormat::UnixMilliseconds &&
+         format != ColumnDisplayFormat::UnixSecondsUtc &&
+         format != ColumnDisplayFormat::UnixMillisecondsUtc) ||
+        isNull(value))
         return {};
     bool ok = false;
     qint64 raw = 0;
@@ -350,6 +379,150 @@ std::optional<QString> ResultModel::formatUnixTimestamp(const QVariant& value, C
     return format == ColumnDisplayFormat::UnixMillisecondsUtc
         ? dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz 'UTC'"))
         : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
+
+std::optional<QString> ResultModel::formatUuidValue(const QVariant& value) {
+    if (isNull(value))
+        return std::nullopt;
+
+    const auto format32Hex = [](const QString& hexLower) -> QString {
+        return hexLower.mid(0, 8) + QLatin1Char('-') +
+               hexLower.mid(8, 4) + QLatin1Char('-') +
+               hexLower.mid(12, 4) + QLatin1Char('-') +
+               hexLower.mid(16, 4) + QLatin1Char('-') +
+               hexLower.mid(20, 12);
+    };
+    const auto isHexChar = [](QChar ch) {
+        const ushort u = ch.unicode();
+        return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F');
+    };
+
+    if (value.userType() == QMetaType::QByteArray) {
+        const QByteArray bytes = value.toByteArray();
+        if (bytes.size() != 16)
+            return std::nullopt;
+        return format32Hex(QString::fromLatin1(bytes.toHex()));
+    }
+
+    if (value.userType() == QMetaType::QUuid)
+        return value.toUuid().toString(QUuid::WithoutBraces).toLower();
+
+    if (value.userType() != QMetaType::QString)
+        return std::nullopt;
+
+    QString text = value.toString().trimmed();
+    if (text.isEmpty())
+        return std::nullopt;
+
+    bool hadPrefix = false;
+    if (text.startsWith(QLatin1String("0x"), Qt::CaseInsensitive) ||
+        text.startsWith(QLatin1String("\\x"), Qt::CaseInsensitive)) {
+        text = text.mid(2);
+        hadPrefix = true;
+    }
+
+    if (text.size() == 32) {
+        for (int i = 0; i < 32; ++i) {
+            if (!isHexChar(text.at(i)))
+                return std::nullopt;
+        }
+        return format32Hex(text.toLower());
+    }
+
+    if (!hadPrefix && text.size() == 36) {
+        if (text.at(8) != QLatin1Char('-') || text.at(13) != QLatin1Char('-') ||
+            text.at(18) != QLatin1Char('-') || text.at(23) != QLatin1Char('-'))
+            return std::nullopt;
+        for (int i = 0; i < 36; ++i) {
+            if (i == 8 || i == 13 || i == 18 || i == 23)
+                continue;
+            if (!isHexChar(text.at(i)))
+                return std::nullopt;
+        }
+        return text.toLower();
+    }
+
+    return std::nullopt;
+}
+
+QString ResultModel::visualizeInvisibleChars(const QString& text) {
+    const auto markerFor = [](ushort u) -> QLatin1String {
+        switch (u) {
+        case 0x200B: return QLatin1String("[ZWSP]");
+        case 0x200C: return QLatin1String("[ZWNJ]");
+        case 0x200D: return QLatin1String("[ZWJ]");
+        case 0xFEFF: return QLatin1String("[BOM]");
+        case 0x2060: return QLatin1String("[WJ]");
+        case 0x00AD: return QLatin1String("[SHY]");
+        case 0x00A0: return QLatin1String("[NBSP]");
+        case 0x200E: return QLatin1String("[LRM]");
+        case 0x200F: return QLatin1String("[RLM]");
+        default: return QLatin1String();
+        }
+    };
+
+    int firstSpecial = -1;
+    for (int i = 0; i < text.size(); ++i) {
+        if (!markerFor(text.at(i).unicode()).isEmpty()) {
+            firstSpecial = i;
+            break;
+        }
+    }
+    if (firstSpecial < 0)
+        return text;
+
+    QString out = text.left(firstSpecial);
+    out.reserve(text.size() + 16);
+    for (int i = firstSpecial; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        const QLatin1String marker = markerFor(ch.unicode());
+        if (!marker.isEmpty())
+            out.append(marker);
+        else
+            out.append(ch);
+    }
+    return out;
+}
+
+QString ResultModel::formatHoverTooltip(const QString& fullText, int maxChars, int maxLines) {
+    if (fullText.isEmpty())
+        return fullText;
+
+    QString normalized = fullText;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    const int charLimit = qMax(1, maxChars);
+    const int lineLimit = qMax(1, maxLines);
+    const int totalChars = normalized.size();
+
+    int lines = 1;
+    int cutPos = totalChars;
+    bool truncated = false;
+    for (int i = 0; i < totalChars; ++i) {
+        if (i >= charLimit) {
+            cutPos = charLimit;
+            truncated = true;
+            break;
+        }
+        if (normalized.at(i) == QLatin1Char('\n')) {
+            if (lines >= lineLimit) {
+                cutPos = i;
+                truncated = true;
+                break;
+            }
+            ++lines;
+        }
+    }
+
+    if (!truncated)
+        return normalized;
+
+    if (cutPos > 0 && normalized.at(cutPos - 1).isHighSurrogate())
+        --cutPos;
+
+    return normalized.left(cutPos) +
+           QStringLiteral("\n（仅预览前 %1 个字符 / 共 %2 个字符）").arg(cutPos).arg(totalChars);
 }
 
 bool ResultModel::sameHighlightValue(const QVariant& a, const QVariant& b) {

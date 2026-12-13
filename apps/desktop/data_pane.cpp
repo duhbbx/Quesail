@@ -716,8 +716,24 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         const auto fmt = indexedColumnFormats_.value(i.column(), ResultModel::ColumnDisplayFormat::Default);
         if (const auto tsText = ResultModel::formatUnixTimestamp(value, fmt))
             return role == Qt::ToolTipRole ? (*tsText + QStringLiteral("\n原始值: ") + value.toString()) : *tsText;
+        if (fmt == ResultModel::ColumnDisplayFormat::Uuid) {
+            if (const auto uuidText = ResultModel::formatUuidValue(value)) {
+                if (role == Qt::ToolTipRole) {
+                    const QString raw = value.userType() == QMetaType::QByteArray
+                        ? QString::fromLatin1(value.toByteArray().toHex())
+                        : value.toString();
+                    return *uuidText + QStringLiteral("\n原始值: ") + raw;
+                }
+                return *uuidText;
+            }
+        }
         if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
-        auto text=value.toString();auto max=role==Qt::ToolTipRole?1024:150;return text.size()>max?text.left(max)+"…":text;
+        auto text = value.toString();
+        if (showInvisibleChars_)
+            text = ResultModel::visualizeInvisibleChars(text);
+        if (role == Qt::ToolTipRole)
+            return ResultModel::formatHoverTooltip(text);
+        return text.size() > 150 ? text.left(150) + QStringLiteral("…") : text;
     }
     if(role==Qt::BackgroundRole){
         if(row.state==quesail::DataRowState::Deleted)return QColor("#fbe8e6");
@@ -852,6 +868,14 @@ void DataGridModel::setShowColumnComments(bool show) {
     showColumnComments_ = show;
     if (columnCount() > 0)
         emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
+}
+void DataGridModel::setShowInvisibleChars(bool show) {
+    if (showInvisibleChars_ == show)
+        return;
+    showInvisibleChars_ = show;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
+                         {Qt::DisplayRole, Qt::ToolTipRole});
 }
 void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {
@@ -1294,6 +1318,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
             addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
             addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+            addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
             formatMenu->addSeparator();
             auto* highlightAct = formatMenu->addAction("高亮相同值单元格", this,
                 [this, cellVal, defaultValue, isNullCell](bool checked) {
@@ -1326,6 +1351,12 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             for (int row = 0; row < model->rowCount(); ++row)
                 grid->setRowHeight(row, 24);
         });
+        auto* invisibleAct = menu.addAction("显示零宽与不可见字符", this, [this](bool checked) {
+            model->setShowInvisibleChars(checked);
+        });
+        invisibleAct->setObjectName(QStringLiteral("dataToggleInvisibleChars"));
+        invisibleAct->setCheckable(true);
+        invisibleAct->setChecked(model->showInvisibleChars());
         appendDataEditActions(menu,*model,index,driver_);
         menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });

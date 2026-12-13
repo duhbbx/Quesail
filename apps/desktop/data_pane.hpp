@@ -52,6 +52,8 @@ public:
     void setHighlightedMatchValue(std::optional<QVariant> value);
     void setShowColumnComments(bool show);
     bool showColumnComments() const { return showColumnComments_; }
+    void setShowInvisibleChars(bool show);
+    bool showInvisibleChars() const { return showInvisibleChars_; }
 signals:
     void pendingChanged();
 private:
@@ -60,6 +62,7 @@ private:
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     bool showColumnComments_ = true;
+    bool showInvisibleChars_ = false;
     void rebuildColumnFormatCache();
 };
 

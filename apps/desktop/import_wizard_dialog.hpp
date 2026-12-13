@@ -38,7 +38,8 @@ public:
                                          const QList<QStringList> &sampleRows,
                                          bool emptyAsNull,
                                          bool useTransaction = true,
-                                         int maxRows = 20);
+                                         int maxRows = 20,
+                                         bool ignoreDuplicates = false);
 
 signals:
     void openSqlInNewQueryRequested(const QString &sql);
@@ -81,6 +82,7 @@ private:
     quesail::ui::CheckBox *emptyAsNull_ = nullptr;
     quesail::ui::CheckBox *useTransaction_ = nullptr;
     quesail::ui::CheckBox *stopOnError_ = nullptr;
+    quesail::ui::CheckBox *ignoreDuplicates_ = nullptr;
 
     QTabWidget *tabs_ = nullptr;
     QTableView *mappingView_ = nullptr;

@@ -1128,6 +1128,14 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
           emit objectNavigationRequested(navSchema, navObject, true);
         });
     inspectStructure->setObjectName("editorInspectTableStructure");
+    if (!navObject.isEmpty()) {
+      auto *importData = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Import, "导入数据", this,
+          [this, navSchema, navObject] {
+            emit objectImportRequested(navSchema, navObject);
+          });
+      importData->setObjectName("editorImportTableData");
+    }
   }
   if (!isReadOnly() && !largeDocument_) {
     menu.addSeparator();

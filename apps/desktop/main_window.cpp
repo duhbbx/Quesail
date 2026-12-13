@@ -1517,6 +1517,17 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 else
                     createDataPane(*p, node)->requestRefresh();
             });
+    connect(pane->editor, &SqlEditor::objectImportRequested, this,
+            [this, pane](const QString &navSchema, const QString &navObject) {
+                if (pane->profileId.isEmpty() || navObject.trimmed().isEmpty())
+                    return;
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("table");
+                node.database = pane->database;
+                node.schema = navSchema.isEmpty() ? pane->schema : navSchema;
+                node.name = node.object = navObject.trimmed();
+                openImportWizardFor(pane->profileId, node);
+            });
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
@@ -2322,10 +2333,10 @@ void MainWindow::openImportWizard() {
             QStringLiteral("请先在左侧导航树中选择目标表，或打开目标表的数据/设计页签后再启动导入向导。"));
         return;
     }
-    auto profile = connectionController_->authenticatedProfile(profileId);
-    if (!profile)
-        return;
     if (existingDef) {
+        auto profile = connectionController_->authenticatedProfile(profileId);
+        if (!profile)
+            return;
         ImportWizardDialog dialog(*profile, node, *existingDef, this);
         connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, this,
                 [this, id = profile->id, node](const QString &sql) {
@@ -2335,6 +2346,19 @@ void MainWindow::openImportWizard() {
         dialog.exec();
         return;
     }
+    openImportWizardFor(profileId, node);
+}
+
+void MainWindow::openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node) {
+    if (profileId.isEmpty() || node.object.isEmpty()) {
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("数据导入向导"),
+            QStringLiteral("请先选择有效的目标连接与目标表后再启动导入向导。"));
+        return;
+    }
+    auto profile = connectionController_->authenticatedProfile(profileId);
+    if (!profile)
+        return;
     status_->setText(QStringLiteral("正在读取目标表结构…"));
     QPointer<MainWindow> guarded(this);
     const auto resolved = *profile;
@@ -4362,10 +4386,15 @@ void MainWindow::restoreSession() {
 }
 
 void MainWindow::openSqlFile() {
-    const auto path = QFileDialog::getOpenFileName(
+    auto paths = QFileDialog::getOpenFileNames(
         this, "打开 SQL 文件", {}, "SQL 文件 (*.sql);;所有文件 (*)");
-    if (path.isEmpty())
+    if (paths.isEmpty())
         return;
+    constexpr int kMaxMultiSqlFiles = 20;
+    const bool truncated = paths.size() > kMaxMultiSqlFiles;
+    if (truncated)
+        paths = paths.mid(0, kMaxMultiSqlFiles);
+
     QString id = connection_->currentData().toString(), database, schema;
     if (auto *current = dynamic_cast<WorkspacePane *>(tabs_->currentWidget())) {
         id = current->profileId;
@@ -4373,8 +4402,17 @@ void MainWindow::openSqlFile() {
         if (auto *query = dynamic_cast<QueryPane *>(current))
             schema = query->schema;
     }
-    newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
-    currentPane()->openScriptFile(path);
+    for (const QString &path : paths) {
+        if (path.isEmpty())
+            continue;
+        newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
+        if (auto *pane = currentPane())
+            pane->openScriptFile(path);
+    }
+    if (truncated) {
+        status_->setText(QStringLiteral("一次最多打开 %1 个 SQL 文件，其余文件请分批打开")
+                             .arg(kMaxMultiSqlFiles));
+    }
 }
 void MainWindow::saveCurrentDocument(bool saveAs) {
     if (auto *widget = tabs_->currentWidget();
