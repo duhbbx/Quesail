@@ -1,4 +1,4 @@
-# Quesail 0.59.62
+# Quesail 0.59.63
 
 ## SQL 编辑器
 
