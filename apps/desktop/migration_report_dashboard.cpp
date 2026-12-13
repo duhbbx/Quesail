@@ -807,7 +807,20 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
     healthGradeBadge_->setStyleSheet(
         QStringLiteral("padding:3px 10px;border-radius:10px;font-weight:700;color:#ffffff;background:%1;")
             .arg(gradeColorHex));
-    executiveSummaryLabel_->setText(a.executiveSummary);
+
+    QString summaryText = a.executiveSummary;
+    if (!report.aiHealthSummary.trimmed().isEmpty()) {
+        summaryText += QStringLiteral("\n\n[AI 迁移总结] %1").arg(report.aiHealthSummary.trimmed());
+        if (!report.aiResidualRisks.isEmpty()) {
+            summaryText += QStringLiteral("\n• 遗留风险：%1")
+                               .arg(report.aiResidualRisks.mid(0, 2).join(QStringLiteral("；")));
+        }
+        if (!report.aiIndexRecommendations.isEmpty()) {
+            summaryText += QStringLiteral("\n• 索引建议：%1")
+                               .arg(report.aiIndexRecommendations.mid(0, 2).join(QStringLiteral("；")));
+        }
+    }
+    executiveSummaryLabel_->setText(summaryText);
 
     kpiObjects_.valueLabel->setText(QStringLiteral("已创建 %1 / %2 个结构对象").arg(a.createdObjectCount).arg(a.schemaObjectCount));
     kpiObjects_.subLabel->setText(QStringLiteral("迁移总条目 %1 · 数据表 %2 张").arg(a.totalItems).arg(a.dataTableCount));

@@ -351,6 +351,10 @@ struct MigrationTaskReport {
     QVector<MigrationErrorRecord> errors;
     QVector<PreCheckItem> preChecks;
     PostMigrationVerification verification;
+    QString aiHealthSummary;
+    QStringList aiResidualRisks;
+    QStringList aiPreGoLiveChecklist;
+    QStringList aiIndexRecommendations;
 };
 
 struct MigrationPhaseTimingStat {

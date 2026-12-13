@@ -8914,6 +8914,34 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
                      QString::number(a.objectSuccessRatePercent, 'f', 1),
                      esc(a.executiveSummary));
 
+    // AI Health Summary & Pre-Go-Live Checklist (Phase 2)
+    if (!report.aiHealthSummary.trimmed().isEmpty()
+        || !report.aiResidualRisks.isEmpty()
+        || !report.aiPreGoLiveChecklist.isEmpty()
+        || !report.aiIndexRecommendations.isEmpty()) {
+        auto renderListBlock = [&](const QString &heading, const QStringList &items) {
+            if (items.isEmpty())
+                return;
+            html += QStringLiteral("<div style=\"margin-top:8px;\"><b>%1</b><ul style=\"margin:4px 0 4px 18px;padding:0;\">")
+                        .arg(esc(heading));
+            for (const QString &item : items) {
+                if (!item.trimmed().isEmpty())
+                    html += QStringLiteral("<li>%1</li>").arg(esc(item));
+            }
+            html += QStringLiteral("</ul></div>");
+        };
+        html += QStringLiteral("<h2>AI 迁移健康总结与上线前检查清单</h2>");
+        html += QStringLiteral("<div class=\"summary-box\">");
+        if (!report.aiHealthSummary.trimmed().isEmpty()) {
+            html += QStringLiteral("<div style=\"font-weight:600;color:#0f172a;margin-bottom:4px;\">AI 综合诊断结论</div><div>%1</div>")
+                        .arg(esc(report.aiHealthSummary));
+        }
+        renderListBlock(QStringLiteral("遗留风险与注意事项"), report.aiResidualRisks);
+        renderListBlock(QStringLiteral("上线前核对清单"), report.aiPreGoLiveChecklist);
+        renderListBlock(QStringLiteral("迁移后索引与存储优化建议"), report.aiIndexRecommendations);
+        html += QStringLiteral("</div>");
+    }
+
     // KPI Cards Table (2 rows x 4 cols)
     const QString srcSpaceText = a.sourceTotalBytes > 0 ? formatMigrationBytes(a.sourceTotalBytes) : QStringLiteral("未采集");
     const QString tgtSpaceText = a.targetTotalBytes > 0 ? formatMigrationBytes(a.targetTotalBytes) : QStringLiteral("未采集");

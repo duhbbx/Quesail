@@ -3,6 +3,7 @@
 #include "editor.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "migration_copilot_panel.hpp"
 #include "migration_report_dashboard.hpp"
 #include "migration_report_pdf.hpp"
 #include "quesail/ai_profiles.hpp"
@@ -2562,6 +2563,8 @@ DataTransferPane::DataTransferPane(
     currentTask_.steps = quesail::defaultMigrationTaskSteps();
     currentTask_.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     setupUi();
+    loadOrInitTaskMemory();
+    syncCopilotSummary();
     populateConnections();
     refreshTaskSelector();
     refreshTaskListTable();
@@ -2661,6 +2664,16 @@ void DataTransferPane::setCurrentPageIndex(int index) {
     }
     if (index == PageSqlPreviewAi)
         refreshPreviewObjectList();
+    if (copilotPanel_) {
+        static const QStringList stageNames = {
+            QStringLiteral("S1-S3 连接与评估"),
+            QStringLiteral("S4 对象与策略"),
+            QStringLiteral("S4 SQL 预览与 AI"),
+            QStringLiteral("S5-S6 执行监控"),
+            QStringLiteral("S7-S8 结果与待处理")
+        };
+        copilotPanel_->setCurrentStage(stageNames.value(index, QStringLiteral("通用")), activePreviewObjectKey_);
+    }
     updateActionStates();
 }
 
@@ -2863,9 +2876,21 @@ void DataTransferPane::buildTaskDetailView() {
     buildTopTaskBar(root);
     buildStepperBar(root);
 
-    pageStack_ = new QStackedWidget(taskDetailPage_);
+    detailContentSplitter_ = new QSplitter(Qt::Horizontal, taskDetailPage_);
+    detailContentSplitter_->setObjectName(QStringLiteral("transferDetailContentSplitter"));
+    detailContentSplitter_->setChildrenCollapsible(false);
+
+    pageStack_ = new QStackedWidget(detailContentSplitter_);
     pageStack_->setObjectName(QStringLiteral("transferPageStack"));
-    root->addWidget(pageStack_, 1);
+    detailContentSplitter_->addWidget(pageStack_);
+
+    copilotPanel_ = new MigrationCopilotPanel(detailContentSplitter_);
+    detailContentSplitter_->addWidget(copilotPanel_);
+    detailContentSplitter_->setStretchFactor(0, 3);
+    detailContentSplitter_->setStretchFactor(1, 1);
+    detailContentSplitter_->setSizes({920, 330});
+
+    root->addWidget(detailContentSplitter_, 1);
 
     buildPageConnectAssess();
     buildPageObjectsPolicy();
@@ -2874,6 +2899,55 @@ void DataTransferPane::buildTaskDetailView() {
     buildPageResultPending();
 
     rootStack_->addWidget(taskDetailPage_);
+
+    connect(copilotPanel_, &MigrationCopilotPanel::autonomyModeChanged, this, [this](quesail::MigrationAiAutonomyMode mode) {
+        currentMemory_.autonomyMode = mode;
+        saveCurrentTaskMemory();
+        updateActionStates();
+    });
+    connect(copilotPanel_, &MigrationCopilotPanel::maxAutoRetryRoundsChanged, this, [this](int rounds) {
+        currentMemory_.maxAutoRetryRounds = qBound(1, rounds, 3);
+        saveCurrentTaskMemory();
+    });
+    connect(copilotPanel_, &MigrationCopilotPanel::allowSampleInspectChanged, this, [this](bool allowed) {
+        currentMemory_.allowSampleInspect = allowed;
+        saveCurrentTaskMemory();
+    });
+    connect(copilotPanel_, &MigrationCopilotPanel::memoryEdited, this, [this](const quesail::MigrationTaskMemory &updated) {
+        currentMemory_ = updated;
+        saveCurrentTaskMemory();
+        syncCopilotSummary();
+    });
+    connect(copilotPanel_, &MigrationCopilotPanel::knowledgeBaseEdited, this, [this](const quesail::MigrationDialectKnowledgeBase &updatedKb) {
+        knowledgeBase_ = updatedKb;
+        quesail::saveMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
+        const auto srcDriver = currentTask_.sourceDriver != quesail::DatabaseKind::Unknown
+                                   ? currentTask_.sourceDriver
+                                   : currentMemory_.l1Facts.sourceDriver;
+        const auto dstDriver = currentTask_.targetDriver != quesail::DatabaseKind::Unknown
+                                   ? currentTask_.targetDriver
+                                   : currentMemory_.l1Facts.targetDriver;
+        if (!currentMemory_.archivedReadOnly &&
+            srcDriver != quesail::DatabaseKind::Unknown &&
+            dstDriver != quesail::DatabaseKind::Unknown) {
+            if (quesail::mountKnowledgeBaseRulesIntoTaskMemory(currentMemory_, knowledgeBase_, srcDriver, dstDriver) > 0)
+                saveCurrentTaskMemory();
+        }
+    });
+    quesail::loadMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
+    copilotPanel_->setKnowledgeBase(knowledgeBase_);
+    connect(copilotPanel_, &MigrationCopilotPanel::questionSubmitted, this, &DataTransferPane::askCopilotQuestionAsync);
+    connect(copilotPanel_, &MigrationCopilotPanel::batchAutoHealRequested, this, [this] {
+        runAiBatchAutoHealAsync(false);
+    });
+    connect(copilotPanel_, &MigrationCopilotPanel::closeRequested, this, [this] {
+        if (copilotPanel_)
+            copilotPanel_->hide();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(false);
+        }
+    });
 
     setCurrentPageIndex(PageConnectAssess);
 }
@@ -2926,6 +3000,12 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
                                                  QStringLiteral("transferArchiveTask"),
                                                  quesail::ui::QuickActionIcon::Save,
                                                  topTaskCard_);
+    toggleCopilotButton_ = new quesail::ui::Button(QStringLiteral("AI 副驾驶"),
+                                                   QStringLiteral("transferToggleCopilotBtn"),
+                                                   quesail::ui::QuickActionIcon::Sidebar,
+                                                   topTaskCard_);
+    toggleCopilotButton_->setCheckable(true);
+    toggleCopilotButton_->setChecked(true);
 
     row->addWidget(backToTaskListButton_);
     row->addWidget(taskTitleLabel_);
@@ -2938,6 +3018,7 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
     row->addStretch();
     row->addWidget(confirmTaskButton_);
     row->addWidget(archiveTaskButton_);
+    row->addWidget(toggleCopilotButton_);
 
     root->addWidget(topTaskCard_);
 
@@ -2948,6 +3029,10 @@ void DataTransferPane::buildTopTaskBar(QVBoxLayout *root) {
     connect(newTaskButton_, &QToolButton::clicked, this, &DataTransferPane::promptCreateTaskDialog);
     connect(confirmTaskButton_, &QToolButton::clicked, this, &DataTransferPane::confirmCurrentTask);
     connect(archiveTaskButton_, &QToolButton::clicked, this, &DataTransferPane::archiveCurrentTask);
+    connect(toggleCopilotButton_, &QToolButton::toggled, this, [this](bool visible) {
+        if (copilotPanel_)
+            copilotPanel_->setVisible(visible);
+    });
 }
 
 void DataTransferPane::buildStepperBar(QVBoxLayout *root) {
@@ -3266,6 +3351,14 @@ void DataTransferPane::buildPageConnectAssess() {
                                                           QStringLiteral("transferExportAssessDocx"),
                                                           quesail::ui::QuickActionIcon::Export,
                                                           page);
+    aiAssessButton_ = new quesail::ui::Button(QStringLiteral("AI 深度评估与预检解读"),
+                                              QStringLiteral("transferAiAssess"),
+                                              quesail::ui::QuickActionIcon::Message,
+                                              page);
+    applyAiStrategyButton_ = new quesail::ui::Button(QStringLiteral("应用 AI 建议配置"),
+                                                     QStringLiteral("transferApplyAiStrategy"),
+                                                     quesail::ui::QuickActionIcon::Check,
+                                                     page);
     skipAssessButton_ = new quesail::ui::Button(QStringLiteral("跳过评估进入选表"),
                                                 QStringLiteral("transferSkipAssess"),
                                                 quesail::ui::QuickActionIcon::Next,
@@ -3276,6 +3369,8 @@ void DataTransferPane::buildPageConnectAssess() {
 
     actionRow->addWidget(collectPortraitButton_);
     actionRow->addWidget(preCheckButton_);
+    actionRow->addWidget(aiAssessButton_);
+    actionRow->addWidget(applyAiStrategyButton_);
     actionRow->addWidget(exportAssessmentPdfButton_);
     actionRow->addWidget(exportAssessmentDocxButton_);
     actionRow->addStretch();
@@ -3342,6 +3437,8 @@ void DataTransferPane::buildPageConnectAssess() {
     connect(overridePreCheckButton_, &QToolButton::clicked, this, &DataTransferPane::forceOverrideSelectedPreCheck);
     connect(collectPortraitButton_, &QToolButton::clicked, this, [this] { collectPortraitAndStrategy(false); });
     connect(preCheckButton_, &QToolButton::clicked, this, &DataTransferPane::runPreChecksAsync);
+    connect(aiAssessButton_, &QToolButton::clicked, this, &DataTransferPane::runAiAssessmentAnalysisAsync);
+    connect(applyAiStrategyButton_, &QToolButton::clicked, this, &DataTransferPane::applyLastAiStrategyPatch);
     connect(exportAssessmentPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentPdf);
     connect(exportAssessmentDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentDocx);
     connect(skipAssessButton_, &QToolButton::clicked, this, [this] {
@@ -4443,6 +4540,9 @@ void DataTransferPane::buildPageResultPending() {
     exportReportSingleErrorButton_ = new quesail::ui::Button(QStringLiteral("导出当前失败"),
                                                              QStringLiteral("transferExportReportSingleError"),
                                                              quesail::ui::QuickActionIcon::Export, reportTab);
+    generateAiReportButton_ = new quesail::ui::Button(QStringLiteral("生成 AI 报告总结"),
+                                                      QStringLiteral("transferGenerateAiReportSummary"),
+                                                      quesail::ui::QuickActionIcon::Message, reportTab);
     exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
                                                      QStringLiteral("transferExportReportPdf"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
@@ -4460,6 +4560,7 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(reportResolveWarningButton_);
     reportFilterRow->addWidget(copyReportDiagnosticButton_);
     reportFilterRow->addWidget(exportReportSingleErrorButton_);
+    reportFilterRow->addWidget(generateAiReportButton_);
     reportFilterRow->addWidget(exportReportPdfButton_);
     reportFilterRow->addWidget(exportReportDocxButton_);
     reportFilterRow->addWidget(exportReportCsvButton_);
@@ -4652,10 +4753,14 @@ void DataTransferPane::buildPageResultPending() {
     runVerifyButton_ = new quesail::ui::Button(QStringLiteral("执行迁移后校验"),
                                                QStringLiteral("transferRunVerify"),
                                                quesail::ui::QuickActionIcon::Check, verifyTab);
+    aiVerifyAttributionButton_ = new quesail::ui::Button(QStringLiteral("AI 差异归因分析"),
+                                                         QStringLiteral("transferAiVerifyAttribution"),
+                                                         quesail::ui::QuickActionIcon::Message, verifyTab);
     jumpInvalidFixButton_ = new quesail::ui::Button(QStringLiteral("跳转至待修复队列"),
                                                     QStringLiteral("transferJumpInvalidFix"),
                                                     quesail::ui::QuickActionIcon::Locate, verifyTab);
     verifyTopRow->addWidget(runVerifyButton_);
+    verifyTopRow->addWidget(aiVerifyAttributionButton_);
     verifyTopRow->addWidget(jumpInvalidFixButton_);
     verifyTopRow->addStretch();
     verifyLayout->addLayout(verifyTopRow);
@@ -4827,6 +4932,8 @@ void DataTransferPane::buildPageResultPending() {
             this, &DataTransferPane::copyReportDiagnosticBundle);
     connect(exportReportSingleErrorButton_, &QToolButton::clicked,
             this, &DataTransferPane::exportSingleReportObjectError);
+    connect(generateAiReportButton_, &QToolButton::clicked, this, &DataTransferPane::generateAiReportSummaryAsync);
+    connect(aiVerifyAttributionButton_, &QToolButton::clicked, this, &DataTransferPane::runAiVerificationAttributionAsync);
     connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
     connect(exportReportDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationDocxReport);
     connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
@@ -6188,6 +6295,22 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
         const quesail::IdentifierCasePolicy casePolicy = currentIdentifierCasePolicyFromUi();
         const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
         quesail::applyIdentifierCaseAndSchemaPolicy(src, dst, currentPlan_, casePolicy, caseSensitive);
+
+        // Phase 3: Mount & pre-apply verified L4 dialect KB rules before any execution retry
+        quesail::loadMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
+        quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+        const auto l4Res = quesail::applyKnowledgeBaseToMigrationPlan(
+            currentPlan_, currentMemory_, knowledgeBase_, src.driver, dst.driver, taskDirectory());
+        if (copilotPanel_) {
+            copilotPanel_->setKnowledgeBase(knowledgeBase_);
+            copilotPanel_->setMemory(currentMemory_);
+            if (l4Res.objectsUpdated > 0) {
+                copilotPanel_->appendActivityLine(
+                    QStringLiteral("新任务规划自动命中 L4 跨任务方言知识库，已在零重试前预优化 %1 个对象 DDL（应用 %2 条规则）")
+                        .arg(l4Res.objectsUpdated)
+                        .arg(l4Res.rulesAppliedCount));
+            }
+        }
         for (auto &obj : currentPlan_.objects) {
             if (obj.kind == quesail::MigrationObjectKind::Table) {
                 const auto preview = quesail::buildTableDataSqlPreview(
@@ -6995,15 +7118,41 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
         activeAiCompletion_ = new quesail::AiCompletion(this);
         setTaskBusy(true);
         aiRisksLabel_->setText(iterativeAutoRetry
-                                   ? QStringLiteral("正在调用远程 AI 修复编译错误（剩余自动修复轮次：%1）")
+                                   ? QStringLiteral("正在调用远程 AI 结合共享记忆修复编译错误（剩余自动修复轮次：%1）")
                                          .arg(remainingAutoRounds)
-                                   : QStringLiteral("正在调用远程 AI 模型生成方言转换建议"));
-        const QJsonArray messages = quesail::buildAiRoutineConversionMessages(ctx);
+                                   : QStringLiteral("正在调用远程 AI 模型结合任务共享记忆生成方言转换建议"));
+
+        quesail::MigrationErrorRecord errContextRec;
+        const quesail::MigrationErrorRecord *errPtr = nullptr;
+        for (const auto &e : lastReport_.errors) {
+            if (e.objectKey == targetObjectKey && !e.resolvedManually) {
+                errPtr = &e;
+                break;
+            }
+        }
+        if (!errPtr && !compileError.trimmed().isEmpty()) {
+            errContextRec.objectKey = targetObjectKey;
+            errContextRec.stepId = QStringLiteral("S4");
+            errContextRec.kind = ctx.kind;
+            errContextRec.phase = quesail::MigrationPhase::SchemaCreate;
+            errContextRec.category = quesail::classifyMigrationError(compileError);
+            errContextRec.errorCode = quesail::extractMigrationErrorCode(compileError);
+            errContextRec.rawMessage = compileError;
+            errContextRec.failedSql = previousAttemptDdl;
+            errPtr = &errContextRec;
+        }
+        quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+        QStringList referencedMemIds;
+        const QJsonArray messages = quesail::buildMigrationAgentFixMessages(
+            currentMemory_, currentPlan_, targetObjectKey,
+            ctx.sourceKind, ctx.sourceVersion, ctx.targetKind, ctx.targetVersion,
+            errPtr, &referencedMemIds);
+
         QPointer<DataTransferPane> guarded(this);
         auto *comp = activeAiCompletion_.data();
 
         connect(comp, &quesail::AiCompletion::completed, this,
-                [this, guarded, comp, ctx, targetObjectKey, iterativeAutoRetry, remainingAutoRounds](const QString &answer) {
+                [this, guarded, comp, ctx, targetObjectKey, iterativeAutoRetry, remainingAutoRounds, referencedMemIds](const QString &answer) {
             if (!guarded)
                 return;
             if (activeAiCompletion_ == comp)
@@ -7012,9 +7161,20 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
             setTaskBusy(false);
 
             quesail::AiConversionSuggestion parsed;
-            if (!quesail::parseAiRoutineConversionResponse(answer, parsed)) {
+            std::optional<quesail::MigrationVerifiedRule> suggestedRule;
+            if (!quesail::parseMigrationAgentFixResponse(answer, parsed, &suggestedRule)) {
                 parsed = quesail::runRuleBasedRoutineConversion(ctx);
                 parsed.risks.prepend(QStringLiteral("远程模型输出未能解析为结构化 JSON，已回退至本地规则转换"));
+            }
+            if (!referencedMemIds.isEmpty()) {
+                parsed.risks.prepend(QStringLiteral("已参考 %1 条任务共享记忆 (%2)")
+                                         .arg(referencedMemIds.size())
+                                         .arg(referencedMemIds.mid(0, 3).join(QStringLiteral(", "))));
+            }
+            if (suggestedRule && copilotPanel_) {
+                copilotPanel_->appendActivityLine(
+                    QStringLiteral("AI 为 %1 提炼候选改写规律：%2 -> %3")
+                        .arg(ctx.objectName, suggestedRule->sourcePattern.left(48), suggestedRule->targetPattern.left(48)));
             }
             finishAiSuggestion(targetObjectKey, parsed, iterativeAutoRetry, remainingAutoRounds);
         });
@@ -7230,6 +7390,39 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     const QString targetName = rawTargetName.trimmed().isEmpty() ? fallbackName : rawTargetName.trimmed();
     const auto conflict = static_cast<quesail::ObjectConflictPolicy>(objectConflictSelect_->currentData().toInt());
 
+    const auto disp = obj ? obj->disposition : sub->disposition;
+    const bool allowAi = obj ? obj->allowAiSuggestion : sub->allowAiSuggestion;
+    const auto guard = quesail::validateMigrationAiCandidate(
+        ddl, dstProfile->driver, execKind, targetName, disp, allowAi, &currentMemory_, targetObjectKey);
+    if (!guard.allowed) {
+        const QString guardReason = guard.blockedReasons.join(QStringLiteral("；"));
+        quesail::MigrationAttemptEntry blocked;
+        blocked.stepId = QStringLiteral("S4");
+        blocked.phase = quesail::MigrationPhase::SchemaCreate;
+        blocked.errorCategory = quesail::MigrationErrorCategory::Syntax;
+        blocked.errorCode = QStringLiteral("GUARD_BLOCKED");
+        blocked.errorMessage = guardReason;
+        blocked.triedSqlPreview = ddl;
+        blocked.outcome = QStringLiteral("rejected_by_guard");
+        blocked.rejectedHypothesis = guardReason;
+        quesail::recordMigrationAttempt(currentMemory_, targetObjectKey, std::move(blocked));
+        saveCurrentTaskMemory();
+        syncCopilotSummary();
+        if (copilotPanel_)
+            copilotPanel_->appendActivityLine(QStringLiteral("安全护栏拦截 %1：%2").arg(targetName, guardReason));
+
+        if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() &&
+            remainingAutoRounds > 0 && !guard.duplicateAttempt) {
+            aiRisksLabel_->setText(QStringLiteral("本地预检拦截：%1 · 正在自动修正").arg(guardReason));
+            requestAiSuggestion(true, guardReason, ddl, remainingAutoRounds - 1);
+            return;
+        }
+        applyBadgeStyle(previewStatusBadge_, QStringLiteral("预检拦截"), QStringLiteral("warning"));
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("安全护栏 / 语法预检未通过"), guardReason);
+        updateActionStates();
+        return;
+    }
+
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
@@ -7247,7 +7440,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, out, ddl, targetObjectKey, remainingAutoRounds] {
+    connect(thread, &QThread::finished, this, [this, guarded, out, ddl, targetObjectKey, targetName, remainingAutoRounds] {
         if (!guarded)
             return;
         setTaskBusy(false);
@@ -7255,6 +7448,18 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         activeThread_.clear();
 
         if (out->ok) {
+            quesail::MigrationAttemptEntry succ;
+            succ.stepId = QStringLiteral("S4");
+            succ.phase = quesail::MigrationPhase::SchemaCreate;
+            succ.triedSqlPreview = ddl;
+            succ.outcome = QStringLiteral("succeeded");
+            quesail::recordMigrationAttempt(currentMemory_, targetObjectKey, std::move(succ));
+            saveCurrentTaskMemory();
+            syncCopilotSummary();
+            if (copilotPanel_) {
+                copilotPanel_->appendActivityLine(
+                    QStringLiteral("目标库测试通过 %1（已写入任务共享记忆）").arg(targetName));
+            }
             if (targetObjectKey == activePreviewObjectKey_) {
                 applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试通过"), QStringLiteral("success"));
                 aiRisksLabel_->setText(QStringLiteral("目标库编译执行测试通过"));
@@ -7262,6 +7467,19 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
             updateActionStates();
             return;
         }
+
+        quesail::MigrationAttemptEntry failAtt;
+        failAtt.stepId = QStringLiteral("S4");
+        failAtt.phase = quesail::MigrationPhase::SchemaCreate;
+        failAtt.errorCategory = quesail::classifyMigrationError(out->errorMessage);
+        failAtt.errorCode = out->errorCode;
+        failAtt.errorMessage = out->errorMessage;
+        failAtt.triedSqlPreview = ddl;
+        failAtt.outcome = QStringLiteral("failed");
+        failAtt.rejectedHypothesis = QStringLiteral("目标库报错：%1").arg(out->errorMessage.left(120));
+        quesail::recordMigrationAttempt(currentMemory_, targetObjectKey, std::move(failAtt));
+        saveCurrentTaskMemory();
+        syncCopilotSummary();
 
         if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
             aiRisksLabel_->setText(
@@ -7523,12 +7741,30 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         }
         populateResultViews(*reportPtr);
         syncCurrentTaskSnapshot();
+        for (const auto &errRec : reportPtr->errors) {
+            if (!errRec.resolvedManually) {
+                quesail::MigrationAttemptEntry att;
+                att.stepId = errRec.stepId;
+                att.phase = errRec.phase;
+                att.errorCategory = errRec.category;
+                att.errorCode = errRec.errorCode;
+                att.errorMessage = errRec.rawMessage;
+                att.triedSqlPreview = errRec.failedSql;
+                att.outcome = QStringLiteral("failed");
+                quesail::recordMigrationAttempt(currentMemory_, errRec.objectKey, std::move(att));
+            }
+        }
         persistCurrentTask();
         refreshTaskSelector();
         updateTaskStatusBadge();
         triggerWebhookNotificationIfNeeded(*reportPtr);
         setCurrentPageIndex(PageResultPending);
         updateActionStates();
+
+        if (!reportPtr->paused && !reportPtr->cancelled && !reportPtr->errors.isEmpty() &&
+            currentMemory_.autonomyMode == quesail::MigrationAiAutonomyMode::GuardedAutoHeal) {
+            runAiBatchAutoHealAsync(true);
+        }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     startSizedWorkerThread(thread);
@@ -7948,6 +8184,7 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
 
     if (reportDashboard_)
         reportDashboard_->setReport(lastReport_);
+    syncCopilotSummary();
 
     if (resultSubTabs_) {
         resultSubTabs_->setTabText(0, QStringLiteral("全部对象处理情况 (%1)").arg(lastReport_.objects.size()));
@@ -8239,6 +8476,26 @@ void DataTransferPane::triggerAiFixForPendingError() {
         ctx.knownRuleNotes = sub->conversionNotes;
     }
 
+    if (const auto l2Rule = quesail::findMatchingVerifiedRule(
+            currentMemory_,
+            quesail::normalizeMigrationErrorSignature(err->errorCode, err->rawMessage, err->phase, err->category),
+            err->category,
+            err->stepId.isEmpty() ? QStringLiteral("S4") : err->stepId,
+            ctx.previousAttemptDdl)) {
+        bool changed = false;
+        const QString patched = quesail::applyVerifiedRewriteRule(*l2Rule, ctx.previousAttemptDdl, &changed);
+        if (changed && !patched.trimmed().isEmpty()) {
+            pendingFixDdlEditor_->setPlainText(patched);
+            if (copilotPanel_) {
+                copilotPanel_->appendActivityLine(
+                    QStringLiteral("为 %1 直接套用 L2 已验证规则[%2]（0 次远程调用）")
+                        .arg(err->objectName, l2Rule->ruleId));
+            }
+            updateActionStates();
+            return;
+        }
+    }
+
     const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
     if (remoteReq) {
         if (activeAiCompletion_) {
@@ -8247,7 +8504,10 @@ void DataTransferPane::triggerAiFixForPendingError() {
         }
         activeAiCompletion_ = new quesail::AiCompletion(this);
         setTaskBusy(true);
-        const QJsonArray messages = quesail::buildAiRoutineConversionMessages(ctx);
+        quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+        const QJsonArray messages = quesail::buildMigrationAgentFixMessages(
+            currentMemory_, currentPlan_, err->objectKey,
+            ctx.sourceKind, ctx.sourceVersion, ctx.targetKind, ctx.targetVersion, err);
         QPointer<DataTransferPane> guarded(this);
         auto *comp = activeAiCompletion_.data();
 
@@ -8260,7 +8520,7 @@ void DataTransferPane::triggerAiFixForPendingError() {
             setTaskBusy(false);
 
             quesail::AiConversionSuggestion parsed;
-            if (!quesail::parseAiRoutineConversionResponse(answer, parsed))
+            if (!quesail::parseMigrationAgentFixResponse(answer, parsed))
                 parsed = quesail::runRuleBasedRoutineConversion(ctx);
             if (!parsed.convertedCode.trimmed().isEmpty())
                 pendingFixDdlEditor_->setPlainText(parsed.convertedCode);
@@ -9136,6 +9396,7 @@ void DataTransferPane::exportMigrationHtmlReport() {
     if (path.isEmpty())
         return;
 
+    ensureOfflineAiSummaryOnReport();
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QSaveFile file(path);
     const QByteArray bytes = html.toUtf8();
@@ -9158,6 +9419,7 @@ void DataTransferPane::exportMigrationPdfReport() {
     if (path.isEmpty())
         return;
 
+    ensureOfflineAiSummaryOnReport();
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
     if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
@@ -9179,6 +9441,7 @@ void DataTransferPane::exportMigrationDocxReport() {
     if (path.isEmpty())
         return;
 
+    ensureOfflineAiSummaryOnReport();
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
     if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
@@ -9214,6 +9477,8 @@ void DataTransferPane::exportMigrationCsvReport() {
 // ============================================================================
 void DataTransferPane::setTaskBusy(bool busy) {
     busy_ = busy;
+    if (copilotPanel_)
+        copilotPanel_->setBusy(busy_ || externalBusy_);
     updateActionStates();
 }
 
@@ -9304,7 +9569,14 @@ void DataTransferPane::updateActionStates() {
         collectTargetPortraitButton_->setEnabled(editable && hasTarget);
     collectPortraitButton_->setEnabled(editable && hasSource);
     preCheckButton_->setEnabled(editable && hasEndpoints);
-    exportAssessmentPdfButton_->setEnabled(!locked && (currentPortrait_.databaseKind != quesail::DatabaseKind::Unknown || !currentPreChecks_.isEmpty()));
+    const bool hasPortraitOrChecks = currentPortrait_.databaseKind != quesail::DatabaseKind::Unknown || !currentPreChecks_.isEmpty();
+    if (aiAssessButton_)
+        aiAssessButton_->setEnabled(editable && hasPortraitOrChecks);
+    if (applyAiStrategyButton_)
+        applyAiStrategyButton_->setEnabled(editable && lastAiAssessAdvice_.has_value());
+    exportAssessmentPdfButton_->setEnabled(!locked && hasPortraitOrChecks);
+    if (exportAssessmentDocxButton_)
+        exportAssessmentDocxButton_->setEnabled(!locked && hasPortraitOrChecks);
     skipAssessButton_->setEnabled(editable && hasEndpoints);
     assessNextButton_->setEnabled(editable && hasEndpoints);
 
@@ -9418,6 +9690,12 @@ void DataTransferPane::updateActionStates() {
     aiFixPendingButton_->setEnabled(editable && hasPendingSelected);
     retrySingleButton_->setEnabled(editable && hasPendingSelected && hasEndpoints);
     runVerifyButton_->setEnabled(editable && hasEndpoints);
+    const bool hasVerifyDiffs = !lastReport_.verification.sampledDiffs.isEmpty() ||
+                                !lastReport_.verification.rowCounts.isEmpty() ||
+                                !lastReport_.verification.routineChecks.isEmpty() ||
+                                !lastReport_.verification.foreignKeyChecks.isEmpty();
+    if (aiVerifyAttributionButton_)
+        aiVerifyAttributionButton_->setEnabled(!locked && hasVerifyDiffs);
     jumpInvalidFixButton_->setEnabled(!locked && hasErrors);
     const bool hasSampleDiffs = !lastReport_.verification.sampledDiffs.isEmpty();
     const bool hasSampleSelected = verifySampleTable_ && verifySampleTable_->currentIndex().isValid();
@@ -9445,6 +9723,8 @@ void DataTransferPane::updateActionStates() {
         const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
         copyReportDiagnosticButton_->setEnabled(repIdx.isValid());
     }
+    if (generateAiReportButton_)
+        generateAiReportButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     if (exportReportDocxButton_)
         exportReportDocxButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
@@ -9458,11 +9738,14 @@ void DataTransferPane::updateActionStates() {
 // ============================================================================
 // Task Center, Persistence & Options Helpers
 // ============================================================================
+QString DataTransferPane::workspaceDataDirectory() const {
+    return dataDirectory_.trimmed().isEmpty()
+               ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+               : dataDirectory_.trimmed();
+}
+
 QString DataTransferPane::taskDirectory() const {
-    const QString base = dataDirectory_.trimmed().isEmpty()
-                             ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                             : dataDirectory_;
-    return QDir(base).filePath(QStringLiteral("migration-tasks"));
+    return QDir(workspaceDataDirectory()).filePath(QStringLiteral("migration-tasks"));
 }
 
 bool DataTransferPane::isTaskArchived() const {
@@ -9610,7 +9893,523 @@ void DataTransferPane::syncCurrentTaskSnapshot() {
 
 void DataTransferPane::persistCurrentTask() {
     quesail::saveMigrationTask(taskDirectory(), currentTask_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    saveCurrentTaskMemory();
     refreshTaskListTable();
+}
+
+void DataTransferPane::loadOrInitTaskMemory() {
+    const QString id = currentTask_.taskId.trimmed();
+    if (id.isEmpty() || !quesail::loadMigrationMemory(taskDirectory(), id, currentMemory_)) {
+        currentMemory_ = quesail::MigrationTaskMemory{};
+        currentMemory_.taskId = id;
+        currentMemory_.autonomyMode = quesail::MigrationAiAutonomyMode::GuardedAutoHeal;
+        currentMemory_.maxAutoRetryRounds = 2;
+    }
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    quesail::loadMigrationKnowledgeBase(workspaceDataDirectory(), knowledgeBase_);
+    if (currentTask_.status == quesail::MigrationTaskStatus::Archived) {
+        currentMemory_.archivedReadOnly = true;
+    } else if (currentMemory_.l1Facts.sourceDriver != quesail::DatabaseKind::Unknown &&
+               currentMemory_.l1Facts.targetDriver != quesail::DatabaseKind::Unknown) {
+        quesail::mountKnowledgeBaseRulesIntoTaskMemory(
+            currentMemory_, knowledgeBase_,
+            currentMemory_.l1Facts.sourceDriver,
+            currentMemory_.l1Facts.targetDriver);
+    }
+    if (copilotPanel_) {
+        copilotPanel_->setKnowledgeBase(knowledgeBase_);
+        copilotPanel_->setMemory(currentMemory_);
+    }
+}
+
+void DataTransferPane::saveCurrentTaskMemory() {
+    if (currentMemory_.taskId.trimmed().isEmpty())
+        currentMemory_.taskId = currentTask_.taskId.trimmed();
+    if (!currentMemory_.taskId.trimmed().isEmpty())
+        quesail::saveMigrationMemory(taskDirectory(), currentMemory_);
+    if (copilotPanel_)
+        copilotPanel_->setMemory(currentMemory_);
+}
+
+void DataTransferPane::syncCopilotSummary() {
+    if (!copilotPanel_)
+        return;
+    int unresolved = 0;
+    for (const auto &e : lastReport_.errors) {
+        if (!e.resolvedManually)
+            ++unresolved;
+    }
+    const auto clusters = quesail::clusterMigrationErrors(lastReport_.errors, &currentPlan_);
+    copilotPanel_->setErrorSummary(unresolved, clusters.size());
+    copilotPanel_->setMemory(currentMemory_);
+}
+
+void DataTransferPane::askCopilotQuestionAsync(const QString &question) {
+    if (busy_ || externalBusy_ || question.trimmed().isEmpty())
+        return;
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+
+    static const QStringList stageNames = {
+        QStringLiteral("S1-S3 连接与评估"),
+        QStringLiteral("S4 对象与策略"),
+        QStringLiteral("S4 SQL 预览与 AI"),
+        QStringLiteral("S5-S6 执行监控"),
+        QStringLiteral("S7-S8 结果与待处理")
+    };
+    const QString stage = stageNames.value(currentPageIndex(), QStringLiteral("通用"));
+    const QString activeKey = activePreviewObjectKey_;
+    const QString dir = taskDirectory();
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto planCopy = currentPlan_;
+    auto reportCopy = lastReport_;
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    auto *thread = QThread::create([memPtr, dir, planCopy, reportCopy, stage, activeKey, question, remoteReq] {
+        quesail::MigrationLlmInvoker invoker;
+        if (remoteReq)
+            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+        quesail::answerMigrationTaskQuestion(
+            *memPtr, dir, planCopy, &reportCopy, stage, activeKey, question, invoker);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeThread_.clear();
+        currentMemory_ = *memPtr;
+        if (copilotPanel_)
+            copilotPanel_->setMemory(currentMemory_);
+        lastAiAssessAdvice_.reset();
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::runAiAssessmentAnalysisAsync() {
+    if (busy_ || externalBusy_ || isTaskArchived())
+        return;
+    if (currentPortrait_.databaseKind == quesail::DatabaseKind::Unknown && currentPreChecks_.isEmpty()) {
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("尚无画像或预检数据"),
+            QStringLiteral("请先点击「采集源库画像」或「执行迁移前检查」，再使用 AI 深度评估与预检解读。"));
+        return;
+    }
+
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const QString dir = taskDirectory();
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto srcPortrait = currentPortrait_;
+    auto tgtPortrait = currentTargetPortrait_;
+    if (tgtPortrait.databaseKind == quesail::DatabaseKind::Unknown) {
+        if (const auto dst = findProfile(currentProfileId(Side::Target)))
+            tgtPortrait.databaseKind = dst->driver;
+    }
+    auto checks = currentPreChecks_;
+    auto lenPol = currentLengthPolicyFromUi();
+    auto execOpts = buildExecutionOptionsFromUi();
+    auto advicePtr = std::make_shared<quesail::MigrationAssessmentAiAdvice>();
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    auto *thread = QThread::create([memPtr, dir, srcPortrait, tgtPortrait, checks, lenPol, execOpts, remoteReq, advicePtr] {
+        quesail::MigrationLlmInvoker invoker;
+        if (remoteReq)
+            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+        *advicePtr = quesail::analyzeMigrationAssessmentWithAi(
+            *memPtr, dir, srcPortrait, tgtPortrait, checks, lenPol, execOpts, invoker);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, advicePtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeThread_.clear();
+        currentMemory_ = *memPtr;
+        lastAiAssessAdvice_ = *advicePtr;
+
+        QStringList blocks;
+        blocks << QStringLiteral("=== AI 深度评估与预检解读 ===");
+        blocks << advicePtr->riskSummary;
+        if (!advicePtr->highRiskHighlights.isEmpty()) {
+            blocks << QStringLiteral("\n[关键风险提示]");
+            for (const QString &h : advicePtr->highRiskHighlights)
+                blocks << QStringLiteral("• ") + h;
+        }
+        if (!advicePtr->preCheckFixCommands.isEmpty()) {
+            blocks << QStringLiteral("\n[建议修复 SQL / 操作]");
+            for (const QString &cmd : advicePtr->preCheckFixCommands)
+                blocks << cmd;
+        }
+        blocks << QStringLiteral("\n[建议迁移策略补丁] %1").arg(advicePtr->strategyPatch.rationale);
+        const QString formatted = blocks.join(QLatin1Char('\n'));
+
+        if (strategyText_) {
+            const QString existing = strategyText_->toPlainText().trimmed();
+            strategyText_->setPlainText(existing.isEmpty() ? formatted : (existing + QStringLiteral("\n\n") + formatted));
+        }
+        if (copilotPanel_) {
+            copilotPanel_->setMemory(currentMemory_);
+            copilotPanel_->appendActivityLine(QStringLiteral("AI 评估解读完成：%1").arg(advicePtr->riskSummary));
+        }
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::applyLastAiStrategyPatch() {
+    if (busy_ || externalBusy_ || isTaskArchived() || !lastAiAssessAdvice_.has_value())
+        return;
+
+    quesail::ColumnLengthPolicy lenPol = currentLengthPolicyFromUi();
+    quesail::MigrationExecutionOptions opts = buildExecutionOptionsFromUi();
+    quesail::applyMigrationStrategyPatch(
+        lenPol, opts, currentMemory_, taskDirectory(),
+        lastAiAssessAdvice_->strategyPatch, lastAiAssessAdvice_->suggestedDecisions);
+
+    if (lengthMultiplierSelect_) {
+        QSignalBlocker b(lengthMultiplierSelect_);
+        int bestIdx = 0;
+        double bestDiff = 999.0;
+        for (int i = 0; i < lengthMultiplierSelect_->count(); ++i) {
+            const double diff = std::abs(lengthMultiplierSelect_->itemData(i).toDouble() - lenPol.charLengthMultiplier);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                bestIdx = i;
+            }
+        }
+        lengthMultiplierSelect_->setCurrentIndex(bestIdx);
+    }
+    if (promoteOverLimitCheck_)
+        promoteOverLimitCheck_->setChecked(lenPol.promoteOverLimitToText);
+    if (widenCharToVarcharCheck_)
+        widenCharToVarcharCheck_->setChecked(lenPol.widenCharToVarchar);
+    if (workerThreadsInput_)
+        workerThreadsInput_->setValue(qBound(1, opts.workerThreads, 16));
+    if (batchSizeInput_)
+        batchSizeInput_->setValue(qBound(100, opts.batchSize, 50000));
+    if (splitConstraintsCheck_)
+        splitConstraintsCheck_->setChecked(opts.splitTableConstraints);
+    if (disableTriggersCheck_)
+        disableTriggersCheck_->setChecked(opts.disableTriggersDuringDataLoad);
+
+    currentTask_.lengthPolicy = lenPol;
+    currentTask_.options = opts;
+    if (!currentPlan_.objects.isEmpty())
+        applyLengthPolicyToPlan();
+    syncCurrentTaskSnapshot();
+    persistCurrentTask();
+    if (copilotPanel_) {
+        copilotPanel_->setMemory(currentMemory_);
+        copilotPanel_->appendActivityLine(
+            QStringLiteral("已一键应用 AI 推荐策略并写入 L1 记忆（长度倍率 %1x，线程数 %2，批次 %3）")
+                .arg(lenPol.charLengthMultiplier, 0, 'f', 1)
+                .arg(opts.workerThreads)
+                .arg(opts.batchSize));
+    }
+    updateActionStates();
+}
+
+void DataTransferPane::runAiVerificationAttributionAsync() {
+    if (busy_ || externalBusy_)
+        return;
+
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const QString dir = taskDirectory();
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto planCopy = currentPlan_;
+    auto verCopy = lastReport_.verification;
+    auto outPtr = std::make_shared<quesail::MigrationVerificationAiAnalysis>();
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    auto *thread = QThread::create([memPtr, dir, planCopy, verCopy, remoteReq, outPtr] {
+        quesail::MigrationLlmInvoker invoker;
+        if (remoteReq)
+            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+        *outPtr = quesail::analyzeMigrationVerificationDiffsWithAi(*memPtr, dir, planCopy, verCopy, invoker);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, outPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeThread_.clear();
+        currentMemory_ = *memPtr;
+
+        QStringList lines;
+        lines << QStringLiteral("=== AI 迁移后校验差异归因结果 ===");
+        lines << outPtr->summary;
+        if (!outPtr->attributions.isEmpty()) {
+            lines << QStringLiteral("\n[逐列差异分类与核对 SQL]");
+            const int cap = qMin(40, static_cast<int>(outPtr->attributions.size()));
+            for (int i = 0; i < cap; ++i) {
+                const auto &a = outPtr->attributions.at(i);
+                lines << QStringLiteral("%1. [%2.%3 | %4] (%5 · %6)")
+                             .arg(i + 1)
+                             .arg(a.tableName, a.columnName, a.pkCondition,
+                                  a.isFalsePositive ? QStringLiteral("假阳性") : QStringLiteral("真实差异"),
+                                  a.classification);
+                lines << QStringLiteral("   说明：%1").arg(a.explanation);
+                lines << QStringLiteral("   源库核对 SQL：%1").arg(a.sourceLookupSql);
+                lines << QStringLiteral("   目标核对 SQL：%1").arg(a.targetLookupSql);
+            }
+        }
+        if (!outPtr->postMigrationActions.isEmpty()) {
+            lines << QStringLiteral("\n[后续处理建议]");
+            for (const QString &act : outPtr->postMigrationActions)
+                lines << QStringLiteral("• ") + act;
+        }
+        if (verifySampleDetailView_)
+            verifySampleDetailView_->setPlainText(lines.join(QLatin1Char('\n')));
+        if (verifySubTabs_ && verifySampleTable_)
+            verifySubTabs_->setCurrentIndex(3);
+        if (copilotPanel_) {
+            copilotPanel_->setMemory(currentMemory_);
+            copilotPanel_->appendActivityLine(QStringLiteral("S7 差异归因完成：%1").arg(outPtr->summary));
+        }
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::ensureOfflineAiSummaryOnReport() {
+    if (!lastReport_.aiHealthSummary.trimmed().isEmpty() || lastReport_.objects.isEmpty())
+        return;
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const auto analysis = quesail::analyzeMigrationReport(lastReport_);
+    const auto summary = quesail::generateMigrationReportAiSummary(
+        currentMemory_, taskDirectory(), lastReport_, analysis, {});
+    quesail::attachAiSummaryToReport(lastReport_, summary);
+    if (reportDashboard_)
+        reportDashboard_->setReport(lastReport_);
+}
+
+void DataTransferPane::generateAiReportSummaryAsync() {
+    if (busy_ || externalBusy_ || lastReport_.objects.isEmpty())
+        return;
+
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const QString dir = taskDirectory();
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto repCopy = lastReport_;
+    auto analysisCopy = quesail::analyzeMigrationReport(lastReport_);
+    auto sumPtr = std::make_shared<quesail::MigrationReportAiSummary>();
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    auto *thread = QThread::create([memPtr, dir, repCopy, analysisCopy, remoteReq, sumPtr] {
+        quesail::MigrationLlmInvoker invoker;
+        if (remoteReq)
+            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+        *sumPtr = quesail::generateMigrationReportAiSummary(*memPtr, dir, repCopy, analysisCopy, invoker);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, sumPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeThread_.clear();
+        currentMemory_ = *memPtr;
+        quesail::attachAiSummaryToReport(lastReport_, *sumPtr);
+        if (reportDashboard_)
+            reportDashboard_->setReport(lastReport_);
+        if (resultSubTabs_ && reportDashboard_)
+            resultSubTabs_->setCurrentWidget(reportDashboard_);
+        syncCurrentTaskSnapshot();
+        persistCurrentTask();
+        if (copilotPanel_) {
+            copilotPanel_->setMemory(currentMemory_);
+            copilotPanel_->appendActivityLine(QStringLiteral("已生成 S8 AI 报告总结并嵌入 HTML/PDF/Word 报告。"));
+        }
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
+    if (busy_ || externalBusy_ || isTaskArchived())
+        return;
+
+    QVector<quesail::MigrationErrorRecord> unresolved;
+    for (const auto &e : lastReport_.errors) {
+        if (!e.resolvedManually)
+            unresolved.push_back(e);
+    }
+    if (unresolved.isEmpty())
+        return;
+
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    if (!dstOpt)
+        return;
+    if (dstOpt->readOnly) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("目标库只读"), QStringLiteral("目标连接处于只读模式，无法执行自动修复重试"));
+        return;
+    }
+
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+    if (copilotPanel_) {
+        copilotPanel_->appendActivityLine(
+            automaticAfterMigration
+                ? QStringLiteral("检测到 %1 项待处理错误，已触发 L2 受控自动修复").arg(unresolved.size())
+                : QStringLiteral("正在执行 AI 批量错误聚类与受控自动修复"));
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const auto conflict = static_cast<quesail::ObjectConflictPolicy>(objectConflictSelect_->currentData().toInt());
+    const QString targetSchema = selectedTargetSchema();
+    const QString dir = taskDirectory();
+    const auto srcKind = srcOpt ? srcOpt->driver : currentTask_.sourceDriver;
+    const QString srcVer = !currentPortrait_.version.isEmpty() ? currentPortrait_.version : lastReport_.sourceVersion;
+    const auto dstKind = dstOpt->driver;
+    const QString dstVer = lastReport_.targetVersion;
+
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto planPtr = std::make_shared<quesail::MigrationTaskPlan>(buildTaskSnapshotFromUi());
+    auto summaryPtr = std::make_shared<quesail::MigrationAutoHealSummary>();
+    auto healedResultsPtr = std::make_shared<QHash<QString, QString>>();
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    activeCancel_ = quesail::cancellation();
+    const auto cancel = activeCancel_;
+
+    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, srcKind, srcVer,
+                                    dstProfile = *dstOpt, dstKind, dstVer, targetSchema,
+                                    conflict, unresolved, remoteReq, summaryPtr, healedResultsPtr, cancel] {
+        quesail::MigrationLlmInvoker invoker;
+        if (remoteReq)
+            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+
+        auto executor = [dstProfile, targetSchema, conflict, cancel, healedResultsPtr](
+                            const QString &objKey, const QString &ddl,
+                            quesail::MigrationObjectKind kind, const QString &targetName) {
+            const auto execRes = quesail::executeSingleObjectDdl(
+                dstProfile, targetSchema, ddl, kind, targetName, conflict, cancel);
+            if (execRes.ok)
+                healedResultsPtr->insert(objKey, ddl);
+            return execRes;
+        };
+
+        auto progressCb = [this, guarded](const quesail::MigrationAutoHealEvent &ev) {
+            QMetaObject::invokeMethod(
+                this,
+                [guarded, ev] {
+                    if (!guarded || !guarded->copilotPanel_)
+                        return;
+                    guarded->copilotPanel_->appendActivityLine(
+                        QStringLiteral("[%1] %2: %3").arg(ev.status, ev.objectKey, ev.detail));
+                },
+                Qt::QueuedConnection);
+        };
+
+        *summaryPtr = quesail::runMigrationGuardedAutoHeal(
+            *memPtr, dir, *planPtr, srcKind, srcVer, dstKind, dstVer,
+            unresolved, executor, invoker, progressCb, cancel);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, planPtr, summaryPtr, healedResultsPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeCancel_.reset();
+        activeThread_.clear();
+
+        currentMemory_ = *memPtr;
+        currentPlan_ = std::move(*planPtr);
+
+        const QSet<QString> healedKeys = QSet<QString>(
+            summaryPtr->healedObjectKeys.cbegin(), summaryPtr->healedObjectKeys.cend());
+        for (auto &repObj : lastReport_.objects) {
+            if (healedKeys.contains(repObj.objectKey)) {
+                repObj.status = QStringLiteral("success");
+                repObj.schemaApplied = true;
+                repObj.errorSummary.clear();
+                if (healedResultsPtr->contains(repObj.objectKey))
+                    repObj.targetDdl = healedResultsPtr->value(repObj.objectKey);
+            }
+        }
+        QVector<quesail::MigrationErrorRecord> remaining;
+        lastReport_.errorCategoryCounts.clear();
+        for (const auto &e : lastReport_.errors) {
+            if (healedKeys.contains(e.objectKey))
+                continue;
+            remaining.push_back(e);
+            if (!e.resolvedManually)
+                lastReport_.errorCategoryCounts[e.category] = lastReport_.errorCategoryCounts.value(e.category, 0) + 1;
+        }
+        lastReport_.errors = std::move(remaining);
+        if (lastReport_.errors.isEmpty() && !lastReport_.paused)
+            currentTask_.status = quesail::MigrationTaskStatus::Completed;
+
+        appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), currentTask_.taskId,
+                      QStringLiteral("AI 聚类自愈完成：共 %1 簇（合规 %2 簇），成功自愈 %3 项（规则批量 %4 项），模型调用 %5 次，待人工 %6 项")
+                          .arg(summaryPtr->clustersTotal)
+                          .arg(summaryPtr->clustersEligible)
+                          .arg(summaryPtr->autoHealedCount)
+                          .arg(summaryPtr->batchRuleHealedCount)
+                          .arg(summaryPtr->llmCallsMade)
+                          .arg(summaryPtr->manualQueueCount));
+
+        populateResultViews(lastReport_, false);
+        objectModel_->setPlan(&currentPlan_);
+        refreshPreviewObjectList();
+        syncCurrentTaskSnapshot();
+        persistCurrentTask();
+        refreshTaskSelector();
+        updateTaskStatusBadge();
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::showTaskList() {
@@ -10247,6 +11046,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
     currentPlan_.caseSensitiveMatching = record.options.caseSensitiveMatching;
     currentCheckpoint_ = quesail::MigrationCheckpoint{};
     activePreviewObjectKey_.clear();
+    lastAiAssessAdvice_.reset();
     clearAiSuggestions();
     objectModel_->setPlan(&currentPlan_);
     rebuildObjectTree();
@@ -10268,6 +11068,8 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
     refreshPortraitView();
     refreshTargetPortraitView();
     populateResultViews(record.report);
+    loadOrInitTaskMemory();
+    syncCopilotSummary();
     refreshTaskSelector();
     updateTaskStatusBadge();
     updateActionStates();
@@ -10313,6 +11115,9 @@ void DataTransferPane::archiveCurrentTask() {
     else
         currentTask_.status = quesail::MigrationTaskStatus::Archived;
 
+    currentMemory_.archivedReadOnly = true;
+    saveCurrentTaskMemory();
+    syncCopilotSummary();
     refreshTaskSelector();
     updateTaskStatusBadge();
     updateActionStates();

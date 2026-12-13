@@ -3,8 +3,10 @@
 #include "workspace_pane.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/migration_agent.hpp"
 #include "quesail/migration_assessment.hpp"
 #include "quesail/migration_engine.hpp"
+#include "quesail/migration_memory.hpp"
 #include "quesail/migration_task.hpp"
 #include <QPointer>
 #include <QSet>
@@ -23,6 +25,7 @@ class QProgressBar;
 class QSplitter;
 class QStackedWidget;
 class QTabWidget;
+class MigrationCopilotPanel;
 class MigrationReportDashboard;
 class QTableView;
 class QThread;
@@ -127,6 +130,8 @@ private:
     void refreshTargetPortraitView();
     void exportAssessmentPdf();
     void exportAssessmentDocx();
+    void runAiAssessmentAnalysisAsync();
+    void applyLastAiStrategyPatch();
     void refreshCheckpointSelector();
     void resumeSelectedCheckpoint();
     void deleteSelectedCheckpoint();
@@ -201,6 +206,7 @@ private:
     void exportSingleReportObjectError();
     void markSelectedPendingResolved();
     void runVerificationAsync();
+    void runAiVerificationAttributionAsync();
     void populateVerificationTables(const quesail::PostMigrationVerification &ver);
     void onSampleDiffSelected();
     void copySelectedSampleDiff();
@@ -216,8 +222,11 @@ private:
     void exportMigrationPdfReport();
     void exportMigrationDocxReport();
     void exportMigrationCsvReport();
+    void generateAiReportSummaryAsync();
+    void ensureOfflineAiSummaryOnReport();
 
     // Task Center & Persistence
+    QString workspaceDataDirectory() const;
     QString taskDirectory() const;
     void refreshTaskListTable();
     QString selectedListTaskId() const;
@@ -234,6 +243,11 @@ private:
     void loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &record);
     void syncCurrentTaskSnapshot();
     void persistCurrentTask();
+    void loadOrInitTaskMemory();
+    void saveCurrentTaskMemory();
+    void syncCopilotSummary();
+    void askCopilotQuestionAsync(const QString &question);
+    void runAiBatchAutoHealAsync(bool automaticAfterMigration);
     void confirmCurrentTask();
     void archiveCurrentTask();
     void updateTaskStatusBadge();
@@ -288,12 +302,15 @@ private:
     QLabel *taskStatusBadge_ = nullptr;
     quesail::ui::Button *confirmTaskButton_ = nullptr;
     quesail::ui::Button *archiveTaskButton_ = nullptr;
+    quesail::ui::Button *toggleCopilotButton_ = nullptr;
 
     // Header stepper & stacked pages
     QFrame *stepperCard_ = nullptr;
     QButtonGroup *stepButtonGroup_ = nullptr;
     QVector<QToolButton *> stepButtons_;
+    QSplitter *detailContentSplitter_ = nullptr;
     QStackedWidget *pageStack_ = nullptr;
+    MigrationCopilotPanel *copilotPanel_ = nullptr;
 
     // Page 1: Connect & Assess
     quesail::ui::Select *sourceConnSelect_ = nullptr;
@@ -342,6 +359,9 @@ private:
     quesail::ui::Button *preCheckButton_ = nullptr;
     quesail::ui::Button *exportAssessmentPdfButton_ = nullptr;
     quesail::ui::Button *exportAssessmentDocxButton_ = nullptr;
+    quesail::ui::Button *aiAssessButton_ = nullptr;
+    quesail::ui::Button *applyAiStrategyButton_ = nullptr;
+    std::optional<quesail::MigrationAssessmentAiAdvice> lastAiAssessAdvice_;
     quesail::ui::Button *skipAssessButton_ = nullptr;
     quesail::ui::PushButton *assessNextButton_ = nullptr;
 
@@ -505,6 +525,7 @@ private:
     quesail::ui::Button *retrySingleButton_ = nullptr;
 
     quesail::ui::Button *runVerifyButton_ = nullptr;
+    quesail::ui::Button *aiVerifyAttributionButton_ = nullptr;
     QTabWidget *verifySubTabs_ = nullptr;
     QTableView *verifyObjectCountTable_ = nullptr;
     QTableView *verifyRowCountTable_ = nullptr;
@@ -532,6 +553,7 @@ private:
     quesail::ui::Button *reportResolveWarningButton_ = nullptr;
     quesail::ui::Button *copyReportDiagnosticButton_ = nullptr;
     quesail::ui::Button *exportReportSingleErrorButton_ = nullptr;
+    quesail::ui::Button *generateAiReportButton_ = nullptr;
     quesail::ui::Button *exportReportPdfButton_ = nullptr;
     quesail::ui::Button *exportReportDocxButton_ = nullptr;
     quesail::ui::Button *exportReportCsvButton_ = nullptr;
@@ -553,6 +575,8 @@ private:
     quesail::MigrationCheckpoint currentCheckpoint_;
     quesail::MigrationTaskReport lastReport_;
     quesail::MigrationTaskRecord currentTask_;
+    quesail::MigrationTaskMemory currentMemory_;
+    quesail::MigrationDialectKnowledgeBase knowledgeBase_;
     QVector<quesail::MigrationTaskRecord> savedTasks_;
     QVector<quesail::MigrationTaskLogEntry> currentTaskLogs_;
     std::optional<quesail::ConnectionProfile> lastSourceProfile_;

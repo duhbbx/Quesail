@@ -1,4 +1,5 @@
 #include "quesail/migration_task.hpp"
+#include "quesail/migration_memory.hpp"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -892,6 +893,14 @@ QJsonObject reportToJson(const MigrationTaskReport &report) {
 
     obj.insert(QStringLiteral("preChecks"), preChecksToJson(report.preChecks));
     obj.insert(QStringLiteral("verification"), verificationToJson(report.verification));
+    if (!report.aiHealthSummary.trimmed().isEmpty())
+        obj.insert(QStringLiteral("aiHealthSummary"), report.aiHealthSummary);
+    if (!report.aiResidualRisks.isEmpty())
+        obj.insert(QStringLiteral("aiResidualRisks"), QJsonArray::fromStringList(report.aiResidualRisks));
+    if (!report.aiPreGoLiveChecklist.isEmpty())
+        obj.insert(QStringLiteral("aiPreGoLiveChecklist"), QJsonArray::fromStringList(report.aiPreGoLiveChecklist));
+    if (!report.aiIndexRecommendations.isEmpty())
+        obj.insert(QStringLiteral("aiIndexRecommendations"), QJsonArray::fromStringList(report.aiIndexRecommendations));
     return obj;
 }
 
@@ -979,6 +988,10 @@ MigrationTaskReport reportFromJson(const QJsonObject &obj) {
 
     report.preChecks = preChecksFromJson(obj.value(QStringLiteral("preChecks")).toArray());
     report.verification = verificationFromJson(obj.value(QStringLiteral("verification")).toObject());
+    report.aiHealthSummary = obj.value(QStringLiteral("aiHealthSummary")).toString();
+    report.aiResidualRisks = stringListFromJsonArray(obj.value(QStringLiteral("aiResidualRisks")).toArray());
+    report.aiPreGoLiveChecklist = stringListFromJsonArray(obj.value(QStringLiteral("aiPreGoLiveChecklist")).toArray());
+    report.aiIndexRecommendations = stringListFromJsonArray(obj.value(QStringLiteral("aiIndexRecommendations")).toArray());
     return report;
 }
 
@@ -1346,7 +1359,9 @@ bool archiveMigrationTask(const QString &taskDir, const QString &taskId, QString
 bool deleteMigrationTask(const QString &taskDir, const QString &taskId) {
     if (taskDir.trimmed().isEmpty() || taskId.trimmed().isEmpty())
         return false;
-    return QFile::remove(taskFilePath(taskDir, taskId));
+    const bool removedTask = QFile::remove(taskFilePath(taskDir, taskId));
+    const bool removedMemory = deleteMigrationMemory(taskDir, taskId);
+    return removedTask || removedMemory;
 }
 
 QJsonObject buildMigrationNotificationPayload(const MigrationTaskRecord &task, const QString &eventName) {
