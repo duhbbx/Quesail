@@ -5,6 +5,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/query_context.hpp"
 
+#include <QElapsedTimer>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -120,6 +121,9 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
             }
             int line = 1;
             std::size_t previous = 0;
+            QElapsedTimer progressTimer;
+            progressTimer.start();
+            bool firstStatement = true;
             for (const auto& span : statements) {
                 if (task.cancel->load()) break;
                 const auto sourceSql = sql::statementSource(source, span, dialect);
@@ -127,7 +131,11 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                 previous = span.begin;
                 const auto leading = sourceSql.find_first_not_of(" \t\r\n");
                 const auto statementLine = line + int(std::count(sourceSql.begin(), sourceSql.begin() + qMin(leading, sourceSql.size()), '\n'));
-                report(completed + sizes.at(current) * qint64(span.begin) / qint64(source.size()), "执行 " + name);
+                if (firstStatement || progressTimer.elapsed() >= 50) {
+                    report(completed + sizes.at(current) * qint64(span.begin) / qMax<qint64>(1, qint64(source.size())), "执行 " + name);
+                    progressTimer.restart();
+                    firstStatement = false;
+                }
                 ++attempted;
                 try {
                     const auto statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size()));

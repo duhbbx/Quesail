@@ -35,8 +35,8 @@ quesail-cli agent setup
 
 用 `--data-dir` 选择自定义工作区。SQL 与问题从标准输入读取。成功结果默认以 JSON 返回。MCP 通过 stdio 启动，秘密和主机信息不进入连接列表。模型问答走用户配置的模型接口，MCP 则由所用 Agent 客户端启动。
 
-## 参考与兼容取舍
+## 架构设计与安全边界
 
-- 采用 dbx 的独立本地工具、显式连接权限和 Skill 发布流程，用同一个工作区配置处理桌面授权、CLI 和 MCP。 [dbx MCP 文档](https://dbxio.com/en/docs/mcp)
-- 连接凭据走 Quesail 已有的加密工作区，缺失或不可读时返回明确的修复提示。工具发现使用稳定列表，不受某个连接或插件是否存在的影响。 [dbx SSH 下凭据读取问题](https://github.com/t8y2/dbx/issues/16159) · [dbx MySQL 密码读取问题](https://github.com/t8y2/dbx/issues/13808) · [dbx 桥接启动问题](https://github.com/t8y2/dbx/issues/15386)
-- 连接层权限直接显示有效授权，SQL 草稿保留请求时的目标。 [dbx 权限分配问题](https://github.com/t8y2/dbx/issues/16024) · [dbx 草稿标签页问题](https://github.com/t8y2/dbx/issues/15559)
+- 采用独立本地工具、显式连接权限和 Skill 发布流程，用同一个工作区配置处理桌面授权、CLI 和 MCP。
+- 连接凭据走 Quesail 已有的加密工作区，缺失或不可读时返回明确的修复提示。工具发现使用稳定列表，不受某个连接或插件是否存在的影响。
+- 连接层权限直接显示有效授权，SQL 草稿保留请求时的目标上下文。

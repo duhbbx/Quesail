@@ -10,6 +10,7 @@
 #include "quesail/manticore.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/credentials.hpp"
+#include "quesail/cloud_auth.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/http_tunnel.hpp"
 #include "quesail/sql.hpp"
@@ -93,6 +94,95 @@ QueryResult Database::executeWithPreview(const QString &query, const QVector<QVa
     const auto reset = qScopeGuard([this] { preview_ = {}; });
     return parameters ? executeBound(query, *parameters, limits, cancel) : execute(query, limits, cancel);
 }
+
+QString effectiveMySqlTextCodecName(const ConnectionProfile &p) {
+    const QString overrideEncoding = p.advanced.clientTextEncoding.trimmed();
+    return overrideEncoding.isEmpty() ? connectionCharset(p) : overrideEncoding;
+}
+
+QString normalizeSqliteDatabasePath(const QString &rawPath) {
+    if (rawPath.contains(QChar::Null))
+        throw std::runtime_error("SQLite 数据库路径包含无效空字符");
+
+    const QString trimmed = rawPath.trimmed();
+    QString body;
+
+    const auto stripPrefix = [&](const QLatin1String &prefix) -> bool {
+        if (trimmed.startsWith(prefix, Qt::CaseInsensitive)) {
+            body = trimmed.mid(prefix.size());
+            return true;
+        }
+        return false;
+    };
+
+    if (!stripPrefix(QLatin1String("wsl://")) &&
+        !stripPrefix(QLatin1String("\\\\wsl$\\")) &&
+        !stripPrefix(QLatin1String("\\\\wsl.localhost\\")) &&
+        !stripPrefix(QLatin1String("//wsl$/")) &&
+        !stripPrefix(QLatin1String("//wsl.localhost/"))) {
+        if (trimmed.compare(QLatin1String("\\\\wsl$"), Qt::CaseInsensitive) == 0 ||
+            trimmed.compare(QLatin1String("\\\\wsl.localhost"), Qt::CaseInsensitive) == 0 ||
+            trimmed.compare(QLatin1String("//wsl$"), Qt::CaseInsensitive) == 0 ||
+            trimmed.compare(QLatin1String("//wsl.localhost"), Qt::CaseInsensitive) == 0) {
+            throw std::runtime_error("WSL SQLite 路径必须包含发行版名称与文件绝对路径");
+        }
+        return rawPath;
+    }
+
+    body.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const int slashIdx = body.indexOf(QLatin1Char('/'));
+    if (slashIdx <= 0)
+        throw std::runtime_error("WSL SQLite 路径必须包含发行版名称与文件绝对路径");
+
+    const QString distro = body.left(slashIdx);
+    const QString innerPath = body.mid(slashIdx + 1);
+
+    const auto hasControlChars = [](const QString &value) {
+        for (const QChar ch : value) {
+            const ushort code = ch.unicode();
+            if (code < 0x20 || code == 0x7f)
+                return true;
+        }
+        return false;
+    };
+
+    if (distro.isEmpty() || distro == QLatin1String(".") || distro == QLatin1String("..") ||
+        hasControlChars(distro)) {
+        throw std::runtime_error("WSL 发行版名称无效");
+    }
+    for (const QChar ch : distro) {
+        if (ch == QLatin1Char(':') || ch == QLatin1Char('*') || ch == QLatin1Char('?') ||
+            ch == QLatin1Char('"') || ch == QLatin1Char('<') || ch == QLatin1Char('>') ||
+            ch == QLatin1Char('|')) {
+            throw std::runtime_error("WSL 发行版名称包含非法字符");
+        }
+    }
+
+    if (innerPath.isEmpty() || innerPath.endsWith(QLatin1Char('/')) || hasControlChars(innerPath))
+        throw std::runtime_error("WSL SQLite 路径缺少有效的目标文件路径");
+
+    const QStringList rawSegments = innerPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QStringList cleanSegments;
+    cleanSegments.reserve(rawSegments.size());
+    for (const QString &seg : rawSegments) {
+        if (seg == QLatin1String(".."))
+            throw std::runtime_error("WSL SQLite 路径不允许包含 '..' 上级目录跳转");
+        if (seg == QLatin1String("."))
+            continue;
+        cleanSegments << seg;
+    }
+    if (cleanSegments.isEmpty())
+        throw std::runtime_error("WSL SQLite 路径缺少有效的目标文件路径");
+
+#ifdef Q_OS_WIN
+    return QStringLiteral("\\\\wsl.localhost\\") + distro + QLatin1Char('\\') +
+           cleanSegments.join(QLatin1Char('\\'));
+#else
+    return QStringLiteral("/wsl.localhost/") + distro + QLatin1Char('/') +
+           cleanSegments.join(QLatin1Char('/'));
+#endif
+}
+
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toUtf8().constData()); }
 struct Collector {
@@ -171,8 +261,9 @@ class SQLiteDatabase final : public Database {
 public:
     explicit SQLiteDatabase(const ConnectionProfile& p) {
         // Existing connections never silently create a mistyped path.
+        const QString databasePath = normalizeSqliteDatabasePath(p.database);
         const int flags = (p.readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX;
-        if (sqlite3_open_v2(p.database.toUtf8().constData(), &db_, flags, nullptr) != SQLITE_OK) {
+        if (sqlite3_open_v2(databasePath.toUtf8().constData(), &db_, flags, nullptr) != SQLITE_OK) {
             const auto error = QString::fromUtf8(sqlite3_errmsg(db_)); sqlite3_close(db_); db_ = nullptr; fail(error);
         }
         sqlite3_busy_timeout(db_, 1000);
@@ -299,11 +390,49 @@ class PostgresDatabase final : public Database {
     }
 public:
     explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
+        const auto hasControlChars = [](const QString &value) {
+            for (const QChar ch : value) {
+                const ushort code = ch.unicode();
+                if (code < 0x20 || code == 0x7f)
+                    return true;
+            }
+            return false;
+        };
+        QString effectiveUser = p.user;
+        QString krb5ConfigPath;
+        const bool kerberosAuth = p.cloudAuth.provider == CloudAuthProvider::KerberosGssapi;
+        if (kerberosAuth) {
+            CloudAuthSpec krbSpec = p.cloudAuth;
+            if (krbSpec.endpointHost.trimmed().isEmpty())
+                krbSpec.endpointHost = p.transportHost.isEmpty() ? p.host : p.transportHost;
+            if (krbSpec.endpointPort <= 0)
+                krbSpec.endpointPort = p.transportPort ? p.transportPort : p.port;
+            if (krbSpec.dbUser.trimmed().isEmpty())
+                krbSpec.dbUser = p.user;
+            if (hasControlChars(krbSpec.krb5ConfigPath) || hasControlChars(krbSpec.kerberosServiceName))
+                fail("Kerberos 配置包含非法控制字符");
+            const CloudAuthToken krbToken = resolveCloudAuthToken(krbSpec);
+            if (!krbToken.error.isEmpty())
+                fail("Kerberos / GSSAPI 认证失败：" + krbToken.error);
+            if (effectiveUser.trimmed().isEmpty() && !krbToken.username.trimmed().isEmpty())
+                effectiveUser = krbToken.username.trimmed();
+            krb5ConfigPath = krbSpec.krb5ConfigPath.trimmed();
+        }
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
         add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
         if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){auto addresses=QHostInfo::fromName(host).addresses();if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first().toString();}add("hostaddr",host.toUtf8());}
-        add("port",QByteArray::number(p.transportPort?p.transportPort:p.port));add("dbname",p.database.toUtf8());add("user",p.user.toUtf8());add("password",p.password.toUtf8());add("connect_timeout",QByteArray::number(p.advanced.connectTimeout));add("application_name",p.advanced.applicationName.toUtf8());
+        add("port",QByteArray::number(p.transportPort?p.transportPort:p.port));add("dbname",p.database.toUtf8());add("user",effectiveUser.toUtf8());
+        if (!kerberosAuth || !p.password.isEmpty())
+            add("password",p.password.toUtf8());
+        add("connect_timeout",QByteArray::number(p.advanced.connectTimeout));add("application_name",p.advanced.applicationName.toUtf8());
+        if (kerberosAuth) {
+            const QString srvName = p.cloudAuth.kerberosServiceName.trimmed().isEmpty()
+                                        ? QStringLiteral("postgres")
+                                        : p.cloudAuth.kerberosServiceName.trimmed();
+            add("krbsrvname", srvName.toUtf8());
+            add("gssencmode", "prefer");
+        }
         add("sslmode",!p.tls?"disable":p.ssl.verification==SslVerification::Identity?"verify-full":p.ssl.verification==SslVerification::CertificateAuthority?"verify-ca":"require");
         if(!p.ssl.caFile.isEmpty())add("sslrootcert",QFile::encodeName(p.ssl.caFile));if(!p.ssl.certificateFile.isEmpty())add("sslcert",QFile::encodeName(p.ssl.certificateFile));if(!p.ssl.keyFile.isEmpty())add("sslkey",QFile::encodeName(p.ssl.keyFile));
         if(!p.ssl.tlsVersions.isEmpty()){auto versions=p.ssl.tlsVersions.split(',',Qt::SkipEmptyParts);for(auto v:versions)if(v.trimmed()!="TLSv1.2" && v.trimmed()!="TLSv1.3")fail("PostgreSQL TLS 版本仅支持 TLSv1.2 / TLSv1.3");add("ssl_min_protocol_version",versions.contains("TLSv1.2")?"TLSv1.2":"TLSv1.3");add("ssl_max_protocol_version",versions.contains("TLSv1.3")?"TLSv1.3":"TLSv1.2");}
@@ -318,7 +447,9 @@ public:
                 "ssl_min_protocol_version", "ssl_max_protocol_version"
             };
             for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
-                if (reservedPgParams.contains(entry.first.toLower()))
+                const QString lowerKey = entry.first.toLower();
+                if (reservedPgParams.contains(lowerKey) ||
+                    (kerberosAuth && (lowerKey == QLatin1String("krbsrvname") || lowerKey == QLatin1String("gssencmode"))))
                     fail("附加连接选项不能覆盖核心连接或 TLS 参数：" + entry.first);
                 if (entry.first == "options")
                     pgOptions = pgOptions.isEmpty() ? entry.second : pgOptions + " " + entry.second;
@@ -328,7 +459,34 @@ public:
         }
         if (!pgOptions.isEmpty()) add("options", pgOptions.toUtf8());
         QVector<const char*> keyPointers,valuePointers;for(int i=0;i<keys.size();++i){keyPointers<<keys[i].constData();valuePointers<<values[i].constData();}keyPointers<<nullptr;valuePointers<<nullptr;
-        db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
+        {
+            struct Krb5EnvGuard {
+                std::unique_lock<std::mutex> lock;
+                bool hadPrevious = false;
+                QByteArray previous;
+                bool modified = false;
+                explicit Krb5EnvGuard(const QString &path) {
+                    if (path.isEmpty())
+                        return;
+                    static std::mutex envMutex;
+                    lock = std::unique_lock<std::mutex>(envMutex);
+                    hadPrevious = qEnvironmentVariableIsSet("KRB5_CONFIG");
+                    if (hadPrevious)
+                        previous = qgetenv("KRB5_CONFIG");
+                    qputenv("KRB5_CONFIG", QFile::encodeName(path));
+                    modified = true;
+                }
+                ~Krb5EnvGuard() {
+                    if (!modified)
+                        return;
+                    if (hadPrevious)
+                        qputenv("KRB5_CONFIG", previous);
+                    else
+                        qunsetenv("KRB5_CONFIG");
+                }
+            } krb5EnvGuard(krb5ConfigPath);
+            db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
+        }
         if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
         const auto requestedCharset = connectionCharset(p);
         const auto currentCharset = QString::fromUtf8(PQparameterStatus(db_, "client_encoding")
@@ -544,7 +702,7 @@ class MySqlDatabase final : public Database {
     int readTimeout_=0;
     void interrupted(){broken_=true;abortSocket(db_->net.fd);}
 public:
-    explicit MySqlDatabase(const ConnectionProfile& p):codec_(connectionCharset(p)),kind_(p.driver),
+    explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
         manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
         static std::once_flag init;
         std::call_once(init, [] { if (mysql_library_init(0, nullptr, nullptr)) fail("MySQL 客户端初始化失败"); });

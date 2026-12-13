@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QSettings>
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <tuple>
 
@@ -150,6 +151,11 @@ AiProfileCatalog loadAiProfiles(const QString &workspace) {
         profile.outputTokens = savedOutput <= 0 ? 0 : std::clamp(savedOutput, aiMinOutputTokens, aiMaxOutputTokens);
         profile.discoveredContextTokens = std::clamp(row.value("discoveredContextTokens").toInt(), 0, aiMaxContextTokens);
         profile.sendApiKey = row.value("sendApiKey").toBool(true);
+        if (row.value("temperature").isDouble()) {
+            const double raw = row.value("temperature").toDouble();
+            if (std::isfinite(raw))
+                profile.temperature = std::round(std::clamp(raw, aiMinTemperature, aiMaxTemperature) * 100.0) / 100.0;
+        }
         if (!profile.id.isEmpty() && !profile.name.isEmpty())
             catalog.entries.append(std::move(profile));
         if (catalog.entries.size() == 40)
@@ -167,7 +173,8 @@ void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog) {
             {"rounds", profile.rounds}, {"maxRetries", profile.maxRetries},
             {"reasoning", profile.reasoning}, {"proxy", profile.proxy}, {"contextTokens", profile.contextTokens},
             {"outputTokens", profile.outputTokens}, {"sendApiKey", profile.sendApiKey},
-            {"discoveredContextTokens", profile.discoveredContextTokens}});
+            {"discoveredContextTokens", profile.discoveredContextTokens},
+            {"temperature", profile.temperature ? QJsonValue(*profile.temperature) : QJsonValue(QJsonValue::Null)}});
     LocalStore(workspace).putDocument(catalogKey, QJsonDocument(
         QJsonObject{{"current", catalog.current}, {"profiles", entries}}).toJson(QJsonDocument::Compact));
 }
@@ -205,9 +212,11 @@ int aiContextBudget(const AiProfile &profile) {
 }
 
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets) {
-    return {profile.api, aiCompletionEndpoint(profile.endpoint, profile.api), profile.model,
-            profile.sendApiKey ? secrets.key : QByteArray{}, secrets.headers, profile.reasoning, profile.proxy,
-            profile.maxRetries, aiContextBudget(profile), profile.outputTokens};
+    AiModelRequest request{profile.api, aiCompletionEndpoint(profile.endpoint, profile.api), profile.model,
+                           profile.sendApiKey ? secrets.key : QByteArray{}, secrets.headers, profile.reasoning,
+                           profile.proxy, profile.maxRetries, aiContextBudget(profile), profile.outputTokens};
+    request.temperature = profile.temperature;
+    return request;
 }
 
 AiCliKind aiCliKind(AiProviderKind provider) {

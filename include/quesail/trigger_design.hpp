@@ -5,11 +5,13 @@ bool supportsCrossDatabaseTriggers(DatabaseKind);
 bool usesPostgresTriggers(DatabaseKind);
 bool usesOracleTriggers(DatabaseKind);
 bool supportsTriggerState(DatabaseKind);
+bool supportsTriggerToggle(DatabaseKind);
 QString triggerDesignHint(DatabaseKind);
 QString triggerTemplate(const ConnectionProfile &, const CatalogNode &);
 QString triggerDefinitionSql(const ConnectionProfile &, const CatalogNode &);
 QString triggerDropSql(const ConnectionProfile &, const CatalogNode &);
 QString triggerStateSql(const ConnectionProfile &, const SourceDefinition &, bool enabled);
+QString triggerToggleSql(DatabaseKind, const CatalogNode &, bool enable);
 QString rewriteTriggerTarget(const QString &, const ConnectionProfile &, const CatalogNode &);
 CatalogResult loadTriggerCatalog(Database &, const ConnectionProfile &, const CatalogNode &,
                                  const Cancellation &);

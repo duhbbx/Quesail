@@ -25,6 +25,7 @@ public:
                                         const QString &schema) const;
   quesail::MetadataSnapshotPtr assistantSnapshot(const quesail::ConnectionProfile &,
                                                   const QString &database, const QString &schema) const;
+  QVector<quesail::MetadataSnapshotPtr> cachedSnapshots() const;
   bool requestAssistantObjects(const quesail::ConnectionProfile &, const QString &database, const QString &schema);
   void removeProfile(const QString &id);
   void invalidate(const QString &id, const QString &database);

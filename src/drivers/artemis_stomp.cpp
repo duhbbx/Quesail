@@ -45,7 +45,7 @@ QueryResult artemisSubscribe(HttpJsonTransport& transport,const ConnectionProfil
 
     const auto request=transport.webSocketRequest("/ws",{});
     QWebSocket socket;
-    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.setProxy(transport.proxy());
     socket.setSslConfiguration(request.sslConfiguration());
     constexpr int frameLimit=4*1024*1024;
     socket.setMaxAllowedIncomingFrameSize(frameLimit);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "catalog.hpp"
 #include "database_types.hpp"
 #include <QString>
 #include <QVariant>
@@ -80,6 +81,7 @@ enum class QuickFilterOp {
 QString buildQuickFilterSql(const QString &columnName,
                             const QVariant &value,
                             QuickFilterOp op,
-                            DatabaseKind dialect);
+                            DatabaseKind dialect,
+                            IdentifierQuoting quoting = IdentifierQuoting::Always);
 
 } // namespace quesail

@@ -27,19 +27,35 @@ QuerySafetyController::~QuerySafetyController() {
     probes_.waitForDone();
 }
 
+QuerySafetyPolicy QuerySafetyController::effectivePolicy(const ConnectionProfile &target,
+                                                        const QuerySafetyPolicy &policy) {
+    auto effective = policy;
+    if (target.advanced.restrictDdl) {
+        if (!effective.enabled) {
+            effective.enabled = true;
+            effective.confirm = false;
+            effective.warnings = false;
+            effective.previewBeforeRun = false;
+        }
+        effective.ddlGuard = DdlGuardMode::Block;
+    }
+    return effective;
+}
+
 void QuerySafetyController::assess(const ConnectionProfile &target, const QString &schema, const QString &sql,
                                    const QVector<BoundQueryStatement> &bindings, const QuerySafetyPolicy &policy,
                                    bool preview, bool live, const Cancellation &stop, Delivery done,
                                    ImpactQueryTrace trace) {
-    if (!policy.enabled || !mightNeedQuerySafety(target.driver, sql)) {
+    const auto effective = effectivePolicy(target, policy);
+    if (!effective.enabled || !mightNeedQuerySafety(target.driver, sql)) {
         done({});
         return;
     }
-    analysis_.start(QRunnable::create([this, target, schema, sql, bindings, policy, preview, live, stop,
+    analysis_.start(QRunnable::create([this, target, schema, sql, bindings, effective, preview, live, stop,
                                        done = std::move(done), trace = std::move(trace)] {
         Findings findings;
         try {
-            findings = inspectQuerySafety(target.driver, sql, policy, stop, connectionScriptDialect(target));
+            findings = inspectQuerySafety(target.driver, sql, effective, stop, connectionScriptDialect(target));
         } catch (const std::exception &) {
             if (!stop->load()) {
                 QuerySafetyFinding unknown;
@@ -51,15 +67,16 @@ void QuerySafetyController::assess(const ConnectionProfile &target, const QStrin
         }
         QMetaObject::invokeMethod(
             this,
-            [this, target, schema, bindings, policy, preview, live, stop, findings = std::move(findings), done,
+            [this, target, schema, bindings, effective, preview, live, stop, findings = std::move(findings), done,
              trace]() mutable {
                 if (stop->load())
                     return;
                 if (preview) {
-                    measure(target, schema, bindings, policy, live, std::move(findings), stop, done, std::move(trace));
+                    measure(target, schema, bindings, effective, live, std::move(findings), stop, done,
+                            std::move(trace));
                 } else {
-                    unavailable(findings, policy.previewBeforeRun ? "当前事务或会话环境无法在独立连接中复现"
-                                                                  : "执行前预查已关闭");
+                    unavailable(findings, effective.previewBeforeRun ? "当前事务或会话环境无法在独立连接中复现"
+                                                                     : "执行前预查已关闭");
                     done(std::move(findings));
                 }
             },
@@ -126,7 +143,11 @@ void QuerySafetyController::measure(const ConnectionProfile &target, const QStri
 
 bool QuerySafetyController::confirm(QWidget *anchor, const ConnectionProfile &target, const QString &schema,
                                     const QuerySafetyPolicy &policy, const Findings &findings) {
-    QStringList risks, details, unmeasured;
+    const auto effective = effectivePolicy(target, policy);
+    const auto targetLabel =
+        QStringList{target.name, target.database, schema}.filter(QRegularExpression(".+")).join(" / ");
+    const bool blockDdl = target.advanced.restrictDdl || effective.ddlGuard == DdlGuardMode::Block;
+    QStringList blockedDdl, risks, details, unmeasured;
     for (const auto &item : findings) {
         const auto heading = QString("第 %1 条（第 %2 行） · %3%4")
                                  .arg(item.index + 1)
@@ -134,30 +155,55 @@ bool QuerySafetyController::confirm(QWidget *anchor, const ConnectionProfile &ta
                                  .arg(item.operation, item.target.isEmpty() ? QString{} : " " + item.target);
         const auto risk = queryRiskMessage(item.risk);
         const auto impact = queryImpactMessage(item.impact);
-        if (requiresQueryConfirmation(item, policy)) {
+        if (blockDdl && item.risk == QueryRisk::DdlRestricted) {
+            blockedDdl << heading;
+            if (!risk.isEmpty())
+                blockedDdl << "  " + risk;
+            continue;
+        }
+        if (requiresQueryConfirmation(item, effective)) {
             risks << heading;
             if (!risk.isEmpty())
                 risks << "  " + risk;
-            if (policy.previewBeforeRun)
+            if (effective.previewBeforeRun &&
+                (item.risk != QueryRisk::DdlRestricted || item.impact.status == ImpactStatus::Measured))
                 risks << "  " + impact;
-        } else if (policy.previewBeforeRun && item.impact.status == ImpactStatus::Unavailable) {
+        } else if (effective.previewBeforeRun && item.impact.status == ImpactStatus::Unavailable) {
             unmeasured << heading + " · " + impact;
         }
+    }
+    if (!blockedDdl.isEmpty()) {
+        details << blockedDdl << risks << unmeasured;
+        const QString reason = target.advanced.restrictDdl
+            ? QString("连接 %1 已启用禁止执行 DDL 限制，已阻止以下语句执行。").arg(targetLabel)
+            : QString("当前全局安全策略禁止在 %1 上执行 DDL 语句。").arg(targetLabel);
+        quesail::ui::MessageDialog dialog(QMessageBox::Warning, "已阻止执行 DDL 语句", reason,
+                                          QMessageBox::NoButton, anchor);
+        dialog.setObjectName("blockDdlQuerySafety");
+        const auto display = blockedDdl.mid(0, 10);
+        auto summary = display.join('\n');
+        if (display.size() < blockedDdl.size())
+            summary += "\n其余说明见详情。";
+        dialog.setInformativeText(summary);
+        dialog.setDetailedText(details.join('\n'));
+        auto *close = dialog.addButton(QMessageBox::Ok);
+        dialog.setDefaultButton(close);
+        dialog.exec();
+        return false;
     }
     if (risks.isEmpty())
         return true;
     details << risks << unmeasured;
     quesail::ui::MessageDialog dialog(
         QMessageBox::Warning, "确认执行危险语句",
-        QString("将对 %1 执行可能大范围修改数据的语句。")
-            .arg(QStringList{target.name, target.database, schema}.filter(QRegularExpression(".+")).join(" / ")),
+        QString("将对 %1 执行可能大范围修改数据的语句。").arg(targetLabel),
         QMessageBox::NoButton, anchor);
     dialog.setObjectName("confirmQuerySafety");
     const auto display = risks.mid(0, 10);
     auto summary = display.join('\n');
     if (display.size() < risks.size())
         summary += "\n其余说明见详情。";
-    if (policy.previewBeforeRun)
+    if (effective.previewBeforeRun)
         summary += "\n预查反映检查时的可见数据，实际影响可能变化。";
     dialog.setInformativeText(summary);
     dialog.setDetailedText(details.join('\n'));

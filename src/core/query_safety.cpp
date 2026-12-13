@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
 #include <algorithm>
 #include <charconv>
@@ -94,6 +95,120 @@ struct Head {
     std::size_t begin = 0, end = 0;
     bool opaque = false;
 };
+
+struct DdlHead {
+    QString operation, target;
+    std::size_t begin = 0, end = 0;
+};
+
+DdlHead ddlHead(std::string_view source, sql::Dialect dialect) {
+    const auto tokens = sql::lex(source, dialect).tokens;
+    auto it = tokens.begin();
+    while (it != tokens.end() && it->kind == sql::TokenKind::Comment)
+        ++it;
+    if (it == tokens.end() || it->kind != sql::TokenKind::Word)
+        return {};
+    const auto verb = fromSql(source.substr(it->begin, it->end - it->begin)).toUpper();
+    if (verb != QLatin1String("CREATE") && verb != QLatin1String("ALTER") &&
+        verb != QLatin1String("DROP") && verb != QLatin1String("TRUNCATE") &&
+        verb != QLatin1String("RENAME")) {
+        return {};
+    }
+    DdlHead out{verb, {}, it->begin, it->end};
+
+    static const QSet<QString> skippedWords{
+        QStringLiteral("OR"), QStringLiteral("REPLACE"), QStringLiteral("TEMP"),
+        QStringLiteral("TEMPORARY"), QStringLiteral("GLOBAL"), QStringLiteral("LOCAL"),
+        QStringLiteral("UNLOGGED"), QStringLiteral("UNIQUE"), QStringLiteral("FULLTEXT"),
+        QStringLiteral("SPATIAL"), QStringLiteral("CONCURRENTLY"), QStringLiteral("ONLINE"),
+        QStringLiteral("OFFLINE"), QStringLiteral("IF"), QStringLiteral("NOT"),
+        QStringLiteral("EXISTS"), QStringLiteral("PUBLIC"), QStringLiteral("PRIVATE"),
+        QStringLiteral("FORCE"), QStringLiteral("EDITIONABLE"), QStringLiteral("NONEDITIONABLE"),
+        QStringLiteral("TRANSIENT"), QStringLiteral("VOLATILE"), QStringLiteral("EXTERNAL"),
+        QStringLiteral("INTERNAL"), QStringLiteral("CLUSTERED"), QStringLiteral("NONCLUSTERED"),
+        QStringLiteral("BITMAP"), QStringLiteral("MATERIALIZED"), QStringLiteral("RECURSIVE"),
+        QStringLiteral("VIRTUAL"), QStringLiteral("ALGORITHM"), QStringLiteral("DEFINER"),
+        QStringLiteral("SQL"), QStringLiteral("SECURITY"),
+        QStringLiteral("TABLE"), QStringLiteral("TABLES"), QStringLiteral("VIEW"),
+        QStringLiteral("INDEX"), QStringLiteral("DATABASE"), QStringLiteral("SCHEMA"),
+        QStringLiteral("SEQUENCE"), QStringLiteral("TRIGGER"), QStringLiteral("FUNCTION"),
+        QStringLiteral("PROCEDURE"), QStringLiteral("PACKAGE"), QStringLiteral("BODY"),
+        QStringLiteral("TYPE"), QStringLiteral("DOMAIN"), QStringLiteral("EXTENSION"),
+        QStringLiteral("ROLE"), QStringLiteral("USER"), QStringLiteral("GROUP"),
+        QStringLiteral("TABLESPACE"), QStringLiteral("SYNONYM"), QStringLiteral("EVENT"),
+        QStringLiteral("SERVER"), QStringLiteral("WRAPPER"), QStringLiteral("PUBLICATION"),
+        QStringLiteral("SUBSCRIPTION"), QStringLiteral("POLICY"), QStringLiteral("RULE"),
+        QStringLiteral("OPERATOR"), QStringLiteral("CAST"), QStringLiteral("AGGREGATE"),
+        QStringLiteral("COLLATION"), QStringLiteral("PARTITION"), QStringLiteral("COLUMN"),
+        QStringLiteral("DATAFILE"), QStringLiteral("TEMPFILE"), QStringLiteral("CLUSTER"),
+        QStringLiteral("KEYSPACE"), QStringLiteral("COLLECTION"), QStringLiteral("CATALOG"),
+        QStringLiteral("STAGE"), QStringLiteral("WAREHOUSE"), QStringLiteral("PIPE"),
+        QStringLiteral("STREAM"), QStringLiteral("TASK"), QStringLiteral("LINK")
+    };
+
+    ++it;
+    while (it != tokens.end()) {
+        if (it->kind == sql::TokenKind::Comment) {
+            ++it;
+            continue;
+        }
+        if (it->kind == sql::TokenKind::Word) {
+            const auto w = fromSql(source.substr(it->begin, it->end - it->begin)).toUpper();
+            if (skippedWords.contains(w)) {
+                ++it;
+                continue;
+            }
+            const std::size_t targetBegin = it->begin;
+            std::size_t targetEnd = it->end;
+            auto next = std::next(it);
+            while (next != tokens.end()) {
+                while (next != tokens.end() && next->kind == sql::TokenKind::Comment)
+                    ++next;
+                if (next == tokens.end() || next->kind != sql::TokenKind::Symbol ||
+                    source.substr(next->begin, next->end - next->begin) != ".") {
+                    break;
+                }
+                auto part = std::next(next);
+                while (part != tokens.end() && part->kind == sql::TokenKind::Comment)
+                    ++part;
+                if (part == tokens.end() ||
+                    (part->kind != sql::TokenKind::Word && part->kind != sql::TokenKind::Identifier)) {
+                    break;
+                }
+                targetEnd = part->end;
+                next = std::next(part);
+            }
+            out.target = fromSql(source.substr(targetBegin, targetEnd - targetBegin)).left(240);
+            break;
+        }
+        if (it->kind == sql::TokenKind::Identifier) {
+            const std::size_t targetBegin = it->begin;
+            std::size_t targetEnd = it->end;
+            auto next = std::next(it);
+            while (next != tokens.end()) {
+                while (next != tokens.end() && next->kind == sql::TokenKind::Comment)
+                    ++next;
+                if (next == tokens.end() || next->kind != sql::TokenKind::Symbol ||
+                    source.substr(next->begin, next->end - next->begin) != ".") {
+                    break;
+                }
+                auto part = std::next(next);
+                while (part != tokens.end() && part->kind == sql::TokenKind::Comment)
+                    ++part;
+                if (part == tokens.end() ||
+                    (part->kind != sql::TokenKind::Word && part->kind != sql::TokenKind::Identifier)) {
+                    break;
+                }
+                targetEnd = part->end;
+                next = std::next(part);
+            }
+            out.target = fromSql(source.substr(targetBegin, targetEnd - targetBegin)).left(240);
+            break;
+        }
+        break;
+    }
+    return out;
+}
 
 Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainStart = nullptr,
                   bool explainAliases = false) {
@@ -448,7 +563,8 @@ bool mightNeedQuerySafety(DatabaseKind kind, const QString& text) {
     if (text.isEmpty()) return false;
     if (isCommandDatabase(kind)) return true;
     static const QRegularExpression candidate(
-        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET|PURGE)\b)", QRegularExpression::CaseInsensitiveOption);
+        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET|PURGE|CREATE|ALTER|RENAME)\b)",
+        QRegularExpression::CaseInsensitiveOption);
     return candidate.match(text).hasMatch();
 }
 
@@ -514,7 +630,10 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 if (token.kind != sql::TokenKind::Word) continue;
                 const auto word = original.substr(token.begin, token.end - token.begin);
                 const auto operation = fromSql(word).toUpper();
-                if (operation != "UPDATE" && operation != "DELETE" && operation != "TRUNCATE" && operation != "DROP")
+                const bool ddlAllowed = policy.ddlGuard != DdlGuardMode::Allow &&
+                    (operation == "CREATE" || operation == "ALTER" || operation == "RENAME");
+                if (operation != "UPDATE" && operation != "DELETE" && operation != "TRUNCATE" &&
+                    operation != "DROP" && !ddlAllowed)
                     continue;
                 units.push_back({i, span.begin + token.begin, word, true, true});
                 if (units.size() - first >= 64) break;
@@ -533,6 +652,23 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         if (stop && stop->load()) break;
         const auto original = unit.sql;
         const auto lexing = sql::statementLexicalDialect(dialect, spans[unit.index]);
+        const auto ddl = policy.ddlGuard != DdlGuardMode::Allow ? ddlHead(original, lexing) : DdlHead{};
+        if (!ddl.operation.isEmpty() && ddl.operation != "DROP" && ddl.operation != "TRUNCATE") {
+            advance(unit.begin + ddl.begin);
+            QuerySafetyFinding item;
+            item.index = int(unit.index);
+            item.line = line;
+            item.begin = position;
+            advance(unit.begin + ddl.end);
+            item.end = position;
+            item.operation = ddl.operation;
+            item.target = ddl.target;
+            item.risk = QueryRisk::DdlRestricted;
+            item.impact = {ImpactStatus::Unavailable, 0, -1, false,
+                policy.ddlGuard == DdlGuardMode::Block ? "当前策略禁止执行 DDL 语句" : "DDL 语句不执行行数预查"};
+            out << std::move(item);
+            continue;
+        }
         bool explainStart = false;
         auto head = mutationHead(original, lexing, &explainStart,
                                  kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
@@ -579,6 +715,10 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
                         if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect,
                                 [&](std::string_view inner) { return parse(inner, lexing); })) {
+                            if (policy.ddlGuard != DdlGuardMode::Allow &&
+                                dynamic->finding.risk == QueryRisk::Destructive) {
+                                dynamic->finding.risk = QueryRisk::DdlRestricted;
+                            }
                             advance(unit.begin + dynamic->source.begin);
                             dynamic->finding.index = int(unit.index);
                             dynamic->finding.line = line;
@@ -725,6 +865,20 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
             item.table.clear();
             item.predicate.clear();
         }
+        if (policy.ddlGuard != DdlGuardMode::Allow &&
+            (!ddl.operation.isEmpty() || head.operation == "DROP" || head.operation == "TRUNCATE" ||
+             partitionOperation || oracleStorageOperation)) {
+            item.risk = QueryRisk::DdlRestricted;
+            if (!ddl.operation.isEmpty())
+                item.operation = ddl.operation;
+            if (item.target.isEmpty() && !ddl.target.isEmpty())
+                item.target = ddl.target;
+            if (policy.ddlGuard == DdlGuardMode::Block) {
+                item.table.clear();
+                item.predicate.clear();
+                item.impact = {ImpactStatus::Unavailable, 0, -1, false, "当前策略禁止执行 DDL 语句"};
+            }
+        }
         out << std::move(item);
     }
     return out;
@@ -819,6 +973,7 @@ QString queryRiskMessage(QueryRisk risk) {
     case QueryRisk::AlwaysTrue: return "筛选条件恒为真，当前操作范围内的全部数据都可能受影响。";
     case QueryRisk::Destructive: return "此语句可能清除数据或删除对象。";
     case QueryRisk::Unverified: return "检测到写入语句，本地无法确认其限制条件。";
+    case QueryRisk::DdlRestricted: return "包含变更或删除数据库结构的 DDL 语句。";
     default: return {};
     }
 }
@@ -842,7 +997,11 @@ bool largeQueryImpact(const QueryImpact& impact, const QuerySafetyPolicy& policy
 }
 
 bool requiresQueryConfirmation(const QuerySafetyFinding& finding, const QuerySafetyPolicy& policy) {
-    return policy.enabled && policy.confirm && (finding.risk != QueryRisk::None ||
+    if (!policy.enabled)
+        return false;
+    if (finding.risk == QueryRisk::DdlRestricted && policy.ddlGuard != DdlGuardMode::Allow)
+        return true;
+    return policy.confirm && (finding.risk != QueryRisk::None ||
         largeQueryImpact(finding.impact, policy) ||
         (policy.previewBeforeRun && policy.confirmUnmeasured &&
          finding.impact.status != ImpactStatus::Measured));

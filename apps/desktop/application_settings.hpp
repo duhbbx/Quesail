@@ -26,6 +26,9 @@ struct ObjectNavigationSettings {
     bool showCounts = true;
     bool showComments = false;
     bool prefetchCounts = true;
+    bool showTableRowCounts = true;
+    int catalogObjectLimit = 1000;
+    QString hiddenTablePrefixes;
 };
 
 struct ApplicationSettings {
@@ -37,7 +40,10 @@ struct ApplicationSettings {
 
     bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
          editorCompletion = true, automaticUpdateCheck = true, recordQueryHistory = true,
-         piiMaskingEnabled = false, prodDefaultReadOnly = true;
+         piiMaskingEnabled = false, prodDefaultReadOnly = true,
+         defaultTablePkSortDescending = false, hoverDdlPreview = true,
+         minimalSqlIdentifierQuoting = false, showGridColumnComments = true;
+    QString damengVarcharUnit = QStringLiteral("auto");
     int completionMinPrefix = 1;
     int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
     int queryStatementLimit = quesail::sql::defaultQueryStatements;

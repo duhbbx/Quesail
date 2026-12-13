@@ -6,6 +6,7 @@
 #include "result_model.hpp"
 #include "quesail/generation_configuration.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/navigation_display.hpp"
 #include <QFileDialog>
 #include <QApplication>
 #include <QLocale>
@@ -235,7 +236,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     fields_=new QWidget;auto* form=new QFormLayout(fields_);form->setContentsMargins(0,0,0,0);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);layout->addWidget(fields_);
     table_=new quesail::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table" && task.node.kind!="iotdbDevice");form->addRow(task.node.kind=="iotdbDevice"?"设备：":"表：",table_);
     target_=new quesail::ui::TextInput(fields_);target_->setObjectName("taskTargetName");
-    if(task.action==A::Rename || task.action==A::CopyData || task.action==A::CopyStructure){target_->setText(task.targetName.isEmpty()?(task.action==A::Rename?task.node.object:task.node.object+"_copy"):task.targetName);form->addRow("新表名：",target_);}else target_->hide();
+    if(task.action==A::Rename || task.action==A::CopyData || task.action==A::CopyStructure){target_->setText(task.targetName.isEmpty()?(task.action==A::Rename?task.node.object:quesail::defaultCloneTableName(task.node.object)):task.targetName);form->addRow("新表名：",target_);}else target_->hide();
     file_=new quesail::ui::TextInput(fields_);file_->setObjectName("taskFile");file_->setText(task.path);
     if(fileAction(task.action)) {
         auto* pathRow=new QWidget;auto* line=new QHBoxLayout(pathRow);line->setContentsMargins(0,0,0,0);line->addWidget(file_);auto* browse=new quesail::ui::PushButton("选择");browse->setObjectName("taskBrowse");line->addWidget(browse);form->addRow(task.action==A::ImportCsv?"来源文件：":"保存文件：",pathRow);

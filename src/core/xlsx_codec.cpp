@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QSaveFile>
@@ -513,14 +514,6 @@ QString sanitizeXmlText(QString text) {
     return text;
 }
 
-bool needsSpacePreserve(const QString &text) {
-    if (text.isEmpty())
-        return false;
-    const QChar first = text.front();
-    const QChar last = text.back();
-    return first.isSpace() || last.isSpace();
-}
-
 QString columnLetters(int colIndex) {
     QString letters;
     int n = colIndex + 1;
@@ -530,10 +523,6 @@ QString columnLetters(int colIndex) {
         n /= 26;
     }
     return letters;
-}
-
-QString cellRef(int colIndex, int rowNumber) {
-    return columnLetters(colIndex) + QString::number(rowNumber);
 }
 
 int parseColumnIndex(const QString &ref) {
@@ -782,34 +771,61 @@ QByteArray buildStylesXml() {
     return xml;
 }
 
-void writeInlineStringCell(QXmlStreamWriter &w, const QString &ref, const QString &text, bool bold = false) {
-    const QString clean = sanitizeXmlText(text);
-    w.writeStartElement(QStringLiteral("c"));
-    w.writeAttribute(QStringLiteral("r"), ref);
-    w.writeAttribute(QStringLiteral("t"), QStringLiteral("inlineStr"));
-    if (bold)
-        w.writeAttribute(QStringLiteral("s"), QStringLiteral("1"));
-    w.writeStartElement(QStringLiteral("is"));
-    w.writeStartElement(QStringLiteral("t"));
-    if (needsSpacePreserve(clean))
-        w.writeAttribute(QStringLiteral("xml:space"), QStringLiteral("preserve"));
-    w.writeCharacters(clean);
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
+void appendEscapedXmlText(QByteArray &out, QStringView text) {
+    const QString clean = sanitizeXmlText(text.toString());
+    const QByteArray utf8 = clean.toUtf8();
+    const char *data = utf8.constData();
+    const qsizetype len = utf8.size();
+    qsizetype chunkStart = 0;
+    for (qsizetype i = 0; i < len; ++i) {
+        const char ch = data[i];
+        const char *esc = nullptr;
+        switch (ch) {
+        case '&': esc = "&amp;"; break;
+        case '<': esc = "&lt;"; break;
+        case '>': esc = "&gt;"; break;
+        default: break;
+        }
+        if (esc) {
+            if (i > chunkStart)
+                out.append(data + chunkStart, i - chunkStart);
+            out.append(esc);
+            chunkStart = i + 1;
+        }
+    }
+    if (len > chunkStart)
+        out.append(data + chunkStart, len - chunkStart);
 }
 
-void writeCell(QXmlStreamWriter &w, const QString &ref, const QVariant &value) {
+void appendInlineStringCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr,
+                               const QString &text, bool bold = false) {
+    xml.append("<c r=\"");
+    xml.append(colLetters);
+    xml.append(rowStr);
+    xml.append(bold ? "\" t=\"inlineStr\" s=\"1\"><is><t" : "\" t=\"inlineStr\"><is><t");
+    bool preserveSpace = false;
+    if (!text.isEmpty() && (text.front().isSpace() || text.back().isSpace()))
+        preserveSpace = true;
+    if (preserveSpace)
+        xml.append(" xml:space=\"preserve\">");
+    else
+        xml.append(">");
+    appendEscapedXmlText(xml, text);
+    xml.append("</t></is></c>");
+}
+
+void appendCellXml(QByteArray &xml, const QByteArray &colLetters, const QByteArray &rowStr, const QVariant &value) {
     if (!value.isValid() || value.isNull())
         return;
 
     const int type = value.userType();
     if (type == QMetaType::Bool) {
-        w.writeStartElement(QStringLiteral("c"));
-        w.writeAttribute(QStringLiteral("r"), ref);
-        w.writeAttribute(QStringLiteral("t"), QStringLiteral("b"));
-        w.writeTextElement(QStringLiteral("v"), value.toBool() ? QStringLiteral("1") : QStringLiteral("0"));
-        w.writeEndElement();
+        xml.append("<c r=\"");
+        xml.append(colLetters);
+        xml.append(rowStr);
+        xml.append("\" t=\"b\"><v>");
+        xml.append(value.toBool() ? '1' : '0');
+        xml.append("</v></c>");
         return;
     }
 
@@ -817,32 +833,34 @@ void writeCell(QXmlStreamWriter &w, const QString &ref, const QVariant &value) {
         type == QMetaType::LongLong || type == QMetaType::ULongLong ||
         type == QMetaType::Short || type == QMetaType::UShort ||
         type == QMetaType::SChar || type == QMetaType::UChar) {
-        w.writeStartElement(QStringLiteral("c"));
-        w.writeAttribute(QStringLiteral("r"), ref);
-        w.writeAttribute(QStringLiteral("t"), QStringLiteral("n"));
-        w.writeTextElement(QStringLiteral("v"), value.toString());
-        w.writeEndElement();
+        xml.append("<c r=\"");
+        xml.append(colLetters);
+        xml.append(rowStr);
+        xml.append("\" t=\"n\"><v>");
+        xml.append(QByteArray::number(value.toLongLong()));
+        xml.append("</v></c>");
         return;
     }
 
     if (type == QMetaType::Double || type == QMetaType::Float) {
         const double d = value.toDouble();
         if (std::isfinite(d)) {
-            w.writeStartElement(QStringLiteral("c"));
-            w.writeAttribute(QStringLiteral("r"), ref);
-            w.writeAttribute(QStringLiteral("t"), QStringLiteral("n"));
-            w.writeTextElement(QStringLiteral("v"), QString::number(d, 'g', 17));
-            w.writeEndElement();
+            xml.append("<c r=\"");
+            xml.append(colLetters);
+            xml.append(rowStr);
+            xml.append("\" t=\"n\"><v>");
+            xml.append(QByteArray::number(d, 'g', 17));
+            xml.append("</v></c>");
             return;
         }
     }
 
     if (type == QMetaType::QByteArray) {
-        writeInlineStringCell(w, ref, QString::fromLatin1(value.toByteArray().toHex()));
+        appendInlineStringCellXml(xml, colLetters, rowStr, QString::fromLatin1(value.toByteArray().toHex()));
         return;
     }
 
-    writeInlineStringCell(w, ref, value.toString());
+    appendInlineStringCellXml(xml, colLetters, rowStr, value.toString());
 }
 
 QByteArray buildSheetXml(const XlsxSheetData &sheet,
@@ -850,40 +868,57 @@ QByteArray buildSheetXml(const XlsxSheetData &sheet,
                          const TaskProgressCallback &progress,
                          qint64 &doneRows,
                          qint64 totalRows) {
+    int maxCols = sheet.columns.size();
+    for (const auto &row : sheet.rows)
+        maxCols = qMax(maxCols, int(row.size()));
+    QVector<QByteArray> colNames;
+    colNames.reserve(maxCols);
+    for (int c = 0; c < maxCols; ++c)
+        colNames.append(columnLetters(c).toLatin1());
+
     QByteArray xml;
-    QXmlStreamWriter w(&xml);
-    w.writeStartDocument(QStringLiteral("1.0"), true);
-    w.writeStartElement(QStringLiteral("worksheet"));
-    w.writeDefaultNamespace(QStringLiteral("http://schemas.openxmlformats.org/spreadsheetml/2006/main"));
-    w.writeStartElement(QStringLiteral("sheetData"));
+    const qsizetype estBytes = qBound<qsizetype>(
+        qsizetype(4096),
+        qsizetype((sheet.rows.size() + 1) * qMax(1, maxCols) * 32 + 512),
+        qsizetype(64 * 1024 * 1024));
+    xml.reserve(estBytes);
+    xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+               "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+               "<sheetData>");
 
     int rowNum = 1;
     if (!sheet.columns.isEmpty()) {
-        w.writeStartElement(QStringLiteral("row"));
-        w.writeAttribute(QStringLiteral("r"), QString::number(rowNum));
+        const QByteArray rowStr = QByteArray::number(rowNum);
+        xml.append("<row r=\"");
+        xml.append(rowStr);
+        xml.append("\">");
         for (int col = 0; col < sheet.columns.size(); ++col)
-            writeInlineStringCell(w, cellRef(col, rowNum), sheet.columns.at(col), true);
-        w.writeEndElement();
+            appendInlineStringCellXml(xml, colNames.at(col), rowStr, sheet.columns.at(col), true);
+        xml.append("</row>");
         ++rowNum;
     }
 
+    QElapsedTimer progressTimer;
+    progressTimer.start();
     for (const auto &row : sheet.rows) {
         if (cancel && cancel->load())
             fail(QStringLiteral("导出已停止"));
-        w.writeStartElement(QStringLiteral("row"));
-        w.writeAttribute(QStringLiteral("r"), QString::number(rowNum));
+        const QByteArray rowStr = QByteArray::number(rowNum);
+        xml.append("<row r=\"");
+        xml.append(rowStr);
+        xml.append("\">");
         for (int col = 0; col < row.size(); ++col)
-            writeCell(w, cellRef(col, rowNum), row.at(col));
-        w.writeEndElement();
+            appendCellXml(xml, colNames.at(col), rowStr, row.at(col));
+        xml.append("</row>");
         ++rowNum;
         ++doneRows;
-        if (progress && (doneRows % 64 == 0 || doneRows == totalRows))
+        if (progress && (doneRows == totalRows || (doneRows % 256 == 0 && progressTimer.elapsed() >= 50))) {
+            progressTimer.restart();
             progress({doneRows, totalRows, TaskUnit::Rows, QStringLiteral("正在生成 XLSX")});
+        }
     }
 
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndDocument();
+    xml.append("</sheetData></worksheet>");
     return xml;
 }
 

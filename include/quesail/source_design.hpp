@@ -2,7 +2,27 @@
 #include "catalog.hpp"
 #include <QHash>
 #include <QJsonObject>
+#include <QList>
 namespace quesail {
+enum class SourceObjectKind {
+    Unknown,
+    View,
+    MaterializedView,
+    Procedure,
+    Function,
+    Trigger,
+    Package,
+    PackageBody,
+    Sequence
+};
+struct SourceCompileError {
+    QString objectName;
+    QString objectType;
+    int line = 0;
+    int position = 0;
+    QString attribute;
+    QString text;
+};
 struct SourceDefinition {
     CatalogNode node;
     QString sql,sqlMode,debugSql;
@@ -15,6 +35,7 @@ struct SourceDesignResult {
     // Recovery snapshots if replacing another part removes a definition or
     // leaves an uncertain outcome. Keep their source as reviewable drafts.
     QVector<SourceDefinition> dependentDrafts;
+    QList<SourceCompileError> compileErrors;
     QString error,refreshError,warning;
     bool applied=false,deleted=false,rolledBack=false,restored=false,partial=false,cancelled=false;
 };
@@ -42,7 +63,15 @@ bool oracleRoutineInput(const CatalogNode& parameter);
 // Keys are indices in SourceDefinition::parameters. Empty input is SQL NULL.
 QString oracleRoutineCallSql(const ConnectionProfile&, const SourceDefinition&, const QHash<int, QString>& inputs);
 QString sourceDropSql(const ConnectionProfile&,const CatalogNode&);
+bool supportsOracleCompileErrors(DatabaseKind kind);
+SourceObjectKind sourceObjectKind(const QString &kind);
+QString oracleErrorObjectType(SourceObjectKind kind);
+QList<SourceCompileError> readOracleCompileErrors(Database &db, DatabaseKind kind,
+                                                  const QString &schema, const QString &name,
+                                                  const QString &objectType);
+QString formatCompileErrors(const QList<SourceCompileError> &errors);
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);
 }
+Q_DECLARE_METATYPE(quesail::SourceCompileError)
 Q_DECLARE_METATYPE(quesail::SourceDesignResult)

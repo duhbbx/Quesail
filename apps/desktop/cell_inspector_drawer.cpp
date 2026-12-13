@@ -120,13 +120,13 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
 
     filterInput_ = new TextInput(transposeTab);
     filterInput_->setObjectName(QStringLiteral("cellInspectorFilter"));
-    filterInput_->setPlaceholderText(QStringLiteral("搜索字段名或值"));
+    filterInput_->setPlaceholderText(QStringLiteral("搜索字段名、值或注释"));
     filterInput_->setClearButtonEnabled(true);
     transposeLayout->addWidget(filterInput_);
 
-    transposeModel_ = new QStandardItemModel(0, 3, transposeTab);
+    transposeModel_ = new QStandardItemModel(0, 4, transposeTab);
     transposeModel_->setHorizontalHeaderLabels(
-        {QStringLiteral("字段"), QStringLiteral("值"), QStringLiteral("类型/摘要")});
+        {QStringLiteral("字段名"), QStringLiteral("值"), QStringLiteral("类型"), QStringLiteral("注释")});
 
     filterModel_ = new QSortFilterProxyModel(transposeTab);
     filterModel_->setSourceModel(transposeModel_);
@@ -144,8 +144,9 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     transposeTable_->verticalHeader()->setVisible(false);
     transposeTable_->verticalHeader()->setDefaultSectionSize(24);
     transposeTable_->horizontalHeader()->setStretchLastSection(true);
-    transposeTable_->setColumnWidth(0, 130);
-    transposeTable_->setColumnWidth(1, 160);
+    transposeTable_->setColumnWidth(0, 115);
+    transposeTable_->setColumnWidth(1, 135);
+    transposeTable_->setColumnWidth(2, 90);
     transposeLayout->addWidget(transposeTable_, 1);
 
     auto *transposeActions = new QHBoxLayout();
@@ -248,10 +249,12 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
 void CellInspectorDrawer::inspectRow(const QStringList &columns,
                                      const QVector<QVariant> &rowValues,
                                      int focusedColumn,
-                                     const QString &columnTypeHint) {
+                                     const QString &columnTypeHint,
+                                     const QStringList &columnComments) {
     columns_ = columns;
     rowValues_ = rowValues;
     columnTypeHint_ = columnTypeHint;
+    columnComments_ = columnComments;
 
     const int count = qMax(columns_.size(), rowValues_.size());
     if (count == 0) {
@@ -283,7 +286,18 @@ void CellInspectorDrawer::inspectRow(const QStringList &columns,
         const QString typeSummary = info.summary.isEmpty() ? info.kindLabel : info.summary;
         auto *summaryItem = new QStandardItem(typeSummary);
 
-        transposeModel_->appendRow({fieldItem, valueItem, summaryItem});
+        const QString rawComment = columnComments_.value(i);
+        const QString singleLineComment = rawComment.simplified();
+        constexpr int kMaxTransposeCommentChars = 120;
+        const bool commentTruncated = singleLineComment.size() > kMaxTransposeCommentChars;
+        const QString displayComment = commentTruncated
+            ? singleLineComment.left(kMaxTransposeCommentChars) + QStringLiteral("…")
+            : singleLineComment;
+        auto *commentItem = new QStandardItem(displayComment);
+        if (commentTruncated || (!rawComment.isEmpty() && rawComment != singleLineComment))
+            commentItem->setToolTip(rawComment);
+
+        transposeModel_->appendRow({fieldItem, valueItem, summaryItem, commentItem});
     }
 
     rowSummaryBadge_->setText(
@@ -312,6 +326,7 @@ void CellInspectorDrawer::clear() {
     rowValues_.clear();
     focusedColumn_ = 0;
     columnTypeHint_.clear();
+    columnComments_.clear();
     currentFormattedText_.clear();
 
     transposeModel_->removeRows(0, transposeModel_->rowCount());

@@ -23,6 +23,11 @@ struct ColumnTypeMapping {
     QString targetType;
     bool nullable = true;
     int primaryKey = 0;
+
+    QString effectiveTargetColumnName() const {
+        const QString trimmed = targetColumnName.trimmed();
+        return trimmed.isEmpty() ? columnName : trimmed;
+    }
 };
 
 struct DataTransferTablePlan {

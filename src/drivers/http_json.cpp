@@ -20,7 +20,18 @@ QByteArray HttpResponse::header(const QByteArray &name) const {
 }
 
 HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
-    network_.setProxy(QNetworkProxy::NoProxy);
+    if (profile.proxy.type == ConnectionProxyType::None) {
+        network_.setProxy(QNetworkProxy::NoProxy);
+    } else {
+        validateConnectionProxy(profile);
+        const QNetworkProxy::ProxyType proxyType =
+            profile.proxy.type == ConnectionProxyType::Socks5
+                ? QNetworkProxy::Socks5Proxy
+                : QNetworkProxy::HttpProxy;
+        network_.setProxy(QNetworkProxy(proxyType, profile.proxy.host.trimmed(),
+                                        quint16(profile.proxy.port),
+                                        profile.proxy.user, profile.proxy.password));
+    }
     origin_.setScheme(profile.tls ? "https" : "http");
     auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
     if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1, host.size() - 2);
@@ -74,6 +85,10 @@ QNetworkRequest HttpJsonTransport::webSocketRequest(const QByteArray &target,con
     for (const auto &header:headers) request.setRawHeader(header.first,header.second);
     if (tls) request.setSslConfiguration(tls_);
     return request;
+}
+
+QNetworkProxy HttpJsonTransport::proxy() const {
+    return network_.proxy();
 }
 
 QByteArray HttpJsonTransport::basicAuth(const QString &user, const QString &password) {

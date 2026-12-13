@@ -128,7 +128,14 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     const auto index=tabs_->indexOf(pane);if(index<0)return;
     if(auto* diagram=dynamic_cast<ErPane*>(pane))diagram->forgetDraft();
     if(auto* query=dynamic_cast<QueryPane*>(pane))querySessions_->release(*query,false);
-    if(auto* data=dynamic_cast<DataPane*>(pane))data->cancelLoad();
+    if(auto* data=dynamic_cast<DataPane*>(pane)) {
+        if (!data->profileId.isEmpty() && !data->tableNode().object.isEmpty()) {
+            if (lastDataPaneViews_.size() >= 200)
+                lastDataPaneViews_.clear();
+            lastDataPaneViews_.insert(dataPaneViewKey(data->profileId, data->tableNode()), data->viewSettings());
+        }
+        data->cancelLoad();
+    }
     if(auto* ssh=dynamic_cast<SshPane*>(pane))ssh->disconnectHost();
     if(auto* redis=dynamic_cast<RedisBrowserPane*>(pane))redis->disconnect();
     if(auto* console=dynamic_cast<RedisConsolePane*>(pane))console->disconnect();

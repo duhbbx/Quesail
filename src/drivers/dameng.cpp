@@ -45,6 +45,7 @@ std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
                 spec.properties.insert(entry.first, entry.second);
         }
     }
+    applyJdbcProxyOptions(spec, profile);
     return connectJdbc(spec);
 }
 

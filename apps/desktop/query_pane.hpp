@@ -69,6 +69,8 @@ class QueryPane : public WorkspacePane {
     quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
     quesail::QueryResult unmaskedPrimaryResult_;
     bool applyingMask_ = false;
+    bool minimalQuoting_ = false;
+    bool showColumnComments_ = true;
     void hookGridSelection(QTableView *);
     void pinCurrentResult();
     void updateSelectionInspector(QTableView *);
@@ -132,6 +134,9 @@ public:
     void discardCachedResults();
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault);
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
+    void setMinimalIdentifierQuoting(bool minimal);
+    void setShowColumnComments(bool show);
+    const std::optional<quesail::QueryDataSource> &dataSource() const { return dataSource_; }
     qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }
     bool saveSqlFile(bool saveAs=false);
@@ -274,7 +279,7 @@ public:
         auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);
         editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
         auto* checkStatus=new QLabel("等待检查…");checkStatus_=checkStatus;checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
-        checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
+        checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);connect(editor,&SqlEditor::insertPairHintChanged,checkStatus,[checkStatus,this](const QString& hint){checkStatus->setText(hint.isEmpty()?editor->diagnosticStatus():hint);});viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         // 结果标题栏单独设置整行外边距，控件之间沿用 Qt 样式的默认间距。
@@ -383,6 +388,7 @@ protected:
     void showEvent(QShowEvent *) override;
 signals:
     void documentChanged();
+    void scriptLoaded();
     void openSqlRequested();
     void saveInLibraryRequested();
     void explainRequested(const QString &sql, int documentStart);

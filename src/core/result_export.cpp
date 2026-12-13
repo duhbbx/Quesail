@@ -10,6 +10,7 @@
 #include "quesail/bigquery.hpp"
 #include "quesail/warehouse_data_edit.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "quesail/vector_service.hpp"
 #include "jdbc_catalog.hpp"
@@ -532,7 +533,7 @@ XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableN
 void writeResult(QIODevice& target, const QueryResult& result, ResultExportFormat format,
                  DatabaseKind kind, const QString& tableName, const TaskContext& context,
                  const QString& schema = {}, bool header = true, bool postgresIdentity = false,
-                 const QString& database = {}) {
+                 const QString& database = {}, const ExportOptions& options = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     if (format == ResultExportFormat::Xlsx) {
         const auto bytes = writeXlsxBytes({resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
@@ -612,6 +613,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
+        const auto quoting = options.minimalIdentifierQuoting ? IdentifierQuoting::Minimal : IdentifierQuoting::Always;
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
@@ -623,7 +625,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
             }
-            columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : bigquery ? bigQueryIdentifier(name) : quoteIdentifier(name, kind));
+            columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : bigquery ? bigQueryIdentifier(name) : quoteIdentifier(name, kind, quoting));
         }
         if (header) {
             write("-- Quesail: cached result only; binary values preserved.\n");
@@ -638,7 +640,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
         const auto catalog=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || usesSparkObjectDialect(kind)) && !database.isEmpty() && !schema.isEmpty()
-            ? quoteIdentifier(database,kind)+'.' : QString{};
+            ? quoteIdentifier(database,kind,quoting)+'.' : QString{};
         if (manticore && (!schema.isEmpty() || !database.isEmpty())) fail("Manticore 目标表没有数据库或 Schema 限定。");
         if (access && !schema.isEmpty()) fail("Access 文件内没有独立 Schema。");
         QString bigQueryTable;
@@ -653,7 +655,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         }
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
             bigquery ? bigQueryTable : kind==DatabaseKind::Dremio ?
-            dremioQualifiedPath(dremioPathParts(schema) + QStringList{tableName}) : catalog+((schema.isEmpty() || quest) ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+            dremioQualifiedPath(dremioPathParts(schema) + QStringList{tableName}) : catalog+((schema.isEmpty() || quest) ? QString{} : quoteIdentifier(schema, kind, quoting) + '.') + quoteIdentifier(tableName, kind, quoting);
         if (header && kind==DatabaseKind::Phoenix) write("-- Phoenix UPSERT changes rows with an existing key.\n");
         prefix = QString(kind==DatabaseKind::Phoenix?"UPSERT INTO ":"INSERT INTO ") + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
@@ -878,22 +880,22 @@ DatabaseKind cachedSqlDialect(DatabaseKind connectionKind,const QueryResult& res
 }
 
 QByteArray exportResult(const QueryResult& result, ResultExportFormat format, DatabaseKind kind,
-                        const QString& tableName) {
+                        const QString& tableName, const ExportOptions& options) {
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    writeResult(buffer, result, format, kind, tableName, {cancellation(), {}});
+    writeResult(buffer, result, format, kind, tableName, {cancellation(), {}}, {}, true, false, {}, options);
     return bytes;
 }
 
 QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const QString& schema,
                             const QString& tableName, const Cancellation& cancel, bool postgresIdentity,
-                            const QString& database) {
+                            const QString& database, const ExportOptions& options) {
     if (result.truncated || result.cellTruncated) fail("不能将截断的数据写入 SQL 转储");
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity,database);
+    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity, database, options);
     return bytes;
 }
 
@@ -945,7 +947,8 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
 
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
                             DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                            const QString& schema, bool identityInsert,const QString& database) {
+                            const QString& schema, bool identityInsert, const QString& database,
+                            const ExportOptions& options) {
     if (format == ResultExportFormat::Xlsx) {
         auto outcome = writeXlsxFile(path, {resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
         if (outcome.cancelled)
@@ -960,19 +963,20 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
     if (identityInsert && dialect == DatabaseKind::SQLServer) {
         if (format != ResultExportFormat::Sql || tableName.trimmed().isEmpty())
             fail("标识列导出需要有效的目标表。");
-        const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, dialect) + '.') +
-                               quoteIdentifier(tableName, dialect);
+        const auto quoting = options.minimalIdentifierQuoting ? IdentifierQuoting::Minimal : IdentifierQuoting::Always;
+        const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, dialect, quoting) + '.') +
+                               quoteIdentifier(tableName, dialect, quoting);
         const auto writeSetting = [&](const QString& value) {
             const auto bytes = ("SET IDENTITY_INSERT " + qualified + " " + value + ";\n").toUtf8();
             if (file.write(bytes) != bytes.size()) fail(file.errorString());
         };
         writeSetting("ON");
-        writeResult(file, result, format, kind, tableName, context, schema);
+        writeResult(file, result, format, kind, tableName, context, schema, true, false, {}, options);
         writeSetting("OFF");
     } else {
         const bool postgresIdentity = identityInsert && (usesTypedPgwireValues(dialect) || dialect==DatabaseKind::Firebird ||
             (isGenericJdbc(kind) && (isH2Family(dialect) || dialect==DatabaseKind::HsqlDb))) && dialect!=DatabaseKind::Doltgres;
-        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity,database);
+        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity, database, options);
     }
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());

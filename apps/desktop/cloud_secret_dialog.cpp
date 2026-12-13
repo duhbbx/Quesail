@@ -1,6 +1,7 @@
 #include "cloud_secret_dialog.hpp"
 #include "components.hpp"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFrame>
@@ -178,6 +179,26 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     resourceScopeEdit_->setObjectName(QStringLiteral("cloudAuthScopeEdit"));
     resourceScopeEdit_->setPlaceholderText(QStringLiteral("例如 https://ossrdbms-aad.database.windows.net"));
 
+    krb5ConfigEdit_ = new TextInput(cloudCard);
+    krb5ConfigEdit_->setObjectName(QStringLiteral("kerberosKrb5ConfigEdit"));
+    krb5ConfigEdit_->setPlaceholderText(QStringLiteral("可选 krb5.conf 路径（留空用系统默认）"));
+
+    kerberosPrincipalEdit_ = new TextInput(cloudCard);
+    kerberosPrincipalEdit_->setObjectName(QStringLiteral("kerberosPrincipalEdit"));
+    kerberosPrincipalEdit_->setPlaceholderText(QStringLiteral("例如 user@EXAMPLE.COM"));
+
+    kerberosKeytabEdit_ = new TextInput(cloudCard);
+    kerberosKeytabEdit_->setObjectName(QStringLiteral("kerberosKeytabEdit"));
+    kerberosKeytabEdit_->setPlaceholderText(QStringLiteral("可选 Keytab 文件路径"));
+
+    kerberosServiceEdit_ = new TextInput(cloudCard);
+    kerberosServiceEdit_->setObjectName(QStringLiteral("kerberosServiceEdit"));
+    kerberosServiceEdit_->setPlaceholderText(QStringLiteral("例如 postgres / hive / HTTP"));
+
+    kerberosTicketCacheCheck_ = new CheckBox(QStringLiteral("允许使用系统现有 Kerberos 票据缓存 (klist)"), cloudCard);
+    kerberosTicketCacheCheck_->setObjectName(QStringLiteral("kerberosUseTicketCacheCheck"));
+    kerberosTicketCacheCheck_->setChecked(true);
+
     cloudGrid->addWidget(makeFieldLabel(QStringLiteral("认证提供方"), cloudCard), 0, 0);
     cloudGrid->addWidget(providerSelect_, 0, 1);
     cloudGrid->addWidget(makeFieldLabel(QStringLiteral("Profile / 主体"), cloudCard), 0, 2);
@@ -197,6 +218,18 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     cloudGrid->addWidget(tenantIdEdit_, 3, 1);
     cloudGrid->addWidget(makeFieldLabel(QStringLiteral("Resource Scope"), cloudCard), 3, 2);
     cloudGrid->addWidget(resourceScopeEdit_, 3, 3);
+
+    cloudGrid->addWidget(makeFieldLabel(QStringLiteral("Kerberos 主体"), cloudCard), 4, 0);
+    cloudGrid->addWidget(kerberosPrincipalEdit_, 4, 1);
+    cloudGrid->addWidget(makeFieldLabel(QStringLiteral("服务名 (krbsrvname)"), cloudCard), 4, 2);
+    cloudGrid->addWidget(kerberosServiceEdit_, 4, 3);
+
+    cloudGrid->addWidget(makeFieldLabel(QStringLiteral("krb5.conf 路径"), cloudCard), 5, 0);
+    cloudGrid->addWidget(krb5ConfigEdit_, 5, 1);
+    cloudGrid->addWidget(makeFieldLabel(QStringLiteral("Keytab 路径"), cloudCard), 5, 2);
+    cloudGrid->addWidget(kerberosKeytabEdit_, 5, 3);
+
+    cloudGrid->addWidget(kerberosTicketCacheCheck_, 6, 1, 1, 3);
 
     cloudGrid->setColumnStretch(1, 1);
     cloudGrid->setColumnStretch(3, 1);
@@ -328,6 +361,11 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     connect(dbUserEdit_, &QLineEdit::textChanged, this, refresh);
     connect(tenantIdEdit_, &QLineEdit::textChanged, this, refresh);
     connect(resourceScopeEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(krb5ConfigEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(kerberosPrincipalEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(kerberosKeytabEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(kerberosServiceEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(kerberosTicketCacheCheck_, &QCheckBox::toggled, this, refresh);
 
     connect(secretKindSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, refresh);
     connect(secretUriEdit_, &QLineEdit::textChanged, this, &CloudSecretDialog::onSecretUriChanged);
@@ -358,6 +396,11 @@ void CloudSecretDialog::populateFromInputs(const CloudAuthSpec &authSpec, const 
     dbUserEdit_->setText(authSpec.dbUser);
     tenantIdEdit_->setText(authSpec.tenantId);
     resourceScopeEdit_->setText(authSpec.resourceScope);
+    krb5ConfigEdit_->setText(authSpec.krb5ConfigPath);
+    kerberosPrincipalEdit_->setText(authSpec.kerberosPrincipal);
+    kerberosKeytabEdit_->setText(authSpec.kerberosKeytabPath);
+    kerberosServiceEdit_->setText(authSpec.kerberosServiceName);
+    kerberosTicketCacheCheck_->setChecked(authSpec.kerberosUseTicketCache);
 
     const int kindIdx = secretKindSelect_->findData(static_cast<int>(secretRef.kind));
     secretKindSelect_->setCurrentIndex(kindIdx >= 0 ? kindIdx : 0);
@@ -380,6 +423,11 @@ CloudAuthSpec CloudSecretDialog::cloudAuthSpec() const {
     spec.dbUser = dbUserEdit_->text().trimmed();
     spec.tenantId = tenantIdEdit_->text().trimmed();
     spec.resourceScope = resourceScopeEdit_->text().trimmed();
+    spec.krb5ConfigPath = krb5ConfigEdit_->text().trimmed();
+    spec.kerberosPrincipal = kerberosPrincipalEdit_->text().trimmed();
+    spec.kerberosKeytabPath = kerberosKeytabEdit_->text().trimmed();
+    spec.kerberosServiceName = kerberosServiceEdit_->text().trimmed();
+    spec.kerberosUseTicketCache = kerberosTicketCacheCheck_->isChecked();
     return spec;
 }
 
@@ -444,6 +492,12 @@ void CloudSecretDialog::updateFieldStates() {
     tenantIdEdit_->setEnabled(provider == CloudAuthProvider::AzureEntraId);
     resourceScopeEdit_->setEnabled(provider == CloudAuthProvider::AzureEntraId ||
                                    provider == CloudAuthProvider::GcpAdcOAuth2);
+    const bool kerberos = provider == CloudAuthProvider::KerberosGssapi;
+    krb5ConfigEdit_->setEnabled(kerberos);
+    kerberosPrincipalEdit_->setEnabled(kerberos);
+    kerberosKeytabEdit_->setEnabled(kerberos);
+    kerberosServiceEdit_->setEnabled(kerberos);
+    kerberosTicketCacheCheck_->setEnabled(kerberos);
 
     const SecretManagerKind secretKind = static_cast<SecretManagerKind>(secretKindSelect_->currentData().toInt());
     const bool secretEnabled = secretKind != SecretManagerKind::None || !secretUriEdit_->text().trimmed().isEmpty();
@@ -501,9 +555,15 @@ void CloudSecretDialog::updateCliPreview() {
             break;
         }
         case CloudAuthProvider::KerberosGssapi: {
-            lines << QStringLiteral("[云认证] ") +
-                         formatArgListPreview(QStringLiteral("klist"), {QStringLiteral("-s")});
-            if (spec.profileName.isEmpty() && spec.endpointHost.isEmpty())
+            if (!spec.kerberosKeytabPath.isEmpty() && !spec.kerberosPrincipal.isEmpty()) {
+                lines << QStringLiteral("[云认证] ") +
+                             formatArgListPreview(QStringLiteral("kinit"), buildKerberosInitArgs(spec));
+            } else {
+                lines << QStringLiteral("[云认证] ") +
+                             formatArgListPreview(QStringLiteral("klist"), buildKerberosListArgs(spec));
+            }
+            if (!spec.kerberosUseTicketCache &&
+                (spec.kerberosKeytabPath.isEmpty() || spec.kerberosPrincipal.isEmpty()))
                 incomplete = true;
             break;
         }

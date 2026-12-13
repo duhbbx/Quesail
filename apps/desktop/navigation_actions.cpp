@@ -112,6 +112,7 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::RemoveSnippetGroup: return Icon::Remove;
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
+  case A::ToggleFavoriteTable: return Icon::Check;
   case A::InnoDbTablespaceTransport: return Icon::Settings;
   case A::BrowseRedisKeys: return Icon::Search;
   case A::OpenDatabase:
@@ -1065,6 +1066,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DeleteTableGroup:
       navigation_->appendGroupAction(menu, action, item);
       break;
+    case A::ToggleFavoriteTable: {
+      const bool favorite = navigation_->isFavoriteTable(id, node);
+      added = menu.addAction(favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏表"),
+                             this, [this, id, node] {
+                               navigation_->toggleFavoriteTable(id, node);
+                             });
+      break;
+    }
     case A::ServerAccounts:
       added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); });
       break;
