@@ -1,0 +1,26 @@
+# Minimal schema and queries adapted from Apache Impala's Calcite TPC-DS Q03.
+# https://github.com/apache/impala/blob/9bf3d4225d833cf6ce0f6c7461ea47469bd41930/testdata/workloads/functional-planner/queries/PlannerTest/calcite_tpcds/tpcds-q03.test
+catalog store_sales <<SQL
+CREATE TABLE sales (day_id BIGINT, item_id BIGINT, price DECIMAL(10, 2));
+CREATE TABLE sales_days (day_id BIGINT, sales_year INT, sales_month INT);
+CREATE TABLE items (item_id BIGINT, maker_id INT, brand_name STRING);
+SQL
+
+case tpcds-q03-aggregate-sort-and-limit valid catalog=store_sales <<SQL
+SELECT d.sales_year, i.brand_name, SUM(s.price) AS total
+FROM sales s, sales_days d, items i
+WHERE s.day_id = d.day_id AND s.item_id = i.item_id
+  AND i.maker_id = 816 AND d.sales_month = 11
+GROUP BY d.sales_year, i.brand_name
+ORDER BY d.sales_year, total DESC, i.brand_name
+LIMIT 100;
+SQL
+
+case tpcds-q03-reject-missing-qualified-column semantic-error UnknownColumn catalog=store_sales <<SQL
+SELECT d.sales_year, SUM(s.price) AS total
+FROM sales s, sales_days d
+WHERE s.missing_day_id = d.day_id
+GROUP BY d.sales_year
+ORDER BY total DESC
+LIMIT 100;
+SQL

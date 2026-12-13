@@ -8,6 +8,7 @@
 #include <random>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 using namespace quesail::sql;
 namespace sc = compiler;
 namespace opt = optimizer;
@@ -21,6 +22,35 @@ sc::ModelProgram parse(const std::string &sql) {
                      ? "invalid SQL"
                      : c->diagnostics.front().message + " in " + sql);
   return c->model;
+}
+void sqlGlotPredicateSimplification() {
+  // Adapted to WHERE predicates from SQLGlot v28.10.1, simplify.sql.
+  // https://github.com/tobymao/sqlglot/blob/9b327224d8a8e84c8ce3636b6629215845abb1fd/tests/fixtures/optimizer/simplify.sql#L40
+  const struct {
+    const char *input;
+    const char *expected;
+    bool retainsRow;
+  } cases[] = {{"1.0 = 1", "TRUE", true},
+               {"NULL AND FALSE", "FALSE", false},
+               {"NULL OR TRUE", "TRUE", true},
+               {"FALSE OR NULL", "NULL AND TRUE", false}};
+  const auto optimize = [](const char *predicate) {
+    return opt::optimize(parse(std::string("SELECT 1 WHERE ") + predicate));
+  };
+  for (const auto &sample : cases) {
+    const auto input = optimize(sample.input);
+    const auto expected = optimize(sample.expected);
+    const auto label = std::string("SQLGlot simplify: ") + sample.input;
+    check(input.ok() && expected.ok(), label + " did not produce a plan");
+    const double rowCount = sample.retainsRow ? 1 : 0;
+    check(input.best.nodes.at(input.best.root).rows == rowCount &&
+              expected.best.nodes.at(expected.best.root).rows == rowCount,
+          label + " changed WHERE row retention");
+    const std::string_view rule = sample.retainsRow ? "FilterRemoveTrue" : "FilterToEmpty";
+    check(std::any_of(input.rules.begin(), input.rules.end(), [&](const auto &event) {
+      return event.rule == rule;
+    }), label + " did not reduce the predicate");
+  }
 }
 void materializedViewMatching() {
   sc::SqlType nativeInt;
@@ -752,6 +782,7 @@ void operatorNamespaceRules() {
 }
 int main() {
   try {
+    sqlGlotPredicateSimplification();
     {
       const auto parsed = sc::compile(sc::Dialect::MySQL, "SELECT (SELECT @saved := 8);");
       const auto plan = opt::optimize(parsed->model);
