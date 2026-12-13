@@ -7,6 +7,7 @@ inline constexpr int maxAgentReadStatements = 8;
 struct AgentPreferences {
     bool audit = false;
     bool desktopControls = false;
+    bool maskSensitiveResults = false;
     int auditLimit = 200;
     QStringList disabledTools;
     int queryTimeoutSeconds = 10;

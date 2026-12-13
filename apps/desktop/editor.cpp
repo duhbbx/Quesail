@@ -859,7 +859,21 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
     }
   }
 }
+void SqlEditor::setEmacsKeybindingsEnabled(bool enabled) {
+  emacsKeybindings_ = enabled;
+}
+
+bool SqlEditor::emacsKeybindingsEnabled() const {
+  return emacsKeybindings_;
+}
+
 void SqlEditor::keyPressEvent(QKeyEvent *event) {
+  if (emacsKeybindings_) {
+    if (handleCompletionKey(event))
+      return;
+    if (handleEmacsKey(event))
+      return;
+  }
   if (event->matches(QKeySequence::Find)) {
     showFind();
     return;
@@ -944,7 +958,16 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
 bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
   const auto modifiers = Qt::ControlModifier | Qt::AltModifier |
                          Qt::MetaModifier | Qt::ShiftModifier;
-  if (isReadOnly() || !completionList_ || !completionList_->isVisible() || (event->modifiers() & modifiers))
+  const auto maskedModifiers = event->modifiers() & modifiers;
+  const bool emacsPopupNav = emacsKeybindings_ &&
+      ((maskedModifiers == Qt::ControlModifier)
+#ifdef Q_OS_MACOS
+       || (maskedModifiers == Qt::MetaModifier)
+#endif
+      ) &&
+      (event->key() == Qt::Key_N || event->key() == Qt::Key_P);
+  if (isReadOnly() || !completionList_ || !completionList_->isVisible() ||
+      (maskedModifiers && !emacsPopupNav))
     return false;
   const auto key = event->key();
   if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
@@ -954,9 +977,11 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
     else
       dismissCompletion();
   } else if (key == Qt::Key_Down || key == Qt::Key_Up ||
-             key == Qt::Key_PageDown || key == Qt::Key_PageUp) {
+             key == Qt::Key_PageDown || key == Qt::Key_PageUp ||
+             emacsPopupNav) {
     const int step = key == Qt::Key_PageDown || key == Qt::Key_PageUp ? 7 : 1;
-    const int direction = key == Qt::Key_Down || key == Qt::Key_PageDown ? 1 : -1;
+    const int direction = (key == Qt::Key_Down || key == Qt::Key_PageDown ||
+                           (emacsPopupNav && key == Qt::Key_N)) ? 1 : -1;
     const auto *model = completionList_->model();
     const int row = qBound(0, completionList_->currentIndex().row() + direction * step,
                            model->rowCount() - 1);
@@ -964,6 +989,67 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
     completionList_->setCurrentIndex(selected);
     completionList_->scrollTo(selected);
   } else {
+    return false;
+  }
+  event->accept();
+  return true;
+}
+
+bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
+  if (!emacsKeybindings_)
+    return false;
+  const auto modifiers = event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+  const bool emacsCtrl = (modifiers == Qt::ControlModifier)
+#ifdef Q_OS_MACOS
+      || (modifiers == Qt::MetaModifier)
+#endif
+      ;
+  if (!emacsCtrl)
+    return false;
+
+  switch (event->key()) {
+  case Qt::Key_A:
+    moveCursor(QTextCursor::StartOfLine);
+    break;
+  case Qt::Key_E:
+    moveCursor(QTextCursor::EndOfLine);
+    break;
+  case Qt::Key_B:
+    moveCursor(QTextCursor::Left);
+    break;
+  case Qt::Key_F:
+    moveCursor(QTextCursor::Right);
+    break;
+  case Qt::Key_P:
+    moveCursor(QTextCursor::Up);
+    break;
+  case Qt::Key_N:
+    moveCursor(QTextCursor::Down);
+    break;
+  case Qt::Key_D:
+    if (!isReadOnly()) {
+      auto cursor = textCursor();
+      cursor.deleteChar();
+      setTextCursor(cursor);
+    }
+    break;
+  case Qt::Key_K:
+    if (!isReadOnly()) {
+      auto cursor = textCursor();
+      if (cursor.hasSelection())
+        cursor.clearSelection();
+      if (cursor.atBlockEnd()) {
+        if (!cursor.atEnd())
+          cursor.deleteChar();
+      } else {
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+      }
+      setTextCursor(cursor);
+    }
+    break;
+  default:
     return false;
   }
   event->accept();

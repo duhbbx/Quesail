@@ -2,6 +2,7 @@
 
 #include "quesail/grid_analytics.hpp"
 
+#include <QJsonDocument>
 #include <QStringList>
 #include <QVariant>
 #include <QVector>
@@ -13,6 +14,8 @@ class QSortFilterProxyModel;
 class QStandardItemModel;
 class QTabWidget;
 class QTableView;
+class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace quesail::ui {
 
@@ -36,6 +39,8 @@ public:
                     const QStringList &columnComments = {});
     void clear();
     QSize sizeHint() const override;
+    bool hasJsonTree() const;
+    int jsonTreeTopLevelCount() const;
 
 signals:
     void closeRequested();
@@ -48,6 +53,9 @@ private:
     void copySelectedFieldValue();
     void copyRowAsJson();
     void copyFormattedInspection();
+    void updateJsonTree(const QVariant &value);
+    QString jsonNodeCopyText(const QTreeWidgetItem *item) const;
+    void copySelectedJsonNodeValue();
 
     QStringList columns_;
     QVector<QVariant> rowValues_;
@@ -55,6 +63,9 @@ private:
     QString columnTypeHint_;
     QStringList columnComments_;
     QString currentFormattedText_;
+    QJsonDocument currentJsonDoc_;
+    bool hasJsonTree_ = false;
+    int jsonTabIndex_ = -1;
 
     QLabel *rowSummaryBadge_ = nullptr;
     Button *closeButton_ = nullptr;
@@ -74,6 +85,12 @@ private:
     QLabel *imagePreviewLabel_ = nullptr;
     QPlainTextEdit *previewEdit_ = nullptr;
     Button *copyFormattedButton_ = nullptr;
+
+    QTreeWidget *jsonTree_ = nullptr;
+    QLabel *jsonMetaLabel_ = nullptr;
+    Button *expandJsonButton_ = nullptr;
+    Button *collapseJsonButton_ = nullptr;
+    Button *copyJsonNodeButton_ = nullptr;
 };
 
 } // namespace quesail::ui

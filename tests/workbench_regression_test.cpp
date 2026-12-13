@@ -4,17 +4,25 @@
 #include "editor.hpp"
 #include "import_wizard_dialog.hpp"
 #include "quick_jump_dialog.hpp"
+#include "result_grid.hpp"
 #include "result_model.hpp"
+#include "table_pane.hpp"
+#include "quesail/agent_access.hpp"
+#include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/fk_navigation.hpp"
 #include "quesail/grid_analytics.hpp"
+#include "quesail/keymap_presets.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/navigation_display.hpp"
+#include "quesail/pii_masking.hpp"
 #include "quesail/query_safety.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -27,14 +35,18 @@
 #include "quesail/xlsx_codec.hpp"
 #include "../src/core/ai_protocol.hpp"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QHeaderView>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QNetworkRequest>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -65,6 +77,8 @@ private slots:
     void testSprintFTransferMappingTriggersAndOutline();
     void testSprintGKerberosMysqlWslAndTeamSyncRemote();
     void testSprintHImportPreviewCompileErrorsAndFuzzyJump();
+    void testSprintIMcpMaskingFkJumpCopyPasteJsonTreeAndEmacs();
+    void testSprintIBugRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -1113,6 +1127,304 @@ void WorkbenchRegressionTest::testSprintHImportPreviewCompileErrorsAndFuzzyJump(
     // 5. Canonical Dameng VARCHAR helper remains available without duplicate symbols
     QCOMPARE(quesail::normalizeDamengCharacterType(QStringLiteral("VARCHAR(60)"), QStringLiteral("C"), 20, 60),
              QStringLiteral("VARCHAR(20 CHAR)"));
+}
+
+void WorkbenchRegressionTest::testSprintIMcpMaskingFkJumpCopyPasteJsonTreeAndEmacs() {
+    // 1. MCP Server-Side PII Masking & ToolAnnotations (#8361, #12154)
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString workspace = dir.filePath(QStringLiteral("agent_ws.sqlite"));
+        quesail::AgentPreferences prefs;
+        prefs.maskSensitiveResults = true;
+        quesail::saveAgentPreferences(workspace, prefs);
+        const auto loadedPrefs = quesail::loadAgentPreferences(workspace);
+        QVERIFY(loadedPrefs.maskSensitiveResults);
+
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("id"), QStringLiteral("phone"), QStringLiteral("email")};
+        qr.rows = {{1, QStringLiteral("13812345678"), QStringLiteral("alice@example.com")}};
+        auto cfg = quesail::defaultPiiMaskingConfig();
+        cfg.enabled = true;
+        const QJsonObject maskedObj = quesail::agentResultData(qr, &cfg);
+        const QJsonArray maskedRows = maskedObj.value(QStringLiteral("rows")).toArray();
+        QCOMPARE(maskedRows.size(), 1);
+        const QJsonArray firstRow = maskedRows.at(0).toArray();
+        QVERIFY(firstRow.at(1).toString() != QStringLiteral("13812345678"));
+        QVERIFY(firstRow.at(2).toString() != QStringLiteral("alice@example.com"));
+        QVERIFY(!maskedObj.value(QStringLiteral("maskedColumns")).toArray().isEmpty());
+
+        const QJsonArray tools = quesail::agentToolDefinitions();
+        QVERIFY(!tools.isEmpty());
+        for (const QJsonValue &val : tools) {
+            const QJsonObject tool = val.toObject();
+            QVERIFY(tool.value(QStringLiteral("annotations")).isObject());
+            QVERIFY(tool.value(QStringLiteral("annotations")).toObject().contains(QStringLiteral("readOnlyHint")));
+        }
+    }
+
+    // 2. Foreign Key Jump Filter Target (#8644)
+    {
+        quesail::TableDefinition td;
+        td.node.schema = QStringLiteral("public");
+        td.node.object = QStringLiteral("orders");
+        quesail::TableObject fk;
+        fk.kind = quesail::TableObjectKind::ForeignKey;
+        fk.name = QStringLiteral("fk_orders_user");
+        fk.columns = {QStringLiteral("user_id")};
+        fk.referenceSchema = QStringLiteral("public");
+        fk.referenceTable = QStringLiteral("users");
+        fk.referenceColumns = {QStringLiteral("id")};
+        td.objects.push_back(fk);
+
+        const auto jumps = quesail::findOutgoingFkJumps(td, QStringLiteral("user_id"), 42, quesail::DatabaseKind::PostgreSQL);
+        QCOMPARE(jumps.size(), 1);
+        QCOMPARE(jumps[0].targetSchema, QStringLiteral("public"));
+        QCOMPARE(jumps[0].targetTable, QStringLiteral("users"));
+        QCOMPARE(jumps[0].targetColumn, QStringLiteral("id"));
+        QVERIFY(jumps[0].filterSql.contains(QStringLiteral("42")));
+    }
+
+    // 3. Table Designer Column Copy / Paste Deduplication (#9721)
+    {
+        quesail::TableColumn c1;
+        c1.originalName = QStringLiteral("created_at");
+        c1.name = QStringLiteral("created_at");
+        c1.type = QStringLiteral("DATETIME");
+        c1.nullable = false;
+        c1.comment = QStringLiteral("创建时间");
+        const QByteArray payload = TablePane::serializeTableColumnsForClipboard({c1});
+        QVERIFY(!payload.isEmpty());
+
+        const QStringList existing{QStringLiteral("created_at"), QStringLiteral("created_at_copy")};
+        const auto pasted = TablePane::deserializeTableColumnsFromClipboard(payload, existing);
+        QCOMPARE(pasted.size(), 1);
+        QVERIFY(pasted[0].originalName.isEmpty());
+        QCOMPARE(pasted[0].name, QStringLiteral("created_at_copy_2"));
+        QCOMPARE(pasted[0].type, QStringLiteral("DATETIME"));
+        QCOMPARE(pasted[0].comment, QStringLiteral("创建时间"));
+    }
+
+    // 4. Nested JSON / Document Tree Viewer in CellInspectorDrawer (#12295)
+    {
+        quesail::ui::CellInspectorDrawer drawer;
+        const QString docJson = QStringLiteral(R"({"user":{"id":7,"roles":["admin","dba"]},"active":true})");
+        drawer.inspectRow({QStringLiteral("doc")}, {docJson}, 0, QStringLiteral("json"), {QStringLiteral("文档")});
+        QVERIFY(drawer.hasJsonTree());
+        QCOMPARE(drawer.jsonTreeTopLevelCount(), 2);
+
+        drawer.inspectRow({QStringLiteral("plain")}, {QStringLiteral("not-json")}, 0);
+        QVERIFY(!drawer.hasJsonTree());
+    }
+
+    // 5. Emacs Keymap Preset & Readline Cursor Navigation (#3527)
+    {
+        const auto profile = quesail::builtinKeymapProfile(quesail::KeymapPreset::Emacs);
+        QCOMPARE(profile.preset, quesail::KeymapPreset::Emacs);
+        QCOMPARE(quesail::keymapPresetKey(profile.preset), QStringLiteral("emacs"));
+        QCOMPARE(quesail::keymapPresetFromKey(QStringLiteral("emacs")), quesail::KeymapPreset::Emacs);
+        QVERIFY(quesail::findShortcutConflicts(profile).isEmpty());
+
+        SqlEditor editor;
+        editor.setPlainText(QStringLiteral("SELECT id FROM orders\nWHERE id = 1"));
+        editor.setEmacsKeybindingsEnabled(true);
+        QVERIFY(editor.emacsKeybindingsEnabled());
+
+        QTextCursor c = editor.textCursor();
+        c.setPosition(3);
+        editor.setTextCursor(c);
+        QTest::keyClick(&editor, Qt::Key_E, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().positionInBlock(), QStringLiteral("SELECT id FROM orders").size());
+        QTest::keyClick(&editor, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().positionInBlock(), 0);
+        QTest::keyClick(&editor, Qt::Key_F, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().positionInBlock(), 1);
+        QTest::keyClick(&editor, Qt::Key_B, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().positionInBlock(), 0);
+        QTest::keyClick(&editor, Qt::Key_N, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().blockNumber(), 1);
+        QTest::keyClick(&editor, Qt::Key_P, Qt::ControlModifier);
+        QCOMPARE(editor.textCursor().blockNumber(), 0);
+        QTest::keyClick(&editor, Qt::Key_D, Qt::ControlModifier);
+        QCOMPARE(editor.document()->findBlockByNumber(0).text(), QStringLiteral("ELECT id FROM orders"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintIBugRegressions() {
+    // Bug #15078: Result grid vertical header allows interactive row-height resizing
+    {
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("body")};
+        qr.rows = {{QStringLiteral("line1\nline2\nline3")}};
+        model.setResult(qr);
+
+        quesail::ui::ObjectGrid grid;
+        grid.setModel(&model);
+        quesail::ui::configureResultGrid(&grid);
+        QCOMPARE(grid.verticalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        QCOMPARE(grid.verticalHeader()->minimumSectionSize(), 20);
+        grid.setRowHeight(0, 64);
+        QCOMPARE(grid.rowHeight(0), 64);
+    }
+
+    // Bug #15993: MySQL readTimeout == 0 (unlimited) round-trips without clamping up to 30s
+    {
+        quesail::ConnectionProfile mysql;
+        mysql.driver = quesail::DatabaseKind::MySQL;
+        mysql.advanced.readTimeout = 0;
+        const QJsonObject json = quesail::connectionOptionsJson(mysql);
+        quesail::ConnectionProfile restored;
+        restored.driver = quesail::DatabaseKind::MySQL;
+        quesail::readConnectionOptions(restored, json);
+        QCOMPARE(restored.advanced.readTimeout, 0);
+    }
+
+    // Bug #10733: SQL completion inside EXISTS (SELECT ... FROM ...) offers table/column candidates
+    {
+        auto snap = std::make_shared<quesail::MetadataSnapshot>();
+        snap->driver = quesail::DatabaseKind::Db2;
+        snap->database = QStringLiteral("SAMPLE");
+        snap->schema = QStringLiteral("APP");
+        snap->verified = true;
+        snap->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        quesail::MetadataObject orders;
+        orders.kind = QStringLiteral("table");
+        orders.database = QStringLiteral("SAMPLE");
+        orders.schema = QStringLiteral("APP");
+        orders.name = QStringLiteral("ORDERS");
+        orders.columns.push_back({QStringLiteral("ORDER_ID"), QStringLiteral("INTEGER"), {}, 0, true, false, false, true});
+        snap->objects.push_back(orders);
+        quesail::MetadataCatalog catalog(snap);
+        quesail::sql::compiler::NameResolutionContext names{
+            "SAMPLE", "APP", quesail::sql::compiler::Dialect::Db2};
+        const std::string sql = "SELECT 1 FROM SYSIBM.SYSDUMMY1 WHERE EXISTS (SELECT 1 FROM ORD";
+        const auto comp = quesail::sql::compiler::completeSql(
+            quesail::sql::compiler::Dialect::Db2, sql, sql.size(), &catalog, names);
+        const bool hasOrders = std::any_of(comp.items.cbegin(), comp.items.cend(), [](const auto &item) {
+            return QString::fromStdString(item.label).compare(QStringLiteral("ORDERS"), Qt::CaseInsensitive) == 0;
+        });
+        QVERIFY(hasOrders);
+    }
+
+    // Bug #6602: MySQL table design retains secondary index DDL alongside base CREATE TABLE
+    {
+        quesail::ConnectionProfile mysql;
+        mysql.driver = quesail::DatabaseKind::MySQL;
+        mysql.version = quesail::DatabaseVersion::MySQL5_7;
+        quesail::TableDefinition def;
+        def.node.kind = QStringLiteral("table");
+        def.node.database = QStringLiteral("shop");
+        def.node.name = def.node.object = QStringLiteral("orders");
+        quesail::TableColumn c1;
+        c1.name = QStringLiteral("id");
+        c1.type = QStringLiteral("BIGINT");
+        c1.nullable = false;
+        c1.primaryKey = 1;
+        quesail::TableColumn c2;
+        c2.name = QStringLiteral("buyer_id");
+        c2.type = QStringLiteral("BIGINT");
+        c2.nullable = false;
+        def.columns = {c1, c2};
+        quesail::TableObject idx;
+        idx.kind = quesail::TableObjectKind::Index;
+        idx.name = QStringLiteral("idx_buyer_id");
+        idx.columns = {QStringLiteral("buyer_id")};
+        idx.expression = QStringLiteral("`buyer_id`");
+        def.objects = {idx};
+        const QString ddl = quesail::createTableSql(mysql, def);
+        const QStringList extraIdx = quesail::tableObjectCreates(mysql, {}, def);
+        QVERIFY(ddl.contains(QStringLiteral("CREATE TABLE")));
+        QVERIFY(ddl.contains(QStringLiteral("idx_buyer_id")) ||
+                std::any_of(extraIdx.cbegin(), extraIdx.cend(), [](const QString &s) {
+                    return s.contains(QStringLiteral("idx_buyer_id"));
+                }));
+    }
+
+    // Bug #12307: Modifying table charset on existing MySQL table produces ALTER TABLE (not CREATE TABLE)
+    {
+        quesail::ConnectionProfile mysql;
+        mysql.driver = quesail::DatabaseKind::MySQL;
+        quesail::TableDefinition before;
+        before.exists = true;
+        before.node.kind = QStringLiteral("table");
+        before.node.database = QStringLiteral("shop");
+        before.node.name = before.node.object = QStringLiteral("items");
+        before.charset = QStringLiteral("utf8");
+        before.collation = QStringLiteral("utf8_general_ci");
+        quesail::TableColumn col;
+        col.originalName = col.name = QStringLiteral("id");
+        col.type = QStringLiteral("INT");
+        col.nullable = false;
+        col.primaryKey = 1;
+        before.columns = {col};
+
+        quesail::TableDefinition after = before;
+        after.charset = QStringLiteral("utf8mb4");
+        after.collation = QStringLiteral("utf8mb4_unicode_ci");
+        const QStringList alters = quesail::tableChangeSql(mysql, before, after);
+        QVERIFY(!alters.isEmpty());
+        QVERIFY(std::any_of(alters.cbegin(), alters.cend(), [](const QString &stmt) {
+            return stmt.contains(QStringLiteral("ALTER TABLE"), Qt::CaseInsensitive) &&
+                   stmt.contains(QStringLiteral("utf8mb4"), Qt::CaseInsensitive);
+        }));
+        QVERIFY(std::none_of(alters.cbegin(), alters.cend(), [](const QString &stmt) {
+            return stmt.trimmed().startsWith(QStringLiteral("CREATE TABLE"), Qt::CaseInsensitive);
+        }));
+    }
+
+    // Bug #8597: DataPane active cell editor commits edit when switching to another cell
+    {
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("s1");
+        sqlite.name = QStringLiteral("Local");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        quesail::CatalogNode tbl;
+        tbl.kind = QStringLiteral("table");
+        tbl.database = QStringLiteral("main");
+        tbl.name = tbl.object = QStringLiteral("notes");
+        quesail::QueryService service;
+        DataPane pane(sqlite, tbl, service, [sqlite] { return sqlite; });
+        pane.resize(640, 320);
+        pane.show();
+
+        quesail::DataPageResult page;
+        quesail::TableColumn colId;
+        colId.name = QStringLiteral("id");
+        colId.type = QStringLiteral("INTEGER");
+        colId.nullable = false;
+        colId.primaryKey = 1;
+        quesail::TableColumn colBody;
+        colBody.name = QStringLiteral("body");
+        colBody.type = QStringLiteral("TEXT");
+        page.schema.exists = true;
+        page.schema.node = tbl;
+        page.schema.columns = {colId, colBody};
+        page.result.columns = {QStringLiteral("id"), QStringLiteral("body")};
+        page.result.rows = {{1, QStringLiteral("first")}, {2, QStringLiteral("second")}};
+        page.editable = true;
+
+        pane.acceptPage(page);
+        QTest::qWait(20);
+        QCOMPARE(pane.grid->verticalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        const QModelIndex firstIdx = pane.grid->model()->index(0, 1);
+        const QModelIndex secondIdx = pane.grid->model()->index(1, 1);
+        pane.grid->setCurrentIndex(firstIdx);
+        pane.grid->edit(firstIdx);
+        auto *activeLineEdit = pane.grid->viewport()->findChild<QLineEdit *>();
+        QVERIFY(activeLineEdit != nullptr);
+        activeLineEdit->setText(QStringLiteral("edited_first"));
+        // Switching cell directly without blurring first must commit, not lose the edit
+        pane.grid->setCurrentIndex(secondIdx);
+        pane.finishCellEditing();
+        QCOMPARE(pane.grid->model()->data(firstIdx, Qt::UserRole).toString(), QStringLiteral("edited_first"));
+
+        // Verify DataPane::applyInitialFilter updates filter request/controls cleanly
+        pane.applyInitialFilter(QStringLiteral("body"), quesail::DataFilter::Equal, QStringLiteral("second"));
+        QVERIFY(pane.hasActiveFilter());
+        QCOMPARE(pane.filterColumn->currentText(), QStringLiteral("body"));
+        QCOMPARE(pane.filterValue->text(), QStringLiteral("second"));
+    }
 }
 
 QTEST_MAIN(WorkbenchRegressionTest)

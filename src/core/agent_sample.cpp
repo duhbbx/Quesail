@@ -1,5 +1,6 @@
 #include "agent_sample.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/pii_masking.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
@@ -445,8 +446,9 @@ QJsonObject agentSelectProperties() {
     };
 }
 
-AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
-                                 const QJsonObject &args, const Cancellation &cancel, bool inSession) {
+AgentToolResult sampleAgentTableWithMasking(Database &db, const ConnectionProfile &profile,
+                                            const QJsonObject &args, const Cancellation &cancel,
+                                            bool inSession, const PiiMaskingConfig *masking) {
     const auto kind = profile.driver;
     const bool strict = agentUsesStrictServerSelect(kind) || kind == DatabaseKind::SQLite;
     const bool sqlite = kind == DatabaseKind::SQLite;
@@ -552,9 +554,14 @@ AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
     if (!result.error.isEmpty())
         return error("SAMPLE_FAILED", strict ? QStringLiteral("Table sampling failed. Check the exact names and SELECT privileges.")
                                              : result.error.left(600));
-    auto data = agentResultData(result);
+    auto data = agentResultData(result, masking);
     data.insert("sql", sql);
     data.insert("parameters", select.parameters);
     return {data, {}, {}};
+}
+
+AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
+                                 const QJsonObject &args, const Cancellation &cancel, bool inSession) {
+    return sampleAgentTableWithMasking(db, profile, args, cancel, inSession, nullptr);
 }
 }

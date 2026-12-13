@@ -16,6 +16,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/object_management.hpp"
+#include "quesail/pii_masking.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_plan.hpp"
@@ -36,6 +37,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -144,9 +146,63 @@ QJsonObject integerProperty(int maximum, int fallback) {
 QJsonObject toolDefinition(const QString &name, const QString &description,
                            const QJsonObject &properties, const QJsonArray &required) {
     return {{"name", name}, {"description", description},
-            {"annotations", QJsonObject{{"readOnlyHint", true}, {"openWorldHint", true}}},
+            {"annotations", QJsonObject{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}},
             {"inputSchema", QJsonObject{{"type", "object"}, {"properties", properties},
                                        {"required", required}, {"additionalProperties", false}}}};
+}
+
+PiiMaskingConfig loadAgentPiiMaskingConfig(const QString &workspace) {
+    const QFileInfo info(workspace);
+    const QDir dataDir = info.isDir() ? QDir(workspace) : info.dir();
+    const QString piiPath = dataDir.filePath(QStringLiteral("pii-masking.json"));
+    PiiMaskingConfig config;
+    if (!loadPiiMaskingConfig(piiPath, config)) {
+        config = defaultPiiMaskingConfig();
+        config.enabled = true;
+    }
+    return config;
+}
+
+void maskAgentResultJson(QJsonObject &data, const PiiMaskingConfig &masking) {
+    if (!masking.enabled)
+        return;
+    const QJsonArray columns = data.value(QStringLiteral("columns")).toArray();
+    const QJsonArray rows = data.value(QStringLiteral("rows")).toArray();
+    if (columns.isEmpty() || rows.isEmpty())
+        return;
+    QVector<bool> columnMasked(columns.size(), false);
+    QJsonArray maskedRows;
+    for (const auto &rowVal : rows) {
+        const QJsonArray row = rowVal.toArray();
+        QJsonArray maskedRow;
+        for (int c = 0; c < row.size(); ++c) {
+            const QJsonValue cell = row.at(c);
+            if (c < columns.size() && !cell.isNull() && !cell.isUndefined()) {
+                QVariant raw;
+                if (cell.isObject() && cell.toObject().contains(QStringLiteral("base64")))
+                    raw = QByteArray::fromBase64(cell.toObject().value(QStringLiteral("base64")).toString().toLatin1());
+                else
+                    raw = cell.toVariant();
+                bool cellMasked = false;
+                const QVariant masked = maskCellValue(columns.at(c).toString(), raw, masking, &cellMasked);
+                if (cellMasked) {
+                    columnMasked[c] = true;
+                    maskedRow.append(cellValue(masked));
+                    continue;
+                }
+            }
+            maskedRow.append(cell);
+        }
+        maskedRows.append(maskedRow);
+    }
+    data.insert(QStringLiteral("rows"), maskedRows);
+    QJsonArray maskedColumns;
+    for (int c = 0; c < columns.size(); ++c) {
+        if (columnMasked.at(c))
+            maskedColumns.append(columns.at(c).toString());
+    }
+    if (!maskedColumns.isEmpty())
+        data.insert(QStringLiteral("maskedColumns"), maskedColumns);
 }
 
 QString databaseError(const std::exception &error) {
@@ -848,16 +904,42 @@ QJsonObject agentMetadataObject(const MetadataObject &object, bool includeColumn
     return out;
 }
 
-QJsonObject agentResultData(const QueryResult &result) {
+AgentToolResult sampleAgentTableWithMasking(Database &db, const ConnectionProfile &profile,
+                                            const QJsonObject &args, const Cancellation &cancel,
+                                            bool inSession, const PiiMaskingConfig *masking);
+
+QJsonObject agentResultData(const QueryResult &result, const PiiMaskingConfig *masking) {
     QJsonArray rows;
+    const bool applyMasking = masking && masking->enabled;
+    QVector<bool> columnMasked(result.columns.size(), false);
     for (const auto &row : result.rows) {
         QJsonArray cells;
-        for (const auto &cell : row)
-            cells.append(cellValue(cell));
+        for (int c = 0; c < row.size(); ++c) {
+            const auto &cell = row.at(c);
+            if (applyMasking && c < result.columns.size()) {
+                bool cellMasked = false;
+                const QVariant masked = maskCellValue(result.columns.at(c), cell, *masking, &cellMasked);
+                if (cellMasked)
+                    columnMasked[c] = true;
+                cells.append(cellValue(masked));
+            } else {
+                cells.append(cellValue(cell));
+            }
+        }
         rows.append(cells);
     }
-    return {{"columns", QJsonArray::fromStringList(result.columns)},
-            {"rows", rows}, {"truncated", result.truncated}, {"cellTruncated", result.cellTruncated}};
+    QJsonObject out{{"columns", QJsonArray::fromStringList(result.columns)},
+                    {"rows", rows}, {"truncated", result.truncated}, {"cellTruncated", result.cellTruncated}};
+    if (applyMasking) {
+        QJsonArray maskedColumns;
+        for (int c = 0; c < result.columns.size(); ++c) {
+            if (columnMasked.at(c))
+                maskedColumns.append(result.columns.at(c));
+        }
+        if (!maskedColumns.isEmpty())
+            out.insert(QStringLiteral("maskedColumns"), maskedColumns);
+    }
+    return out;
 }
 
 AgentToolResult runAgentTool(const QString &workspace, const QString &name, const QJsonObject &args,
@@ -1360,6 +1442,10 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
             auto owned = pin ? nullptr : connectDatabase(profile);
             auto *db = pin ? session->handle.get() : owned.get();
             const auto limit = args.value("limit").toInt(50);
+            const std::optional<PiiMaskingConfig> masking =
+                preferences.maskSensitiveResults ? std::optional<PiiMaskingConfig>(loadAgentPiiMaskingConfig(workspace))
+                                                 : std::nullopt;
+            const PiiMaskingConfig *maskingPtr = masking ? &*masking : nullptr;
             const auto executeRead = [&](const QString &statement, bool transactionOpen) -> AgentToolResult {
                 if (profile.driver == DatabaseKind::SQLite) {
                     const auto result = db->executeAgentRead(statement, {limit, 128 * 1024, 4096}, deadline.token);
@@ -1367,11 +1453,14 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                         return failure("TIMEOUT", "The read-only query exceeded its time limit.");
                     if (!result.error.isEmpty())
                         return failure("QUERY_FAILED", result.error.left(600));
-                    return {agentResultData(result), {}, {}};
+                    return {agentResultData(result, maskingPtr), {}, {}};
                 }
-                if (agentUsesStrictServerSelect(profile.driver))
-                    return queryAgentServer(*db, profile, requestedSchema, statement, limit, deadline.token, transactionOpen);
-                return queryGenericSqlServer(*db, profile, requestedSchema, statement, limit, deadline.token, transactionOpen);
+                auto res = agentUsesStrictServerSelect(profile.driver)
+                    ? queryAgentServer(*db, profile, requestedSchema, statement, limit, deadline.token, transactionOpen)
+                    : queryGenericSqlServer(*db, profile, requestedSchema, statement, limit, deadline.token, transactionOpen);
+                if (res && maskingPtr)
+                    maskAgentResultJson(res.data, *maskingPtr);
+                return res;
             };
             if (statements.size() == 1)
                 return executeRead(statements.front(), pin);
@@ -1566,8 +1655,13 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                 out.insert("warning", depResult.warning.left(512));
             return {out, {}, {}};
         }
-        if (sample)
-            return sampleAgentTable(*db, profile, args, deadline.token, pin);
+        if (sample) {
+            const std::optional<PiiMaskingConfig> masking =
+                preferences.maskSensitiveResults ? std::optional<PiiMaskingConfig>(loadAgentPiiMaskingConfig(workspace))
+                                                 : std::nullopt;
+            return sampleAgentTableWithMasking(*db, profile, args, deadline.token, pin,
+                                               masking ? &*masking : nullptr);
+        }
         const auto schema = args.value("schema").toString();
         const auto filter = args.value("filter").toString();
         const auto kind = tableObjects ? QString{} : args.value("kind").toString();

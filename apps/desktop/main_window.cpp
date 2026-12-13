@@ -1467,6 +1467,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
+    pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
     if (kind == quesail::WorkspaceTabKind::Query) {
         pane->editor->setProperty("aiSelectionAction", true);
         connect(pane->editor, &SqlEditor::aiSelectionRequested, this, [this] {
@@ -1836,6 +1837,22 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
         tableTaskDialog(pane->profileId, pane->tableNode(), task);
     });
+    connect(pane, &DataPane::foreignKeyJumpRequested, this,
+            [this, pane](const quesail::FkJumpTarget &target, const QVariant &value) {
+                const auto prof = connectionController_->authenticatedProfile(pane->profileId);
+                if (!prof)
+                    return;
+                quesail::CatalogNode dest = pane->tableNode();
+                dest.kind = QStringLiteral("table");
+                dest.schema = target.targetSchema.isEmpty() ? pane->tableNode().schema : target.targetSchema;
+                dest.name = target.targetTable;
+                dest.object = target.targetTable;
+                dest.key = target.targetTable;
+                auto *targetPane = createDataPane(*prof, dest);
+                targetPane->applyInitialFilter(target.targetColumn, quesail::DataFilter::Equal, value);
+                if (!service_.operationBusy())
+                    targetPane->requestRefresh();
+            });
     connect(pane, &DataPane::tabTitleChanged, this, [this, pane](const QString &title) {
         if (const auto index = tabs_->indexOf(pane); index >= 0)
             tabs_->setTabText(index, title);
@@ -2581,6 +2598,9 @@ void MainWindow::openKeymapDialog() {
         return;
     keymapProfile_ = dialog.profile();
     preferences_.keymapPreset = quesail::keymapPresetKey(keymapProfile_.preset);
+    const bool emacsEnabled = keymapProfile_.preset == quesail::KeymapPreset::Emacs;
+    for (auto *editor : findChildren<SqlEditor *>())
+        editor->setEmacsKeybindingsEnabled(emacsEnabled);
     try {
         saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
     } catch (const std::exception &e) {
@@ -3402,6 +3422,7 @@ void MainWindow::applyEditorSettings() {
     for (auto *editor : findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
+        editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
         editor->applyPreferences(
             preferences_.editorFontSize, preferences_.editorIndentWidth,
             preferences_.editorWordWrap, preferences_.editorCompletion,

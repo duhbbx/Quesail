@@ -122,6 +122,8 @@ public:
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
+    void setEmacsKeybindingsEnabled(bool enabled);
+    bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
@@ -195,6 +197,8 @@ private:
     quesail::MetadataSnapshotPtr compilerMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
+    bool emacsKeybindings_ = false;
+    bool handleEmacsKey(QKeyEvent*);
     bool handCursorActive_ = false;
     QString lastInsertPairHint_;
     std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;

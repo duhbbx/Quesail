@@ -4,6 +4,7 @@
 #include "result_model.hpp"
 #include "workspace_pane.hpp"
 #include "quesail/data_edit.hpp"
+#include "quesail/fk_navigation.hpp"
 #include "quesail/table_actions.hpp"
 #include <QAbstractTableModel>
 #include <functional>
@@ -96,6 +97,7 @@ private:
 
 class DataPane final : public WorkspacePane {
     Q_OBJECT
+    friend class WorkbenchRegressionTest;
 public:
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
     DataPane(const quesail::ConnectionProfile &, const quesail::CatalogNode &,
@@ -123,6 +125,7 @@ public:
     void setDefaultPkSortDescending(bool descending);
     void setShowColumnComments(bool show);
     bool hasActiveFilter() const;
+    void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
     void exportData();
@@ -139,6 +142,7 @@ signals:
     void cqlTableEditRequested(const quesail::CatalogNode&, quesail::CqlTableAction);
     void tablePropertiesRequested();
     void tableTaskRequested(quesail::TableAction);
+    void foreignKeyJumpRequested(const quesail::FkJumpTarget &target, const QVariant &value);
 
 private:
     enum class Operation { Idle, Load, Commit };
@@ -161,6 +165,7 @@ private:
     QToolButton* cqlTableStructure_ = nullptr;
     QVector<QAction*> writeTools_;
     std::optional<quesail::ConnectionProfile> autoRefreshProfile_;
+    std::optional<quesail::DataFilterTerm> pendingInitialFilter_;
 
     DataGridModel *model;
     quesail::ui::ObjectGrid *grid;

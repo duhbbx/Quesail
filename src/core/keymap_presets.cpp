@@ -15,21 +15,22 @@ struct PresetActionSpec {
     const char *seqDataGrip;
     const char *seqVSCode;
     const char *seqNavicat;
+    const char *seqEmacs;
 };
 
 constexpr PresetActionSpec kCoreActions[] = {
-    {"runQuery", "运行查询", "查询执行", "Ctrl+Return", "Ctrl+Return", "Ctrl+Shift+E", "Ctrl+R"},
-    {"runStatement", "运行当前语句", "查询执行", "Ctrl+Shift+Return", "F9", "F5", "Ctrl+Shift+R"},
-    {"stopQuery", "停止查询", "查询执行", "Ctrl+.", "Ctrl+F2", "Shift+F5", "Ctrl+."},
-    {"formatSql", "格式化 SQL", "SQL 编辑", "Ctrl+Shift+F", "Ctrl+Alt+L", "Shift+Alt+F", "Ctrl+Shift+F"},
-    {"explainSql", "执行计划", "查询分析", "Ctrl+E", "Ctrl+Shift+E", "Ctrl+Alt+E", "Ctrl+E"},
-    {"findSql", "查找", "SQL 编辑", "Ctrl+F", "Ctrl+F", "Ctrl+F", "Ctrl+F"},
-    {"replaceSql", "替换", "SQL 编辑", "Ctrl+H", "Ctrl+R", "Ctrl+H", "Ctrl+H"},
-    {"foldBlock", "折叠代码块", "代码折叠", "Ctrl+[", "Ctrl+-", "Ctrl+Shift+[", "Ctrl+["},
-    {"unfoldAll", "展开全部折叠", "代码折叠", "Ctrl+Shift+]", "Ctrl+Shift+=", "Ctrl+Shift+]", "Ctrl+Shift+]"},
-    {"newQuery", "新建查询", "工作区", "Ctrl+N", "Ctrl+N", "Ctrl+N", "Ctrl+N"},
-    {"saveFile", "保存脚本", "工作区", "Ctrl+S", "Ctrl+S", "Ctrl+S", "Ctrl+S"},
-    {"toggleAi", "切换 AI 助手", "AI 与工具", "Ctrl+Shift+A", "Alt+Shift+A", "Ctrl+I", "Ctrl+Shift+I"},
+    {"runQuery", "运行查询", "查询执行", "Ctrl+Return", "Ctrl+Return", "Ctrl+Shift+E", "Ctrl+R", "Ctrl+Return"},
+    {"runStatement", "运行当前语句", "查询执行", "Ctrl+Shift+Return", "F9", "F5", "Ctrl+Shift+R", "Ctrl+Shift+Return"},
+    {"stopQuery", "停止查询", "查询执行", "Ctrl+.", "Ctrl+F2", "Shift+F5", "Ctrl+.", "Ctrl+G"},
+    {"formatSql", "格式化 SQL", "SQL 编辑", "Ctrl+Shift+F", "Ctrl+Alt+L", "Shift+Alt+F", "Ctrl+Shift+F", "Alt+Q"},
+    {"explainSql", "执行计划", "查询分析", "Ctrl+E", "Ctrl+Shift+E", "Ctrl+Alt+E", "Ctrl+E", "Ctrl+Alt+E"},
+    {"findSql", "查找", "SQL 编辑", "Ctrl+F", "Ctrl+F", "Ctrl+F", "Ctrl+F", "Ctrl+Shift+F"},
+    {"replaceSql", "替换", "SQL 编辑", "Ctrl+H", "Ctrl+R", "Ctrl+H", "Ctrl+H", "Ctrl+Alt+R"},
+    {"foldBlock", "折叠代码块", "代码折叠", "Ctrl+[", "Ctrl+-", "Ctrl+Shift+[", "Ctrl+[", "Ctrl+["},
+    {"unfoldAll", "展开全部折叠", "代码折叠", "Ctrl+Shift+]", "Ctrl+Shift+=", "Ctrl+Shift+]", "Ctrl+Shift+]", "Ctrl+Shift+]"},
+    {"newQuery", "新建查询", "工作区", "Ctrl+N", "Ctrl+N", "Ctrl+N", "Ctrl+N", "Ctrl+Shift+N"},
+    {"saveFile", "保存脚本", "工作区", "Ctrl+S", "Ctrl+S", "Ctrl+S", "Ctrl+S", "Ctrl+S"},
+    {"toggleAi", "切换 AI 助手", "AI 与工具", "Ctrl+Shift+A", "Alt+Shift+A", "Ctrl+I", "Ctrl+Shift+I", "Ctrl+Shift+A"},
 };
 
 QString canonicalKeyToken(const QString &rawKey) {
@@ -146,6 +147,7 @@ QString keymapPresetKey(KeymapPreset preset) {
     case KeymapPreset::DataGrip: return QStringLiteral("datagrip");
     case KeymapPreset::VSCode: return QStringLiteral("vscode");
     case KeymapPreset::Navicat: return QStringLiteral("navicat");
+    case KeymapPreset::Emacs: return QStringLiteral("emacs");
     case KeymapPreset::Custom: return QStringLiteral("custom");
     }
     return QStringLiteral("default");
@@ -159,6 +161,8 @@ KeymapPreset keymapPresetFromKey(const QString &key) {
         return KeymapPreset::VSCode;
     if (lower == QLatin1String("navicat"))
         return KeymapPreset::Navicat;
+    if (lower == QLatin1String("emacs"))
+        return KeymapPreset::Emacs;
     if (lower == QLatin1String("custom"))
         return KeymapPreset::Custom;
     return KeymapPreset::Default;
@@ -170,6 +174,7 @@ QString keymapPresetLabel(KeymapPreset preset) {
     case KeymapPreset::DataGrip: return QStringLiteral("DataGrip");
     case KeymapPreset::VSCode: return QStringLiteral("VS Code");
     case KeymapPreset::Navicat: return QStringLiteral("Navicat");
+    case KeymapPreset::Emacs: return QStringLiteral("Emacs");
     case KeymapPreset::Custom: return QStringLiteral("自定义");
     }
     return QStringLiteral("Quesail 默认");
@@ -191,6 +196,7 @@ KeymapProfile builtinKeymapProfile(KeymapPreset preset) {
         case KeymapPreset::DataGrip: seq = spec.seqDataGrip; break;
         case KeymapPreset::VSCode: seq = spec.seqVSCode; break;
         case KeymapPreset::Navicat: seq = spec.seqNavicat; break;
+        case KeymapPreset::Emacs: seq = spec.seqEmacs; break;
         case KeymapPreset::Default:
         case KeymapPreset::Custom:
             seq = spec.seqDefault;
