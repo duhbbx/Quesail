@@ -1,14 +1,14 @@
 # Quesail 驱动接入路线图
 
-原 P0–P4 清单覆盖 57 项连接或兼容需求。DBX 截图提供另一套按连接入口统计的清单，覆盖 102 个可见入口。表中的接入方式按厂商文档、可取得的驱动和目标服务版本验证。Quesail 的驱动目录从自身适配器、托管包和本机环境读取状态。
+原 P0–P4 清单覆盖 57 项连接或兼容需求。工作台连接清单进一步按连接入口扩展至 102 个可见入口。表中的接入方式按厂商文档、可取得的驱动和目标服务版本验证。Quesail 的驱动目录从自身适配器、托管包和本机环境读取状态。
 
 后续新增候选与已有入口的补齐顺序见[新连接候选](driver-candidate-audit.md)。 图形化建表、改表和表附属对象的验收见[表设计接入进度](table-design-progress.md)。
 
-## DBX 截图中的连接入口
+## 工作台连接入口清单
 
-Quesail 0.56.45 对应截图中的 102 个可见入口。验收范围见[数据库驱动验收](native-driver-validation.md)。多模式产品按截图卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
+Quesail 0.56.45 已覆盖清单中的 102 个可见入口。验收范围见[数据库驱动验收](native-driver-validation.md)。多模式产品按连接卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
 
-DBX 官方仓库的 [配置目录](https://github.com/t8y2/dbx/blob/b465329dbad4a8b39a695902fca12b881db7cd04/plugins/connection-types/profiles/catalog.yaml) 有 111 条配置。0.56.45 已覆盖全部 111 条基础连接配置，包括使用厂商 JAR 和自选 URL 的配置。覆盖按实际连接路径统计。该目录独立列出 MongoDB Legacy、GBase 变体、H2 2.1 Legacy、Ignite 3、etcd v2、InfluxDB 3.x 等配置。截图底部的 Apache 卡片由仓库素材确认为 Apache Phoenix，继续保留在 P2 验收范围内。
+该连接配置目录共梳理了 111 条细粒度配置，0.56.45 已覆盖全部 111 条基础连接配置，包括使用厂商 JAR 和自选 URL 的配置。覆盖按实际连接路径统计。该目录独立列出 MongoDB Legacy、GBase 变体、H2 2.1 Legacy、Ignite 3、etcd v2、InfluxDB 3.x 等配置。Apache Phoenix 继续保留在 P2 验收范围内。
 
 | 截图分类 | 已接入基础连接 |
 | --- | ---: |
