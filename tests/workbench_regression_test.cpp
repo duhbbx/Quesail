@@ -2,6 +2,8 @@
 #include "connection_controller.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
+#include "import_wizard_dialog.hpp"
+#include "quick_jump_dialog.hpp"
 #include "result_model.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/catalog.hpp"
@@ -14,6 +16,7 @@
 #include "quesail/navigation_display.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/source_design.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql_editor_helpers.hpp"
@@ -61,6 +64,7 @@ private slots:
     void testSprintEGridCommentsDdlGuardAndMinimalQuoting();
     void testSprintFTransferMappingTriggersAndOutline();
     void testSprintGKerberosMysqlWslAndTeamSyncRemote();
+    void testSprintHImportPreviewCompileErrorsAndFuzzyJump();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -978,6 +982,137 @@ void WorkbenchRegressionTest::testSprintGKerberosMysqlWslAndTeamSyncRemote() {
     QString secretViolation;
     QVERIFY(!quesail::verifyBundleContainsNoSecrets(
         QByteArrayLiteral("{\"connections\":[{\"name\":\"prod\",\"password\":\"leak\"}]}"), &secretViolation));
+}
+
+void WorkbenchRegressionTest::testSprintHImportPreviewCompileErrorsAndFuzzyJump() {
+    // 1. Import Wizard SQL preview generation (#14430)
+    {
+        const QStringList cols{QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("note")};
+        const QList<QStringList> rows{
+            {QStringLiteral("1"), QStringLiteral("O'Reilly"), QString()},
+            {QStringLiteral("2"), QStringLiteral("Alice"), QStringLiteral("row\\2")},
+            {QStringLiteral("3"), QStringLiteral("Bob"), QStringLiteral("skip")},
+        };
+        const QString mysqlSql = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::MySQL, QStringLiteral("app_db"), QStringLiteral("users"),
+            cols, rows, true, true, 2);
+        QVERIFY(mysqlSql.contains(QStringLiteral("BEGIN;")));
+        QVERIFY(mysqlSql.contains(QStringLiteral("COMMIT;")));
+        QVERIFY(mysqlSql.contains(QStringLiteral("INSERT INTO `app_db`.`users` (`id`, `name`, `note`) VALUES ('1', 'O''Reilly', NULL);")));
+        QVERIFY(mysqlSql.contains(QStringLiteral("-- ")));
+        QVERIFY(!mysqlSql.contains(QStringLiteral("'Bob'")));
+
+        const QString pgNoTx = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("public"), QStringLiteral("users"),
+            cols, rows, false, false, 1);
+        QVERIFY(!pgNoTx.contains(QStringLiteral("BEGIN;")));
+        QVERIFY(pgNoTx.contains(QStringLiteral("INSERT INTO \"public\".\"users\" (\"id\", \"name\", \"note\") VALUES ('1', 'O''Reilly', '');")));
+
+        const QString mssqlSql = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::SQLServer, QStringLiteral("dbo"), QStringLiteral("users"),
+            cols, rows.mid(0, 1), true, true, 20);
+        QVERIFY(mssqlSql.contains(QStringLiteral("BEGIN TRANSACTION;")));
+        QVERIFY(mssqlSql.contains(QStringLiteral("INSERT INTO [dbo].[users]")));
+    }
+
+    // 2. Oracle / Dameng / OceanBase Oracle compile error diagnostics (#14773)
+    {
+        QVERIFY(quesail::supportsOracleCompileErrors(quesail::DatabaseKind::Oracle));
+        QVERIFY(quesail::supportsOracleCompileErrors(quesail::DatabaseKind::OceanBaseOracle));
+        QVERIFY(quesail::supportsOracleCompileErrors(quesail::DatabaseKind::Dameng));
+        QVERIFY(!quesail::supportsOracleCompileErrors(quesail::DatabaseKind::MySQL));
+        QVERIFY(!quesail::supportsOracleCompileErrors(quesail::DatabaseKind::PostgreSQL));
+
+        QCOMPARE(quesail::oracleErrorObjectType(quesail::SourceObjectKind::Procedure),
+                 QStringLiteral("PROCEDURE"));
+        QCOMPARE(quesail::oracleErrorObjectType(quesail::SourceObjectKind::PackageBody),
+                 QStringLiteral("PACKAGE BODY"));
+        QCOMPARE(quesail::oracleErrorObjectType(quesail::SourceObjectKind::Trigger),
+                 QStringLiteral("TRIGGER"));
+
+        quesail::SourceCompileError err1;
+        err1.objectName = QStringLiteral("P_ORDER_SYNC");
+        err1.objectType = QStringLiteral("PROCEDURE");
+        err1.line = 12;
+        err1.position = 5;
+        err1.attribute = QStringLiteral("ERROR");
+        err1.text = QStringLiteral("PLS-00201: identifier 'X' must be declared");
+        const QString formatted = quesail::formatCompileErrors({err1});
+        QVERIFY(formatted.contains(QStringLiteral("12")));
+        QVERIFY(formatted.contains(QStringLiteral("5")));
+        QVERIFY(formatted.contains(QStringLiteral("PLS-00201")));
+    }
+
+    // 3. Acronym & subsequence fuzzy object matching (#14223)
+    {
+        const auto exact = quesail::fuzzyMatchObjectName(QStringLiteral("user_orders"), QStringLiteral("user_orders"));
+        const auto prefix = quesail::fuzzyMatchObjectName(QStringLiteral("user_"), QStringLiteral("user_orders"));
+        const auto acronym = quesail::fuzzyMatchObjectName(QStringLiteral("uo"), QStringLiteral("user_orders"));
+        const auto camelAcronym = quesail::fuzzyMatchObjectName(QStringLiteral("uo"), QStringLiteral("UserOrders"));
+        const auto subseq = quesail::fuzzyMatchObjectName(QStringLiteral("uord"), QStringLiteral("user_orders"));
+        const auto miss = quesail::fuzzyMatchObjectName(QStringLiteral("zzz"), QStringLiteral("user_orders"));
+
+        QVERIFY(exact.matched);
+        QVERIFY(prefix.matched);
+        QVERIFY(acronym.matched);
+        QVERIFY(camelAcronym.matched);
+        QVERIFY(subseq.matched);
+        QVERIFY(!miss.matched);
+
+        QVERIFY(exact.score > prefix.score);
+        QVERIFY(prefix.score > acronym.score);
+        QVERIFY(acronym.score > subseq.score);
+        QVERIFY(!acronym.ranges.isEmpty());
+        for (const QPoint &range : acronym.ranges) {
+            QVERIFY(range.x() >= 0);
+            QVERIFY(range.y() > 0);
+            QVERIFY(range.x() + range.y() <= QStringLiteral("user_orders").size());
+        }
+    }
+
+    // 4. Global Quick Jump Dialog scoping, fuzzy ranking, and selection (#13181, #14340)
+    {
+        QList<quesail::QuickJumpEntry> entries;
+        entries.push_back({quesail::QuickJumpKind::Tab, QStringLiteral("t1"),
+                           QStringLiteral("orders.sql"), QStringLiteral("prod · pg"),
+                           QStringLiteral("c1"), QStringLiteral("public"), QString(), 0});
+        entries.push_back({quesail::QuickJumpKind::Connection, QStringLiteral("c1"),
+                           QStringLiteral("prod-pg"), QStringLiteral("PostgreSQL"),
+                           QStringLiteral("c1"), QString(), QString(), -1});
+        entries.push_back({quesail::QuickJumpKind::Table, QStringLiteral("o1"),
+                           QStringLiteral("user_orders"), QStringLiteral("prod-pg · public"),
+                           QStringLiteral("c1"), QStringLiteral("public"), QStringLiteral("user_orders"), -1});
+        entries.push_back({quesail::QuickJumpKind::View, QStringLiteral("o2"),
+                           QStringLiteral("v_user_order_summary"), QStringLiteral("prod-pg · public"),
+                           QStringLiteral("c1"), QStringLiteral("public"), QStringLiteral("v_user_order_summary"), -1});
+        entries.push_back({quesail::QuickJumpKind::Routine, QStringLiteral("o3"),
+                           QStringLiteral("sp_update_orders"), QStringLiteral("prod-pg · public"),
+                           QStringLiteral("c1"), QStringLiteral("public"), QStringLiteral("sp_update_orders"), -1});
+
+        quesail::QuickJumpDialog dialog(entries);
+        QCOMPARE(dialog.visibleMatchCount(), 5);
+
+        dialog.setQueryForTest(QStringLiteral("uo"));
+        QVERIFY(dialog.visibleMatchCount() >= 2);
+        const auto best = dialog.selectedEntry();
+        QVERIFY(best.has_value());
+        QCOMPARE(best->objectName, QStringLiteral("user_orders"));
+
+        dialog.setKindEnabled(quesail::QuickJumpKind::Table, false);
+        QVERIFY(!dialog.isKindEnabled(quesail::QuickJumpKind::Table));
+        const auto afterFilter = dialog.selectedEntry();
+        QVERIFY(!afterFilter.has_value() || afterFilter->kind != quesail::QuickJumpKind::Table);
+
+        dialog.setKindEnabled(quesail::QuickJumpKind::Table, true);
+        dialog.setQueryForTest(QStringLiteral("sp_update"));
+        QCOMPARE(dialog.visibleMatchCount(), 1);
+        QVERIFY(dialog.selectedEntry().has_value());
+        QCOMPARE(dialog.selectedEntry()->kind, quesail::QuickJumpKind::Routine);
+    }
+
+    // 5. Canonical Dameng VARCHAR helper remains available without duplicate symbols
+    QCOMPARE(quesail::normalizeDamengCharacterType(QStringLiteral("VARCHAR(60)"), QStringLiteral("C"), 20, 60),
+             QStringLiteral("VARCHAR(20 CHAR)"));
 }
 
 QTEST_MAIN(WorkbenchRegressionTest)
