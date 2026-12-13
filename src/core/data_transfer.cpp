@@ -1411,21 +1411,23 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 if (!sameDialect) {
                     obj.tablespace.clear();
                     if (!obj.constraint) {
-                        const auto keys = parseIndexKeysToIr(obj, source.driver);
-                        obj.migrationIssue = unsupportedIndexMigration(obj, keys, dstDef.columns);
-                        if (keys && obj.migrationIssue.isEmpty()) {
-                            obj.expression = renderIndexKeysFromIr(*keys, target.driver);
+                        const auto decision = evaluateIndexMigration(obj, source.driver, target.driver, dstDef.columns);
+                        obj.migrationIssue = decision.reason;
+                        if (decision.disposition == ConversionDisposition::Equivalent) {
+                            obj.expression = renderIndexKeysFromIr(decision.ir.keyColumns, target.driver);
                             obj.columns.clear();
-                            for (const auto &key : *keys)
+                            for (const auto &key : decision.ir.keyColumns)
                                 obj.columns.append(key.column);
-                            obj.method.clear();
+                            if (decision.ir.storageKind == IndexStorageType::BTree && !decision.ir.clustered)
+                                obj.method.clear();
                         } else {
-                            plan.warnings << QStringLiteral("表 %1 的索引 %2 需人工转换：%3")
-                                                 .arg(srcDef.node.object, obj.name, obj.migrationIssue);
+                            plan.warnings << QStringLiteral("表 %1 的索引 %2（%3）：%4")
+                                                 .arg(srcDef.node.object, obj.name,
+                                                      conversionDispositionLabel(decision.disposition), decision.reason);
                         }
                     }
                 }
-                if (obj.expression.trimmed().isEmpty() && !obj.columns.isEmpty())
+                if (obj.migrationIssue.isEmpty() && obj.expression.trimmed().isEmpty() && !obj.columns.isEmpty())
                     obj.expression = formatIdentifierList(obj.columns, target.driver);
             }
             if (obj.kind == TableObjectKind::ForeignKey) {

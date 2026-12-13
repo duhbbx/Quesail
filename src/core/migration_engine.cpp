@@ -619,8 +619,10 @@ void escalateStatus(DdlConversionStatus &status, DdlConversionStatus next) {
         switch (s) {
         case DdlConversionStatus::AutoSuccess: return 0;
         case DdlConversionStatus::Warning: return 1;
-        case DdlConversionStatus::ManualRequired: return 2;
-        case DdlConversionStatus::ManuallyEdited: return 3;
+        case DdlConversionStatus::Degradable: return 2;
+        case DdlConversionStatus::Skippable: return 3;
+        case DdlConversionStatus::ManualRequired: return 4;
+        case DdlConversionStatus::ManuallyEdited: return 5;
         }
         return 0;
     };
@@ -1232,9 +1234,44 @@ QString rewriteObjectNameInDdl(const QString &ddl, MigrationObjectKind kind, con
     return out;
 }
 
-QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind) {
+QStringList renderPlannedTableObjects(const ConnectionProfile &target, TableDefinition def) {
+    def.objects.erase(std::remove_if(def.objects.begin(), def.objects.end(),
+        [](const auto &item) { return !item.migrationIssue.isEmpty(); }), def.objects.end());
+    return tableObjectCreates(target, {}, def);
+}
+
+bool hasExecutableSqlTokens(const QString &ddl, DatabaseKind targetKind) {
     const QString trimmed = ddl.trimmed();
     if (trimmed.isEmpty())
+        return false;
+    try {
+        const auto bytes = trimmed.toUtf8();
+        const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, scriptDialect(targetKind));
+        for (const auto &tok : lexed.tokens) {
+            if (tok.kind == sql::TokenKind::Comment)
+                continue;
+            if (tok.kind == sql::TokenKind::Symbol && tok.end > tok.begin) {
+                const QByteArray sym = bytes.mid(static_cast<int>(tok.begin), static_cast<int>(tok.end - tok.begin));
+                if (sym.trimmed() == ";")
+                    continue;
+            }
+            return true;
+        }
+        return false;
+    } catch (const std::exception &) {
+        const QStringList lines = trimmed.split(QLatin1Char('\n'));
+        for (const QString &rawLine : lines) {
+            const QString line = rawLine.trimmed();
+            if (!line.isEmpty() && !line.startsWith(QLatin1String("--")))
+                return true;
+        }
+        return false;
+    }
+}
+
+QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind) {
+    const QString trimmed = ddl.trimmed();
+    if (trimmed.isEmpty() || !hasExecutableSqlTokens(trimmed, targetKind))
         return {};
     if (kind == MigrationObjectKind::Function || kind == MigrationObjectKind::Procedure ||
         kind == MigrationObjectKind::Trigger || kind == MigrationObjectKind::Package) {
@@ -1243,21 +1280,18 @@ QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind ki
     try {
         const sql::Dialect dialect = scriptDialect(targetKind);
         const auto spans = sql::splitStatements(trimmed.toStdString(), dialect);
-        if (!spans.empty()) {
-            QStringList stmts;
-            const std::string utf8 = trimmed.toStdString();
-            for (const auto &sp : spans) {
-                const auto sv = sql::statementSource(utf8, sp, dialect);
-                QString s = QString::fromUtf8(sv.data(), static_cast<int>(sv.size())).trimmed();
-                if (s.endsWith(QLatin1Char(';')) && !sp.compound && targetKind != K::SQLServer)
-                    s.chop(1);
-                s = s.trimmed();
-                if (!s.isEmpty())
-                    stmts.append(std::move(s));
-            }
-            if (!stmts.isEmpty())
-                return stmts;
+        QStringList stmts;
+        const std::string utf8 = trimmed.toStdString();
+        for (const auto &sp : spans) {
+            const auto sv = sql::statementSource(utf8, sp, dialect);
+            QString s = QString::fromUtf8(sv.data(), static_cast<int>(sv.size())).trimmed();
+            if (s.endsWith(QLatin1Char(';')) && !sp.compound && targetKind != K::SQLServer)
+                s.chop(1);
+            s = s.trimmed();
+            if (!s.isEmpty() && hasExecutableSqlTokens(s, targetKind))
+                stmts.append(std::move(s));
         }
+        return stmts;
     } catch (const std::exception &) {
     }
     return {trimmed};
@@ -1396,6 +1430,60 @@ QString fallbackSplitObjectSql(const ConnectionProfile &target, const TableDefin
         return sql;
     }
     return {};
+}
+
+QString renderSourceIndexFallbackSql(const ConnectionProfile &source, const TableDefinition &def, const TableObject &obj) {
+    if (obj.kind != TableObjectKind::Index || obj.constraint)
+        return {};
+    if (!obj.sql.trimmed().isEmpty())
+        return obj.sql.trimmed();
+    const QString idxName = quoteIdentifier(obj.name.trimmed(), source.driver);
+    const QString qualTable = tableQualifiedName(source, def.node);
+    if (idxName.isEmpty() || qualTable.isEmpty())
+        return {};
+
+    const QString upperMethod = obj.method.trimmed().toUpper();
+    if (upperMethod.contains(QLatin1String("COLUMNSTORE"))) {
+        if (upperMethod.contains(QLatin1String("NONCLUSTERED"))) {
+            const QStringList cols = !obj.columns.isEmpty() ? obj.columns : obj.referenceColumns;
+            const QString colExpr = !obj.expression.trimmed().isEmpty()
+                                        ? obj.expression.trimmed()
+                                        : formatIdentifierList(cols, source.driver);
+            return colExpr.isEmpty()
+                       ? QStringLiteral("CREATE NONCLUSTERED COLUMNSTORE INDEX %1 ON %2").arg(idxName, qualTable)
+                       : QStringLiteral("CREATE NONCLUSTERED COLUMNSTORE INDEX %1 ON %2 (%3)")
+                             .arg(idxName, qualTable, colExpr);
+        }
+        return QStringLiteral("CREATE CLUSTERED COLUMNSTORE INDEX %1 ON %2").arg(idxName, qualTable);
+    }
+
+    const QString keyExpr = !obj.expression.trimmed().isEmpty()
+                                ? obj.expression.trimmed()
+                                : formatIdentifierList(obj.columns, source.driver);
+    if (keyExpr.isEmpty())
+        return {};
+
+    QString clusterClause;
+    if (source.driver == K::SQLServer) {
+        if (upperMethod == QLatin1String("CLUSTERED"))
+            clusterClause = QStringLiteral("CLUSTERED ");
+        else if (upperMethod == QLatin1String("NONCLUSTERED"))
+            clusterClause = QStringLiteral("NONCLUSTERED ");
+    }
+
+    QString sql = QStringLiteral("CREATE %1%2INDEX %3 ON %4 (%5)")
+                      .arg(obj.unique ? QStringLiteral("UNIQUE ") : QString{},
+                           clusterClause,
+                           idxName,
+                           qualTable,
+                           keyExpr);
+    if (!obj.referenceColumns.isEmpty()) {
+        sql += QStringLiteral(" INCLUDE (%1)").arg(formatIdentifierList(obj.referenceColumns, source.driver));
+    }
+    if (!obj.predicate.trimmed().isEmpty()) {
+        sql += QStringLiteral(" WHERE %1").arg(obj.predicate.trimmed());
+    }
+    return sql;
 }
 
 void executeBoundOrLiteral(Database &dstDb, const QString &boundSql, const QVector<QVariant> &args,
@@ -2231,6 +2319,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         res.targetName = effectiveTargetName;
         res.kind = obj.kind;
         res.stageOrder = migrationStageOrder(obj.kind);
+        res.semanticAudit = obj.semanticAudit;
+        if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView)
+            res.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
         res.status = QStringLiteral("pending");
         res.sourceRows = obj.rowCount;
         res.sourceDdl = obj.sourceDdl;
@@ -2276,6 +2367,13 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     sRes.kind = sub.kind;
                     sRes.stageOrder = static_cast<int>(MigrationStage::ForeignKeysAndIndexes);
                     sRes.status = QStringLiteral("pending");
+                    sRes.semanticAudit = sub.semanticAudit;
+                    sRes.disposition = sub.disposition;
+                    sRes.storageTypeLabel = sub.storageTypeLabel;
+                    sRes.incompatibilityCategory = sub.incompatibilityCategory;
+                    sRes.incompatibilityReason = sub.incompatibilityReason;
+                    sRes.migrationImpact = sub.migrationImpact;
+                    sRes.migrationRecommendation = sub.migrationRecommendation;
                     sRes.sourceDdl = sub.sourceDdl;
                     sRes.targetDdl = sub.activeTargetDdl();
                     subResults.push_back(std::move(sRes));
@@ -2566,7 +2664,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 const MigrationObjectPlan &obj = plan.objects[slotConfigs[slot].planIndex];
                 if (source.driver != target.driver &&
-                    obj.conversionStatus == DdlConversionStatus::ManualRequired && !obj.manuallyEdited)
+                    (obj.conversionStatus == DdlConversionStatus::ManualRequired ||
+                     obj.conversionStatus == DdlConversionStatus::Skippable ||
+                     obj.conversionStatus == DdlConversionStatus::Degradable) &&
+                    !obj.manuallyEdited)
                     continue;
                 const QString &effectiveTargetName = slotEffectiveTargetNames[slot];
                 if (safeTargetExists(obj.kind, effectiveTargetName)) {
@@ -2628,6 +2729,45 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     objRes.status = QStringLiteral("running");
                     emitObjectStatusLocked(objRes, QStringLiteral("[%1] 正在创建 %2 %3")
                                                        .arg(migrationStageShortLabel(stage), migrationObjectKindLabel(obj.kind), obj.name));
+                }
+
+                if ((obj.conversionStatus == DdlConversionStatus::Skippable ||
+                     obj.conversionStatus == DdlConversionStatus::Degradable) &&
+                    !obj.manuallyEdited) {
+                    const QString category = obj.incompatibilityCategory.trimmed().isEmpty()
+                                                 ? QStringLiteral("物理存储能力不兼容")
+                                                 : obj.incompatibilityCategory.trimmed();
+                    const QString typeText = obj.storageTypeLabel.trimmed().isEmpty()
+                                                 ? migrationObjectKindLabel(obj.kind)
+                                                 : obj.storageTypeLabel.trimmed();
+                    const QString reasonText = obj.incompatibilityReason.trimmed().isEmpty()
+                                                   ? (obj.conversionNotes.isEmpty()
+                                                          ? QStringLiteral("目标数据库缺少等价能力。")
+                                                          : obj.conversionNotes.join(QStringLiteral("；")))
+                                                   : obj.incompatibilityReason.trimmed();
+                    const QString impactText = obj.migrationImpact.trimmed().isEmpty()
+                                                   ? QStringLiteral("不影响表结构及数据完整性。")
+                                                   : obj.migrationImpact.trimmed();
+                    const QString recText = obj.migrationRecommendation.trimmed().isEmpty()
+                                                ? QStringLiteral("迁移完成后根据实际查询负载优化。")
+                                                : obj.migrationRecommendation.trimmed();
+                    objRes.status = QStringLiteral("skipped");
+                    objRes.disposition = obj.disposition;
+                    objRes.storageTypeLabel = typeText;
+                    objRes.incompatibilityCategory = category;
+                    objRes.incompatibilityReason = reasonText;
+                    objRes.migrationImpact = impactText;
+                    objRes.migrationRecommendation = recText;
+                    objRes.errorSummary = QStringLiteral("已跳过 · %1\n对象：%2\n类型：%3\n原因：%4\n影响：%5\n建议：%6")
+                                              .arg(category, obj.name, typeText, reasonText, impactText, recText);
+                    objRes.elapsedMs = objTimer.elapsed();
+                    {
+                        QMutexLocker lock(&stateMutex);
+                        ++prog.s4Done;
+                        emitObjectStatusLocked(objRes, QStringLiteral("[WARN] 已跳过 %1 · %2：%3")
+                                                           .arg(obj.name, category, reasonText));
+                    }
+                    continue;
                 }
 
                 if (source.driver != target.driver &&
@@ -2717,7 +2857,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     try {
                         obj.tablePlan.createTableDdl = createTableSql(scopedDst, syncedDef);
                         QString fullDdl = obj.tablePlan.createTableDdl;
-                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, syncedDef);
+                        const QStringList extraCreates = renderPlannedTableObjects(scopedDst, syncedDef);
                         if (!extraCreates.isEmpty())
                             fullDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
                         if (!fullDdl.trimmed().isEmpty())
@@ -2771,7 +2911,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             }
                             try {
                                 ddl = createTableSql(scopedDst, renamedDef);
-                                const QStringList idxSql = tableObjectCreates(scopedDst, {}, renamedDef);
+                                const QStringList idxSql = renderPlannedTableObjects(scopedDst, renamedDef);
                                 if (!idxSql.isEmpty())
                                     ddl += QStringLiteral(";\n") + idxSql.join(QStringLiteral(";\n"));
                             } catch (const std::exception &) {
@@ -3632,9 +3772,54 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 }
 
-                if (sub.conversionStatus == DdlConversionStatus::ManualRequired && !sub.manuallyEdited) {
-                    const QString message = QStringLiteral("目标 DDL 需人工调整：%1")
-                                                .arg(sub.conversionNotes.join(QStringLiteral("；")));
+                const bool emptyEdit = sub.manuallyEdited && !hasExecutableSqlTokens(sub.editedDdl, target.driver);
+                const bool optionalIndex = sub.kind == MigrationObjectKind::Index && !sub.unique &&
+                    (sub.disposition == ConversionDisposition::Skippable ||
+                     sub.disposition == ConversionDisposition::Degradable);
+                if (optionalIndex && (!sub.manuallyEdited || emptyEdit)) {
+                    subRes.semanticAudit.check = SemanticCheck::Skipped;
+                    subRes.targetDdl.clear();
+                    const QString category = sub.incompatibilityCategory.trimmed().isEmpty()
+                                                 ? QStringLiteral("物理存储能力不兼容")
+                                                 : sub.incompatibilityCategory.trimmed();
+                    const QString typeText = sub.storageTypeLabel.trimmed().isEmpty()
+                                                 ? migrationObjectKindLabel(sub.kind)
+                                                 : sub.storageTypeLabel.trimmed();
+                    const QString reasonText = sub.incompatibilityReason.trimmed().isEmpty()
+                                                   ? (sub.conversionNotes.isEmpty()
+                                                          ? QStringLiteral("目标数据库缺少等价的物理存储或扩展索引能力。")
+                                                          : sub.conversionNotes.join(QStringLiteral("；")))
+                                                   : sub.incompatibilityReason.trimmed();
+                    const QString impactText = sub.migrationImpact.trimmed().isEmpty()
+                                                   ? QStringLiteral("可能影响查询性能，不影响表结构、主键及数据完整性。")
+                                                   : sub.migrationImpact.trimmed();
+                    const QString recText = sub.migrationRecommendation.trimmed().isEmpty()
+                                                ? QStringLiteral("迁移完成后根据实际查询负载优化索引。")
+                                                : sub.migrationRecommendation.trimmed();
+                    const QString summary = QStringLiteral("已跳过 · %1\n对象：%2\n类型：%3\n原因：%4\n影响：%5\n建议：%6")
+                                                .arg(category, sub.name, typeText, reasonText, impactText, recText);
+                    subRes.status = QStringLiteral("skipped");
+                    subRes.disposition = sub.disposition;
+                    subRes.storageTypeLabel = typeText;
+                    subRes.incompatibilityCategory = category;
+                    subRes.incompatibilityReason = reasonText;
+                    subRes.migrationImpact = impactText;
+                    subRes.migrationRecommendation = recText;
+                    subRes.errorSummary = summary;
+                    subRes.elapsedMs = subTimer.elapsed();
+                    addSubStageElapsed(sub.kind, subRes.elapsedMs);
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    incrementKindCompletedLocked(sub.kind);
+                    emitObjectStatusLocked(subRes, QStringLiteral("[WARN] 已跳过 %1 · %2：%3")
+                                                       .arg(sub.name, category, reasonText));
+                    continue;
+                }
+
+                if (emptyEdit || (!sub.manuallyEdited && (sub.conversionStatus == DdlConversionStatus::ManualRequired ||
+                    (sub.unique && sub.convertedDdl.trimmed().isEmpty())))) {
+                    const QString message = emptyEdit ? QStringLiteral("目标 DDL 为空或仅含注释")
+                        : QStringLiteral("目标 DDL 需人工调整：%1").arg(sub.conversionNotes.join(QStringLiteral("；")));
                     MigrationErrorRecord err;
                     err.stepId = QStringLiteral("S6");
                     err.objectKey = sub.objectKey;
@@ -3662,7 +3847,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 }
 
-                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
+                const bool extraIndex = sub.manuallyEdited && optionalIndex && !obj.manuallyEdited;
+                if (!extraIndex && slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
                     subRes.status = QStringLiteral("skipped");
                     subRes.schemaApplied = true;
                     subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
@@ -3682,7 +3868,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                                        .arg(migrationObjectKindLabel(sub.kind), subRes.objectName));
                 }
 
-                if (plan.objectConflict == ObjectConflictPolicy::Overwrite && sub.kind == MigrationObjectKind::Index) {
+                if (!extraIndex && plan.objectConflict == ObjectConflictPolicy::Overwrite && sub.kind == MigrationObjectKind::Index) {
                     const QString effIdxName = sub.targetName.trimmed().isEmpty() ? sub.name : sub.targetName.trimmed();
                     safeDropObject(MigrationObjectKind::Index, effIdxName);
                 }
@@ -3917,11 +4103,41 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 for (auto &obj : verifyPlan.objects) {
                     const bool tableHit = filterKeys->contains(obj.objectKey) ||
                                           filterKeys->contains(makeTableDataKey(obj.schema, obj.name));
-                    if (!tableHit)
+                    bool subHit = false;
+                    for (auto &sub : obj.subObjects) {
+                        if (filterKeys->contains(sub.objectKey))
+                            subHit = sub.selected = true;
+                        else if (!tableHit)
+                            sub.selected = false;
+                    }
+                    if (!tableHit && !subHit)
                         obj.selected = false;
                 }
             }
+            // Never credit an existing namesake for an object that was not applied by this run.
+            QSet<QString> appliedKeys;
+            for (const auto &item : report.objects) {
+                if (item.schemaApplied)
+                    appliedKeys.insert(item.objectKey);
+            }
+            for (auto &obj : verifyPlan.objects) {
+                for (auto &sub : obj.subObjects)
+                    sub.selected = sub.selected && appliedKeys.contains(sub.objectKey);
+            }
             report.verification = runPostMigrationVerification(source, target, verifyPlan, options.sampleVerifyRows, cancel);
+            for (auto &item : report.objects) {
+                const auto audit = report.verification.semanticChecks.constFind(item.objectKey);
+                if (!item.schemaApplied || audit == report.verification.semanticChecks.cend())
+                    continue;
+                item.semanticAudit = *audit;
+                if (audit->check == SemanticCheck::Mismatch || audit->check == SemanticCheck::Inconclusive) {
+                    if (item.status == QLatin1String("success") || item.status == QLatin1String("skipped"))
+                        item.status = QStringLiteral("warning");
+                    if (!item.errorSummary.isEmpty())
+                        item.errorSummary += QStringLiteral("；");
+                    item.errorSummary += audit->detail;
+                }
+            }
             QHash<QString, qint64> targetCountsByTable;
             for (const auto &rc : report.verification.rowCounts) {
                 const QString rcKey = plan.caseSensitiveMatching ? rc.tableName : rc.tableName.toCaseFolded();
@@ -3939,6 +4155,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         } catch (const std::exception &) {
             if (isCancelled())
                 report.cancelled = true;
+            else
+                report.verification.warnings << QStringLiteral("结果校验未完成，未核对的对象仍需复核。");
         }
         report.stepElapsedMs[QStringLiteral("S7")] = s7Timer.elapsed();
         s7Done = true;
@@ -4001,14 +4219,23 @@ QString migrationPhaseLabel(MigrationPhase phase) {
     return QStringLiteral("结构创建");
 }
 
+static QString resultDetail(const MigrationObjectResult &obj) {
+    const auto summary = semanticAuditSummary(obj.semanticAudit);
+    if (summary.isEmpty())
+        return obj.errorSummary;
+    return obj.errorSummary.isEmpty() ? summary : obj.errorSummary + QStringLiteral("；") + summary;
+}
+
 QString ddlConversionStatusLabel(DdlConversionStatus status) {
     switch (status) {
-    case DdlConversionStatus::AutoSuccess: return QStringLiteral("自动转换成功");
-    case DdlConversionStatus::Warning: return QStringLiteral("自动转换(含警告)");
-    case DdlConversionStatus::ManualRequired: return QStringLiteral("需人工调整");
+    case DdlConversionStatus::AutoSuccess: return QStringLiteral("等价转换");
+    case DdlConversionStatus::Warning: return QStringLiteral("兼容转换");
+    case DdlConversionStatus::Degradable: return QStringLiteral("可降级");
+    case DdlConversionStatus::Skippable: return QStringLiteral("可跳过");
+    case DdlConversionStatus::ManualRequired: return QStringLiteral("必须人工处理");
     case DdlConversionStatus::ManuallyEdited: return QStringLiteral("已人工编辑");
     }
-    return QStringLiteral("自动转换成功");
+    return QStringLiteral("等价转换");
 }
 
 QString identifierCasePolicyKey(IdentifierCasePolicy policy) {
@@ -4579,7 +4806,11 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     c = mappedColumn(c);
                 }
 
-                if (tobj.kind == TableObjectKind::Index && tobj.migrationIssue.isEmpty()) {
+                if (tobj.kind == TableObjectKind::Index) {
+                    if (classifyIndexStorageType(tobj.method) != IndexStorageType::ColumnStore) {
+                        for (auto &included : tobj.referenceColumns)
+                            included = mappedColumn(included);
+                    }
                     auto keys = parseIndexKeysToIr(tobj, target.driver);
                     if (!keys && source.driver != target.driver)
                         keys = parseIndexKeysToIr(tobj, source.driver);
@@ -4590,17 +4821,19 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                             const auto name = previous.constFind(keyFor(key.column));
                             key.column = name == previous.constEnd() ? mappedColumn(key.column) : *name;
                         }
-                    }
-                    if (!tobj.constraint && source.driver != target.driver) {
-                        tobj.migrationIssue = unsupportedIndexMigration(tobj, keys, tp.targetDefinition.columns);
-                        if (tobj.migrationIssue.isEmpty())
-                            tobj.method.clear();
-                    }
-                    if (keys && tobj.migrationIssue.isEmpty()) {
                         tobj.columns.clear();
                         for (const auto &key : *keys)
                             tobj.columns.append(key.column);
                         tobj.expression = renderIndexKeysFromIr(*keys, target.driver);
+                    }
+                    if (!tobj.constraint && source.driver != target.driver) {
+                        const IndexMigrationDecision decision =
+                            evaluateIndexMigration(tobj, source.driver, target.driver, tp.targetDefinition.columns);
+                        tobj.migrationIssue =
+                            decision.disposition == ConversionDisposition::Equivalent ? QString{} : decision.reason;
+                        if (tobj.migrationIssue.isEmpty() && decision.ir.storageKind == IndexStorageType::BTree &&
+                            !decision.ir.clustered)
+                            tobj.method.clear();
                     }
                 }
 
@@ -4639,10 +4872,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 if (!obj.manuallyEdited) {
                     QString fullTargetDdl = tp.createTableDdl;
                     try {
-                        auto renderable = tp.targetDefinition;
-                        renderable.objects.erase(std::remove_if(renderable.objects.begin(), renderable.objects.end(),
-                            [](const auto &item) { return !item.migrationIssue.isEmpty(); }), renderable.objects.end());
-                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, renderable);
+                        const QStringList extraCreates = renderPlannedTableObjects(scopedDst, tp.targetDefinition);
                         if (!extraCreates.isEmpty())
                             fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
                     } catch (const std::exception &) {
@@ -4675,6 +4905,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             obj.previewSelectSql = preview.first;
             obj.previewInsertSql = preview.second;
         } else if (!obj.manuallyEdited) {
+            if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView)
+                obj.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
             if ((source.driver != target.driver || obj.convertedDdl.trimmed().isEmpty()) &&
                 !obj.sourceDdl.trimmed().isEmpty()) {
                 obj.convertedDdl = convertObjectDdl(obj.sourceDdl, obj.kind, source.driver, target.driver,
@@ -5441,22 +5673,67 @@ void populateTableSubObjects(const ConnectionProfile &source,
             subKey += QStringLiteral("_%1").arg(i + 1);
         seenSubKeys.insert(subKey);
 
+        std::optional<IndexMigrationDecision> indexDecision;
         QString migrationIssue = rawObj.migrationIssue;
         QString dstSql;
-        if (migrationIssue.isEmpty()) {
-            QString renderIssue;
-            dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj, &renderIssue);
-            if (dstSql.isEmpty() && isSecondaryIndex)
-                migrationIssue = renderIssue.isEmpty() ? QStringLiteral("目标库未生成可执行的索引定义") : renderIssue;
+        QString degradedSql;
+        if (isSecondaryIndex) {
+            indexDecision = evaluateIndexMigration(rawObj, source.driver, target.driver, workDef.columns);
+            if (indexDecision->disposition == ConversionDisposition::Equivalent ||
+                indexDecision->disposition == ConversionDisposition::Compatible) {
+                TableObject renderObj = rawObj;
+                if (indexDecision->disposition == ConversionDisposition::Equivalent) {
+                    renderObj.migrationIssue.clear();
+                    renderObj.protectedReason.clear();
+                }
+                QString renderIssue;
+                dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, renderObj, &renderIssue);
+                if (dstSql.isEmpty()) {
+                    if (migrationIssue.isEmpty())
+                        migrationIssue = !indexDecision->reason.isEmpty()
+                                             ? indexDecision->reason
+                                             : (renderIssue.isEmpty() ? QStringLiteral("目标库未生成可执行的索引定义") : renderIssue);
+                    indexDecision->disposition = ConversionDisposition::ManualRequired;
+                    indexDecision->conversionStatus = DdlConversionStatus::ManualRequired;
+                }
+            } else if (indexDecision->disposition == ConversionDisposition::Degradable &&
+                       indexDecision->canDegradeToBTree) {
+                TableObject btreeObj = rawObj;
+                btreeObj.method.clear();
+                btreeObj.referenceColumns.clear();
+                btreeObj.protectedReason.clear();
+                btreeObj.migrationIssue.clear();
+                if (!indexDecision->ir.keyColumns.isEmpty()) {
+                    btreeObj.columns.clear();
+                    for (const auto &kcol : indexDecision->ir.keyColumns)
+                        btreeObj.columns.append(kcol.column);
+                    btreeObj.expression = renderIndexKeysFromIr(indexDecision->ir.keyColumns, target.driver);
+                }
+                degradedSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, btreeObj);
+                degradedSql = rewriteSchemaAndDatabaseReferences(
+                    degradedSql, srcQualifiers, effTargetSchema, source.driver, target.driver, caseSensitive);
+            }
+            if (migrationIssue.isEmpty() && indexDecision->disposition != ConversionDisposition::Equivalent)
+                migrationIssue = indexDecision->reason;
+        } else {
+            if (migrationIssue.isEmpty()) {
+                QString renderIssue;
+                dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj, &renderIssue);
+            }
+            if (dstSql.isEmpty() && migrationIssue.isEmpty())
+                continue;
         }
-        if (dstSql.isEmpty() && migrationIssue.isEmpty())
-            continue;
         dstSql = rewriteSchemaAndDatabaseReferences(
             dstSql, srcQualifiers, effTargetSchema, source.driver, target.driver, caseSensitive);
 
         QString srcSql;
         if (const auto srcMatch = findMatchingSourceObj(rawObj, i)) {
             srcSql = renderSingleObjectSql(source, existingSrcStub, srcWorkDef, *srcMatch);
+            if (srcSql.isEmpty() && srcMatch->kind == TableObjectKind::Index && !srcMatch->constraint)
+                srcSql = renderSourceIndexFallbackSql(source, srcWorkDef, *srcMatch);
+        } else if (!prevByKey.contains(subKey) || prevByKey.value(subKey).sourceDdl.trimmed().isEmpty()) {
+            if (rawObj.kind == TableObjectKind::Index && !rawObj.constraint)
+                srcSql = renderSourceIndexFallbackSql(source, srcWorkDef, rawObj);
         }
 
         TableSubObjectPlan sub;
@@ -5469,10 +5746,43 @@ void populateTableSubObjects(const ConnectionProfile &source,
         sub.kind = subKind;
         sub.unique = (subKind == MigrationObjectKind::Index && rawObj.unique);
         sub.convertedDdl = dstSql;
-        if (!migrationIssue.isEmpty()) {
+        sub.degradedDdl = degradedSql;
+        if (indexDecision) {
+            sub.semanticAudit = indexDecision->audit;
+            sub.expectedIndex = indexDecision->ir;
+            sub.disposition = indexDecision->disposition;
+            sub.indexStorageKind = indexDecision->ir.storageKind;
+            sub.indexClustered = indexDecision->ir.clustered;
+            sub.storageTypeLabel = indexDecision->storageLabel;
+            sub.incompatibilityCategory = indexDecision->categoryLabel;
+            sub.incompatibilityReason = !migrationIssue.isEmpty() ? migrationIssue : indexDecision->reason;
+            sub.migrationImpact = indexDecision->impact;
+            sub.migrationRecommendation = indexDecision->recommendation;
+            sub.allowAiSuggestion = indexDecision->allowAiSuggestion;
+            sub.conversionStatus = indexDecision->conversionStatus;
+
+            if (sub.disposition == ConversionDisposition::Skippable ||
+                sub.disposition == ConversionDisposition::Degradable) {
+                sub.convertedDdl.clear();
+                sub.conversionNotes.append(
+                    QStringLiteral("默认跳过 · %1").arg(sub.incompatibilityCategory));
+                sub.conversionNotes.append(QStringLiteral("类型：%1").arg(sub.storageTypeLabel));
+                sub.conversionNotes.append(QStringLiteral("原因：%1").arg(sub.incompatibilityReason));
+                if (!sub.migrationImpact.isEmpty())
+                    sub.conversionNotes.append(QStringLiteral("影响：%1").arg(sub.migrationImpact));
+                if (!sub.migrationRecommendation.isEmpty())
+                    sub.conversionNotes.append(QStringLiteral("建议：%1").arg(sub.migrationRecommendation));
+            } else if (!migrationIssue.isEmpty()) {
+                sub.conversionNotes.append(migrationIssue);
+            }
+        } else if (!migrationIssue.isEmpty()) {
+            sub.disposition = ConversionDisposition::ManualRequired;
             sub.conversionStatus = DdlConversionStatus::ManualRequired;
             sub.conversionNotes.append(migrationIssue);
         }
+
+        if (indexDecision)
+            addUniqueNote(sub.conversionNotes, semanticAuditSummary(sub.semanticAudit));
 
         if (prevByKey.contains(subKey)) {
             const auto &prev = prevByKey.value(subKey);
@@ -5480,7 +5790,8 @@ void populateTableSubObjects(const ConnectionProfile &source,
             sub.manuallyEdited = prev.manuallyEdited;
             sub.editedDdl = prev.editedDdl;
             sub.sourceDdl = !srcSql.isEmpty() ? srcSql : prev.sourceDdl;
-            if (sub.manuallyEdited && !sub.editedDdl.trimmed().isEmpty())
+            sub.manuallyEdited = sub.manuallyEdited && hasExecutableSqlTokens(sub.editedDdl, dstKind);
+            if (sub.manuallyEdited)
                 sub.conversionStatus = DdlConversionStatus::ManuallyEdited;
         } else {
             sub.sourceDdl = srcSql;
@@ -5614,7 +5925,7 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
         if (!obj.manuallyEdited) {
             QString fullTargetDdl = tp.createTableDdl;
             try {
-                const QStringList extraCreates = tableObjectCreates(scopedDst, {}, defForDdl);
+                const QStringList extraCreates = renderPlannedTableObjects(scopedDst, defForDdl);
                 if (!extraCreates.isEmpty())
                     fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
             } catch (const std::exception &) {
@@ -6238,7 +6549,7 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
             }
             QString fullTargetDdl = tp.createTableDdl;
             try {
-                const QStringList extraCreates = tableObjectCreates(scopedDst, {}, targetDefForDdl);
+                const QStringList extraCreates = renderPlannedTableObjects(scopedDst, targetDefForDdl);
                 if (!extraCreates.isEmpty())
                     fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
             } catch (const std::exception &) {
@@ -6336,6 +6647,8 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                     continue;
 
                 obj.sourceDdl = readSourceObjectDdl(*srcDb, scopedSrc, node, objKind, cancel);
+                if (objKind == MigrationObjectKind::View || objKind == MigrationObjectKind::MaterializedView)
+                    obj.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
                 obj.convertedDdl = convertObjectDdl(obj.sourceDdl, objKind, source.driver, target.driver,
                                                     obj.conversionNotes, obj.conversionStatus);
                 const QStringList nonTblSrcQuals = collectSourceQualifiers(source, plan.sourceSchemas, obj.schema);
@@ -7222,6 +7535,10 @@ QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<Migr
         QString conversionConclusion;
         if (isDataRow) {
             conversionConclusion = QStringLiteral("表数据行迁移（使用目标库 INSERT/UPSERT 语句模板）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::Skippable) {
+            conversionConclusion = QStringLiteral("已跳过（物理存储能力不兼容，不影响表结构与数据完整性）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::Degradable) {
+            conversionConclusion = QStringLiteral("可降级（未确认降级方案，默认跳过或采用替代索引）");
         } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::ManualRequired &&
                    (item.plannedTargetDdl.isEmpty() || notesSayUnsupported)) {
             conversionConclusion = QStringLiteral("不能转换（目标库不支持或无直接等价语法）");
@@ -7439,6 +7756,10 @@ SingleObjectExecutionResult executeSingleObjectDdl(const ConnectionProfile &targ
         res.errorMessage = QStringLiteral("目标 DDL 为空");
         return res;
     }
+    if (!hasExecutableSqlTokens(ddl, target.driver)) {
+        res.errorMessage = QStringLiteral("目标 DDL 不包含可执行 SQL 语句（请勿将纯注释作为目标 DDL 执行）");
+        return res;
+    }
 
     const ConnectionProfile scopedDst = scopedProfileForSchema(target, targetSchema);
     try {
@@ -7452,6 +7773,10 @@ SingleObjectExecutionResult executeSingleObjectDdl(const ConnectionProfile &targ
         }
 
         const QStringList stmts = splitExecutableStatements(ddl, kind, target.driver);
+        if (stmts.isEmpty()) {
+            res.errorMessage = QStringLiteral("目标 DDL 不包含可执行 SQL 语句");
+            return res;
+        }
         QStringList executed;
         for (const QString &stmt : stmts) {
             executed.append(stmt);
@@ -7476,6 +7801,66 @@ SingleObjectExecutionResult executeSingleObjectDdl(const ConnectionProfile &targ
         res.errorMessage = QString::fromUtf8(e.what());
         res.errorCode = extractMigrationErrorCode(res.errorMessage);
         return res;
+    }
+}
+
+static void verifyPlannedIndexes(Database &db, const ConnectionProfile &target, const CatalogNode &node,
+                                 const MigrationObjectPlan &table, bool tableExists, Qt::CaseSensitivity cs,
+                                 const Cancellation &cancel, PostMigrationVerification &out) {
+    // One bounded metadata read per table, regardless of the number of indexes.
+    TableDefinition catalog;
+    catalog.node = node;
+    catalog.columns = table.tablePlan.targetDefinition.columns;
+    bool loaded = false;
+    bool unavailable = false;
+    for (const auto &sub : table.subObjects) {
+        if (cancel && cancel->load())
+            return;
+        if (!sub.selected || sub.kind != MigrationObjectKind::Index || sub.objectKey.isEmpty())
+            continue;
+        auto &audit = out.semanticChecks[sub.objectKey];
+        audit = sub.semanticAudit;
+        if (!sub.manuallyEdited && (sub.disposition == ConversionDisposition::Skippable ||
+                                    sub.disposition == ConversionDisposition::Degradable)) {
+            audit.check = SemanticCheck::Skipped;
+            continue;
+        }
+        if (!sub.expectedIndex || sub.activeTargetDdl().trimmed().isEmpty())
+            continue;
+        const QString name = sub.targetName.isEmpty() ? sub.name : sub.targetName;
+        if (!loaded && !unavailable && tableExists) {
+            try {
+                readTableDetails(db, target, catalog, cancel);
+                loaded = catalog.detailsLoaded;
+                unavailable = !loaded;
+            } catch (const std::exception &) {
+                unavailable = true;
+            }
+        }
+        if (cancel && cancel->load())
+            return;
+        const auto found = std::find_if(catalog.objects.cbegin(), catalog.objects.cend(), [&](const auto &o) {
+            return o.kind == TableObjectKind::Index && o.name.compare(name, cs) == 0;
+        });
+        if (!loaded) {
+            audit.check = SemanticCheck::Inconclusive;
+            audit.detail = QStringLiteral("未取得目标表的索引目录");
+        } else if (found == catalog.objects.cend()) {
+            audit.check = sub.manuallyEdited ? SemanticCheck::Inconclusive : SemanticCheck::Mismatch;
+            audit.detail = QStringLiteral("目标表目录中未找到计划索引 %1").arg(name);
+        } else {
+            auto expected = *sub.expectedIndex;
+            // The accepted fallback changes the expected physical method, never the source risk list.
+            if (sub.manuallyEdited && !sub.degradedDdl.isEmpty() &&
+                sub.editedDdl.trimmed() == sub.degradedDdl.trimmed()) {
+                expected.storageKind = IndexStorageType::BTree;
+                expected.clustered = false;
+                expected.includeColumns.clear();
+            }
+            compareIndexSemantics(audit, expected, parseIndexToIr(*found, target.driver), cs);
+        }
+        if (audit.check == SemanticCheck::Mismatch || audit.check == SemanticCheck::Inconclusive)
+            out.warnings << QStringLiteral("索引 %1.%2：%3").arg(node.object, name, audit.detail);
     }
 }
 
@@ -7548,6 +7933,8 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
             } else {
                 dstNode.object = dstNode.name = tgtName;
             }
+
+            verifyPlannedIndexes(*dstDb, scopedDst, dstNode, obj, exists, matchCs, cancel, out);
 
             try {
                 rcc.sourceRows = queryTableRowCountSafe(srcDb, scopedSrc, srcNode, obj.whereFilter, cancel);
@@ -7886,6 +8273,13 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
             rcc.kind = obj.kind;
             rcc.valid = exists;
             rcc.statusText = exists ? QStringLiteral("已存在") : QStringLiteral("缺失");
+            const bool isView = obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView;
+            SemanticAudit viewAudit;
+            if (isView) {
+                viewAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
+                viewAudit.check = exists ? SemanticCheck::Inconclusive : SemanticCheck::Mismatch;
+                viewAudit.detail = exists ? QStringLiteral("无法读取目标视图输出列") : QStringLiteral("未找到目标视图");
+            }
 
             if (exists) {
                 const K tk = target.driver;
@@ -7907,6 +8301,28 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                             rcc.statusText = QStringLiteral("视图失效：%1").arg(vr.error);
                         } else {
                             rcc.statusText = QStringLiteral("VALID");
+                            // A valid target view can still expose different columns. Never read its data here.
+                            viewAudit.detail = QStringLiteral("无法读取源视图输出列");
+                            if (!vr.cancelled && !(cancel && cancel->load())) {
+                                try {
+                                    const auto schema = effectiveSchemaName(source, obj.schema);
+                                    const auto scopedSrc = scopedProfileForSchema(source, schema);
+                                    CatalogNode srcView;
+                                    srcView.kind = vNode.kind;
+                                    srcView.object = srcView.name = obj.name;
+                                    if (isMySqlFamily(source.driver))
+                                        srcView.database = schema;
+                                    else
+                                        srcView.schema = schema;
+                                    const auto sr = getSrcDb(schema).execute(
+                                        QStringLiteral("SELECT * FROM ") + tableQualifiedName(scopedSrc, srcView) +
+                                        QStringLiteral(" WHERE 1=0"), {1, 4096, 256}, cancel);
+                                    if (sr.error.isEmpty() && !sr.cancelled && !sr.truncated && !vr.truncated)
+                                        compareViewColumns(viewAudit, sr.columns, vr.columns, matchCs);
+                                } catch (const std::exception &) {
+                                    // A source permission failure must not mark the target view invalid.
+                                }
+                            }
                         }
                     } else if (isOracleFamily(tk) || tk == K::Dameng) {
                         const QString schLit = sqlStringLiteral(
@@ -7935,6 +8351,11 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
             if (!rcc.valid) {
                 out.warnings << QStringLiteral("%1 %2 编译或校验未通过：%3")
                                     .arg(migrationObjectKindLabel(obj.kind), tgtName, rcc.statusText);
+            }
+            if (isView) {
+                out.semanticChecks.insert(obj.objectKey, viewAudit);
+                if (viewAudit.check != SemanticCheck::Matched)
+                    out.warnings << QStringLiteral("视图 %1：%2").arg(tgtName, viewAudit.detail);
             }
             out.routineChecks.push_back(std::move(rcc));
         }
@@ -8333,6 +8754,45 @@ MigrationReportAnalysis analyzeMigrationReport(const MigrationTaskReport &report
                               QStringLiteral("清理或补齐父子表关联数据，或在全部对象页查看外键失败 SQL 并补执行。")});
     }
 
+    int mismatched = 0, uncertain = 0;
+    for (const auto &item : report.objects) {
+        if (item.semanticAudit.check == SemanticCheck::Mismatch)
+            ++mismatched;
+        if (item.semanticAudit.check == SemanticCheck::Inconclusive)
+            ++uncertain;
+    }
+    if (mismatched || uncertain)
+        out.issues.push_back({mismatched ? QStringLiteral("high") : QStringLiteral("medium"),
+            QStringLiteral("对象语义校验"), QStringLiteral("有 %1 项不一致，%2 项无法确认").arg(mismatched).arg(uncertain),
+            QStringLiteral("已创建的对象仍可能与源定义有差异。"),
+            QStringLiteral("在对象详情核对索引键、唯一性或视图输出列。")});
+
+    QStringList skippedStorageDetails;
+    QString skippedRecommendation;
+    for (const auto &objRes : report.objects) {
+        if (objRes.status == QLatin1String("skipped") && !objRes.schemaApplied &&
+            (objRes.disposition == ConversionDisposition::Skippable ||
+             objRes.disposition == ConversionDisposition::Degradable ||
+             !objRes.incompatibilityCategory.trimmed().isEmpty())) {
+            const QString typeText = objRes.storageTypeLabel.trimmed().isEmpty()
+                                         ? migrationObjectKindLabel(objRes.kind)
+                                         : objRes.storageTypeLabel.trimmed();
+            skippedStorageDetails.append(QStringLiteral("%1（%2）").arg(objRes.objectName, typeText));
+            if (skippedRecommendation.isEmpty() && !objRes.migrationRecommendation.trimmed().isEmpty())
+                skippedRecommendation = objRes.migrationRecommendation.trimmed();
+        }
+    }
+    if (!skippedStorageDetails.isEmpty()) {
+        out.issues.push_back({QStringLiteral("low"),
+                              QStringLiteral("物理存储兼容"),
+                              QStringLiteral("已跳过 %1 项物理存储能力不兼容对象").arg(skippedStorageDetails.size()),
+                              QStringLiteral("已跳过：%1。可能影响分析或检索性能，不影响表结构、主键及数据完整性。")
+                                  .arg(skippedStorageDetails.join(QStringLiteral("、"))),
+                              skippedRecommendation.isEmpty()
+                                  ? QStringLiteral("迁移完成后根据实际查询负载优化索引。")
+                                  : skippedRecommendation});
+    }
+
     if (out.warningCount > 0) {
         out.issues.push_back({QStringLiteral("medium"), QStringLiteral("结构告警"),
                               QStringLiteral("%1 个对象存在方言转换或兼容性告警").arg(out.warningCount),
@@ -8685,7 +9145,7 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
                              QString::number(obj.targetRows),
                              QString::number(obj.elapsedMs),
                              QString::number(share, 'f', 1),
-                             esc(obj.errorSummary));
+                             esc(resultDetail(obj)));
         }
         html += QStringLiteral("</tbody></table>");
     }
@@ -8820,7 +9280,7 @@ bool exportMigrationReportCsv(const MigrationTaskReport &report, const QString &
             QString::number(obj.targetRows),
             QString::number(obj.elapsedMs),
             obj.schemaApplied ? QStringLiteral("true") : QStringLiteral("false"),
-            csvField(obj.errorSummary)
+            csvField(resultDetail(obj))
         };
         lines.append(cols.join(QLatin1Char(',')));
     }

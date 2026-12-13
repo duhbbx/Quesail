@@ -454,8 +454,10 @@ void escalateIrStatus(DdlConversionStatus &status, DdlConversionStatus next) {
         switch (s) {
         case DdlConversionStatus::AutoSuccess: return 0;
         case DdlConversionStatus::Warning: return 1;
-        case DdlConversionStatus::ManualRequired: return 2;
-        case DdlConversionStatus::ManuallyEdited: return 3;
+        case DdlConversionStatus::Degradable: return 2;
+        case DdlConversionStatus::Skippable: return 3;
+        case DdlConversionStatus::ManualRequired: return 4;
+        case DdlConversionStatus::ManuallyEdited: return 5;
         }
         return 0;
     };
@@ -1228,6 +1230,8 @@ QString renderCustomTypeIr(const CustomTypeSpecIR &spec, DatabaseKind targetKind
 // 4. Trigger & Routine Structural Header IR: Source (M) -> IR -> Target (N)
 // ============================================================================
 std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &object, DatabaseKind sourceKind) {
+    if (classifyIndexStorageType(object.method) == IndexStorageType::ColumnStore)
+        return std::nullopt;
     QVector<IndexKeyIR> keys;
     if (object.expression.trimmed().isEmpty()) {
         for (const auto &column : object.columns)
@@ -1281,27 +1285,506 @@ QString renderIndexKeysFromIr(const QVector<IndexKeyIR> &keys, DatabaseKind targ
     return expressions.join(QStringLiteral(", "));
 }
 
+namespace {
+
+bool targetSupportsStorage(DatabaseKind targetKind, IndexStorageType storage) {
+    switch (storage) {
+    case IndexStorageType::BTree:
+        return true;
+    case IndexStorageType::ColumnStore:
+        return targetKind == DatabaseKind::SQLServer;
+    case IndexStorageType::Hash:
+        return targetKind == DatabaseKind::PostgreSQL ||
+               targetKind == DatabaseKind::MySQL ||
+               targetKind == DatabaseKind::MariaDB ||
+               targetKind == DatabaseKind::GaussDb ||
+               targetKind == DatabaseKind::OpenGauss;
+    case IndexStorageType::Bitmap:
+        return targetKind == DatabaseKind::Oracle ||
+               targetKind == DatabaseKind::Dameng ||
+               targetKind == DatabaseKind::OceanBaseOracle;
+    case IndexStorageType::Spatial:
+    case IndexStorageType::FullText:
+    case IndexStorageType::Unknown:
+        return false;
+    }
+    return false;
+}
+
+bool targetSupportsIncludeColumns(DatabaseKind targetKind) {
+    return targetKind == DatabaseKind::SQLServer ||
+           targetKind == DatabaseKind::PostgreSQL ||
+           targetKind == DatabaseKind::Db2 ||
+           targetKind == DatabaseKind::GaussDb ||
+           targetKind == DatabaseKind::OpenGauss;
+}
+
+} // namespace
+
+IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *clusteredOut) {
+    const QString upper = rawMethod.trimmed().toUpper();
+    if (clusteredOut)
+        *clusteredOut = false;
+
+    const auto canonical = QString(upper).replace(QLatin1Char('_'), QLatin1Char(' ')).simplified();
+    if (canonical == QLatin1String("CLUSTERED COLUMNSTORE") ||
+        canonical == QLatin1String("NONCLUSTERED COLUMNSTORE") || canonical == QLatin1String("COLUMNSTORE")) {
+        if (clusteredOut)
+            *clusteredOut = canonical == QLatin1String("CLUSTERED COLUMNSTORE");
+        return IndexStorageType::ColumnStore;
+    }
+    if (upper.contains(QLatin1String("HASH")))
+        return IndexStorageType::Hash;
+    if (upper.contains(QLatin1String("BITMAP")))
+        return IndexStorageType::Bitmap;
+    if (upper.contains(QLatin1String("SPATIAL")) ||
+        upper.contains(QLatin1String("RTREE")) ||
+        upper.contains(QLatin1String("SPGIST")) ||
+        upper.contains(QLatin1String("GIST"))) {
+        return IndexStorageType::Spatial;
+    }
+    if (upper.contains(QLatin1String("FULLTEXT")) ||
+        upper == QLatin1String("GIN") ||
+        upper.contains(QLatin1String("CONTEXT")) ||
+        upper.contains(QLatin1String("CTXSYS"))) {
+        return IndexStorageType::FullText;
+    }
+    if (upper.isEmpty() ||
+        upper == QLatin1String("BTREE") ||
+        upper == QLatin1String("B-TREE") ||
+        upper == QLatin1String("NORMAL") ||
+        upper == QLatin1String("NONCLUSTERED") ||
+        upper == QLatin1String("CLUSTERED") ||
+        upper == QLatin1String("FUNCTION-BASED NORMAL") ||
+        upper == QLatin1String("CLUSTERBTR")) {
+        if (clusteredOut)
+            *clusteredOut = (upper == QLatin1String("CLUSTERED") || upper == QLatin1String("CLUSTERBTR"));
+        return IndexStorageType::BTree;
+    }
+    return IndexStorageType::Unknown;
+}
+
+QString indexStorageTypeLabel(IndexStorageType kind, bool clustered) {
+    switch (kind) {
+    case IndexStorageType::BTree:
+        return clustered ? QStringLiteral("聚集 B-Tree 索引") : QStringLiteral("B-Tree 索引");
+    case IndexStorageType::Hash:
+        return QStringLiteral("Hash 索引");
+    case IndexStorageType::Bitmap:
+        return QStringLiteral("位图索引 (Bitmap)");
+    case IndexStorageType::ColumnStore:
+        return clustered ? QStringLiteral("聚集列存储索引") : QStringLiteral("非聚集列存储索引");
+    case IndexStorageType::Spatial:
+        return QStringLiteral("空间索引 (Spatial)");
+    case IndexStorageType::FullText:
+        return QStringLiteral("全文索引 (FullText)");
+    case IndexStorageType::Unknown:
+        return QStringLiteral("专有存储索引");
+    }
+    return QStringLiteral("B-Tree 索引");
+}
+
+QString conversionDispositionLabel(ConversionDisposition disposition) {
+    switch (disposition) {
+    case ConversionDisposition::Equivalent:
+        return QStringLiteral("等价转换");
+    case ConversionDisposition::Compatible:
+        return QStringLiteral("兼容转换");
+    case ConversionDisposition::Degradable:
+        return QStringLiteral("可降级");
+    case ConversionDisposition::Skippable:
+        return QStringLiteral("可跳过");
+    case ConversionDisposition::ManualRequired:
+        return QStringLiteral("必须人工处理");
+    }
+    return QStringLiteral("等价转换");
+}
+
+DdlConversionStatus conversionStatusFromDisposition(ConversionDisposition disposition) {
+    switch (disposition) {
+    case ConversionDisposition::Equivalent:
+        return DdlConversionStatus::AutoSuccess;
+    case ConversionDisposition::Compatible:
+        return DdlConversionStatus::Warning;
+    case ConversionDisposition::Degradable:
+        return DdlConversionStatus::Degradable;
+    case ConversionDisposition::Skippable:
+        return DdlConversionStatus::Skippable;
+    case ConversionDisposition::ManualRequired:
+        return DdlConversionStatus::ManualRequired;
+    }
+    return DdlConversionStatus::AutoSuccess;
+}
+
+IndexIR parseIndexToIr(const TableObject &index, DatabaseKind sourceKind) {
+    IndexIR ir;
+    ir.name = index.name.trimmed();
+    ir.rawMethod = index.method.trimmed();
+    ir.unique = index.unique;
+    ir.enabled = index.enabled;
+    ir.constraint = index.constraint;
+    ir.predicate = index.predicate.trimmed();
+    ir.storageKind = classifyIndexStorageType(index.method, &ir.clustered);
+
+    if (ir.storageKind == IndexStorageType::ColumnStore) {
+        ir.columnStoreColumns = !index.columns.isEmpty() ? index.columns : index.referenceColumns;
+        return ir;
+    }
+
+    auto keys = parseIndexKeysToIr(index, sourceKind);
+    if (keys) {
+        ir.keyColumns = *keys;
+    } else {
+        ir.hasExpressionKeys = true;
+    }
+    ir.includeColumns = index.referenceColumns;
+    return ir;
+}
+
+IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
+                                              DatabaseKind sourceKind,
+                                              DatabaseKind targetKind,
+                                              const QVector<TableColumn> &targetColumns) {
+    IndexMigrationDecision out;
+    out.ir = parseIndexToIr(index, sourceKind);
+    out.storageLabel = indexStorageTypeLabel(out.ir.storageKind, out.ir.clustered);
+
+    auto validateBoundKeys = [&](QString *errorOut) -> bool {
+        if (out.ir.hasExpressionKeys || out.ir.keyColumns.isEmpty()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("表达式索引需要可验证的目标表达式");
+            return false;
+        }
+        for (const auto &key : out.ir.keyColumns) {
+            const auto column = std::find_if(targetColumns.cbegin(), targetColumns.cend(),
+                [&](const auto &col) { return col.name == key.column; });
+            if (column == targetColumns.cend()) {
+                if (errorOut)
+                    *errorOut = QStringLiteral("无法在目标表中绑定索引键列 %1").arg(key.column);
+                return false;
+            }
+            if (out.ir.unique && column->nullable) {
+                if (errorOut)
+                    *errorOut = QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // Validate logical semantics before allowing any physical omission or degradation.
+    const auto &ir = out.ir;
+    const bool ordinary = ir.storageKind == IndexStorageType::BTree;
+    auto &audit = out.audit;
+    audit.coverage = SemanticCoverage::Modeled;
+    if (ir.storageKind == IndexStorageType::Unknown) {
+        audit.coverage = SemanticCoverage::Unparsed;
+        audit.atRisk << SemanticFeature::Unknown;
+    } else if (!ordinary) {
+        audit.coverage = SemanticCoverage::Partial;
+        if (ir.storageKind == IndexStorageType::ColumnStore)
+            audit.atRisk << SemanticFeature::ColumnStore;
+        else if (!targetSupportsStorage(targetKind, ir.storageKind))
+            audit.atRisk << SemanticFeature::AccessMethod;
+    }
+    if (ir.clustered)
+        audit.atRisk << SemanticFeature::Clustering;
+    if (ir.hasExpressionKeys)
+        audit.atRisk << SemanticFeature::ExpressionKeys;
+    if (!ir.predicate.isEmpty())
+        audit.atRisk << SemanticFeature::FilterPredicate;
+    if (!ir.enabled)
+        audit.atRisk << SemanticFeature::DisabledState;
+    const bool hasInclude = !ir.includeColumns.isEmpty() ||
+        (ir.storageKind != IndexStorageType::ColumnStore &&
+         index.protectedReason.contains(QLatin1String("INCLUDE"), Qt::CaseInsensitive));
+    if (hasInclude)
+        audit.atRisk << SemanticFeature::IncludedColumns;
+    if (audit.coverage == SemanticCoverage::Modeled && !audit.atRisk.isEmpty())
+        audit.coverage = SemanticCoverage::Partial;
+
+    auto manual = [&](const QString &reason) {
+        out.disposition = ConversionDisposition::ManualRequired;
+        out.conversionStatus = DdlConversionStatus::ManualRequired;
+        out.categoryLabel = QStringLiteral("索引语义需人工核验");
+        out.reason = reason;
+        out.impact = QStringLiteral("自动忽略或替换可能改变约束、索引范围或启用状态。");
+        out.recommendation = QStringLiteral("请核对源定义与目标库能力，再提供目标 DDL。");
+        out.allowAiSuggestion = false;
+        return out;
+    };
+    if (ir.constraint || (ir.unique && (!ordinary || hasInclude || ir.hasExpressionKeys ||
+                                        !ir.predicate.isEmpty() || !ir.enabled || ir.clustered))) {
+        audit.atRisk << SemanticFeature::Uniqueness;
+        return manual(QStringLiteral("索引承载唯一性或约束，不能直接跳过或降级。"));
+    }
+    if (!ir.enabled)
+        return manual(QStringLiteral("源索引已禁用，不能默认在目标库启用。"));
+    if (!ir.predicate.isEmpty())
+        return manual(QStringLiteral("筛选索引的谓词需核验，不能直接创建全表索引。"));
+    if (ir.hasExpressionKeys && ir.storageKind != IndexStorageType::Unknown)
+        return manual(QStringLiteral("表达式索引需要可验证的目标表达式"));
+    if (ordinary && ir.clustered && sourceKind != targetKind)
+        return manual(QStringLiteral("聚集索引的表存储顺序需要单独映射。"));
+    if (targetKind == K::Unknown && !ordinary)
+        return manual(QStringLiteral("%1的目标库能力未知。").arg(out.storageLabel));
+
+    // Storage capabilities alone do not establish a lossless rendering.
+    if (out.ir.storageKind == IndexStorageType::ColumnStore) {
+        if (sourceKind != DatabaseKind::Unknown && sourceKind == targetKind &&
+            targetSupportsStorage(targetKind, IndexStorageType::ColumnStore)) {
+            out.disposition = ConversionDisposition::Compatible;
+            out.conversionStatus = DdlConversionStatus::Warning;
+            out.categoryLabel = QStringLiteral("列存储兼容转换");
+            out.reason = QStringLiteral("同方言列存储索引将按原物理结构迁移。");
+            out.impact = QStringLiteral("无结构损失，请核验目标实例列存配置与文件组。");
+            out.recommendation = QStringLiteral("迁移完成后检查行组压缩状态。");
+            out.allowAiSuggestion = false;
+            return out;
+        }
+        out.disposition = ConversionDisposition::Skippable;
+        out.conversionStatus = DdlConversionStatus::Skippable;
+        out.categoryLabel = QStringLiteral("物理存储能力不兼容");
+        out.reason = QStringLiteral("目标数据库缺少等价的列存储索引能力。");
+        out.impact = QStringLiteral("可能影响分析查询性能，不影响表结构、主键及数据完整性。");
+        out.recommendation = QStringLiteral("迁移完成后根据实际查询负载优化索引。");
+        out.allowAiSuggestion = false;
+        return out;
+    }
+
+    const bool sameDialect = (sourceKind != DatabaseKind::Unknown && sourceKind == targetKind);
+    if (out.ir.storageKind == IndexStorageType::Spatial ||
+        out.ir.storageKind == IndexStorageType::FullText) {
+        if (!sameDialect) {
+            out.disposition = ConversionDisposition::Skippable;
+            out.conversionStatus = DdlConversionStatus::Skippable;
+            out.categoryLabel = QStringLiteral("物理存储能力不兼容");
+            out.reason = QStringLiteral("目标数据库缺少等价的%1能力。").arg(out.storageLabel);
+            out.impact = QStringLiteral("可能影响空间或全文检索查询性能，不影响表结构、主键及数据完整性。");
+            out.recommendation = QStringLiteral("迁移完成后根据目标库扩展能力与查询负载重建索引。");
+            out.allowAiSuggestion = false;
+            return out;
+        }
+    }
+
+    if (out.ir.storageKind == IndexStorageType::Hash ||
+        out.ir.storageKind == IndexStorageType::Bitmap) {
+        if (!targetSupportsStorage(targetKind, out.ir.storageKind)) {
+            QString keyErr;
+            if (validateBoundKeys(&keyErr)) {
+                out.disposition = ConversionDisposition::Degradable;
+                out.conversionStatus = DdlConversionStatus::Degradable;
+                out.categoryLabel = QStringLiteral("物理存储能力可降级");
+                out.reason = QStringLiteral("目标数据库不支持等价的%1，可降级为普通 B-Tree 索引或跳过。").arg(out.storageLabel);
+                out.impact = QStringLiteral("等值或低基数查询性能特征可能变化，不影响表结构、主键及数据完整性。");
+                out.recommendation = QStringLiteral("用户确认后可执行 B-Tree 降级索引，或跳过并在迁移后按负载优化。");
+                out.canDegradeToBTree = true;
+                out.allowAiSuggestion = false;
+                return out;
+            }
+            out.disposition = ConversionDisposition::Skippable;
+            out.conversionStatus = DdlConversionStatus::Skippable;
+            out.categoryLabel = QStringLiteral("物理存储能力不兼容");
+            out.reason = QStringLiteral("目标数据库缺少等价的%1能力。").arg(out.storageLabel);
+            out.impact = QStringLiteral("可能影响查询性能，不影响表结构、主键及数据完整性。");
+            out.recommendation = QStringLiteral("迁移完成后根据实际查询负载优化索引。");
+            out.allowAiSuggestion = false;
+            return out;
+        }
+    }
+
+    if (out.ir.storageKind == IndexStorageType::Unknown) {
+        out.disposition = ConversionDisposition::ManualRequired;
+        out.conversionStatus = DdlConversionStatus::ManualRequired;
+        out.categoryLabel = QStringLiteral("专有存储方法");
+        out.reason = QStringLiteral("索引的存储方法 %1 需要目标库人工映射").arg(out.ir.rawMethod);
+        out.impact = QStringLiteral("该索引需确认目标存储方法后创建。");
+        out.recommendation = QStringLiteral("请人工确认目标数据库等价索引语法后执行。");
+        out.allowAiSuggestion = true;
+        return out;
+    }
+
+    // 3. Covering INCLUDE columns on B-Tree indexes
+    if (hasInclude) {
+        QString keyErr;
+        if (!validateBoundKeys(&keyErr)) {
+            out.disposition = ConversionDisposition::ManualRequired;
+            out.conversionStatus = DdlConversionStatus::ManualRequired;
+            out.categoryLabel = QStringLiteral("覆盖索引映射受限");
+            out.reason = keyErr.isEmpty() ? QStringLiteral("索引的 INCLUDE 列需要目标库的覆盖索引映射") : keyErr;
+            out.impact = QStringLiteral("需要核对目标表键列与覆盖列定义。");
+            out.recommendation = QStringLiteral("请检查键列绑定或在目标库调整为复合索引。");
+            out.allowAiSuggestion = true;
+            return out;
+        }
+        if (ir.includeColumns.isEmpty())
+            return manual(QStringLiteral("未读取到完整 INCLUDE 列清单。"));
+        for (const auto &member : ir.includeColumns) {
+            if (std::none_of(targetColumns.cbegin(), targetColumns.cend(),
+                             [&](const auto &column) { return column.name == member; }))
+                return manual(QStringLiteral("无法在目标表中绑定 INCLUDE 列 %1").arg(member));
+        }
+        if (targetKind != DatabaseKind::Unknown && !targetSupportsIncludeColumns(targetKind)) {
+            out.disposition = ConversionDisposition::Degradable;
+            out.conversionStatus = DdlConversionStatus::Degradable;
+            out.categoryLabel = QStringLiteral("覆盖索引可降级");
+            out.reason = QStringLiteral("目标数据库不支持索引 INCLUDE 覆盖列，可降级为仅保留键列的 B-Tree 索引或跳过。");
+            out.impact = QStringLiteral("覆盖查询可能产生回表，不影响唯一性约束、表结构及数据完整性。");
+            out.recommendation = QStringLiteral("确认后可采用降级 B-Tree 索引方案，或迁移完成后按查询负载补建复合索引。");
+            out.canDegradeToBTree = true;
+            out.allowAiSuggestion = true;
+            return out;
+        }
+        out.disposition = ConversionDisposition::Compatible;
+        out.conversionStatus = DdlConversionStatus::Warning;
+        out.categoryLabel = QStringLiteral("覆盖索引兼容转换");
+        out.reason = QStringLiteral("索引的 INCLUDE 列需要目标库的覆盖索引映射");
+        out.impact = QStringLiteral("键列可迁移，请核验目标库 INCLUDE 语法支持。");
+        out.recommendation = QStringLiteral("请在预览中核验 INCLUDE 列列表。");
+        out.allowAiSuggestion = true;
+        return out;
+    }
+
+    // 4. Validate bindings even for physically supported methods.
+    QString keyErr;
+    if (!validateBoundKeys(&keyErr)) {
+        if (ir.unique)
+            audit.atRisk << SemanticFeature::Uniqueness;
+        audit.coverage = SemanticCoverage::Partial;
+        out.disposition = ConversionDisposition::ManualRequired;
+        out.conversionStatus = DdlConversionStatus::ManualRequired;
+        out.categoryLabel = QStringLiteral("索引定义需人工核验");
+        out.reason = keyErr;
+        out.impact = QStringLiteral("该索引无法自动验证目标列或表达式兼容性。");
+        out.recommendation = QStringLiteral("请在 SQL 预览中修正表达式或键列后执行。");
+        out.allowAiSuggestion = true;
+        return out;
+    }
+
+    out.disposition = ConversionDisposition::Equivalent;
+    out.conversionStatus = DdlConversionStatus::AutoSuccess;
+    out.categoryLabel = QStringLiteral("等价转换");
+    return out;
+}
+
 QString unsupportedIndexMigration(const TableObject &index, const std::optional<QVector<IndexKeyIR>> &keys,
                                   const QVector<TableColumn> &columns) {
-    if (!index.predicate.trimmed().isEmpty())
-        return QStringLiteral("筛选索引的谓词需要经过语义转换，不能当作全表索引创建");
-    if (!index.referenceColumns.isEmpty() || index.protectedReason.contains(QLatin1String("INCLUDE"), Qt::CaseInsensitive))
-        return QStringLiteral("索引的 INCLUDE 列需要目标库的覆盖索引映射");
-    static const QStringList ordinaryMethods{QString{}, QStringLiteral("BTREE"), QStringLiteral("NORMAL"),
-                                             QStringLiteral("NONCLUSTERED")};
-    if (!ordinaryMethods.contains(index.method.trimmed().toUpper()) || !index.enabled)
-        return QStringLiteral("索引的存储方法或启用状态需要目标库映射");
-    if (!keys)
-        return QStringLiteral("表达式索引需要可验证的目标表达式");
-    for (const auto &key : *keys) {
-        const auto column = std::find_if(columns.cbegin(), columns.cend(),
-            [&](const auto &column) { return column.name == key.column; });
-        if (column == columns.cend())
-            return QStringLiteral("无法在目标表中绑定索引键列 %1").arg(key.column);
-        if (index.unique && column->nullable)
-            return QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
+    Q_UNUSED(keys);
+    const IndexMigrationDecision decision =
+        evaluateIndexMigration(index, DatabaseKind::Unknown, DatabaseKind::Unknown, columns);
+    return decision.disposition == ConversionDisposition::Equivalent ? QString{} : decision.reason;
+}
+
+QString semanticAuditSummary(const SemanticAudit &audit) {
+    if (audit.coverage == SemanticCoverage::Unassessed && audit.check == SemanticCheck::NotChecked)
+        return {};
+    QStringList text;
+    switch (audit.coverage) {
+    case SemanticCoverage::Unassessed: break;
+    case SemanticCoverage::Modeled: text << QStringLiteral("IR 已识别基本索引定义"); break;
+    case SemanticCoverage::Partial: text << QStringLiteral("IR 部分覆盖"); break;
+    case SemanticCoverage::Unparsed: text << QStringLiteral("IR 无法解析源定义"); break;
     }
-    return {};
+    QStringList features;
+    for (const auto aspect : audit.atRisk) {
+        switch (aspect) {
+        case SemanticFeature::ColumnStore: features << QStringLiteral("列存储"); break;
+        case SemanticFeature::Clustering: features << QStringLiteral("聚集布局"); break;
+        case SemanticFeature::AccessMethod: features << QStringLiteral("索引方法"); break;
+        case SemanticFeature::IncludedColumns: features << QStringLiteral("INCLUDE 覆盖列"); break;
+        case SemanticFeature::FilterPredicate: features << QStringLiteral("筛选谓词"); break;
+        case SemanticFeature::ExpressionKeys: features << QStringLiteral("表达式键"); break;
+        case SemanticFeature::Uniqueness: features << QStringLiteral("唯一性"); break;
+        case SemanticFeature::DisabledState: features << QStringLiteral("禁用状态"); break;
+        case SemanticFeature::SchemaBinding: features << QStringLiteral("架构绑定"); break;
+        case SemanticFeature::ViewQuery: features << QStringLiteral("视图查询结果"); break;
+        case SemanticFeature::Unknown: features << QStringLiteral("未识别的源特性"); break;
+        }
+    }
+    if (!features.isEmpty())
+        text << QStringLiteral("可能损失或需核验：%1").arg(features.join(QStringLiteral("、")));
+    switch (audit.check) {
+    case SemanticCheck::NotChecked: text << QStringLiteral("尚未校验"); break;
+    case SemanticCheck::Skipped: text << QStringLiteral("未创建，跳过校验"); break;
+    case SemanticCheck::Matched: text << QStringLiteral("已核对项一致"); break;
+    case SemanticCheck::Mismatch: text << QStringLiteral("校验不一致"); break;
+    case SemanticCheck::Inconclusive: text << QStringLiteral("无法确认"); break;
+    }
+    if (!audit.detail.isEmpty())
+        text << audit.detail;
+    return text.join(QStringLiteral(" · "));
+}
+
+SemanticAudit assessViewSemantics(const QString &ddl, DatabaseKind source, DatabaseKind target) {
+    SemanticAudit audit;
+    const auto ir = parseViewDdlToIr(ddl, source);
+    audit.coverage = ir.name.isEmpty() || ir.query.isEmpty()
+        ? SemanticCoverage::Unparsed : SemanticCoverage::Partial;
+    if (ir.schemaBound && source != target)
+        audit.atRisk << SemanticFeature::SchemaBinding;
+    audit.atRisk << SemanticFeature::ViewQuery;
+    return audit;
+}
+
+void compareViewColumns(SemanticAudit &audit, const QStringList &source,
+                        const QStringList &target, Qt::CaseSensitivity cs) {
+    if (source.isEmpty() || target.isEmpty()) {
+        audit.check = SemanticCheck::Inconclusive;
+        audit.detail = QStringLiteral("未获取完整的视图输出列");
+        return;
+    }
+    audit.check = SemanticCheck::Mismatch;
+    if (source.size() != target.size()) {
+        audit.detail = QStringLiteral("视图输出列数不同，源端 %1，目标端 %2").arg(source.size()).arg(target.size());
+        return;
+    }
+    for (int i = 0; i < source.size(); ++i) {
+        if (source[i].compare(target[i], cs) != 0) {
+            audit.detail = QStringLiteral("视图第 %1 列不同，源端 %2，目标端 %3")
+                               .arg(i + 1).arg(source[i].left(128), target[i].left(128));
+            return;
+        }
+    }
+    audit.check = SemanticCheck::Matched;
+    audit.detail = QStringLiteral("仅核对了输出列名和顺序，未比较类型及查询结果");
+}
+
+void compareIndexSemantics(SemanticAudit &audit, const IndexIR &expected, const IndexIR &actual,
+                           Qt::CaseSensitivity cs) {
+    audit.check = SemanticCheck::Mismatch;
+    if (expected.unique != actual.unique) {
+        audit.detail = QStringLiteral("目标索引的唯一性与计划不同");
+    } else if (expected.enabled != actual.enabled) {
+        audit.detail = QStringLiteral("目标索引的启用状态与计划不同");
+    } else if (expected.predicate.isEmpty() != actual.predicate.isEmpty()) {
+        audit.detail = QStringLiteral("目标索引的筛选条件与计划不同");
+    } else if (actual.storageKind == IndexStorageType::Unknown || expected.storageKind == IndexStorageType::Unknown ||
+               actual.hasExpressionKeys || expected.hasExpressionKeys || !expected.predicate.isEmpty() ||
+               expected.keyColumns.isEmpty() || actual.keyColumns.isEmpty()) {
+        audit.check = SemanticCheck::Inconclusive;
+        audit.detail = QStringLiteral("索引方法、键或谓词缺少可比较的元数据");
+    } else if (expected.storageKind != actual.storageKind || expected.clustered != actual.clustered) {
+        audit.detail = QStringLiteral("目标索引的存储方法或聚集布局与计划不同");
+    } else if (expected.keyColumns.size() != actual.keyColumns.size()) {
+        audit.detail = QStringLiteral("目标索引键列数量与计划不同");
+    } else {
+        for (int i = 0; i < expected.keyColumns.size(); ++i) {
+            const auto &a = expected.keyColumns[i];
+            const auto &b = actual.keyColumns[i];
+            if (a.column.compare(b.column, cs) != 0 ||
+                (a.order == IndexKeyOrder::Descending) != (b.order == IndexKeyOrder::Descending)) {
+                audit.detail = QStringLiteral("目标索引第 %1 个键列或排序方向与计划不同").arg(i + 1);
+                return;
+            }
+        }
+        if (!expected.includeColumns.isEmpty() || !actual.includeColumns.isEmpty()) {
+            audit.check = SemanticCheck::Inconclusive;
+            audit.detail = QStringLiteral("基本键列相符，覆盖列仍需单独核对");
+            return;
+        }
+        audit.check = SemanticCheck::Matched;
+        audit.detail = QStringLiteral("核对了索引键列、顺序、方向和唯一性");
+    }
 }
 
 ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind) {

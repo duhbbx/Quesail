@@ -9,7 +9,14 @@
 
 namespace quesail {
 
-enum class DdlConversionStatus { AutoSuccess, Warning, ManualRequired, ManuallyEdited };
+enum class DdlConversionStatus {
+    AutoSuccess,    // 等价转换
+    Warning,        // 兼容转换
+    Degradable,     // 可降级
+    Skippable,      // 可跳过
+    ManualRequired, // 必须人工处理
+    ManuallyEdited  // 已人工编辑
+};
 
 // ---------------------------------------------------------------------------
 // Unified M + N Migration Intermediate Representations (IR)
@@ -89,6 +96,70 @@ struct IndexKeyIR {
     QString column;
     IndexKeyOrder order = IndexKeyOrder::Unspecified;
 };
+
+enum class IndexStorageType { BTree, Hash, Bitmap, ColumnStore, Spatial, FullText, Unknown };
+
+enum class ConversionDisposition { Equivalent, Compatible, Degradable, Skippable, ManualRequired };
+
+// Coverage concerns modeled features only. Execution and independent observations
+// must never upgrade the coverage of the source definition.
+enum class SemanticCoverage { Unassessed, Modeled, Partial, Unparsed };
+enum class SemanticFeature {
+    ColumnStore, Clustering, AccessMethod, IncludedColumns, FilterPredicate,
+    ExpressionKeys, Uniqueness, DisabledState, SchemaBinding, ViewQuery, Unknown
+};
+enum class SemanticCheck { NotChecked, Skipped, Matched, Mismatch, Inconclusive };
+
+struct SemanticAudit {
+    SemanticCoverage coverage = SemanticCoverage::Unassessed;
+    QVector<SemanticFeature> atRisk;
+    SemanticCheck check = SemanticCheck::NotChecked;
+    QString detail;
+};
+
+QString semanticAuditSummary(const SemanticAudit &audit);
+SemanticAudit assessViewSemantics(const QString &sourceDdl, DatabaseKind source, DatabaseKind target);
+void compareViewColumns(SemanticAudit &, const QStringList &source, const QStringList &target, Qt::CaseSensitivity);
+
+struct IndexIR {
+    QString name;
+    QString rawMethod;
+    IndexStorageType storageKind = IndexStorageType::BTree;
+    bool unique = false;
+    bool clustered = false;
+    bool constraint = false;
+    bool enabled = true;
+    bool hasExpressionKeys = false;
+    QVector<IndexKeyIR> keyColumns;
+    QStringList includeColumns;
+    QStringList columnStoreColumns;
+    QString predicate;
+};
+
+struct IndexMigrationDecision {
+    IndexIR ir;
+    SemanticAudit audit;
+    ConversionDisposition disposition = ConversionDisposition::Equivalent;
+    DdlConversionStatus conversionStatus = DdlConversionStatus::AutoSuccess;
+    QString storageLabel;
+    QString categoryLabel;
+    QString reason;
+    QString impact;
+    QString recommendation;
+    bool allowAiSuggestion = true;
+    bool canDegradeToBTree = false;
+};
+
+IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *clusteredOut = nullptr);
+QString indexStorageTypeLabel(IndexStorageType kind, bool clustered = false);
+QString conversionDispositionLabel(ConversionDisposition disposition);
+DdlConversionStatus conversionStatusFromDisposition(ConversionDisposition disposition);
+void compareIndexSemantics(SemanticAudit &, const IndexIR &expected, const IndexIR &observed, Qt::CaseSensitivity);
+IndexIR parseIndexToIr(const TableObject &index, DatabaseKind sourceKind);
+IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
+                                              DatabaseKind sourceKind,
+                                              DatabaseKind targetKind,
+                                              const QVector<TableColumn> &targetColumns);
 
 std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &, DatabaseKind);
 QString renderIndexKeysFromIr(const QVector<IndexKeyIR> &, DatabaseKind);

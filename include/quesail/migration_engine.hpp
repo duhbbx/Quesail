@@ -65,6 +65,7 @@ struct TableSplitDdl {
 struct TableSubObjectPlan {
     QString objectKey;
     QString parentTableKey;
+    std::optional<IndexIR> expectedIndex;
     QString schema;
     QString tableName;
     QString name;
@@ -77,6 +78,17 @@ struct TableSubObjectPlan {
     QString editedDdl;
     bool manuallyEdited = false;
     DdlConversionStatus conversionStatus = DdlConversionStatus::AutoSuccess;
+    SemanticAudit semanticAudit;
+    ConversionDisposition disposition = ConversionDisposition::Equivalent;
+    IndexStorageType indexStorageKind = IndexStorageType::BTree;
+    bool indexClustered = false;
+    QString storageTypeLabel;
+    QString incompatibilityCategory;
+    QString incompatibilityReason;
+    QString migrationImpact;
+    QString migrationRecommendation;
+    QString degradedDdl;
+    bool allowAiSuggestion = true;
     QStringList conversionNotes;
 
     QString activeTargetDdl() const {
@@ -103,6 +115,17 @@ struct MigrationObjectPlan {
     QString editedDdl;
     bool manuallyEdited = false;
     DdlConversionStatus conversionStatus = DdlConversionStatus::AutoSuccess;
+    SemanticAudit semanticAudit;
+    ConversionDisposition disposition = ConversionDisposition::Equivalent;
+    IndexStorageType indexStorageKind = IndexStorageType::BTree;
+    bool indexClustered = false;
+    QString storageTypeLabel;
+    QString incompatibilityCategory;
+    QString incompatibilityReason;
+    QString migrationImpact;
+    QString migrationRecommendation;
+    QString degradedDdl;
+    bool allowAiSuggestion = true;
     QStringList conversionNotes;
     DataTransferTablePlan tablePlan;
     TableSplitDdl splitDdl;
@@ -219,6 +242,13 @@ struct MigrationObjectResult {
     QString sourceDdl;
     QString targetDdl;
     QString errorSummary;
+    SemanticAudit semanticAudit;
+    ConversionDisposition disposition = ConversionDisposition::Equivalent;
+    QString storageTypeLabel;
+    QString incompatibilityCategory;
+    QString incompatibilityReason;
+    QString migrationImpact;
+    QString migrationRecommendation;
 };
 
 struct ObjectCountCheck {
@@ -291,6 +321,7 @@ struct PostMigrationVerification {
     QVector<ObjectCountCheck> objectCounts;
     QVector<TableRowCountCheck> rowCounts;
     QVector<RoutineCompileCheck> routineChecks;
+    QHash<QString, SemanticAudit> semanticChecks;
     QVector<SampledDataDiff> sampledDiffs;
     QVector<ForeignKeyIntegrityCheck> foreignKeyChecks;
     QStringList warnings;

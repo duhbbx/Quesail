@@ -11,6 +11,14 @@
 #include "quesail/local_store.hpp"
 #include "quesail/table_design.hpp"
 
+namespace {
+
+QString defaultAiRisksPrompt() {
+    return QStringLiteral("点击「获取 AI 建议」可对存储过程、函数、触发器或复杂视图生成方言改写与风险提示");
+}
+
+} // namespace
+
 #include <QAbstractTableModel>
 #include <QApplication>
 #include <QButtonGroup>
@@ -1022,6 +1030,8 @@ public:
                 case quesail::DdlConversionStatus::AutoSuccess:
                     return QColor(p.success);
                 case quesail::DdlConversionStatus::Warning:
+                case quesail::DdlConversionStatus::Degradable:
+                case quesail::DdlConversionStatus::Skippable:
                     return QColor(p.warning);
                 case quesail::DdlConversionStatus::ManualRequired:
                     return QColor(p.danger);
@@ -1092,6 +1102,8 @@ public:
             case quesail::DdlConversionStatus::AutoSuccess:
                 return QColor(p.success);
             case quesail::DdlConversionStatus::Warning:
+            case quesail::DdlConversionStatus::Degradable:
+            case quesail::DdlConversionStatus::Skippable:
                 return QColor(p.warning);
             case quesail::DdlConversionStatus::ManualRequired:
                 return QColor(p.danger);
@@ -1249,6 +1261,8 @@ private:
                             continue;
                     } else if (previewCategory_ == QLatin1String("attention")) {
                         if (convStatus != quesail::DdlConversionStatus::Warning &&
+                            convStatus != quesail::DdlConversionStatus::Degradable &&
+                            convStatus != quesail::DdlConversionStatus::Skippable &&
                             convStatus != quesail::DdlConversionStatus::ManualRequired)
                             continue;
                     }
@@ -2207,7 +2221,9 @@ public:
             case 4:
                 return quesail::migrationObjectKindLabel(item.kind);
             case 5:
-                return resultStatusLabel(item.status);
+                return (item.status == QLatin1String("skipped") && !item.incompatibilityCategory.trimmed().isEmpty())
+                           ? QStringLiteral("已跳过 · %1").arg(item.incompatibilityCategory.trimmed())
+                           : resultStatusLabel(item.status);
             case 6:
                 return (item.kind == quesail::MigrationObjectKind::Table ||
                         item.kind == quesail::MigrationObjectKind::TableData)
@@ -2239,7 +2255,8 @@ public:
             if (item.status == QLatin1String("running"))
                 return QColor(p.accent);
             if (item.status == QLatin1String("warning") || item.status == QLatin1String("paused") ||
-                item.status == QLatin1String("cancelled"))
+                item.status == QLatin1String("cancelled") ||
+                (item.status == QLatin1String("skipped") && !item.incompatibilityCategory.trimmed().isEmpty()))
                 return QColor(p.warning);
             if (item.status == QLatin1String("failed"))
                 return QColor(p.danger);
@@ -3687,6 +3704,9 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     previewStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未选择对象"), QStringLiteral("neutral"), toolbarCard);
     saveDdlEditButton_ = new quesail::ui::Button(QStringLiteral("保存 DDL 修改"), QStringLiteral("transferSaveDdlEdit"),
                                                  quesail::ui::QuickActionIcon::Save, toolbarCard);
+    applyDegradedButton_ = new quesail::ui::Button(QStringLiteral("采用降级方案"), QStringLiteral("transferApplyDegraded"),
+                                                   quesail::ui::QuickActionIcon::Check, toolbarCard);
+    applyDegradedButton_->hide();
     revertDdlButton_ = new quesail::ui::Button(QStringLiteral("还原自动转换"), QStringLiteral("transferRevertDdl"),
                                                quesail::ui::QuickActionIcon::Undo, toolbarCard);
     copyDdlButton_ = new quesail::ui::Button(QStringLiteral("复制目标 DDL"), QStringLiteral("transferCopyDdl"),
@@ -3705,6 +3725,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     tbLayout->addWidget(previewStatusBadge_);
     tbLayout->addStretch();
     tbLayout->addWidget(saveDdlEditButton_);
+    tbLayout->addWidget(applyDegradedButton_);
     tbLayout->addWidget(revertDdlButton_);
     tbLayout->addWidget(copyDdlButton_);
     tbLayout->addWidget(copyPreviewDiagnosticButton_);
@@ -3853,6 +3874,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     auto *aiTitle = new QLabel(QStringLiteral("AI 方言转换与编译自修复"), aiPanel_);
     aiTitle->setStyleSheet(QStringLiteral("font-weight:600;"));
     aiConfidenceBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("置信度：-"), QStringLiteral("neutral"), aiPanel_);
+    aiConfidenceBadge_->setObjectName(QStringLiteral("transferAiConfidenceBadge"));
     aiAutoRetryCheck_ = new quesail::ui::CheckBox(QStringLiteral("编译失败自动 AI 修复"), aiPanel_);
     aiAutoRetryCheck_->setObjectName(QStringLiteral("transferAiAutoRetry"));
     aiAutoRetryCheck_->setChecked(true);
@@ -3879,7 +3901,8 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     aiHeader->addWidget(exportAiSqlButton_);
     aiLayout->addLayout(aiHeader);
 
-    aiRisksLabel_ = new QLabel(QStringLiteral("点击「获取 AI 建议」可对存储过程、函数、触发器或复杂视图生成方言改写与风险提示"), aiPanel_);
+    aiRisksLabel_ = new QLabel(defaultAiRisksPrompt(), aiPanel_);
+    aiRisksLabel_->setObjectName(QStringLiteral("transferAiRisksLabel"));
     aiRisksLabel_->setWordWrap(true);
     aiLayout->addWidget(aiRisksLabel_);
 
@@ -3940,6 +3963,7 @@ void DataTransferPane::buildPageSqlPreviewAi() {
         refreshSqlAndDiffPreview();
     });
     connect(saveDdlEditButton_, &QToolButton::clicked, this, &DataTransferPane::saveManualDdlEdit);
+    connect(applyDegradedButton_, &QToolButton::clicked, this, &DataTransferPane::applyDegradedPlan);
     connect(revertDdlButton_, &QToolButton::clicked, this, &DataTransferPane::revertDdlEdit);
     connect(copyDdlButton_, &QToolButton::clicked, this, &DataTransferPane::copyTargetDdl);
     connect(copyPreviewDiagnosticButton_, &QToolButton::clicked, this, &DataTransferPane::copyPreviewDiagnosticBundle);
@@ -6155,6 +6179,7 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
             return;
         }
 
+        clearAiSuggestions();
         currentPlan_ = std::move(out->plan);
         lastSourceProfile_ = src;
         lastTargetProfile_ = dst;
@@ -6329,6 +6354,7 @@ void DataTransferPane::selectPreviewObjectByKey(const QString &objectKey) {
 void DataTransferPane::refreshSqlAndDiffPreview() {
     QScopedValueRollback<bool> guard(updatingDdlProgrammatically_, true);
     QSignalBlocker blockTarget(targetDdlEditor_);
+    syncAiPanelForActiveObject();
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
@@ -6361,6 +6387,8 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
             statusKind = QStringLiteral("success");
             break;
         case quesail::DdlConversionStatus::Warning:
+        case quesail::DdlConversionStatus::Degradable:
+        case quesail::DdlConversionStatus::Skippable:
             statusKind = QStringLiteral("warning");
             break;
         case quesail::DdlConversionStatus::ManualRequired:
@@ -6373,23 +6401,75 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
         applyBadgeStyle(previewStatusBadge_, quesail::ddlConversionStatusLabel(st), statusKind);
     };
 
+    if (applyDegradedButton_)
+        applyDegradedButton_->setVisible(false);
+    targetDdlEditor_->setPlaceholderText({});
+
     quesail::MigrationObjectPlan *parentTable = nullptr;
     if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        const bool isSkippableOrDegradable =
+            (sub->conversionStatus == quesail::DdlConversionStatus::Skippable ||
+             sub->conversionStatus == quesail::DdlConversionStatus::Degradable) &&
+            !sub->manuallyEdited;
         if (previewNotesView_) {
-            if (sub->conversionNotes.isEmpty()) {
+            if (isSkippableOrDegradable) {
+                const QString category = sub->incompatibilityCategory.trimmed().isEmpty()
+                                             ? QStringLiteral("物理存储能力不兼容")
+                                             : sub->incompatibilityCategory.trimmed();
+                const QString typeText = sub->storageTypeLabel.trimmed().isEmpty()
+                                             ? quesail::migrationObjectKindLabel(sub->kind)
+                                             : sub->storageTypeLabel.trimmed();
+                const QString reasonText = sub->incompatibilityReason.trimmed().isEmpty()
+                                               ? sub->conversionNotes.join(QStringLiteral("；"))
+                                               : sub->incompatibilityReason.trimmed();
+                QStringList card;
+                card << QStringLiteral("🟡 %1 · %2")
+                            .arg(sub->conversionStatus == quesail::DdlConversionStatus::Skippable
+                                     ? QStringLiteral("将跳过")
+                                     : QStringLiteral("可降级，默认跳过"),
+                                 category)
+                     << QStringLiteral("对象：%1").arg(sub->name)
+                     << QStringLiteral("类型：%1").arg(typeText)
+                     << QStringLiteral("原因：%1").arg(reasonText);
+                if (!sub->migrationImpact.trimmed().isEmpty())
+                    card << QStringLiteral("影响：%1").arg(sub->migrationImpact.trimmed());
+                if (!sub->migrationRecommendation.trimmed().isEmpty())
+                    card << QStringLiteral("建议：%1").arg(sub->migrationRecommendation.trimmed());
+                if (sub->conversionStatus == quesail::DdlConversionStatus::Degradable &&
+                    !sub->degradedDdl.trimmed().isEmpty()) {
+                    card << QStringLiteral("可选降级方案：\n%1").arg(sub->degradedDdl.trimmed());
+                }
+                const auto summary = quesail::semanticAuditSummary(sub->semanticAudit);
+                if (!summary.isEmpty())
+                    card << summary;
+                previewNotesView_->setMaximumHeight(160);
+                previewNotesView_->setPlainText(card.join(QLatin1Char('\n')));
+                previewNotesView_->show();
+            } else if (sub->conversionNotes.isEmpty()) {
+                previewNotesView_->setMaximumHeight(58);
                 previewNotesView_->clear();
                 previewNotesView_->hide();
             } else {
+                previewNotesView_->setMaximumHeight(76);
                 previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
                                                     .arg(sub->conversionNotes.join(QStringLiteral("\n"))));
                 previewNotesView_->show();
             }
         }
+        if (applyDegradedButton_)
+            applyDegradedButton_->setVisible(!sub->degradedDdl.trimmed().isEmpty() && !sub->manuallyEdited);
         const QString srcDdl = sub->sourceDdl;
         const QString dstDdl = sub->activeTargetDdl();
         sourceDdlEditor_->setPlainText(truncateBounded(srcDdl, kMaxDdlPreviewChars));
         targetDdlEditor_->setPlainText(truncateBounded(dstDdl, kMaxDdlPreviewChars));
         targetDdlEditor_->setReadOnly(isTaskArchived());
+        if (sub->conversionStatus == quesail::DdlConversionStatus::Skippable && !sub->manuallyEdited) {
+            targetDdlEditor_->setPlaceholderText(
+                QStringLiteral("可跳过对象（无目标 DDL，执行时将自动跳过并记录警告；请勿填入纯注释）"));
+        } else if (sub->conversionStatus == quesail::DdlConversionStatus::Degradable && !sub->manuallyEdited) {
+            targetDdlEditor_->setPlaceholderText(
+                QStringLiteral("可降级对象（未确认采用降级方案前将跳过执行；可点击上方「采用降级方案」确认）"));
+        }
 
         applyDiffHighlightsToEditors(quesail::computeDdlLineDiff(srcDdl, dstDdl));
 
@@ -6410,6 +6490,8 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
         return;
     }
 
+    if (previewNotesView_)
+        previewNotesView_->setMaximumHeight(58);
     if (auto *dataTable = findTablePlanForDataKey(currentPlan_, activePreviewObjectKey_)) {
         QStringList dataNotes;
         if (!dataTable->whereFilter.trimmed().isEmpty())
@@ -6472,12 +6554,16 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     }
 
     if (previewNotesView_) {
-        if (obj->conversionNotes.isEmpty()) {
+        auto previewNotes = obj->conversionNotes;
+        const auto summary = quesail::semanticAuditSummary(obj->semanticAudit);
+        if (!summary.isEmpty())
+            previewNotes << summary;
+        if (previewNotes.isEmpty()) {
             previewNotesView_->clear();
             previewNotesView_->hide();
         } else {
             previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
-                                                .arg(obj->conversionNotes.join(QStringLiteral("\n"))));
+                                                .arg(previewNotes.join(QStringLiteral("\n"))));
             previewNotesView_->show();
         }
     }
@@ -6643,6 +6729,29 @@ void DataTransferPane::saveManualDdlEdit() {
     updateActionStates();
 }
 
+void DataTransferPane::applyDegradedPlan() {
+    if (isTaskArchived())
+        return;
+    quesail::MigrationObjectPlan *parentTable = nullptr;
+    auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable);
+    if (!sub || sub->degradedDdl.trimmed().isEmpty())
+        return;
+    sub->editedDdl = sub->degradedDdl;
+    sub->manuallyEdited = true;
+    sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
+    if (parentTable)
+        syncTableSplitDdlFromSubObjects(*parentTable);
+    refreshSqlAndDiffPreview();
+    previewObjectModel_->refreshObjectByKey(sub->objectKey);
+    objectModel_->refreshObjectByKey(sub->objectKey);
+    if (parentTable) {
+        previewObjectModel_->refreshObjectByKey(parentTable->objectKey);
+        objectModel_->refreshObjectByKey(parentTable->objectKey);
+    }
+    applyBadgeStyle(previewStatusBadge_, QStringLiteral("已采用降级方案"), QStringLiteral("staging"));
+    updateActionStates();
+}
+
 void DataTransferPane::revertDdlEdit() {
     if (isTaskArchived())
         return;
@@ -6650,9 +6759,13 @@ void DataTransferPane::revertDdlEdit() {
     if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
         sub->editedDdl.clear();
         sub->manuallyEdited = false;
-        sub->conversionStatus = sub->conversionNotes.isEmpty()
-                                    ? quesail::DdlConversionStatus::AutoSuccess
-                                    : quesail::DdlConversionStatus::Warning;
+        if (sub->disposition != quesail::ConversionDisposition::Equivalent || !sub->incompatibilityCategory.isEmpty()) {
+            sub->conversionStatus = quesail::conversionStatusFromDisposition(sub->disposition);
+        } else {
+            sub->conversionStatus = sub->conversionNotes.isEmpty()
+                                        ? quesail::DdlConversionStatus::AutoSuccess
+                                        : quesail::DdlConversionStatus::Warning;
+        }
         if (parentTable)
             syncTableSplitDdlFromSubObjects(*parentTable);
         refreshSqlAndDiffPreview();
@@ -6768,14 +6881,93 @@ void DataTransferPane::exportAllObjectsSql() {
                                             QStringLiteral("SQL 脚本已保存至：\n%1").arg(path));
 }
 
+void DataTransferPane::clearAiSuggestions() {
+    if (activeAiCompletion_) {
+        activeAiCompletion_->cancel();
+        activeAiCompletion_->deleteLater();
+        activeAiCompletion_.clear();
+    }
+    aiSuggestionsByKey_.clear();
+    currentAiSuggestionKey_.clear();
+    currentAiSuggestion_ = quesail::AiConversionSuggestion{};
+    if (aiChangesModel_)
+        aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
+    if (aiConfidenceBadge_)
+        applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：-"), QStringLiteral("neutral"));
+    if (aiRisksLabel_)
+        aiRisksLabel_->setText(defaultAiRisksPrompt());
+}
+
+void DataTransferPane::syncAiPanelForActiveObject() {
+    if (!currentAiSuggestionKey_.isEmpty() && currentAiSuggestionKey_ != activePreviewObjectKey_ &&
+        aiSuggestionsByKey_.contains(currentAiSuggestionKey_)) {
+        aiSuggestionsByKey_[currentAiSuggestionKey_] = currentAiSuggestion_;
+    }
+
+    const auto *activeSub = !activePreviewObjectKey_.isEmpty()
+                                ? findSubObjectPlanConst(currentPlan_, activePreviewObjectKey_, nullptr)
+                                : nullptr;
+    if (activeSub && !activeSub->allowAiSuggestion) {
+        currentAiSuggestionKey_.clear();
+        currentAiSuggestion_ = quesail::AiConversionSuggestion{};
+        if (aiChangesModel_)
+            aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
+        if (aiConfidenceBadge_)
+            applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：-"), QStringLiteral("neutral"));
+        if (aiRisksLabel_) {
+            aiRisksLabel_->setText(
+                QStringLiteral("该对象属于物理存储能力不兼容（可跳过），不影响表结构、主键及数据完整性，无需 AI 强行生成替代 SQL。"));
+        }
+        return;
+    }
+
+    if (!activePreviewObjectKey_.isEmpty() && currentAiSuggestionKey_ == activePreviewObjectKey_) {
+        if (aiSuggestionsByKey_.contains(activePreviewObjectKey_))
+            aiSuggestionsByKey_[activePreviewObjectKey_] = currentAiSuggestion_;
+        return;
+    }
+
+    auto applyRenderedSuggestion = [this](const quesail::AiConversionSuggestion &suggestion) {
+        const QString conf = suggestion.confidence.isEmpty() ? QStringLiteral("中") : suggestion.confidence;
+        const QString confKind = (conf == QStringLiteral("高"))
+                                     ? QStringLiteral("success")
+                                     : (conf == QStringLiteral("低") ? QStringLiteral("danger") : QStringLiteral("warning"));
+        applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：%1").arg(conf), confKind);
+        if (suggestion.risks.isEmpty()) {
+            aiRisksLabel_->setText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」")
+                                       .arg(suggestion.changes.size()));
+        } else {
+            aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
+        }
+    };
+
+    if (!activePreviewObjectKey_.isEmpty() && aiSuggestionsByKey_.contains(activePreviewObjectKey_)) {
+        currentAiSuggestionKey_ = activePreviewObjectKey_;
+        currentAiSuggestion_ = aiSuggestionsByKey_.value(activePreviewObjectKey_);
+        if (aiChangesModel_)
+            aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
+        applyRenderedSuggestion(currentAiSuggestion_);
+    } else {
+        currentAiSuggestionKey_.clear();
+        currentAiSuggestion_ = quesail::AiConversionSuggestion{};
+        if (aiChangesModel_)
+            aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
+        if (aiConfidenceBadge_)
+            applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：-"), QStringLiteral("neutral"));
+        if (aiRisksLabel_)
+            aiRisksLabel_->setText(defaultAiRisksPrompt());
+    }
+}
+
 void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
                                            const QString &compileError,
                                            const QString &previousAttemptDdl,
                                            int remainingAutoRounds) {
     if (isTaskArchived())
         return;
+    const QString targetObjectKey = activePreviewObjectKey_;
     quesail::AiConversionContext ctx;
-    if (auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_)) {
+    if (auto *obj = findObjectPlanMutable(currentPlan_, targetObjectKey)) {
         ctx.schema = obj->schema;
         ctx.objectName = obj->name;
         ctx.kind = obj->kind;
@@ -6783,7 +6975,12 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
         ctx.callsObjects = obj->dependsOn;
         ctx.calledByObjects = obj->referencedBy;
         ctx.knownRuleNotes = obj->conversionNotes;
-    } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, nullptr)) {
+    } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, targetObjectKey, nullptr)) {
+        if (!sub->allowAiSuggestion) {
+            syncAiPanelForActiveObject();
+            updateActionStates();
+            return;
+        }
         ctx.schema = sub->schema;
         ctx.objectName = sub->name;
         ctx.kind = sub->kind;
@@ -6824,7 +7021,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
         auto *comp = activeAiCompletion_.data();
 
         connect(comp, &quesail::AiCompletion::completed, this,
-                [this, guarded, comp, ctx, iterativeAutoRetry, remainingAutoRounds](const QString &answer) {
+                [this, guarded, comp, ctx, targetObjectKey, iterativeAutoRetry, remainingAutoRounds](const QString &answer) {
             if (!guarded)
                 return;
             if (activeAiCompletion_ == comp)
@@ -6837,11 +7034,11 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
                 parsed = quesail::runRuleBasedRoutineConversion(ctx);
                 parsed.risks.prepend(QStringLiteral("远程模型输出未能解析为结构化 JSON，已回退至本地规则转换"));
             }
-            finishAiSuggestion(parsed, iterativeAutoRetry, remainingAutoRounds);
+            finishAiSuggestion(targetObjectKey, parsed, iterativeAutoRetry, remainingAutoRounds);
         });
 
         connect(comp, &quesail::AiCompletion::failed, this,
-                [this, guarded, comp, ctx, iterativeAutoRetry, remainingAutoRounds](const QString &errMsg) {
+                [this, guarded, comp, ctx, targetObjectKey, iterativeAutoRetry, remainingAutoRounds](const QString &errMsg) {
             if (!guarded)
                 return;
             if (activeAiCompletion_ == comp)
@@ -6851,7 +7048,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
 
             quesail::AiConversionSuggestion fallback = quesail::runRuleBasedRoutineConversion(ctx);
             fallback.risks.prepend(QStringLiteral("远程 AI 调用失败（%1），已回退至本地规则转换").arg(errMsg));
-            finishAiSuggestion(fallback, iterativeAutoRetry, remainingAutoRounds);
+            finishAiSuggestion(targetObjectKey, fallback, iterativeAutoRetry, remainingAutoRounds);
         });
 
         comp->send(*remoteReq, messages);
@@ -6873,63 +7070,76 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, out, iterativeAutoRetry, remainingAutoRounds] {
+    connect(thread, &QThread::finished, this, [this, guarded, out, targetObjectKey, iterativeAutoRetry, remainingAutoRounds] {
         if (!guarded)
             return;
         setTaskBusy(false);
         activeCancel_.reset();
         activeThread_.clear();
-        finishAiSuggestion(*out, iterativeAutoRetry, remainingAutoRounds);
+        finishAiSuggestion(targetObjectKey, *out, iterativeAutoRetry, remainingAutoRounds);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
 }
 
-void DataTransferPane::finishAiSuggestion(const quesail::AiConversionSuggestion &suggestion,
+void DataTransferPane::finishAiSuggestion(const QString &objectKey,
+                                          const quesail::AiConversionSuggestion &suggestion,
                                           bool iterativeAutoRetry,
                                           int remainingAutoRounds) {
-    currentAiSuggestion_ = suggestion;
-    aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
+    if (!objectKey.isEmpty())
+        aiSuggestionsByKey_.insert(objectKey, suggestion);
 
-    const QString conf = suggestion.confidence.isEmpty() ? QStringLiteral("中") : suggestion.confidence;
-    const QString confKind = (conf == QStringLiteral("高"))
-                                 ? QStringLiteral("success")
-                                 : (conf == QStringLiteral("低") ? QStringLiteral("danger") : QStringLiteral("warning"));
-    applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：%1").arg(conf), confKind);
+    if (objectKey == activePreviewObjectKey_) {
+        currentAiSuggestionKey_ = objectKey;
+        currentAiSuggestion_ = suggestion;
+        aiChangesModel_->setChanges(&currentAiSuggestion_.changes);
 
-    if (suggestion.risks.isEmpty()) {
-        aiRisksLabel_->setText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」")
-                                   .arg(suggestion.changes.size()));
-    } else {
-        aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
+        const QString conf = suggestion.confidence.isEmpty() ? QStringLiteral("中") : suggestion.confidence;
+        const QString confKind = (conf == QStringLiteral("高"))
+                                     ? QStringLiteral("success")
+                                     : (conf == QStringLiteral("低") ? QStringLiteral("danger") : QStringLiteral("warning"));
+        applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：%1").arg(conf), confKind);
+
+        if (suggestion.risks.isEmpty()) {
+            aiRisksLabel_->setText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」")
+                                       .arg(suggestion.changes.size()));
+        } else {
+            aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
+        }
     }
 
     if (iterativeAutoRetry && !suggestion.convertedCode.trimmed().isEmpty()) {
         quesail::MigrationObjectPlan *parentTable = nullptr;
-        if (auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_)) {
+        if (auto *obj = findObjectPlanMutable(currentPlan_, objectKey)) {
             obj->editedDdl = suggestion.convertedCode;
             obj->manuallyEdited = true;
             obj->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
-            refreshSqlAndDiffPreview();
+            if (objectKey == activePreviewObjectKey_)
+                refreshSqlAndDiffPreview();
             previewObjectModel_->refreshObjectByKey(obj->objectKey);
             objectModel_->refreshObjectByKey(obj->objectKey);
-        } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable)) {
+        } else if (auto *sub = findSubObjectPlanMutable(currentPlan_, objectKey, &parentTable)) {
             sub->editedDdl = suggestion.convertedCode;
             sub->manuallyEdited = true;
             sub->conversionStatus = quesail::DdlConversionStatus::ManuallyEdited;
             if (parentTable)
                 syncTableSplitDdlFromSubObjects(*parentTable);
-            refreshSqlAndDiffPreview();
+            if (objectKey == activePreviewObjectKey_)
+                refreshSqlAndDiffPreview();
             previewObjectModel_->refreshObjectByKey(sub->objectKey);
             objectModel_->refreshObjectByKey(sub->objectKey);
         }
-        setProperty("pendingAutoCompileRounds", remainingAutoRounds);
-        testExecuteTargetObjectDdl();
+        if (objectKey == activePreviewObjectKey_) {
+            setProperty("pendingAutoCompileRounds", remainingAutoRounds);
+            testExecuteTargetObjectDdl();
+        }
     }
     updateActionStates();
 }
 
 void DataTransferPane::applyAcceptedAiChanges() {
+    if (currentAiSuggestionKey_ != activePreviewObjectKey_)
+        return;
     quesail::MigrationObjectPlan *parentTable = nullptr;
     auto *obj = findObjectPlanMutable(currentPlan_, activePreviewObjectKey_);
     auto *sub = obj ? nullptr : findSubObjectPlanMutable(currentPlan_, activePreviewObjectKey_, &parentTable);
@@ -6953,6 +7163,9 @@ void DataTransferPane::applyAcceptedAiChanges() {
 
     if (updatedDdl.trimmed().isEmpty())
         return;
+
+    if (!currentAiSuggestionKey_.isEmpty())
+        aiSuggestionsByKey_[currentAiSuggestionKey_] = currentAiSuggestion_;
 
     if (obj) {
         obj->editedDdl = updatedDdl;
@@ -7015,8 +7228,9 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
                                         ? pendingVar.toInt()
                                         : (aiAutoRetryCheck_->isChecked() ? aiMaxRoundsInput_->value() : 0);
 
-    const auto *obj = findObjectPlanConst(currentPlan_, activePreviewObjectKey_);
-    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, activePreviewObjectKey_, nullptr);
+    const QString targetObjectKey = activePreviewObjectKey_;
+    const auto *obj = findObjectPlanConst(currentPlan_, targetObjectKey);
+    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, targetObjectKey, nullptr);
     if (!obj && !sub)
         return;
     const QString ddl = targetDdlEditor_->textSnapshot().trimmed();
@@ -7051,7 +7265,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, out, ddl, remainingAutoRounds] {
+    connect(thread, &QThread::finished, this, [this, guarded, out, ddl, targetObjectKey, remainingAutoRounds] {
         if (!guarded)
             return;
         setTaskBusy(false);
@@ -7059,13 +7273,15 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         activeThread_.clear();
 
         if (out->ok) {
-            applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试通过"), QStringLiteral("success"));
-            aiRisksLabel_->setText(QStringLiteral("目标库编译执行测试通过"));
+            if (targetObjectKey == activePreviewObjectKey_) {
+                applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试通过"), QStringLiteral("success"));
+                aiRisksLabel_->setText(QStringLiteral("目标库编译执行测试通过"));
+            }
             updateActionStates();
             return;
         }
 
-        if (aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
+        if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
             aiRisksLabel_->setText(
                 QStringLiteral("目标库编译报错：%1 · 正在触发 AI 自动修复（剩余 %2 轮）")
                     .arg(truncateBounded(out->errorMessage, 180))
@@ -7074,8 +7290,10 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
             return;
         }
 
-        applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试失败"), QStringLiteral("danger"));
-        aiRisksLabel_->setText(QStringLiteral("编译失败：%1").arg(out->errorMessage));
+        if (targetObjectKey == activePreviewObjectKey_) {
+            applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试失败"), QStringLiteral("danger"));
+            aiRisksLabel_->setText(QStringLiteral("编译失败：%1").arg(out->errorMessage));
+        }
         quesail::ui::MessageDialog::warning(this, QStringLiteral("目标库测试失败"), out->errorMessage);
         updateActionStates();
     });
@@ -8649,20 +8867,38 @@ void DataTransferPane::onReportObjectSelected() {
             const QString srcName = obj->schema.isEmpty() ? obj->objectName : QStringLiteral("%1.%2").arg(obj->schema, obj->objectName);
             const QString tgtName = obj->targetName.isEmpty() ? obj->objectName : obj->targetName;
             QStringList detailLines;
-            detailLines << QStringLiteral("[%1 · %2] %3 → %4 · 状态：%5")
-                               .arg(stageLabel,
-                                    quesail::migrationObjectKindLabel(obj->kind),
-                                    srcName,
-                                    tgtName,
-                                    resultStatusLabel(obj->status));
-            if (!obj->errorSummary.trimmed().isEmpty())
-                detailLines << QStringLiteral("原因/说明：%1").arg(obj->errorSummary.trimmed());
-            const QStringList notes = sub ? sub->conversionNotes : (planObj ? planObj->conversionNotes : QStringList{});
-            if (!notes.isEmpty()) {
-                const QString joinedNotes = notes.join(QStringLiteral("；"));
-                if (!obj->errorSummary.contains(joinedNotes))
-                    detailLines << QStringLiteral("转换说明：%1").arg(joinedNotes);
+            if (obj->status == QLatin1String("skipped") && !obj->incompatibilityCategory.trimmed().isEmpty()) {
+                detailLines << QStringLiteral("🟡 已跳过 · %1").arg(obj->incompatibilityCategory.trimmed())
+                            << QStringLiteral("对象：%1").arg(obj->objectName)
+                            << QStringLiteral("类型：%1").arg(obj->storageTypeLabel.trimmed().isEmpty()
+                                                                 ? quesail::migrationObjectKindLabel(obj->kind)
+                                                                 : obj->storageTypeLabel.trimmed())
+                            << QStringLiteral("原因：%1").arg(!obj->incompatibilityReason.trimmed().isEmpty()
+                                                                 ? obj->incompatibilityReason.trimmed()
+                                                                 : obj->errorSummary.trimmed());
+                if (!obj->migrationImpact.trimmed().isEmpty())
+                    detailLines << QStringLiteral("影响：%1").arg(obj->migrationImpact.trimmed());
+                if (!obj->migrationRecommendation.trimmed().isEmpty())
+                    detailLines << QStringLiteral("建议：%1").arg(obj->migrationRecommendation.trimmed());
+            } else {
+                detailLines << QStringLiteral("[%1 · %2] %3 → %4 · 状态：%5")
+                                   .arg(stageLabel,
+                                        quesail::migrationObjectKindLabel(obj->kind),
+                                        srcName,
+                                        tgtName,
+                                        resultStatusLabel(obj->status));
+                if (!obj->errorSummary.trimmed().isEmpty())
+                    detailLines << QStringLiteral("原因/说明：%1").arg(obj->errorSummary.trimmed());
+                const QStringList notes = sub ? sub->conversionNotes : (planObj ? planObj->conversionNotes : QStringList{});
+                if (!notes.isEmpty()) {
+                    const QString joinedNotes = notes.join(QStringLiteral("；"));
+                    if (!obj->errorSummary.contains(joinedNotes))
+                        detailLines << QStringLiteral("转换说明：%1").arg(joinedNotes);
+                }
             }
+            const auto audit = quesail::semanticAuditSummary(obj->semanticAudit);
+            if (!audit.isEmpty())
+                detailLines << audit;
             const QString srcDdl = !obj->sourceDdl.trimmed().isEmpty()
                                        ? obj->sourceDdl.trimmed()
                                        : (sub ? sub->sourceDdl.trimmed()
@@ -8754,6 +8990,9 @@ QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
         if (tgtName.isEmpty())
             tgtName = repRes->targetName.trimmed().isEmpty() ? repRes->objectName : repRes->targetName.trimmed();
         statusText = resultStatusLabel(repRes->status);
+        const auto audit = quesail::semanticAuditSummary(repRes->semanticAudit);
+        if (!audit.isEmpty())
+            reasons << audit;
         if (!repRes->errorSummary.trimmed().isEmpty())
             reasons << repRes->errorSummary.trimmed();
         if (srcDdl.trimmed().isEmpty())
@@ -9137,14 +9376,23 @@ void DataTransferPane::updateActionStates() {
     // Page 3
     const bool isPreviewDataRow = !activePreviewObjectKey_.isEmpty() &&
                                   findTablePlanForDataKeyConst(currentPlan_, activePreviewObjectKey_) != nullptr;
+    const auto *activePreviewSub = hasActivePreview
+                                       ? findSubObjectPlanConst(currentPlan_, activePreviewObjectKey_, nullptr)
+                                       : nullptr;
+    const bool previewAllowsAi = !activePreviewSub || activePreviewSub->allowAiSuggestion;
     previewFilterSelect_->setEnabled(!locked);
     targetDdlEditor_->setReadOnly(archived || isPreviewDataRow);
     saveDdlEditButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
+    if (applyDegradedButton_) {
+        applyDegradedButton_->setEnabled(
+            editable && activePreviewSub && !activePreviewSub->degradedDdl.trimmed().isEmpty() &&
+            !activePreviewSub->manuallyEdited);
+    }
     revertDdlButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
     copyDdlButton_->setEnabled(hasActivePreview && !targetDdlEditor_->textSnapshot().trimmed().isEmpty());
     if (copyPreviewDiagnosticButton_)
         copyPreviewDiagnosticButton_->setEnabled(hasActivePreview);
-    aiSuggestButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow);
+    aiSuggestButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
     testCompileButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && hasTarget);
     applyAiChangesButton_->setEnabled(editable && hasActivePreview && !currentAiSuggestion_.changes.isEmpty());
     copyAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
@@ -10025,6 +10273,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
     currentPlan_.caseSensitiveMatching = record.options.caseSensitiveMatching;
     currentCheckpoint_ = quesail::MigrationCheckpoint{};
     activePreviewObjectKey_.clear();
+    clearAiSuggestions();
     objectModel_->setPlan(&currentPlan_);
     rebuildObjectTree();
     applyObjectFilters();

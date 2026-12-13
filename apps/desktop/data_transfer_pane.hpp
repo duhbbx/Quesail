@@ -151,6 +151,7 @@ private:
     void applyDiffHighlightsToEditors(const QVector<quesail::DdlDiffLine> &diff);
     void onTargetDdlEdited();
     void saveManualDdlEdit();
+    void applyDegradedPlan();
     void revertDdlEdit();
     void copyTargetDdl();
     void copyPreviewDiagnosticBundle();
@@ -159,9 +160,12 @@ private:
                              const QString &compileError = {},
                              const QString &previousAttemptDdl = {},
                              int remainingAutoRounds = 0);
-    void finishAiSuggestion(const quesail::AiConversionSuggestion &suggestion,
+    void finishAiSuggestion(const QString &objectKey,
+                            const quesail::AiConversionSuggestion &suggestion,
                             bool iterativeAutoRetry,
                             int remainingAutoRounds);
+    void syncAiPanelForActiveObject();
+    void clearAiSuggestions();
     void applyAcceptedAiChanges();
     void copyAiSuggestionSql();
     void exportAiSuggestionSql();
@@ -384,6 +388,7 @@ private:
     QLabel *previewDialectBadge_ = nullptr;
     QLabel *previewStatusBadge_ = nullptr;
     quesail::ui::Button *saveDdlEditButton_ = nullptr;
+    quesail::ui::Button *applyDegradedButton_ = nullptr;
     quesail::ui::Button *revertDdlButton_ = nullptr;
     quesail::ui::Button *copyDdlButton_ = nullptr;
     quesail::ui::Button *copyPreviewDiagnosticButton_ = nullptr;
@@ -413,6 +418,8 @@ private:
     quesail::ui::Button *exportAiSqlButton_ = nullptr;
     QPointer<quesail::AiCompletion> activeAiCompletion_;
     quesail::AiConversionSuggestion currentAiSuggestion_;
+    QHash<QString, quesail::AiConversionSuggestion> aiSuggestionsByKey_;
+    QString currentAiSuggestionKey_;
 
     quesail::ui::Button *exportAllSqlButton_ = nullptr;
     quesail::ui::PushButton *toExecuteButton_ = nullptr;

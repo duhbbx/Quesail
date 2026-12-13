@@ -3549,6 +3549,492 @@ private slots:
         QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferOpenSummaryReportBtn")) != nullptr);
         QVERIFY(pane.findChild<MigrationReportDashboard *>(QStringLiteral("transferReportDashboard")) != nullptr);
     }
+
+    void aiSuggestionIsolatedPerPreviewObject() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("ai-iso-src"), QStringLiteral("AiIsoSrc"), dir.filePath(QStringLiteral("ai_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("ai-iso-dst"), QStringLiteral("AiIsoDst"), dir.filePath(QStringLiteral("ai_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral("CREATE TABLE AlphaTbl (Id INTEGER PRIMARY KEY, Name TEXT)"));
+            execDef(*sDb, QStringLiteral("CREATE INDEX idx_Alpha_Name ON AlphaTbl(Name)"));
+            execDef(*sDb, QStringLiteral("CREATE VIEW v_Alpha AS SELECT Id, Name FROM AlphaTbl"));
+        }
+
+        QVector<quesail::ConnectionProfile> profiles = {srcProfile, dstProfile};
+        auto authenticate = [&profiles](const QString &id) -> std::optional<quesail::ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id)
+                    return p;
+            }
+            return std::nullopt;
+        };
+
+        DataTransferPane pane(&profiles, authenticate, dir.path());
+        pane.openTaskDetailById({});
+        pane.setSourceSelection(srcProfile.id, QStringLiteral("main"));
+        pane.setTargetSelection(dstProfile.id, QStringLiteral("main"));
+
+        auto *planBtn = pane.findChild<QToolButton *>(QStringLiteral("transferPlanObjects"));
+        QVERIFY(planBtn != nullptr);
+        planBtn->click();
+
+        auto *previewList = pane.findChild<QTableView *>(QStringLiteral("transferPreviewObjectList"));
+        QVERIFY(previewList != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(previewList->model() && previewList->model()->rowCount() >= 3, 5000);
+
+        auto *aiSuggestBtn = pane.findChild<QToolButton *>(QStringLiteral("transferAiSuggest"));
+        auto *copyAiBtn = pane.findChild<QToolButton *>(QStringLiteral("transferCopyAiSql"));
+        auto *applyAiBtn = pane.findChild<QToolButton *>(QStringLiteral("transferApplyAiChanges"));
+        auto *aiConfidence = pane.findChild<QLabel *>(QStringLiteral("transferAiConfidenceBadge"));
+        auto *aiRisks = pane.findChild<QLabel *>(QStringLiteral("transferAiRisksLabel"));
+        auto *aiChangesTable = pane.findChild<QTableView *>(QStringLiteral("transferAiChangesTable"));
+        QVERIFY(aiSuggestBtn && copyAiBtn && applyAiBtn && aiConfidence && aiRisks && aiChangesTable);
+
+        // Request AI suggestion for row 0
+        previewList->selectRow(0);
+        QCoreApplication::processEvents();
+        aiSuggestBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(copyAiBtn->isEnabled(), 5000);
+        QVERIFY(aiConfidence->text() != QStringLiteral("置信度：-"));
+        const QString row0Confidence = aiConfidence->text();
+        const QString row0Risks = aiRisks->text();
+
+        // Switch to row 1: AI panel must NOT retain row 0's suggestion
+        previewList->selectRow(1);
+        QCoreApplication::processEvents();
+        QVERIFY(!copyAiBtn->isEnabled());
+        QVERIFY(!applyAiBtn->isEnabled());
+        QCOMPARE(aiChangesTable->model()->rowCount(), 0);
+        QCOMPARE(aiConfidence->text(), QStringLiteral("置信度：-"));
+        QVERIFY2(aiRisks->text().contains(QStringLiteral("点击「获取 AI 建议」")), qPrintable(aiRisks->text()));
+
+        // Switch back to row 0: cached AI suggestion for row 0 must restore
+        previewList->selectRow(0);
+        QCoreApplication::processEvents();
+        QVERIFY(copyAiBtn->isEnabled());
+        QCOMPARE(aiConfidence->text(), row0Confidence);
+        QCOMPARE(aiRisks->text(), row0Risks);
+    }
+
+    void semanticPriorityAndCoverage() {
+        using namespace quesail;
+        using D = ConversionDisposition;
+        using K = DatabaseKind;
+        TableColumn col;
+        col.name = "id";
+        col.type = "INT";
+        col.nullable = false;
+        TableObject index;
+        index.name = "ix";
+        index.method = "NONCLUSTERED COLUMNSTORE";
+        index.referenceColumns = {"id"};
+        auto decide = [&] { return evaluateIndexMigration(index, K::SQLServer, K::Dameng, {col}); };
+        const auto columnar = decide();
+        QCOMPARE(columnar.disposition, D::Skippable);
+        QCOMPARE(columnar.audit.coverage, SemanticCoverage::Partial);
+        QVERIFY(columnar.audit.atRisk.contains(SemanticFeature::ColumnStore));
+        QVERIFY(!columnar.audit.atRisk.contains(SemanticFeature::IncludedColumns));
+        QVERIFY(!parseIndexKeysToIr(index, K::SQLServer));
+        index.predicate = "id > 5";
+        QCOMPARE(decide().disposition, D::ManualRequired);
+        QVERIFY(decide().audit.atRisk.contains(SemanticFeature::FilterPredicate));
+        index.predicate.clear();
+        index.enabled = false;
+        QCOMPARE(decide().disposition, D::ManualRequired);
+        index.enabled = true;
+        index.columns = {"id"};
+        index.unique = true;
+        for (const auto &method : {"HASH", "BITMAP", "SPATIAL", "CLUSTERED COLUMNSTORE", "NONCLUSTERED"}) {
+            index.method = method;
+            QCOMPARE(decide().disposition, D::ManualRequired);
+            QVERIFY(decide().audit.atRisk.contains(SemanticFeature::Uniqueness));
+        }
+        index.unique = false;
+        index.referenceColumns.clear();
+        index.method = "custom_columnstore_algorithm";
+        QCOMPARE(decide().audit.coverage, SemanticCoverage::Unparsed);
+        QCOMPARE(decide().disposition, D::ManualRequired);
+        index.method = "BTREE";
+        QCOMPARE(decide().audit.coverage, SemanticCoverage::Modeled);
+        QCOMPARE(decide().audit.check, SemanticCheck::NotChecked);
+        auto expected = decide().ir;
+        auto actual = expected;
+        actual.unique = true;
+        SemanticAudit audit;
+        compareIndexSemantics(audit, expected, actual, Qt::CaseInsensitive);
+        QCOMPARE(audit.check, SemanticCheck::Mismatch);
+        actual = expected;
+        actual.keyColumns.clear();
+        compareIndexSemantics(audit, expected, actual, Qt::CaseInsensitive);
+        QCOMPARE(audit.check, SemanticCheck::Inconclusive);
+        auto view = assessViewSemantics("CREATE VIEW sales.v WITH SCHEMABINDING AS SELECT id FROM sales.t",
+                                        K::SQLServer, K::Dameng);
+        QVERIFY(view.atRisk.contains(SemanticFeature::SchemaBinding));
+        compareViewColumns(view, {"a"}, {}, Qt::CaseInsensitive);
+        QCOMPARE(view.check, SemanticCheck::Inconclusive);
+        compareViewColumns(view, {"a"}, {"A"}, Qt::CaseInsensitive);
+        QCOMPARE(view.check, SemanticCheck::Matched);
+        QCOMPARE(view.coverage, SemanticCoverage::Partial);
+        compareViewColumns(view, {"a"}, {"A"}, Qt::CaseSensitive);
+        QCOMPARE(view.check, SemanticCheck::Mismatch);
+        QCOMPARE(assessViewSemantics("-- unknown", K::SQLServer, K::Dameng).coverage, SemanticCoverage::Unparsed);
+    }
+
+    void semanticVerificationAndReportRoundTrip() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto src = makeSqliteProfile("semantic-source", "source", dir.filePath("source.sqlite"));
+        const auto dst = makeSqliteProfile("semantic-target", "target", dir.filePath("target.sqlite"));
+        {
+            auto db = connectDatabase(src);
+            execDef(*db, "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)");
+            execDef(*db, "CREATE INDEX ix_amount ON orders(amount DESC, id)");
+            execDef(*db, "CREATE VIEW v_orders AS SELECT id, amount FROM orders");
+            execSql(*db, "INSERT INTO orders VALUES (1, 100)");
+        }
+        auto plan = planMigrationTask(src, {"main"}, dst, "main", ObjectSelectionMode::Snapshot,
+                                      ObjectConflictPolicy::Overwrite, DataConflictPolicy::TruncateAndInsert);
+        QString viewKey, indexKey;
+        for (auto &obj : plan.objects) {
+            if (obj.kind == MigrationObjectKind::View) {
+                viewKey = obj.objectKey;
+                obj.editedDdl = "CREATE VIEW v_orders AS SELECT amount, id FROM orders";
+                obj.manuallyEdited = true;
+                obj.conversionStatus = DdlConversionStatus::ManuallyEdited;
+            }
+            if (obj.kind == MigrationObjectKind::Table) {
+                QCOMPARE(obj.subObjects.size(), 1);
+                auto &sub = obj.subObjects.front();
+                indexKey = sub.objectKey;
+                QVERIFY(sub.expectedIndex);
+                sub.editedDdl = "CREATE INDEX ix_amount ON orders(amount ASC, id)";
+                sub.manuallyEdited = true;
+                sub.conversionStatus = DdlConversionStatus::ManuallyEdited;
+            }
+        }
+        QVERIFY(!viewKey.isEmpty() && !indexKey.isEmpty());
+        const auto report = runMigrationTask(src, dst, plan);
+        QVERIFY2(report.errors.isEmpty(), report.errors.isEmpty() ? "" : qPrintable(report.errors.first().rawMessage));
+        QCOMPARE(report.totalMigratedRows, 1);
+        for (const auto &key : {viewKey, indexKey}) {
+            const auto audit = report.verification.semanticChecks.value(key);
+            QVERIFY2(audit.check == SemanticCheck::Mismatch, qPrintable(semanticAuditSummary(audit)));
+            const auto item = std::find_if(report.objects.cbegin(), report.objects.cend(),
+                                          [&](const auto &o) { return o.objectKey == key; });
+            QVERIFY(item != report.objects.cend());
+            QVERIFY(item->schemaApplied);
+            QCOMPARE(item->status, QStringLiteral("warning"));
+            QCOMPARE(item->semanticAudit.check, SemanticCheck::Mismatch);
+        }
+        QVERIFY(report.verification.semanticChecks.value(viewKey).detail.contains("第 1 列"));
+        QVERIFY(report.verification.semanticChecks.value(indexKey).detail.contains("排序方向"));
+        QVERIFY(renderMigrationReportHtml(report).contains("校验不一致"));
+        MigrationTaskRecord rec;
+        rec.taskId = "semantic-round-trip";
+        rec.title = "semantic";
+        rec.report = report;
+        QString error;
+        QVERIFY2(saveMigrationTask(dir.path(), rec, &error), qPrintable(error));
+        MigrationTaskRecord loaded;
+        QVERIFY(loadMigrationTask(dir.path(), rec.taskId, loaded));
+        const auto saved = loaded.report.verification.semanticChecks.value(viewKey);
+        QCOMPARE(saved.check, SemanticCheck::Mismatch);
+        QVERIFY(saved.atRisk.contains(SemanticFeature::ViewQuery));
+        QVERIFY(renderMigrationReportHtml(loaded.report).contains("校验不一致"));
+        {
+            auto db = connectDatabase(dst);
+            execDef(*db, "DROP INDEX ix_amount");
+            execDef(*db, "CREATE INDEX ix_amount ON orders(amount DESC, id ASC)");
+            execDef(*db, "DROP VIEW v_orders");
+            execDef(*db, "CREATE VIEW v_orders AS SELECT id, amount FROM orders");
+        }
+        const auto verified = runPostMigrationVerification(src, dst, plan, 0);
+        QCOMPARE(verified.semanticChecks.value(indexKey).check, SemanticCheck::Matched);
+        QCOMPARE(verified.semanticChecks.value(viewKey).check, SemanticCheck::Matched);
+        QVERIFY(verified.semanticChecks.value(viewKey).detail.contains("未比较"));
+    }
+
+    void columnstoreAndIncludeIndexSourceDdlAndDiagnostics() {
+        quesail::TableColumn c1;
+        c1.name = QStringLiteral("id");
+        c1.type = QStringLiteral("INT");
+        c1.nullable = false;
+        quesail::TableColumn c2;
+        c2.name = QStringLiteral("amount");
+        c2.type = QStringLiteral("DECIMAL(10,2)");
+        c2.nullable = true;
+
+        // 1. Unified IndexIR classification across all 6 storage kinds
+        {
+            quesail::TableObject bt;
+            bt.method = QStringLiteral("NONCLUSTERED");
+            QCOMPARE(quesail::parseIndexToIr(bt, quesail::DatabaseKind::SQLServer).storageKind,
+                     quesail::IndexStorageType::BTree);
+
+            quesail::TableObject hs;
+            hs.method = QStringLiteral("HASH");
+            QCOMPARE(quesail::parseIndexToIr(hs, quesail::DatabaseKind::PostgreSQL).storageKind,
+                     quesail::IndexStorageType::Hash);
+
+            quesail::TableObject bm;
+            bm.method = QStringLiteral("BITMAP");
+            QCOMPARE(quesail::parseIndexToIr(bm, quesail::DatabaseKind::Oracle).storageKind,
+                     quesail::IndexStorageType::Bitmap);
+
+            quesail::TableObject cs;
+            cs.method = QStringLiteral("CLUSTERED COLUMNSTORE");
+            cs.referenceColumns = {QStringLiteral("id"), QStringLiteral("amount")};
+            const auto csIr = quesail::parseIndexToIr(cs, quesail::DatabaseKind::SQLServer);
+            QCOMPARE(csIr.storageKind, quesail::IndexStorageType::ColumnStore);
+            QVERIFY(csIr.clustered);
+            QVERIFY(csIr.includeColumns.isEmpty());
+            QCOMPARE(csIr.columnStoreColumns.size(), 2);
+
+            quesail::TableObject sp;
+            sp.method = QStringLiteral("SPATIAL");
+            QCOMPARE(quesail::parseIndexToIr(sp, quesail::DatabaseKind::SQLServer).storageKind,
+                     quesail::IndexStorageType::Spatial);
+
+            quesail::TableObject ft;
+            ft.method = QStringLiteral("FULLTEXT");
+            QCOMPARE(quesail::parseIndexToIr(ft, quesail::DatabaseKind::MySQL).storageKind,
+                     quesail::IndexStorageType::FullText);
+        }
+
+        // 2. SQL Server CLUSTERED COLUMNSTORE -> Dameng DM8: Skippable (never mislabeled as INCLUDE)
+        quesail::TableObject cciIdx;
+        cciIdx.name = QStringLiteral("cci_order_archive");
+        cciIdx.originalName = cciIdx.name;
+        cciIdx.kind = quesail::TableObjectKind::Index;
+        cciIdx.method = QStringLiteral("CLUSTERED COLUMNSTORE");
+        cciIdx.referenceColumns = {QStringLiteral("id"), QStringLiteral("amount")};
+        cciIdx.protectedReason = QStringLiteral("包含列索引请使用 SQL 修改，以保留 INCLUDE 列");
+
+        const auto cciDecision = quesail::evaluateIndexMigration(
+            cciIdx, quesail::DatabaseKind::SQLServer, quesail::DatabaseKind::Dameng, {c1, c2});
+        QCOMPARE(cciDecision.disposition, quesail::ConversionDisposition::Skippable);
+        QCOMPARE(cciDecision.conversionStatus, quesail::DdlConversionStatus::Skippable);
+        QCOMPARE(cciDecision.storageLabel, QStringLiteral("聚集列存储索引"));
+        QCOMPARE(cciDecision.categoryLabel, QStringLiteral("物理存储能力不兼容"));
+        QVERIFY(!cciDecision.allowAiSuggestion);
+        QVERIFY(cciDecision.reason.contains(QStringLiteral("列存储索引")));
+        QVERIFY(cciDecision.impact.contains(QStringLiteral("不影响表结构、主键及数据完整性")));
+        QVERIFY(!cciDecision.reason.contains(QStringLiteral("INCLUDE")));
+
+        // Target capability checks: Hash -> DM8 degradable; Hash -> PG equivalent; Bitmap -> MySQL degradable; Spatial -> Skippable
+        {
+            quesail::TableObject hashIdx;
+            hashIdx.name = QStringLiteral("ix_hash");
+            hashIdx.columns = {QStringLiteral("id")};
+            hashIdx.expression = QStringLiteral("\"id\"");
+            hashIdx.method = QStringLiteral("HASH");
+            QCOMPARE(quesail::evaluateIndexMigration(hashIdx, quesail::DatabaseKind::PostgreSQL,
+                                                     quesail::DatabaseKind::Dameng, {c1, c2}).disposition,
+                     quesail::ConversionDisposition::Degradable);
+            quesail::TableObject mysqlHashIdx = hashIdx;
+            mysqlHashIdx.expression = QStringLiteral("`id`");
+            QCOMPARE(quesail::evaluateIndexMigration(mysqlHashIdx, quesail::DatabaseKind::MySQL,
+                                                     quesail::DatabaseKind::PostgreSQL, {c1, c2}).disposition,
+                     quesail::ConversionDisposition::Equivalent);
+
+            quesail::TableObject bmpIdx = hashIdx;
+            bmpIdx.method = QStringLiteral("BITMAP");
+            QCOMPARE(quesail::evaluateIndexMigration(bmpIdx, quesail::DatabaseKind::Oracle,
+                                                     quesail::DatabaseKind::Dameng, {c1, c2}).disposition,
+                     quesail::ConversionDisposition::Equivalent);
+            QCOMPARE(quesail::evaluateIndexMigration(bmpIdx, quesail::DatabaseKind::Oracle,
+                                                     quesail::DatabaseKind::MySQL, {c1, c2}).disposition,
+                     quesail::ConversionDisposition::Degradable);
+
+            quesail::TableObject spatialIdx = hashIdx;
+            spatialIdx.method = QStringLiteral("SPATIAL");
+            const auto spDec = quesail::evaluateIndexMigration(
+                spatialIdx, quesail::DatabaseKind::SQLServer, quesail::DatabaseKind::Dameng, {c1, c2});
+            QCOMPARE(spDec.disposition, quesail::ConversionDisposition::Skippable);
+            QVERIFY(!spDec.allowAiSuggestion);
+        }
+
+        // 3. NONCLUSTERED INCLUDE -> Dameng DM8 is Degradable (can drop INCLUDE to B-Tree); -> PG is Compatible
+        quesail::TableObject incIdx;
+        incIdx.name = QStringLiteral("ix_orders_cov");
+        incIdx.originalName = incIdx.name;
+        incIdx.kind = quesail::TableObjectKind::Index;
+        incIdx.method = QStringLiteral("NONCLUSTERED");
+        incIdx.columns = {QStringLiteral("id")};
+        incIdx.expression = QStringLiteral("[id]");
+        incIdx.referenceColumns = {QStringLiteral("amount")};
+        incIdx.protectedReason = QStringLiteral("包含列索引请使用 SQL 修改，以保留 INCLUDE 列");
+
+        const auto incDm = quesail::evaluateIndexMigration(
+            incIdx, quesail::DatabaseKind::SQLServer, quesail::DatabaseKind::Dameng, {c1, c2});
+        QCOMPARE(incDm.disposition, quesail::ConversionDisposition::Degradable);
+        QCOMPARE(incDm.conversionStatus, quesail::DdlConversionStatus::Degradable);
+        QVERIFY(incDm.canDegradeToBTree);
+        QCOMPARE(incDm.categoryLabel, QStringLiteral("覆盖索引可降级"));
+        QCOMPARE(quesail::evaluateIndexMigration(incIdx, quesail::DatabaseKind::SQLServer,
+                                                 quesail::DatabaseKind::PostgreSQL, {c1, c2}).disposition,
+                 quesail::ConversionDisposition::Compatible);
+
+        // 4. Plan policy rebuild populates Skippable/Degradable metadata, empty auto convertedDdl, degradedDdl, and sourceDdl.
+        quesail::ConnectionProfile srcProf;
+        srcProf.driver = quesail::DatabaseKind::SQLServer;
+        srcProf.database = QStringLiteral("SalesDb");
+        quesail::ConnectionProfile dstProf;
+        dstProf.driver = quesail::DatabaseKind::Dameng;
+        dstProf.database = QStringLiteral("TESTAAA");
+
+        quesail::MigrationTaskPlan plan;
+        plan.sourceSchemas = {QStringLiteral("sales")};
+        plan.targetSchema = QStringLiteral("TESTAAA");
+
+        quesail::MigrationObjectPlan tbl;
+        tbl.objectKey = QStringLiteral("table:sales:orders");
+        tbl.schema = QStringLiteral("sales");
+        tbl.name = QStringLiteral("orders");
+        tbl.targetName = QStringLiteral("orders");
+        tbl.kind = quesail::MigrationObjectKind::Table;
+        tbl.tablePlan.sourceTable.schema = QStringLiteral("sales");
+        tbl.tablePlan.sourceTable.name = QStringLiteral("orders");
+        tbl.tablePlan.sourceTable.object = QStringLiteral("orders");
+        tbl.tablePlan.targetDefinition.node = tbl.tablePlan.sourceTable;
+        tbl.tablePlan.targetDefinition.columns = {c1, c2};
+        tbl.tablePlan.targetDefinition.objects = {cciIdx, incIdx};
+        plan.objects = {tbl};
+
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            srcProf, dstProf, plan, quesail::IdentifierCasePolicy::Preserve, false);
+
+        QCOMPARE(plan.objects.size(), 1);
+        QCOMPARE(plan.objects[0].subObjects.size(), 2);
+
+        bool checkedCci = false;
+        bool checkedInc = false;
+        for (const auto &sub : plan.objects[0].subObjects) {
+            QVERIFY2(!sub.sourceDdl.trimmed().isEmpty(), qPrintable(sub.name));
+            QVERIFY2(sub.convertedDdl.trimmed().isEmpty(), qPrintable(sub.convertedDdl));
+            if (sub.name == QStringLiteral("cci_order_archive")) {
+                checkedCci = true;
+                QCOMPARE(sub.conversionStatus, quesail::DdlConversionStatus::Skippable);
+                QCOMPARE(sub.disposition, quesail::ConversionDisposition::Skippable);
+                QVERIFY(!sub.allowAiSuggestion);
+                QVERIFY(sub.degradedDdl.trimmed().isEmpty());
+                QCOMPARE(sub.storageTypeLabel, QStringLiteral("聚集列存储索引"));
+                QCOMPARE(sub.incompatibilityCategory, QStringLiteral("物理存储能力不兼容"));
+                QVERIFY2(sub.sourceDdl.contains(QStringLiteral("CREATE CLUSTERED COLUMNSTORE INDEX"),
+                                                Qt::CaseInsensitive),
+                         qPrintable(sub.sourceDdl));
+            } else if (sub.name == QStringLiteral("ix_orders_cov")) {
+                checkedInc = true;
+                QCOMPARE(sub.conversionStatus, quesail::DdlConversionStatus::Degradable);
+                QCOMPARE(sub.disposition, quesail::ConversionDisposition::Degradable);
+                QVERIFY2(sub.sourceDdl.contains(QStringLiteral("INCLUDE ("), Qt::CaseInsensitive),
+                         qPrintable(sub.sourceDdl));
+                QVERIFY2(sub.degradedDdl.contains(QStringLiteral("CREATE INDEX"), Qt::CaseInsensitive),
+                         qPrintable(sub.degradedDdl));
+                QVERIFY(!sub.degradedDdl.contains(QStringLiteral("INCLUDE"), Qt::CaseInsensitive));
+            }
+        }
+        QVERIFY(checkedCci);
+        QVERIFY(checkedInc);
+    }
+
+    void skippableColumnstoreExecutionAndCommentOnlyGuard() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("cci-exec-src"), QStringLiteral("CciExecSrc"), dir.filePath(QStringLiteral("c_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("cci-exec-dst"), QStringLiteral("CciExecDst"), dir.filePath(QStringLiteral("c_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral("CREATE TABLE order_archive (archive_id INTEGER PRIMARY KEY, order_year INT, total_amount REAL)"));
+            execDef(*sDb, QStringLiteral("INSERT INTO order_archive VALUES (1, 2024, 99.5), (2, 2025, 120.0)"));
+        }
+
+        // 1. Comment-only DDL must NEVER execute as SQL
+        const auto commentRes = quesail::executeSingleObjectDdl(
+            dstProfile,
+            QStringLiteral("main"),
+            QStringLiteral("-- skipped CCI\n/* do not execute comments */"),
+            quesail::MigrationObjectKind::Index,
+            QStringLiteral("cci_order_archive"),
+            quesail::ObjectConflictPolicy::Skip,
+            {});
+        QVERIFY(!commentRes.ok);
+        QVERIFY2(commentRes.errorMessage.contains(QStringLiteral("不包含可执行 SQL")),
+                 qPrintable(commentRes.errorMessage));
+
+        // 2. Plan & attach a Skippable Clustered Columnstore index sub-object, then run with continueOnError=false
+        auto plan = quesail::planMigrationTask(
+            srcProfile, {QStringLiteral("main")}, dstProfile, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::AllLive, quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        QCOMPARE(plan.objects.size(), 1);
+        auto &tbl = plan.objects[0];
+
+        quesail::TableSubObjectPlan cciSub;
+        cciSub.objectKey = QStringLiteral("index:main:order_archive.cci_order_archive");
+        cciSub.parentTableKey = tbl.objectKey;
+        cciSub.schema = QStringLiteral("main");
+        cciSub.tableName = QStringLiteral("order_archive");
+        cciSub.name = QStringLiteral("cci_order_archive");
+        cciSub.targetName = QStringLiteral("cci_order_archive");
+        cciSub.kind = quesail::MigrationObjectKind::Index;
+        cciSub.selected = true;
+        cciSub.sourceDdl = QStringLiteral("CREATE CLUSTERED COLUMNSTORE INDEX [cci_order_archive] ON [sales].[order_archive]");
+        cciSub.conversionStatus = quesail::DdlConversionStatus::Skippable;
+        cciSub.disposition = quesail::ConversionDisposition::Skippable;
+        cciSub.indexStorageKind = quesail::IndexStorageType::ColumnStore;
+        cciSub.indexClustered = true;
+        cciSub.storageTypeLabel = QStringLiteral("聚集列存储索引");
+        cciSub.incompatibilityCategory = QStringLiteral("物理存储能力不兼容");
+        cciSub.incompatibilityReason = QStringLiteral("目标数据库缺少等价的列存储索引能力。");
+        cciSub.migrationImpact = QStringLiteral("可能影响分析查询性能，不影响表结构、主键及数据完整性。");
+        cciSub.migrationRecommendation = QStringLiteral("迁移完成后根据实际查询负载优化索引。");
+        cciSub.allowAiSuggestion = false;
+        tbl.subObjects.push_back(cciSub);
+
+        quesail::MigrationExecutionOptions opts;
+        opts.continueOnError = false;
+        opts.workerThreads = 2;
+        const auto report = quesail::runMigrationTask(srcProfile, dstProfile, plan, opts);
+
+        QVERIFY2(report.errors.isEmpty(), qPrintable(QString::number(report.errors.size())));
+        QCOMPARE(report.totalMigratedRows, qint64(2));
+
+        bool foundCciRes = false;
+        for (const auto &r : report.objects) {
+            if (r.objectKey == cciSub.objectKey) {
+                foundCciRes = true;
+                QCOMPARE(r.status, QStringLiteral("skipped"));
+                QCOMPARE(r.disposition, quesail::ConversionDisposition::Skippable);
+                QCOMPARE(r.incompatibilityCategory, QStringLiteral("物理存储能力不兼容"));
+                QCOMPARE(r.storageTypeLabel, QStringLiteral("聚集列存储索引"));
+                QVERIFY2(r.errorSummary.contains(QStringLiteral("已跳过 · 物理存储能力不兼容")), qPrintable(r.errorSummary));
+                QVERIFY2(r.errorSummary.contains(QStringLiteral("不影响表结构、主键及数据完整性")), qPrintable(r.errorSummary));
+                QVERIFY2(r.errorSummary.contains(QStringLiteral("迁移完成后根据实际查询负载优化索引")), qPrintable(r.errorSummary));
+            }
+        }
+        QVERIFY(foundCciRes);
+
+        const auto analysis = quesail::analyzeMigrationReport(report);
+        QCOMPARE(analysis.failedCount, 0);
+        QCOMPARE(analysis.skippedCount, 1);
+        QCOMPARE(analysis.objectSuccessRatePercent, 100.0);
+        bool hasStorageAdvisory = false;
+        for (const auto &issue : analysis.issues) {
+            if (issue.category == QStringLiteral("物理存储兼容")) {
+                hasStorageAdvisory = true;
+                QVERIFY(issue.detail.contains(QStringLiteral("cci_order_archive")));
+            }
+        }
+        QVERIFY(hasStorageAdvisory);
+    }
 };
 
 QTEST_MAIN(MigrationV2Test)

@@ -541,6 +541,76 @@ MigrationExecutionOptions executionOptionsFromJson(const QJsonObject &obj) {
     return options;
 }
 
+
+template <class E, size_t N>
+QString auditKey(E value, const std::pair<E, const char *> (&keys)[N]) {
+    for (const auto &entry : keys)
+        if (entry.first == value)
+            return QString::fromLatin1(entry.second);
+    return {};
+}
+
+template <class E, size_t N>
+E auditValue(const QJsonValue &value, const std::pair<E, const char *> (&keys)[N], E fallback) {
+    const QString key = value.toString();
+    for (const auto &entry : keys)
+        if (key == QLatin1String(entry.second))
+            return entry.first;
+    return fallback;
+}
+
+constexpr std::pair<ConversionDisposition, const char *> dispositionKeys[] = {
+    {ConversionDisposition::Equivalent, "equivalent"},
+    {ConversionDisposition::Compatible, "compatible"},
+    {ConversionDisposition::Degradable, "degradable"},
+    {ConversionDisposition::Skippable, "skippable"},
+    {ConversionDisposition::ManualRequired, "manual_required"},
+};
+constexpr std::pair<SemanticCoverage, const char *> coverageKeys[] = {
+    {SemanticCoverage::Unassessed, "unassessed"},
+    {SemanticCoverage::Modeled, "modeled"},
+    {SemanticCoverage::Partial, "partial"},
+    {SemanticCoverage::Unparsed, "unparsed"},
+};
+constexpr std::pair<SemanticCheck, const char *> checkKeys[] = {
+    {SemanticCheck::NotChecked, "not_checked"},
+    {SemanticCheck::Skipped, "skipped"},
+    {SemanticCheck::Matched, "matched"},
+    {SemanticCheck::Mismatch, "mismatch"},
+    {SemanticCheck::Inconclusive, "inconclusive"},
+};
+constexpr std::pair<SemanticFeature, const char *> featureKeys[] = {
+    {SemanticFeature::ColumnStore, "column_store"},
+    {SemanticFeature::Clustering, "clustering"},
+    {SemanticFeature::AccessMethod, "access_method"},
+    {SemanticFeature::IncludedColumns, "included_columns"},
+    {SemanticFeature::FilterPredicate, "filter_predicate"},
+    {SemanticFeature::ExpressionKeys, "expression_keys"},
+    {SemanticFeature::Uniqueness, "uniqueness"},
+    {SemanticFeature::DisabledState, "disabled_state"},
+    {SemanticFeature::SchemaBinding, "schema_binding"},
+    {SemanticFeature::ViewQuery, "view_query"},
+    {SemanticFeature::Unknown, "unknown"},
+};
+
+QJsonObject auditToJson(const SemanticAudit &audit) {
+    QJsonArray risks;
+    for (auto risk : audit.atRisk)
+        risks.append(auditKey(risk, featureKeys));
+    return {{"coverage", auditKey(audit.coverage, coverageKeys)}, {"atRisk", risks},
+            {"check", auditKey(audit.check, checkKeys)}, {"detail", audit.detail}};
+}
+
+SemanticAudit auditFromJson(const QJsonObject &obj) {
+    SemanticAudit audit;
+    audit.coverage = auditValue(obj["coverage"], coverageKeys, SemanticCoverage::Unassessed);
+    audit.check = auditValue(obj["check"], checkKeys, SemanticCheck::NotChecked);
+    audit.detail = obj["detail"].toString();
+    for (const auto &risk : obj["atRisk"].toArray())
+        audit.atRisk << auditValue(risk, featureKeys, SemanticFeature::Unknown);
+    return audit;
+}
+
 QJsonObject verificationToJson(const PostMigrationVerification &v) {
     QJsonObject obj;
 
@@ -638,6 +708,10 @@ QJsonObject verificationToJson(const PostMigrationVerification &v) {
         fkArr.append(fkObj);
     }
     obj.insert(QStringLiteral("foreignKeyChecks"), fkArr);
+    QJsonObject checks;
+    for (auto it = v.semanticChecks.cbegin(); it != v.semanticChecks.cend(); ++it)
+        checks.insert(it.key(), auditToJson(it.value()));
+    obj.insert(QStringLiteral("semanticChecks"), checks);
     obj.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(v.warnings));
     return obj;
 }
@@ -722,6 +796,9 @@ PostMigrationVerification verificationFromJson(const QJsonObject &obj) {
         fk.detail = fkObj.value(QStringLiteral("detail")).toString();
         v.foreignKeyChecks.append(std::move(fk));
     }
+    const auto checks = obj["semanticChecks"].toObject();
+    for (auto it = checks.constBegin(); it != checks.constEnd(); ++it)
+        v.semanticChecks.insert(it.key(), auditFromJson(it.value().toObject()));
     v.warnings = stringListFromJsonArray(obj.value(QStringLiteral("warnings")).toArray());
     return v;
 }
@@ -777,6 +854,14 @@ QJsonObject reportToJson(const MigrationTaskReport &report) {
         if (!o.targetDdl.isEmpty())
             oObj.insert(QStringLiteral("targetDdl"), o.targetDdl);
         oObj.insert(QStringLiteral("errorSummary"), o.errorSummary);
+        if (o.semanticAudit.coverage != SemanticCoverage::Unassessed || o.semanticAudit.check != SemanticCheck::NotChecked)
+            oObj.insert(QStringLiteral("semanticAudit"), auditToJson(o.semanticAudit));
+        oObj.insert(QStringLiteral("disposition"), auditKey(o.disposition, dispositionKeys));
+        if (!o.storageTypeLabel.isEmpty()) oObj.insert(QStringLiteral("storageTypeLabel"), o.storageTypeLabel);
+        if (!o.incompatibilityCategory.isEmpty()) oObj.insert(QStringLiteral("incompatibilityCategory"), o.incompatibilityCategory);
+        if (!o.incompatibilityReason.isEmpty()) oObj.insert(QStringLiteral("incompatibilityReason"), o.incompatibilityReason);
+        if (!o.migrationImpact.isEmpty()) oObj.insert(QStringLiteral("migrationImpact"), o.migrationImpact);
+        if (!o.migrationRecommendation.isEmpty()) oObj.insert(QStringLiteral("migrationRecommendation"), o.migrationRecommendation);
         objectsArr.append(oObj);
     }
     obj.insert(QStringLiteral("objects"), objectsArr);
@@ -857,6 +942,13 @@ MigrationTaskReport reportFromJson(const QJsonObject &obj) {
         o.sourceDdl = oObj.value(QStringLiteral("sourceDdl")).toString();
         o.targetDdl = oObj.value(QStringLiteral("targetDdl")).toString();
         o.errorSummary = oObj.value(QStringLiteral("errorSummary")).toString();
+        o.semanticAudit = auditFromJson(oObj["semanticAudit"].toObject());
+        o.disposition = auditValue(oObj["disposition"], dispositionKeys, ConversionDisposition::Equivalent);
+        o.storageTypeLabel = oObj["storageTypeLabel"].toString();
+        o.incompatibilityCategory = oObj["incompatibilityCategory"].toString();
+        o.incompatibilityReason = oObj["incompatibilityReason"].toString();
+        o.migrationImpact = oObj["migrationImpact"].toString();
+        o.migrationRecommendation = oObj["migrationRecommendation"].toString();
         report.objects.append(std::move(o));
     }
 
