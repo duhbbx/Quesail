@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QUrl>
 #include <functional>
+#include <optional>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -30,6 +31,9 @@ constexpr int aiMaxToolRounds = 500;
 constexpr int aiMaxContextTokens = 1000000;
 constexpr int aiMinOutputTokens = 256;
 constexpr int aiMaxOutputTokens = 1000000;
+constexpr double aiMinTemperature = 0.0;
+constexpr double aiMaxTemperature = 2.0;
+constexpr double aiMaxAnthropicTemperature = 1.0;
 
 struct AiModelRequest {
     AiApi api = AiApi::ChatCompletions;
@@ -42,6 +46,7 @@ struct AiModelRequest {
     int contextTokens = 0;
     int outputTokens = 0;
     bool stream = false;
+    std::optional<double> temperature;
 };
 
 int aiEffectiveOutputTokens(const AiModelRequest &model);

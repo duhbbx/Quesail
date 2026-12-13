@@ -23,8 +23,9 @@ struct TableObject {
     bool unique=false,constraint=false,deferrable=false,initiallyDeferred=false,enabled=true;
     QString tablespace;
     bool tablespaceMovable=true;
+    QString migrationIssue;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };
@@ -36,6 +37,7 @@ struct TableDefinition {
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
     QString cloudberryDistribution;
+    QString damengVarcharUnit = QStringLiteral("auto");
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };
@@ -82,5 +84,10 @@ QStringList tableChangeSql(const ConnectionProfile&,const TableDefinition& befor
 // Uses a separate connection so DDL cannot commit/roll back a query tab's transaction.
 TableDesignResult applyTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&,const Cancellation&);
 QString tableQualifiedName(const ConnectionProfile&,const CatalogNode&);
+QString normalizeDamengCharacterType(const QString &rawType, const QString &charUsed,
+                                     int charLength, int byteLength,
+                                     const QString &preferredUnit = QStringLiteral("auto"));
+QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit);
+bool isValidOracleRowId(const QString &rowId);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

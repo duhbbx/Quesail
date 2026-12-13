@@ -21,6 +21,17 @@ struct SqlFileTask {
     int statementLimit = defaultSqlFileStatements;
 };
 
+struct FailedSqlStatement {
+    QString file;
+    int line = 0;
+    QString sql;
+    QString error;
+};
+
+QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
+                              const QString& startedAt = {},
+                              const QString& finishedAt = {});
+
 inline bool supportsSqlFileTasks(DatabaseKind kind) {
     return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);
 }

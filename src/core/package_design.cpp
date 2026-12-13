@@ -2299,29 +2299,13 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 out.refreshError = QString::fromUtf8(e.what());
                 out.definition.sql = statement;
             }
-            if (out.refreshError.isEmpty() && oracle(p.driver) &&
-                p.driver != K::Dameng && p.driver != K::HighGo &&
-                p.driver != K::SunDb && p.driver != K::YashanDb &&
-                p.driver != K::Oscar && p.driver != K::Db2 &&
-                p.driver != K::PolarDbPostgres && p.driver != K::GoldenDb) {
-                try {
-                    const auto errors =
-                        read(db,
-                             "SELECT line,position,text FROM all_errors WHERE "
-                             "owner=" +
-                                 lit(n.schema, p.driver) + " AND name=" +
-                                 lit(n.object, p.driver) + " AND type=" +
-                                 lit(packageKeyword(n.kind), p.driver) +
-                                 " ORDER BY sequence",
-                             cancel);
-                    for (const auto &row : errors.rows)
-                        out.warning += QString("%1:%2 %3\n")
-                                           .arg(row.value(0).toString(),
-                                                row.value(1).toString(),
-                                                row.value(2).toString());
-                } catch (const std::exception &e) {
-                    out.warning = "定义已保存，编译诊断暂不可读：" +
-                                  QString::fromUtf8(e.what());
+            if (supportsOracleCompileErrors(p.driver) && db.healthy()) {
+                out.compileErrors = readOracleCompileErrors(
+                    db, p.driver, n.schema, n.object,
+                    oracleErrorObjectType(sourceObjectKind(n.kind)));
+                if (!out.compileErrors.isEmpty()) {
+                    const QString formatted = formatCompileErrors(out.compileErrors);
+                    out.warning += (out.warning.isEmpty() ? QString{} : QString("\n")) + formatted;
                 }
             }
             if (p.driver == K::Oscar) {
@@ -2351,6 +2335,17 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
     } catch (const std::exception &e) {
         out.error = QString::fromUtf8(e.what());
         out.cancelled = cancel->load();
+        if (attempted && !remove && !out.cancelled &&
+            supportsOracleCompileErrors(p.driver) && db.healthy()) {
+            out.compileErrors = readOracleCompileErrors(
+                db, p.driver, n.schema, n.object,
+                oracleErrorObjectType(sourceObjectKind(n.kind)));
+            if (!out.compileErrors.isEmpty()) {
+                const QString formatted = formatCompileErrors(out.compileErrors);
+                if (!out.error.contains(formatted))
+                    out.warning = out.warning.isEmpty() ? formatted : (out.warning + "\n" + formatted);
+            }
+        }
         if (p.driver == K::Firebird &&
             out.error.contains("in use", Qt::CaseInsensitive))
             out.error += "\n其他连接仍在使用此包。请结束相关调用并断开使用该包"

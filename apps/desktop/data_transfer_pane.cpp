@@ -3,6 +3,7 @@
 #include "editor.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "migration_report_dashboard.hpp"
 #include "migration_report_pdf.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/pro_runtime.hpp"
@@ -37,6 +38,7 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -1297,7 +1299,7 @@ public:
     }
 
     int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : 5;
+        return parent.isValid() ? 0 : 6;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
@@ -1305,14 +1307,16 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("字段名");
+            return QStringLiteral("源字段名");
         case 1:
-            return QStringLiteral("源类型");
+            return QStringLiteral("目标字段名");
         case 2:
-            return QStringLiteral("目标类型");
+            return QStringLiteral("源类型");
         case 3:
-            return QStringLiteral("可空");
+            return QStringLiteral("目标类型");
         case 4:
+            return QStringLiteral("可空");
+        case 5:
             return QStringLiteral("主键");
         default:
             return {};
@@ -1323,7 +1327,7 @@ public:
         if (!index.isValid())
             return Qt::NoItemFlags;
         auto base = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
-        if (index.column() == 2 && obj_)
+        if ((index.column() == 1 || index.column() == 3) && obj_)
             base |= Qt::ItemIsEditable;
         return base;
     }
@@ -1332,17 +1336,20 @@ public:
         if (!index.isValid() || !obj_ || index.row() < 0 || index.row() >= obj_->tablePlan.columnMappings.size())
             return {};
         const auto &col = obj_->tablePlan.columnMappings[index.row()];
+        const QString effTargetName = col.effectiveTargetColumnName();
         if (role == Qt::DisplayRole || role == Qt::EditRole) {
             switch (index.column()) {
             case 0:
                 return col.columnName;
             case 1:
-                return col.sourceType;
+                return effTargetName;
             case 2:
-                return col.targetType;
+                return col.sourceType;
             case 3:
-                return col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL");
+                return col.targetType;
             case 4:
+                return col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL");
+            case 5:
                 return col.primaryKey > 0 ? QStringLiteral("PK(%1)").arg(col.primaryKey) : QStringLiteral("-");
             default:
                 return {};
@@ -1350,45 +1357,106 @@ public:
         }
         if (role == Qt::ForegroundRole) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            if (index.column() == 2 && col.sourceType.compare(col.targetType, Qt::CaseInsensitive) != 0)
+            if (index.column() == 1 && effTargetName != col.columnName)
                 return QColor(p.accent);
-            if (index.column() == 4 && col.primaryKey == 0)
+            if (index.column() == 3 && col.sourceType.compare(col.targetType, Qt::CaseInsensitive) != 0)
+                return QColor(p.accent);
+            if (index.column() == 5 && col.primaryKey == 0)
                 return QColor(p.textMuted);
         }
         if (role == Qt::ToolTipRole) {
-            return truncateBounded(QStringLiteral("%1: %2 → %3").arg(col.columnName, col.sourceType, col.targetType),
+            const QString namePart = (effTargetName != col.columnName)
+                                         ? QStringLiteral("%1 → %2").arg(col.columnName, effTargetName)
+                                         : col.columnName;
+            return truncateBounded(QStringLiteral("%1: %2 → %3").arg(namePart, col.sourceType, col.targetType),
                                    kMaxTooltipChars);
         }
         return {};
     }
 
     bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override {
-        if (!obj_ || index.column() != 2 || role != Qt::EditRole)
+        if (!obj_ || role != Qt::EditRole)
             return false;
         if (index.row() < 0 || index.row() >= obj_->tablePlan.columnMappings.size())
             return false;
-        const QString updated = value.toString().trimmed();
-        if (updated.isEmpty() || obj_->tablePlan.columnMappings[index.row()].targetType == updated)
-            return false;
 
-        obj_->tablePlan.columnMappings[index.row()].targetType = updated;
-        if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
-            obj_->tablePlan.targetDefinition.columns[index.row()].type = updated;
+        auto &col = obj_->tablePlan.columnMappings[index.row()];
+        if (index.column() == 1) {
+            const QString updated = value.toString().trimmed();
+            const QString nextTarget = updated.isEmpty() ? col.columnName : updated;
+            const QString prevTarget = col.effectiveTargetColumnName();
+            if (prevTarget == nextTarget)
+                return false;
 
-        if (targetProfile_) {
-            try {
-                const QString regenerated = quesail::createTableSql(*targetProfile_, obj_->tablePlan.targetDefinition);
-                obj_->tablePlan.createTableDdl = regenerated;
-                if (!obj_->manuallyEdited)
-                    obj_->convertedDdl = regenerated;
-            } catch (const std::exception &) {
+            col.targetColumnName = (nextTarget == col.columnName) ? QString{} : nextTarget;
+            const QString effectiveTarget = col.effectiveTargetColumnName();
+            if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
+                obj_->tablePlan.targetDefinition.columns[index.row()].name = effectiveTarget;
+
+            for (auto &tobj : obj_->tablePlan.targetDefinition.objects) {
+                bool objColsChanged = false;
+                for (QString &c : tobj.columns) {
+                    if (c == prevTarget || c == col.columnName) {
+                        c = effectiveTarget;
+                        objColsChanged = true;
+                    }
+                }
+                if (objColsChanged && tobj.kind == quesail::TableObjectKind::Index &&
+                    !tobj.columns.isEmpty() && targetProfile_) {
+                    bool simpleList = tobj.expression.trimmed().isEmpty();
+                    if (!simpleList) {
+                        try {
+                            simpleList = (quesail::parseIdentifierList(tobj.expression, targetProfile_->driver).size() ==
+                                          tobj.columns.size());
+                        } catch (const std::exception &) {
+                            simpleList = false;
+                        }
+                    }
+                    if (simpleList)
+                        tobj.expression = quesail::formatIdentifierList(tobj.columns, targetProfile_->driver);
+                }
             }
+            for (QString &pk : obj_->primaryKeyColumns) {
+                if (pk == prevTarget || pk == col.columnName)
+                    pk = effectiveTarget;
+            }
+
+            regenerateTargetDdl();
+            emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+            return true;
         }
-        emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
-        return true;
+
+        if (index.column() == 3) {
+            const QString updated = value.toString().trimmed();
+            if (updated.isEmpty() || col.targetType == updated)
+                return false;
+
+            col.targetType = updated;
+            if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
+                obj_->tablePlan.targetDefinition.columns[index.row()].type = updated;
+
+            regenerateTargetDdl();
+            emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+            return true;
+        }
+
+        return false;
     }
 
 private:
+    void regenerateTargetDdl() {
+        if (!obj_ || !targetProfile_)
+            return;
+        try {
+            const QString regenerated = quesail::createTableSql(*targetProfile_, obj_->tablePlan.targetDefinition);
+            obj_->tablePlan.createTableDdl = regenerated;
+            if (!obj_->manuallyEdited)
+                obj_->convertedDdl = regenerated;
+            obj_->splitDdl = quesail::buildSplitTableDdl(*targetProfile_, obj_->tablePlan.targetDefinition);
+        } catch (const std::exception &) {
+        }
+    }
+
     quesail::MigrationObjectPlan *obj_ = nullptr;
     const quesail::ConnectionProfile *targetProfile_ = nullptr;
 };
@@ -1725,6 +1793,12 @@ public:
         if (mode_ == Mode::ForeignKeys && row >= 0 && row < foreignKeys_.size())
             return {foreignKeys_[row].schema, foreignKeys_[row].tableName};
         return {};
+    }
+
+    const quesail::SampledDataDiff *sampleDiffAtRow(int row) const {
+        if (mode_ != Mode::SampledDiffs || row < 0 || row >= samples_.size())
+            return nullptr;
+        return &samples_[row];
     }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override {
@@ -2223,7 +2297,68 @@ public:
 
     void setTasks(QVector<quesail::MigrationTaskRecord> tasks) {
         allTasks_ = std::move(tasks);
+        QSet<QString> validIds;
+        validIds.reserve(allTasks_.size());
+        for (const auto &t : allTasks_)
+            validIds.insert(t.taskId);
+        checkedTaskIds_.intersect(validIds);
         rebuildFilter();
+    }
+
+    QStringList checkedVisibleTaskIds() const {
+        QStringList ids;
+        for (int idx : visibleIndices_) {
+            const QString &id = allTasks_.at(idx).taskId;
+            if (checkedTaskIds_.contains(id))
+                ids.append(id);
+        }
+        return ids;
+    }
+
+    void setAllVisibleChecked(bool checked) {
+        if (visibleIndices_.isEmpty())
+            return;
+        for (int idx : visibleIndices_) {
+            const QString &id = allTasks_.at(idx).taskId;
+            if (checked)
+                checkedTaskIds_.insert(id);
+            else
+                checkedTaskIds_.remove(id);
+        }
+        if (rowCount() > 0)
+            emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
+    }
+
+    void clearChecked() {
+        if (checkedTaskIds_.isEmpty())
+            return;
+        checkedTaskIds_.clear();
+        if (rowCount() > 0)
+            emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
+    }
+
+    Qt::ItemFlags flags(const QModelIndex &index) const override {
+        if (!index.isValid())
+            return Qt::NoItemFlags;
+        Qt::ItemFlags f = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+        if (index.column() == 0)
+            f |= Qt::ItemIsUserCheckable;
+        return f;
+    }
+
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override {
+        if (!index.isValid() || index.column() != 0 || role != Qt::CheckStateRole)
+            return false;
+        const auto *task = taskAtRow(index.row());
+        if (!task)
+            return false;
+        const bool checked = (static_cast<Qt::CheckState>(value.toInt()) == Qt::Checked);
+        if (checked)
+            checkedTaskIds_.insert(task->taskId);
+        else
+            checkedTaskIds_.remove(task->taskId);
+        emit dataChanged(index, index, {Qt::CheckStateRole});
+        return true;
     }
 
     void setFilter(const QString &search, const QString &statusKey) {
@@ -2286,6 +2421,9 @@ public:
                                      : (task->targetDriver != quesail::DatabaseKind::Unknown
                                             ? quesail::databaseKindName(task->targetDriver)
                                             : QStringLiteral("未指定"));
+
+        if (role == Qt::CheckStateRole && index.column() == 0)
+            return checkedTaskIds_.contains(task->taskId) ? Qt::Checked : Qt::Unchecked;
 
         if (role == Qt::DisplayRole) {
             switch (index.column()) {
@@ -2376,6 +2514,7 @@ private:
     QString search_;
     QString statusKey_;
     QVector<int> visibleIndices_;
+    QSet<QString> checkedTaskIds_;
 };
 
 // ============================================================================
@@ -2575,6 +2714,14 @@ void DataTransferPane::buildTaskListView() {
                                                     QStringLiteral("transferTaskListDeleteBtn"),
                                                     quesail::ui::QuickActionIcon::Remove,
                                                     headerCard);
+    selectAllTasksButton_ = new quesail::ui::Button(QStringLiteral("全选"),
+                                                    QStringLiteral("transferTaskListSelectAllBtn"),
+                                                    quesail::ui::QuickActionIcon::SelectAll,
+                                                    headerCard);
+    clearTaskSelectionButton_ = new quesail::ui::Button(QStringLiteral("取消全选"),
+                                                        QStringLiteral("transferTaskListClearSelBtn"),
+                                                        quesail::ui::QuickActionIcon::Close,
+                                                        headerCard);
     refreshTaskListButton_ = new quesail::ui::Button(QStringLiteral("刷新"),
                                                      QStringLiteral("transferTaskListRefreshBtn"),
                                                      quesail::ui::QuickActionIcon::Refresh,
@@ -2585,6 +2732,8 @@ void DataTransferPane::buildTaskListView() {
     headerLayout->addWidget(taskListSearchInput_, 1);
     headerLayout->addWidget(taskListStatusFilter_);
     headerLayout->addWidget(refreshTaskListButton_);
+    headerLayout->addWidget(selectAllTasksButton_);
+    headerLayout->addWidget(clearTaskSelectionButton_);
     headerLayout->addWidget(deleteTaskListButton_);
     headerLayout->addWidget(editTaskListButton_);
     headerLayout->addWidget(openTaskListButton_);
@@ -2604,7 +2753,7 @@ void DataTransferPane::buildTaskListView() {
     taskListTableView_->setModel(taskListModel_);
     taskListTableView_->setAlternatingRowColors(true);
     taskListTableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    taskListTableView_->setSelectionMode(QAbstractItemView::SingleSelection);
+    taskListTableView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     taskListTableView_->verticalHeader()->setVisible(false);
     taskListTableView_->horizontalHeader()->setStretchLastSection(true);
     taskListTableView_->setColumnWidth(0, 220);
@@ -2615,7 +2764,7 @@ void DataTransferPane::buildTaskListView() {
     taskListTableView_->setContextMenuPolicy(Qt::CustomContextMenu);
 
     auto *hintLbl = new QLabel(
-        QStringLiteral("提示：任务名称不可重复。点击「新建任务」或双击任务进入对应的迁移任务详情。"),
+        QStringLiteral("提示：任务名称不可重复。支持勾选左侧复选框或按住 Command / Shift 多选后批量删除；双击任务可进入详情。"),
         tableCard);
     hintLbl->setObjectName(QStringLiteral("muted"));
 
@@ -2628,6 +2777,8 @@ void DataTransferPane::buildTaskListView() {
     connect(createTaskListButton_, &QPushButton::clicked, this, &DataTransferPane::promptCreateTaskDialog);
     connect(openTaskListButton_, &QToolButton::clicked, this, &DataTransferPane::openSelectedTaskFromList);
     connect(editTaskListButton_, &QToolButton::clicked, this, &DataTransferPane::promptEditSelectedTaskDialog);
+    connect(selectAllTasksButton_, &QToolButton::clicked, this, [this] { setAllVisibleTasksChecked(true); });
+    connect(clearTaskSelectionButton_, &QToolButton::clicked, this, [this] { setAllVisibleTasksChecked(false); });
     connect(deleteTaskListButton_, &QToolButton::clicked, this, &DataTransferPane::deleteSelectedTaskFromList);
     connect(refreshTaskListButton_, &QToolButton::clicked, this, &DataTransferPane::refreshTaskListTable);
     connect(taskListSearchInput_, &QLineEdit::textChanged, this, [this] {
@@ -2638,6 +2789,14 @@ void DataTransferPane::buildTaskListView() {
     connect(taskListStatusFilter_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         taskListModel_->setFilter(taskListSearchInput_->text(),
                                   taskListStatusFilter_->currentData().toString());
+        updateActionStates();
+    });
+    connect(taskListModel_, &QAbstractItemModel::dataChanged,
+            this, [this](const QModelIndex &, const QModelIndex &) {
+        updateActionStates();
+    });
+    connect(taskListTableView_->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, [this](const QItemSelection &, const QItemSelection &) {
         updateActionStates();
     });
     connect(taskListTableView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
@@ -2651,11 +2810,15 @@ void DataTransferPane::buildTaskListView() {
         const auto idx = taskListTableView_->indexAt(pos);
         if (!idx.isValid())
             return;
-        taskListTableView_->selectRow(idx.row());
+        if (!taskListTableView_->selectionModel()->isRowSelected(idx.row(), QModelIndex()))
+            taskListTableView_->selectRow(idx.row());
+        const QStringList selIds = selectedListTaskIds();
         QMenu menu(this);
         auto *openAct = menu.addAction(QStringLiteral("打开任务详情"));
         auto *editAct = menu.addAction(QStringLiteral("修改任务"));
-        auto *delAct = menu.addAction(QStringLiteral("删除任务"));
+        auto *delAct = menu.addAction(
+            selIds.size() > 1 ? QStringLiteral("删除所选任务 (%1)").arg(selIds.size())
+                              : QStringLiteral("删除任务"));
         QAction *chosen = menu.exec(taskListTableView_->viewport()->mapToGlobal(pos));
         if (chosen == openAct)
             openSelectedTaskFromList();
@@ -3280,7 +3443,7 @@ void DataTransferPane::buildPageObjectsPolicy() {
     identifierCaseSelect_->setObjectName(QStringLiteral("transferIdentifierCasePolicy"));
     identifierCaseSelect_->addItem(QStringLiteral("保持源库原样"),
                                    static_cast<int>(quesail::IdentifierCasePolicy::Preserve));
-    identifierCaseSelect_->addItem(QStringLiteral("按目标库默认"),
+    identifierCaseSelect_->addItem(QStringLiteral("按目标库默认（达梦/Oracle大写、PG小写）"),
                                    static_cast<int>(quesail::IdentifierCasePolicy::TargetDefault));
     identifierCaseSelect_->addItem(QStringLiteral("目标标识全小写"),
                                    static_cast<int>(quesail::IdentifierCasePolicy::LowerCase));
@@ -3639,15 +3802,34 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     previewRightTabs_->addTab(sqlTab, QStringLiteral("数据 SQL 预览"));
 
     // Tab 2: Column Mapping
+    auto *mappingTab = new QWidget(previewRightTabs_);
+    auto *mappingLayout = new QVBoxLayout(mappingTab);
+    mappingLayout->setContentsMargins(0, 6, 0, 0);
+    mappingLayout->setSpacing(6);
+
+    auto *mappingSearchInput = new quesail::ui::TextInput(mappingTab);
+    mappingSearchInput->setObjectName(QStringLiteral("transferMappingSearchInput"));
+    mappingSearchInput->setPlaceholderText(QStringLiteral("按源字段名、目标字段名或类型筛选"));
+    mappingSearchInput->setClearButtonEnabled(true);
+    mappingLayout->addWidget(mappingSearchInput);
+
     mappingModel_ = new ColumnMappingModel(this);
-    mappingTableView_ = new QTableView(previewRightTabs_);
+    auto *mappingProxy = new QSortFilterProxyModel(this);
+    mappingProxy->setSourceModel(mappingModel_);
+    mappingProxy->setFilterKeyColumn(-1);
+    mappingProxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
+
+    mappingTableView_ = new QTableView(mappingTab);
     mappingTableView_->setObjectName(QStringLiteral("transferMappingTable"));
-    mappingTableView_->setModel(mappingModel_);
+    mappingTableView_->setModel(mappingProxy);
     mappingTableView_->setAlternatingRowColors(true);
     mappingTableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     mappingTableView_->verticalHeader()->setVisible(false);
     mappingTableView_->horizontalHeader()->setStretchLastSection(true);
-    previewRightTabs_->addTab(mappingTableView_, QStringLiteral("字段类型映射"));
+    mappingLayout->addWidget(mappingTableView_, 1);
+    previewRightTabs_->addTab(mappingTab, QStringLiteral("字段类型映射"));
+
+    connect(mappingSearchInput, &QLineEdit::textChanged, mappingProxy, &QSortFilterProxyModel::setFilterFixedString);
 
     // Tab 3: S4/S6 Split DDL Preview
     splitDdlEditor_ = new SqlEditor(previewRightTabs_, this);
@@ -4143,6 +4325,11 @@ void DataTransferPane::buildPageResultPending() {
     sumSkippedBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("跳过 0"), QStringLiteral("neutral"), summaryCard);
     sumRowsBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("已迁移 0 行"), QStringLiteral("dev"), summaryCard);
     sumElapsedBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("耗时 0 ms"), QStringLiteral("neutral"), summaryCard);
+    sumStorageBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("目标空间 -"), QStringLiteral("neutral"), summaryCard);
+    openSummaryReportButton_ = new quesail::ui::Button(QStringLiteral("查看详细报告"),
+                                                       QStringLiteral("transferOpenSummaryReportBtn"),
+                                                       quesail::ui::QuickActionIcon::Bi,
+                                                       summaryCard);
 
     sumRow->addWidget(sumSuccessBadge_);
     sumRow->addWidget(sumFailedBadge_);
@@ -4150,7 +4337,9 @@ void DataTransferPane::buildPageResultPending() {
     sumRow->addWidget(sumSkippedBadge_);
     sumRow->addWidget(sumRowsBadge_);
     sumRow->addWidget(sumElapsedBadge_);
+    sumRow->addWidget(sumStorageBadge_);
     sumRow->addStretch();
+    sumRow->addWidget(openSummaryReportButton_);
     summaryOuter->addLayout(sumRow);
 
     stepElapsedStrip_ = new QWidget(summaryCard);
@@ -4220,6 +4409,9 @@ void DataTransferPane::buildPageResultPending() {
     copyReportDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制 DDL 与原因"),
                                                           QStringLiteral("transferCopyReportDiagnostic"),
                                                           quesail::ui::QuickActionIcon::Copy, reportTab);
+    exportReportSingleErrorButton_ = new quesail::ui::Button(QStringLiteral("导出当前失败"),
+                                                             QStringLiteral("transferExportReportSingleError"),
+                                                             quesail::ui::QuickActionIcon::Export, reportTab);
     exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
                                                      QStringLiteral("transferExportReportPdf"),
                                                      quesail::ui::QuickActionIcon::Export, reportTab);
@@ -4236,6 +4428,7 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(reportJumpErrorButton_);
     reportFilterRow->addWidget(reportResolveWarningButton_);
     reportFilterRow->addWidget(copyReportDiagnosticButton_);
+    reportFilterRow->addWidget(exportReportSingleErrorButton_);
     reportFilterRow->addWidget(exportReportPdfButton_);
     reportFilterRow->addWidget(exportReportDocxButton_);
     reportFilterRow->addWidget(exportReportCsvButton_);
@@ -4295,7 +4488,7 @@ void DataTransferPane::buildPageResultPending() {
     pendingSearchInput_->setPlaceholderText(QStringLiteral("搜索对象名或错误信息"));
     pendingSearchInput_->setClearButtonEnabled(true);
 
-    exportFailedSqlButton_ = new quesail::ui::Button(QStringLiteral("导出失败 SQL"),
+    exportFailedSqlButton_ = new quesail::ui::Button(QStringLiteral("导出全部失败"),
                                                      QStringLiteral("transferExportFailedSql"),
                                                      quesail::ui::QuickActionIcon::Export, pendingTab);
     batchRetryButton_ = new quesail::ui::Button(QStringLiteral("批量重试选中"),
@@ -4388,6 +4581,9 @@ void DataTransferPane::buildPageResultPending() {
     copyPendingDiagnosticButton_ = new quesail::ui::Button(QStringLiteral("复制完整诊断"),
                                                            QStringLiteral("transferCopyPendingDiagnostic"),
                                                            quesail::ui::QuickActionIcon::Copy, pendingRight);
+    exportSingleFailedSqlButton_ = new quesail::ui::Button(QStringLiteral("导出当前失败"),
+                                                           QStringLiteral("transferExportSingleFailedSql"),
+                                                           quesail::ui::QuickActionIcon::Export, pendingRight);
     savePendingFixButton_ = new quesail::ui::Button(QStringLiteral("保存改写 DDL"),
                                                     QStringLiteral("transferSavePendingFix"),
                                                     quesail::ui::QuickActionIcon::Save, pendingRight);
@@ -4400,6 +4596,7 @@ void DataTransferPane::buildPageResultPending() {
 
     pendingEditActions->addWidget(copyPendingSqlButton_);
     pendingEditActions->addWidget(copyPendingDiagnosticButton_);
+    pendingEditActions->addWidget(exportSingleFailedSqlButton_);
     pendingEditActions->addStretch();
     pendingEditActions->addWidget(savePendingFixButton_);
     pendingEditActions->addWidget(aiFixPendingButton_);
@@ -4454,16 +4651,72 @@ void DataTransferPane::buildPageResultPending() {
     verifyObjectCountTable_ = makeVerifyTable(QStringLiteral("transferVerifyObjectCountTable"), verifyObjectCountModel_);
     verifyRowCountTable_ = makeVerifyTable(QStringLiteral("transferVerifyRowCountTable"), verifyRowCountModel_);
     verifyRoutineTable_ = makeVerifyTable(QStringLiteral("transferVerifyRoutineTable"), verifyRoutineModel_);
-    verifySampleTable_ = makeVerifyTable(QStringLiteral("transferVerifySampleTable"), verifySampleModel_);
     verifyFkTable_ = makeVerifyTable(QStringLiteral("transferVerifyFkTable"), verifyFkModel_);
+
+    auto *verifySampleTab = new QWidget(verifySubTabs_);
+    auto *verifySampleLayout = new QVBoxLayout(verifySampleTab);
+    verifySampleLayout->setContentsMargins(0, 0, 0, 0);
+    verifySampleLayout->setSpacing(6);
+    auto *verifySampleSplitter = new QSplitter(Qt::Vertical, verifySampleTab);
+    verifySampleSplitter->setChildrenCollapsible(false);
+
+    verifySampleTable_ = makeVerifyTable(QStringLiteral("transferVerifySampleTable"), verifySampleModel_);
+    verifySampleTable_->setParent(verifySampleSplitter);
+    verifySampleSplitter->addWidget(verifySampleTable_);
+
+    auto *sampleDetailPanel = new QWidget(verifySampleSplitter);
+    auto *sampleDetailLayout = new QVBoxLayout(sampleDetailPanel);
+    sampleDetailLayout->setContentsMargins(4, 4, 4, 4);
+    sampleDetailLayout->setSpacing(6);
+
+    auto *sampleDetailTopRow = new QHBoxLayout;
+    sampleDetailTopRow->setSpacing(6);
+    auto *sampleDetailTitle = new QLabel(
+        QStringLiteral("抽样差异详情（含两端字段类型、抽样 SQL 与单行核对查询 SQL，支持鼠标拖选复制）"),
+        sampleDetailPanel);
+    copySampleDiffButton_ = new quesail::ui::Button(QStringLiteral("复制差异详情"),
+                                                    QStringLiteral("transferCopySampleDiff"),
+                                                    quesail::ui::QuickActionIcon::Copy,
+                                                    sampleDetailPanel);
+    exportSingleSampleDiffButton_ = new quesail::ui::Button(QStringLiteral("导出当前表差异"),
+                                                            QStringLiteral("transferExportSingleSampleDiff"),
+                                                            quesail::ui::QuickActionIcon::Export,
+                                                            sampleDetailPanel);
+    exportAllSampleDiffButton_ = new quesail::ui::Button(QStringLiteral("导出全部差异"),
+                                                         QStringLiteral("transferExportAllSampleDiff"),
+                                                         quesail::ui::QuickActionIcon::Export,
+                                                         sampleDetailPanel);
+    sampleDetailTopRow->addWidget(sampleDetailTitle);
+    sampleDetailTopRow->addStretch();
+    sampleDetailTopRow->addWidget(copySampleDiffButton_);
+    sampleDetailTopRow->addWidget(exportSingleSampleDiffButton_);
+    sampleDetailTopRow->addWidget(exportAllSampleDiffButton_);
+
+    verifySampleDetailView_ = new QPlainTextEdit(sampleDetailPanel);
+    verifySampleDetailView_->setObjectName(QStringLiteral("transferVerifySampleDetail"));
+    verifySampleDetailView_->setReadOnly(true);
+    verifySampleDetailView_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    verifySampleDetailView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    verifySampleDetailView_->setPlaceholderText(
+        QStringLiteral("点击上方抽样比对表中的任意一行，即可查看完整差异数据、两端字段类型以及源库/目标库核对查询 SQL"));
+
+    sampleDetailLayout->addLayout(sampleDetailTopRow);
+    sampleDetailLayout->addWidget(verifySampleDetailView_, 1);
+    verifySampleSplitter->addWidget(sampleDetailPanel);
+    verifySampleSplitter->setSizes({210, 260});
+    verifySampleLayout->addWidget(verifySampleSplitter, 1);
 
     verifySubTabs_->addTab(verifyObjectCountTable_, QStringLiteral("对象数量对比"));
     verifySubTabs_->addTab(verifyRowCountTable_, QStringLiteral("表行数校验"));
     verifySubTabs_->addTab(verifyRoutineTable_, QStringLiteral("例程编译状态"));
-    verifySubTabs_->addTab(verifySampleTable_, QStringLiteral("抽样数据比对"));
+    verifySubTabs_->addTab(verifySampleTab, QStringLiteral("抽样数据比对"));
     verifySubTabs_->addTab(verifyFkTable_, QStringLiteral("外键完整性校验"));
     verifyLayout->addWidget(verifySubTabs_, 1);
     resultSubTabs_->addTab(verifyTab, QStringLiteral("迁移后数据校验"));
+
+    // Sub-tab 3: Rich Visual Migration Analysis & Summary Report
+    reportDashboard_ = new MigrationReportDashboard(resultSubTabs_);
+    resultSubTabs_->addTab(reportDashboard_, QStringLiteral("迁移分析报告"));
     resultSubTabs_->setCurrentIndex(0);
 
     tabsLayout->addWidget(resultSubTabs_, 1);
@@ -4488,6 +4741,7 @@ void DataTransferPane::buildPageResultPending() {
             QApplication::clipboard()->setText(text);
     });
     connect(copyPendingDiagnosticButton_, &QToolButton::clicked, this, &DataTransferPane::copyPendingDiagnosticBundle);
+    connect(exportSingleFailedSqlButton_, &QToolButton::clicked, this, &DataTransferPane::exportSingleFailedPendingSql);
     connect(savePendingFixButton_, &QToolButton::clicked, this, &DataTransferPane::savePendingDdlRewrite);
     connect(aiFixPendingButton_, &QToolButton::clicked, this, &DataTransferPane::triggerAiFixForPendingError);
     connect(retrySingleButton_, &QToolButton::clicked, this, &DataTransferPane::retrySinglePendingError);
@@ -4496,6 +4750,15 @@ void DataTransferPane::buildPageResultPending() {
     connect(markResolvedButton_, &QToolButton::clicked, this, &DataTransferPane::markSelectedPendingResolved);
 
     connect(runVerifyButton_, &QToolButton::clicked, this, &DataTransferPane::runVerificationAsync);
+    connect(verifySampleTable_->selectionModel(), &QItemSelectionModel::currentRowChanged,
+            this, [this](const QModelIndex &, const QModelIndex &) { onSampleDiffSelected(); });
+    connect(verifySampleTable_, &QTableView::clicked,
+            this, [this](const QModelIndex &) { onSampleDiffSelected(); });
+    connect(copySampleDiffButton_, &QToolButton::clicked, this, &DataTransferPane::copySelectedSampleDiff);
+    connect(exportSingleSampleDiffButton_, &QToolButton::clicked,
+            this, [this] { exportSampleDiffReportFile(true); });
+    connect(exportAllSampleDiffButton_, &QToolButton::clicked,
+            this, [this] { exportSampleDiffReportFile(false); });
     connect(jumpInvalidFixButton_, &QToolButton::clicked, this, [this] {
         const int tabIdx = verifySubTabs_->currentIndex();
         QPair<QString, QString> target;
@@ -4531,9 +4794,27 @@ void DataTransferPane::buildPageResultPending() {
             this, &DataTransferPane::resolveSelectedReportWarning);
     connect(copyReportDiagnosticButton_, &QToolButton::clicked,
             this, &DataTransferPane::copyReportDiagnosticBundle);
+    connect(exportReportSingleErrorButton_, &QToolButton::clicked,
+            this, &DataTransferPane::exportSingleReportObjectError);
     connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
     connect(exportReportDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationDocxReport);
     connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
+    if (openSummaryReportButton_) {
+        connect(openSummaryReportButton_, &QToolButton::clicked, this, [this] {
+            if (resultSubTabs_ && reportDashboard_)
+                resultSubTabs_->setCurrentWidget(reportDashboard_);
+        });
+    }
+    if (reportDashboard_) {
+        connect(reportDashboard_, &MigrationReportDashboard::exportHtmlRequested,
+                this, &DataTransferPane::exportMigrationHtmlReport);
+        connect(reportDashboard_, &MigrationReportDashboard::exportPdfRequested,
+                this, &DataTransferPane::exportMigrationPdfReport);
+        connect(reportDashboard_, &MigrationReportDashboard::exportDocxRequested,
+                this, &DataTransferPane::exportMigrationDocxReport);
+        connect(reportDashboard_, &MigrationReportDashboard::exportCsvRequested,
+                this, &DataTransferPane::exportMigrationCsvReport);
+    }
 }
 
 // ============================================================================
@@ -6845,10 +7126,11 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         }
         const QString dstName = (dstProfile->name.isEmpty() ? dstProfile->database : dstProfile->name) +
                                 (snapshot.targetSchema.isEmpty() ? QString() : QStringLiteral(" · ") + snapshot.targetSchema);
-        const QString confirmMsg = QStringLiteral("即将执行跨库迁移至「%1」。\n对象策略：%2\n数据策略：%3\n确认开始迁移吗？")
+        const QString confirmMsg = QStringLiteral("即将执行跨库迁移至「%1」。\n对象策略：%2\n数据策略：%3\n标识命名策略：%4\n确认开始迁移吗？")
                                        .arg(dstName,
                                             objectConflictLabel(snapshot.objectConflict),
-                                            dataConflictLabel(snapshot.dataConflict));
+                                            dataConflictLabel(snapshot.dataConflict),
+                                            quesail::identifierCasePolicyLabel(snapshot.identifierCasePolicy));
         const auto ans = quesail::ui::MessageDialog::question(
             this, QStringLiteral("确认开始迁移"), confirmMsg,
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
@@ -7441,6 +7723,12 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
                     QStringLiteral("dev"));
     applyBadgeStyle(sumElapsedBadge_, QStringLiteral("耗时 %1").arg(formatDurationMs(lastReport_.elapsedMs)),
                     QStringLiteral("neutral"));
+    if (sumStorageBadge_) {
+        const QString spaceText = lastReport_.targetTotalBytes > 0
+                                      ? quesail::formatMigrationBytes(lastReport_.targetTotalBytes)
+                                      : QStringLiteral("-");
+        applyBadgeStyle(sumStorageBadge_, QStringLiteral("目标空间 %1").arg(spaceText), QStringLiteral("neutral"));
+    }
 
     rebuildSummaryStrips(lastReport_);
 
@@ -7458,9 +7746,22 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
     reportModel_->setObjects(lastReport_.objects);
     applyReportFilters();
 
+    if (reportDashboard_)
+        reportDashboard_->setReport(lastReport_);
+
     if (resultSubTabs_) {
         resultSubTabs_->setTabText(0, QStringLiteral("全部对象处理情况 (%1)").arg(lastReport_.objects.size()));
         resultSubTabs_->setTabText(1, QStringLiteral("待处理错误队列 (%1)").arg(unresolvedErrors));
+        if (resultSubTabs_->count() > 3) {
+            if (lastReport_.objects.isEmpty() && lastReport_.errors.isEmpty() && lastReport_.elapsedMs == 0) {
+                resultSubTabs_->setTabText(3, QStringLiteral("迁移分析报告"));
+            } else {
+                const auto analysis = quesail::analyzeMigrationReport(lastReport_);
+                resultSubTabs_->setTabText(3, QStringLiteral("迁移分析报告 (%1分 · %2)")
+                                                  .arg(analysis.healthScore)
+                                                  .arg(analysis.healthGrade));
+            }
+        }
         if (selectOverviewTab)
             resultSubTabs_->setCurrentIndex(0);
     }
@@ -7575,27 +7876,68 @@ void DataTransferPane::onPendingErrorSelected() {
         pendingFixDdlEditor_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
     }
 
-    pendingRawErrorView_->setPlainText(
-        QStringLiteral("[%1 · %2%3] %4\n建议：%5")
-            .arg(quesail::migrationPhaseLabel(err->phase),
-                 quesail::migrationErrorCategoryLabel(err->category),
-                 err->errorCode.isEmpty() ? QString{} : QStringLiteral(" · ") + err->errorCode,
-                 err->rawMessage,
-                 err->suggestedAction));
+    const quesail::MigrationObjectPlan *subParent = nullptr;
     const auto *obj = findObjectPlanConst(currentPlan_, err->objectKey);
-    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, err->objectKey, nullptr);
+    const auto *sub = obj ? nullptr : findSubObjectPlanConst(currentPlan_, err->objectKey, &subParent);
     const auto *dataTable = (!obj && !sub) ? findTablePlanForDataKeyConst(currentPlan_, err->objectKey) : nullptr;
     const auto *repObj = findReportResultByKey(lastReport_, err->objectKey);
+
+    const quesail::MigrationObjectPlan *parentObj = subParent ? subParent : dataTable;
+    if (!parentObj && repObj && !repObj->parentObjectKey.isEmpty())
+        parentObj = findObjectPlanConst(currentPlan_, repObj->parentObjectKey);
+
+    const quesail::FailedObjectExportContext expCtx = buildFailedExportContext();
+    const QString srcVerDesc = expCtx.sourceVersion.isEmpty()
+                                   ? quesail::databaseKindName(expCtx.sourceDriver)
+                                   : QStringLiteral("%1 %2").arg(quesail::databaseKindName(expCtx.sourceDriver), expCtx.sourceVersion);
+    const QString dstVerDesc = expCtx.targetVersion.isEmpty()
+                                   ? quesail::databaseKindName(expCtx.targetDriver)
+                                   : QStringLiteral("%1 %2").arg(quesail::databaseKindName(expCtx.targetDriver), expCtx.targetVersion);
+
+    QString convReason;
+    if (sub) {
+        convReason = quesail::ddlConversionStatusLabel(sub->conversionStatus);
+        if (!sub->conversionNotes.isEmpty())
+            convReason += QStringLiteral("（%1）").arg(sub->conversionNotes.join(QStringLiteral("；")));
+    } else if (obj) {
+        convReason = quesail::ddlConversionStatusLabel(obj->conversionStatus);
+        if (!obj->conversionNotes.isEmpty())
+            convReason += QStringLiteral("（%1）").arg(obj->conversionNotes.join(QStringLiteral("；")));
+    }
+
+    QStringList errHeaderLines;
+    errHeaderLines << QStringLiteral("源库：%1 → 目标库：%2 | 对象类型：%3")
+                          .arg(srcVerDesc, dstVerDesc, quesail::migrationObjectKindLabel(err->kind));
+    if (!convReason.isEmpty())
+        errHeaderLines << QStringLiteral("DDL 转换状态：%1").arg(convReason);
+    errHeaderLines << QStringLiteral("[%1 · %2%3] %4")
+                          .arg(quesail::migrationPhaseLabel(err->phase),
+                               quesail::migrationErrorCategoryLabel(err->category),
+                               err->errorCode.isEmpty() ? QString{} : QStringLiteral(" · ") + err->errorCode,
+                               err->rawMessage);
+    if (!err->suggestedAction.trimmed().isEmpty())
+        errHeaderLines << QStringLiteral("建议：%1").arg(err->suggestedAction);
+    pendingRawErrorView_->setPlainText(errHeaderLines.join(QLatin1Char('\n')));
 
     QString sourceDdl;
     if (sub)
         sourceDdl = sub->sourceDdl;
     else if (obj)
         sourceDdl = obj->sourceDdl;
-    else if (dataTable)
-        sourceDdl = dataTable->previewSelectSql;
     else if (repObj)
         sourceDdl = repObj->sourceDdl;
+
+    if (sourceDdl.trimmed().isEmpty() && parentObj) {
+        const QString pFull = parentObj->schema.isEmpty()
+                                  ? parentObj->name
+                                  : QStringLiteral("%1.%2").arg(parentObj->schema, parentObj->name);
+        sourceDdl = QStringLiteral("-- 源对象无独立 DDL 语句，以下为所属父对象 (%1 %2) 的源库 DDL：\n%3")
+                        .arg(quesail::migrationObjectKindLabel(parentObj->kind),
+                             pFull,
+                             parentObj->sourceDdl.trimmed().isEmpty()
+                                 ? QStringLiteral("-- (父对象未采集到源库 DDL)")
+                                 : parentObj->sourceDdl.trimmed());
+    }
 
     QString fixDdl = err->failedSql;
     if (sub && !sub->activeTargetDdl().trimmed().isEmpty())
@@ -7935,21 +8277,52 @@ void DataTransferPane::batchRetryPendingErrors() {
     thread->start();
 }
 
-void DataTransferPane::exportFailedPendingSql() {
-    const QSet<QString> keys = pendingErrorModel_->checkedObjectKeys();
-    const QString sql = quesail::exportFailedObjectsSql(currentPlan_, lastReport_.errors, keys);
+quesail::FailedObjectExportContext DataTransferPane::buildFailedExportContext() const {
+    quesail::FailedObjectExportContext ctx;
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
+
+    ctx.sourceDriver = lastReport_.sourceDriver != quesail::DatabaseKind::Unknown
+                           ? lastReport_.sourceDriver
+                           : (currentTask_.sourceDriver != quesail::DatabaseKind::Unknown
+                                  ? currentTask_.sourceDriver
+                                  : (srcOpt ? srcOpt->driver : quesail::DatabaseKind::Unknown));
+    ctx.sourceVersion = !lastReport_.sourceVersion.trimmed().isEmpty()
+                            ? lastReport_.sourceVersion.trimmed()
+                            : (!currentPortrait_.version.trimmed().isEmpty()
+                                   ? currentPortrait_.version.trimmed()
+                                   : (srcOpt ? srcOpt->serverVersion.trimmed() : QString{}));
+
+    ctx.targetDriver = lastReport_.targetDriver != quesail::DatabaseKind::Unknown
+                           ? lastReport_.targetDriver
+                           : (currentTask_.targetDriver != quesail::DatabaseKind::Unknown
+                                  ? currentTask_.targetDriver
+                                  : (dstOpt ? dstOpt->driver : quesail::DatabaseKind::Unknown));
+    ctx.targetVersion = !lastReport_.targetVersion.trimmed().isEmpty()
+                            ? lastReport_.targetVersion.trimmed()
+                            : (!currentTargetPortrait_.version.trimmed().isEmpty()
+                                   ? currentTargetPortrait_.version.trimmed()
+                                   : (dstOpt ? dstOpt->serverVersion.trimmed() : QString{}));
+    ctx.objectResults = lastReport_.objects;
+    return ctx;
+}
+
+void DataTransferPane::writeFailedDiagnosticSqlFile(const QSet<QString> &keys,
+                                                    const QString &dialogTitle,
+                                                    const QString &defaultBaseName) {
+    const QString sql = quesail::exportFailedObjectsSql(
+        currentPlan_, lastReport_.errors, keys, buildFailedExportContext());
     if (sql.trimmed().isEmpty()) {
-        quesail::ui::MessageDialog::information(this, QStringLiteral("导出失败 SQL"),
-                                                QStringLiteral("当前没有可导出的失败对象 SQL。"));
+        quesail::ui::MessageDialog::information(this, dialogTitle,
+                                                QStringLiteral("当前没有可导出的失败对象信息。"));
         return;
     }
-    const auto dstOpt = findProfile(currentProfileId(Side::Target));
+    const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
     const quesail::ui::ExportContext ctx = dstOpt
                                                ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
                                                : quesail::ui::ExportContext{};
     const QString path = quesail::ui::chooseExportFile(
-        this, QStringLiteral("导出失败对象 SQL 脚本"), ctx,
-        QStringLiteral("失败对象DDL"), QStringLiteral("SQL 脚本 (*.sql)"));
+        this, dialogTitle, ctx, defaultBaseName, QStringLiteral("SQL 脚本 (*.sql)"));
     if (path.isEmpty())
         return;
 
@@ -7960,7 +8333,47 @@ void DataTransferPane::exportFailedPendingSql() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出成功"),
-                                            QStringLiteral("失败对象 SQL 已导出至：\n%1").arg(path));
+                                            QStringLiteral("失败对象诊断与 SQL 已导出至：\n%1").arg(path));
+}
+
+void DataTransferPane::exportFailedPendingSql() {
+    writeFailedDiagnosticSqlFile({}, QStringLiteral("导出全部失败对象 SQL"), QStringLiteral("全部失败对象诊断与DDL"));
+}
+
+void DataTransferPane::exportSingleFailedPendingSql() {
+    if (!pendingErrorTableView_ || !pendingErrorModel_)
+        return;
+    const auto idx = pendingErrorTableView_->currentIndex();
+    const auto *err = idx.isValid() ? pendingErrorModel_->errorAtVisibleRow(idx.row()) : nullptr;
+    if (!err) {
+        quesail::ui::MessageDialog::information(this, QStringLiteral("导出当前失败对象 SQL"),
+                                                QStringLiteral("请先选择一条失败对象记录。"));
+        return;
+    }
+    QString cleanName = err->objectName.isEmpty() ? QStringLiteral("object") : err->objectName;
+    cleanName.replace(QLatin1Char('/'), QLatin1Char('_'))
+        .replace(QLatin1Char(':'), QLatin1Char('_'));
+    writeFailedDiagnosticSqlFile({err->objectKey},
+                                 QStringLiteral("导出当前失败对象 SQL"),
+                                 QStringLiteral("失败对象_%1").arg(cleanName));
+}
+
+void DataTransferPane::exportSingleReportObjectError() {
+    if (!reportTableView_ || !reportModel_)
+        return;
+    const auto idx = reportTableView_->currentIndex();
+    const auto *obj = idx.isValid() ? reportModel_->objectAtVisibleRow(idx.row()) : nullptr;
+    if (!obj) {
+        quesail::ui::MessageDialog::information(this, QStringLiteral("导出当前失败对象 SQL"),
+                                                QStringLiteral("请先在对象处理明细中选择一行。"));
+        return;
+    }
+    QString cleanName = obj->objectName.isEmpty() ? QStringLiteral("object") : obj->objectName;
+    cleanName.replace(QLatin1Char('/'), QLatin1Char('_'))
+        .replace(QLatin1Char(':'), QLatin1Char('_'));
+    writeFailedDiagnosticSqlFile({obj->objectKey},
+                                 QStringLiteral("导出当前失败对象 SQL"),
+                                 QStringLiteral("失败对象_%1").arg(cleanName));
 }
 
 void DataTransferPane::markSelectedPendingResolved() {
@@ -8052,6 +8465,98 @@ void DataTransferPane::populateVerificationTables(const quesail::PostMigrationVe
     verifySampleModel_->setDataFromVerification(ver);
     if (verifyFkModel_)
         verifyFkModel_->setDataFromVerification(ver);
+
+    if (verifySampleTable_) {
+        if (!ver.sampledDiffs.isEmpty()) {
+            int firstMismatch = 0;
+            for (int i = 0; i < ver.sampledDiffs.size(); ++i) {
+                if (ver.sampledDiffs[i].mismatchedRows > 0) {
+                    firstMismatch = i;
+                    break;
+                }
+            }
+            verifySampleTable_->selectRow(firstMismatch);
+        } else {
+            verifySampleTable_->clearSelection();
+        }
+    }
+    onSampleDiffSelected();
+}
+
+void DataTransferPane::onSampleDiffSelected() {
+    if (!verifySampleDetailView_)
+        return;
+    const auto idx = verifySampleTable_ ? verifySampleTable_->currentIndex() : QModelIndex{};
+    const int row = idx.isValid() ? idx.row() : -1;
+    const auto *diffPtr = (verifySampleModel_ && row >= 0) ? verifySampleModel_->sampleDiffAtRow(row) : nullptr;
+    if (!diffPtr) {
+        verifySampleDetailView_->clear();
+        updateActionStates();
+        return;
+    }
+    const QString reportText = quesail::exportSampledDataDiffReport(
+        currentPlan_, lastReport_.verification.sampledDiffs, row, buildFailedExportContext());
+    verifySampleDetailView_->setPlainText(reportText);
+    updateActionStates();
+}
+
+void DataTransferPane::copySelectedSampleDiff() {
+    if (!verifySampleDetailView_)
+        return;
+    const QString text = verifySampleDetailView_->toPlainText().trimmed();
+    if (!text.isEmpty())
+        QApplication::clipboard()->setText(text);
+}
+
+void DataTransferPane::exportSampleDiffReportFile(bool onlySelected) {
+    const auto &diffs = lastReport_.verification.sampledDiffs;
+    if (diffs.isEmpty()) {
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("导出抽样差异报告"), QStringLiteral("当前没有可导出的抽样比对数据。"));
+        return;
+    }
+    int filterIdx = -1;
+    QString defaultBase = QStringLiteral("抽样数据比对差异_全部");
+    QString dialogTitle = QStringLiteral("导出全部抽样差异");
+    if (onlySelected) {
+        const auto idx = verifySampleTable_ ? verifySampleTable_->currentIndex() : QModelIndex{};
+        if (!idx.isValid() || idx.row() < 0 || idx.row() >= diffs.size()) {
+            quesail::ui::MessageDialog::information(
+                this, QStringLiteral("导出当前表差异"), QStringLiteral("请先在抽样数据比对表中选择一张表。"));
+            return;
+        }
+        filterIdx = idx.row();
+        QString cleanTable = diffs[filterIdx].tableName.isEmpty() ? QStringLiteral("table") : diffs[filterIdx].tableName;
+        cleanTable.replace(QLatin1Char('/'), QLatin1Char('_')).replace(QLatin1Char(':'), QLatin1Char('_'));
+        defaultBase = QStringLiteral("抽样数据差异_%1").arg(cleanTable);
+        dialogTitle = QStringLiteral("导出当前表差异");
+    }
+
+    const QString reportText = quesail::exportSampledDataDiffReport(
+        currentPlan_, diffs, filterIdx, buildFailedExportContext());
+    if (reportText.trimmed().isEmpty()) {
+        quesail::ui::MessageDialog::information(
+            this, dialogTitle, QStringLiteral("当前没有可导出的抽样差异内容。"));
+        return;
+    }
+
+    const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
+    const quesail::ui::ExportContext ctx = dstOpt
+                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
+                                               : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(
+        this, dialogTitle, ctx, defaultBase, QStringLiteral("诊断文本 (*.txt);;Markdown (*.md)"));
+    if (path.isEmpty())
+        return;
+
+    QSaveFile file(path);
+    const QByteArray bytes = reportText.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出失败"), file.errorString());
+        return;
+    }
+    quesail::ui::MessageDialog::information(
+        this, QStringLiteral("导出成功"), QStringLiteral("抽样差异详情、字段类型与核对 SQL 已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::jumpToPendingFixForObject(const QString &schema, const QString &name) {
@@ -8280,6 +8785,18 @@ QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
             dstDdl = repErr->failedSql;
     }
 
+    const quesail::MigrationObjectPlan *parentObj = subParent ? subParent : dataTable;
+    if (!parentObj && repRes && !repRes->parentObjectKey.isEmpty())
+        parentObj = findObjectPlanConst(currentPlan_, repRes->parentObjectKey);
+
+    const quesail::FailedObjectExportContext expCtx = buildFailedExportContext();
+    const QString srcVerDesc = expCtx.sourceVersion.isEmpty()
+                                   ? quesail::databaseKindName(expCtx.sourceDriver)
+                                   : QStringLiteral("%1 %2").arg(quesail::databaseKindName(expCtx.sourceDriver), expCtx.sourceVersion);
+    const QString dstVerDesc = expCtx.targetVersion.isEmpty()
+                                   ? quesail::databaseKindName(expCtx.targetDriver)
+                                   : QStringLiteral("%1 %2").arg(quesail::databaseKindName(expCtx.targetDriver), expCtx.targetVersion);
+
     reasons.removeDuplicates();
     const QString stageLabel = quesail::migrationStageLabel(static_cast<quesail::MigrationStage>(qBound(1, stageNum, 7)));
     const QString fullSrcName = schema.isEmpty() ? srcName : QStringLiteral("%1.%2").arg(schema, srcName);
@@ -8287,13 +8804,27 @@ QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
 
     QStringList out;
     out << QStringLiteral("=== Quesail 跨库迁移诊断信息 ===");
+    out << QStringLiteral("源库：%1 → 目标库：%2").arg(srcVerDesc, dstVerDesc);
     out << QStringLiteral("对象：%1 → %2").arg(fullSrcName, tgtName);
     out << QStringLiteral("阶段：%1 | 类型：%2 | 状态：%3")
                .arg(stageLabel, quesail::migrationObjectKindLabel(kind), statusText);
+    if (parentObj && (srcDdl.trimmed().isEmpty() || subParent || dataTable)) {
+        const QString pFull = parentObj->schema.isEmpty()
+                                  ? parentObj->name
+                                  : QStringLiteral("%1.%2").arg(parentObj->schema, parentObj->name);
+        out << QStringLiteral("所属父对象：%1 %2").arg(quesail::migrationObjectKindLabel(parentObj->kind), pFull);
+    }
     out << QStringLiteral("原因：\n%1").arg(reasonText);
     out << QString();
     out << QStringLiteral("--- 源库 DDL ---");
-    out << (srcDdl.trimmed().isEmpty() ? QStringLiteral("-- (无源库 DDL)") : srcDdl.trimmed());
+    if (!srcDdl.trimmed().isEmpty()) {
+        out << srcDdl.trimmed();
+    } else if (parentObj) {
+        out << QStringLiteral("-- (源对象无独立 DDL 语句，以下为所属父对象 %1 DDL)").arg(parentObj->name);
+        out << (parentObj->sourceDdl.trimmed().isEmpty() ? QStringLiteral("-- (父对象未采集到源库 DDL)") : parentObj->sourceDdl.trimmed());
+    } else {
+        out << QStringLiteral("-- (无源库 DDL)");
+    }
     out << QString();
     out << QStringLiteral("--- 目标库 DDL ---");
     out << (dstDdl.trimmed().isEmpty() ? QStringLiteral("-- (无目标库 DDL)") : dstDdl.trimmed());
@@ -8371,6 +8902,28 @@ void DataTransferPane::applyReportFilters() {
     reportModel_->setFilters(reportKindFilter_->currentData().toString(),
                              reportStatusFilter_->currentData().toString(),
                              reportSearchInput_->text());
+}
+
+void DataTransferPane::exportMigrationHtmlReport() {
+    const auto dstOpt = findProfile(currentProfileId(Side::Target));
+    const quesail::ui::ExportContext ctx = dstOpt
+                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
+                                               : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出跨库迁移分析报告 HTML"), ctx,
+        QStringLiteral("迁移分析报告"), QStringLiteral("HTML 报告 (*.html)"));
+    if (path.isEmpty())
+        return;
+
+    const QString html = quesail::renderMigrationReportHtml(lastReport_);
+    QSaveFile file(path);
+    const QByteArray bytes = html.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), file.errorString());
+        return;
+    }
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
+                                            QStringLiteral("迁移分析 HTML 报告已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::exportMigrationPdfReport() {
@@ -8465,15 +9018,26 @@ void DataTransferPane::updateActionStates() {
     const bool isPaused = activePause_ && activePause_->load();
 
     // Task List buttons
+    const QStringList selectedIds = selectedListTaskIds();
+    const int selectedCount = selectedIds.size();
     const bool hasListSelection = !selectedListTaskId().isEmpty();
+    const bool hasAnyTasks = taskListModel_ && taskListModel_->rowCount() > 0;
     if (createTaskListButton_)
         createTaskListButton_->setEnabled(!locked);
     if (openTaskListButton_)
         openTaskListButton_->setEnabled(hasListSelection);
     if (editTaskListButton_)
         editTaskListButton_->setEnabled(!locked && hasListSelection);
-    if (deleteTaskListButton_)
-        deleteTaskListButton_->setEnabled(!locked && hasListSelection);
+    if (selectAllTasksButton_)
+        selectAllTasksButton_->setEnabled(!locked && hasAnyTasks);
+    if (clearTaskSelectionButton_)
+        clearTaskSelectionButton_->setEnabled(!locked && taskListModel_ && !taskListModel_->checkedVisibleTaskIds().isEmpty());
+    if (deleteTaskListButton_) {
+        deleteTaskListButton_->setEnabled(!locked && selectedCount > 0);
+        deleteTaskListButton_->setText(selectedCount > 1
+                                           ? QStringLiteral("删除所选 (%1)").arg(selectedCount)
+                                           : QStringLiteral("删除任务"));
+    }
     if (refreshTaskListButton_)
         refreshTaskListButton_->setEnabled(!locked);
 
@@ -8627,10 +9191,20 @@ void DataTransferPane::updateActionStates() {
     savePendingFixButton_->setEnabled(editable && hasPendingSelected);
     if (copyPendingDiagnosticButton_)
         copyPendingDiagnosticButton_->setEnabled(hasPendingSelected);
+    if (exportSingleFailedSqlButton_)
+        exportSingleFailedSqlButton_->setEnabled(!locked && hasPendingSelected);
     aiFixPendingButton_->setEnabled(editable && hasPendingSelected);
     retrySingleButton_->setEnabled(editable && hasPendingSelected && hasEndpoints);
     runVerifyButton_->setEnabled(editable && hasEndpoints);
     jumpInvalidFixButton_->setEnabled(!locked && hasErrors);
+    const bool hasSampleDiffs = !lastReport_.verification.sampledDiffs.isEmpty();
+    const bool hasSampleSelected = verifySampleTable_ && verifySampleTable_->currentIndex().isValid();
+    if (copySampleDiffButton_)
+        copySampleDiffButton_->setEnabled(hasSampleSelected && verifySampleDetailView_ && !verifySampleDetailView_->toPlainText().trimmed().isEmpty());
+    if (exportSingleSampleDiffButton_)
+        exportSingleSampleDiffButton_->setEnabled(!locked && hasSampleDiffs && hasSampleSelected);
+    if (exportAllSampleDiffButton_)
+        exportAllSampleDiffButton_->setEnabled(!locked && hasSampleDiffs);
     if (reportJumpErrorButton_) {
         const auto repIdx = reportTableView_ ? reportTableView_->currentIndex() : QModelIndex{};
         const auto *repObj = (repIdx.isValid() && reportModel_) ? reportModel_->objectAtVisibleRow(repIdx.row()) : nullptr;
@@ -8638,6 +9212,8 @@ void DataTransferPane::updateActionStates() {
                                       (repObj->status == QLatin1String("failed") ||
                                        repObj->status == QLatin1String("warning"));
         reportJumpErrorButton_->setEnabled(canJumpReportErr);
+        if (exportReportSingleErrorButton_)
+            exportReportSingleErrorButton_->setEnabled(canJumpReportErr);
         if (reportResolveWarningButton_) {
             reportResolveWarningButton_->setEnabled(!locked && editable && repObj &&
                                                     repObj->status == QLatin1String("warning"));
@@ -8651,6 +9227,10 @@ void DataTransferPane::updateActionStates() {
     if (exportReportDocxButton_)
         exportReportDocxButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     exportReportCsvButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
+    if (openSummaryReportButton_)
+        openSummaryReportButton_->setEnabled(!lastReport_.objects.isEmpty());
+    if (reportDashboard_)
+        reportDashboard_->setExportActionsEnabled(!locked && !lastReport_.objects.isEmpty());
 }
 
 // ============================================================================
@@ -8867,6 +9447,41 @@ QString DataTransferPane::selectedListTaskId() const {
     return task ? task->taskId : QString{};
 }
 
+QStringList DataTransferPane::selectedListTaskIds() const {
+    QStringList ids;
+    if (!taskListModel_)
+        return ids;
+    ids = taskListModel_->checkedVisibleTaskIds();
+    if (!ids.isEmpty())
+        return ids;
+    QSet<QString> seen;
+    if (taskListTableView_ && taskListTableView_->selectionModel()) {
+        const auto rows = taskListTableView_->selectionModel()->selectedRows();
+        for (const QModelIndex &rIdx : rows) {
+            const auto *task = taskListModel_->taskAtRow(rIdx.row());
+            if (task && !task->taskId.trimmed().isEmpty() && !seen.contains(task->taskId)) {
+                seen.insert(task->taskId);
+                ids.append(task->taskId);
+            }
+        }
+    }
+    if (ids.isEmpty()) {
+        const QString single = selectedListTaskId();
+        if (!single.isEmpty())
+            ids.append(single);
+    }
+    return ids;
+}
+
+void DataTransferPane::setAllVisibleTasksChecked(bool checked) {
+    if (!taskListModel_)
+        return;
+    taskListModel_->setAllVisibleChecked(checked);
+    if (!checked && taskListTableView_ && taskListTableView_->selectionModel())
+        taskListTableView_->selectionModel()->clearSelection();
+    updateActionStates();
+}
+
 QString DataTransferPane::createTaskWithTitle(const QString &title,
                                               const QString &sourceProfileId,
                                               const QString &targetProfileId,
@@ -8949,19 +9564,48 @@ bool DataTransferPane::renameTaskTitle(const QString &taskId, const QString &new
 }
 
 bool DataTransferPane::deleteTaskById(const QString &taskId, QString *errorOut) {
-    const QString cleanId = taskId.trimmed();
-    if (cleanId.isEmpty()) {
+    return deleteTasksByIds({taskId}, errorOut) == 1;
+}
+
+int DataTransferPane::deleteTasksByIds(const QStringList &taskIds, QString *errorOut) {
+    QStringList uniqueIds;
+    QSet<QString> seen;
+    for (const QString &raw : taskIds) {
+        const QString clean = raw.trimmed();
+        if (!clean.isEmpty() && !seen.contains(clean)) {
+            seen.insert(clean);
+            uniqueIds.append(clean);
+        }
+    }
+    if (uniqueIds.isEmpty()) {
         if (errorOut)
             *errorOut = QStringLiteral("未选择任务");
-        return false;
+        return 0;
     }
-    if (!quesail::deleteMigrationTask(taskDirectory(), cleanId)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("删除任务失败");
-        return false;
+
+    int deletedCount = 0;
+    QStringList failedIds;
+    bool deletedCurrent = false;
+    for (const QString &cleanId : uniqueIds) {
+        if (quesail::deleteMigrationTask(taskDirectory(), cleanId)) {
+            ++deletedCount;
+            if (currentTask_.taskId == cleanId)
+                deletedCurrent = true;
+            const QString ckptPath = QDir(checkpointDirectory()).filePath(cleanId + QStringLiteral(".json"));
+            if (QFileInfo::exists(ckptPath))
+                QFile::remove(ckptPath);
+        } else {
+            failedIds.append(cleanId);
+        }
     }
+
+    if (!failedIds.isEmpty() && errorOut)
+        *errorOut = QStringLiteral("部分任务删除失败：%1").arg(failedIds.join(QStringLiteral(", ")));
+
+    if (taskListModel_)
+        taskListModel_->clearChecked();
     refreshTaskListTable();
-    if (currentTask_.taskId == cleanId) {
+    if (deletedCurrent) {
         savedTasks_ = quesail::listMigrationTasks(taskDirectory());
         if (!savedTasks_.isEmpty()) {
             loadTaskRecordIntoUi(savedTasks_.first());
@@ -8978,7 +9622,7 @@ bool DataTransferPane::deleteTaskById(const QString &taskId, QString *errorOut) 
         refreshTaskSelector();
     }
     updateActionStates();
-    return true;
+    return deletedCount;
 }
 
 void DataTransferPane::promptCreateTaskDialog() {
@@ -9111,24 +9755,47 @@ void DataTransferPane::promptEditSelectedTaskDialog() {
 void DataTransferPane::deleteSelectedTaskFromList() {
     if (busy_ || externalBusy_)
         return;
-    const QString taskId = selectedListTaskId();
-    if (taskId.isEmpty())
+    const QStringList taskIds = selectedListTaskIds();
+    if (taskIds.isEmpty())
         return;
-    quesail::MigrationTaskRecord rec;
-    const QString label = quesail::loadMigrationTask(taskDirectory(), taskId, rec) && !rec.title.trimmed().isEmpty()
-                              ? rec.title.trimmed()
-                              : taskId;
+
+    QString confirmMsg;
+    if (taskIds.size() == 1) {
+        quesail::MigrationTaskRecord rec;
+        const QString label = quesail::loadMigrationTask(taskDirectory(), taskIds.first(), rec) &&
+                                      !rec.title.trimmed().isEmpty()
+                                  ? rec.title.trimmed()
+                                  : taskIds.first();
+        confirmMsg = QStringLiteral("确定删除迁移任务「%1」吗？该任务的持久化配置与结果报告将被移除。").arg(label);
+    } else {
+        QStringList previewTitles;
+        for (int i = 0; i < qMin(5, static_cast<int>(taskIds.size())); ++i) {
+            quesail::MigrationTaskRecord rec;
+            const QString label = quesail::loadMigrationTask(taskDirectory(), taskIds[i], rec) &&
+                                          !rec.title.trimmed().isEmpty()
+                                      ? rec.title.trimmed()
+                                      : taskIds[i];
+            previewTitles.append(QStringLiteral("· %1").arg(label));
+        }
+        if (taskIds.size() > 5)
+            previewTitles.append(QStringLiteral("等共 %1 个迁移任务").arg(taskIds.size()));
+        confirmMsg = QStringLiteral("确定批量删除以下 %1 个迁移任务吗？相关持久化配置、断点与结果报告将被移除：\n%2")
+                         .arg(taskIds.size())
+                         .arg(previewTitles.join(QLatin1Char('\n')));
+    }
+
     const auto ans = quesail::ui::MessageDialog::question(
         this,
         QStringLiteral("删除迁移任务"),
-        QStringLiteral("确定删除迁移任务「%1」吗？该任务的持久化配置与结果报告将被移除。").arg(label),
+        confirmMsg,
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
     if (ans != QMessageBox::Yes)
         return;
 
     QString err;
-    if (!deleteTaskById(taskId, &err))
+    const int deleted = deleteTasksByIds(taskIds, &err);
+    if (deleted < taskIds.size() && !err.isEmpty())
         quesail::ui::MessageDialog::warning(this, QStringLiteral("删除任务失败"), err);
 }
 

@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/query_snippets.hpp"
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QPersistentModelIndex>
@@ -17,6 +18,7 @@ class QMenu;
 class QLabel;
 class QTreeWidgetItem;
 namespace quesail {
+struct CachedObjectName;
 struct ConnectionGroup;
 struct ConnectionProfile;
 class ProfileStore;
@@ -46,6 +48,16 @@ class NavigationPane final : public QWidget {
                    QWidget *parent = nullptr);
 
     void setObjectNavigationSettings(const ObjectNavigationSettings &);
+    void setCatalogObjectLimit(int limit);
+    int catalogObjectLimit() const { return catalogObjectLimit_; }
+    struct SearchScope {
+        QString profileId, database, schema;
+        bool active() const { return !profileId.isEmpty(); }
+    };
+    static bool matchesSearchScope(const QString &profileId,
+                                   const quesail::CachedObjectName &match,
+                                   const SearchScope &scope);
+    static bool matchesExactObjectName(const QString &candidateName, const QString &term);
     QTreeWidgetItem *currentItem() const;
     QTreeWidgetItem *connectionItem(const QString &id) const;
     QTreeWidgetItem *catalogItem(const QString &id,
@@ -72,6 +84,8 @@ class NavigationPane final : public QWidget {
                                             const quesail::CatalogNode &,
                                             const QString &newName = {});
     void removeTableSettings(const QString &, const QVector<quesail::CatalogNode> &);
+    bool isFavoriteTable(const QString &id, const quesail::CatalogNode &node) const;
+    void toggleFavoriteTable(const QString &id, const quesail::CatalogNode &node);
     void rebuild();
     void setSnippetLibrary(quesail::QuerySnippetLibrary);
     void refreshQueryLibraryTree();
@@ -139,7 +153,10 @@ class NavigationPane final : public QWidget {
     CredentialPrompt prompt_;
     quesail::ui::ObjectTree *tree_;
     quesail::ui::TextInput *search_;
+    quesail::ui::Button *scopeCurrentDb_ = nullptr;
+    quesail::ui::Button *exactMatch_ = nullptr;
     quesail::ui::Button *locate_;
+    SearchScope currentSearchScope() const;
     const QString metadataPath_;
     QWidget *cachedResults_;
     QLabel *cachedResultsTitle_;
@@ -175,6 +192,8 @@ class NavigationPane final : public QWidget {
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
+    int catalogObjectLimit_ = 1000;
+    QHash<QString, int> folderCatalogLimits_;
     QList<std::pair<QString, quesail::CatalogResult>> deferredResults_;
 
     quesail::QuerySnippetLibrary snippets_;
@@ -224,4 +243,6 @@ class NavigationPane final : public QWidget {
                            const QVector<quesail::CatalogNode> &,
                            bool truncated = false);
     QString databaseKey(QTreeWidgetItem *) const;
+    int effectiveCatalogLimit(const QString &profileId,
+                              const quesail::CatalogNode &node) const;
 };

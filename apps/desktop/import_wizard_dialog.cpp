@@ -7,10 +7,13 @@
 #include "quesail/xlsx_codec.hpp"
 
 #include <QAbstractTableModel>
+#include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -38,6 +41,7 @@ namespace {
 
 constexpr int kPreviewMaxRows = 200;
 constexpr int kPreviewMaxCols = 256;
+constexpr int kSqlPreviewMaxRows = 20;
 constexpr int kMaxImportErrors = 100;
 constexpr int kImportBatchSize = 100;
 
@@ -57,6 +61,7 @@ struct ImportRequest {
     bool emptyAsNull = true;
     bool useTransaction = true;
     bool stopOnError = true;
+    bool ignoreDuplicates = false;
     QVector<ImportColumnMapping> mappings;
 };
 
@@ -120,14 +125,14 @@ bool streamCsvRows(const QString &path,
     bool atFieldStart = true;
     bool skipNextLf = false;
     bool sawAnyInRow = false;
-    QString field;
+    QString field = QStringLiteral("");
     QVector<QVariant> row;
 
     auto emitRow = [&]() -> bool {
         if (!sawAnyInRow && row.isEmpty())
             return true;
         row.push_back(field);
-        field.clear();
+        field = QStringLiteral("");
         atFieldStart = true;
         sawAnyInRow = false;
         const bool cont = onRow ? onRow(row) : true;
@@ -175,7 +180,7 @@ bool streamCsvRows(const QString &path,
                 sawAnyInRow = true;
             } else if (ch == delimiter) {
                 row.push_back(field);
-                field.clear();
+                field = QStringLiteral("");
                 atFieldStart = true;
                 sawAnyInRow = true;
             } else if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
@@ -225,11 +230,60 @@ QString quotedFallbackLiteral(const QVariant &value, quesail::DatabaseKind kind)
         return QStringLiteral("X'") + hex + QLatin1Char('\'');
     }
     QString text = value.toString();
-    if (quesail::usesPostgresResultValues(kind))
+    const bool pgEscape = quesail::usesPostgresResultValues(kind) && text.contains(QLatin1Char('\\'));
+    if (pgEscape)
         text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
     text.replace(QLatin1Char('\''), QStringLiteral("''"));
-    return (quesail::usesPostgresResultValues(kind) ? QStringLiteral("E'") : QStringLiteral("'")) +
-           text + QLatin1Char('\'');
+    return (pgEscape ? QStringLiteral("E'") : QStringLiteral("'")) + text + QLatin1Char('\'');
+}
+
+QVariant normalizeImportValue(QVariant value, bool emptyAsNull) {
+    if (!value.isValid() || value.isNull())
+        return emptyAsNull ? QVariant() : QVariant(QStringLiteral(""));
+    if (value.userType() == QMetaType::QString && value.toString().isEmpty())
+        return emptyAsNull ? QVariant() : QVariant(QStringLiteral(""));
+    return value;
+}
+
+struct InsertStatementTemplate {
+    QString prefix;
+    QString suffix;
+    bool nativeConflictIgnore = true;
+};
+
+InsertStatementTemplate makeInsertTemplate(quesail::DatabaseKind kind,
+                                           const QString &qualifiedTable,
+                                           const QStringList &quotedColumns,
+                                           bool ignoreDuplicates) {
+    const QString colList = quotedColumns.join(QStringLiteral(", "));
+    const QString standardPrefix = QStringLiteral("INSERT INTO ") + qualifiedTable +
+                                   QStringLiteral(" (") + colList + QStringLiteral(") VALUES (");
+    if (!ignoreDuplicates)
+        return {standardPrefix, QStringLiteral(")"), true};
+
+    if (quesail::isMySqlFamily(kind) || quesail::isAnalyticalMySql(kind) ||
+        kind == quesail::DatabaseKind::TiDB || kind == quesail::DatabaseKind::OceanBase) {
+        return {
+            QStringLiteral("INSERT IGNORE INTO ") + qualifiedTable +
+                QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
+            QStringLiteral(")"),
+            true
+        };
+    }
+    if (kind == quesail::DatabaseKind::SQLite || quesail::usesRemoteSqliteDialect(kind)) {
+        return {
+            QStringLiteral("INSERT OR IGNORE INTO ") + qualifiedTable +
+                QStringLiteral(" (") + colList + QStringLiteral(") VALUES ("),
+            QStringLiteral(")"),
+            true
+        };
+    }
+    if (quesail::usesPostgresResultValues(kind) || quesail::usesPostgresCompatibleSql(kind) ||
+        quesail::isDistributedPostgres(kind) || kind == quesail::DatabaseKind::DuckDb ||
+        kind == quesail::DatabaseKind::Hologres) {
+        return {standardPrefix, QStringLiteral(") ON CONFLICT DO NOTHING"), true};
+    }
+    return {standardPrefix, QStringLiteral(")"), false};
 }
 
 QString cellSummary(const QVariant &v) {
@@ -241,6 +295,17 @@ QString cellSummary(const QVariant &v) {
     if (text.size() > 80)
         return text.left(80) + QStringLiteral("…");
     return text;
+}
+
+QString formatPreviewSqlLiteral(const QString &value, quesail::DatabaseKind kind, bool emptyAsNull) {
+    if (emptyAsNull && value.isEmpty())
+        return QStringLiteral("NULL");
+    QString escaped = value;
+    const bool pgEscape = quesail::usesPostgresResultValues(kind) && escaped.contains(QLatin1Char('\\'));
+    if (pgEscape)
+        escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return (pgEscape ? QStringLiteral("E'") : QStringLiteral("'")) + escaped + QLatin1Char('\'');
 }
 
 } // namespace
@@ -572,6 +637,10 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     stopOnError_ = new quesail::ui::CheckBox(QStringLiteral("遇到错误时停止"), sourceCard);
     stopOnError_->setChecked(true);
     txRow->addWidget(stopOnError_);
+    ignoreDuplicates_ = new quesail::ui::CheckBox(QStringLiteral("冲突时忽略重复行"), sourceCard);
+    ignoreDuplicates_->setObjectName(QStringLiteral("importIgnoreDuplicatesCheck"));
+    ignoreDuplicates_->setChecked(false);
+    txRow->addWidget(ignoreDuplicates_);
     txRow->addStretch();
     summaryLabel_ = new QLabel(QStringLiteral("未加载文件"), sourceCard);
     summaryLabel_->setObjectName(QStringLiteral("muted"));
@@ -624,6 +693,29 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     previewView_->horizontalHeader()->setDefaultSectionSize(140);
     previewLayout->addWidget(previewView_, 1);
     tabs_->addTab(previewPage, QStringLiteral("数据预览"));
+
+    sqlPreviewPage_ = new QWidget(tabs_);
+    auto *sqlPreviewLayout = new QVBoxLayout(sqlPreviewPage_);
+    sqlPreviewLayout->setContentsMargins(8, 8, 8, 8);
+    sqlPreviewLayout->setSpacing(6);
+    auto *sqlPreviewBar = new QHBoxLayout;
+    copyImportSqlButton_ = new quesail::ui::PushButton(QStringLiteral("复制 SQL"), sqlPreviewPage_);
+    copyImportSqlButton_->setObjectName(QStringLiteral("copyImportSqlButton"));
+    openImportSqlButton_ = new quesail::ui::PushButton(QStringLiteral("在新建查询中打开"), sqlPreviewPage_);
+    openImportSqlButton_->setObjectName(QStringLiteral("openImportSqlButton"));
+    sqlPreviewBar->addWidget(copyImportSqlButton_);
+    sqlPreviewBar->addWidget(openImportSqlButton_);
+    sqlPreviewBar->addStretch();
+    sqlPreviewLayout->addLayout(sqlPreviewBar);
+
+    sqlPreviewEdit_ = new QPlainTextEdit(sqlPreviewPage_);
+    sqlPreviewEdit_->setObjectName(QStringLiteral("importSqlPreviewEdit"));
+    sqlPreviewEdit_->setReadOnly(true);
+    sqlPreviewEdit_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    sqlPreviewEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    sqlPreviewLayout->addWidget(sqlPreviewEdit_, 1);
+    tabs_->addTab(sqlPreviewPage_, QStringLiteral("SQL 预览"));
+
     root->addWidget(tabs_, 1);
 
     progressBar_ = new QProgressBar(this);
@@ -663,6 +755,26 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     connect(delimiterSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { reloadPreview(); });
     connect(firstRowHeader_, &QCheckBox::toggled, this, [this](bool) { reloadPreview(); });
+    connect(emptyAsNull_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
+    connect(useTransaction_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
+    connect(ignoreDuplicates_, &QCheckBox::toggled, this, [this](bool) { updateSqlPreview(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
+        if (tabs_->widget(index) == sqlPreviewPage_)
+            updateSqlPreview();
+    });
+    connect(copyImportSqlButton_, &QPushButton::clicked, this, [this] {
+        updateSqlPreview();
+        const QString sql = sqlPreviewEdit_->toPlainText();
+        if (!sql.isEmpty())
+            QApplication::clipboard()->setText(sql);
+        statusLabel_->setText(QStringLiteral("已复制预览 SQL 到剪贴板"));
+    });
+    connect(openImportSqlButton_, &QPushButton::clicked, this, [this] {
+        updateSqlPreview();
+        const QString sql = sqlPreviewEdit_->toPlainText();
+        emit openSqlInNewQueryRequested(sql);
+        reject();
+    });
     connect(autoMapButton_, &QPushButton::clicked, this, [this] {
         mappingModel_->autoMatch();
         updateControls();
@@ -734,6 +846,7 @@ void ImportWizardDialog::reloadPreview() {
     const QString path = filePath_->text().trimmed();
     if (path.isEmpty()) {
         previewLoaded_ = false;
+        previewRows_.clear();
         updateControls();
         return;
     }
@@ -862,6 +975,7 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
 
     if (!preview.error.isEmpty()) {
         previewLoaded_ = false;
+        previewRows_.clear();
         previewModel_->setPreview({}, {});
         mappingModel_->setSourceColumns({}, {});
         summaryLabel_->setText(QStringLiteral("文件读取失败"));
@@ -881,6 +995,7 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
             sheetSelect_->setCurrentIndex(preview.selectedSheet);
     }
 
+    previewRows_ = preview.rows;
     previewModel_->setPreview(preview.columns, preview.rows);
     mappingModel_->setSourceColumns(preview.columns, preview.rows);
     previewLoaded_ = !preview.columns.isEmpty();
@@ -913,14 +1028,135 @@ void ImportWizardDialog::updateControls() {
     emptyAsNull_->setEnabled(!importing_);
     useTransaction_->setEnabled(!importing_);
     stopOnError_->setEnabled(!importing_);
+    ignoreDuplicates_->setEnabled(!importing_);
     autoMapButton_->setEnabled(!importing_ && previewLoaded_);
     clearMapButton_->setEnabled(!importing_ && previewLoaded_);
     mappingView_->setEnabled(!importing_);
 
     const bool hasMapping = !mappingModel_->activeMappings().isEmpty();
+    const bool canUseSqlPreview = !busy && previewLoaded_ && hasMapping && !previewRows_.isEmpty();
+    copyImportSqlButton_->setEnabled(canUseSqlPreview);
+    openImportSqlButton_->setEnabled(canUseSqlPreview);
     startButton_->setEnabled(!busy && previewLoaded_ && hasMapping);
     stopButton_->setEnabled(importing_);
     closeButton_->setEnabled(!importing_);
+    updateSqlPreview();
+}
+
+QString ImportWizardDialog::buildInsertPreviewSql(quesail::DatabaseKind kind,
+                                                  const QString &schema,
+                                                  const QString &table,
+                                                  const QStringList &targetColumns,
+                                                  const QList<QStringList> &sampleRows,
+                                                  bool emptyAsNull,
+                                                  bool useTransaction,
+                                                  int maxRows,
+                                                  bool ignoreDuplicates) {
+    const QString trimmedTable = table.trimmed();
+    if (trimmedTable.isEmpty())
+        return QStringLiteral("-- 目标表名为空，无法生成 SQL 预览\n");
+    if (targetColumns.isEmpty())
+        return QStringLiteral("-- 请至少映射一个目标字段以生成 SQL 预览\n");
+    if (sampleRows.isEmpty() || maxRows <= 0)
+        return QStringLiteral("-- 暂无可预览的数据行\n");
+
+    const QString trimmedSchema = schema.trimmed();
+    const QString qualifiedTable = trimmedSchema.isEmpty()
+        ? quesail::quoteIdentifier(trimmedTable, kind)
+        : quesail::quoteIdentifier(trimmedSchema, kind) + QLatin1Char('.') +
+              quesail::quoteIdentifier(trimmedTable, kind);
+
+    QStringList quotedColumns;
+    quotedColumns.reserve(targetColumns.size());
+    for (const QString &col : targetColumns)
+        quotedColumns << quesail::quoteIdentifier(col, kind);
+
+    const InsertStatementTemplate insertTmpl =
+        makeInsertTemplate(kind, qualifiedTable, quotedColumns, ignoreDuplicates);
+
+    const int rowCount = qMin(maxRows, int(sampleRows.size()));
+    QStringList lines;
+    lines.reserve(rowCount + 5);
+    if (ignoreDuplicates && !insertTmpl.nativeConflictIgnore) {
+        lines << QStringLiteral("-- 当前数据库方言暂不支持原生冲突忽略 INSERT，已回退为标准 INSERT INTO");
+    }
+    if (sampleRows.size() > maxRows) {
+        lines << QStringLiteral("-- 仅预览前 %1 行（共 %2 行样本数据）")
+                     .arg(maxRows)
+                     .arg(sampleRows.size());
+    }
+
+    if (useTransaction) {
+        lines << (kind == quesail::DatabaseKind::SQLServer
+                      ? QStringLiteral("BEGIN TRANSACTION;")
+                      : QStringLiteral("BEGIN;"));
+    }
+
+    for (int r = 0; r < rowCount; ++r) {
+        const QStringList &row = sampleRows.at(r);
+        QStringList values;
+        values.reserve(targetColumns.size());
+        for (int c = 0; c < targetColumns.size(); ++c) {
+            const QString cell = c < row.size() ? row.at(c) : QString();
+            values << formatPreviewSqlLiteral(cell, kind, emptyAsNull);
+        }
+        lines << insertTmpl.prefix + values.join(QStringLiteral(", ")) + insertTmpl.suffix + QLatin1Char(';');
+    }
+
+    if (useTransaction)
+        lines << QStringLiteral("COMMIT;");
+
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+void ImportWizardDialog::updateSqlPreview() {
+    if (!sqlPreviewEdit_)
+        return;
+
+    QString sql;
+    if (!previewLoaded_) {
+        sql = QStringLiteral("-- 请先选择文件以生成 SQL 预览\n");
+    } else {
+        const auto mappings = mappingModel_->activeMappings();
+        QStringList targetCols;
+        targetCols.reserve(mappings.size());
+        for (const auto &m : mappings)
+            targetCols << m.targetColumn.name;
+
+        QList<QStringList> sampleRows;
+        sampleRows.reserve(previewRows_.size());
+        for (const auto &rawRow : previewRows_) {
+            QStringList rowValues;
+            rowValues.reserve(mappings.size());
+            for (const auto &m : mappings) {
+                const QVariant cell = rawRow.value(m.sourceIndex);
+                if (!cell.isValid() || cell.isNull())
+                    rowValues << QString();
+                else if (cell.userType() == QMetaType::QByteArray)
+                    rowValues << QString::fromLatin1(cell.toByteArray().toHex());
+                else
+                    rowValues << cell.toString();
+            }
+            sampleRows.push_back(std::move(rowValues));
+        }
+
+        const QString schema = tableNode_.schema.isEmpty() && quesail::isMySqlFamily(profile_.driver)
+            ? tableNode_.database
+            : tableNode_.schema;
+        sql = buildInsertPreviewSql(
+            profile_.driver,
+            schema,
+            tableNode_.object,
+            targetCols,
+            sampleRows,
+            emptyAsNull_->isChecked(),
+            useTransaction_->isChecked(),
+            kSqlPreviewMaxRows,
+            ignoreDuplicates_->isChecked());
+    }
+
+    if (sqlPreviewEdit_->toPlainText() != sql)
+        sqlPreviewEdit_->setPlainText(sql);
 }
 
 void ImportWizardDialog::startImport() {
@@ -957,6 +1193,7 @@ void ImportWizardDialog::startImport() {
     req.emptyAsNull = emptyAsNull_->isChecked();
     req.useTransaction = useTransaction_->isChecked();
     req.stopOnError = stopOnError_->isChecked();
+    req.ignoreDuplicates = ignoreDuplicates_->isChecked();
     req.mappings = mappings;
 
     importing_ = true;
@@ -1003,8 +1240,8 @@ void ImportWizardDialog::startImport() {
             colSql.reserve(req.mappings.size());
             for (const auto &m : req.mappings)
                 colSql << quesail::quoteIdentifier(m.targetColumn.name, req.profile.driver);
-            const QString insertPrefix = QStringLiteral("INSERT INTO ") + tableSql +
-                QStringLiteral(" (") + colSql.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (");
+            const InsertStatementTemplate insertTmpl =
+                makeInsertTemplate(req.profile.driver, tableSql, colSql, req.ignoreDuplicates);
 
             bool useFallbackLiterals = false;
             auto executeRow = [&](const QVector<QVariant> &rawRow) {
@@ -1017,16 +1254,14 @@ void ImportWizardDialog::startImport() {
                 placeholders.reserve(req.mappings.size());
 
                 for (const auto &m : req.mappings) {
-                    QVariant val = rawRow.value(m.sourceIndex);
-                    if (req.emptyAsNull && val.userType() == QMetaType::QString && val.toString().isEmpty())
-                        val = QVariant();
+                    const QVariant val = normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull);
                     if (useFallbackLiterals) {
                         placeholders << quotedFallbackLiteral(val, req.profile.driver);
                     } else {
                         placeholders << quesail::bindDataColumn(args, val, req.profile.driver, m.targetColumn);
                     }
                 }
-                const QString sql = insertPrefix + placeholders.join(QStringLiteral(", ")) + QLatin1Char(')');
+                const QString sql = insertTmpl.prefix + placeholders.join(QStringLiteral(", ")) + insertTmpl.suffix;
 
                 if (useFallbackLiterals) {
                     const auto res = db->execute(sql, {1, 1024 * 1024, 65536}, cancel);
@@ -1050,12 +1285,10 @@ void ImportWizardDialog::startImport() {
                         QStringList literalVals;
                         literalVals.reserve(req.mappings.size());
                         for (const auto &m : req.mappings) {
-                            QVariant val = rawRow.value(m.sourceIndex);
-                            if (req.emptyAsNull && val.userType() == QMetaType::QString && val.toString().isEmpty())
-                                val = QVariant();
+                            const QVariant val = normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull);
                             literalVals << quotedFallbackLiteral(val, req.profile.driver);
                         }
-                        const QString fallbackSql = insertPrefix + literalVals.join(QStringLiteral(", ")) + QLatin1Char(')');
+                        const QString fallbackSql = insertTmpl.prefix + literalVals.join(QStringLiteral(", ")) + insertTmpl.suffix;
                         const auto res = db->execute(fallbackSql, {1, 1024 * 1024, 65536}, cancel);
                         if (res.cancelled)
                             throw std::runtime_error("导入已停止");

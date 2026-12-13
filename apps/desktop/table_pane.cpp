@@ -21,7 +21,13 @@
 #include <QSplitter>
 #include <QStyledItemDelegate>
 #include <QApplication>
+#include <QClipboard>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QMimeData>
+#include <QSet>
 #include <QFormLayout>
 #include <QCheckBox>
 #include <QSignalBlocker>
@@ -29,6 +35,7 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QItemSelectionModel>
 #include <algorithm>
 namespace {
@@ -194,13 +201,22 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
         return quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Key, false);
     if(role==Qt::ToolTipRole){
         if(!c.protectedReason.isEmpty())return c.protectedReason;
+        if(i.column()==0 && !c.comment.trimmed().isEmpty())
+            return c.name + QStringLiteral(" — ") + c.comment.trimmed();
         if(i.column()==3)return c.primaryKey>0 ? QString("主键字段，顺序 %1。右键可调整顺序。").arg(c.primaryKey)
                                                 : QString("将此字段追加到主键");
         return {};
     }
     if(role==Qt::CheckStateRole){if(i.column()==2)return c.nullable?Qt::Unchecked:Qt::Checked;if(i.column()==3)return c.primaryKey?Qt::Checked:Qt::Unchecked;if(i.column()==7)return c.autoIncrement?Qt::Checked:Qt::Unchecked;}
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};
-    switch(i.column()){case 0:return c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return driver_==quesail::DatabaseKind::IoTDb || c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
+    switch(i.column()){case 0:return (role==Qt::DisplayRole && inlineComments_ && !c.comment.trimmed().isEmpty()) ? (c.name + QStringLiteral(" — ") + c.comment.trimmed()) : c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return driver_==quesail::DatabaseKind::IoTDb || c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
+}
+void TableColumnModel::setInlineComments(bool enabled) {
+    if (inlineComments_ == enabled)
+        return;
+    inlineComments_ = enabled;
+    if (!columns.isEmpty())
+        emit dataChanged(index(0, 0), index(columns.size() - 1, 0), {Qt::DisplayRole, Qt::ToolTipRole});
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) && s==5)return "字段类别";if(driver_==quesail::DatabaseKind::CnosDb && s==9)return "编码";if(driver_==quesail::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==quesail::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==quesail::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==quesail::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
@@ -392,6 +408,42 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
 void TableColumnModel::resetColumns(QVector<quesail::TableColumn> values){beginResetModel();columns=std::move(values);endResetModel();}
 void TableColumnModel::addColumn(quesail::DatabaseKind k){insertColumn(columns.size(),k);}
 void TableColumnModel::insertColumn(int r,quesail::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));quesail::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==quesail::DatabaseKind::Spanner?"STRING(MAX)":k==quesail::DatabaseKind::BigQuery?"STRING":k==quesail::DatabaseKind::Access?"TEXT(255)":k==quesail::DatabaseKind::QuestDb?"VARCHAR":(k==quesail::DatabaseKind::IoTDb || k==quesail::DatabaseKind::CnosDb)?"STRING":quesail::usesOracleSql(k)?"VARCHAR2(255)":(k==quesail::DatabaseKind::SQLite || k==quesail::DatabaseKind::ManticoreSearch)?"TEXT":"VARCHAR(255)";if(k==quesail::DatabaseKind::CnosDb)c.attributes="FIELD";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
+int TableColumnModel::insertColumns(int row, QVector<quesail::TableColumn> inserted) {
+    if (inserted.isEmpty() || columns.size() >= 512)
+        return 0;
+    const int capacity = 512 - columns.size();
+    if (inserted.size() > capacity)
+        inserted.resize(capacity);
+    row = qBound(0, row, int(columns.size()));
+
+    const bool timeSeriesTagModel =
+        driver_ == quesail::DatabaseKind::Tdengine ||
+        driver_ == quesail::DatabaseKind::CnosDb ||
+        driver_ == quesail::DatabaseKind::IoTDb;
+    if (!timeSeriesTagModel) {
+        int maxExistingPk = 0;
+        for (const auto &col : columns)
+            maxExistingPk = qMax(maxExistingPk, col.primaryKey);
+        if (maxExistingPk > 0) {
+            QVector<int> pkIndices;
+            for (int i = 0; i < inserted.size(); ++i) {
+                if (inserted[i].primaryKey > 0)
+                    pkIndices.push_back(i);
+            }
+            std::stable_sort(pkIndices.begin(), pkIndices.end(), [&inserted](int a, int b) {
+                return inserted[a].primaryKey < inserted[b].primaryKey;
+            });
+            for (int idx : pkIndices)
+                inserted[idx].primaryKey = ++maxExistingPk;
+        }
+    }
+
+    beginInsertRows({}, row, row + inserted.size() - 1);
+    for (int i = 0; i < inserted.size(); ++i)
+        columns.insert(row + i, inserted.at(i));
+    endInsertRows();
+    return inserted.size();
+}
 void TableColumnModel::removeColumn(int row) {
     if (row<0 || row>=columns.size() || !columns[row].protectedReason.isEmpty() ||
         (driver_==quesail::DatabaseKind::Access && !columns[row].originalName.isEmpty())) return;
@@ -546,6 +598,22 @@ private:
     Populate populate_;
 };
 
+constexpr auto kTableColumnsMimeType = "application/x-quesail-table-columns";
+
+QByteArray readClipboardTableColumnsPayload() {
+    const QClipboard *clipboard = QApplication::clipboard();
+    if (!clipboard)
+        return {};
+    const QMimeData *mime = clipboard->mimeData();
+    if (!mime)
+        return {};
+    if (mime->hasFormat(QLatin1String(kTableColumnsMimeType)))
+        return mime->data(QLatin1String(kTableColumnsMimeType));
+    if (mime->hasText())
+        return mime->text().toUtf8();
+    return {};
+}
+
 // Keep item-based navigation while explicitly selecting rows from their headers and names.
 QTableView* grid(QWidget* parent, const QString& name) {
     auto* view = new QTableView(parent);
@@ -597,7 +665,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         QLabel#tableDesignMessage[level="error"] { color:#a33231; }
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* toolbar=new QWidget;toolbar->setObjectName("tableToolbar");auto* tools=new QHBoxLayout(toolbar);quesail::ui::compactToolbarRow(tools,4,4);
-    save=new quesail::ui::Button("保存","saveTable");save->setProperty("primary",true);quesail::ui::setButtonIcon(save,quesail::ui::QuickActionIcon::Save,Qt::white);tools->addWidget(save);add=new quesail::ui::Button("添加字段","addColumn", quesail::ui::QuickActionIcon::Add);insert=new quesail::ui::Button("插入字段","insertColumn", quesail::ui::QuickActionIcon::Add);remove=new quesail::ui::Button("删除字段","removeColumn", quesail::ui::QuickActionIcon::Remove);up=new quesail::ui::Button("上移","moveColumnUp",quesail::ui::QuickActionIcon::Up);down=new quesail::ui::Button("下移","moveColumnDown",quesail::ui::QuickActionIcon::Down);for(auto* b:{add,insert,remove,up,down})tools->addWidget(b);
+    save=new quesail::ui::Button("保存","saveTable");save->setProperty("primary",true);quesail::ui::setButtonIcon(save,quesail::ui::QuickActionIcon::Save,Qt::white);tools->addWidget(save);add=new quesail::ui::Button("添加字段","addColumn", quesail::ui::QuickActionIcon::Add);insert=new quesail::ui::Button("插入字段","insertColumn", quesail::ui::QuickActionIcon::Add);remove=new quesail::ui::Button("删除字段","removeColumn", quesail::ui::QuickActionIcon::Remove);copyColumns_=new quesail::ui::Button("复制字段","copyTableColumns", quesail::ui::QuickActionIcon::Copy);pasteColumns_=new quesail::ui::Button("粘贴字段","pasteTableColumns", quesail::ui::QuickActionIcon::Paste);up=new quesail::ui::Button("上移","moveColumnUp",quesail::ui::QuickActionIcon::Up);down=new quesail::ui::Button("下移","moveColumnDown",quesail::ui::QuickActionIcon::Down);for(auto* b:{add,insert,remove,copyColumns_,pasteColumns_,up,down})tools->addWidget(b);
     reload=new quesail::ui::Button("重新读取","reloadTable", quesail::ui::QuickActionIcon::Refresh);reload->setVisible(existing);tools->addWidget(reload);stop=new quesail::ui::Button("停止","stopTable", quesail::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);tools->addStretch();layout->addWidget(toolbar);
     auto* tableIdentity = new QWidget;
     tableIdentity->setObjectName("tableDesignIdentity");
@@ -699,7 +767,34 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     std::function<QComboBox*(QWidget*)> columnPicker;
     if (supportedCollations)
         columnPicker = [createPicker](QWidget* parent) { return createPicker(parent, "columnCollation", "排序规则"); };
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);fields->setSelectionMode(QAbstractItemView::ExtendedSelection);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);
+    auto* fieldFilterBar = new QWidget(fieldPage_);
+    fieldFilterBar->setObjectName("tableFieldFilterBar");
+    auto* fieldFilterLayout = new QHBoxLayout(fieldFilterBar);
+    fieldFilterLayout->setContentsMargins(10, 6, 10, 6);
+    fieldFilterLayout->setSpacing(8);
+    auto* fieldFilterInput = new quesail::ui::TextInput(fieldFilterBar);
+    fieldFilterInput->setObjectName("tableFieldFilterInput");
+    fieldFilterInput->setPlaceholderText("筛选字段名、类型或注释");
+    fieldFilterInput->setClearButtonEnabled(true);
+    auto* fieldFilterCount = new QLabel(fieldFilterBar);
+    fieldFilterCount->setObjectName("tableFieldFilterCount");
+    fieldFilterCount->setStyleSheet("color:#5b738b;");
+    inlineColumnComments_ = new quesail::ui::Button(QStringLiteral("列名+注释同行"), QStringLiteral("tableInlineColumnComments"), Icon::Columns, fieldFilterBar);
+    inlineColumnComments_->setCheckable(true);
+    inlineColumnComments_->setToolTip(QStringLiteral("在字段名称列同时显示列名与注释"));
+    const bool inlineCommentsSaved = QSettings().value(QStringLiteral("tablePane/inlineColumnComments"), false).toBool();
+    inlineColumnComments_->setChecked(inlineCommentsSaved);
+    model->setInlineComments(inlineCommentsSaved);
+    connect(inlineColumnComments_, &QToolButton::toggled, this, [this](bool checked) {
+        QSettings().setValue(QStringLiteral("tablePane/inlineColumnComments"), checked);
+        model->setInlineComments(checked);
+    });
+    fieldFilterLayout->addWidget(fieldFilterInput, 1);
+    fieldFilterLayout->addWidget(fieldFilterCount);
+    fieldFilterLayout->addWidget(inlineColumnComments_);
+    fieldLayout->addWidget(fieldFilterBar);
+    fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);
     auto* defaultEdit=new quesail::ui::TextInput;
     defaultEdit->setObjectName("columnDefault");
@@ -716,8 +811,11 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     if (quesail::isGenericJdbc(p.driver)) {
         for (int column : {5,6,7,8,9,10}) fields->setColumnHidden(column,true);
         properties->hide();
-        connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,[this]{updateTools();});
     }
+    connect(fields->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this] { updateTools(); });
+    connect(fields->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateTools(); });
+    connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { updateTools(); });
+    connect(model, &QAbstractItemModel::modelReset, this, [this] { updateTools(); });
     if (p.driver == K::H2) {
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
@@ -829,6 +927,45 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     connect(model, &QAbstractItemModel::modelReset, this, refreshGeneratedChoices);
     connect(model, &QAbstractItemModel::rowsInserted, this, refreshGeneratedChoices);
     connect(model, &QAbstractItemModel::rowsRemoved, this, refreshGeneratedChoices);
+
+    const auto applyFieldFilter = [this, fieldFilterInput, fieldFilterCount](int keepVisibleRow) {
+        const QString query = fieldFilterInput->text().trimmed();
+        const int total = model->rowCount();
+        int visibleCount = 0;
+        int firstVisible = -1;
+        for (int r = 0; r < total; ++r) {
+            const auto& col = model->columns[r];
+            const bool match = query.isEmpty() || r == keepVisibleRow ||
+                col.name.contains(query, Qt::CaseInsensitive) ||
+                col.type.contains(query, Qt::CaseInsensitive) ||
+                col.comment.contains(query, Qt::CaseInsensitive);
+            fields->setRowHidden(r, !match);
+            if (match) {
+                ++visibleCount;
+                if (firstVisible < 0)
+                    firstVisible = r;
+            }
+        }
+        fieldFilterCount->setText(query.isEmpty()
+            ? QString("共 %1 个字段").arg(total)
+            : QString("匹配 %1 / %2").arg(visibleCount).arg(total));
+        const int currentRow = fields->currentIndex().row();
+        if (currentRow >= 0 && currentRow < total && fields->isRowHidden(currentRow)) {
+            if (firstVisible >= 0)
+                fields->setCurrentIndex(model->index(firstVisible, qMax(0, fields->currentIndex().column())));
+            else
+                fields->setCurrentIndex(QModelIndex{});
+        }
+    };
+    connect(fieldFilterInput, &QLineEdit::textChanged, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::modelReset, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::dataChanged, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsRemoved, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsMoved, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsInserted, this, [applyFieldFilter](const QModelIndex&, int first, int last) {
+        applyFieldFilter(first == last ? first : -1);
+    });
+    applyFieldFilter(-1);
 
     const auto populateReference = [this, fieldNames](ReferenceSelect* editor, const QModelIndex& index) {
         const auto* objectModel = static_cast<const TableObjectModel*>(index.model());
@@ -1442,9 +1579,24 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             emit draftChanged();
         });
     }
-    connect(save,&QToolButton::clicked,this,&TablePane::requestSave);connect(reload,&QToolButton::clicked,this,&TablePane::requestReload);connect(stop,&QToolButton::clicked,this,&TablePane::stopRequested);connect(add,&QToolButton::clicked,this,[this]{addItem();});connect(insert,&QToolButton::clicked,this,[this]{addItem(true);});connect(remove,&QToolButton::clicked,this,&TablePane::removeItem);connect(up,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,-1);fields->setCurrentIndex(model->index(qMax(0,r-1),0));});connect(down,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,1);fields->setCurrentIndex(model->index(qMin(model->rowCount()-1,r+1),0));});
+    connect(save,&QToolButton::clicked,this,&TablePane::requestSave);connect(reload,&QToolButton::clicked,this,&TablePane::requestReload);connect(stop,&QToolButton::clicked,this,&TablePane::stopRequested);connect(add,&QToolButton::clicked,this,[this]{addItem();});connect(insert,&QToolButton::clicked,this,[this]{addItem(true);});connect(remove,&QToolButton::clicked,this,&TablePane::removeItem);connect(copyColumns_,&QToolButton::clicked,this,&TablePane::copyTableColumns);connect(pasteColumns_,&QToolButton::clicked,this,&TablePane::pasteTableColumns);connect(up,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,-1);fields->setCurrentIndex(model->index(qMax(0,r-1),0));});connect(down,&QToolButton::clicked,this,[this]{auto r=fields->currentIndex().row();model->moveColumn(r,1);fields->setCurrentIndex(model->index(qMin(model->rowCount()-1,r+1),0));});
     auto changed=[this]{updateSql();emit draftChanged();};for(auto* m:objectModels){connect(m,&QAbstractItemModel::dataChanged,this,changed);connect(m,&QAbstractItemModel::rowsInserted,this,changed);connect(m,&QAbstractItemModel::rowsRemoved,this,changed);}connect(model,&QAbstractItemModel::dataChanged,this,changed);connect(model,&QAbstractItemModel::rowsInserted,this,changed);connect(model,&QAbstractItemModel::rowsRemoved,this,changed);connect(model,&QAbstractItemModel::rowsMoved,this,changed);connect(name,&QLineEdit::textChanged,this,changed);connect(comment,&QPlainTextEdit::textChanged,this,changed);for(auto* input:options)connect(input,&QLineEdit::textChanged,this,changed);connect(withoutRowid,&QCheckBox::toggled,this,changed);connect(strict,&QCheckBox::toggled,this,changed);connect(sections,&QTabWidget::currentChanged,this,[this]{commitEditor();updateTools();});
-    connect(fields,&QWidget::customContextMenuRequested,this,[this](QPoint at){quesail::ui::ContextMenu menu;quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加字段",this,[this]{addItem();});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "插入字段",this,[this]{addItem(true);});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Remove, "删除字段",this,[this]{removeItem();});menu.addSeparator();auto index=fields->currentIndex();
+    connect(fields,&QWidget::customContextMenuRequested,this,[this](QPoint at){quesail::ui::ContextMenu menu;quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加字段",this,[this]{addItem();});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "插入字段",this,[this]{addItem(true);});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Remove, "删除字段",this,[this]{removeItem();});menu.addSeparator();
+    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制字段", this, [this] { copyTableColumns(); })
+        ->setEnabled(copyColumns_->isEnabled());
+    auto *copyAlter = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制为 SQL ALTER",
+                                                  this, [this] { copySelectedColumnsAsAlterSql(); });
+    copyAlter->setObjectName(QStringLiteral("tableCopyColumnsAsAlter"));
+    copyAlter->setEnabled(copyColumns_->isEnabled());
+    QStringList existingNames;
+    existingNames.reserve(model->columns.size());
+    for (const auto &col : model->columns)
+        existingNames << col.name;
+    const bool hasValidClipboardCols = !deserializeTableColumnsFromClipboard(
+        readClipboardTableColumnsPayload(), existingNames).isEmpty();
+    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Paste, "粘贴字段", this, [this] { pasteTableColumns(); })
+        ->setEnabled(pasteColumns_->isEnabled() && hasValidClipboardCols);
+    menu.addSeparator();auto index=fields->currentIndex();
     if (profile.driver == K::QuestDb) {
         for (const int column : {2,3}) {
             const auto cell = model->index(index.row(), column);
@@ -1539,6 +1691,8 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     updateSql();
 }
 quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (profile.driver == K::Dameng)
+        d.damengVarcharUnit = damengVarcharUnit_;
     if (profile.driver==K::Ignite3 && !d.exists && options.contains("ignite3Zone")) {
         d.node.tableProperties["ignite3Zone"]=options.value("ignite3Zone")->text().trimmed();
         d.node.tableProperties["ignite3StorageProfile"]=options.value("ignite3StorageProfile")->text().trimmed();
@@ -1717,6 +1871,17 @@ void TablePane::updateDraftTriggerContext(const quesail::TableDefinition& draft)
         metadata->objects << table;
     }
     triggerSql->setMetadataSnapshot(metadata);
+}
+
+void TablePane::setDamengVarcharUnit(const QString &unit) {
+    const QString upper = unit.trimmed().toUpper();
+    const QString normalized = (upper == QLatin1String("CHAR") || upper == QLatin1String("BYTE"))
+        ? upper : QStringLiteral("auto");
+    if (damengVarcharUnit_ == normalized)
+        return;
+    damengVarcharUnit_ = normalized;
+    if (profile.driver == quesail::DatabaseKind::Dameng && loaded)
+        updateSql();
 }
 
 void TablePane::updateSql() {
@@ -2019,6 +2184,260 @@ void TablePane::updateTools() {
     insert->setVisible(ordered);
     up->setVisible(ordered);
     down->setVisible(ordered);
+    const bool hasSelection = (fields->selectionModel() && fields->selectionModel()->hasSelection()) ||
+                              (row >= 0 && row < model->columns.size());
+    copyColumns_->setVisible(column);
+    pasteColumns_->setVisible(column);
+    copyColumns_->setEnabled(column && loaded && !model->columns.isEmpty() && hasSelection);
+    pasteColumns_->setEnabled(column && editable);
+}
+
+QByteArray TablePane::serializeTableColumnsForClipboard(const QVector<quesail::TableColumn> &cols) {
+    QJsonArray array;
+    for (const auto &col : cols) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("name"), col.name);
+        obj.insert(QStringLiteral("type"), col.type);
+        obj.insert(QStringLiteral("nullable"), col.nullable);
+        obj.insert(QStringLiteral("primaryKey"), col.primaryKey);
+        obj.insert(QStringLiteral("autoIncrement"), col.autoIncrement);
+        obj.insert(QStringLiteral("defaultExpression"), col.defaultExpression);
+        obj.insert(QStringLiteral("attributes"), col.attributes);
+        obj.insert(QStringLiteral("comment"), col.comment);
+        obj.insert(QStringLiteral("generatedExpression"), col.generatedExpression);
+        obj.insert(QStringLiteral("generation"), col.generation);
+        obj.insert(QStringLiteral("collation"), col.collation);
+        obj.insert(QStringLiteral("defaultConstraint"), col.defaultConstraint);
+        array.append(obj);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("kind"), QStringLiteral("quesail-table-columns"));
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("columns"), array);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+QVector<quesail::TableColumn> TablePane::deserializeTableColumnsFromClipboard(
+    const QByteArray &payload, const QStringList &existingNames) {
+    constexpr int kMaxPastedColumns = 256;
+    if (payload.trimmed().isEmpty())
+        return {};
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return {};
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("kind")).toString() != QLatin1String("quesail-table-columns"))
+        return {};
+    if (root.value(QStringLiteral("version")).toInt() != 1)
+        return {};
+    const QJsonValue colsVal = root.value(QStringLiteral("columns"));
+    if (!colsVal.isArray())
+        return {};
+
+    QSet<QString> usedLower;
+    for (const auto &existing : existingNames) {
+        const QString trimmed = existing.trimmed();
+        if (!trimmed.isEmpty())
+            usedLower.insert(trimmed.toLower());
+    }
+
+    const QJsonArray array = colsVal.toArray();
+    QVector<quesail::TableColumn> out;
+    out.reserve(qMin(array.size(), kMaxPastedColumns));
+    for (const auto &item : array) {
+        if (out.size() >= kMaxPastedColumns)
+            break;
+        if (!item.isObject())
+            continue;
+        const QJsonObject obj = item.toObject();
+        QString baseName = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (baseName.isEmpty())
+            baseName = QStringLiteral("column");
+        QString resolved = baseName;
+        if (usedLower.contains(resolved.toLower())) {
+            resolved = baseName + QStringLiteral("_copy");
+            int suffix = 2;
+            while (usedLower.contains(resolved.toLower()))
+                resolved = baseName + QStringLiteral("_copy_") + QString::number(suffix++);
+        }
+        usedLower.insert(resolved.toLower());
+
+        quesail::TableColumn col;
+        col.originalName.clear();
+        col.protectedReason.clear();
+        col.name = resolved;
+        col.type = obj.value(QStringLiteral("type")).toString();
+        col.nullable = obj.value(QStringLiteral("nullable")).toBool(true);
+        col.primaryKey = obj.value(QStringLiteral("primaryKey")).toInt(0);
+        col.autoIncrement = obj.value(QStringLiteral("autoIncrement")).toBool(false);
+        col.defaultExpression = obj.value(QStringLiteral("defaultExpression")).toString();
+        col.attributes = obj.value(QStringLiteral("attributes")).toString();
+        col.comment = obj.value(QStringLiteral("comment")).toString();
+        col.generatedExpression = obj.value(QStringLiteral("generatedExpression")).toString();
+        col.generation = obj.value(QStringLiteral("generation")).toString();
+        col.collation = obj.value(QStringLiteral("collation")).toString();
+        col.defaultConstraint = obj.value(QStringLiteral("defaultConstraint")).toString();
+        out.push_back(std::move(col));
+    }
+    return out;
+}
+
+static QVector<quesail::TableColumn> selectedColumnsFromTable(QTableView *fields, const TableColumnModel *model) {
+    if (!fields || !model)
+        return {};
+    QVector<int> rows;
+    if (fields->selectionModel()) {
+        QSet<int> seen;
+        for (const auto &idx : fields->selectionModel()->selectedIndexes()) {
+            if (idx.isValid() && idx.row() >= 0 && idx.row() < model->columns.size() &&
+                !fields->isRowHidden(idx.row()) && !seen.contains(idx.row())) {
+                seen.insert(idx.row());
+                rows.push_back(idx.row());
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+    }
+    if (rows.isEmpty()) {
+        const int cur = fields->currentIndex().row();
+        if (cur >= 0 && cur < model->columns.size() && !fields->isRowHidden(cur))
+            rows.push_back(cur);
+    }
+    QVector<quesail::TableColumn> selected;
+    selected.reserve(rows.size());
+    for (int r : rows)
+        selected.push_back(model->columns.at(r));
+    return selected;
+}
+
+QString TablePane::buildColumnsAlterSql(quesail::DatabaseKind driver,
+                                        const quesail::CatalogNode &tableNode,
+                                        const QVector<quesail::TableColumn> &cols) {
+    if (cols.isEmpty())
+        return {};
+    const QString tblRaw = tableNode.object.trimmed().isEmpty()
+        ? (tableNode.name.trimmed().isEmpty() ? QStringLiteral("table_name") : tableNode.name.trimmed())
+        : tableNode.object.trimmed();
+    QString qualifiedTable = quesail::quoteIdentifier(tblRaw, driver);
+    const QString schemaRaw = tableNode.schema.trimmed();
+    if (!schemaRaw.isEmpty())
+        qualifiedTable = quesail::quoteIdentifier(schemaRaw, driver) + QLatin1Char('.') + qualifiedTable;
+
+    QStringList statements;
+    for (const auto &col : cols) {
+        const QString nameRaw = col.name.trimmed();
+        if (nameRaw.isEmpty())
+            continue;
+        const QString colName = quesail::quoteIdentifier(nameRaw, driver);
+        const QString colType = col.type.trimmed().isEmpty() ? QStringLiteral("VARCHAR(255)") : col.type.trimmed();
+        const QString defExpr = col.defaultExpression.trimmed();
+        QString commentEscaped = col.comment;
+        commentEscaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+        if (quesail::isMySqlFamily(driver)) {
+            QString stmt = QStringLiteral("ALTER TABLE %1 MODIFY COLUMN %2 %3 %4")
+                               .arg(qualifiedTable, colName, colType,
+                                    col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            if (!col.comment.isEmpty())
+                stmt += QStringLiteral(" COMMENT '%1'").arg(commentEscaped);
+            statements << (stmt + QLatin1Char(';'));
+        } else if (quesail::usesOracleSql(driver) || driver == quesail::DatabaseKind::Dameng) {
+            QString stmt = QStringLiteral("ALTER TABLE %1 MODIFY (%2 %3").arg(qualifiedTable, colName, colType);
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            stmt += col.nullable ? QStringLiteral(" NULL);") : QStringLiteral(" NOT NULL);");
+            statements << stmt;
+        } else if (quesail::usesPostgresCompatibleSql(driver)) {
+            QStringList clauses;
+            clauses << QStringLiteral("ALTER COLUMN %1 TYPE %2").arg(colName, colType);
+            clauses << QStringLiteral("ALTER COLUMN %1 %2")
+                           .arg(colName, col.nullable ? QStringLiteral("DROP NOT NULL") : QStringLiteral("SET NOT NULL"));
+            if (!defExpr.isEmpty())
+                clauses << QStringLiteral("ALTER COLUMN %1 SET DEFAULT %2").arg(colName, defExpr);
+            statements << QStringLiteral("ALTER TABLE %1 %2;").arg(qualifiedTable, clauses.join(QStringLiteral(", ")));
+        } else if (driver == quesail::DatabaseKind::SQLServer) {
+            statements << QStringLiteral("ALTER TABLE %1 ALTER COLUMN %2 %3 %4;")
+                              .arg(qualifiedTable, colName, colType,
+                                   col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+        } else {
+            QString stmt = QStringLiteral("ALTER TABLE %1 ADD COLUMN %2 %3").arg(qualifiedTable, colName, colType);
+            if (!col.nullable)
+                stmt += QStringLiteral(" NOT NULL");
+            if (!defExpr.isEmpty())
+                stmt += QStringLiteral(" DEFAULT ") + defExpr;
+            statements << (stmt + QLatin1Char(';'));
+        }
+    }
+    return statements.join(QLatin1Char('\n'));
+}
+
+QString TablePane::copySelectedColumnsAsAlterSql() {
+    const QVector<quesail::TableColumn> selected = selectedColumnsFromTable(fields, model);
+    if (selected.isEmpty())
+        return {};
+    const QString sqlText = buildColumnsAlterSql(profile.driver, definition().node, selected);
+    if (sqlText.isEmpty())
+        return {};
+    if (auto *clipboard = QApplication::clipboard())
+        clipboard->setText(sqlText);
+    setFeedback(QString("已复制 %1 个字段的 ALTER SQL").arg(selected.size()), Feedback::Info);
+    return sqlText;
+}
+
+void TablePane::copyTableColumns() {
+    const QVector<quesail::TableColumn> selected = selectedColumnsFromTable(fields, model);
+    if (selected.isEmpty())
+        return;
+    const QByteArray payload = serializeTableColumnsForClipboard(selected);
+    if (auto *clipboard = QApplication::clipboard()) {
+        auto *mime = new QMimeData;
+        mime->setData(QLatin1String(kTableColumnsMimeType), payload);
+        mime->setText(QString::fromUtf8(payload));
+        clipboard->setMimeData(mime);
+    }
+}
+
+void TablePane::pasteTableColumns() {
+    if (!fields || !model || !pasteColumns_ || !pasteColumns_->isEnabled())
+        return;
+    const QByteArray payload = readClipboardTableColumnsPayload();
+    if (payload.isEmpty())
+        return;
+    QStringList existingNames;
+    existingNames.reserve(model->columns.size());
+    for (const auto &col : model->columns)
+        existingNames << col.name;
+    QVector<quesail::TableColumn> parsed =
+        deserializeTableColumnsFromClipboard(payload, existingNames);
+    if (parsed.isEmpty())
+        return;
+    int insertAt = model->rowCount();
+    if (fields->selectionModel() && fields->selectionModel()->hasSelection()) {
+        int maxRow = -1;
+        for (const auto &idx : fields->selectionModel()->selectedIndexes()) {
+            if (idx.isValid())
+                maxRow = qMax(maxRow, idx.row());
+        }
+        if (maxRow >= 0)
+            insertAt = maxRow + 1;
+    } else if (fields->currentIndex().isValid()) {
+        insertAt = fields->currentIndex().row() + 1;
+    }
+    insertAt = qBound(0, insertAt, model->rowCount());
+    const int insertedCount = model->insertColumns(insertAt, std::move(parsed));
+    if (insertedCount <= 0)
+        return;
+    const auto firstIndex = model->index(insertAt, 0);
+    if (fields->selectionModel()) {
+        fields->selectionModel()->setCurrentIndex(
+            firstIndex, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    } else {
+        fields->setCurrentIndex(firstIndex);
+    }
+    fields->scrollTo(firstIndex);
+    updateTools();
 }
 void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
@@ -2037,5 +2456,5 @@ void TablePane::removeItem(){
     if (!remove->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){model->removeColumn(fields->currentIndex().row());return;}auto v=sections->currentWidget()->property("objectKind");if(v.isValid()){auto* m=objectModels[v.toInt()];m->remove(objectViews[v.toInt()]->currentIndex().row());syncTriggerEditor();}}
 void TablePane::syncTriggerEditor(){auto* m=objectModels[int(O::Trigger)];int r=objectViews[int(O::Trigger)]->currentIndex().row();QSignalBlocker block(triggerSql);bool valid=r>=0 && r<m->objects.size();triggerSql->setEnabled(valid && m->objects[r].protectedReason.isEmpty());triggerSql->setPlainText(valid?m->objects[r].sql:QString{});}
-void TablePane::focusObject(const QString& key,const QString& object,int operation){if(!loaded){pendingKind=key;pendingName=object;pendingOperation=operation;return;}if(key=="primaryKey" || key=="primaryKeys"){sections->setCurrentWidget(fieldPage_);if(operation==2){for(int i=0;i<model->rowCount();++i)model->setData(model->index(i,3),Qt::Unchecked,Qt::CheckStateRole);}return;}if(key=="column" || key=="columns"){sections->setCurrentWidget(fieldPage_);int r=-1;for(int i=0;i<model->rowCount();++i)if(model->columns[i].name==object)r=i;if(r>=0){fields->setCurrentIndex(model->index(r,0));fields->scrollTo(model->index(r,0));if(operation==5){fields->setFocus();fields->edit(model->index(r,0));}}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();return;}
+void TablePane::focusObject(const QString& key,const QString& object,int operation){if(!loaded){pendingKind=key;pendingName=object;pendingOperation=operation;return;}if(key=="primaryKey" || key=="primaryKeys"){sections->setCurrentWidget(fieldPage_);if(operation==2){for(int i=0;i<model->rowCount();++i)model->setData(model->index(i,3),Qt::Unchecked,Qt::CheckStateRole);}return;}if(key=="column" || key=="columns"){sections->setCurrentWidget(fieldPage_);int r=-1;for(int i=0;i<model->rowCount();++i)if(model->columns[i].name==object)r=i;if(r>=0){if(fields->isRowHidden(r)){if(auto* filter=fieldPage_->findChild<QLineEdit*>("tableFieldFilterInput"))filter->clear();}fields->setCurrentIndex(model->index(r,0));fields->scrollTo(model->index(r,0));if(operation==5){fields->setFocus();fields->edit(model->index(r,0));}}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();return;}
     auto type=key=="index" || key=="indexes"?O::Index:key=="foreignKey" || key=="foreignKeys"?O::ForeignKey:key=="check" || key=="checks"?O::Check:O::Trigger;for(int i=0;i<sections->count();++i)if(sections->widget(i)->property("objectKind").isValid() && sections->widget(i)->property("objectKind").toInt()==int(type))sections->setCurrentIndex(i);auto* m=objectModels[int(type)];int r=-1;for(int i=0;i<m->rowCount();++i)if(m->objects[i].name==object)r=i;auto* view=objectViews[int(type)];if(r>=0){view->setCurrentIndex(m->index(r,0));view->scrollTo(m->index(r,0));}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();else if((operation==3 || operation==4) && r>=0)m->setData(m->index(r,type==O::ForeignKey?9:2),operation==3?Qt::Checked:Qt::Unchecked,Qt::CheckStateRole);syncTriggerEditor();}

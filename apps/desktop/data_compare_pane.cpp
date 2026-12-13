@@ -23,6 +23,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTableView>
+#include <QTableWidget>
 #include <QThread>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -223,6 +224,12 @@ public:
         if (parent.isValid() || !result_)
             return 0;
         return visibleRows_.size();
+    }
+
+    int diffIndexForVisibleRow(int visibleRow) const {
+        if (visibleRow < 0 || visibleRow >= visibleRows_.size())
+            return -1;
+        return visibleRows_.at(visibleRow);
     }
 
     int columnCount(const QModelIndex &parent = {}) const override {
@@ -523,9 +530,15 @@ DataComparePane::DataComparePane(
 
     selectAllButton_ = new quesail::ui::Button(QStringLiteral("全选"), QString(), filterBar);
     deselectAllButton_ = new quesail::ui::Button(QStringLiteral("取消全选"), QString(), filterBar);
+    toggleSideBySideButton_ = new quesail::ui::Button(QStringLiteral("左右对比"), QStringLiteral("toggleSideBySideDiff"),
+                                                      quesail::ui::QuickActionIcon::Compare, filterBar);
+    toggleSideBySideButton_->setCheckable(true);
+    toggleSideBySideButton_->setChecked(true);
+    toggleSideBySideButton_->setToolTip(QStringLiteral("展开或收起选中差异行的源端/目标端左右字段对比"));
     filterRow->addSpacing(8);
     filterRow->addWidget(selectAllButton_);
     filterRow->addWidget(deselectAllButton_);
+    filterRow->addWidget(toggleSideBySideButton_);
     filterRow->addStretch();
 
     statsLabel_ = new QLabel(QStringLiteral("请选择源端与目标端表后开始比对"), filterBar);
@@ -547,6 +560,44 @@ DataComparePane::DataComparePane(
     diffTable_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     diffTable_->horizontalHeader()->setStretchLastSection(true);
     splitter->addWidget(diffTable_);
+
+    sideBySidePanel_ = new QFrame(splitter);
+    sideBySidePanel_->setObjectName(QStringLiteral("dataCompareSideBySidePanel"));
+    quesail::ui::styleCardPanel(sideBySidePanel_);
+    auto *sideLayout = new QVBoxLayout(sideBySidePanel_);
+    sideLayout->setContentsMargins(10, 8, 10, 8);
+    sideLayout->setSpacing(6);
+
+    auto *sideHeader = new QHBoxLayout;
+    sideHeader->setSpacing(8);
+    auto *sideTitle = new QLabel(QStringLiteral("行左右差异对比"), sideBySidePanel_);
+    sideTitle->setObjectName(QStringLiteral("sectionTitle"));
+    sideBySideSummary_ = new QLabel(QStringLiteral("选择上方差异行以查看源端与目标端字段对照"), sideBySidePanel_);
+    sideBySideSummary_->setObjectName(QStringLiteral("muted"));
+    onlyChangedFieldsCheck_ = new quesail::ui::CheckBox(QStringLiteral("仅显示差异字段"), sideBySidePanel_);
+    onlyChangedFieldsCheck_->setObjectName(QStringLiteral("dataCompareOnlyChangedFields"));
+    sideHeader->addWidget(sideTitle);
+    sideHeader->addWidget(sideBySideSummary_, 1);
+    sideHeader->addWidget(onlyChangedFieldsCheck_);
+    sideLayout->addLayout(sideHeader);
+
+    sideBySideTable_ = new QTableWidget(0, 4, sideBySidePanel_);
+    sideBySideTable_->setObjectName(QStringLiteral("dataCompareSideBySideTable"));
+    sideBySideTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("字段"), QStringLiteral("状态"), QStringLiteral("源端 (Source)"), QStringLiteral("目标 (Target)")});
+    sideBySideTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    sideBySideTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    sideBySideTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    sideBySideTable_->setWordWrap(false);
+    sideBySideTable_->setAlternatingRowColors(false);
+    sideBySideTable_->verticalHeader()->hide();
+    sideBySideTable_->verticalHeader()->setDefaultSectionSize(24);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    sideBySideTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    sideLayout->addWidget(sideBySideTable_, 1);
+    splitter->addWidget(sideBySidePanel_);
 
     auto *bottomCard = new QFrame(splitter);
     quesail::ui::styleCardPanel(bottomCard);
@@ -589,6 +640,7 @@ DataComparePane::DataComparePane(
     splitter->addWidget(bottomCard);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
+    splitter->setStretchFactor(2, 2);
     root->addWidget(splitter, 1);
 
     populateConnections();
@@ -617,6 +669,19 @@ DataComparePane::DataComparePane(
     connect(exportSqlButton_, &QToolButton::clicked, this, &DataComparePane::exportSql);
     connect(applySyncButton_, &QToolButton::clicked, this, &DataComparePane::applySyncSql);
     connect(diffModel_, &QAbstractItemModel::dataChanged, this, [this] { updateActionStates(); });
+    connect(diffModel_, &QAbstractItemModel::modelReset, this, [this] {
+        if (diffModel_->rowCount() > 0 && !diffTable_->currentIndex().isValid())
+            diffTable_->selectRow(0);
+        refreshSideBySideDiff();
+    });
+    connect(diffTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex &, const QModelIndex &) { refreshSideBySideDiff(); });
+    connect(onlyChangedFieldsCheck_, &QCheckBox::toggled, this, [this] { refreshSideBySideDiff(); });
+    connect(toggleSideBySideButton_, &QToolButton::toggled, this, [this](bool visible) {
+        sideBySidePanel_->setVisible(visible);
+        if (visible)
+            refreshSideBySideDiff();
+    });
 }
 
 DataComparePane::~DataComparePane() {
@@ -1203,4 +1268,123 @@ void DataComparePane::updateActionStates() {
     copySqlButton_->setEnabled(!busy_ && hasSql);
     exportSqlButton_->setEnabled(!busy_ && hasSql);
     applySyncButton_->setEnabled(!busy_ && hasSql);
+}
+
+QVector<DataComparePane::SideBySideFieldDiff> DataComparePane::buildRowSideBySideDiff(
+    const quesail::DataCompareResult &result, int diffIndex, bool onlyChanged) {
+    QVector<SideBySideFieldDiff> out;
+    if (diffIndex < 0 || diffIndex >= result.diffs.size())
+        return out;
+    const auto &diff = result.diffs.at(diffIndex);
+    const int colCount = result.columns.size();
+    out.reserve(colCount);
+    for (int c = 0; c < colCount; ++c) {
+        SideBySideFieldDiff row;
+        row.column = result.columns.at(c);
+        row.rowKind = diff.kind;
+        switch (diff.kind) {
+        case quesail::DataRowDiffKind::OnlyInSource:
+            row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
+            row.targetValue = QStringLiteral("—");
+            row.changed = true;
+            break;
+        case quesail::DataRowDiffKind::OnlyInTarget:
+            row.sourceValue = QStringLiteral("—");
+            row.targetValue = formatCellValue(diff.targetValues.value(c), kMaxTooltipCellChars);
+            row.changed = true;
+            break;
+        case quesail::DataRowDiffKind::Different:
+            row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
+            row.targetValue = formatCellValue(diff.targetValues.value(c), kMaxTooltipCellChars);
+            row.changed = diff.changedColumns.contains(c);
+            break;
+        case quesail::DataRowDiffKind::Identical:
+            row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
+            row.targetValue = row.sourceValue;
+            row.changed = false;
+            break;
+        }
+        if (onlyChanged && !row.changed)
+            continue;
+        out.append(std::move(row));
+    }
+    return out;
+}
+
+void DataComparePane::refreshSideBySideDiff() {
+    if (!sideBySideTable_ || !sideBySideSummary_)
+        return;
+    const int visibleRow = diffTable_->currentIndex().isValid() ? diffTable_->currentIndex().row() : -1;
+    const int diffIdx = diffModel_->diffIndexForVisibleRow(visibleRow);
+    if (diffIdx < 0 || diffIdx >= compareResult_.diffs.size()) {
+        sideBySideTable_->setRowCount(0);
+        sideBySideSummary_->setText(QStringLiteral("选择上方差异行以查看源端与目标端字段对照"));
+        return;
+    }
+
+    const auto &diff = compareResult_.diffs.at(diffIdx);
+    const bool onlyChanged = onlyChangedFieldsCheck_ && onlyChangedFieldsCheck_->isChecked();
+    const auto fields = buildRowSideBySideDiff(compareResult_, diffIdx, onlyChanged);
+
+    sideBySideTable_->setUpdatesEnabled(false);
+    sideBySideTable_->setRowCount(fields.size());
+
+    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+    int changedFields = 0;
+    for (int r = 0; r < fields.size(); ++r) {
+        const auto &f = fields.at(r);
+        if (f.changed)
+            ++changedFields;
+        QString statusText = QStringLiteral("= 一致");
+        QColor rowBg(p.bgSurface);
+        QColor rowFg(p.textSecondary);
+        if (f.rowKind == quesail::DataRowDiffKind::OnlyInSource) {
+            statusText = QStringLiteral("+ 仅源端");
+            rowBg = QColor(p.badgeDevBg);
+            rowFg = QColor(p.badgeDevFg);
+        } else if (f.rowKind == quesail::DataRowDiffKind::OnlyInTarget) {
+            statusText = QStringLiteral("- 仅目标");
+            rowBg = QColor(p.badgeProdBg);
+            rowFg = QColor(p.badgeProdFg);
+        } else if (f.changed) {
+            statusText = QStringLiteral("~ 已修改");
+            rowBg = QColor(p.badgeStagingBg);
+            rowFg = QColor(p.badgeStagingFg);
+        }
+
+        auto makeItem = [&](const QString &text, bool emphasize, const QColor &bg, const QColor &fg) {
+            auto *item = new QTableWidgetItem(text);
+            item->setBackground(bg);
+            item->setForeground(fg);
+            if (emphasize) {
+                QFont font = item->font();
+                font.setBold(true);
+                item->setFont(font);
+            }
+            return item;
+        };
+
+        const QColor surfaceBg(p.bgSurface);
+        sideBySideTable_->setItem(r, 0, makeItem(f.column, f.changed, surfaceBg, QColor(p.textPrimary)));
+        sideBySideTable_->setItem(r, 1, makeItem(statusText, f.changed, rowBg, rowFg));
+        sideBySideTable_->setItem(
+            r, 2, makeItem(f.sourceValue, f.changed, f.rowKind == quesail::DataRowDiffKind::OnlyInTarget ? surfaceBg : rowBg,
+                           f.rowKind == quesail::DataRowDiffKind::OnlyInTarget ? QColor(p.textMuted) : rowFg));
+        sideBySideTable_->setItem(
+            r, 3, makeItem(f.targetValue, f.changed, f.rowKind == quesail::DataRowDiffKind::OnlyInSource ? surfaceBg : rowBg,
+                           f.rowKind == quesail::DataRowDiffKind::OnlyInSource ? QColor(p.textMuted) : rowFg));
+    }
+    sideBySideTable_->setUpdatesEnabled(true);
+
+    QStringList keyParts;
+    for (int k = 0; k < compareResult_.keyColumns.size(); ++k) {
+        keyParts << compareResult_.keyColumns.at(k) + QLatin1Char('=') +
+                        formatCellValue(diff.keyValues.value(k), 64);
+    }
+    sideBySideSummary_->setText(
+        QStringLiteral("%1 · %2 · 共 %3 个字段（%4 个存在差异）")
+            .arg(diffKindLabel(diff.kind),
+                 keyParts.isEmpty() ? QStringLiteral("无主键") : keyParts.join(QStringLiteral(", ")))
+            .arg(fields.size())
+            .arg(changedFields));
 }

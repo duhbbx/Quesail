@@ -707,8 +707,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
             if (hasRememberedSecrets(profile) && !profile.secretsLoaded) loadConnectionSecrets(profile);
             const bool missingDatabase = !isFileDatabase(profile.driver) && profile.password.isEmpty() &&
                 profile.credentialSource != CredentialSource::Passwordless &&
-                !(usesOracleSql(profile.driver) && profile.oracle.externalAuthentication) &&
-                !sqlServerUsesExternalAuth(profile);
+                !usesExternalDatabaseAuth(profile);
             const bool missingSsh = profile.ssh.enabled && profile.ssh.password.isEmpty() &&
                 (profile.ssh.authentication == SshAuthentication::Password ||
                  profile.ssh.authentication == SshAuthentication::PasswordAndKey);
@@ -1439,8 +1438,7 @@ private:
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = fileDatabase ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
-            (usesOracleSql(kind) && profile->oracle.externalAuthentication) ||
-            sqlServerUsesExternalAuth(*profile);
+            usesExternalDatabaseAuth(*profile);
         updateControls();
         status_->setText("正在读取目录和搜索…");
         runDatabaseJob(this, [profile = *profile, request, cancel, databaseName,

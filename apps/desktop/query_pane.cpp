@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -128,6 +129,8 @@ QThreadPool &scriptReadPool() {
 void QueryPane::connectControls() {
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
+    connect(resultTabs->tabBar(), &QTabBar::tabBarDoubleClicked, this,
+            &QueryPane::renameResultTab);
     const auto refreshResultModelView = [this] {
         if (resultEditor_ && !hasResultEdits() && !committingResultEdits() &&
             dataSource_ && dataSource_->editableSnapshot) {
@@ -448,12 +451,14 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             rowVals.append(grid->model()->index(cur.row(), c).data(Qt::UserRole));
         }
         QString colTypeHint;
+        QStringList colComments;
         if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
             const auto &types = rm->result().columnTypes;
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
+            colComments = rm->columnComments();
         }
-        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint);
+        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
     }
 }
 
@@ -819,8 +824,35 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
     emit resultEditActivityChanged();
 }
 
+void QueryPane::setMinimalIdentifierQuoting(bool minimal) {
+    minimalQuoting_ = minimal;
+    setProperty("quesailMinimalQuoting", minimal);
+    if (table)
+        table->setProperty("quesailMinimalQuoting", minimal);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv))
+            grid->setProperty("quesailMinimalQuoting", minimal);
+    }
+}
+
+void QueryPane::setShowColumnComments(bool show) {
+    showColumnComments_ = show;
+    if (model)
+        model->setShowColumnComments(show);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
+            if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+                rm->setShowColumnComments(show);
+        }
+    }
+}
+
 void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
+    if (grid)
+        grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto* source = static_cast<ResultModel*>(grid->model());
+    if (source)
+        source->setShowColumnComments(showColumnComments_);
     quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
         if (resultEditor_ && grid == table) {
             resultEditor_->appendCellActions(menu, index);
@@ -1082,6 +1114,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     operations->setObjectName("queryResultFilterOperator");
     operations->addItem("包含文本", int(Op::Contains));
     operations->addItem("文本等于", int(Op::Equals));
+    operations->addItem("文本不等于", int(Op::NotEquals));
     operations->addItem("以文本开头", int(Op::StartsWith));
     operations->addItem("为 NULL", int(Op::IsNull));
     operations->addItem("非 NULL", int(Op::IsNotNull));
@@ -1122,7 +1155,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         }
         const auto op = Op(operations->currentData().toInt());
         value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
-        apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
+        apply->setEnabled(!value->isEnabled() || op == Op::Equals || op == Op::NotEquals || !value->text().isEmpty());
     };
     connect(operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     connect(value, &QLineEdit::textChanged, &dialog, update);
@@ -1267,13 +1300,20 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                 model->finishPreview(displayResult);
             else
                 model->setResult(displayResult);
-            if (query)
-                resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
+            if (query) {
+                const QString primaryTitle = outcome.explained
+                    ? QStringLiteral("执行计划")
+                    : (!customPrimaryResultTitle_.isEmpty()
+                           ? customPrimaryResultTitle_
+                           : (!result.title.isEmpty() ? result.title : QStringLiteral("结果 1")));
+                resultTabs->setTabText(resultTabs->indexOf(table), primaryTitle);
+            }
         } else {
             auto *grid = new quesail::ui::ObjectGrid;
             grid->setObjectName("resultTable");
             pendingResultGrids_.insert(grid, result);
-            resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
+            const QString tabTitle = !result.title.isEmpty() ? result.title : QString("结果 %1").arg(count + 1);
+            resultTabs->insertTab(resultTabs->indexOf(messages), grid, tabTitle);
         }
         if (quesail::isGraphDatabase(statementDriver_)) {
             if (auto *graph = neo4jGraphView(result,resultTabs))
@@ -1328,7 +1368,8 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
         model->setResult(batch);
         previewing_ = true;
         if (kind == quesail::WorkspaceTabKind::Query)
-            resultTabs->setTabText(resultTabs->indexOf(table), "结果 1");
+            resultTabs->setTabText(resultTabs->indexOf(table),
+                                   !customPrimaryResultTitle_.isEmpty() ? customPrimaryResultTitle_ : QStringLiteral("结果 1"));
         resultTabs->setCurrentWidget(table);
     } else {
         model->appendPreview(batch);
@@ -1350,6 +1391,7 @@ qint64 QueryPane::cachedResultBytes() const {
 void QueryPane::discardCachedResults() {
     if (resultEditor_) return;
     unmaskedPrimaryResult_ = {};
+    customPrimaryResultTitle_.clear();
     model->setResult({});
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *page = resultTabs->widget(i);
@@ -1385,8 +1427,10 @@ void QueryPane::pinCurrentResult() {
     auto *pinnedGrid = new quesail::ui::ObjectGrid;
     pinnedGrid->setObjectName("pinnedResultTable");
     pinnedGrid->setProperty("quesailDialect", int(resultExportDriver));
+    pinnedGrid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto *pinnedModel = new ResultModel(pinnedGrid);
     pinnedModel->setProperty("isPinnedSnapshot", true);
+    pinnedModel->setShowColumnComments(showColumnComments_);
     pinnedModel->setResult(std::move(snapshot));
     pinnedGrid->setModel(pinnedModel);
     quesail::ui::configureResultGrid(pinnedGrid, [this, pinnedGrid](QMenu &menu, const QModelIndex &) {
@@ -1414,6 +1458,38 @@ void QueryPane::pinCurrentResult() {
                                              pinnedGrid, "固定 · " + sourceTitle);
     pinnedResultTabs_.append(pinnedGrid);
     resultTabs->setCurrentIndex(tabIndex);
+}
+
+void QueryPane::renameResultTab(int index) {
+    if (index < 0 || index >= resultTabs->count())
+        return;
+    QWidget *widget = resultTabs->widget(index);
+    if (!widget || widget == messages || widget == analysis || widget == astView ||
+        widget == generatedSqlPage_ || widget == planView || widget == chartView)
+        return;
+    if (widget != table && !pinnedResultTabs_.contains(widget) && !qobject_cast<QTableView *>(widget))
+        return;
+    bool ok = false;
+    QString name = QInputDialog::getText(this, QStringLiteral("重命名结果标签"),
+                                         QStringLiteral("标签名称"), QLineEdit::Normal,
+                                         resultTabs->tabText(index), &ok).trimmed();
+    if (!ok)
+        return;
+    if (name.size() > 48) {
+        int len = 48;
+        if (len > 0 && name.at(len - 1).isHighSurrogate())
+            --len;
+        name = name.left(len).trimmed();
+    }
+    if (widget == table) {
+        customPrimaryResultTitle_ = name;
+        const QString effective = !name.isEmpty()
+            ? name
+            : (!unmaskedPrimaryResult_.title.isEmpty() ? unmaskedPrimaryResult_.title : QStringLiteral("结果 1"));
+        resultTabs->setTabText(index, effective);
+    } else if (!name.isEmpty()) {
+        resultTabs->setTabText(index, name);
+    }
 }
 
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {
@@ -1587,6 +1663,7 @@ void QueryPane::finishScriptLoad() {
     editor->setReadOnly(false);
     editor->setPlaceholderText({});
     emit documentChanged();
+    emit scriptLoaded();
     updateScriptPolicy();
     updateWorkspaceActivity(activity_);
     emit statusRequested("已打开 SQL 文件，尚未执行");

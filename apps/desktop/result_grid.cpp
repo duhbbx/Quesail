@@ -2,11 +2,13 @@
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "result_model.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -16,7 +18,6 @@
 #include <QPointer>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
-#include <QRegularExpression>
 #include <QSet>
 #include <QScrollBar>
 #include <QShortcut>
@@ -24,6 +25,7 @@
 #include <QTableView>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QVector>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -48,12 +50,21 @@ QString markdownCellText(QString value) {
     return value;
 }
 
-QString sqlIdentifier(QString name) {
-    static const QRegularExpression simple(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
-    if (simple.match(name).hasMatch())
-        return name;
-    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + name + QLatin1Char('"');
+quesail::DatabaseKind gridDialect(const QTableView* grid) {
+    if (!grid)
+        return quesail::DatabaseKind::SQLite;
+    const auto dialect = static_cast<quesail::DatabaseKind>(
+        grid->property("quesailDialect").toInt());
+    return dialect == quesail::DatabaseKind::Unknown
+        ? quesail::DatabaseKind::SQLite
+        : dialect;
+}
+
+quesail::IdentifierQuoting gridQuoting(const QTableView* grid) {
+    const bool minimalQuoting = grid && grid->property("quesailMinimalQuoting").toBool();
+    return minimalQuoting
+        ? quesail::IdentifierQuoting::Minimal
+        : quesail::IdentifierQuoting::Always;
 }
 
 QString sqlLiteral(const QVariant& value) {
@@ -212,14 +223,16 @@ QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
         QString tableName = grid ? grid->property("quesailTableName").toString().trimmed() : QString();
         if (tableName.isEmpty())
             tableName = QStringLiteral("table_name");
-        const QString quotedTable = sqlIdentifier(tableName);
+        const auto dialect = gridDialect(grid);
+        const auto quoting = gridQuoting(grid);
+        const QString quotedTable = quesail::quoteIdentifier(tableName, dialect, quoting);
         QStringList cols;
         cols.reserve(snapshot.headers.size());
         for (int c = 0; c < snapshot.headers.size(); ++c) {
             const QString colName = snapshot.headers.at(c).isEmpty()
                 ? QStringLiteral("col_%1").arg(c + 1)
                 : snapshot.headers.at(c);
-            cols << sqlIdentifier(colName);
+            cols << quesail::quoteIdentifier(colName, dialect, quoting);
         }
         const QString prefix = QStringLiteral("INSERT INTO ") + quotedTable + QStringLiteral(" (") +
                                cols.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (");
@@ -420,6 +433,53 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
     QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
     dialog.exec();
 }
+
+constexpr int kDefaultResultRowHeight = 24;
+constexpr int kMinResultRowHeight = 20;
+constexpr int kMaxResultRowHeight = 320;
+
+QVector<int> targetRowsForRowHeight(QTableView* grid, const QModelIndex& index) {
+    QVector<int> rows;
+    if (!grid || !grid->model())
+        return rows;
+    if (grid->selectionModel()) {
+        QSet<int> seen;
+        for (const auto& idx : grid->selectionModel()->selectedIndexes()) {
+            if (idx.isValid() && !seen.contains(idx.row())) {
+                seen.insert(idx.row());
+                rows.push_back(idx.row());
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+    }
+    if (rows.isEmpty() && index.isValid())
+        rows.push_back(index.row());
+    return rows;
+}
+
+int fittedResultRowHeight(QTableView* grid, int row) {
+    if (!grid || !grid->model() || row < 0 || row >= grid->model()->rowCount())
+        return kDefaultResultRowHeight;
+    const auto* model = grid->model();
+    const QFontMetrics fm(grid->font());
+    const int cols = qMin(model->columnCount(), 256);
+    int best = kDefaultResultRowHeight;
+    for (int col = 0; col < cols; ++col) {
+        if (grid->isColumnHidden(col))
+            continue;
+        const QString text = model->index(row, col).data(Qt::DisplayRole).toString();
+        if (text.isEmpty())
+            continue;
+        const int colWidth = qMax(48, grid->columnWidth(col) - 12);
+        const QRect bounds = fm.boundingRect(QRect(0, 0, colWidth, 10000),
+                                             Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop,
+                                             text);
+        best = qMax(best, bounds.height() + 8);
+        if (best >= kMaxResultRowHeight)
+            return kMaxResultRowHeight;
+    }
+    return qBound(kDefaultResultRowHeight, best, kMaxResultRowHeight);
+}
 }
 
 void retainResultColumnVisibility(QTableView& grid) {
@@ -468,8 +528,24 @@ QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
 }
 void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QModelIndex&)> appendActions){
     retainResultColumnVisibility(*grid);
+    if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
+        if (auto* selection = grid->selectionModel()) {
+            QObject::connect(selection, &QItemSelectionModel::currentChanged, grid,
+                             [resultModel](const QModelIndex& current, const QModelIndex&) {
+                                 resultModel->setHighlightedMatchValue(
+                                     current.isValid()
+                                         ? std::optional<QVariant>(resultModel->data(current, Qt::UserRole))
+                                         : std::nullopt);
+                             });
+        }
+    }
     grid->setAlternatingRowColors(true);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->setWordWrap(false);
-    grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumWidth(38);auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
+    auto* verticalHeader = grid->verticalHeader();
+    verticalHeader->setSectionResizeMode(QHeaderView::Interactive);
+    verticalHeader->setDefaultSectionSize(kDefaultResultRowHeight);
+    verticalHeader->setMinimumSectionSize(kMinResultRowHeight);
+    verticalHeader->setMinimumWidth(38);
+    auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
     auto* inspect=new QShortcut(QKeySequence(Qt::Key_F2),grid);inspect->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(inspect,&QShortcut::activated,grid,[grid]{inspectCell(grid,grid->currentIndex());});
     QObject::connect(grid,&QTableView::doubleClicked,grid,[grid](const QModelIndex& index) {
@@ -487,6 +563,15 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
                 ->setShortcut(QKeySequence(Qt::Key_F2));
             menu.addSeparator();
+            addIconAction(menu, Icon::Unfold, "自动调整行高", grid, [grid, index] {
+                for (int row : targetRowsForRowHeight(grid, index))
+                    grid->setRowHeight(row, fittedResultRowHeight(grid, row));
+            });
+            addIconAction(menu, Icon::Undo, "重置行高", grid, [grid, index] {
+                for (int row : targetRowsForRowHeight(grid, index))
+                    grid->setRowHeight(row, kDefaultResultRowHeight);
+            });
+            menu.addSeparator();
             addIconAction(menu,Icon::Copy,"复制",grid,[grid] { copySelection(grid,false); })->setShortcut(QKeySequence::Copy);
             addIconAction(menu,Icon::Copy,"复制并包含列名",grid,[grid] { copySelection(grid,true); });
             auto* copyAs = addIconMenu(menu, Icon::Copy, "复制为");
@@ -501,11 +586,10 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                         return;
                     const QString col = grid->model()->headerData(index.column(), Qt::Horizontal, Qt::UserRole).toString();
                     const QVariant val = grid->model()->data(index, Qt::UserRole);
-                    const auto dialect = static_cast<quesail::DatabaseKind>(
-                        grid->property("quesailDialect").toInt());
+                    const auto dialect = gridDialect(grid);
+                    const auto quoting = gridQuoting(grid);
                     const QString pred = quesail::buildQuickFilterSql(
-                        col.isEmpty() ? QStringLiteral("col") : col, val, op,
-                        dialect == quesail::DatabaseKind::Unknown ? quesail::DatabaseKind::SQLite : dialect);
+                        col.isEmpty() ? QStringLiteral("col") : col, val, op, dialect, quoting);
                     QApplication::clipboard()->setText(pred);
                 });
             };
@@ -515,8 +599,38 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addFilterOp("复制 IS NULL", quesail::QuickFilterOp::IsNull);
             addFilterOp("复制 IS NOT NULL", quesail::QuickFilterOp::IsNotNull);
             if (auto* resultModel = dynamic_cast<ResultModel*>(grid->model())) {
-                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
                 const int col = index.column();
+                const QVariant val = resultModel->data(index, Qt::UserRole);
+                const bool isNullVal = !val.isValid() || val.isNull();
+                const QString valText = val.userType() == QMetaType::QByteArray
+                    ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
+                auto* filterMenu = addIconMenu(menu, Icon::Filter, "按当前值筛选结果");
+                if (!isNullVal) {
+                    addIconAction(*filterMenu, Icon::Filter, "等于当前值", grid, [resultModel, col, valText] {
+                        resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::Equals, valText});
+                    });
+                    addIconAction(*filterMenu, Icon::Filter, "不等于当前值", grid, [resultModel, col, valText] {
+                        resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::NotEquals, valText});
+                    });
+                    if (!valText.isEmpty()) {
+                        addIconAction(*filterMenu, Icon::Filter, "包含当前值", grid, [resultModel, col, valText] {
+                            resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::Contains, valText});
+                        });
+                    }
+                }
+                addIconAction(*filterMenu, Icon::Filter, "为 NULL", grid, [resultModel, col] {
+                    resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::IsNull, {}});
+                });
+                addIconAction(*filterMenu, Icon::Filter, "非 NULL", grid, [resultModel, col] {
+                    resultModel->setFilter(ResultModel::Filter{col, ResultModel::FilterOperator::IsNotNull, {}});
+                });
+                filterMenu->addSeparator();
+                auto* clearAct = addIconAction(*filterMenu, Icon::Undo, "清除结果筛选", grid, [resultModel] {
+                    resultModel->setFilter(std::nullopt);
+                });
+                clearAct->setEnabled(resultModel->hasFilter());
+
+                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
                 const auto currentFmt = resultModel->columnFormat(col);
                 const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
                     auto* act = formatMenu->addAction(label, grid, [resultModel, col, fmt] {
@@ -526,14 +640,32 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                     act->setChecked(currentFmt == fmt);
                 };
                 addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
-                addFmt("Unix 时间戳 (秒)", ResultModel::ColumnDisplayFormat::UnixSeconds);
-                addFmt("Unix 时间戳 (毫秒)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                addFmt("Unix 时间戳 (秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixSeconds);
+                addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
+                addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+                addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
+                addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
+                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
                 formatMenu->addSeparator();
                 auto* colorAct = formatMenu->addAction("按数据类型着色", grid, [resultModel](bool checked) {
                     resultModel->setTypeColorCodingEnabled(checked);
                 });
                 colorAct->setCheckable(true);
                 colorAct->setChecked(resultModel->typeColorCodingEnabled());
+                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [resultModel, val](bool checked) {
+                    resultModel->setHighlightMatchingValues(checked);
+                    if (checked)
+                        resultModel->setHighlightedMatchValue(val);
+                });
+                highlightAct->setCheckable(true);
+                highlightAct->setChecked(resultModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [resultModel](bool checked) {
+                    resultModel->setShowInvisibleChars(checked);
+                });
+                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
+                invisibleAct->setCheckable(true);
+                invisibleAct->setChecked(resultModel->showInvisibleChars());
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

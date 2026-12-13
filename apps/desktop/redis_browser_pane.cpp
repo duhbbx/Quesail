@@ -918,8 +918,47 @@ void RedisBrowserPane::rebuildTree() {
     tree_->clear();
     groups_.clear();
     for (const auto &key : std::as_const(keys_)) addKey(key);
+    if (treeMode_->isChecked())
+        collapseSingleChildGroups(tree_, &groups_);
     for (const auto &prefix : expanded)
         if (auto *group = groups_.value(prefix)) group->setExpanded(true);
+}
+
+void RedisBrowserPane::collapseSingleChildGroups(QTreeWidget *tree,
+                                                 QHash<QByteArray, QTreeWidgetItem *> *groups) {
+    if (!tree)
+        return;
+    const auto collapseItem = [&](auto &self, QTreeWidgetItem *item) -> void {
+        if (!item)
+            return;
+        for (int i = 0; i < item->childCount(); ++i)
+            self(self, item->child(i));
+
+        while (item->data(0, prefixRole).isValid() &&
+               item->childCount() == 1 &&
+               item->child(0)->data(0, prefixRole).isValid()) {
+            QTreeWidgetItem *onlyChild = item->takeChild(0);
+            if (groups) {
+                const QByteArray oldPrefix = item->data(0, prefixRole).toByteArray();
+                if (!oldPrefix.isEmpty())
+                    groups->remove(oldPrefix);
+            }
+            const QByteArray newPrefix = onlyChild->data(0, prefixRole).toByteArray();
+            item->setText(0, item->text(0) + onlyChild->text(0));
+            item->setData(0, prefixRole, newPrefix);
+            item->setData(0, Qt::UserRole + 2, onlyChild->data(0, Qt::UserRole + 2));
+            item->setText(1, onlyChild->text(1));
+            item->setToolTip(1, onlyChild->toolTip(1));
+            const QList<QTreeWidgetItem *> grandChildren = onlyChild->takeChildren();
+            if (!grandChildren.isEmpty())
+                item->addChildren(grandChildren);
+            if (groups && !newPrefix.isEmpty())
+                groups->insert(newPrefix, item);
+            delete onlyChild;
+        }
+    };
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+        collapseItem(collapseItem, tree->topLevelItem(i));
 }
 
 QTreeWidgetItem* RedisBrowserPane::addKey(const QByteArray &key) {

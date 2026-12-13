@@ -23,6 +23,7 @@ class QProgressBar;
 class QSplitter;
 class QStackedWidget;
 class QTabWidget;
+class MigrationReportDashboard;
 class QTableView;
 class QThread;
 class QToolButton;
@@ -71,6 +72,7 @@ public:
                                 QString *errorOut = nullptr);
     bool renameTaskTitle(const QString &taskId, const QString &newTitle, QString *errorOut = nullptr);
     bool deleteTaskById(const QString &taskId, QString *errorOut = nullptr);
+    int deleteTasksByIds(const QStringList &taskIds, QString *errorOut = nullptr);
 
 private:
     class MigrationTaskListModel;
@@ -191,9 +193,14 @@ private:
     void retrySinglePendingError();
     void batchRetryPendingErrors();
     void exportFailedPendingSql();
+    void exportSingleFailedPendingSql();
+    void exportSingleReportObjectError();
     void markSelectedPendingResolved();
     void runVerificationAsync();
     void populateVerificationTables(const quesail::PostMigrationVerification &ver);
+    void onSampleDiffSelected();
+    void copySelectedSampleDiff();
+    void exportSampleDiffReportFile(bool onlySelected);
     void jumpToPendingFixForObject(const QString &schema, const QString &name);
     void jumpToSelectedReportObjectError(bool onlyIfFailed = false);
     void onReportObjectSelected();
@@ -201,6 +208,7 @@ private:
     void copyPendingDiagnosticBundle();
     void resolveSelectedReportWarning();
     void applyReportFilters();
+    void exportMigrationHtmlReport();
     void exportMigrationPdfReport();
     void exportMigrationDocxReport();
     void exportMigrationCsvReport();
@@ -209,6 +217,8 @@ private:
     QString taskDirectory() const;
     void refreshTaskListTable();
     QString selectedListTaskId() const;
+    QStringList selectedListTaskIds() const;
+    void setAllVisibleTasksChecked(bool checked);
     void promptCreateTaskDialog();
     void promptEditSelectedTaskDialog();
     void deleteSelectedTaskFromList();
@@ -239,6 +249,10 @@ private:
                                       const quesail::MigrationErrorRecord *err = nullptr) const;
     QString checkpointDirectory() const;
     quesail::MigrationTaskPlan buildTaskSnapshotFromUi() const;
+    quesail::FailedObjectExportContext buildFailedExportContext() const;
+    void writeFailedDiagnosticSqlFile(const QSet<QString> &keys,
+                                      const QString &dialogTitle,
+                                      const QString &defaultBaseName);
 
     const QVector<quesail::ConnectionProfile> *profiles_ = nullptr;
     std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate_;
@@ -254,6 +268,8 @@ private:
     quesail::ui::Button *openTaskListButton_ = nullptr;
     quesail::ui::Button *editTaskListButton_ = nullptr;
     quesail::ui::Button *deleteTaskListButton_ = nullptr;
+    quesail::ui::Button *selectAllTasksButton_ = nullptr;
+    quesail::ui::Button *clearTaskSelectionButton_ = nullptr;
     quesail::ui::Button *refreshTaskListButton_ = nullptr;
     QTableView *taskListTableView_ = nullptr;
     MigrationTaskListModel *taskListModel_ = nullptr;
@@ -452,6 +468,8 @@ private:
     QLabel *sumSkippedBadge_ = nullptr;
     QLabel *sumRowsBadge_ = nullptr;
     QLabel *sumElapsedBadge_ = nullptr;
+    QLabel *sumStorageBadge_ = nullptr;
+    quesail::ui::Button *openSummaryReportButton_ = nullptr;
     QWidget *stepElapsedStrip_ = nullptr;
     QHBoxLayout *stepElapsedLayout_ = nullptr;
     QWidget *errorCategoryStrip_ = nullptr;
@@ -474,6 +492,7 @@ private:
     SqlEditor *pendingFixDdlEditor_ = nullptr;
     quesail::ui::Button *copyPendingSqlButton_ = nullptr;
     quesail::ui::Button *copyPendingDiagnosticButton_ = nullptr;
+    quesail::ui::Button *exportSingleFailedSqlButton_ = nullptr;
     quesail::ui::Button *savePendingFixButton_ = nullptr;
     quesail::ui::Button *aiFixPendingButton_ = nullptr;
     quesail::ui::Button *retrySingleButton_ = nullptr;
@@ -484,6 +503,10 @@ private:
     QTableView *verifyRowCountTable_ = nullptr;
     QTableView *verifyRoutineTable_ = nullptr;
     QTableView *verifySampleTable_ = nullptr;
+    QPlainTextEdit *verifySampleDetailView_ = nullptr;
+    quesail::ui::Button *copySampleDiffButton_ = nullptr;
+    quesail::ui::Button *exportSingleSampleDiffButton_ = nullptr;
+    quesail::ui::Button *exportAllSampleDiffButton_ = nullptr;
     QTableView *verifyFkTable_ = nullptr;
     VerificationTableModel *verifyObjectCountModel_ = nullptr;
     VerificationTableModel *verifyRowCountModel_ = nullptr;
@@ -501,9 +524,11 @@ private:
     quesail::ui::Button *reportJumpErrorButton_ = nullptr;
     quesail::ui::Button *reportResolveWarningButton_ = nullptr;
     quesail::ui::Button *copyReportDiagnosticButton_ = nullptr;
+    quesail::ui::Button *exportReportSingleErrorButton_ = nullptr;
     quesail::ui::Button *exportReportPdfButton_ = nullptr;
     quesail::ui::Button *exportReportDocxButton_ = nullptr;
     quesail::ui::Button *exportReportCsvButton_ = nullptr;
+    MigrationReportDashboard *reportDashboard_ = nullptr;
 
     // Runtime & State
     bool busy_ = false;

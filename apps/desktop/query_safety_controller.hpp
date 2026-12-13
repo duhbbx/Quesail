@@ -19,6 +19,8 @@ public:
                 const QVector<quesail::BoundQueryStatement> &, const quesail::QuerySafetyPolicy &, bool measure,
                 bool live, const quesail::Cancellation &, Delivery, quesail::ImpactQueryTrace = {});
 
+    static quesail::QuerySafetyPolicy effectivePolicy(const quesail::ConnectionProfile &,
+                                                      const quesail::QuerySafetyPolicy &);
     static bool confirm(QWidget *anchor, const quesail::ConnectionProfile &, const QString &schema,
                         const quesail::QuerySafetyPolicy &, const Findings &);
 

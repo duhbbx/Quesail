@@ -1,5 +1,7 @@
 #include "ai_protocol.hpp"
 #include <QJsonDocument>
+#include <algorithm>
+#include <cmath>
 
 namespace quesail {
 namespace {
@@ -11,6 +13,14 @@ QString content(const QJsonObject &message) { return message.value("content").to
 
 QString callArguments(const QJsonObject &call) {
     return call.value("function").toObject().value("arguments").toString();
+}
+
+std::optional<double> effectiveTemperature(const AiModelRequest &model, double upperBound) {
+    if (!model.temperature.has_value() || !std::isfinite(*model.temperature))
+        return std::nullopt;
+    if (model.api != AiApi::AnthropicMessages && !model.reasoning.isEmpty() && model.reasoning != "none")
+        return std::nullopt;
+    return std::round(std::clamp(*model.temperature, aiMinTemperature, upperBound) * 100.0) / 100.0;
 }
 
 QJsonObject normalizedCall(const QString &id, const QString &name, const QString &arguments) {
@@ -35,6 +45,8 @@ QJsonObject chatBody(const AiModelRequest &model, const QJsonArray &messages, co
         body.insert("reasoning_effort", model.reasoning);
     if (const auto limit = aiEffectiveOutputTokens(model); limit > 0)
         body.insert(model.endpoint.host() == "api.openai.com" ? "max_completion_tokens" : "max_tokens", limit);
+    if (const auto temp = effectiveTemperature(model, aiMaxTemperature))
+        body.insert("temperature", *temp);
     return body;
 }
 
@@ -69,6 +81,8 @@ QJsonObject responsesBody(const AiModelRequest &model, const QJsonArray &message
         body.insert("reasoning", QJsonObject{{"effort", model.reasoning}});
     if (const auto limit = aiEffectiveOutputTokens(model); limit > 0)
         body.insert("max_output_tokens", limit);
+    if (const auto temp = effectiveTemperature(model, aiMaxTemperature))
+        body.insert("temperature", *temp);
     return body;
 }
 
@@ -127,6 +141,8 @@ QJsonObject anthropicBody(const AiModelRequest &model, const QJsonArray &message
     }
     if (!definitions.isEmpty())
         body.insert("tools", definitions);
+    if (const auto temp = effectiveTemperature(model, aiMaxAnthropicTemperature))
+        body.insert("temperature", *temp);
     return body;
 }
 

@@ -55,7 +55,11 @@ private:
     QTabWidget* tabs_;
     QFormLayout *general_, *credentials_;
     quesail::ui::Select *sshEnvironment_=nullptr;
-    quesail::ui::PushButton *editSshRoute_=nullptr;
+    quesail::ui::PushButton *editSshRoute_=nullptr,*cloudSecretButton_=nullptr;
+    QLabel *cloudSecretStatus_=nullptr;
+    QWidget *cloudSecretRow_=nullptr;
+    quesail::CloudAuthSpec cloudAuth_;
+    quesail::SecretReference secretRef_;
     QStringList sshJumpIds_;
     QMap<QString, QString> sshRouteChoices_;
     QVector<quesail::SshPortForwardRule> sshPortForwards_;
@@ -92,6 +96,8 @@ private:
     void editSshForwardRule(int index);
     void editSshRoute();
     void updateSshRouteLabel();
+    void updateCloudSecretSummary();
+    void updateCredentialInputStates();
     void buildPicker();
     void buildSettings();
     void chooseDriver(quesail::DatabaseKind);

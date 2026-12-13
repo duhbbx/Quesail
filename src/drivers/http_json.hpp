@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/types.hpp"
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QSslConfiguration>
 #include <QUrl>
 #include <functional>
@@ -23,6 +24,7 @@ public:
                          const HttpHeaders &, const Cancellation &, int timeoutMs,
                          const Consume &consume = {});
     QNetworkRequest webSocketRequest(const QByteArray &target, const HttpHeaders &) const;
+    QNetworkProxy proxy() const;
     static QByteArray basicAuth(const QString &user, const QString &password);
 private:
     QNetworkAccessManager network_;

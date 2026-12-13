@@ -43,7 +43,13 @@ class SqlHighlighter;
 class SqlReadOnlyView final : public SqlTextView {
     Q_OBJECT
 public:
+    enum class DdlDisplayMode { Raw, Formatted };
     explicit SqlReadOnlyView(QWidget* parent=nullptr);
+    static DdlDisplayMode defaultDisplayMode();
+    static void setDefaultDisplayMode(DdlDisplayMode mode);
+    DdlDisplayMode displayMode() const { return displayMode_; }
+    void setDisplayMode(DdlDisplayMode mode);
+    QString sourceSql() const { return sourceSql_; }
     void setDialect(quesail::sql::compiler::Dialect);
     void setDatabaseKind(quesail::DatabaseKind);
     void setFormatStyle(const quesail::sql::compiler::FormatStyle &);
@@ -55,6 +61,7 @@ public:
 signals:
     void formatStatusChanged(const QString &);
     void formatAvailabilityChanged();
+    void displayModeChanged(DdlDisplayMode);
 protected:
     void contextMenuEvent(QContextMenuEvent *) override;
 private:
@@ -64,8 +71,10 @@ private:
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     std::optional<quesail::sql::compiler::FormatStyle> formatStyle_;
     QString sourceSql_;
+    QString formattedSql_;
     quint64 formatContext_ = 0;
-    bool formattingEnabled_ = true, formatting_ = false;
+    DdlDisplayMode displayMode_ = DdlDisplayMode::Raw;
+    bool formattingEnabled_ = true, formatting_ = false, hasFormattedSql_ = false, autoFormatOnSource_ = false;
 };
 
 class SqlEditor : public SqlTextView {
@@ -103,11 +112,14 @@ public:
 
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    bool triggerDefinitionJump();
     bool findNext(bool backward=false);
     void replaceCurrent();
     void replaceAll();
     void indentLines(bool remove=false);
     void toggleLineComment();
+    bool convertSelectionToInList(bool quoteAllStrings = true);
+    bool renameSqlAliasAtCursor(const QString &newAlias = {});
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();
@@ -121,6 +133,9 @@ public:
     void setRedisKeys(QVector<QByteArray>);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
+    void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
+    void setEmacsKeybindingsEnabled(bool enabled);
+    bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
@@ -135,6 +150,9 @@ signals:
     void sourceDocumentReplaced();
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
+    void insertPairHintChanged(const QString&);
+    void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign);
+    void objectImportRequested(const QString& schema, const QString& object);
     void conversionRequested();
     void saveSnippetRequested();
     void aiSelectionRequested();
@@ -188,9 +206,16 @@ private:
     QString diagnosticStatus_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
-    QString diagnosticDatabase_;
+    QString diagnosticDatabase_, diagnosticSchema_;
     quesail::MetadataSnapshotPtr compilerMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
+    bool hoverDdlPreviewEnabled_ = true;
+    bool emacsKeybindings_ = false;
+    bool handleEmacsKey(QKeyEvent*);
+    bool handCursorActive_ = false;
+    QString lastInsertPairHint_;
+    std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
+    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);

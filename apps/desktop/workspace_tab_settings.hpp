@@ -8,4 +8,5 @@ struct WorkspaceTabSettings {
     bool foldInactive = true;
     bool keepEditedVisible = true;
     bool hoverClose = true;
+    bool showConnectionPrefix = false;
 };

@@ -2257,6 +2257,7 @@ TargetDatabasePortrait collectTargetPortrait(const ConnectionProfile &target, co
         const ConnectionProfile baseProfile = scopedProfile(target, {});
         auto db = connectDatabase(baseProfile);
         const ServerMeta meta = readServerMetadata(*db, baseProfile, cancel);
+        out.version = meta.version;
         out.charset = meta.charset;
         out.collation = meta.collation;
 

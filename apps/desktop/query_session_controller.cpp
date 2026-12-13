@@ -342,8 +342,9 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         !pane.sessionContextChanged && !target.readOnly;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
-    if (mode == Mode::Run && action == quesail::TransactionAction::None && safetyPolicy_.enabled &&
-        quesail::mightNeedQuerySafety(target.driver, sql)) {
+    if (mode == Mode::Run && action == quesail::TransactionAction::None &&
+        ((safetyPolicy_.enabled && quesail::mightNeedQuerySafety(target.driver, sql)) ||
+         target.advanced.restrictDdl)) {
         if (liveSafetyCancel_) liveSafetyCancel_->store(true);
         const auto stop = quesail::cancellation();
         const auto policy = safetyPolicy_;
@@ -450,8 +451,7 @@ void QuerySessionController::checkLiveSafety() {
     auto target = *profile; // Only reuse available credentials; never prompt during typing.
     if (target.driver != quesail::DatabaseKind::SQLite && target.password.isEmpty() &&
         target.credentialSource != quesail::CredentialSource::Passwordless &&
-        !target.oracle.externalAuthentication &&
-        !quesail::sqlServerUsesExternalAuth(target)) return;
+        !quesail::usesExternalDatabaseAuth(target)) return;
     const auto database = pane->database;
     const auto schema = pane->schema;
     if (!database.isEmpty() && !quesail::isFileDatabase(target.driver) && !quesail::usesOracleSql(target.driver))

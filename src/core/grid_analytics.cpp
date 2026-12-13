@@ -669,8 +669,9 @@ CellInspection inspectCellValue(const QVariant &value,
 QString buildQuickFilterSql(const QString &columnName,
                             const QVariant &value,
                             QuickFilterOp op,
-                            DatabaseKind dialect) {
-    const QString col = quoteIdentifier(columnName, dialect);
+                            DatabaseKind dialect,
+                            IdentifierQuoting quoting) {
+    const QString col = quoteIdentifier(columnName, dialect, quoting);
     if (op == QuickFilterOp::IsNull)
         return col + QStringLiteral(" IS NULL");
     if (op == QuickFilterOp::IsNotNull)

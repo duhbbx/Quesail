@@ -2,6 +2,8 @@
 
 #include "components.hpp"
 #include "quesail/table_design.hpp"
+#include <QList>
+#include <QStringList>
 #include <QVector>
 
 class QLabel;
@@ -29,6 +31,19 @@ public:
     qint64 importedRows() const { return importedRows_; }
     qint64 failedRows() const { return failedRows_; }
 
+    static QString buildInsertPreviewSql(quesail::DatabaseKind kind,
+                                         const QString &schema,
+                                         const QString &table,
+                                         const QStringList &targetColumns,
+                                         const QList<QStringList> &sampleRows,
+                                         bool emptyAsNull,
+                                         bool useTransaction = true,
+                                         int maxRows = 20,
+                                         bool ignoreDuplicates = false);
+
+signals:
+    void openSqlInNewQueryRequested(const QString &sql);
+
 private:
     struct LoadedSourcePreview {
         bool isXlsx = false;
@@ -46,6 +61,7 @@ private:
     void reloadPreview();
     void applyLoadedPreview(quint64 generation, const LoadedSourcePreview &preview);
     void updateControls();
+    void updateSqlPreview();
     void startImport();
     void stopImport();
     void finishImport(qint64 imported, qint64 failed, const QStringList &errors,
@@ -66,15 +82,21 @@ private:
     quesail::ui::CheckBox *emptyAsNull_ = nullptr;
     quesail::ui::CheckBox *useTransaction_ = nullptr;
     quesail::ui::CheckBox *stopOnError_ = nullptr;
+    quesail::ui::CheckBox *ignoreDuplicates_ = nullptr;
 
     QTabWidget *tabs_ = nullptr;
     QTableView *mappingView_ = nullptr;
     QTableView *previewView_ = nullptr;
+    QWidget *sqlPreviewPage_ = nullptr;
+    QPlainTextEdit *sqlPreviewEdit_ = nullptr;
+    quesail::ui::PushButton *copyImportSqlButton_ = nullptr;
+    quesail::ui::PushButton *openImportSqlButton_ = nullptr;
     ImportMappingModel *mappingModel_ = nullptr;
     ImportPreviewModel *previewModel_ = nullptr;
     quesail::ui::PushButton *autoMapButton_ = nullptr;
     quesail::ui::PushButton *clearMapButton_ = nullptr;
     QLabel *summaryLabel_ = nullptr;
+    QVector<QVector<QVariant>> previewRows_;
 
     QProgressBar *progressBar_ = nullptr;
     QLabel *statusLabel_ = nullptr;

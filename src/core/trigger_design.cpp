@@ -446,6 +446,23 @@ bool supportsTriggerState(K k) {
     return k==K::SapHana || (usesPostgresTriggers(k) && k!=K::Doltgres) || usesOracleTriggers(k) ||
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
+bool supportsTriggerToggle(K k) {
+    switch (k) {
+    case K::Oracle:
+    case K::OceanBaseOracle:
+    case K::Dameng:
+    case K::YashanDb:
+    case K::PostgreSQL:
+    case K::OpenGauss:
+    case K::Kingbase:
+    case K::HighGo:
+    case K::IvorySql:
+    case K::SQLServer:
+        return true;
+    default:
+        return false;
+    }
+}
 QString triggerDesignHint(K k) {
     if (k==K::Derby)
         return "Derby 使用事务重建触发器。保存保留原编译 Schema，同类触发器后续顺序会受影响时仅允许查看和删除。";
@@ -1013,6 +1030,51 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
     return "ALTER TRIGGER " + qualified(n.schema, n.object, p.driver) +
            (enabled ? " ENABLE" : " DISABLE");
 }
+QString triggerToggleSql(K k, const CatalogNode &node, bool enable) {
+    if (!supportsTriggerToggle(k))
+        return {};
+    const QString triggerName = node.object.trimmed();
+    if (triggerName.isEmpty())
+        return {};
+    const QString triggerSchema = node.schema.trimmed();
+
+    switch (k) {
+    case K::Oracle:
+    case K::OceanBaseOracle:
+    case K::Dameng:
+    case K::YashanDb:
+        return QStringLiteral("ALTER TRIGGER ") + qualified(triggerSchema, triggerName, k) +
+               (enable ? QStringLiteral(" ENABLE") : QStringLiteral(" DISABLE"));
+    case K::PostgreSQL:
+    case K::OpenGauss:
+    case K::Kingbase:
+    case K::HighGo:
+    case K::IvorySql:
+    case K::SQLServer: {
+        QString tableName = node.tableProperties.value(QStringLiteral("table")).toString().trimmed();
+        if (tableName.isEmpty())
+            tableName = node.tableProperties.value(QStringLiteral("tableName")).toString().trimmed();
+        if (tableName.isEmpty())
+            tableName = node.key.trimmed();
+        if (tableName.isEmpty())
+            return {};
+        QString tableSchema = node.tableProperties.value(QStringLiteral("tableSchema")).toString().trimmed();
+        if (tableSchema.isEmpty())
+            tableSchema = triggerSchema;
+        const QString qualifiedTable = qualified(tableSchema, tableName, k);
+        if (k == K::SQLServer) {
+            return QString(enable ? QStringLiteral("ENABLE") : QStringLiteral("DISABLE")) +
+                   QStringLiteral(" TRIGGER ") + qualified(triggerSchema, triggerName, k) +
+                   QStringLiteral(" ON ") + qualifiedTable;
+        }
+        return QStringLiteral("ALTER TABLE ") + qualifiedTable +
+               (enable ? QStringLiteral(" ENABLE TRIGGER ") : QStringLiteral(" DISABLE TRIGGER ")) +
+               q(triggerName, k);
+    }
+    default:
+        return {};
+    }
+}
 QString rewriteTriggerTarget(const QString &sql, const ConnectionProfile &p, const CatalogNode &n) {
     auto parts = statements(sql, p.driver);
     if (parts.isEmpty())
@@ -1244,7 +1306,24 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 if(statement==sql.back())triggerCreated=true;
                 changed = true;
             }
-            if (usesOracleTriggers(k)) {
+            if (supportsOracleCompileErrors(p.driver)) {
+                out.compileErrors = readOracleCompileErrors(
+                    *db, p.driver, n.schema, n.object,
+                    oracleErrorObjectType(SourceObjectKind::Trigger));
+                const bool hasFatalError = std::any_of(
+                    out.compileErrors.cbegin(), out.compileErrors.cend(),
+                    [](const SourceCompileError &err) {
+                        return err.attribute.isEmpty() ||
+                               err.attribute.compare(QLatin1String("ERROR"), Qt::CaseInsensitive) == 0;
+                    });
+                if (hasFatalError)
+                    fail("触发器编译失败：\n" + formatCompileErrors(out.compileErrors));
+                if (p.driver == K::Dameng && out.compileErrors.isEmpty()) {
+                    const auto errors = oracleErrors(*db, p, n, c);
+                    if (!errors.isEmpty())
+                        fail("触发器编译失败：\n" + errors);
+                }
+            } else if (usesOracleTriggers(k)) {
                 const auto errors = oracleErrors(*db, p, n, c);
                 if (!errors.isEmpty())
                     fail("触发器编译失败：\n" + errors);
@@ -1270,7 +1349,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         out.deleted = remove;
         out.definition.node = n;
         out.definition.exists = !remove;
-        if (!remove)
+        if (!remove) {
             try {
                 if (generic) run(*db,"SET search_path = pg_catalog",c);
                 out.definition = readTriggerDefinition(*db, syntax, n, c);
@@ -1279,10 +1358,25 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 out.refreshError = QString::fromUtf8(e.what());
                 out.definition.sql = sql.back();
             }
+            if (!out.compileErrors.isEmpty()) {
+                const QString formatted = formatCompileErrors(out.compileErrors);
+                if (!formatted.isEmpty() && !out.warning.contains(formatted))
+                    out.warning = out.warning.isEmpty() ? formatted : (out.warning + "\n" + formatted);
+            }
+        }
     } catch (const std::exception &e) {
         out.error = QString::fromUtf8(e.what());
         out.cancelled = c->load();
-        if (usesOracleTriggers(k) && attempted && !remove && db && db->healthy()) {
+        if (supportsOracleCompileErrors(p.driver) && attempted && !remove && !out.cancelled && db && db->healthy()) {
+            if (out.compileErrors.isEmpty()) {
+                out.compileErrors = readOracleCompileErrors(
+                    *db, p.driver, n.schema, n.object,
+                    oracleErrorObjectType(SourceObjectKind::Trigger));
+            }
+            const QString diagnostics = formatCompileErrors(out.compileErrors);
+            if (!diagnostics.isEmpty() && !out.error.contains(diagnostics))
+                out.error += "\n" + diagnostics;
+        } else if (usesOracleTriggers(k) && attempted && !remove && db && db->healthy()) {
             try {
                 const auto diagnostics = oracleErrors(*db, p, n, cancellation());
                 if (!diagnostics.isEmpty() && !out.error.contains(diagnostics))

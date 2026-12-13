@@ -6,6 +6,7 @@
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/extended_objects.hpp"
+#include "quesail/migration_assessment.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/pro_runtime.hpp"
@@ -44,6 +45,14 @@
 #include <utility>
 
 namespace quesail {
+void populateTableSubObjects(const ConnectionProfile &source,
+                             const ConnectionProfile &target,
+                             MigrationObjectPlan &tableObj,
+                             const QStringList &srcQualifiers,
+                             const QString &targetSchema,
+                             bool caseSensitive,
+                             const TableDefinition *sourceDefOpt);
+
 namespace {
 
 using K = DatabaseKind;
@@ -419,11 +428,102 @@ struct ResolvedTransferColumns {
     QVector<TableColumn> transferCols;
     QStringList srcQuotedCols;
     QStringList dstQuotedCols;
+    QStringList srcColNames;
+    QStringList srcColTypes;
+    QStringList dstColNames;
+    QStringList dstColTypes;
     QVector<int> pkColIndices;
     QStringList srcPkQuoted;
     QStringList dstPkQuoted;
     TableDefinition srcOrderDef;
 };
+
+bool syncTableDefinitionFromMappings(MigrationObjectPlan &obj, DatabaseKind targetKind) {
+    if (obj.kind != MigrationObjectKind::Table)
+        return false;
+    auto &tp = obj.tablePlan;
+    if (tp.targetDefinition.columns.isEmpty() || tp.columnMappings.isEmpty())
+        return false;
+
+    bool changed = false;
+    QHash<QString, QString> renamedCols;
+    const int n = tp.targetDefinition.columns.size();
+    for (int i = 0; i < n; ++i) {
+        auto &col = tp.targetDefinition.columns[i];
+        const ColumnTypeMapping *cm = nullptr;
+        if (i < tp.columnMappings.size()) {
+            const auto &cand = tp.columnMappings[i];
+            const QString effCand = cand.effectiveTargetColumnName();
+            if (effCand.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                cand.columnName.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                (!col.originalName.isEmpty() && cand.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0) ||
+                tp.columnMappings.size() == n) {
+                cm = &cand;
+            }
+        }
+        if (!cm) {
+            for (const auto &cand : tp.columnMappings) {
+                if (cand.effectiveTargetColumnName().compare(col.name, Qt::CaseInsensitive) == 0 ||
+                    cand.columnName.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                    (!col.originalName.isEmpty() && cand.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0)) {
+                    cm = &cand;
+                    break;
+                }
+            }
+        }
+        if (!cm)
+            continue;
+
+        const QString effName = cm->effectiveTargetColumnName().trimmed();
+        if (!effName.isEmpty()) {
+            if (!cm->columnName.trimmed().isEmpty() && effName != cm->columnName.trimmed())
+                renamedCols.insert(cm->columnName.trimmed().toCaseFolded(), effName);
+            if (col.name != effName) {
+                renamedCols.insert(col.name.toCaseFolded(), effName);
+                col.name = effName;
+                changed = true;
+            }
+        }
+        if (!cm->targetType.trimmed().isEmpty() && col.type != cm->targetType.trimmed()) {
+            col.type = cm->targetType.trimmed();
+            changed = true;
+        }
+    }
+
+    if (!renamedCols.isEmpty()) {
+        for (auto &tobj : tp.targetDefinition.objects) {
+            bool objColsChanged = false;
+            for (QString &c : tobj.columns) {
+                const auto it = renamedCols.constFind(c.toCaseFolded());
+                if (it != renamedCols.constEnd() && c != it.value()) {
+                    c = it.value();
+                    objColsChanged = true;
+                    changed = true;
+                }
+            }
+            if (objColsChanged && tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
+                bool simpleList = tobj.expression.trimmed().isEmpty();
+                if (!simpleList) {
+                    try {
+                        simpleList = (parseIdentifierList(tobj.expression, targetKind).size() == tobj.columns.size());
+                    } catch (const std::exception &) {
+                        simpleList = false;
+                    }
+                }
+                if (simpleList)
+                    tobj.expression = formatIdentifierList(tobj.columns, targetKind);
+            }
+        }
+        for (QString &pk : obj.primaryKeyColumns) {
+            const auto it = renamedCols.constFind(pk.toCaseFolded());
+            if (it != renamedCols.constEnd() && pk != it.value()) {
+                pk = it.value();
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
 
 ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
                                                const TableDefinition &targetDef,
@@ -437,14 +537,16 @@ ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
     auto findMapping = [&](int idx, const TableColumn &col) -> const ColumnTypeMapping * {
         if (idx >= 0 && idx < mappings.size()) {
             const auto &m = mappings[idx];
-            if (m.targetColumnName.compare(col.name, cs) == 0 ||
+            const QString effTarget = m.effectiveTargetColumnName();
+            if (effTarget.compare(col.name, cs) == 0 ||
                 m.columnName.compare(col.name, cs) == 0 ||
                 (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, cs) == 0)) {
                 return &m;
             }
         }
         for (const auto &m : mappings) {
-            if (!m.targetColumnName.isEmpty() && m.targetColumnName.compare(col.name, cs) == 0)
+            const QString effTarget = m.effectiveTargetColumnName();
+            if (!effTarget.isEmpty() && effTarget.compare(col.name, cs) == 0)
                 return &m;
             if (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, cs) == 0)
                 return &m;
@@ -469,13 +571,15 @@ ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
         const QString srcColName = (cm && !cm->columnName.trimmed().isEmpty())
                                        ? cm->columnName.trimmed()
                                        : (!col.originalName.trimmed().isEmpty() ? col.originalName.trimmed() : col.name);
-        const QString dstColName = (cm && !cm->targetColumnName.trimmed().isEmpty())
-                                       ? cm->targetColumnName.trimmed()
-                                       : col.name;
+        QString dstColName = cm ? cm->effectiveTargetColumnName().trimmed() : col.name;
+        if (dstColName.isEmpty())
+            dstColName = col.name;
 
         const int pos = out.transferCols.size();
         TableColumn dstCol = col;
         dstCol.name = dstColName;
+        if (cm && !cm->targetType.trimmed().isEmpty())
+            dstCol.type = cm->targetType.trimmed();
         out.transferCols.push_back(std::move(dstCol));
 
         TableColumn srcCol = col;
@@ -484,6 +588,12 @@ ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
 
         out.srcQuotedCols.append(quoteIdentifier(srcColName, sourceKind));
         out.dstQuotedCols.append(quoteIdentifier(dstColName, targetKind));
+        out.srcColNames.append(srcColName);
+        out.dstColNames.append(dstColName);
+        const QString srcType = (cm && !cm->sourceType.trimmed().isEmpty()) ? cm->sourceType.trimmed() : col.type.trimmed();
+        const QString dstType = (cm && !cm->targetType.trimmed().isEmpty()) ? cm->targetType.trimmed() : col.type.trimmed();
+        out.srcColTypes.append(srcType);
+        out.dstColTypes.append(dstType);
 
         const QString dstKey = caseSensitive ? dstColName : dstColName.toCaseFolded();
         const QString colKey = caseSensitive ? col.name : col.name.toCaseFolded();
@@ -1253,19 +1363,6 @@ QString resolveBaseMappedTypeForPolicy(const ColumnTypeMapping &cm, const TableC
 QString fallbackSplitObjectSql(const ConnectionProfile &target, const TableDefinition &def, const TableObject &obj) {
     const K k = target.driver;
     const QString qualTable = tableQualifiedName(target, def.node);
-    if (obj.kind == TableObjectKind::Index && !obj.constraint) {
-        QString expr = obj.expression.trimmed();
-        if (expr.isEmpty() && !obj.columns.isEmpty())
-            expr = formatIdentifierList(obj.columns, k);
-        if (expr.isEmpty())
-            return {};
-        const QString idxName = !isMySqlFamily(k) && !def.node.schema.isEmpty() && k != K::SQLServer
-                                    ? quoteIdentifier(def.node.schema, k) + QLatin1Char('.') + quoteIdentifier(obj.name, k)
-                                    : quoteIdentifier(obj.name, k);
-        return QStringLiteral("%1 %2 ON %3 (%4)")
-            .arg(obj.unique ? QStringLiteral("CREATE UNIQUE INDEX") : QStringLiteral("CREATE INDEX"),
-                 idxName, qualTable, expr);
-    }
     if (obj.kind == TableObjectKind::Check) {
         if (obj.expression.trimmed().isEmpty())
             return {};
@@ -1695,6 +1792,130 @@ QVariant checkpointJsonToVariant(const QJsonValue &val) {
     return val.toString();
 }
 
+QString normalizeTimestampLikeString(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    static const QRegularExpression dtRx(
+        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(Z|[+-]\\d{2}:?\\d{2})?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = dtRx.match(trimmed); m.hasMatch()) {
+        QString frac = m.captured(3);
+        while (frac.endsWith(QLatin1Char('0')))
+            frac.chop(1);
+        QString out = m.captured(1) + QLatin1Char(' ') + m.captured(2);
+        if (!frac.isEmpty())
+            out += QLatin1Char('.') + frac;
+        if (!m.captured(4).isEmpty())
+            out += m.captured(4).toUpper();
+        return out;
+    }
+    static const QRegularExpression timeRx(
+        QStringLiteral("^(\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?$"));
+    if (const auto m = timeRx.match(trimmed); m.hasMatch()) {
+        QString frac = m.captured(2);
+        while (frac.endsWith(QLatin1Char('0')))
+            frac.chop(1);
+        QString out = m.captured(1);
+        if (!frac.isEmpty())
+            out += QLatin1Char('.') + frac;
+        return out;
+    }
+    return trimmed;
+}
+
+qint64 measureSchemaStorageBytes(const ConnectionProfile &profile, const QString &schemaName, const Cancellation &cancel) {
+    try {
+        const K k = profile.driver;
+        if (isSqliteFamily(k)) {
+            if (!profile.database.trimmed().isEmpty() && profile.database != QLatin1String(":memory:")) {
+                const QFileInfo fi(profile.database);
+                if (fi.exists() && fi.size() > 0)
+                    return fi.size();
+            }
+            auto db = connectDatabase(profile);
+            const QueryResult pc = db->execute(QStringLiteral("PRAGMA page_count"), {2, 4096, 64}, cancel);
+            const QueryResult ps = db->execute(QStringLiteral("PRAGMA page_size"), {2, 4096, 64}, cancel);
+            if (pc.error.isEmpty() && !pc.rows.isEmpty() && ps.error.isEmpty() && !ps.rows.isEmpty())
+                return qMax<qint64>(0, pc.rows.front().value(0).toLongLong() * ps.rows.front().value(0).toLongLong());
+            return 0;
+        }
+        if (k == K::DuckDb) {
+            if (!profile.database.trimmed().isEmpty() && profile.database != QLatin1String(":memory:")) {
+                const QFileInfo fi(profile.database);
+                if (fi.exists() && fi.size() > 0)
+                    return fi.size();
+            }
+            return 0;
+        }
+
+        const QString effSchema = effectiveSchemaName(profile, schemaName);
+        if (effSchema.trimmed().isEmpty())
+            return 0;
+        const ConnectionProfile scoped = scopedProfileForSchema(profile, effSchema);
+        auto db = connectDatabase(scoped);
+        const QString lit = sqlStringLiteral(effSchema, k);
+
+        auto runScalar = [&](const QString &sql) -> qint64 {
+            const QueryResult qr = db->execute(sql, {2, 4096, 64}, cancel);
+            if (qr.error.isEmpty() && !qr.rows.isEmpty())
+                return qMax<qint64>(0, qr.rows.front().value(0).toLongLong());
+            return -1;
+        };
+
+        if (isMySqlFamily(k)) {
+            const qint64 val = runScalar(
+                QStringLiteral("SELECT COALESCE(SUM(COALESCE(data_length,0)+COALESCE(index_length,0)),0) "
+                               "FROM information_schema.tables WHERE table_schema = %1")
+                    .arg(lit));
+            return qMax<qint64>(0, val);
+        }
+        if (isPostgresFamily(k)) {
+            const qint64 val = runScalar(
+                QStringLiteral("SELECT COALESCE(SUM(pg_total_relation_size(c.oid)),0) "
+                               "FROM pg_catalog.pg_class c "
+                               "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                               "WHERE n.nspname = %1 AND c.relkind IN ('r','p','m')")
+                    .arg(lit));
+            return qMax<qint64>(0, val);
+        }
+        if (k == K::Dameng) {
+            qint64 val = runScalar(
+                QStringLiteral("SELECT COALESCE(SUM(TABLE_USED_SPACE(OWNER, TABLE_NAME)) * PAGE(), 0) "
+                               "FROM ALL_TABLES WHERE UPPER(OWNER) = UPPER(%1)")
+                    .arg(lit));
+            if (val <= 0) {
+                val = runScalar(
+                    QStringLiteral("SELECT COALESCE(SUM(BYTES), 0) FROM DBA_SEGMENTS WHERE UPPER(OWNER) = UPPER(%1)")
+                        .arg(lit));
+            }
+            if (val <= 0)
+                val = runScalar(QStringLiteral("SELECT COALESCE(SUM(BYTES), 0) FROM USER_SEGMENTS"));
+            return qMax<qint64>(0, val);
+        }
+        if (isOracleFamily(k)) {
+            qint64 val = runScalar(
+                QStringLiteral("SELECT COALESCE(SUM(BYTES), 0) FROM DBA_SEGMENTS WHERE UPPER(OWNER) = UPPER(%1)")
+                    .arg(lit));
+            if (val <= 0)
+                val = runScalar(QStringLiteral("SELECT COALESCE(SUM(BYTES), 0) FROM USER_SEGMENTS"));
+            return qMax<qint64>(0, val);
+        }
+        if (k == K::SQLServer) {
+            const qint64 val = runScalar(
+                QStringLiteral("SELECT COALESCE(SUM(a.total_pages) * 8192, 0) "
+                               "FROM sys.tables t "
+                               "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+                               "JOIN sys.indexes i ON i.object_id = t.object_id "
+                               "JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id "
+                               "JOIN sys.allocation_units a ON a.container_id = p.partition_id "
+                               "WHERE s.name = %1")
+                    .arg(lit));
+            return qMax<qint64>(0, val);
+        }
+    } catch (const std::exception &) {
+    }
+    return 0;
+}
+
 bool compareNormalizedVariants(const QVariant &a, const QVariant &b) {
     if ((!a.isValid() || a.isNull()) && (!b.isValid() || b.isNull()))
         return true;
@@ -1706,14 +1927,14 @@ bool compareNormalizedVariants(const QVariant &a, const QVariant &b) {
         if (v.userType() == QMetaType::Bool)
             return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
         if (v.userType() == QMetaType::QDateTime)
-            return v.toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            return normalizeTimestampLikeString(v.toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
         if (v.userType() == QMetaType::QDate)
             return v.toDate().toString(QStringLiteral("yyyy-MM-dd"));
         if (v.userType() == QMetaType::QTime)
-            return v.toTime().toString(QStringLiteral("HH:mm:ss"));
+            return normalizeTimestampLikeString(v.toTime().toString(QStringLiteral("HH:mm:ss.zzz")));
         if (v.userType() == QMetaType::QByteArray)
             return QString::fromLatin1(v.toByteArray().toHex());
-        return v.toString().trimmed();
+        return normalizeTimestampLikeString(v.toString());
     };
     const QString sa = normStr(a);
     const QString sb = normStr(b);
@@ -1750,6 +1971,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     report.targetName = target.name.trimmed().isEmpty() ? target.database : target.name;
     report.sourceDriver = source.driver;
     report.targetDriver = target.driver;
+    report.sourceVersion = source.serverVersion.trimmed();
+    report.targetVersion = target.serverVersion.trimmed();
     report.startedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
     const QString selModeStr = plan.selectionMode == ObjectSelectionMode::AllLive
@@ -1789,11 +2012,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         return report;
     }
 
-    // Sync V3.1 case/matching policy from options when explicitly overridden.
-    const bool effectiveCaseSensitive = plan.caseSensitiveMatching || options.caseSensitiveMatching;
-    const auto casePolicy = (options.identifierCasePolicy != IdentifierCasePolicy::Preserve)
-                                ? options.identifierCasePolicy
-                                : plan.identifierCasePolicy;
+    // Always respect the caller's execution options for identifier case and matching sensitivity.
+    const bool effectiveCaseSensitive = options.caseSensitiveMatching;
+    const auto casePolicy = options.identifierCasePolicy;
     if (casePolicy != plan.identifierCasePolicy || effectiveCaseSensitive != plan.caseSensitiveMatching ||
         source.driver != target.driver || target.driver == K::Dameng || target.driver == K::Db2 ||
         isOracleFamily(target.driver) || isPostgresFamily(target.driver)) {
@@ -1813,9 +2034,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 report.finishedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
                 return report;
             }
-            if (plan.identifierCasePolicy != IdentifierCasePolicy::TargetDefault || plan.caseSensitiveMatching) {
+            if (livePlan.identifierCasePolicy != casePolicy ||
+                livePlan.caseSensitiveMatching != effectiveCaseSensitive) {
                 applyIdentifierCaseAndSchemaPolicy(
-                    source, target, livePlan, plan.identifierCasePolicy, plan.caseSensitiveMatching);
+                    source, target, livePlan, casePolicy, effectiveCaseSensitive);
             }
             QSet<QString> knownKeys;
             for (const auto &obj : plan.objects)
@@ -2103,6 +2325,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
     std::unique_ptr<Database> dstDbHandle;
     QHash<QString, std::shared_ptr<Database>> srcDbBySchema;
+    std::atomic<bool> sourceVersionCaptured{!report.sourceVersion.isEmpty()};
 
     auto getSourceDb = [&](const QString &schemaName) -> Database & {
         const QString eff = effectiveSchemaName(source, schemaName);
@@ -2111,6 +2334,15 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             return *it.value();
         const ConnectionProfile scopedSrc = scopedProfileForSchema(source, eff);
         std::shared_ptr<Database> db(connectDatabase(scopedSrc).release());
+        if (!sourceVersionCaptured.load()) {
+            const QString v = db->serverVersion().trimmed();
+            if (!v.isEmpty()) {
+                QMutexLocker lock(&stateMutex);
+                if (report.sourceVersion.isEmpty())
+                    report.sourceVersion = v;
+                sourceVersionCaptured.store(true);
+            }
+        }
         auto *ptr = db.get();
         srcDbBySchema.insert(eff, std::move(db));
         return *ptr;
@@ -2255,10 +2487,13 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     schemaStageTimer.start();
     qint64 stage3ElapsedMs = 0;
     qint64 stage4ElapsedMs = 0;
+    std::atomic<qint64> migratedPayloadBytes{0};
 
     try {
         dstDbHandle = connectDatabase(scopedDst);
         Database &dstDb = *dstDbHandle;
+        if (report.targetVersion.isEmpty())
+            report.targetVersion = dstDb.serverVersion().trimmed();
 
         if ((plan.objectConflict == ObjectConflictPolicy::Overwrite || options.splitTableConstraints) &&
             isSqliteFamily(target.driver)) {
@@ -2461,6 +2696,39 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             obj.tablePlan.targetDefinition.node.object = obj.tablePlan.targetDefinition.node.name = effectiveTargetName;
                         }
                     }
+                }
+
+                const bool mappingsSynced = (obj.kind == MigrationObjectKind::Table)
+                                                ? syncTableDefinitionFromMappings(obj, target.driver)
+                                                : false;
+                if (mappingsSynced && !obj.manuallyEdited && !obj.tablePlan.targetDefinition.columns.isEmpty()) {
+                    TableDefinition syncedDef = obj.tablePlan.targetDefinition;
+                    syncedDef.node.kind = QStringLiteral("table");
+                    syncedDef.node.object = syncedDef.node.name = effectiveTargetName;
+                    if (isMySqlFamily(target.driver)) {
+                        syncedDef.node.database = effTargetSchema;
+                        syncedDef.node.schema.clear();
+                    } else {
+                        syncedDef.node.database = scopedDst.database;
+                        syncedDef.node.schema = effTargetSchema;
+                    }
+                    obj.tablePlan.targetDefinition.node = syncedDef.node;
+                    obj.tablePlan.targetTable = syncedDef.node;
+                    try {
+                        obj.tablePlan.createTableDdl = createTableSql(scopedDst, syncedDef);
+                        QString fullDdl = obj.tablePlan.createTableDdl;
+                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, syncedDef);
+                        if (!extraCreates.isEmpty())
+                            fullDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
+                        if (!fullDdl.trimmed().isEmpty())
+                            obj.convertedDdl = fullDdl.trimmed();
+                    } catch (const std::exception &) {
+                    }
+                    obj.splitDdl = buildSplitTableDdl(scopedDst, syncedDef);
+                    const QStringList objSrcQuals = collectSourceQualifiers(
+                        source, plan.sourceSchemas, effectiveSchemaName(source, obj.schema));
+                    populateTableSubObjects(source, target, obj, objSrcQuals, effTargetSchema,
+                                            plan.caseSensitiveMatching, nullptr);
                 }
 
                 QStringList stmts;
@@ -3057,6 +3325,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
                         const qint64 batchCount = batchRows.size();
                         const qint64 batchBytes = estimateRowPayloadBytes(batchRows);
+                        migratedPayloadBytes.fetch_add(batchBytes);
                         tblCp.migratedRows += batchCount;
                         if (chunkPredicates.size() == 1)
                             ++tblCp.lastBatchIndex;
@@ -3308,6 +3577,18 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         // =========================================================================
         QElapsedTimer s6Timer;
         s6Timer.start();
+        qint64 stage4IndexElapsedMs = 0;
+        qint64 stage4ConstraintElapsedMs = 0;
+        qint64 stage4FkElapsedMs = 0;
+        auto addSubStageElapsed = [&](MigrationObjectKind subKind, qint64 ms) {
+            const qint64 safeMs = qMax<qint64>(0, ms);
+            if (subKind == MigrationObjectKind::Index)
+                stage4IndexElapsedMs += safeMs;
+            else if (subKind == MigrationObjectKind::ForeignKey)
+                stage4FkElapsedMs += safeMs;
+            else if (subKind == MigrationObjectKind::Constraint)
+                stage4ConstraintElapsedMs += safeMs;
+        };
         if (!report.cancelled && !report.paused && !abortedFatal && !stage4SubTasks.isEmpty()) {
             {
                 QMutexLocker lock(&stateMutex);
@@ -3343,22 +3624,11 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                               ? QStringLiteral("因父表结构创建失败而跳过")
                                               : QStringLiteral("因父表已跳过而跳过");
                     subRes.elapsedMs = subTimer.elapsed();
+                    addSubStageElapsed(sub.kind, subRes.elapsedMs);
                     QMutexLocker lock(&stateMutex);
                     ++prog.s6Done;
                     emitObjectStatusLocked(subRes, QStringLiteral("[%1] 跳过 %2: %3")
                                                        .arg(migrationObjectKindLabel(sub.kind), subRes.objectName, subRes.errorSummary));
-                    continue;
-                }
-
-                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
-                    subRes.status = QStringLiteral("skipped");
-                    subRes.schemaApplied = true;
-                    subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
-                    subRes.elapsedMs = subTimer.elapsed();
-                    QMutexLocker lock(&stateMutex);
-                    ++prog.s6Done;
-                    incrementKindCompletedLocked(sub.kind);
-                    emitObjectStatusLocked(subRes, QStringLiteral("%1 已随基础表建表语句执行").arg(subRes.objectName));
                     continue;
                 }
 
@@ -3383,11 +3653,25 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         subRes.status = QStringLiteral("failed");
                         subRes.errorSummary = message;
                         subRes.elapsedMs = subTimer.elapsed();
+                        addSubStageElapsed(sub.kind, subRes.elapsedMs);
                         ++prog.s6Done;
                         emitObjectStatusLocked(subRes, message);
                         if (!options.continueOnError)
                             abortedFatal = true;
                     }
+                    continue;
+                }
+
+                if (slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
+                    subRes.status = QStringLiteral("skipped");
+                    subRes.schemaApplied = true;
+                    subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
+                    subRes.elapsedMs = subTimer.elapsed();
+                    addSubStageElapsed(sub.kind, subRes.elapsedMs);
+                    QMutexLocker lock(&stateMutex);
+                    ++prog.s6Done;
+                    incrementKindCompletedLocked(sub.kind);
+                    emitObjectStatusLocked(subRes, QStringLiteral("%1 已随基础表建表语句执行").arg(subRes.objectName));
                     continue;
                 }
 
@@ -3478,6 +3762,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     QMutexLocker lock(&stateMutex);
                     ++prog.s6Done;
                     subRes.elapsedMs = subTimer.elapsed();
+                    addSubStageElapsed(sub.kind, subRes.elapsedMs);
                     if (!subFailed) {
                         subRes.schemaApplied = true;
                         subRes.status = (sub.conversionStatus == DdlConversionStatus::Warning)
@@ -3517,6 +3802,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
         }
         stage4ElapsedMs = s6Timer.elapsed();
         report.stepElapsedMs[QStringLiteral("S6")] = stage4ElapsedMs;
+        report.stepElapsedMs[QStringLiteral("S6_INDEX")] = stage4IndexElapsedMs;
+        report.stepElapsedMs[QStringLiteral("S6_CONSTRAINT")] = stage4ConstraintElapsedMs;
+        report.stepElapsedMs[QStringLiteral("S6_FK")] = stage4FkElapsedMs;
 
         // Stage 5: Views & Materialized Views
         // Stage 6: Functions, Procedures & Packages
@@ -3665,6 +3953,21 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     for (const auto &err : report.errors)
         report.errorCategoryCounts[err.category] = report.errorCategoryCounts.value(err.category, 0) + 1;
 
+    if (!report.cancelled) {
+        const QString effTargetSchema = effectiveSchemaName(target, plan.targetSchema);
+        const ConnectionProfile scopedDst = scopedProfileForSchema(target, effTargetSchema);
+        const qint64 measuredTarget = measureSchemaStorageBytes(scopedDst, effTargetSchema, cancel);
+        report.targetTotalBytes = measuredTarget > 0 ? measuredTarget : migratedPayloadBytes.load();
+        if (report.sourceTotalBytes <= 0) {
+            qint64 srcMeasuredSum = 0;
+            for (const QString &srcSchema : plan.sourceSchemas) {
+                const QString effSrc = effectiveSchemaName(source, srcSchema);
+                srcMeasuredSum += measureSchemaStorageBytes(scopedProfileForSchema(source, effSrc), effSrc, cancel);
+            }
+            report.sourceTotalBytes = srcMeasuredSum > 0 ? srcMeasuredSum : migratedPayloadBytes.load();
+        }
+    }
+
     report.finishedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     report.elapsedMs = totalTimer.elapsed();
     return report;
@@ -3730,13 +4033,13 @@ QString identifierCasePolicyLabel(IdentifierCasePolicy policy) {
 
 IdentifierCasePolicy identifierCasePolicyFromKey(const QString &key) {
     const QString k = key.trimmed().toLower();
-    if (k == QLatin1String("preserve"))
-        return IdentifierCasePolicy::Preserve;
+    if (k == QLatin1String("target_default") || k == QLatin1String("targetdefault"))
+        return IdentifierCasePolicy::TargetDefault;
     if (k == QLatin1String("lower") || k == QLatin1String("lowercase") || k == QLatin1String("lower_case"))
         return IdentifierCasePolicy::LowerCase;
     if (k == QLatin1String("upper") || k == QLatin1String("uppercase") || k == QLatin1String("upper_case"))
         return IdentifierCasePolicy::UpperCase;
-    return IdentifierCasePolicy::TargetDefault;
+    return IdentifierCasePolicy::Preserve;
 }
 
 QString transformIdentifierCase(const QString &identifier, IdentifierCasePolicy policy, DatabaseKind targetKind) {
@@ -4121,6 +4424,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
     // Pass 1: Update targetName and column names across all objects, collecting table/column rename maps for FKs.
     QHash<QString, QString> tableNameMap;
     QHash<QString, QHash<QString, QString>> tableColMaps;
+    QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
 
     for (auto &obj : plan.objects) {
         QString baseTarget = obj.targetName.trimmed();
@@ -4178,6 +4482,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         }
 
         QHash<QString, QString> colMap;
+        auto &previousColumns = previousColumnMaps[&obj];
         QVector<QPair<int, QString>> pkPairs;
         for (int i = 0; i < tp.targetDefinition.columns.size(); ++i) {
             auto &col = tp.targetDefinition.columns[i];
@@ -4201,6 +4506,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QString nextColName = transformIdentifierCase(baseCol, casePolicy, target.driver);
             colMap.insert(keyFor(srcColName), nextColName);
             colMap.insert(keyFor(col.name), nextColName);
+            previousColumns.insert(keyFor(col.name), nextColName);
             col.name = nextColName;
             if (i < tp.columnMappings.size())
                 tp.columnMappings[i].targetColumnName = nextColName;
@@ -4255,32 +4561,47 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             }
 
             for (auto &tobj : tp.targetDefinition.objects) {
-                if (!tobj.name.trimmed().isEmpty())
-                    tobj.name = transformIdentifierCase(tobj.name, casePolicy, target.driver);
-
-                for (QString &c : tobj.columns) {
-                    const QString ck = keyFor(c);
-                    c = ownColMap.contains(ck) ? ownColMap.value(ck)
-                                               : transformIdentifierCase(c, casePolicy, target.driver);
+                if (!tobj.name.trimmed().isEmpty()) {
+                    QString baseObjName = tobj.name.trimmed();
+                    if (!tobj.originalName.trimmed().isEmpty() &&
+                        tobj.originalName.trimmed().compare(baseObjName, Qt::CaseInsensitive) == 0) {
+                        baseObjName = tobj.originalName.trimmed();
+                    }
+                    tobj.name = transformIdentifierCase(baseObjName, casePolicy, target.driver);
                 }
 
-                if (tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
-                    bool simpleColumnList = tobj.expression.trimmed().isEmpty();
-                    if (!simpleColumnList) {
-                        try {
-                            const QStringList parsed = parseIdentifierList(tobj.expression, target.driver);
-                            simpleColumnList = (parsed.size() == tobj.columns.size());
-                        } catch (const std::exception &) {
-                            try {
-                                const QStringList parsed = parseIdentifierList(tobj.expression, source.driver);
-                                simpleColumnList = (parsed.size() == tobj.columns.size());
-                            } catch (const std::exception &) {
-                                simpleColumnList = false;
-                            }
+                auto mappedColumn = [&](const QString &c) {
+                    const QString ck = keyFor(c);
+                    return ownColMap.contains(ck) ? ownColMap.value(ck)
+                                                  : transformIdentifierCase(c, casePolicy, target.driver);
+                };
+                for (QString &c : tobj.columns) {
+                    c = mappedColumn(c);
+                }
+
+                if (tobj.kind == TableObjectKind::Index && tobj.migrationIssue.isEmpty()) {
+                    auto keys = parseIndexKeysToIr(tobj, target.driver);
+                    if (!keys && source.driver != target.driver)
+                        keys = parseIndexKeysToIr(tobj, source.driver);
+                    if (keys) {
+                        const auto &previous = previousColumnMaps[&obj];
+                        for (auto &key : *keys) {
+                            // The current definition may already use previously mapped target names.
+                            const auto name = previous.constFind(keyFor(key.column));
+                            key.column = name == previous.constEnd() ? mappedColumn(key.column) : *name;
                         }
                     }
-                    if (simpleColumnList)
-                        tobj.expression = formatIdentifierList(tobj.columns, target.driver);
+                    if (!tobj.constraint && source.driver != target.driver) {
+                        tobj.migrationIssue = unsupportedIndexMigration(tobj, keys, tp.targetDefinition.columns);
+                        if (tobj.migrationIssue.isEmpty())
+                            tobj.method.clear();
+                    }
+                    if (keys && tobj.migrationIssue.isEmpty()) {
+                        tobj.columns.clear();
+                        for (const auto &key : *keys)
+                            tobj.columns.append(key.column);
+                        tobj.expression = renderIndexKeysFromIr(*keys, target.driver);
+                    }
                 }
 
                 if (tobj.kind == TableObjectKind::ForeignKey) {
@@ -4318,7 +4639,10 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 if (!obj.manuallyEdited) {
                     QString fullTargetDdl = tp.createTableDdl;
                     try {
-                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, tp.targetDefinition);
+                        auto renderable = tp.targetDefinition;
+                        renderable.objects.erase(std::remove_if(renderable.objects.begin(), renderable.objects.end(),
+                            [](const auto &item) { return !item.migrationIssue.isEmpty(); }), renderable.objects.end());
+                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, renderable);
                         if (!extraCreates.isEmpty())
                             fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
                     } catch (const std::exception &) {
@@ -4580,11 +4904,13 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
 
     // Convert query and table DDL through the SQL compiler IR.
     QString candidate = trimmed;
+    QString compilerFailure;
     bool compilerSucceeded = false;
     const auto srcDialect = compilerDialectFor(sourceKind);
     const auto dstDialect = compilerDialectFor(targetKind);
     if (srcDialect && dstDialect && kind != MigrationObjectKind::Package && kind != MigrationObjectKind::DbLink) {
-        auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension) -> bool {
+        auto tryCompiler = [&](const QString &input, sql::compiler::SqlExtension targetExtension,
+                               bool viewQuery = false) -> bool {
             try {
                 sql::compiler::ConversionOptions opts;
                 if (const auto sp = compilerProfileFor(sourceKind))
@@ -4592,6 +4918,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 sql::compiler::LanguageOptions tl;
                 tl.extension = targetExtension;
                 opts.targetLanguage = tl;
+                opts.allowDamengReadOnlyQuery = viewQuery;
                 opts.maxModelBytes = 0;
                 const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
                 if (conv.ok() && !conv.sql.empty()) {
@@ -4607,27 +4934,33 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     }
                     return true;
                 }
-            } catch (const std::exception &) {
+                if (!conv.diagnostics.empty()) {
+                    const auto &diagnostic = conv.diagnostics.front();
+                    compilerFailure = QString::fromStdString(diagnostic.message);
+                }
+            } catch (const std::exception &e) {
+                compilerFailure = QString::fromUtf8(e.what());
             }
             return false;
         };
 
         const auto dstExt = compilerExtensionFor(targetKind);
-        auto convertThroughCompilerIr = [&](const QString &input) {
-            return tryCompiler(input, dstExt) ||
+        auto convertThroughCompilerIr = [&](const QString &input, bool viewQuery = false) {
+            return tryCompiler(input, dstExt, viewQuery) ||
                    (dstExt != sql::compiler::SqlExtension::None &&
-                    tryCompiler(input, sql::compiler::SqlExtension::None));
+                    !(viewQuery && dstExt == sql::compiler::SqlExtension::Dameng) &&
+                    tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery));
         };
         compilerSucceeded = convertThroughCompilerIr(trimmed);
         if (!compilerSucceeded && kind == MigrationObjectKind::View) {
-            const auto view = parseViewDdlToIr(trimmed);
+            const auto view = parseViewDdlToIr(trimmed, sourceKind);
             if (!view.name.isEmpty()) {
-                bool queryOk = convertThroughCompilerIr(view.query);
+                bool queryOk = convertThroughCompilerIr(view.query, true);
                 if (!queryOk) {
                     const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
                         view.query, sourceKind, targetKind, notes, status);
                     if (!normalizedQuery.isEmpty() && normalizedQuery != view.query.trimmed())
-                        queryOk = convertThroughCompilerIr(normalizedQuery);
+                        queryOk = convertThroughCompilerIr(normalizedQuery, true);
                 }
                 if (queryOk) {
                     candidate = renderViewFromIr(view, candidate, targetKind);
@@ -4644,7 +4977,10 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     if (compilerSucceeded)
         return candidate;
 
-    addUniqueNote(notes, QStringLiteral("源对象无法完整表示为迁移 IR，请核验目标 DDL 后再执行"));
+    if (compilerFailure.isEmpty())
+        addUniqueNote(notes, QStringLiteral("源对象无法完整表示为迁移 IR，请核验目标 DDL 后再执行"));
+    else
+        addUniqueNote(notes, QStringLiteral("SQL 编译器无法生成目标定义：%1").arg(compilerFailure));
     escalateStatus(status, DdlConversionStatus::ManualRequired);
     return {};
 }
@@ -4899,6 +5235,8 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
     existingStub.objects.clear();
 
     for (const auto &rawObj : workDef.objects) {
+        if (!rawObj.migrationIssue.isEmpty())
+            continue;
         TableObject obj = rawObj;
         obj.originalName.clear();
         if (obj.kind == TableObjectKind::Trigger)
@@ -4913,9 +5251,7 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
                 singleDef.objects = {obj};
                 stmts = tableObjectCreates(target, existingStub, singleDef);
             } catch (const std::exception &) {
-                const QString fb = fallbackSplitObjectSql(target, workDef, obj);
-                if (!fb.isEmpty())
-                    stmts.append(fb);
+                // The sub-object plan records the failure from the native index renderer.
             }
             for (const QString &s : stmts) {
                 if (!s.trimmed().isEmpty()) {
@@ -5030,7 +5366,8 @@ void populateTableSubObjects(const ConnectionProfile &source,
     auto renderSingleObjectSql = [](const ConnectionProfile &prof,
                                     const TableDefinition &stub,
                                     const TableDefinition &fullDef,
-                                    const TableObject &obj) -> QString {
+                                    const TableObject &obj,
+                                    QString *renderIssue = nullptr) -> QString {
         TableObject normObj = obj;
         normObj.originalName.clear();
         if (normObj.kind == TableObjectKind::Index &&
@@ -5042,9 +5379,11 @@ void populateTableSubObjects(const ConnectionProfile &source,
             TableDefinition singleDef = stub;
             singleDef.objects = {normObj};
             stmts = tableObjectCreates(prof, stub, singleDef);
-        } catch (const std::exception &) {
+        } catch (const std::exception &error) {
+            if (renderIssue)
+                *renderIssue = QString::fromUtf8(error.what());
         }
-        if (stmts.isEmpty()) {
+        if (stmts.isEmpty() && (normObj.kind != TableObjectKind::Index || normObj.constraint)) {
             const QString fb = fallbackSplitObjectSql(prof, fullDef, normObj);
             if (!fb.trimmed().isEmpty())
                 stmts.append(fb.trimmed());
@@ -5102,8 +5441,15 @@ void populateTableSubObjects(const ConnectionProfile &source,
             subKey += QStringLiteral("_%1").arg(i + 1);
         seenSubKeys.insert(subKey);
 
-        QString dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj);
-        if (dstSql.isEmpty())
+        QString migrationIssue = rawObj.migrationIssue;
+        QString dstSql;
+        if (migrationIssue.isEmpty()) {
+            QString renderIssue;
+            dstSql = renderSingleObjectSql(scopedDst, existingDstStub, workDef, rawObj, &renderIssue);
+            if (dstSql.isEmpty() && isSecondaryIndex)
+                migrationIssue = renderIssue.isEmpty() ? QStringLiteral("目标库未生成可执行的索引定义") : renderIssue;
+        }
+        if (dstSql.isEmpty() && migrationIssue.isEmpty())
             continue;
         dstSql = rewriteSchemaAndDatabaseReferences(
             dstSql, srcQualifiers, effTargetSchema, source.driver, target.driver, caseSensitive);
@@ -5123,6 +5469,10 @@ void populateTableSubObjects(const ConnectionProfile &source,
         sub.kind = subKind;
         sub.unique = (subKind == MigrationObjectKind::Index && rawObj.unique);
         sub.convertedDdl = dstSql;
+        if (!migrationIssue.isEmpty()) {
+            sub.conversionStatus = DdlConversionStatus::ManualRequired;
+            sub.conversionNotes.append(migrationIssue);
+        }
 
         if (prevByKey.contains(subKey)) {
             const auto &prev = prevByKey.value(subKey);
@@ -5208,6 +5558,9 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
             auto &cm = tp.columnMappings[i];
             if (cm.targetColumnName.trimmed().isEmpty())
                 cm.targetColumnName = col.name;
+            const QString effTargetCol = cm.effectiveTargetColumnName().trimmed();
+            if (!effTargetCol.isEmpty())
+                col.name = effTargetCol;
 
             const QString baseType = resolveBaseMappedTypeForPolicy(cm, col, target.driver);
             const QString srcColName = cm.columnName.trimmed().isEmpty() ? col.name : cm.columnName.trimmed();
@@ -6276,6 +6629,8 @@ MigrationTaskReport remigrateSingleTable(const ConnectionProfile &source, const 
     errReport.targetName = target.name.trimmed().isEmpty() ? target.database : target.name;
     errReport.sourceDriver = source.driver;
     errReport.targetDriver = target.driver;
+    errReport.sourceVersion = source.serverVersion.trimmed();
+    errReport.targetVersion = target.serverVersion.trimmed();
     errReport.startedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
     if (cancel && cancel->load()) {
@@ -6510,66 +6865,419 @@ MigrationTaskReport retryFailedMigrationObjects(const ConnectionProfile &source,
                                     checkpoint, cancel, {}, progress);
 }
 
+namespace {
+
+QString formatDbTypeAndVersion(DatabaseKind kind, const QString &version) {
+    const QString name = kind == DatabaseKind::Unknown ? QStringLiteral("未知数据库") : databaseKindName(kind);
+    const QString ver = version.trimmed();
+    return ver.isEmpty() ? QStringLiteral("%1（版本未提供）").arg(name)
+                         : QStringLiteral("%1 %2").arg(name, ver);
+}
+
+void appendCommentedSqlBlock(QStringList &out, const QString &sql) {
+    const QString trimmed = sql.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const QStringList lines = trimmed.split(QLatin1Char('\n'));
+    for (const QString &line : lines)
+        out.append(QStringLiteral("-- ") + line);
+}
+
+QString ensureExecutableSqlSemicolon(const QString &sql) {
+    QString out = sql.trimmed();
+    if (!out.isEmpty() && !out.endsWith(QLatin1Char(';')))
+        out.append(QLatin1Char(';'));
+    return out;
+}
+
+const MigrationObjectPlan *findParentObjectPlan(const MigrationTaskPlan &plan,
+                                                const QString &parentKeyHint,
+                                                const QStringList &dependsOn,
+                                                const QString &schema,
+                                                const QString &objectName) {
+    if (!parentKeyHint.trimmed().isEmpty()) {
+        for (const auto &cand : plan.objects) {
+            if (cand.objectKey == parentKeyHint)
+                return &cand;
+        }
+    }
+    if (objectName.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)) {
+        const QStringList parts = objectName.split(QLatin1Char(':'));
+        if (parts.size() >= 3) {
+            const QString tblName = parts.mid(2).join(QLatin1Char(':'));
+            for (const auto &cand : plan.objects) {
+                if (cand.kind == MigrationObjectKind::Table &&
+                    cand.name.compare(tblName, Qt::CaseInsensitive) == 0 &&
+                    (parts[1].isEmpty() || cand.schema.compare(parts[1], Qt::CaseInsensitive) == 0)) {
+                    return &cand;
+                }
+            }
+        }
+    }
+    for (const QString &dep : dependsOn) {
+        const QString depName = dep.contains(QLatin1Char('.')) ? dep.section(QLatin1Char('.'), -1) : dep;
+        for (const auto &cand : plan.objects) {
+            if (cand.kind == MigrationObjectKind::Table &&
+                (cand.objectKey == dep || cand.name.compare(depName, Qt::CaseInsensitive) == 0)) {
+                return &cand;
+            }
+        }
+    }
+    for (const auto &cand : plan.objects) {
+        if (cand.kind == MigrationObjectKind::Table &&
+            !cand.sourceDdl.trimmed().isEmpty() &&
+            cand.name.compare(objectName, Qt::CaseInsensitive) == 0 &&
+            (schema.isEmpty() || cand.schema.compare(schema, Qt::CaseInsensitive) == 0)) {
+            return &cand;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
 QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<MigrationErrorRecord> &errors,
-                               const QSet<QString> &selectedKeys) {
+                               const QSet<QString> &selectedKeys,
+                               const FailedObjectExportContext &context) {
     QHash<QString, MigrationErrorRecord> errorByKey;
+    QStringList orderedKeys;
     for (const auto &e : errors) {
         if (!selectedKeys.isEmpty() && !selectedKeys.contains(e.objectKey))
             continue;
-        if (!errorByKey.contains(e.objectKey))
+        if (!errorByKey.contains(e.objectKey)) {
             errorByKey.insert(e.objectKey, e);
+            orderedKeys.append(e.objectKey);
+        }
+    }
+
+    QHash<QString, MigrationObjectResult> resultByKey;
+    for (const auto &r : context.objectResults) {
+        if (!r.objectKey.isEmpty() && !resultByKey.contains(r.objectKey))
+            resultByKey.insert(r.objectKey, r);
+    }
+
+    // Also allow single-object export for selectedKeys whose failure came from DDL conversion / report warnings
+    // without a runtime execution error entry.
+    for (const QString &selKey : selectedKeys) {
+        if (errorByKey.contains(selKey))
+            continue;
+        const auto resIt = resultByKey.constFind(selKey);
+        MigrationErrorRecord synth;
+        synth.objectKey = selKey;
+        synth.phase = MigrationPhase::SchemaCreate;
+        synth.category = MigrationErrorCategory::Syntax;
+        if (resIt != resultByKey.cend()) {
+            synth.schema = resIt->schema;
+            synth.objectName = resIt->objectName;
+            synth.kind = resIt->kind;
+            synth.rawMessage = resIt->errorSummary;
+            synth.failedSql = resIt->targetDdl;
+        }
+        bool foundInPlan = false;
+        for (const auto &obj : plan.objects) {
+            if (obj.objectKey == selKey) {
+                foundInPlan = true;
+                synth.schema = obj.schema;
+                synth.objectName = obj.name;
+                synth.kind = obj.kind;
+                if (synth.failedSql.isEmpty())
+                    synth.failedSql = obj.activeTargetDdl();
+                if (synth.rawMessage.isEmpty() && !obj.conversionNotes.isEmpty())
+                    synth.rawMessage = obj.conversionNotes.join(QStringLiteral("；"));
+                break;
+            }
+            for (const auto &sub : obj.subObjects) {
+                if (sub.objectKey == selKey) {
+                    foundInPlan = true;
+                    synth.schema = sub.schema;
+                    synth.objectName = QStringLiteral("%1.%2").arg(obj.name, sub.name);
+                    synth.kind = sub.kind;
+                    if (synth.failedSql.isEmpty())
+                        synth.failedSql = sub.activeTargetDdl();
+                    if (synth.rawMessage.isEmpty() && !sub.conversionNotes.isEmpty())
+                        synth.rawMessage = sub.conversionNotes.join(QStringLiteral("；"));
+                    break;
+                }
+            }
+            if (foundInPlan)
+                break;
+        }
+        if (foundInPlan || resIt != resultByKey.cend()) {
+            errorByKey.insert(selKey, synth);
+            orderedKeys.append(selKey);
+        }
+    }
+
+    if (orderedKeys.isEmpty())
+        return {};
+
+    const QString srcDesc = formatDbTypeAndVersion(context.sourceDriver, context.sourceVersion);
+    const QString dstDesc = formatDbTypeAndVersion(context.targetDriver, context.targetVersion);
+
+    struct ResolvedFailedEntry {
+        QString key;
+        QString schema;
+        QString sourceName;
+        QString targetName;
+        MigrationObjectKind kind = MigrationObjectKind::Table;
+        MigrationErrorRecord err;
+        QString sourceDdl;
+        QString parentLabel;
+        QString parentSourceDdl;
+        bool hasConversionInfo = false;
+        DdlConversionStatus convStatus = DdlConversionStatus::AutoSuccess;
+        QStringList convNotes;
+        QString plannedTargetDdl;
+    };
+
+    QVector<ResolvedFailedEntry> entries;
+    QSet<QString> seenKeys;
+
+    auto resolveForPlanObject = [&](const MigrationObjectPlan &obj, const QString &key, const MigrationErrorRecord &err) {
+        ResolvedFailedEntry item;
+        item.key = key;
+        item.schema = obj.schema;
+        item.sourceName = obj.name;
+        item.targetName = obj.targetName.isEmpty() ? obj.name : obj.targetName;
+        item.kind = obj.kind;
+        item.err = err;
+        item.sourceDdl = obj.sourceDdl.trimmed();
+        item.hasConversionInfo = true;
+        item.convStatus = obj.conversionStatus;
+        item.convNotes = obj.conversionNotes;
+        item.plannedTargetDdl = obj.activeTargetDdl().trimmed();
+
+        const auto repIt = resultByKey.constFind(key);
+        const QString parentHint = repIt != resultByKey.cend() ? repIt->parentObjectKey : QString{};
+        if (repIt != resultByKey.cend()) {
+            if (item.sourceDdl.isEmpty())
+                item.sourceDdl = repIt->sourceDdl.trimmed();
+            if (item.plannedTargetDdl.isEmpty())
+                item.plannedTargetDdl = repIt->targetDdl.trimmed();
+        }
+        if (item.sourceDdl.isEmpty()) {
+            if (const auto *p = findParentObjectPlan(plan, parentHint, obj.dependsOn, obj.schema, obj.name)) {
+                item.parentLabel = QStringLiteral("%1 %2").arg(
+                    migrationObjectKindLabel(p->kind),
+                    p->schema.isEmpty() ? p->name : QStringLiteral("%1.%2").arg(p->schema, p->name));
+                item.parentSourceDdl = p->sourceDdl.trimmed();
+            }
+        }
+        entries.push_back(std::move(item));
+    };
+
+    for (const auto &obj : plan.objects) {
+        if (errorByKey.contains(obj.objectKey) && !seenKeys.contains(obj.objectKey)) {
+            seenKeys.insert(obj.objectKey);
+            resolveForPlanObject(obj, obj.objectKey, errorByKey.value(obj.objectKey));
+        }
+
+        const QString dataKey = QStringLiteral("data:%1:%2").arg(obj.schema, obj.name);
+        if (errorByKey.contains(dataKey) && !seenKeys.contains(dataKey)) {
+            seenKeys.insert(dataKey);
+            const auto &err = errorByKey.value(dataKey);
+            ResolvedFailedEntry item;
+            item.key = dataKey;
+            item.schema = obj.schema;
+            item.sourceName = obj.name;
+            item.targetName = obj.targetName.isEmpty() ? obj.name : obj.targetName;
+            item.kind = MigrationObjectKind::TableData;
+            item.err = err;
+            item.parentLabel = QStringLiteral("%1 %2").arg(
+                migrationObjectKindLabel(obj.kind),
+                obj.schema.isEmpty() ? obj.name : QStringLiteral("%1.%2").arg(obj.schema, obj.name));
+            item.parentSourceDdl = obj.sourceDdl.trimmed();
+            item.plannedTargetDdl = obj.previewInsertSql.trimmed();
+            if (item.plannedTargetDdl.isEmpty())
+                item.plannedTargetDdl = err.failedSql.trimmed();
+            entries.push_back(std::move(item));
+        }
+
+        for (const auto &sub : obj.subObjects) {
+            if (!errorByKey.contains(sub.objectKey) || seenKeys.contains(sub.objectKey))
+                continue;
+            seenKeys.insert(sub.objectKey);
+            const auto &err = errorByKey.value(sub.objectKey);
+            ResolvedFailedEntry item;
+            item.key = sub.objectKey;
+            item.schema = obj.schema;
+            item.sourceName = QStringLiteral("%1.%2").arg(obj.name, sub.name);
+            item.targetName = QStringLiteral("%1.%2").arg(
+                obj.targetName.isEmpty() ? obj.name : obj.targetName,
+                sub.targetName.isEmpty() ? sub.name : sub.targetName);
+            item.kind = sub.kind;
+            item.err = err;
+            item.sourceDdl = sub.sourceDdl.trimmed();
+            item.parentLabel = QStringLiteral("%1 %2").arg(
+                migrationObjectKindLabel(obj.kind),
+                obj.schema.isEmpty() ? obj.name : QStringLiteral("%1.%2").arg(obj.schema, obj.name));
+            item.parentSourceDdl = obj.sourceDdl.trimmed();
+            item.hasConversionInfo = true;
+            item.convStatus = sub.conversionStatus;
+            item.convNotes = sub.conversionNotes;
+            item.plannedTargetDdl = sub.activeTargetDdl().trimmed();
+            const auto repIt = resultByKey.constFind(sub.objectKey);
+            if (repIt != resultByKey.cend()) {
+                if (item.sourceDdl.isEmpty())
+                    item.sourceDdl = repIt->sourceDdl.trimmed();
+                if (item.plannedTargetDdl.isEmpty())
+                    item.plannedTargetDdl = repIt->targetDdl.trimmed();
+            }
+            entries.push_back(std::move(item));
+        }
+    }
+
+    for (const QString &key : orderedKeys) {
+        if (seenKeys.contains(key))
+            continue;
+        seenKeys.insert(key);
+        const auto &err = errorByKey.value(key);
+        ResolvedFailedEntry item;
+        item.key = key;
+        item.schema = err.schema;
+        item.sourceName = err.objectName.isEmpty() ? key : err.objectName;
+        item.targetName = item.sourceName;
+        item.kind = err.kind;
+        item.err = err;
+        item.plannedTargetDdl = err.failedSql.trimmed();
+
+        const auto repIt = resultByKey.constFind(key);
+        const QString parentHint = repIt != resultByKey.cend() ? repIt->parentObjectKey : QString{};
+        if (repIt != resultByKey.cend()) {
+            item.sourceDdl = repIt->sourceDdl.trimmed();
+            if (!repIt->targetDdl.trimmed().isEmpty())
+                item.plannedTargetDdl = repIt->targetDdl.trimmed();
+            if (!repIt->targetName.trimmed().isEmpty())
+                item.targetName = repIt->targetName.trimmed();
+        }
+        if (item.sourceDdl.isEmpty()) {
+            if (const auto *p = findParentObjectPlan(plan, parentHint, {}, err.schema, key.startsWith(QStringLiteral("data:")) ? key : err.objectName)) {
+                item.parentLabel = QStringLiteral("%1 %2").arg(
+                    migrationObjectKindLabel(p->kind),
+                    p->schema.isEmpty() ? p->name : QStringLiteral("%1.%2").arg(p->schema, p->name));
+                item.parentSourceDdl = p->sourceDdl.trimmed();
+            }
+        }
+        entries.push_back(std::move(item));
     }
 
     QStringList blocks;
-    QSet<QString> exported;
-    for (const auto &obj : plan.objects) {
-        if (errorByKey.contains(obj.objectKey) && !exported.contains(obj.objectKey)) {
-            exported.insert(obj.objectKey);
-            const auto &err = errorByKey.value(obj.objectKey);
-            QString ddl = obj.activeTargetDdl().trimmed();
-            if (!ddl.isEmpty() && !ddl.endsWith(QLatin1Char(';')))
-                ddl.append(QLatin1Char(';'));
-            QString block = QStringLiteral("-- Object: %1.%2 (%3)\n-- Phase: %4 | Category: %5\n-- Error: %6\n%7")
-                                .arg(obj.schema,
-                                     obj.targetName.isEmpty() ? obj.name : obj.targetName,
-                                     migrationObjectKindLabel(obj.kind),
-                                     migrationPhaseLabel(err.phase),
-                                     migrationErrorCategoryLabel(err.category),
-                                     err.rawMessage.simplified(),
-                                     ddl);
-            blocks.append(block);
+    QStringList header;
+    header << QStringLiteral("-- ======================================================================");
+    header << QStringLiteral("-- Quesail 跨库迁移失败对象诊断与修复 SQL 导出");
+    header << QStringLiteral("-- 导出范围: %1（共 %2 个对象）")
+                  .arg(selectedKeys.size() == 1 ? QStringLiteral("单对象导出") : QStringLiteral("批量导出"))
+                  .arg(entries.size());
+    header << QStringLiteral("-- 导出时间 (UTC): %1").arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    header << QStringLiteral("-- 源库类型与版本: %1").arg(srcDesc);
+    header << QStringLiteral("-- 目标库类型与版本: %1").arg(dstDesc);
+    header << QStringLiteral("-- ======================================================================");
+    blocks.append(header.join(QLatin1Char('\n')));
+
+    for (int i = 0; i < entries.size(); ++i) {
+        const auto &item = entries[i];
+        const QString fullSrc = item.schema.isEmpty() ? item.sourceName : QStringLiteral("%1.%2").arg(item.schema, item.sourceName);
+        const QString tgtSch = plan.targetSchema.trimmed().isEmpty() ? item.schema : plan.targetSchema.trimmed();
+        const QString fullDst = tgtSch.isEmpty() ? item.targetName : QStringLiteral("%1.%2").arg(tgtSch, item.targetName);
+
+        QStringList b;
+        b << QStringLiteral("-- ----------------------------------------------------------------------");
+        b << QStringLiteral("-- 失败对象 #%1: %2 -> %3").arg(i + 1).arg(fullSrc, fullDst);
+        b << QStringLiteral("-- 源库类型与版本: %1").arg(srcDesc);
+        b << QStringLiteral("-- 目标库类型与版本: %1").arg(dstDesc);
+        b << QStringLiteral("-- 对象类型: %1 (%2)").arg(migrationObjectKindLabel(item.kind), migrationStageShortLabel(migrationStageForKind(item.kind)));
+        b << QStringLiteral("-- 失败阶段: %1 | 错误分类: %2%3")
+                 .arg(migrationPhaseLabel(item.err.phase),
+                      migrationErrorCategoryLabel(item.err.category),
+                      item.err.errorCode.isEmpty() ? QString{} : QStringLiteral(" | 错误码: ") + item.err.errorCode);
+        if (!item.parentLabel.isEmpty() && !item.sourceDdl.isEmpty())
+            b << QStringLiteral("-- 所属父对象: %1").arg(item.parentLabel);
+
+        b << QStringLiteral("--");
+        b << QStringLiteral("-- [源对象 DDL]");
+        if (!item.sourceDdl.isEmpty()) {
+            appendCommentedSqlBlock(b, item.sourceDdl);
+        } else {
+            b << QStringLiteral("-- (源对象无独立 DDL 语句)");
+            if (!item.parentLabel.isEmpty()) {
+                b << QStringLiteral("-- 所属父对象: %1").arg(item.parentLabel);
+                b << QStringLiteral("-- [父对象源库 DDL]");
+                if (!item.parentSourceDdl.isEmpty())
+                    appendCommentedSqlBlock(b, item.parentSourceDdl);
+                else
+                    b << QStringLiteral("-- (父对象未采集到源库 DDL)");
+            } else {
+                b << QStringLiteral("-- (未关联到所属父对象或父对象 DDL)");
+            }
         }
-        for (const auto &sub : obj.subObjects) {
-            if (!errorByKey.contains(sub.objectKey) || exported.contains(sub.objectKey))
-                continue;
-            exported.insert(sub.objectKey);
-            const auto &err = errorByKey.value(sub.objectKey);
-            QString ddl = sub.activeTargetDdl().trimmed();
-            if (!ddl.isEmpty() && !ddl.endsWith(QLatin1Char(';')))
-                ddl.append(QLatin1Char(';'));
-            QString block = QStringLiteral("-- Object: %1.%2.%3 (%4)\n-- Phase: %5 | Category: %6\n-- Error: %7\n%8")
-                                .arg(obj.schema, obj.name, sub.targetName.isEmpty() ? sub.name : sub.targetName,
-                                     migrationObjectKindLabel(sub.kind),
-                                     migrationPhaseLabel(err.phase),
-                                     migrationErrorCategoryLabel(err.category),
-                                     err.rawMessage.simplified(),
-                                     ddl);
-            blocks.append(block);
+
+        // Target DDL conversion status & failure reason
+        const bool isDataRow = (item.kind == MigrationObjectKind::TableData);
+        const bool notesSayUnsupported =
+            std::any_of(item.convNotes.cbegin(), item.convNotes.cend(), [](const QString &n) {
+                return n.contains(QStringLiteral("不支持")) ||
+                       n.contains(QStringLiteral("不能转换")) ||
+                       n.contains(QStringLiteral("无法"));
+            });
+        QString conversionConclusion;
+        if (isDataRow) {
+            conversionConclusion = QStringLiteral("表数据行迁移（使用目标库 INSERT/UPSERT 语句模板）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::ManualRequired &&
+                   (item.plannedTargetDdl.isEmpty() || notesSayUnsupported)) {
+            conversionConclusion = QStringLiteral("不能转换（目标库不支持或无直接等价语法）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::ManualRequired) {
+            conversionConclusion = QStringLiteral("转换失败（存在不兼容语法，需人工改写）");
+        } else if (item.plannedTargetDdl.isEmpty() && item.err.failedSql.trimmed().isEmpty()) {
+            conversionConclusion = QStringLiteral("转换失败（未能生成目标库可执行 DDL）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::Warning) {
+            conversionConclusion = QStringLiteral("转换存在告警/部分不兼容（已生成目标库参考 DDL，执行可能受影响）");
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::ManuallyEdited) {
+            conversionConclusion = QStringLiteral("已人工编辑目标库 DDL（目标库执行失败）");
+        } else {
+            conversionConclusion = QStringLiteral("DDL 转换完成（在目标库执行阶段失败）");
         }
+
+        b << QStringLiteral("--");
+        b << QStringLiteral("-- [目标库 DDL 转换失败 / 不能转换原因]");
+        b << QStringLiteral("-- 转换状态: %1").arg(conversionConclusion);
+        if (!item.convNotes.isEmpty()) {
+            for (const QString &note : item.convNotes)
+                b << QStringLiteral("--   - %1").arg(note.simplified());
+        } else if (item.hasConversionInfo && item.convStatus == DdlConversionStatus::ManualRequired) {
+            b << QStringLiteral("--   - 源方言结构在目标库 %1 中无法自动等价转换，请人工重写").arg(dstDesc);
+        }
+
+        if (!item.err.rawMessage.trimmed().isEmpty()) {
+            b << QStringLiteral("-- [目标库执行错误详情]");
+            const QStringList errLines = item.err.rawMessage.trimmed().split(QLatin1Char('\n'));
+            for (const QString &el : errLines)
+                b << QStringLiteral("--   %1").arg(el);
+            if (!item.err.suggestedAction.trimmed().isEmpty())
+                b << QStringLiteral("--   建议操作: %1").arg(item.err.suggestedAction.trimmed());
+        }
+
+        const QString execPlanned = ensureExecutableSqlSemicolon(item.plannedTargetDdl);
+        const QString execFailed = ensureExecutableSqlSemicolon(item.err.failedSql);
+        if (!execFailed.isEmpty() && !execPlanned.isEmpty() && execFailed != execPlanned) {
+            b << QStringLiteral("--");
+            b << QStringLiteral("-- [失败时实际执行的 SQL]");
+            appendCommentedSqlBlock(b, execFailed);
+        }
+
+        b << QStringLiteral("--");
+        b << QStringLiteral("-- [将要执行的目标库 DDL / SQL]");
+        if (!execPlanned.isEmpty()) {
+            b << execPlanned;
+        } else if (!execFailed.isEmpty()) {
+            b << execFailed;
+        } else {
+            b << QStringLiteral("-- (无将要执行的目标库 DDL：该对象不能转换或未能生成目标 SQL)");
+        }
+
+        blocks.append(b.join(QLatin1Char('\n')));
     }
 
-    for (auto it = errorByKey.cbegin(); it != errorByKey.cend(); ++it) {
-        if (exported.contains(it.key()))
-            continue;
-        const auto &err = it.value();
-        QString sql = err.failedSql.trimmed();
-        if (!sql.isEmpty() && !sql.endsWith(QLatin1Char(';')))
-            sql.append(QLatin1Char(';'));
-        blocks.append(QStringLiteral("-- Object: %1.%2\n-- Error: %3\n%4")
-                          .arg(err.schema, err.objectName, err.rawMessage.simplified(), sql));
-    }
-
-    return blocks.join(QStringLiteral("\n\n"));
+    return blocks.join(QStringLiteral("\n\n")) + QLatin1Char('\n');
 }
 
 QJsonArray buildAiRoutineConversionMessages(const AiConversionContext &ctx) {
@@ -6865,9 +7573,27 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
             // Sampled PK data verification
             if (boundedSample > 0 && exists && obj.hasPrimaryKey && !obj.primaryKeyColumns.isEmpty() &&
                 !obj.tablePlan.targetDefinition.columns.isEmpty()) {
+                constexpr int kMaxSampleDiffDetailsPerTable = 200;
+                constexpr int kMaxSampleDiffValueChars = 2048;
+                auto clipSampleVal = [](const QVariant &v) -> QString {
+                    if (!v.isValid() || v.isNull())
+                        return QStringLiteral("<NULL>");
+                    const QString raw = v.userType() == QMetaType::QByteArray
+                                            ? QStringLiteral("0x") + QString::fromLatin1(v.toByteArray().toHex())
+                                            : v.toString();
+                    if (raw.size() <= kMaxSampleDiffValueChars)
+                        return raw;
+                    return raw.left(kMaxSampleDiffValueChars) +
+                           QStringLiteral("...(已截断，原始长度 %1 字符)").arg(raw.size());
+                };
+
                 SampledDataDiff diff;
                 diff.schema = obj.schema;
                 diff.tableName = tgtName;
+                diff.sourceTableName = obj.name;
+                diff.targetSchema = !dstNode.schema.trimmed().isEmpty()
+                                        ? dstNode.schema
+                                        : effectiveSchemaName(target, plan.targetSchema);
 
                 const ResolvedTransferColumns resolvedCols = resolveTransferColumns(
                     obj, obj.tablePlan.targetDefinition, source.driver, target.driver, plan.caseSensitiveMatching);
@@ -6877,12 +7603,24 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                 const QStringList &dstPkCols = resolvedCols.dstPkQuoted;
                 const QVector<int> &pkPositions = resolvedCols.pkColIndices;
 
+                diff.columnTypes.reserve(srcCols.size());
+                for (int c = 0; c < srcCols.size(); ++c) {
+                    SampledColumnTypeInfo ct;
+                    ct.columnIndex = c;
+                    ct.sourceColumnName = resolvedCols.srcColNames.value(c);
+                    ct.sourceColumnType = resolvedCols.srcColTypes.value(c);
+                    ct.targetColumnName = resolvedCols.dstColNames.value(c);
+                    ct.targetColumnType = resolvedCols.dstColTypes.value(c);
+                    diff.columnTypes.push_back(std::move(ct));
+                }
+
                 if (!srcCols.isEmpty() && !srcPkCols.isEmpty()) {
                     QStringList whereParts;
                     if (!obj.whereFilter.trimmed().isEmpty())
                         whereParts.append(QStringLiteral("(") + obj.whereFilter.trimmed() + QStringLiteral(")"));
                     const QString sampleSql = buildFilteredPagedSelectSql(
                         scopedSrc, srcNode, srcCols, srcPkCols, whereParts, 0, boundedSample);
+                    diff.sourceSampleSql = sampleSql;
                     try {
                         const QueryResult srcSample = srcDb.execute(
                             sampleSql, {boundedSample + 1, 8 * 1024 * 1024, 1048576}, cancel);
@@ -6891,21 +7629,46 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                                 if (cancel && cancel->load())
                                     break;
                                 ++diff.sampledRows;
-                                QStringList conds;
+                                QStringList srcConds;
+                                QStringList dstConds;
                                 for (int i = 0; i < pkPositions.size(); ++i) {
                                     const QVariant pkVal = sRow.value(pkPositions[i]);
-                                    conds.append(QStringLiteral("%1 = %2")
-                                                     .arg(dstPkCols[i], formatSqlLiteralValue(pkVal, target.driver)));
+                                    srcConds.append(QStringLiteral("%1 = %2")
+                                                        .arg(srcPkCols[i], formatSqlLiteralValue(pkVal, source.driver)));
+                                    dstConds.append(QStringLiteral("%1 = %2")
+                                                        .arg(dstPkCols[i], formatSqlLiteralValue(pkVal, target.driver)));
                                 }
+                                const QString pkSummary = dstConds.join(QStringLiteral(", "));
+                                const QString sourceLookupSql = QStringLiteral("SELECT %1 FROM %2 WHERE %3")
+                                                                    .arg(srcCols.join(QStringLiteral(", ")),
+                                                                         tableQualifiedName(scopedSrc, srcNode),
+                                                                         srcConds.join(QStringLiteral(" AND ")));
                                 const QString lookupSql = QStringLiteral("SELECT %1 FROM %2 WHERE %3")
                                                               .arg(dstCols.join(QStringLiteral(", ")),
                                                                    tableQualifiedName(scopedDst, dstNode),
-                                                                   conds.join(QStringLiteral(" AND ")));
+                                                                   dstConds.join(QStringLiteral(" AND ")));
                                 const QueryResult dstRowRes = dstDb->execute(lookupSql, {2, 1024 * 1024, 1048576}, cancel);
                                 if (!dstRowRes.error.isEmpty() || dstRowRes.rows.isEmpty()) {
                                     ++diff.mismatchedRows;
-                                    if (diff.mismatchExamples.size() < 5)
-                                        diff.mismatchExamples.append(QStringLiteral("目标缺失主键行：%1").arg(conds.join(QStringLiteral(", "))));
+                                    const QString reason = !dstRowRes.error.isEmpty()
+                                                               ? QStringLiteral("target_query_error")
+                                                               : QStringLiteral("missing_in_target");
+                                    if (diff.details.size() < kMaxSampleDiffDetailsPerTable) {
+                                        SampledDiffDetail detail;
+                                        detail.pkCondition = pkSummary;
+                                        detail.columnIndex = -1;
+                                        detail.reason = reason;
+                                        detail.targetValue = dstRowRes.error.trimmed().left(kMaxSampleDiffValueChars);
+                                        detail.sourceLookupSql = sourceLookupSql;
+                                        detail.targetLookupSql = lookupSql;
+                                        diff.details.push_back(std::move(detail));
+                                    }
+                                    if (diff.mismatchExamples.size() < 5) {
+                                        diff.mismatchExamples.append(
+                                            !dstRowRes.error.isEmpty()
+                                                ? QStringLiteral("目标查询失败(%1)：%2").arg(pkSummary, dstRowRes.error.left(80))
+                                                : QStringLiteral("目标缺失主键行：%1").arg(pkSummary));
+                                    }
                                     continue;
                                 }
                                 const auto &dRow = dstRowRes.rows.front();
@@ -6913,15 +7676,38 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                                 for (int c = 0; c < srcCols.size(); ++c) {
                                     if (!compareNormalizedVariants(sRow.value(c), dRow.value(c))) {
                                         rowMatch = false;
-                                        if (diff.mismatchExamples.size() < 5) {
-                                            diff.mismatchExamples.append(
-                                                QStringLiteral("行(%1) 字段#%2 不一致：源=%3, 目标=%4")
-                                                    .arg(conds.join(QStringLiteral(", ")))
-                                                    .arg(c)
-                                                    .arg(sRow.value(c).toString().left(64),
-                                                         dRow.value(c).toString().left(64)));
+                                        const QString srcColName = resolvedCols.srcColNames.value(c);
+                                        const QString srcColType = resolvedCols.srcColTypes.value(c);
+                                        const QString dstColName = resolvedCols.dstColNames.value(c);
+                                        const QString dstColType = resolvedCols.dstColTypes.value(c);
+                                        const QString srcValStr = clipSampleVal(sRow.value(c));
+                                        const QString dstValStr = clipSampleVal(dRow.value(c));
+                                        if (diff.details.size() < kMaxSampleDiffDetailsPerTable) {
+                                            SampledDiffDetail detail;
+                                            detail.pkCondition = pkSummary;
+                                            detail.columnIndex = c;
+                                            detail.sourceColumnName = srcColName;
+                                            detail.sourceColumnType = srcColType;
+                                            detail.targetColumnName = dstColName;
+                                            detail.targetColumnType = dstColType;
+                                            detail.sourceValue = srcValStr;
+                                            detail.targetValue = dstValStr;
+                                            detail.reason = QStringLiteral("value_mismatch");
+                                            detail.sourceLookupSql = sourceLookupSql;
+                                            detail.targetLookupSql = lookupSql;
+                                            diff.details.push_back(std::move(detail));
                                         }
-                                        break;
+                                        if (diff.mismatchExamples.size() < 5) {
+                                            const QString colDesc = !srcColName.isEmpty()
+                                                                        ? QStringLiteral("%1(%2 -> %3)")
+                                                                              .arg(srcColName,
+                                                                                   srcColType.isEmpty() ? QStringLiteral("未知") : srcColType,
+                                                                                   dstColType.isEmpty() ? QStringLiteral("未知") : dstColType)
+                                                                        : QStringLiteral("#%1").arg(c);
+                                            diff.mismatchExamples.append(
+                                                QStringLiteral("行(%1) 字段 %2 不一致：源=%3, 目标=%4")
+                                                    .arg(pkSummary, colDesc, srcValStr.left(64), dstValStr.left(64)));
+                                        }
                                     }
                                 }
                                 if (!rowMatch)
@@ -7165,76 +7951,701 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
     return out;
 }
 
+QString exportSampledDataDiffReport(const MigrationTaskPlan &plan,
+                                    const QVector<SampledDataDiff> &diffs,
+                                    int filterDiffIndex,
+                                    const FailedObjectExportContext &context) {
+    if (diffs.isEmpty())
+        return {};
+
+    QVector<int> selectedIndices;
+    if (filterDiffIndex >= 0 && filterDiffIndex < diffs.size()) {
+        selectedIndices.push_back(filterDiffIndex);
+    } else {
+        for (int i = 0; i < diffs.size(); ++i) {
+            const auto &d = diffs[i];
+            if (d.mismatchedRows > 0 || !d.details.isEmpty() || !d.mismatchExamples.isEmpty())
+                selectedIndices.push_back(i);
+        }
+        if (selectedIndices.isEmpty()) {
+            for (int i = 0; i < diffs.size(); ++i)
+                selectedIndices.push_back(i);
+        }
+    }
+
+    const QString srcDesc = formatDbTypeAndVersion(context.sourceDriver, context.sourceVersion);
+    const QString dstDesc = formatDbTypeAndVersion(context.targetDriver, context.targetVersion);
+
+    QStringList sections;
+    {
+        QStringList header;
+        header << QStringLiteral("======================================================================");
+        header << QStringLiteral("Quesail 跨库迁移抽样数据比对差异诊断报告");
+        header << QStringLiteral("导出范围: %1（共 %2 张表）")
+                      .arg(filterDiffIndex >= 0 ? QStringLiteral("单表详情") : QStringLiteral("批量差异导出"))
+                      .arg(selectedIndices.size());
+        if (!plan.taskId.trimmed().isEmpty())
+            header << QStringLiteral("任务 ID: %1").arg(plan.taskId);
+        header << QStringLiteral("导出时间 (UTC): %1").arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        header << QStringLiteral("源库类型与版本: %1").arg(srcDesc);
+        header << QStringLiteral("目标库类型与版本: %1").arg(dstDesc);
+        header << QStringLiteral("======================================================================");
+        sections.append(header.join(QLatin1Char('\n')));
+    }
+
+    auto findFallbackColumnTypes = [&](const SampledDataDiff &d) -> QVector<SampledColumnTypeInfo> {
+        QVector<SampledColumnTypeInfo> cols;
+        for (const auto &obj : plan.objects) {
+            if (obj.kind != MigrationObjectKind::Table)
+                continue;
+            const bool schemaMatch = d.schema.isEmpty() || obj.schema.isEmpty() ||
+                                     obj.schema.compare(d.schema, Qt::CaseInsensitive) == 0;
+            if (!schemaMatch)
+                continue;
+            const bool nameMatch =
+                (!d.sourceTableName.isEmpty() && obj.name.compare(d.sourceTableName, Qt::CaseInsensitive) == 0) ||
+                obj.targetName.compare(d.tableName, Qt::CaseInsensitive) == 0 ||
+                obj.name.compare(d.tableName, Qt::CaseInsensitive) == 0;
+            if (!nameMatch)
+                continue;
+            const auto &maps = obj.tablePlan.columnMappings;
+            for (int i = 0; i < maps.size(); ++i) {
+                SampledColumnTypeInfo info;
+                info.columnIndex = i;
+                info.sourceColumnName = maps[i].columnName;
+                info.sourceColumnType = maps[i].sourceType;
+                info.targetColumnName = maps[i].effectiveTargetColumnName();
+                info.targetColumnType = maps[i].targetType;
+                cols.push_back(std::move(info));
+            }
+            if (!cols.isEmpty())
+                break;
+        }
+        return cols;
+    };
+
+    for (int pos = 0; pos < selectedIndices.size(); ++pos) {
+        const auto &d = diffs[selectedIndices[pos]];
+        const QString srcTbl = d.sourceTableName.trimmed().isEmpty() ? d.tableName : d.sourceTableName;
+        const QString dstSch = !d.targetSchema.trimmed().isEmpty()
+                                   ? d.targetSchema
+                                   : (plan.targetSchema.trimmed().isEmpty() ? d.schema : plan.targetSchema);
+        const QString fullSrc = d.schema.isEmpty() ? srcTbl : QStringLiteral("%1.%2").arg(d.schema, srcTbl);
+        const QString fullDst = dstSch.isEmpty() ? d.tableName : QStringLiteral("%1.%2").arg(dstSch, d.tableName);
+
+        QStringList b;
+        b << QStringLiteral("----------------------------------------------------------------------");
+        b << QStringLiteral("表 #%1: 源表 %2 -> 目标表 %3").arg(pos + 1).arg(fullSrc, fullDst);
+        b << QStringLiteral("抽样行数: %1 | 不一致行数: %2 | 差异明细条数: %3")
+                 .arg(d.sampledRows)
+                 .arg(d.mismatchedRows)
+                 .arg(d.details.size());
+
+        b << QString();
+        b << QStringLiteral("[源库抽样查询方式 (SQL)]");
+        b << (d.sourceSampleSql.trimmed().isEmpty() ? QStringLiteral("(未记录抽样 SQL)") : d.sourceSampleSql.trimmed());
+
+        const QVector<SampledColumnTypeInfo> cols = d.columnTypes.isEmpty() ? findFallbackColumnTypes(d) : d.columnTypes;
+        b << QString();
+        b << QStringLiteral("[两端字段类型对照]");
+        if (cols.isEmpty()) {
+            b << QStringLiteral("(未采集到字段类型映射)");
+        } else {
+            for (const auto &c : cols) {
+                b << QStringLiteral("  #%1  源字段: %2 (%3)  ->  目标字段: %4 (%5)")
+                         .arg(c.columnIndex)
+                         .arg(c.sourceColumnName.isEmpty() ? QStringLiteral("-") : c.sourceColumnName,
+                              c.sourceColumnType.isEmpty() ? QStringLiteral("未知") : c.sourceColumnType,
+                              c.targetColumnName.isEmpty() ? QStringLiteral("-") : c.targetColumnName,
+                              c.targetColumnType.isEmpty() ? QStringLiteral("未知") : c.targetColumnType);
+            }
+        }
+
+        b << QString();
+        b << QStringLiteral("[差异数据明细]");
+        if (!d.details.isEmpty()) {
+            for (int k = 0; k < d.details.size(); ++k) {
+                const auto &dt = d.details[k];
+                QString reasonLabel = QStringLiteral("字段值不一致");
+                if (dt.reason == QLatin1String("missing_in_target"))
+                    reasonLabel = QStringLiteral("目标库缺失对应主键行");
+                else if (dt.reason == QLatin1String("target_query_error"))
+                    reasonLabel = QStringLiteral("目标库查询失败");
+
+                b << QStringLiteral("  [差异 #%1] 类型: %2 | 主键条件: %3")
+                         .arg(k + 1)
+                         .arg(reasonLabel, dt.pkCondition);
+                if (dt.columnIndex >= 0) {
+                    b << QStringLiteral("    差异字段与类型: #%1 源 %2 [%3]  ->  目标 %4 [%5]")
+                             .arg(dt.columnIndex)
+                             .arg(dt.sourceColumnName.isEmpty() ? QStringLiteral("-") : dt.sourceColumnName,
+                                  dt.sourceColumnType.isEmpty() ? QStringLiteral("未知") : dt.sourceColumnType,
+                                  dt.targetColumnName.isEmpty() ? QStringLiteral("-") : dt.targetColumnName,
+                                  dt.targetColumnType.isEmpty() ? QStringLiteral("未知") : dt.targetColumnType);
+                    b << QStringLiteral("    源库值: %1").arg(dt.sourceValue);
+                    b << QStringLiteral("    目标库值: %1").arg(dt.targetValue);
+                } else if (!dt.targetValue.isEmpty()) {
+                    b << QStringLiteral("    目标库错误/返回: %1").arg(dt.targetValue);
+                }
+                if (!dt.sourceLookupSql.trimmed().isEmpty())
+                    b << QStringLiteral("    源库核对查询 SQL: %1").arg(dt.sourceLookupSql.trimmed());
+                if (!dt.targetLookupSql.trimmed().isEmpty())
+                    b << QStringLiteral("    目标库核对查询 SQL: %1").arg(dt.targetLookupSql.trimmed());
+            }
+        } else if (!d.mismatchExamples.isEmpty()) {
+            for (int k = 0; k < d.mismatchExamples.size(); ++k)
+                b << QStringLiteral("  [差异 #%1] %2").arg(k + 1).arg(d.mismatchExamples[k]);
+        } else {
+            b << QStringLiteral("  完全一致，未发现差异数据。");
+        }
+
+        sections.append(b.join(QLatin1Char('\n')));
+    }
+
+    return sections.join(QStringLiteral("\n\n")) + QLatin1Char('\n');
+}
+
+MigrationReportAnalysis analyzeMigrationReport(const MigrationTaskReport &report) {
+    MigrationReportAnalysis out;
+    out.totalItems = report.objects.size();
+    out.migratedRows = report.totalMigratedRows;
+    out.failedRows = report.totalFailedRows;
+    out.totalElapsedMs = qMax<qint64>(0, report.elapsedMs);
+    out.sourceTotalBytes = qMax<qint64>(0, report.sourceTotalBytes);
+    out.targetTotalBytes = qMax<qint64>(0, report.targetTotalBytes);
+    if (out.sourceTotalBytes > 0 && out.targetTotalBytes > 0)
+        out.storageRatio = static_cast<double>(out.targetTotalBytes) / static_cast<double>(out.sourceTotalBytes);
+
+    QHash<int, MigrationObjectKindStat> kindMap;
+    qint64 fallbackIndexMs = 0;
+    qint64 fallbackConstraintMs = 0;
+    qint64 fallbackFkMs = 0;
+    qint64 fallbackSchemaMs = 0;
+    qint64 fallbackDataMs = 0;
+
+    for (const auto &obj : report.objects) {
+        const bool isData = (obj.kind == MigrationObjectKind::TableData);
+        if (isData) {
+            ++out.dataTableCount;
+            fallbackDataMs += qMax<qint64>(0, obj.elapsedMs);
+        } else {
+            ++out.schemaObjectCount;
+            if (obj.schemaApplied || obj.status == QLatin1String("success") ||
+                obj.status == QLatin1String("warning") || obj.status == QLatin1String("resolved")) {
+                ++out.createdObjectCount;
+            }
+            if (obj.kind == MigrationObjectKind::Index)
+                fallbackIndexMs += qMax<qint64>(0, obj.elapsedMs);
+            else if (obj.kind == MigrationObjectKind::Constraint)
+                fallbackConstraintMs += qMax<qint64>(0, obj.elapsedMs);
+            else if (obj.kind == MigrationObjectKind::ForeignKey)
+                fallbackFkMs += qMax<qint64>(0, obj.elapsedMs);
+            else
+                fallbackSchemaMs += qMax<qint64>(0, obj.elapsedMs);
+        }
+
+        auto &ks = kindMap[static_cast<int>(obj.kind)];
+        ks.kind = obj.kind;
+        ++ks.total;
+        ks.totalElapsedMs += qMax<qint64>(0, obj.elapsedMs);
+
+        if (obj.status == QLatin1String("success")) {
+            ++out.successCount;
+            ++ks.success;
+        } else if (obj.status == QLatin1String("warning")) {
+            ++out.warningCount;
+            ++ks.warning;
+        } else if (obj.status == QLatin1String("failed")) {
+            ++out.failedCount;
+            ++ks.failed;
+        } else if (obj.status == QLatin1String("skipped")) {
+            ++out.skippedCount;
+            ++ks.skipped;
+        } else if (obj.status == QLatin1String("resolved")) {
+            ++out.resolvedCount;
+            ++ks.resolved;
+        }
+    }
+
+    for (const auto &err : report.errors) {
+        if (!err.resolvedManually)
+            ++out.unresolvedErrorCount;
+    }
+
+    const int attemptedObjects = qMax(0, out.totalItems - out.skippedCount);
+    const int effectiveGood = out.successCount + out.warningCount + out.resolvedCount;
+    if (attemptedObjects > 0)
+        out.objectSuccessRatePercent = qBound(0.0, (100.0 * static_cast<double>(effectiveGood)) / attemptedObjects, 100.0);
+    else
+        out.objectSuccessRatePercent = (out.unresolvedErrorCount == 0 && !report.cancelled) ? 100.0 : 0.0;
+
+    out.schemaElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S4"))
+                              ? report.stepElapsedMs.value(QStringLiteral("S4"))
+                              : fallbackSchemaMs;
+    out.dataElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S5"))
+                            ? report.stepElapsedMs.value(QStringLiteral("S5"))
+                            : fallbackDataMs;
+    out.indexElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S6_INDEX"))
+                             ? report.stepElapsedMs.value(QStringLiteral("S6_INDEX"))
+                             : fallbackIndexMs;
+    out.constraintElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S6_CONSTRAINT"))
+                                  ? report.stepElapsedMs.value(QStringLiteral("S6_CONSTRAINT"))
+                                  : fallbackConstraintMs;
+    out.foreignKeyElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S6_FK"))
+                                  ? report.stepElapsedMs.value(QStringLiteral("S6_FK"))
+                                  : fallbackFkMs;
+    const qint64 subSum = out.indexElapsedMs + out.constraintElapsedMs + out.foreignKeyElapsedMs;
+    out.postConstraintsElapsedMs = report.stepElapsedMs.contains(QStringLiteral("S6"))
+                                       ? report.stepElapsedMs.value(QStringLiteral("S6"))
+                                       : subSum;
+    out.verifyElapsedMs = report.stepElapsedMs.value(QStringLiteral("S7"), 0);
+
+    const qint64 rateBasisMs = out.dataElapsedMs > 0 ? out.dataElapsedMs : out.totalElapsedMs;
+    if (out.migratedRows > 0 && rateBasisMs > 0)
+        out.throughputRowsPerSec = static_cast<double>(out.migratedRows) * 1000.0 / static_cast<double>(rateBasisMs);
+
+    const qint64 phaseSum = qMax<qint64>(
+        1, out.schemaElapsedMs + out.dataElapsedMs + out.indexElapsedMs + out.constraintElapsedMs +
+               out.foreignKeyElapsedMs + out.verifyElapsedMs);
+    const qint64 shareDenom = qMax(out.totalElapsedMs, phaseSum);
+    auto addPhase = [&](const QString &key, const QString &label, qint64 ms) {
+        MigrationPhaseTimingStat pt;
+        pt.key = key;
+        pt.label = label;
+        pt.elapsedMs = qMax<qint64>(0, ms);
+        pt.sharePercent = shareDenom > 0 ? qBound(0.0, (100.0 * static_cast<double>(pt.elapsedMs)) / shareDenom, 100.0) : 0.0;
+        out.phaseTimings.push_back(std::move(pt));
+    };
+    addPhase(QStringLiteral("S4"), QStringLiteral("对象结构创建 (S4)"), out.schemaElapsedMs);
+    addPhase(QStringLiteral("S5"), QStringLiteral("表数据迁移 (S5)"), out.dataElapsedMs);
+    addPhase(QStringLiteral("S6_INDEX"), QStringLiteral("加索引耗时 (S6)"), out.indexElapsedMs);
+    addPhase(QStringLiteral("S6_CONSTRAINT"), QStringLiteral("加约束耗时 (S6)"), out.constraintElapsedMs);
+    addPhase(QStringLiteral("S6_FK"), QStringLiteral("加外键耗时 (S6)"), out.foreignKeyElapsedMs);
+    addPhase(QStringLiteral("S7"), QStringLiteral("迁移后校验 (S7)"), out.verifyElapsedMs);
+
+    for (const auto kindVal : {MigrationObjectKind::Sequence, MigrationObjectKind::Type,
+                               MigrationObjectKind::Table, MigrationObjectKind::TableData,
+                               MigrationObjectKind::Index, MigrationObjectKind::Constraint,
+                               MigrationObjectKind::ForeignKey, MigrationObjectKind::View,
+                               MigrationObjectKind::MaterializedView, MigrationObjectKind::Function,
+                               MigrationObjectKind::Procedure, MigrationObjectKind::Package,
+                               MigrationObjectKind::Trigger, MigrationObjectKind::DbLink}) {
+        const auto it = kindMap.constFind(static_cast<int>(kindVal));
+        if (it != kindMap.cend() && it->total > 0)
+            out.kindStats.push_back(*it);
+    }
+
+    out.slowestObjects = report.objects;
+    std::stable_sort(out.slowestObjects.begin(), out.slowestObjects.end(),
+                     [](const MigrationObjectResult &a, const MigrationObjectResult &b) {
+                         return a.elapsedMs > b.elapsedMs;
+                     });
+    if (out.slowestObjects.size() > 15)
+        out.slowestObjects.resize(15);
+
+    // Build potential issues and risk analysis
+    if (report.cancelled) {
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("任务状态"),
+                              QStringLiteral("迁移任务被手动中止或取消"),
+                              QStringLiteral("任务在完成全部步骤前被取消，部分后续对象可能未创建或数据未写完。"),
+                              QStringLiteral("检查未完成对象清单，必要时清理目标库后重新启动任务。")});
+    } else if (report.paused) {
+        out.issues.push_back({QStringLiteral("medium"), QStringLiteral("任务状态"),
+                              QStringLiteral("迁移任务处于暂停状态"),
+                              QStringLiteral("当前任务已保存断点，仍有对象或表数据尚未继续执行。"),
+                              QStringLiteral("可通过「恢复迁移 / 恢复断点」从中断位置继续完成剩余对象。")});
+    }
+
+    if (out.unresolvedErrorCount > 0) {
+        QStringList catParts;
+        for (auto it = report.errorCategoryCounts.cbegin(); it != report.errorCategoryCounts.cend(); ++it) {
+            if (it.value() > 0)
+                catParts.append(QStringLiteral("%1 %2 项").arg(migrationErrorCategoryLabel(it.key())).arg(it.value()));
+        }
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("执行错误"),
+                              QStringLiteral("存在 %1 项未处理失败错误").arg(out.unresolvedErrorCount),
+                              catParts.isEmpty()
+                                  ? QStringLiteral("部分结构 DDL 或数据写入在目标端执行失败。")
+                                  : QStringLiteral("错误分类分布：%1。").arg(catParts.join(QStringLiteral("、"))),
+                              QStringLiteral("在「待处理错误队列」查看完整错误 SQL 与建议操作，在线改写后单对象或批量重试。")});
+    }
+
+    if (out.failedRows > 0) {
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("数据写入"),
+                              QStringLiteral("累计有 %1 行数据写入失败").arg(out.failedRows),
+                              QStringLiteral("表数据批次写入过程中遇到约束冲突、类型溢出或自增列插入限制。"),
+                              QStringLiteral("核对失败表的字段长度/类型映射及数据冲突策略，修正后使用单表重迁或批量重试。")});
+    }
+
+    int rowDiffTables = 0;
+    QStringList rowDiffNames;
+    for (const auto &rc : report.verification.rowCounts) {
+        if (!rc.matched) {
+            ++rowDiffTables;
+            if (rowDiffNames.size() < 4)
+                rowDiffNames.append(QStringLiteral("%1(%2->%3)").arg(rc.tableName).arg(rc.sourceRows).arg(rc.targetRows));
+        }
+    }
+    if (rowDiffTables > 0) {
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("行数校验"),
+                              QStringLiteral("%1 张表源端与目标端行数不一致").arg(rowDiffTables),
+                              QStringLiteral("差异示例：%1").arg(rowDiffNames.join(QStringLiteral("、"))),
+                              QStringLiteral("查看对应表的数据过滤条件（WHERE）或错误记录，核对缺失数据后进行单表重迁。")});
+    }
+
+    int sampleDiffTables = 0;
+    QStringList sampleDiffNames;
+    for (const auto &sd : report.verification.sampledDiffs) {
+        if (sd.mismatchedRows > 0) {
+            ++sampleDiffTables;
+            if (sampleDiffNames.size() < 4)
+                sampleDiffNames.append(QStringLiteral("%1(差异 %2/%3 行)").arg(sd.tableName).arg(sd.mismatchedRows).arg(sd.sampledRows));
+        }
+    }
+    if (sampleDiffTables > 0) {
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("抽样数据比对"),
+                              QStringLiteral("%1 张表抽样比对存在数据值差异").arg(sampleDiffTables),
+                              QStringLiteral("存在差异的表：%1").arg(sampleDiffNames.join(QStringLiteral("、"))),
+                              QStringLiteral("在「迁移后数据校验 → 抽样数据比对」查看两端字段类型与核对查询 SQL 并排查精度/字符集问题。")});
+    }
+
+    int invalidRoutines = 0;
+    for (const auto &rc : report.verification.routineChecks) {
+        if (!rc.valid)
+            ++invalidRoutines;
+    }
+    if (invalidRoutines > 0) {
+        out.issues.push_back({QStringLiteral("medium"), QStringLiteral("例程与视图编译"),
+                              QStringLiteral("%1 个视图/函数/存储过程编译无效").arg(invalidRoutines),
+                              QStringLiteral("目标库系统视图检测显示部分例程或视图处于 INVALID 或不可查询状态。"),
+                              QStringLiteral("确认依赖对象已就绪，或利用「AI 修复建议」改写目标方言语法后重新编译。")});
+    }
+
+    int missingFks = 0;
+    for (const auto &fk : report.verification.foreignKeyChecks) {
+        if (!fk.existsInTarget)
+            ++missingFks;
+    }
+    if (missingFks > 0) {
+        out.issues.push_back({QStringLiteral("high"), QStringLiteral("外键完整性"),
+                              QStringLiteral("目标库缺失 %1 个外键约束").arg(missingFks),
+                              QStringLiteral("S6 外键补全阶段可能因脏数据违背参照完整性或引用表缺失而未能创建外键。"),
+                              QStringLiteral("清理或补齐父子表关联数据，或在全部对象页查看外键失败 SQL 并补执行。")});
+    }
+
+    if (out.warningCount > 0) {
+        out.issues.push_back({QStringLiteral("medium"), QStringLiteral("结构告警"),
+                              QStringLiteral("%1 个对象存在方言转换或兼容性告警").arg(out.warningCount),
+                              QStringLiteral("部分数据类型、默认值表达式或触发器定义在跨库转换时采用了近似映射。"),
+                              QStringLiteral("逐一复核「警告」状态对象的目标 DDL 与业务语义，确认无误后可点击确认告警已处理。")});
+    }
+
+    int preCheckWarns = 0;
+    int preCheckBlockers = 0;
+    for (const auto &pc : report.preChecks) {
+        if (pc.severity == PreCheckSeverity::Blocker && !pc.userOverridden)
+            ++preCheckBlockers;
+        else if (pc.severity == PreCheckSeverity::Warning)
+            ++preCheckWarns;
+    }
+    if (preCheckBlockers > 0 || preCheckWarns > 0) {
+        out.issues.push_back({preCheckBlockers > 0 ? QStringLiteral("medium") : QStringLiteral("info"),
+                              QStringLiteral("迁移前预检查"),
+                              QStringLiteral("预检查记录到 %1 项阻塞 / %2 项警告").arg(preCheckBlockers).arg(preCheckWarns),
+                              QStringLiteral("字符集兼容性、无主键表或外键循环引用等因素可能影响迁移精度或断点续迁。"),
+                              QStringLiteral("重点复查预检查警告清单，必要时在生产切流前修正目标库初始化参数。")});
+    }
+
+    // Performance bottleneck observation
+    if (out.totalElapsedMs >= 100) {
+        MigrationPhaseTimingStat dominant;
+        for (const auto &pt : out.phaseTimings) {
+            if (pt.elapsedMs > dominant.elapsedMs)
+                dominant = pt;
+        }
+        if (dominant.sharePercent >= 55.0) {
+            QString hint = QStringLiteral("当前任务整体执行耗时主要集中在「%1」，占比 %2%（%3 ms）。")
+                               .arg(dominant.label)
+                               .arg(QString::number(dominant.sharePercent, 'f', 1))
+                               .arg(dominant.elapsedMs);
+            QString suggest = QStringLiteral("可结合后续耗时排行进一步优化大数据量表或复杂索引的迁移批次与并行策略。");
+            if (dominant.key == QLatin1String("S5"))
+                suggest = QStringLiteral("可适当提高并发线程数、增大单批提交行数或对大表启用分段切分以提升吞吐。");
+            else if (dominant.key == QLatin1String("S6_INDEX") || dominant.key == QLatin1String("S6_FK"))
+                suggest = QStringLiteral("大表在数据写入后集中建索引/外键已避免逐行检查开销；若仍较慢，建议提升目标库排序内存。");
+            out.issues.push_back({QStringLiteral("info"), QStringLiteral("性能瓶颈分析"),
+                                  QStringLiteral("耗时主要集中在 %1").arg(dominant.label), hint, suggest});
+        }
+    }
+
+    if (out.sourceTotalBytes > 0 && out.targetTotalBytes > 0 && out.storageRatio >= 1.5) {
+        out.issues.push_back({QStringLiteral("info"), QStringLiteral("空间占用分析"),
+                              QStringLiteral("目标库占用空间约为源库的 %1 倍").arg(QString::number(out.storageRatio, 'f', 2)),
+                              QStringLiteral("源库约 %1，迁移后目标占用 %2（包含字段扩容、字符集编码及索引开销）。")
+                                  .arg(formatMigrationBytes(out.sourceTotalBytes), formatMigrationBytes(out.targetTotalBytes)),
+                              QStringLiteral("如目标存储空间紧张，可复核 VARCHAR 倍率、LOB 存储页设置或清理冗余二级索引。")});
+    }
+
+    // Health score computation (0..100)
+    double score = 100.0;
+    if (report.cancelled)
+        score -= 35.0;
+    else if (report.paused)
+        score -= 15.0;
+    score -= (100.0 - out.objectSuccessRatePercent) * 0.45;
+    score -= qMin(25.0, out.unresolvedErrorCount * 5.0);
+    score -= qMin(15.0, (out.failedRows > 0 ? 5.0 : 0.0) + rowDiffTables * 4.0 + sampleDiffTables * 5.0);
+    score -= qMin(10.0, invalidRoutines * 3.0 + missingFks * 4.0);
+    score -= qMin(8.0, out.warningCount * 1.5);
+    out.healthScore = qBound(0, static_cast<int>(std::lround(score)), 100);
+
+    if (out.healthScore >= 90 && out.unresolvedErrorCount == 0 && !report.cancelled && !report.paused &&
+        rowDiffTables == 0 && sampleDiffTables == 0 && missingFks == 0) {
+        out.healthGrade = QStringLiteral("优秀");
+    } else if (out.healthScore >= 75) {
+        out.healthGrade = QStringLiteral("良好");
+    } else if (out.healthScore >= 50) {
+        out.healthGrade = QStringLiteral("存在风险");
+    } else {
+        out.healthGrade = QStringLiteral("需重点修复");
+    }
+
+    auto fmtMs = [](qint64 ms) -> QString {
+        if (ms < 1000)
+            return QStringLiteral("%1 ms").arg(ms);
+        if (ms < 60000)
+            return QStringLiteral("%1 s").arg(QString::number(static_cast<double>(ms) / 1000.0, 'f', 2));
+        const qint64 sec = ms / 1000;
+        return QStringLiteral("%1m %2s").arg(sec / 60).arg(sec % 60);
+    };
+
+    QString overallEval;
+    if (report.cancelled) {
+        overallEval = QStringLiteral("迁移过程在未全部完成前被取消，当前仅部分对象与数据到达目标库。");
+    } else if (report.paused) {
+        overallEval = QStringLiteral("迁移过程已按断点暂停，已完成部分已安全落盘并等待续迁。");
+    } else if (out.unresolvedErrorCount == 0 && rowDiffTables == 0 && sampleDiffTables == 0 && missingFks == 0) {
+        overallEval = out.warningCount > 0
+                          ? QStringLiteral("整体迁移流程顺利完成，核心结构与数据均已准确落地，仅存在少量跨库转换告警需复核。")
+                          : QStringLiteral("整体迁移流程运行顺畅，所有对象结构、表数据、索引外键及一致性校验均高质量通过。");
+    } else {
+        overallEval = QStringLiteral("迁移过程已完成主体传输，但检测到未解决错误或校验差异，建议按待处理清单逐项闭环修复后再切流。");
+    }
+
+    QString targetSpaceStr = out.targetTotalBytes > 0 ? formatMigrationBytes(out.targetTotalBytes) : QStringLiteral("未采集");
+    QString sourceSpaceStr = out.sourceTotalBytes > 0 ? formatMigrationBytes(out.sourceTotalBytes) : QStringLiteral("未采集");
+    out.executiveSummary = QStringLiteral(
+        "综合评估【%1 · %2分】：%3 共处理 %4 条迁移项（结构对象 %5 个，其中已成功创建 %6 个；数据表 %7 张），"
+        "成功 %8 / 告警 %9 / 失败 %10 / 跳过 %11，累计迁移数据 %12 行（均速 %13 行/秒）。"
+        "总耗时 %14（对象结构 %15、数据迁移 %16、加索引 %17、加约束 %18、加外键 %19、后置校验 %20）；"
+        "空间占用方面，源库约 %21，迁移后目标库实际占用 %22。")
+        .arg(out.healthGrade)
+        .arg(out.healthScore)
+        .arg(overallEval)
+        .arg(out.totalItems)
+        .arg(out.schemaObjectCount)
+        .arg(out.createdObjectCount)
+        .arg(out.dataTableCount)
+        .arg(out.successCount + out.resolvedCount)
+        .arg(out.warningCount)
+        .arg(out.failedCount)
+        .arg(out.skippedCount)
+        .arg(out.migratedRows)
+        .arg(out.throughputRowsPerSec > 0.0 ? QString::number(out.throughputRowsPerSec, 'f', 1) : QStringLiteral("0"))
+        .arg(fmtMs(out.totalElapsedMs),
+             fmtMs(out.schemaElapsedMs),
+             fmtMs(out.dataElapsedMs),
+             fmtMs(out.indexElapsedMs),
+             fmtMs(out.constraintElapsedMs),
+             fmtMs(out.foreignKeyElapsedMs),
+             fmtMs(out.verifyElapsedMs),
+             sourceSpaceStr,
+             targetSpaceStr);
+
+    return out;
+}
+
 QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     auto esc = [](const QString &s) { return s.toHtmlEscaped(); };
+    auto fmtMs = [](qint64 ms) -> QString {
+        if (ms < 1000)
+            return QStringLiteral("%1 ms").arg(ms);
+        if (ms < 60000)
+            return QStringLiteral("%1 s (%2 ms)").arg(QString::number(static_cast<double>(ms) / 1000.0, 'f', 2)).arg(ms);
+        const qint64 sec = ms / 1000;
+        return QStringLiteral("%1m %2s (%3 ms)").arg(sec / 60).arg(sec % 60).arg(ms);
+    };
+    auto htmlBar = [](double pct, const QString &color) -> QString {
+        const int w = qBound(0, static_cast<int>(std::lround(pct)), 100);
+        const QString fill = (w > 0)
+                                 ? QStringLiteral("<td width=\"%1%\" style=\"background:%2;height:10px;\"></td>").arg(w).arg(color)
+                                 : QString{};
+        const QString rest = (w < 100)
+                                 ? QStringLiteral("<td width=\"%1%\" style=\"background:#e5e7eb;height:10px;\"></td>").arg(100 - w)
+                                 : QString{};
+        return QStringLiteral("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:0;margin:0;\"><tr>%1%2</tr></table>")
+            .arg(fill, rest);
+    };
+
+    const MigrationReportAnalysis a = analyzeMigrationReport(report);
     const QString stateText = report.cancelled ? QStringLiteral("已取消")
                                                : (report.paused ? QStringLiteral("已暂停（可断点续传）")
-                                                                : (report.errors.isEmpty() ? QStringLiteral("全部成功") : QStringLiteral("完成（含失败项）")));
+                                                                : (a.unresolvedErrorCount == 0 ? QStringLiteral("全部完成") : QStringLiteral("完成（含失败项）")));
+    const QString gradeColor = (a.healthScore >= 90) ? QStringLiteral("#1a7f37")
+                                                     : ((a.healthScore >= 75) ? QStringLiteral("#0969da")
+                                                                              : ((a.healthScore >= 50) ? QStringLiteral("#9a6700")
+                                                                                                       : QStringLiteral("#cf222e")));
+    const QString srcVer = report.sourceVersion.trimmed().isEmpty() ? QString{} : QStringLiteral(" ") + report.sourceVersion.trimmed();
+    const QString dstVer = report.targetVersion.trimmed().isEmpty() ? QString{} : QStringLiteral(" ") + report.targetVersion.trimmed();
 
     QString html;
-    html.reserve(16384);
+    html.reserve(32768);
     html += QStringLiteral(
         "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
-        "<title>Quesail 异构数据库迁移报告</title>"
+        "<title>Quesail 异构数据库迁移分析报告</title>"
         "<style>"
-        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:28px;color:#1f2328;background:#fff;}"
-        "h1{font-size:20px;margin:0 0 8px 0;} h2{font-size:15px;margin:22px 0 8px 0;border-bottom:1px solid #d0d7de;padding-bottom:4px;}"
-        ".meta{color:#57606a;font-size:12px;margin-bottom:16px;}"
-        ".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;}"
-        ".card{border:1px solid #d0d7de;border-radius:6px;padding:10px 12px;background:#f6f8fa;}"
-        ".card .k{font-size:11px;color:#57606a;} .card .v{font-size:16px;font-weight:600;margin-top:4px;}"
-        "table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:14px;}"
-        "th,td{border:1px solid #d0d7de;padding:6px 8px;text-align:left;vertical-align:top;}"
-        "th{background:#f6f8fa;font-weight:600;}"
-        ".ok{color:#1a7f37;font-weight:600;} .warn{color:#9a6700;font-weight:600;} .err{color:#cf222e;font-weight:600;}"
-        "code{background:#f6f8fa;padding:1px 4px;border-radius:3px;font-family:ui-monospace,monospace;font-size:11px;}"
+        "body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;margin:24px;color:#1f2328;background:#ffffff;}"
+        "h1{font-size:20px;margin:0 0 6px 0;} h2{font-size:14px;margin:20px 0 8px 0;border-bottom:1px solid #d0d7de;padding-bottom:4px;color:#0f172a;}"
+        ".meta{color:#57606a;font-size:12px;margin-bottom:12px;line-height:1.6;}"
+        ".summary-box{border:1px solid #d0d7de;background:#f8fafc;padding:12px 14px;margin-bottom:14px;font-size:12px;line-height:1.65;}"
+        "table.data{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px;}"
+        "table.data th,table.data td{border:1px solid #d0d7de;padding:6px 8px;text-align:left;vertical-align:middle;}"
+        "table.data th{background:#f1f5f9;font-weight:600;color:#1e293b;}"
+        "table.kpi{width:100%;border-collapse:separate;border-spacing:6px;margin-bottom:12px;}"
+        "table.kpi td{border:1px solid #d0d7de;background:#f8fafc;padding:8px 10px;width:25%;vertical-align:top;}"
+        ".k{font-size:11px;color:#64748b;} .v{font-size:15px;font-weight:700;color:#0f172a;margin:3px 0;} .sub{font-size:11px;color:#475569;}"
+        ".ok{color:#1a7f37;font-weight:600;} .warn{color:#9a6700;font-weight:600;} .err{color:#cf222e;font-weight:600;} .info{color:#0969da;font-weight:600;}"
+        "code{background:#f1f5f9;padding:1px 4px;font-family:ui-monospace,monospace;font-size:11px;}"
         "</style></head><body>");
 
-    html += QStringLiteral("<h1>Quesail 数据库迁移报告</h1>");
-    html += QStringLiteral("<div class=\"meta\">任务 ID: <code>%1</code> · 源库: <b>%2</b> (%3) → 目标库: <b>%4</b> (%5) · 模式: %6<br>"
-                           "开始: %7 · 结束: %8 · 耗时: %9 ms · 状态: <b>%10</b></div>")
+    html += QStringLiteral("<h1>Quesail 跨库迁移详细分析报告</h1>");
+    html += QStringLiteral("<div class=\"meta\">任务 ID: <code>%1</code> · 源库: <b>%2</b> (%3%4) → 目标库: <b>%5</b> (%6%7)<br>"
+                           "模式与策略: %8 · 开始: %9 · 结束: %10 · 执行状态: <b>%11</b></div>")
                 .arg(esc(report.taskId),
                      esc(report.sourceName),
-                     esc(databaseKindName(report.sourceDriver)),
+                     esc(databaseKindName(report.sourceDriver)), esc(srcVer),
                      esc(report.targetName),
-                     esc(databaseKindName(report.targetDriver)),
+                     esc(databaseKindName(report.targetDriver)), esc(dstVer),
                      esc(report.modeSummary),
                      esc(report.startedAt),
                      esc(report.finishedAt),
-                     QString::number(report.elapsedMs),
                      esc(stateText));
 
-    html += QStringLiteral(
-                "<div class=\"grid\">"
-                "<div class=\"card\"><div class=\"k\">迁移对象数</div><div class=\"v\">%1</div></div>"
-                "<div class=\"card\"><div class=\"k\">累计写入行数</div><div class=\"v\">%2</div></div>"
-                "<div class=\"card\"><div class=\"k\">失败行数</div><div class=\"v\">%3</div></div>"
-                "<div class=\"card\"><div class=\"k\">错误记录数</div><div class=\"v\">%4</div></div>"
-                "</div>")
-                .arg(report.objects.size())
-                .arg(report.totalMigratedRows)
-                .arg(report.totalFailedRows)
-                .arg(report.errors.size());
+    // Executive Summary Box
+    html += QStringLiteral("<div class=\"summary-box\"><div style=\"font-size:14px;font-weight:700;color:%1;margin-bottom:4px;\">"
+                           "迁移健康度评分：%2 / 100（%3） · 对象成功率：%4%</div>%5</div>")
+                .arg(gradeColor)
+                .arg(a.healthScore)
+                .arg(esc(a.healthGrade),
+                     QString::number(a.objectSuccessRatePercent, 'f', 1),
+                     esc(a.executiveSummary));
 
-    if (!report.stepElapsedMs.isEmpty()) {
-        html += QStringLiteral("<h2>阶段耗时分布</h2><table><thead><tr><th>阶段</th><th>耗时 (ms)</th></tr></thead><tbody>");
-        auto stepLabel = [](const QString &step) -> QString {
-            if (step == QLatin1String("S4")) return QStringLiteral("S4 结构创建与触发器禁用");
-            if (step == QLatin1String("S5")) return QStringLiteral("S5 表数据迁移");
-            if (step == QLatin1String("S6")) return QStringLiteral("S6 索引、约束与外键重建");
-            if (step == QLatin1String("S7")) return QStringLiteral("S7 迁移后一致性校验");
-            return step;
-        };
-        for (auto it = report.stepElapsedMs.cbegin(); it != report.stepElapsedMs.cend(); ++it) {
-            html += QStringLiteral("<tr><td>%1</td><td>%2</td></tr>")
-                        .arg(esc(stepLabel(it.key())))
-                        .arg(it.value());
+    // KPI Cards Table (2 rows x 4 cols)
+    const QString srcSpaceText = a.sourceTotalBytes > 0 ? formatMigrationBytes(a.sourceTotalBytes) : QStringLiteral("未采集");
+    const QString tgtSpaceText = a.targetTotalBytes > 0 ? formatMigrationBytes(a.targetTotalBytes) : QStringLiteral("未采集");
+    const QString ratioSub = a.storageRatio > 0.0
+                                 ? QStringLiteral("源库 %1 · 倍率 %2x").arg(srcSpaceText, QString::number(a.storageRatio, 'f', 2))
+                                 : QStringLiteral("源库 %1").arg(srcSpaceText);
+
+    html += QStringLiteral(
+        "<table class=\"kpi\"><tr>"
+        "<td><div class=\"k\">迁移总条目 / 结构对象</div><div class=\"v\">%1 / %2</div><div class=\"sub\">已创建结构对象 %3 个 · 数据表 %4 张</div></td>"
+        "<td><div class=\"k\">迁移数据总量与速率</div><div class=\"v\">%5 行</div><div class=\"sub\">失败 %6 行 · 均速 %7 行/秒</div></td>"
+        "<td><div class=\"k\">对象结果分布</div><div class=\"v\"><span class=\"ok\">%8 成功</span> / <span class=\"err\">%9 失败</span></div><div class=\"sub\">告警 %10 · 跳过 %11 · 已修复 %12</div></td>"
+        "<td><div class=\"k\">迁移总耗时</div><div class=\"v\">%13</div><div class=\"sub\">S4 %14 · S5 %15</div></td>"
+        "</tr><tr>"
+        "<td><div class=\"k\">加索引耗时 (S6)</div><div class=\"v\">%16</div><div class=\"sub\">二级索引 / 唯一索引重建耗时</div></td>"
+        "<td><div class=\"k\">加约束与外键耗时 (S6)</div><div class=\"v\">%17</div><div class=\"sub\">加外键 %18 · 加约束 %19</div></td>"
+        "<td><div class=\"k\">后置校验耗时 (S7)</div><div class=\"v\">%20</div><div class=\"sub\">对象/行数/例程/抽样/外键校验</div></td>"
+        "<td><div class=\"k\">迁移后目标占用空间</div><div class=\"v\">%21</div><div class=\"sub\">%22</div></td>"
+        "</tr></table>")
+        .arg(a.totalItems).arg(a.schemaObjectCount).arg(a.createdObjectCount).arg(a.dataTableCount)
+        .arg(a.migratedRows).arg(a.failedRows)
+        .arg(a.throughputRowsPerSec > 0.0 ? QString::number(a.throughputRowsPerSec, 'f', 1) : QStringLiteral("0"))
+        .arg(a.successCount + a.resolvedCount).arg(a.failedCount)
+        .arg(a.warningCount).arg(a.skippedCount).arg(a.resolvedCount)
+        .arg(esc(fmtMs(a.totalElapsedMs)), esc(fmtMs(a.schemaElapsedMs)), esc(fmtMs(a.dataElapsedMs)),
+             esc(fmtMs(a.indexElapsedMs)), esc(fmtMs(a.postConstraintsElapsedMs)),
+             esc(fmtMs(a.foreignKeyElapsedMs)), esc(fmtMs(a.constraintElapsedMs)),
+             esc(fmtMs(a.verifyElapsedMs)), esc(tgtSpaceText), esc(ratioSub));
+
+    // Phase Timing Visual Chart Table
+    html += QStringLiteral("<h2>一、全流程耗时拆解与可视化分布</h2>"
+                           "<table class=\"data\"><thead><tr><th>执行阶段</th><th>耗时</th><th>占比</th><th width=\"36%\">时间占比图示</th></tr></thead><tbody>");
+    const QHash<QString, QString> phaseColors{
+        {QStringLiteral("S4"), QStringLiteral("#2563eb")},
+        {QStringLiteral("S5"), QStringLiteral("#16a34a")},
+        {QStringLiteral("S6_INDEX"), QStringLiteral("#9333ea")},
+        {QStringLiteral("S6_CONSTRAINT"), QStringLiteral("#0891b2")},
+        {QStringLiteral("S6_FK"), QStringLiteral("#ea580c")},
+        {QStringLiteral("S7"), QStringLiteral("#4f46e5")},
+    };
+    for (const auto &pt : a.phaseTimings) {
+        html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3%</td><td>%4</td></tr>")
+                    .arg(esc(pt.label),
+                         esc(fmtMs(pt.elapsedMs)),
+                         QString::number(pt.sharePercent, 'f', 1),
+                         htmlBar(pt.sharePercent, phaseColors.value(pt.key, QStringLiteral("#3b82f6"))));
+    }
+    html += QStringLiteral("</tbody></table>");
+
+    // Object Kind Breakdown
+    if (!a.kindStats.isEmpty()) {
+        html += QStringLiteral("<h2>二、各类对象迁移结果统计</h2>"
+                               "<table class=\"data\"><thead><tr><th>对象类型</th><th>总数</th><th>成功</th><th>告警</th><th>失败</th><th>跳过</th><th>已修复</th><th>累计耗时</th><th width=\"26%\">成功率图示</th></tr></thead><tbody>");
+        for (const auto &ks : a.kindStats) {
+            const int denom = qMax(1, ks.total - ks.skipped);
+            const double rate = qBound(0.0, 100.0 * static_cast<double>(ks.success + ks.warning + ks.resolved) / denom, 100.0);
+            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"ok\">%3</td><td class=\"warn\">%4</td><td class=\"err\">%5</td><td>%6</td><td>%7</td><td>%8</td><td>%9</td></tr>")
+                        .arg(esc(migrationObjectKindLabel(ks.kind)))
+                        .arg(ks.total).arg(ks.success).arg(ks.warning).arg(ks.failed).arg(ks.skipped).arg(ks.resolved)
+                        .arg(esc(fmtMs(ks.totalElapsedMs)))
+                        .arg(htmlBar(rate, ks.failed > 0 ? QStringLiteral("#f59e0b") : QStringLiteral("#16a34a")));
+        }
+        html += QStringLiteral("</tbody></table>");
+    }
+
+    // Potential Issues & Risk Analysis
+    html += QStringLiteral("<h2>三、迁移过程诊断与潜在问题分析</h2>");
+    if (a.issues.isEmpty()) {
+        html += QStringLiteral("<div class=\"summary-box\" style=\"border-color:#bbf7d0;background:#f0fdf4;color:#166534;\">"
+                               "本次迁移未检测到阻断性异常、数据一致性差异或外键/例程失效问题，可按正常上线流程安排后续切流。</div>");
+    } else {
+        html += QStringLiteral("<table class=\"data\"><thead><tr><th>级别</th><th>问题分类</th><th>问题描述</th><th>详细分析</th><th>改进建议</th></tr></thead><tbody>");
+        for (const auto &iss : a.issues) {
+            const QString cls = (iss.severity == QLatin1String("high")) ? QStringLiteral("err")
+                                                                        : ((iss.severity == QLatin1String("medium")) ? QStringLiteral("warn") : QStringLiteral("info"));
+            const QString sevLabel = (iss.severity == QLatin1String("high")) ? QStringLiteral("高风险")
+                                                                             : ((iss.severity == QLatin1String("medium")) ? QStringLiteral("警告") : QStringLiteral("分析建议"));
+            html += QStringLiteral("<tr><td class=\"%1\">%2</td><td>%3</td><td><b>%4</b></td><td>%5</td><td>%6</td></tr>")
+                        .arg(cls, esc(sevLabel), esc(iss.category), esc(iss.title), esc(iss.detail), esc(iss.suggestion));
+        }
+        html += QStringLiteral("</tbody></table>");
+    }
+
+    // Slowest Objects Top 15
+    if (!a.slowestObjects.isEmpty()) {
+        const qint64 maxObjMs = qMax<qint64>(1, a.slowestObjects.first().elapsedMs);
+        html += QStringLiteral("<h2>四、最慢对象耗时排行（Top %1）</h2>"
+                               "<table class=\"data\"><thead><tr><th>#</th><th>对象</th><th>类型</th><th>状态</th><th>写入行数</th><th>耗时</th><th width=\"26%\">相对耗时图示</th></tr></thead><tbody>")
+                    .arg(a.slowestObjects.size());
+        for (int i = 0; i < a.slowestObjects.size(); ++i) {
+            const auto &obj = a.slowestObjects[i];
+            const double relPct = (100.0 * static_cast<double>(qMax<qint64>(0, obj.elapsedMs))) / static_cast<double>(maxObjMs);
+            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
+                        .arg(i + 1)
+                        .arg(esc(obj.schema.isEmpty() ? obj.objectName : obj.schema + QLatin1Char('.') + obj.objectName),
+                             esc(migrationObjectKindLabel(obj.kind)),
+                             esc(obj.status))
+                        .arg(obj.migratedRows)
+                        .arg(esc(fmtMs(obj.elapsedMs)),
+                             htmlBar(relPct, QStringLiteral("#2563eb")));
         }
         html += QStringLiteral("</tbody></table>");
     }
 
     if (!report.errorCategoryCounts.isEmpty()) {
-        html += QStringLiteral("<h2>错误分类统计</h2><table><thead><tr><th>错误类别</th><th>次数</th></tr></thead><tbody>");
+        html += QStringLiteral("<h2>五、错误分类统计</h2><table class=\"data\"><thead><tr><th>错误类别</th><th>次数</th></tr></thead><tbody>");
         for (auto it = report.errorCategoryCounts.cbegin(); it != report.errorCategoryCounts.cend(); ++it) {
             html += QStringLiteral("<tr><td>%1</td><td class=\"err\">%2</td></tr>")
                         .arg(esc(migrationErrorCategoryLabel(it.key())))
@@ -7244,10 +8655,11 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     }
 
     if (!report.objects.isEmpty()) {
-        html += QStringLiteral("<h2>对象迁移明细</h2><table><thead><tr>"
+        const qint64 objTimeDenom = qMax<qint64>(1, a.totalElapsedMs);
+        html += QStringLiteral("<h2>六、逐对象迁移与耗时明细（共 %1 项）</h2><table class=\"data\"><thead><tr>"
                                "<th>执行阶段</th><th>对象</th><th>类型</th><th>源 → 目标</th><th>状态</th>"
-                               "<th>源行数</th><th>写入行数</th><th>目标行数</th><th>耗时(ms)</th><th>备注</th>"
-                               "</tr></thead><tbody>");
+                               "<th>源行数</th><th>写入行数</th><th>目标行数</th><th>耗时 (ms)</th><th>耗时占比</th><th>备注</th>"
+                               "</tr></thead><tbody>").arg(report.objects.size());
         for (const auto &obj : report.objects) {
             const MigrationStage st = obj.stageOrder > 0
                                           ? static_cast<MigrationStage>(qBound(1, obj.stageOrder, 7))
@@ -7258,10 +8670,11 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
                                                obj.status == QLatin1String("pending") || obj.status == QLatin1String("cancelled")
                                            ? QStringLiteral("warn")
                                            : QStringLiteral("ok"));
+            const double share = qBound(0.0, (100.0 * static_cast<double>(qMax<qint64>(0, obj.elapsedMs))) / objTimeDenom, 100.0);
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4 → %5</td><td class=\"%6\">%7</td>"
-                                   "<td>%8</td><td>%9</td><td>%10</td><td>%11</td><td>%12</td></tr>")
+                                   "<td>%8</td><td>%9</td><td>%10</td><td>%11</td><td>%12%</td><td>%13</td></tr>")
                         .arg(esc(migrationStageShortLabel(st)),
-                             esc(obj.schema + QLatin1Char('.') + obj.objectName),
+                             esc(obj.schema.isEmpty() ? obj.objectName : obj.schema + QLatin1Char('.') + obj.objectName),
                              esc(migrationObjectKindLabel(obj.kind)),
                              esc(obj.objectName),
                              esc(obj.targetName.isEmpty() ? obj.objectName : obj.targetName),
@@ -7271,16 +8684,18 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
                              QString::number(obj.migratedRows),
                              QString::number(obj.targetRows),
                              QString::number(obj.elapsedMs),
+                             QString::number(share, 'f', 1),
                              esc(obj.errorSummary));
         }
         html += QStringLiteral("</tbody></table>");
     }
 
     if (!report.verification.objectCounts.isEmpty() || !report.verification.rowCounts.isEmpty() ||
+        !report.verification.routineChecks.isEmpty() || !report.verification.sampledDiffs.isEmpty() ||
         !report.verification.foreignKeyChecks.isEmpty()) {
-        html += QStringLiteral("<h2>迁移后一致性校验</h2>");
+        html += QStringLiteral("<h2>七、迁移后一致性校验</h2>");
         if (!report.verification.objectCounts.isEmpty()) {
-            html += QStringLiteral("<table><thead><tr><th>对象类型</th><th>源数量</th><th>目标存在数量</th></tr></thead><tbody>");
+            html += QStringLiteral("<table class=\"data\"><thead><tr><th>对象类型</th><th>源数量</th><th>目标存在数量</th></tr></thead><tbody>");
             for (const auto &oc : report.verification.objectCounts) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td></tr>")
                             .arg(esc(migrationObjectKindLabel(oc.kind)))
@@ -7289,8 +8704,20 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             }
             html += QStringLiteral("</tbody></table>");
         }
+        if (!report.verification.rowCounts.isEmpty()) {
+            html += QStringLiteral("<table class=\"data\"><thead><tr><th>表名</th><th>源表行数</th><th>目标表行数</th><th>校验结果</th></tr></thead><tbody>");
+            for (const auto &rc : report.verification.rowCounts) {
+                html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td class=\"%4\">%5</td></tr>")
+                            .arg(esc(rc.schema.isEmpty() ? rc.tableName : rc.schema + QLatin1Char('.') + rc.tableName))
+                            .arg(rc.sourceRows)
+                            .arg(rc.targetRows)
+                            .arg(rc.matched ? QStringLiteral("ok") : QStringLiteral("err"))
+                            .arg(rc.matched ? QStringLiteral("一致") : QStringLiteral("不一致"));
+            }
+            html += QStringLiteral("</tbody></table>");
+        }
         if (!report.verification.routineChecks.isEmpty()) {
-            html += QStringLiteral("<table><thead><tr><th>例程/视图</th><th>类型</th><th>编译/状态</th></tr></thead><tbody>");
+            html += QStringLiteral("<table class=\"data\"><thead><tr><th>例程/视图</th><th>类型</th><th>编译/状态</th></tr></thead><tbody>");
             for (const auto &rc : report.verification.routineChecks) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"%3\">%4</td></tr>")
                             .arg(esc(rc.schema + QLatin1Char('.') + rc.objectName),
@@ -7301,7 +8728,7 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.sampledDiffs.isEmpty()) {
-            html += QStringLiteral("<table><thead><tr><th>抽样表</th><th>抽样行数</th><th>差异行数</th><th>示例</th></tr></thead><tbody>");
+            html += QStringLiteral("<table class=\"data\"><thead><tr><th>抽样表</th><th>抽样行数</th><th>差异行数</th><th>示例</th></tr></thead><tbody>");
             for (const auto &sd : report.verification.sampledDiffs) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"%3\">%4</td><td>%5</td></tr>")
                             .arg(esc(sd.schema + QLatin1Char('.') + sd.tableName))
@@ -7313,7 +8740,7 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.foreignKeyChecks.isEmpty()) {
-            html += QStringLiteral("<table><thead><tr><th>表</th><th>外键约束</th><th>引用表</th><th>目标存在</th><th>详情</th></tr></thead><tbody>");
+            html += QStringLiteral("<table class=\"data\"><thead><tr><th>表</th><th>外键约束</th><th>引用表</th><th>目标存在</th><th>详情</th></tr></thead><tbody>");
             for (const auto &fk : report.verification.foreignKeyChecks) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td class=\"%4\">%5</td><td>%6</td></tr>")
                             .arg(esc(fk.schema + QLatin1Char('.') + fk.tableName),
@@ -7328,7 +8755,7 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     }
 
     if (!report.errors.isEmpty()) {
-        html += QStringLiteral("<h2>错误明细与恢复建议</h2><table><thead><tr>"
+        html += QStringLiteral("<h2>八、错误明细与恢复建议</h2><table class=\"data\"><thead><tr>"
                                "<th>对象</th><th>阶段</th><th>分类</th><th>错误码</th><th>错误信息</th><th>重试次数</th><th>建议操作</th>"
                                "</tr></thead><tbody>");
         for (const auto &e : report.errors) {

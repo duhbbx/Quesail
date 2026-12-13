@@ -1,7 +1,9 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/document_commands.hpp"
 #include <QRegularExpression>
+#include <QSet>
 #include "editor_completion.hpp"
 #include <QRunnable>
 #include <QSemaphore>
@@ -225,6 +227,130 @@ void CompletionTask::run() {
                                         int(item.selection))
                           .size();
       result.items.push_back(std::move(out));
+    }
+    if (!completed.suppressed && hasMetadata &&
+        activation != SqlCompletionController::Activation::ColumnList) {
+      const auto targets = quesail::findSelectOrSetCompletionTargets(
+          text, cursor, quesail::scriptDialect(kind, versions));
+      if (targets.active && !targets.tables.isEmpty()) {
+        int begin = cursor, end = cursor;
+        while (begin > 0 && (text.at(begin - 1).isLetterOrNumber() || text.at(begin - 1) == '_'))
+          --begin;
+        while (end < text.size() && (text.at(end).isLetterOrNumber() || text.at(end) == '_'))
+          ++end;
+        const auto prefix = text.mid(begin, cursor - begin);
+
+        QSet<QString> seenColumns;
+        seenColumns.reserve(result.items.size());
+        for (const auto &existing : result.items)
+          seenColumns.insert(existing.label.toLower());
+
+        QVector<EditorCompletionItem> columnItems;
+        const auto collectFromSnapshot = [&](const quesail::MetadataSnapshotPtr &snap,
+                                             const QString &refSchema,
+                                             const QString &refName,
+                                             bool matchActiveSchema) -> bool {
+          if (!snap)
+            return false;
+          bool matchedAny = false;
+          for (const auto &obj : snap->objects) {
+            if (obj.columns.isEmpty())
+              continue;
+            if (obj.kind != QLatin1String("table") &&
+                obj.kind != QLatin1String("view") &&
+                obj.kind != QLatin1String("materializedView")) {
+              continue;
+            }
+            if (obj.name.compare(refName, Qt::CaseInsensitive) != 0)
+              continue;
+            if (!refSchema.isEmpty()) {
+              if (obj.schema.compare(refSchema, Qt::CaseInsensitive) != 0 &&
+                  obj.database.compare(refSchema, Qt::CaseInsensitive) != 0) {
+                continue;
+              }
+            } else if (matchActiveSchema && !schema.isEmpty()) {
+              if (obj.schema.compare(schema, Qt::CaseInsensitive) != 0)
+                continue;
+            }
+            matchedAny = true;
+            for (const auto &col : obj.columns) {
+              if (col.hidden || col.name.isEmpty())
+                continue;
+              if (!prefix.isEmpty() && !col.name.startsWith(prefix, Qt::CaseInsensitive))
+                continue;
+              const QString key = col.name.toLower();
+              if (seenColumns.contains(key))
+                continue;
+              seenColumns.insert(key);
+              EditorCompletionItem item;
+              item.label = col.name;
+              item.insertText = col.name;
+              item.detail = col.type.isEmpty()
+                  ? obj.name
+                  : (obj.name + QStringLiteral(" · ") + col.type);
+              item.comment = col.comments.trimmed();
+              item.kind = QStringLiteral("column");
+              item.begin = begin;
+              item.end = end;
+              item.cursor = item.insertText.size();
+              columnItems.push_back(std::move(item));
+              if (columnItems.size() >= int(options.maxItems))
+                return true;
+            }
+          }
+          return matchedAny;
+        };
+
+        for (const auto &tableRef : targets.tables) {
+          if (columnItems.size() >= int(options.maxItems))
+            break;
+          const QStringList parts = tableRef.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+          if (parts.isEmpty())
+            continue;
+          const QString refName = parts.back();
+          const QString refSchema = parts.size() >= 2 ? parts.at(parts.size() - 2) : QString{};
+          const QString refDb = parts.size() >= 3 ? parts.at(parts.size() - 3) : QString{};
+
+          bool matched = false;
+          if (metadata && refDb.isEmpty()) {
+            if (refSchema.isEmpty() && !schema.isEmpty())
+              matched = collectFromSnapshot(metadata, {}, refName, true);
+            if (!matched)
+              matched = collectFromSnapshot(metadata, refSchema, refName, false);
+          }
+          if (!matched) {
+            for (const auto &rel : related) {
+              if (!rel)
+                continue;
+              if (!refDb.isEmpty() && rel->database.compare(refDb, Qt::CaseInsensitive) != 0)
+                continue;
+              if (collectFromSnapshot(rel, refSchema, refName, false))
+                break;
+            }
+          }
+        }
+
+        if (!columnItems.isEmpty()) {
+          int insertPos = 0;
+          while (insertPos < result.items.size() &&
+                 result.items.at(insertPos).kind == QLatin1String("column")) {
+            ++insertPos;
+          }
+          QVector<EditorCompletionItem> merged;
+          merged.reserve(std::min(int(options.maxItems),
+                                  int(result.items.size() + columnItems.size())));
+          for (int i = 0; i < insertPos && merged.size() < int(options.maxItems); ++i)
+            merged.push_back(std::move(result.items[i]));
+          for (auto &colItem : columnItems) {
+            if (merged.size() >= int(options.maxItems))
+              break;
+            merged.push_back(std::move(colItem));
+          }
+          for (int i = insertPos; i < result.items.size() && merged.size() < int(options.maxItems); ++i)
+            merged.push_back(std::move(result.items[i]));
+          result.items = std::move(merged);
+        }
+      }
     }
     if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList) {
       using K = quesail::DatabaseKind;

@@ -3,7 +3,9 @@ package app.quesail.jdbc;
 import java.io.*;
 import java.lang.management.*;
 import java.math.BigDecimal;
+import java.net.Authenticator;
 import java.net.InetAddress;
+import java.net.PasswordAuthentication;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -529,6 +531,21 @@ public final class Bridge {
         int count = in.readInt();
         if (count < 0 || count > 256) throw new IOException("JDBC 连接属性数量无效");
         for (int i = 0; i < count; ++i) properties.setProperty(readText(in), readText(in));
+        String proxyUser = (String) properties.remove("__quesail.proxyUser");
+        String proxyPassword = (String) properties.remove("__quesail.proxyPassword");
+        if ((proxyUser != null && !proxyUser.isEmpty()) || (proxyPassword != null && !proxyPassword.isEmpty())) {
+            final String authUser = proxyUser != null ? proxyUser : "";
+            final char[] authPass = proxyPassword != null ? proxyPassword.toCharArray() : new char[0];
+            System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
+            Authenticator.setDefault(new Authenticator() {
+                @Override
+                protected PasswordAuthentication getPasswordAuthentication() {
+                    if (getRequestorType() == RequestorType.PROXY)
+                        return new PasswordAuthentication(authUser, authPass);
+                    return null;
+                }
+            });
+        }
         int verification = in.readUnsignedByte();
         String expectedProduct = readText(in);
         boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");

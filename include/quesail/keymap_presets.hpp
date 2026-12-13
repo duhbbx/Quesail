@@ -8,7 +8,7 @@
 
 namespace quesail {
 
-enum class KeymapPreset { Default, DataGrip, VSCode, Navicat, Custom };
+enum class KeymapPreset { Default, DataGrip, VSCode, Navicat, Emacs, Custom };
 
 QString keymapPresetKey(KeymapPreset preset);
 KeymapPreset keymapPresetFromKey(const QString &key);

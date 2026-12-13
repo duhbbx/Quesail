@@ -103,6 +103,7 @@ class MainWindow final : public QMainWindow {
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
     quesail::PiiMaskingConfig piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
     quesail::KeymapProfile keymapProfile_ = quesail::builtinKeymapProfile(quesail::KeymapPreset::Default);
+    QHash<QString, QJsonObject> lastDataPaneViews_;
     std::unique_ptr<ApplicationSettingsEditor> settingsEditor_;
     void openAiAssistant();
     void toggleAiAssistant();
@@ -253,6 +254,7 @@ class MainWindow final : public QMainWindow {
     void refreshObjectsPanes();
     void generateStatement(QTreeWidgetItem *, quesail::StatementTemplate);
     void openSqlFile();
+    void openQuickJump();
     void saveCurrentDocument(bool saveAs = false);
     ErPane *createErPane();
     void newErProject();
@@ -276,6 +278,7 @@ class MainWindow final : public QMainWindow {
     void handleTableStructureSaved(const QString &, const quesail::CatalogNode &);
     DataPane *createDataPane(const quesail::ConnectionProfile &,
                              const quesail::CatalogNode &);
+    static QString dataPaneViewKey(const QString &profileId, const quesail::CatalogNode &node);
     SourcePane *createSourcePane(const quesail::ConnectionProfile &,
                                  const quesail::CatalogNode &, bool existing, bool asTab = true);
     void addSourceTab(SourcePane *);
@@ -321,6 +324,7 @@ class MainWindow final : public QMainWindow {
     void openDataCompare();
     void openQueryHistory();
     void openImportWizard();
+    void openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node);
     void openDataTransfer();
     void openDbMonitor();
     void openFileAnalytics();

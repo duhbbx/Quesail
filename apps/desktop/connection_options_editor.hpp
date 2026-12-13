@@ -11,7 +11,7 @@ class SqlEditor;
 class ConnectionOptionsEditor final:public QObject {
 public:
     explicit ConnectionOptionsEditor(QWidget* parent);
-    QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*notesPage;
+    QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*proxyPage,*notesPage;
     QFormLayout *advancedForm, *sessionForm, *sshForm;
     quesail::ui::CheckBox *tls,*savePassword,*externalAuthentication;
     quesail::ui::Select *oracleAddress,*oracleRole;
@@ -19,6 +19,7 @@ public:
     QString hostKey;
     bool sshEnabled() const;
     quesail::SqlServerAuthMode sqlServerAuthMode() const;
+    quesail::SnowflakeAuthMode snowflakeAuthMode() const;
     std::function<void()> changed;
     std::function<quesail::ui::ExportContext()> outputContext;
     void setProfile(const quesail::ConnectionProfile&);

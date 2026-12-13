@@ -40,6 +40,7 @@ AgentPreferences loadAgentPreferences(const QString &workspace) {
     AgentPreferences prefs;
     prefs.audit = config.value("audit").toBool();
     prefs.desktopControls = config.value("desktopControls").toBool();
+    prefs.maskSensitiveResults = config.value("maskSensitiveResults").toBool();
     prefs.auditLimit = std::clamp(config.value("auditLimit").toInt(200), 10, 500);
     prefs.queryTimeoutSeconds = std::clamp(config.value("queryTimeoutSeconds").toInt(10), 1, 60);
     prefs.queryStatementLimit = std::clamp(config.value("queryStatementLimit").toInt(1), 1, maxAgentReadStatements);
@@ -53,7 +54,9 @@ AgentPreferences loadAgentPreferences(const QString &workspace) {
 
 void saveAgentPreferences(const QString &workspace, const AgentPreferences &preferences) {
     LocalStore(workspace).putDocument(preferencesKey, QJsonDocument(QJsonObject{
-        {"audit", preferences.audit}, {"desktopControls", preferences.desktopControls}, {"auditLimit", std::clamp(preferences.auditLimit, 10, 500)},
+        {"audit", preferences.audit}, {"desktopControls", preferences.desktopControls},
+        {"maskSensitiveResults", preferences.maskSensitiveResults},
+        {"auditLimit", std::clamp(preferences.auditLimit, 10, 500)},
         {"disabledTools", QJsonArray::fromStringList(preferences.disabledTools)},
         {"queryTimeoutSeconds", std::clamp(preferences.queryTimeoutSeconds, 1, 60)},
         {"queryStatementLimit", std::clamp(preferences.queryStatementLimit, 1, maxAgentReadStatements)}}).toJson(QJsonDocument::Compact));

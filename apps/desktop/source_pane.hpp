@@ -1,6 +1,7 @@
 #pragma once
 #include "workspace_pane.hpp"
 #include "quesail/source_design.hpp"
+#include <QList>
 class SqlEditor;
 class SqlEditorArea;
 class QLineEdit;
@@ -13,6 +14,8 @@ class DebugPane;
 class QTabWidget;
 class QHBoxLayout;
 class QSplitter;
+class QTimer;
+namespace quesail::ui { class Select; }
 class SourcePane final:public WorkspacePane {
     Q_OBJECT
 public:
@@ -29,17 +32,24 @@ public:
     bool canTrialTrinoDraft() const;
     QLineEdit* name;
     QToolButton *save,*reload,*stop,*copy,*run,*compile,*properties;
+    QToolButton *saveLocal = nullptr;
     QToolButton* query;
     QStandardItemModel* parameters;
     QLabel* message;
     SourcePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
     bool dirty()const;
     bool sqlToolsAvailable()const;
+    static QString suggestedLocalSqlFilename(const quesail::CatalogNode &node);
+    static QVector<QPair<int, QColor>> computeModifiedLineHighlights(
+        const QString &baselineSql, const QString &currentSql, bool dark);
+    QString exportableSourceSql() const;
+    bool saveSourceToLocalFile(const QString &path = {});
     QString tabTitle() const;
     void setPackageSplitMode(bool, bool restored = false);
     void setPackageBodyNameEditable(bool);
     quesail::CatalogNode desiredNode()const;
     void acceptDefinition(const quesail::SourceDefinition&);
+    void showCompileErrors(const QList<quesail::SourceCompileError> &errors);
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();
     void setBusy(bool) override;
@@ -72,10 +82,19 @@ private:
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;
     QToolButton* materializedViewRevision_ = nullptr;
     QToolButton* deploymentDefinition_ = nullptr;
+    QToolButton* enableTrigger_ = nullptr;
+    QToolButton* disableTrigger_ = nullptr;
+    quesail::ui::Select* routineOutline_ = nullptr;
+    QTimer* routineOutlineTimer_ = nullptr;
+    quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;
     bool packageBodyNameEditable_ = false;
-    bool serviceBusy_=false, parameterMetadataLoaded_=false;
+    bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
+    void refreshRoutineOutline();
+    void refreshModifiedLineHighlights();
+    void jumpToRoutineOutline(int index);
+    void toggleTrigger(bool enable);
 };
 
 class PackageSplitPane final : public WorkspacePane {

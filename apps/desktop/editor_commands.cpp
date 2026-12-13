@@ -1,4 +1,6 @@
 #include "editor.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
@@ -20,6 +22,82 @@ QString SqlEditor::selectedSqlOrAll() const {
 
 void SqlEditor::indentLines(bool remove){transformLines(remove?1:0);}
 void SqlEditor::toggleLineComment(){transformLines(2);}
+
+bool SqlEditor::convertSelectionToInList(bool quoteAllStrings) {
+    if (isReadOnly() || largeDocument_)
+        return false;
+    auto cursor = textCursor();
+    if (!cursor.hasSelection())
+        return false;
+    QString selected = cursor.selectedText();
+    selected.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QString formatted = quesail::formatDelimitedTextAsInList(selected, quoteAllStrings);
+    if (formatted.isEmpty())
+        return false;
+    cursor.beginEditBlock();
+    cursor.insertText(formatted);
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    return true;
+}
+
+bool SqlEditor::renameSqlAliasAtCursor(const QString &newAlias) {
+    if (isReadOnly() || largeDocument_)
+        return false;
+    const QString sql = toPlainText();
+    const int pos = textCursor().position();
+    quesail::sql::Dialect dialect = quesail::scriptDialect(diagnosticKind_, serverVersions_);
+    if (diagnosticKind_ == quesail::DatabaseKind::Unknown) {
+        switch (highlightDialect_) {
+        case quesail::sql::compiler::Dialect::MySQL:
+        case quesail::sql::compiler::Dialect::MariaDB:
+        case quesail::sql::compiler::Dialect::TiDB:
+        case quesail::sql::compiler::Dialect::OceanBase:
+            dialect = quesail::sql::Dialect::MySQL;
+            break;
+        case quesail::sql::compiler::Dialect::Oracle:
+        case quesail::sql::compiler::Dialect::Db2:
+            dialect = quesail::sql::Dialect::Oracle;
+            break;
+        case quesail::sql::compiler::Dialect::SQLServer:
+            dialect = quesail::sql::Dialect::SQLServer;
+            break;
+        default:
+            dialect = quesail::sql::Dialect::PostgreSQL;
+            break;
+        }
+    }
+    const auto probe = quesail::renameSqlAliasInStatement(sql, pos, QStringLiteral("__quesail_alias_probe"), dialect);
+    if (!probe.valid)
+        return false;
+
+    QString chosen = newAlias.trimmed();
+    if (chosen.isEmpty()) {
+        bool ok = false;
+        chosen = QInputDialog::getText(
+            this,
+            QStringLiteral("重命名表别名"),
+            QStringLiteral("将当前语句中的别名 “%1” 重命名为").arg(probe.oldAlias),
+            QLineEdit::Normal,
+            probe.oldAlias,
+            &ok).trimmed();
+        if (!ok || chosen.isEmpty() || chosen == probe.oldAlias)
+            return false;
+    }
+
+    const auto result = quesail::renameSqlAliasInStatement(sql, pos, chosen, dialect);
+    if (!result.valid || result.replacements <= 0 || result.rewrittenSql == sql)
+        return false;
+
+    auto cursor = textCursor();
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(result.rewrittenSql);
+    cursor.endEditBlock();
+    cursor.setPosition(qBound(0, pos, document()->characterCount() - 1));
+    setTextCursor(cursor);
+    return true;
+}
 
 void SqlEditor::transformLines(int operation){
     if(isReadOnly())return;

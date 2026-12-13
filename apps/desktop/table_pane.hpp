@@ -4,6 +4,9 @@
 #include <QMap>
 #include <QTabWidget>
 #include <QAbstractTableModel>
+#include <QByteArray>
+#include <QStringList>
+#include <QVector>
 #include <functional>
 class QTableView;
 class QLineEdit;
@@ -19,10 +22,13 @@ class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
     quesail::DatabaseKind driver_;
+    bool inlineComments_ = false;
 public:
     QVector<quesail::TableColumn> columns;
     explicit TableColumnModel(quesail::DatabaseKind driver,QObject* parent=nullptr)
         :QAbstractTableModel(parent),driver_(driver){}
+    bool inlineComments() const { return inlineComments_; }
+    void setInlineComments(bool enabled);
     int rowCount(const QModelIndex& parent={})const override {return parent.isValid()?0:columns.size();}
     int columnCount(const QModelIndex& parent={})const override {return parent.isValid()?0:13;}
     QVariant data(const QModelIndex&,int role)const override;
@@ -33,6 +39,7 @@ public:
     void addColumn(quesail::DatabaseKind);
     void removeColumn(int);
     void insertColumn(int,quesail::DatabaseKind);
+    int insertColumns(int,QVector<quesail::TableColumn>);
     void moveColumn(int,int);
     int adjacentPrimaryKey(int row, int offset) const;
     void movePrimaryKey(int row, int offset);
@@ -54,11 +61,20 @@ public:
     QMap<QString,QLineEdit*> options;
     QCheckBox *withoutRowid,*strict;
     QToolButton *insert,*up,*down;
+    static QByteArray serializeTableColumnsForClipboard(const QVector<quesail::TableColumn> &cols);
+    static QVector<quesail::TableColumn> deserializeTableColumnsFromClipboard(
+        const QByteArray &payload, const QStringList &existingNames);
+    static QString buildColumnsAlterSql(quesail::DatabaseKind driver, const quesail::CatalogNode &tableNode,
+                                        const QVector<quesail::TableColumn> &cols);
+    void copyTableColumns();
+    QString copySelectedColumnsAsAlterSql();
+    void pasteTableColumns();
     void focusObject(const QString& kind,const QString& name={},int operation=0);
     using ReferenceChoices = std::function<void(const QStringList&, const QString&)>;
     using ReferenceLoader = std::function<void(QObject*, const quesail::CatalogNode&, ReferenceChoices)>;
     void setReferenceLoader(ReferenceLoader loader) { referenceLoader_ = std::move(loader); }
     void setSchemaChoices(const QStringList &);
+    void setDamengVarcharUnit(const QString &unit);
     void focusName();
     void commitEditor();
     explicit TablePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -92,6 +108,7 @@ private:
     void setFeedback(const QString&, Feedback = Feedback::Info);
     quesail::ConnectionProfile profile;
     quesail::TableDefinition baseline;
+    QString damengVarcharUnit_ = QStringLiteral("auto");
     quesail::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     quesail::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
     quesail::ui::ContextSelect *snowflakeTableType_ = nullptr;
@@ -107,6 +124,7 @@ private:
     int pendingOperation = 0;
     void updateSql();
     QWidget* fieldPage_;
+    QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr, *inlineColumnComments_ = nullptr;
     void addItem(bool insertAtCurrent=false);
     void removeItem();
     void updateTools();

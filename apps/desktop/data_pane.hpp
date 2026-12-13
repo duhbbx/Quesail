@@ -1,8 +1,10 @@
 #pragma once
 #include "quesail/cql_table_design.hpp"
 #include "export_paths.hpp"
+#include "result_model.hpp"
 #include "workspace_pane.hpp"
 #include "quesail/data_edit.hpp"
+#include "quesail/fk_navigation.hpp"
 #include "quesail/table_actions.hpp"
 #include <QAbstractTableModel>
 #include <functional>
@@ -18,7 +20,6 @@ class QToolButton;
 class QTimer;
 class QLabel;
 class QMenu;
-class ResultModel;
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -44,8 +45,25 @@ public:
     int pendingCount()const;
     QVector<quesail::DataRowChange> changes()const;
     quesail::QueryResult exportResult()const;
+    void setColumnFormat(int column, ResultModel::ColumnDisplayFormat format);
+    ResultModel::ColumnDisplayFormat columnFormat(int column) const;
+    void setHighlightMatchingValues(bool enabled);
+    bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
+    void setHighlightedMatchValue(std::optional<QVariant> value);
+    void setShowColumnComments(bool show);
+    bool showColumnComments() const { return showColumnComments_; }
+    void setShowInvisibleChars(bool show);
+    bool showInvisibleChars() const { return showInvisibleChars_; }
 signals:
     void pendingChanged();
+private:
+    QHash<QString, ResultModel::ColumnDisplayFormat> columnFormats_;
+    QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
+    bool highlightMatchingValues_ = false;
+    std::optional<QVariant> highlightedMatchValue_;
+    bool showColumnComments_ = true;
+    bool showInvisibleChars_ = false;
+    void rebuildColumnFormatCache();
 };
 
 class CachedQueryRowsEditor final : public QWidget {
@@ -82,6 +100,7 @@ private:
 
 class DataPane final : public WorkspacePane {
     Q_OBJECT
+    friend class WorkbenchRegressionTest;
 public:
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
     DataPane(const quesail::ConnectionProfile &, const quesail::CatalogNode &,
@@ -106,6 +125,14 @@ public:
     void preventEditingAfterConnectionChange();
     void requestRefresh();
     void stopAutomaticRefresh();
+    void setDefaultPkSortDescending(bool descending);
+    void setShowColumnComments(bool show);
+    bool hasActiveFilter() const;
+    static quesail::DataFilter defaultFilterOperator();
+    static void setDefaultFilterOperator(quesail::DataFilter op);
+    static QVector<QPair<QString, quesail::DataFilter>> orderedFilterOperations();
+    void linkColumnToFilterBar(int column, const QVariant &initialValue = {});
+    void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
     void exportData();
@@ -122,6 +149,7 @@ signals:
     void cqlTableEditRequested(const quesail::CatalogNode&, quesail::CqlTableAction);
     void tablePropertiesRequested();
     void tableTaskRequested(quesail::TableAction);
+    void foreignKeyJumpRequested(const quesail::FkJumpTarget &target, const QVariant &value);
 
 private:
     enum class Operation { Idle, Load, Commit };
@@ -144,6 +172,7 @@ private:
     QToolButton* cqlTableStructure_ = nullptr;
     QVector<QAction*> writeTools_;
     std::optional<quesail::ConnectionProfile> autoRefreshProfile_;
+    std::optional<quesail::DataFilterTerm> pendingInitialFilter_;
 
     DataGridModel *model;
     quesail::ui::ObjectGrid *grid;
@@ -176,4 +205,7 @@ private:
     bool confirmDiscard();
     quesail::DataPageRequest controlsRequest()const;
     void queue(const quesail::DataPageRequest&,QVector<quesail::DataPageRequest>);
+    void applyQuickCellFilter(int column, quesail::DataFilter op, const QVariant &value);
+    void clearQuickFilter();
+    void rebuildFilterOperatorItems();
 };
