@@ -128,8 +128,23 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> actions{A::Connect};
         if (opened) actions << A::Disconnect;
         return actions << A::Separator << A::ViewConnection << A::EditConnection << A::DeleteConnection <<
-            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection;
+            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection <<
+            A::Separator << A::Refresh;
     }
+    if (kind == "connection" && (isObjectStorage(driver) || isCommProtocol(driver) || isInfraService(driver))) {
+        QVector<A> actions{A::Connect, A::Separator, A::ViewConnection, A::EditConnection,
+                           A::DeleteConnection, A::DuplicateConnection, A::RenameConnection,
+                           A::ExportConnection, A::MoveConnection};
+        if (!isCommProtocol(driver))
+            actions << A::Separator << A::Refresh;
+        return actions;
+    }
+    if (kind == "k8s_namespace")
+        return {A::Preview, A::Separator, A::Refresh, A::CopyName};
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
+        return {A::Preview, A::CopyName};
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;

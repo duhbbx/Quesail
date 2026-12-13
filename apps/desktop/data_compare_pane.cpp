@@ -640,7 +640,7 @@ void DataComparePane::populateConnections() {
     if (!profiles_)
         return;
     for (const auto &profile : *profiles_) {
-        if (profile.driver == quesail::DatabaseKind::Ssh || quesail::isCommandDatabase(profile.driver))
+        if (quesail::isNonDatabaseConnection(profile.driver) || quesail::isCommandDatabase(profile.driver))
             continue;
         const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
         const QString label = profile.name.isEmpty() ? profile.database : profile.name;

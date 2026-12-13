@@ -15,6 +15,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -97,9 +98,9 @@ CommPane::CommPane(QWidget *parent) : WorkspacePane(parent) {
     root->setContentsMargins(10, 8, 10, 8);
     root->setSpacing(6);
 
-    auto *title = new QLabel("通信调试（TCP / Telnet / 串口通信）");
-    title->setObjectName("sectionTitle");
-    root->addWidget(title);
+    titleLabel_ = new QLabel("通信调试（TCP / Telnet / 串口通信）");
+    titleLabel_->setObjectName("sectionTitle");
+    root->addWidget(titleLabel_);
 
     tabs_ = new QTabWidget;
     tabs_->setObjectName("commToolsTabs");
@@ -107,6 +108,55 @@ CommPane::CommPane(QWidget *parent) : WorkspacePane(parent) {
     tabs_->addTab(buildTelnetTab(), "Telnet 终端");
     tabs_->addTab(buildSerialTab(), "串口通信");
     root->addWidget(tabs_, 1);
+}
+
+CommPane::CommPane(const quesail::ConnectionProfile &profile, QWidget *parent)
+    : CommPane(parent) {
+    profileId = profile.id;
+    titleLabel_->setText(QStringLiteral("%1 · %2").arg(profile.name, quesail::databaseKindName(profile.driver)));
+
+    auto lineEndingFromInt = [](int val) {
+        if (val == 2) return int(quesail::LineEnding::CrLf);
+        if (val == 1) return int(quesail::LineEnding::Lf);
+        return int(quesail::LineEnding::None);
+    };
+
+    if (profile.driver == quesail::DatabaseKind::TcpSocket) {
+        tabs_->removeTab(2);
+        tabs_->removeTab(1);
+        const bool serverMode = profile.comm.mode.compare(QLatin1String("server"), Qt::CaseInsensitive) == 0;
+        tcpModeCombo_->setCurrentIndex(serverMode ? 1 : 0);
+        tcpHostEdit_->setText(profile.host);
+        tcpPortSpin_->setValue(profile.port > 0 ? profile.port : 8080);
+        const int leIdx = tcpLineEndingCombo_->findData(lineEndingFromInt(profile.comm.lineEnding));
+        if (leIdx >= 0) tcpLineEndingCombo_->setCurrentIndex(leIdx);
+        tcpHexCheck_->setChecked(profile.comm.hexDisplay);
+        QTimer::singleShot(0, this, [this] { toggleTcp(); });
+    } else if (profile.driver == quesail::DatabaseKind::Telnet) {
+        tabs_->removeTab(2);
+        tabs_->removeTab(0);
+        telnetHostEdit_->setText(profile.host);
+        telnetPortSpin_->setValue(profile.port > 0 ? profile.port : 23);
+        telnetHexCheck_->setChecked(profile.comm.hexDisplay);
+        QTimer::singleShot(0, this, [this] { toggleTelnet(); });
+    } else if (profile.driver == quesail::DatabaseKind::SerialPort) {
+        tabs_->removeTab(1);
+        tabs_->removeTab(0);
+        serialPortCombo_->setCurrentText(profile.host);
+        if (const int idx = serialBaudCombo_->findData(profile.comm.baudRate); idx >= 0)
+            serialBaudCombo_->setCurrentIndex(idx);
+        if (const int idx = serialDataBitsCombo_->findData(profile.comm.dataBits); idx >= 0)
+            serialDataBitsCombo_->setCurrentIndex(idx);
+        if (const int idx = serialStopBitsCombo_->findData(profile.comm.stopBits); idx >= 0)
+            serialStopBitsCombo_->setCurrentIndex(idx);
+        const QChar parityChar = profile.comm.parity.isEmpty() ? QChar('N') : profile.comm.parity.at(0).toUpper();
+        if (const int idx = serialParityCombo_->findData(parityChar); idx >= 0)
+            serialParityCombo_->setCurrentIndex(idx);
+        if (const int idx = serialLineEndingCombo_->findData(lineEndingFromInt(profile.comm.lineEnding)); idx >= 0)
+            serialLineEndingCombo_->setCurrentIndex(idx);
+        serialHexCheck_->setChecked(profile.comm.hexDisplay);
+        QTimer::singleShot(0, this, [this] { toggleSerial(); });
+    }
 }
 
 CommPane::~CommPane() {
@@ -120,7 +170,8 @@ CommPane::~CommPane() {
 }
 
 QJsonObject CommPane::sessionState() const {
-    return {{QStringLiteral("kind"), QStringLiteral("commTools")}};
+    return {{QStringLiteral("kind"), QStringLiteral("commTools")},
+            {QStringLiteral("profileId"), profileId}};
 }
 
 QWidget *CommPane::buildTcpTab() {

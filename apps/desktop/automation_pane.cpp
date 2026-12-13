@@ -517,7 +517,7 @@ void AutomationPane::populateConnectionCombo(quesail::ui::Select *combo, const Q
     combo->clear();
     const auto conns = fetchConnections();
     for (const auto &c : conns) {
-        if (quesail::isCommandDatabase(c.driver) || c.driver == quesail::DatabaseKind::Ssh)
+        if (quesail::isCommandDatabase(c.driver) || quesail::isNonDatabaseConnection(c.driver))
             continue;
         const QString label = c.name.isEmpty() ? c.database : c.name;
         combo->addItem(quesail::ui::connectionListIcon(c.driver), label, c.id);

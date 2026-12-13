@@ -4346,8 +4346,17 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),139); QVector<quesail::DatabaseKind> ids;
+        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),148); QVector<quesail::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
+        QVERIFY(ids.contains(quesail::DatabaseKind::AliyunOss));
+        QVERIFY(ids.contains(quesail::DatabaseKind::TencentCos));
+        QVERIFY(ids.contains(quesail::DatabaseKind::AmazonS3));
+        QVERIFY(ids.contains(quesail::DatabaseKind::QiniuKodo));
+        QVERIFY(ids.contains(quesail::DatabaseKind::Telnet));
+        QVERIFY(ids.contains(quesail::DatabaseKind::SerialPort));
+        QVERIFY(ids.contains(quesail::DatabaseKind::TcpSocket));
+        QVERIFY(ids.contains(quesail::DatabaseKind::Kubernetes));
+        QVERIFY(ids.contains(quesail::DatabaseKind::Ldap));
         QVERIFY(ids.contains(quesail::DatabaseKind::Oracle)); QVERIFY(ids.contains(quesail::DatabaseKind::SQLServer)); QVERIFY(ids.contains(quesail::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {
             return driver.id == quesail::DatabaseKind::TiDB;

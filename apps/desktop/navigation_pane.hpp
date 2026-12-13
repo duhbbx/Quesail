@@ -104,6 +104,7 @@ class NavigationPane final : public QWidget {
   signals:
     void selectionChanged();
     void sshRequested(const QString &id);
+    void infraNodeRequested(const QString &profileId, const quesail::CatalogNode &node);
     void snippetRequested(const QString &id);
     void queryLibraryRefreshRequested();
     void queryLibraryFileRequested(const QString& profile, const QString& database,

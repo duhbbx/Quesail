@@ -234,7 +234,7 @@ public:
         connection->setMinimumWidth(180);
         connection->setMaximumWidth(330);
         for (const auto &profile : profiles)
-            if (profile.driver != quesail::DatabaseKind::Ssh)
+            if (!quesail::isNonDatabaseConnection(profile.driver))
                 connection->addItem(quesail::ui::connectionListIcon(profile.driver), profile.name, profile.id);
         tools->addWidget(connection);
         envBadge_ = quesail::ui::makeBadgeLabel(QString(), QStringLiteral("default"));

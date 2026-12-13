@@ -1,4 +1,5 @@
 #include "quesail/object_storage.hpp"
+#include "quesail/types.hpp"
 
 #include <QCryptographicHash>
 #include <QMessageAuthenticationCode>
@@ -56,6 +57,7 @@ QString objectStorageProviderName(ObjectStorageProvider provider) {
     switch (provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("Amazon S3");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("阿里云 OSS");
+    case ObjectStorageProvider::TencentCos: return QStringLiteral("腾讯云 COS");
     case ObjectStorageProvider::MinIo: return QStringLiteral("MinIO");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("七牛云 Kodo");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("自定义 S3");
@@ -67,6 +69,7 @@ QString objectStorageProviderKey(ObjectStorageProvider provider) {
     switch (provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("s3");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("oss");
+    case ObjectStorageProvider::TencentCos: return QStringLiteral("cos");
     case ObjectStorageProvider::MinIo: return QStringLiteral("minio");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("qiniu");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("custom-s3");
@@ -78,6 +81,7 @@ ObjectStorageProvider objectStorageProviderFromKey(const QString &key) {
     const auto normalized = key.trimmed().toLower();
     if (normalized == QStringLiteral("s3")) return ObjectStorageProvider::AmazonS3;
     if (normalized == QStringLiteral("oss")) return ObjectStorageProvider::AliyunOss;
+    if (normalized == QStringLiteral("cos")) return ObjectStorageProvider::TencentCos;
     if (normalized == QStringLiteral("minio")) return ObjectStorageProvider::MinIo;
     if (normalized == QStringLiteral("qiniu")) return ObjectStorageProvider::QiniuKodo;
     return ObjectStorageProvider::CustomS3;
@@ -87,11 +91,56 @@ QString objectStorageDefaultEndpointHint(ObjectStorageProvider provider) {
     switch (provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("s3.us-east-1.amazonaws.com");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("oss-cn-hangzhou.aliyuncs.com");
+    case ObjectStorageProvider::TencentCos: return QStringLiteral("cos.ap-guangzhou.myqcloud.com");
     case ObjectStorageProvider::MinIo: return QStringLiteral("127.0.0.1:9000");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("s3.cn-east-1.qiniucs.com");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("s3.example.internal");
     }
     return {};
+}
+
+QString objectStorageDefaultRegion(ObjectStorageProvider provider) {
+    switch (provider) {
+    case ObjectStorageProvider::AmazonS3: return QStringLiteral("us-east-1");
+    case ObjectStorageProvider::AliyunOss: return QStringLiteral("cn-hangzhou");
+    case ObjectStorageProvider::TencentCos: return QStringLiteral("ap-guangzhou");
+    case ObjectStorageProvider::QiniuKodo: return QStringLiteral("cn-east-1");
+    case ObjectStorageProvider::MinIo:
+    case ObjectStorageProvider::CustomS3:
+        return QStringLiteral("us-east-1");
+    }
+    return QStringLiteral("us-east-1");
+}
+
+ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::AliyunOss: return ObjectStorageProvider::AliyunOss;
+    case DatabaseKind::TencentCos: return ObjectStorageProvider::TencentCos;
+    case DatabaseKind::QiniuKodo: return ObjectStorageProvider::QiniuKodo;
+    case DatabaseKind::AmazonS3:
+    default:
+        return ObjectStorageProvider::AmazonS3;
+    }
+}
+
+ObjectStorageProfile objectStorageProfileFromConnection(const ConnectionProfile &conn) {
+    ObjectStorageProfile profile;
+    profile.id = conn.id;
+    profile.name = conn.name;
+    profile.provider = objectStorageProviderForKind(conn.driver);
+    QString endpoint = conn.host.trimmed();
+    if (!endpoint.isEmpty() && conn.port > 0 && conn.port != 443 && conn.port != 80 && !endpoint.contains(':'))
+        endpoint += QLatin1Char(':') + QString::number(conn.port);
+    profile.endpoint = endpoint;
+    profile.region = conn.objectStorage.region.trimmed().isEmpty()
+        ? objectStorageDefaultRegion(profile.provider)
+        : conn.objectStorage.region.trimmed();
+    profile.bucket = conn.objectStorage.bucket.trimmed();
+    profile.accessKeyId = conn.user.trimmed();
+    profile.secretAccessKey = conn.password;
+    profile.pathStyle = conn.objectStorage.pathStyle;
+    profile.useTls = conn.tls;
+    return profile;
 }
 
 QJsonObject objectStorageProfileJson(const ObjectStorageProfile &profile) {

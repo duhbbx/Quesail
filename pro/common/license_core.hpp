@@ -39,11 +39,20 @@ struct LicenseEvaluation {
 std::string platformTag();
 std::string machineFingerprintHex();
 std::string buildMachineRequestCode();
+std::string extractLicenseToken(std::string_view rawContent);
+bool verifyEd25519Raw(const std::vector<uint8_t> &pubKeyRaw,
+                      std::string_view message,
+                      const std::vector<uint8_t> &signatureRaw);
 
 LicenseEvaluation evaluateTokenString(QuesailProSession *session,
                                         std::string_view storageDir,
                                         std::string_view tokenText,
                                         bool updateClockFile = true);
+
+LicenseEvaluation inspectLicenseInput(QuesailProSession *session,
+                                        std::string_view storageDir,
+                                        std::string_view tokenOrFilePath,
+                                        std::string &errorOut);
 
 LicenseEvaluation evaluateStoredLicense(QuesailProSession *session,
                                         std::string_view storageDir);

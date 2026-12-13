@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/k8s_ldap_tools.hpp"
+#include "quesail/types.hpp"
 #include "workspace_pane.hpp"
 
 #include <QProcessEnvironment>
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -32,6 +34,10 @@ class InfraBrowserPane final : public WorkspacePane {
 
 public:
     explicit InfraBrowserPane(QWidget *parent = nullptr);
+    explicit InfraBrowserPane(const quesail::ConnectionProfile &profile,
+                              const QString &scope = {},
+                              const QString &resourceKind = {},
+                              QWidget *parent = nullptr);
     ~InfraBrowserPane() override;
 
     QJsonObject sessionState() const override;
@@ -91,6 +97,8 @@ private:
     QProcessEnvironment kubeProcessEnvironment() const;
 
     QTabWidget *tabs_ = nullptr;
+    QLabel *titleLabel_ = nullptr;
+    std::optional<quesail::ConnectionProfile> boundProfile_;
 
     // Kubernetes tab controls
     quesail::ui::TextInput *kubeconfigInput_ = nullptr;

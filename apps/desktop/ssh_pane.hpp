@@ -30,6 +30,7 @@ public:
     void addSplit(SshPane*, Qt::Orientation);
     void closeSplit();
     bool usesProfile(const QString &id) const;
+    void showTab(int index);
 
 private:
     class State;

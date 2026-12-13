@@ -3,14 +3,20 @@
 #include "connection_dialog.hpp"
 #include "connection_categories.hpp"
 #include "connection_form.hpp"
+#include "quesail/comm_tools.hpp"
 #include "quesail/http_services.hpp"
+#include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/native_wire_profiles.hpp"
+#include "quesail/object_storage.hpp"
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontInfo>
 #include <QGridLayout>
+#include <QHeaderView>
 #include <QInputDialog>
+#include <QTreeWidget>
 #include <QUrl>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -301,7 +307,10 @@ void ConnectionDialog::buildPicker() {
             K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb,
             K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
             K::Cassandra, K::ScyllaDb, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
-            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats, K::Ssh
+            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats, K::Ssh,
+            K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo,
+            K::Telnet, K::SerialPort, K::TcpSocket,
+            K::Kubernetes, K::Ldap
         };
         for (const auto &service : quesail::httpServiceInfos())
             result << service.kind;
@@ -715,6 +724,196 @@ void ConnectionDialog::buildSettings() {
     credentials_->addRow(QString{}, passwordOptions);
     credentials_->addRow("角色", extra_->oracleRole);
     credentials_->addRow(QString{}, extra_->externalAuthentication);
+
+    // Object Storage section (OSS / COS / S3 / Kodo)
+    objectStorageForm_ = section(generalColumn, "对象存储参数", "database");
+    storageRegion_ = new TextInput;
+    storageRegion_->setObjectName("storageRegion");
+    storageRegion_->setPlaceholderText("例如 cn-hangzhou / ap-guangzhou / us-east-1");
+    storageBucket_ = new TextInput;
+    storageBucket_->setObjectName("storageBucket");
+    storageBucket_->setPlaceholderText("可选，留空列出所有 Bucket");
+    storageTls_ = new CheckBox("启用 HTTPS (TLS)");
+    storageTls_->setObjectName("storageUseTls");
+    storageTls_->setChecked(true);
+    storagePathStyle_ = new CheckBox("使用 Path-Style 请求格式");
+    storagePathStyle_->setObjectName("storagePathStyle");
+    objectStorageForm_->addRow("Region 区域", storageRegion_);
+    objectStorageForm_->addRow("默认存储桶", storageBucket_);
+    objectStorageForm_->addRow(storageTls_);
+    objectStorageForm_->addRow(storagePathStyle_);
+    objectStorageForm_->parentWidget()->hide();
+
+    // Communication protocols section (Telnet / SerialPort / TcpSocket)
+    commForm_ = section(generalColumn, "通信协议参数", "network");
+    commMode_ = new Select;
+    commMode_->setObjectName("commTcpMode");
+    commMode_->addItem("客户端 (TCP Client)", QStringLiteral("client"));
+    commMode_->addItem("服务端监听 (TCP Server)", QStringLiteral("server"));
+    commForm_->addRow("工作模式", commMode_);
+
+    serialDeviceRow_ = new QWidget;
+    auto *serialRowLayout = inlineRow(serialDeviceRow_);
+    serialDevice_ = new Select;
+    serialDevice_->setObjectName("commSerialDevice");
+    serialDevice_->setEditable(true);
+    if (serialDevice_->lineEdit()) serialDevice_->lineEdit()->setPlaceholderText("/dev/cu.usbserial-0001 或 COM3");
+    serialRowLayout->addWidget(serialDevice_, 1);
+    auto *refreshSerialBtn = new Button("刷新串口", "refreshSerialPorts", QuickActionIcon::Refresh);
+    serialRowLayout->addWidget(refreshSerialBtn);
+    connect(refreshSerialBtn, &QToolButton::clicked, this, [this] { refreshSerialDevices(); });
+    commForm_->addRow("串口设备", serialDeviceRow_);
+
+    commBaud_ = new Select;
+    commBaud_->setObjectName("commSerialBaud");
+    for (int baud : {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600})
+        commBaud_->addItem(QString::number(baud), baud);
+    commForm_->addRow("波特率", commBaud_);
+
+    commDataBits_ = new Select;
+    commDataBits_->setObjectName("commSerialDataBits");
+    for (int bits : {5, 6, 7, 8}) commDataBits_->addItem(QString::number(bits), bits);
+    commForm_->addRow("数据位", commDataBits_);
+
+    commStopBits_ = new Select;
+    commStopBits_->setObjectName("commSerialStopBits");
+    for (int sb : {1, 2}) commStopBits_->addItem(QString::number(sb), sb);
+    commForm_->addRow("停止位", commStopBits_);
+
+    commParity_ = new Select;
+    commParity_->setObjectName("commSerialParity");
+    commParity_->addItem("N (无校验)", QStringLiteral("N"));
+    commParity_->addItem("E (偶校验)", QStringLiteral("E"));
+    commParity_->addItem("O (奇校验)", QStringLiteral("O"));
+    commForm_->addRow("校验位", commParity_);
+
+    commLineEnding_ = new Select;
+    commLineEnding_->setObjectName("commLineEnding");
+    commLineEnding_->addItem("CRLF (\\r\\n)", 2);
+    commLineEnding_->addItem("LF (\\n)", 1);
+    commLineEnding_->addItem("无换行符", 0);
+    commForm_->addRow("发送行尾", commLineEnding_);
+
+    commHexDisplay_ = new CheckBox("默认以 Hex 显示收发报文");
+    commHexDisplay_->setObjectName("commHexDisplay");
+    commForm_->addRow(commHexDisplay_);
+    commForm_->parentWidget()->hide();
+
+    // Kubernetes section
+    kubeForm_ = section(generalColumn, "Kubernetes 集群配置", "server");
+    kubeconfigRow_ = new QWidget;
+    auto *kubeRowLayout = inlineRow(kubeconfigRow_);
+    kubeconfigPath_ = new TextInput;
+    kubeconfigPath_->setObjectName("kubeconfigPath");
+    kubeconfigPath_->setPlaceholderText("默认 ~/.kube/config 或指定文件路径");
+    kubeRowLayout->addWidget(kubeconfigPath_, 1);
+    auto *kubeBrowse = new PushButton("浏览");
+    kubeBrowse->setObjectName("browseKubeconfig");
+    buttonIcon(kubeBrowse, "folder-open");
+    kubeRowLayout->addWidget(kubeBrowse);
+    auto *kubeParse = new Button("解析上下文", "parseKubeconfig", QuickActionIcon::Refresh);
+    kubeRowLayout->addWidget(kubeParse);
+    connect(kubeBrowse, &QPushButton::clicked, this, [this] {
+        const auto file = QFileDialog::getOpenFileName(this, "选择 Kubeconfig 文件", kubeconfigPath_->text());
+        if (!file.isEmpty()) {
+            kubeconfigPath_->setText(file);
+            refreshKubeContexts(true);
+        }
+    });
+    connect(kubeParse, &QToolButton::clicked, this, [this] { refreshKubeContexts(true); });
+    kubeForm_->addRow("Kubeconfig 文件", kubeconfigRow_);
+
+    kubeContext_ = new Select;
+    kubeContext_->setObjectName("kubeContextSelect");
+    kubeContext_->setEditable(true);
+    if (kubeContext_->lineEdit()) kubeContext_->lineEdit()->setPlaceholderText("默认使用 current-context");
+    kubeForm_->addRow("集群 Context", kubeContext_);
+
+    kubeNamespace_ = new TextInput;
+    kubeNamespace_->setObjectName("kubeDefaultNamespace");
+    kubeNamespace_->setPlaceholderText("default");
+    kubeForm_->addRow("默认 Namespace", kubeNamespace_);
+
+    kubeSkipTls_ = new CheckBox("跳过 TLS 证书校验（仅建议用于测试集群）");
+    kubeSkipTls_->setObjectName("kubeSkipTls");
+    kubeForm_->addRow(kubeSkipTls_);
+    kubeForm_->parentWidget()->hide();
+
+    // LDAP section
+    ldapForm_ = section(generalColumn, "LDAP 目录服务配置", "users");
+    ldapBaseDn_ = new TextInput;
+    ldapBaseDn_->setObjectName("ldapBaseDn");
+    ldapBaseDn_->setPlaceholderText("例如 dc=example,dc=com");
+    ldapForm_->addRow("Base DN", ldapBaseDn_);
+
+    ldapFilter_ = new TextInput;
+    ldapFilter_->setObjectName("ldapDefaultFilter");
+    ldapFilter_->setPlaceholderText("(objectClass=*)");
+    ldapForm_->addRow("默认检索过滤", ldapFilter_);
+
+    ldapLdaps_ = new CheckBox("使用 LDAPS 加密连接 (端口 636)");
+    ldapLdaps_->setObjectName("ldapLdaps");
+    ldapStartTls_ = new CheckBox("在普通连接上启用 StartTLS");
+    ldapStartTls_->setObjectName("ldapStartTls");
+    ldapMaskSecrets_ = new CheckBox("默认脱敏敏感属性值");
+    ldapMaskSecrets_->setObjectName("ldapMaskSecrets");
+    ldapMaskSecrets_->setChecked(true);
+    ldapForm_->addRow(ldapLdaps_);
+    ldapForm_->addRow(ldapStartTls_);
+    ldapForm_->addRow(ldapMaskSecrets_);
+    connect(ldapLdaps_, &QCheckBox::toggled, this, [this](bool ldaps) {
+        if (kind_ == K::Ldap) {
+            if (ldaps && port_->value() == 389) port_->setValue(636);
+            else if (!ldaps && port_->value() == 636) port_->setValue(389);
+        }
+        ldapStartTls_->setEnabled(!ldaps);
+        if (ldaps) ldapStartTls_->setChecked(false);
+        if (!testing_) setResult({});
+    });
+    ldapForm_->parentWidget()->hide();
+
+    // SSH Port Forwards tab page
+    sshForwardPage_ = new QWidget(tabs_);
+    auto *fwdLayout = new QVBoxLayout(sshForwardPage_);
+    fwdLayout->setContentsMargins(16, 12, 16, 12);
+    fwdLayout->setSpacing(8);
+    auto *fwdToolbar = new QHBoxLayout;
+    auto *addFwd = new Button("新增转发规则", "addSshForwardRule", QuickActionIcon::Add);
+    auto *editFwd = new Button("编辑规则", "editSshForwardRule", QuickActionIcon::Edit);
+    auto *delFwd = new Button("删除规则", "removeSshForwardRule", QuickActionIcon::Remove);
+    fwdToolbar->addWidget(addFwd);
+    fwdToolbar->addWidget(editFwd);
+    fwdToolbar->addWidget(delFwd);
+    fwdToolbar->addStretch();
+    fwdLayout->addLayout(fwdToolbar);
+    sshForwardTree_ = new QTreeWidget(sshForwardPage_);
+    sshForwardTree_->setObjectName("connectionSshForwardsTree");
+    sshForwardTree_->setRootIsDecorated(false);
+    sshForwardTree_->setUniformRowHeights(true);
+    sshForwardTree_->setAlternatingRowColors(true);
+    sshForwardTree_->setHeaderLabels({"模式", "绑定地址:端口", "目标地址:端口", "连接时启用", "备注"});
+    sshForwardTree_->header()->setStretchLastSection(true);
+    fwdLayout->addWidget(sshForwardTree_, 1);
+    auto *fwdHint = new QLabel("配置随 SSH 连接保存的本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发规则。", sshForwardPage_);
+    fwdHint->setWordWrap(true);
+    fwdHint->setObjectName("connectionHint");
+    fwdLayout->addWidget(fwdHint);
+    connect(addFwd, &QToolButton::clicked, this, [this] { editSshForwardRule(-1); });
+    connect(editFwd, &QToolButton::clicked, this, [this] {
+        auto *item = sshForwardTree_->currentItem();
+        if (item) editSshForwardRule(item->data(0, Qt::UserRole).toInt());
+    });
+    connect(delFwd, &QToolButton::clicked, this, [this] {
+        auto *item = sshForwardTree_->currentItem();
+        if (!item) return;
+        const int idx = item->data(0, Qt::UserRole).toInt();
+        if (idx >= 0 && idx < sshPortForwards_.size()) {
+            sshPortForwards_.removeAt(idx);
+            refreshSshForwardTable();
+            if (!testing_) setResult({});
+        }
+    });
+    sshForwardPage_->hide();
     connect(h2Mode_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{
         if(kind_==K::H2){
             database_->clear();
@@ -868,7 +1067,8 @@ void ConnectionDialog::buildSettings() {
         if (testing_ || !validate(false)) return;
         auto candidate = profile();
         const auto overrides = candidate.ssh.sessionOptions;
-        if (candidate.driver == K::Ssh && resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
+        if ((candidate.driver == K::Ssh || (candidate.ssh.enabled && !candidate.ssh.jumpIds.isEmpty())) &&
+            resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
         const auto id = QUuid::createUuid().toString();
         if (!service_.testConnection(candidate, id)) {
             setResult("正在处理其他数据库操作，请稍后重试。");
@@ -904,7 +1104,11 @@ void ConnectionDialog::buildSettings() {
             if (quesail::ui::MessageDialog::warning(this, "核对 SSH 主机密钥", warning,
                                      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
                 if (hop < 0) extra_->hostKey = outcome.sshHostKey;
-                if (hop < 0 || (trustSshHop_ && trustSshHop_(tested->ssh.jumpIds.at(hop), outcome.sshHostKey))) {
+                const QString hopId = (hop >= 0 && hop < tested->sshJumps.size() &&
+                                       !tested->sshJumps.at(hop).hopProfileId.isEmpty())
+                    ? tested->sshJumps.at(hop).hopProfileId
+                    : tested->ssh.jumpIds.value(hop);
+                if (hop < 0 || (trustSshHop_ && trustSshHop_(hopId, outcome.sshHostKey))) {
                     test_->click();
                     return;
                 }
@@ -917,6 +1121,7 @@ void ConnectionDialog::buildSettings() {
             setResult("连接失败：" + outcome.result.error, "#a63d32");
     });
     extra_->changed=[this]{if(!testing_)setResult({});
+        showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
         if (kind_==K::SQLite) {
             const bool remote=extra_->sshEnabled();
             browse_->setVisible(!remote);
@@ -932,7 +1137,26 @@ void ConnectionDialog::buildSettings() {
         extra_->savePassword->setEnabled(!oracleExternal && !sqlServerNoPwd && !passwordless_->isChecked() && kind_!=K::SQLite && quesail::localSecretStoreAvailable());};
     extra_->changed();
     alignLabels(this);
-    auto invalidate=[this]{if(!testing_)setResult({});};for(auto* edit:{host_,database_,initialDatabase_,user_,password_})connect(edit,&QLineEdit::textChanged,this,invalidate);connect(port_,QOverload<int>::of(&QSpinBox::valueChanged),this,invalidate);connect(tls_,&QCheckBox::toggled,this,invalidate);connect(readOnly_,&QCheckBox::toggled,this,invalidate);connect(passwordless_,&QCheckBox::toggled,this,invalidate);
+    auto invalidate=[this]{if(!testing_)setResult({});};
+    for(auto* edit:{host_,database_,initialDatabase_,user_,password_,
+                    storageRegion_,storageBucket_,kubeconfigPath_,kubeNamespace_,ldapBaseDn_,ldapFilter_})
+        connect(edit,&QLineEdit::textChanged,this,invalidate);
+    connect(port_,QOverload<int>::of(&QSpinBox::valueChanged),this,invalidate);
+    for(auto* box:{tls_,readOnly_,passwordless_,storageTls_,storagePathStyle_,commHexDisplay_,kubeSkipTls_,ldapStartTls_,ldapMaskSecrets_})
+        connect(box,&QCheckBox::toggled,this,invalidate);
+    for(auto* sel:{commMode_,serialDevice_,commBaud_,commDataBits_,commStopBits_,commParity_,commLineEnding_,kubeContext_}) {
+        connect(sel, QOverload<int>::of(&QComboBox::currentIndexChanged), this, invalidate);
+        if (sel->isEditable()) connect(sel, &QComboBox::editTextChanged, this, invalidate);
+    }
+    connect(serialDevice_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        if (kind_ == K::SerialPort && serialDevice_->currentData().isValid()) {
+            const QString path = serialDevice_->currentData().toString();
+            if (!path.isEmpty() && serialDevice_->currentText() != path) {
+                const QSignalBlocker b(serialDevice_);
+                serialDevice_->setCurrentText(path);
+            }
+        }
+    });
 }
 void ConnectionDialog::resumeAfterDriverManagement(const QString& jar) {
     if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
@@ -1003,7 +1227,45 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(kind==K::YugabyteDb){p.user="yugabyte";p.database="yugabyte";}
         if(kind==K::OpenGauss)p.database="postgres";
         if(quesail::isAnalyticalMySql(kind))p.user="root";
-        if(kind==K::DuckDb)p.tls=false;if((quesail::usesJdbcDriver(kind) && !quesail::isSpanner(kind)) || quesail::isRedisFamily(kind))p.tls=false;}
+        if(kind==K::DuckDb)p.tls=false;if((quesail::usesJdbcDriver(kind) && !quesail::isSpanner(kind)) || quesail::isRedisFamily(kind))p.tls=false;
+        if (quesail::isObjectStorage(kind)) {
+            const auto provider = quesail::objectStorageProviderForKind(kind);
+            p.objectStorage.region = quesail::objectStorageDefaultRegion(provider);
+            p.host = quesail::objectStorageDefaultEndpointHint(provider);
+            p.port = 443;
+            p.tls = true;
+            p.objectStorage.pathStyle = (kind == K::AmazonS3 || kind == K::QiniuKodo);
+        } else if (kind == K::Telnet) {
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 23;
+            p.tls = false;
+            p.comm.lineEnding = 2;
+        } else if (kind == K::SerialPort) {
+            p.host.clear();
+            p.port = 1;
+            p.tls = false;
+            p.comm.baudRate = 115200;
+            p.comm.dataBits = 8;
+            p.comm.stopBits = 1;
+            p.comm.parity = QStringLiteral("N");
+            p.comm.lineEnding = 2;
+        } else if (kind == K::TcpSocket) {
+            p.comm.mode = QStringLiteral("client");
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 8080;
+            p.tls = false;
+            p.comm.lineEnding = 2;
+        } else if (kind == K::Kubernetes) {
+            p.port = 6443;
+            p.tls = true;
+            p.kubernetes.defaultNamespace = QStringLiteral("default");
+        } else if (kind == K::Ldap) {
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 389;
+            p.tls = false;
+            p.ldap.defaultFilter = QStringLiteral("(objectClass=*)");
+            p.ldap.maskSecrets = true;
+        }}
     kind_=kind;
     redisMode_->setCurrentIndex(int(p.redis.mode));
     redisSeeds_->setText(p.redis.extraSeeds.join(", "));
@@ -1012,8 +1274,50 @@ void ConnectionDialog::chooseDriver(K kind) {
     redisSentinelUser_->setText(p.redis.sentinelUser);
     redisSentinelPassword_->setText(p.redis.sentinelPassword);
     sshJumpIds_ = p.ssh.jumpIds;
+    sshPortForwards_ = p.ssh.portForwards;
+    refreshSshForwardTable();
     sshEnvironment_->setCurrentIndex(int(p.ssh.environment));
     updateSshRouteLabel();
+
+    // Populate infra widgets cleanly
+    storageRegion_->setText(p.objectStorage.region);
+    storageBucket_->setText(p.objectStorage.bucket);
+    storageTls_->setChecked(p.tls);
+    storagePathStyle_->setChecked(p.objectStorage.pathStyle);
+
+    {
+        const QSignalBlocker bMode(commMode_), bDev(serialDevice_), bBaud(commBaud_),
+                             bData(commDataBits_), bStop(commStopBits_), bPar(commParity_), bLine(commLineEnding_);
+        commMode_->setCurrentIndex(qMax(0, commMode_->findData(
+            p.comm.mode.isEmpty() ? QStringLiteral("client") : p.comm.mode)));
+        if (kind == K::SerialPort && serialDevice_->count() == 0) refreshSerialDevices();
+        serialDevice_->setCurrentText(p.host);
+        commBaud_->setCurrentIndex(qMax(0, commBaud_->findData(p.comm.baudRate)));
+        commDataBits_->setCurrentIndex(qMax(0, commDataBits_->findData(p.comm.dataBits)));
+        commStopBits_->setCurrentIndex(qMax(0, commStopBits_->findData(p.comm.stopBits)));
+        commParity_->setCurrentIndex(qMax(0, commParity_->findData(
+            p.comm.parity.isEmpty() ? QStringLiteral("N") : p.comm.parity)));
+        commLineEnding_->setCurrentIndex(qMax(0, commLineEnding_->findData(p.comm.lineEnding)));
+    }
+    commHexDisplay_->setChecked(p.comm.hexDisplay);
+
+    kubeconfigPath_->setText(p.kubernetes.kubeconfigPath);
+    if (kind == K::Kubernetes && kubeContext_->count() == 0) refreshKubeContexts(false);
+    kubeContext_->setCurrentText(p.kubernetes.context);
+    kubeNamespace_->setText(p.kubernetes.defaultNamespace.isEmpty()
+                                ? QStringLiteral("default") : p.kubernetes.defaultNamespace);
+    kubeSkipTls_->setChecked(p.kubernetes.insecureSkipTlsVerify);
+
+    ldapBaseDn_->setText(p.ldap.baseDn);
+    ldapFilter_->setText(p.ldap.defaultFilter.isEmpty()
+                             ? QStringLiteral("(objectClass=*)") : p.ldap.defaultFilter);
+    {
+        const QSignalBlocker bLdaps(ldapLdaps_);
+        ldapLdaps_->setChecked(p.tls);
+    }
+    ldapStartTls_->setChecked(!p.tls && p.ldap.startTls);
+    ldapStartTls_->setEnabled(!p.tls);
+    ldapMaskSecrets_->setChecked(p.ldap.maskSecrets);
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
     updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));if(environment_)environment_->setCurrentIndex(qMax(0,environment_->findData(int(p.environment))));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==quesail::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
     if (picker_) {
@@ -1024,8 +1328,14 @@ void ConnectionDialog::chooseDriver(K kind) {
 }
 void ConnectionDialog::updateDriver() {
     const bool standaloneSsh = kind_ == K::Ssh;
+    const bool isStorage = quesail::isObjectStorage(kind_);
+    const bool isComm = quesail::isCommProtocol(kind_);
+    const bool isK8s = kind_ == K::Kubernetes;
+    const bool isLdap = kind_ == K::Ldap;
+    const bool isInfra = isStorage || isComm || isK8s || isLdap;
+
     showRow(extra_->sshForm, sshEnvironment_, standaloneSsh);
-    showRow(extra_->sshForm, editSshRoute_, standaloneSsh);
+    showRow(extra_->sshForm, editSshRoute_, standaloneSsh || extra_->sshEnabled());
     auto moveField = [this, standaloneSsh](QWidget* field, QFormLayout* normal, const QString& label, int sshRow) {
         auto* source = standaloneSsh ? normal : extra_->sshForm;
         auto* target = standaloneSsh ? extra_->sshForm : normal;
@@ -1045,15 +1355,26 @@ void ConnectionDialog::updateDriver() {
     };
     moveField(name_, general_, "名称", 0);
     moveField(group_, extra_->advancedForm, "所属分组", 1);
-    name_->setPlaceholderText(standaloneSsh ? "例如：开发服务器" : "例如：本地开发库");
+    name_->setPlaceholderText(standaloneSsh ? "例如：开发服务器"
+        : isStorage ? "例如：生产环境 OSS 存储"
+        : isK8s ? "例如：生产 K8s 集群"
+        : isLdap ? "例如：企业统一目录"
+        : isComm ? "例如：核心网关终端"
+        : "例如：本地开发库");
     alignLabels(extra_->sshPage);
+
+    objectStorageForm_->parentWidget()->setVisible(isStorage);
+    commForm_->parentWidget()->setVisible(isComm);
+    kubeForm_->parentWidget()->setVisible(isK8s);
+    ldapForm_->parentWidget()->setVisible(isLdap);
+
     const bool h2=kind_==K::H2, h2File=h2 && h2Mode_->currentIndex()==1;
     const bool local=quesail::isFileDatabase(kind_), dbTab=initialDatabaseOnOwnTab(kind_);
-    generalDatabases_->setVisible(!dbTab && listsInitialDatabases(kind_));
+    generalDatabases_->setVisible(!isInfra && !dbTab && listsInitialDatabases(kind_));
     for (auto* field : {initialDatabase_, database_})
         static_cast<QStringListModel*>(field->completer()->model())->setStringList({});
-    mongoAuthDatabase_->setVisible(quesail::isMongoFamily(kind_));
-    extra_->advancedForm->labelForField(mongoAuthDatabase_)->setVisible(quesail::isMongoFamily(kind_));
+    mongoAuthDatabase_->setVisible(!isInfra && quesail::isMongoFamily(kind_));
+    extra_->advancedForm->labelForField(mongoAuthDatabase_)->setVisible(!isInfra && quesail::isMongoFamily(kind_));
     {
         QSignalBlocker block(oceanBaseMode_);
         oceanBaseMode_->setCurrentIndex(kind_==K::OceanBaseOracle?1:0);
@@ -1061,14 +1382,19 @@ void ConnectionDialog::updateDriver() {
     }
     h2Mode_->setVisible(h2);
     general_->labelForField(h2Mode_)->setVisible(h2);
-    user_->setPlaceholderText(quesail::isOceanBase(kind_)?"用户@租户 或 用户@租户#集群":QString{});
+    user_->setPlaceholderText(quesail::isOceanBase(kind_)?"用户@租户 或 用户@租户#集群"
+        : isLdap ? QStringLiteral("例如 cn=admin,dc=example,dc=com（留空则匿名绑定）")
+        : isStorage ? QStringLiteral("Access Key ID")
+        : QString{});
     badge_->setPixmap(quesail::ui::databaseIcon(kind_).pixmap(QSize(31, 31)));
     title_->setText(QString(readOnlyView_ ? "查看连接（%1）" : editing_ ? "编辑连接（%1）" : "新建连接（%1）").arg(quesail::databaseKindName(kind_)));
     while (tabs_->count()) tabs_->removeTab(0);
     if (standaloneSsh) {
         for (auto* page : {generalPage_, advancedPage_, sslPage_, databasePage_, extra_->httpPage})
             page->hide();
+        sshForwardPage_->show();
         tabs_->addTab(extra_->sshPage, icon("terminal"), "SSH");
+        tabs_->addTab(sshForwardPage_, icon("network"), "端口转发");
         tabs_->addTab(extra_->notesPage, icon("sticky-note"), "备注");
         extra_->updateKind(kind_);
         drivers_->hide();
@@ -1077,6 +1403,81 @@ void ConnectionDialog::updateDriver() {
         if (!testing_) setResult(driverReady_ ? QString{} : QStringLiteral("此构建未包含 SSH 支持"));
         return;
     }
+    sshForwardPage_->hide();
+    if (isInfra) {
+        for (auto* page : {advancedPage_, sslPage_, databasePage_, extra_->sshPage, extra_->httpPage})
+            page->hide();
+        generalPage_->show();
+        extra_->notesPage->show();
+        tabs_->addTab(generalPage_, icon("server"), "常规");
+        tabs_->addTab(extra_->notesPage, icon("sticky-note"), "备注");
+        drivers_->hide();
+        redisUri_->hide();
+        showRow(general_, redisMode_, false);
+        showRow(general_, redisSeeds_, false);
+        showRow(general_, redisMaster_, false);
+        showRow(general_, redisSentinelAuth_, false);
+        showRow(general_, redisSentinelUser_, false);
+        showRow(general_, redisSentinelPassword_, false);
+        showRow(general_, extra_->oracleAddress, false);
+        showRow(general_, oracleIdentity_, false);
+        showRow(general_, path_, false);
+        showRow(general_, endpoint_, kind_ != K::SerialPort);
+        if (auto *epLabel = qobject_cast<QLabel *>(general_->labelForField(endpoint_))) {
+            epLabel->setText(isK8s ? QStringLiteral("API 地址（可选）：") : QStringLiteral("主机与端口："));
+        }
+        host_->setPlaceholderText(isK8s ? QStringLiteral("留空使用 Kubeconfig，或填写 https://host:6443")
+            : kind_ == K::TcpSocket ? QStringLiteral("127.0.0.1（服务端模式可填 0.0.0.0）")
+            : isStorage ? QStringLiteral("对象存储 Endpoint 域名")
+            : QStringLiteral("主机名或 IP 地址"));
+
+        if (isComm) {
+            showRow(commForm_, commMode_, kind_ == K::TcpSocket);
+            const bool isSerial = kind_ == K::SerialPort;
+            showRow(commForm_, serialDeviceRow_, isSerial);
+            showRow(commForm_, commBaud_, isSerial);
+            showRow(commForm_, commDataBits_, isSerial);
+            showRow(commForm_, commStopBits_, isSerial);
+            showRow(commForm_, commParity_, isSerial);
+            showRow(commForm_, commLineEnding_, true);
+            showRow(commForm_, commHexDisplay_, true);
+        }
+
+        const bool hasCreds = isStorage || isK8s || isLdap;
+        credentials_->parentWidget()->setVisible(hasCreds);
+        if (hasCreds) {
+            showRow(credentials_, user_, isStorage || isLdap);
+            showRow(credentials_, password_, true);
+            if (auto *uLabel = qobject_cast<QLabel *>(credentials_->labelForField(user_)))
+                uLabel->setText(isStorage ? QStringLiteral("Access Key ID：")
+                                          : QStringLiteral("Bind DN："));
+            if (auto *pLabel = qobject_cast<QLabel *>(credentials_->labelForField(password_)))
+                pLabel->setText(isStorage ? QStringLiteral("Secret Access Key：")
+                                          : isK8s ? QStringLiteral("Bearer Token（可选）：")
+                                          : QStringLiteral("Bind 密码："));
+            showRow(credentials_, extra_->oracleRole, false);
+            showRow(credentials_, extra_->externalAuthentication, false);
+            passwordless_->setVisible(false);
+            extra_->savePassword->setVisible(true);
+            extra_->savePassword->setEnabled(quesail::localSecretStoreAvailable());
+            user_->setEnabled(true);
+            password_->setEnabled(true);
+        }
+
+        driverReady_ = true;
+        for (const auto &d : quesail::driverRegistry()) {
+            if (d.id == kind_) { driverReady_ = d.ready; break; }
+        }
+        back_->setEnabled(!testing_);
+        test_->setEnabled(!testing_ && driverReady_);
+        if (!testing_) setResult({});
+        if (readOnlyView_) applyReadOnlyView();
+        return;
+    }
+    if (auto *epLabel = qobject_cast<QLabel *>(general_->labelForField(endpoint_)))
+        epLabel->setText(QStringLiteral("主机与端口："));
+    host_->setPlaceholderText(QStringLiteral("主机名或 IP 地址"));
+    passwordless_->setVisible(true);
     drivers_->show();
     tabs_->addTab(generalPage_, icon("server"), "常规");
     tabs_->addTab(advancedPage_, icon("sliders-horizontal"), "高级");
@@ -1205,6 +1606,7 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
         p.driver = K::Ssh;
         extra_->apply(p);
         p.ssh.jumpIds = sshJumpIds_;
+        p.ssh.portForwards = sshPortForwards_;
         p.ssh.environment = quesail::SshEnvironment(sshEnvironment_->currentIndex());
         p.id = original_.id;
         p.name = name_->text().trimmed();
@@ -1222,6 +1624,71 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
             p.ssh.passphrase != original_.ssh.passphrase;
         return p;
     }
+    if (quesail::isObjectStorage(kind_) || quesail::isCommProtocol(kind_) || quesail::isInfraService(kind_)) {
+        auto p = original_;
+        p.driver = kind_;
+        p.id = original_.id;
+        p.name = name_->text().trimmed();
+        p.groupId = group_->currentData().toString();
+        if (environment_)
+            p.environment = static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());
+        p.notes = extra_->notesPage ? QString{} : p.notes;
+        extra_->apply(p);
+        p.ssh = {};
+        p.http = {};
+        p.oracle = {};
+        p.advanced = {};
+        p.ssl = {};
+        p.host = kind_ == K::SerialPort ? serialDevice_->currentText().trimmed() : host_->text().trimmed();
+        p.port = kind_ == K::SerialPort ? 1 : port_->value();
+        p.user = user_->text().trimmed();
+        p.password = password_->text();
+        p.readOnly = false;
+        p.version = quesail::DatabaseVersion::Auto;
+        if (quesail::isObjectStorage(kind_)) {
+            p.tls = storageTls_->isChecked();
+            p.objectStorage.region = storageRegion_->text().trimmed();
+            p.objectStorage.bucket = storageBucket_->text().trimmed();
+            p.objectStorage.pathStyle = storagePathStyle_->isChecked();
+            p.credentialSource = p.savePassword
+                ? quesail::CredentialSource::LocalEncrypted : quesail::CredentialSource::Prompt;
+        } else if (quesail::isCommProtocol(kind_)) {
+            p.tls = false;
+            p.savePassword = false;
+            p.credentialSource = quesail::CredentialSource::Passwordless;
+            p.comm.mode = kind_ == K::TcpSocket ? commMode_->currentData().toString() : QString{};
+            p.comm.baudRate = commBaud_->currentData().toInt();
+            p.comm.dataBits = commDataBits_->currentData().toInt();
+            p.comm.stopBits = commStopBits_->currentData().toInt();
+            p.comm.parity = commParity_->currentData().toString();
+            p.comm.lineEnding = commLineEnding_->currentData().toInt();
+            p.comm.hexDisplay = commHexDisplay_->isChecked();
+        } else if (kind_ == K::Kubernetes) {
+            p.kubernetes.kubeconfigPath = kubeconfigPath_->text().trimmed();
+            p.kubernetes.context = kubeContext_->currentText().trimmed();
+            p.kubernetes.defaultNamespace = kubeNamespace_->text().trimmed();
+            p.kubernetes.insecureSkipTlsVerify = kubeSkipTls_->isChecked();
+            p.tls = !p.kubernetes.insecureSkipTlsVerify;
+            p.credentialSource = p.savePassword && !p.password.isEmpty()
+                ? quesail::CredentialSource::LocalEncrypted
+                : (p.password.isEmpty() ? quesail::CredentialSource::Passwordless : quesail::CredentialSource::Prompt);
+        } else if (kind_ == K::Ldap) {
+            p.tls = ldapLdaps_->isChecked();
+            p.ldap.startTls = !p.tls && ldapStartTls_->isChecked();
+            p.ldap.baseDn = ldapBaseDn_->text().trimmed();
+            p.ldap.defaultFilter = ldapFilter_->text().trimmed();
+            p.ldap.maskSecrets = ldapMaskSecrets_->isChecked();
+            p.credentialSource = p.savePassword && !p.password.isEmpty()
+                ? quesail::CredentialSource::LocalEncrypted
+                : (p.user.isEmpty() ? quesail::CredentialSource::Passwordless : quesail::CredentialSource::Prompt);
+        }
+        if (p.driver != original_.driver) {
+            p.detectedVersion = quesail::DatabaseVersion::Unknown;
+            p.serverVersion.clear();
+        }
+        p.secretsLoaded = original_.secretsLoaded || password_->isModified() || p.password != original_.password;
+        return p;
+    }
     auto p=original_;
     p.redis = {};
     if (quesail::isRedisFamily(kind_)) {
@@ -1237,7 +1704,10 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
             if (p.redis.sentinelAuthentication) p.redis.sentinelPassword = redisSentinelPassword_->text();
         }
     }
-    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication) && !quesail::sqlServerUsesExternalAuth(p);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::sqlServerUsesExternalAuth(p)?quesail::CredentialSource::Passwordless:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    extra_->apply(p);
+    if (p.ssh.enabled) p.ssh.jumpIds = sshJumpIds_;
+    else p.ssh.jumpIds.clear();
+    p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication) && !quesail::sqlServerUsesExternalAuth(p);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::sqlServerUsesExternalAuth(p)?quesail::CredentialSource::Passwordless:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 
 void ConnectionDialog::configureSshRoutes(const QVector<quesail::ConnectionProfile> &profiles, const QString &id,
@@ -1286,9 +1756,15 @@ void ConnectionDialog::editSshRoute() {
         choices->addItem(entry.value(), entry.key());
     row->addWidget(choices, 1);
     auto *add = new PushButton("添加跳板", &dialog);
+    auto *moveUp = new PushButton("上移", &dialog);
+    auto *moveDown = new PushButton("下移", &dialog);
     auto *remove = new PushButton("移除", &dialog);
+    auto *clearAll = new PushButton("清空", &dialog);
     row->addWidget(add);
+    row->addWidget(moveUp);
+    row->addWidget(moveDown);
     row->addWidget(remove);
+    row->addWidget(clearAll);
     layout->addLayout(row);
     auto append = [&](const QString &id) {
         auto *item = new QListWidgetItem(sshRouteChoices_.value(id, QStringLiteral("连接已移除")), route);
@@ -1300,13 +1776,36 @@ void ConnectionDialog::editSshRoute() {
         bool available = choices->currentIndex() >= 0 && route->count() < quesail::maxSshJumpHosts;
         for (int index = 0; index < route->count() && available; ++index)
             if (route->item(index)->data(Qt::UserRole) == choices->currentData()) available = false;
+        const int cur = route->currentRow();
         add->setEnabled(available);
-        remove->setEnabled(route->currentRow() >= 0);
+        moveUp->setEnabled(cur > 0);
+        moveDown->setEnabled(cur >= 0 && cur + 1 < route->count());
+        remove->setEnabled(cur >= 0);
+        clearAll->setEnabled(route->count() > 0);
     };
     connect(choices, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     connect(route, &QListWidget::currentRowChanged, &dialog, update);
     connect(add, &QPushButton::clicked, &dialog, [&] { append(choices->currentData().toString()); update(); });
+    connect(moveUp, &QPushButton::clicked, &dialog, [&] {
+        const int r = route->currentRow();
+        if (r > 0) {
+            auto *item = route->takeItem(r);
+            route->insertItem(r - 1, item);
+            route->setCurrentRow(r - 1);
+        }
+        update();
+    });
+    connect(moveDown, &QPushButton::clicked, &dialog, [&] {
+        const int r = route->currentRow();
+        if (r >= 0 && r + 1 < route->count()) {
+            auto *item = route->takeItem(r);
+            route->insertItem(r + 1, item);
+            route->setCurrentRow(r + 1);
+        }
+        update();
+    });
     connect(remove, &QPushButton::clicked, &dialog, [&] { delete route->takeItem(route->currentRow()); update(); });
+    connect(clearAll, &QPushButton::clicked, &dialog, [&] { route->clear(); update(); });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Save)->setText("保存链路");
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &Dialog::accept);
@@ -1319,9 +1818,160 @@ void ConnectionDialog::editSshRoute() {
     updateSshRouteLabel();
     setResult({});
 }
+void ConnectionDialog::refreshSerialDevices() {
+    if (!serialDevice_) return;
+    const QString prev = serialDevice_->currentText().trimmed();
+    const QSignalBlocker block(serialDevice_);
+    serialDevice_->clear();
+    for (const auto &info : quesail::listSerialPorts()) {
+        serialDevice_->addItem(QStringLiteral("%1 (%2)").arg(info.devicePath, info.displayName), info.devicePath);
+    }
+    serialDevice_->setCurrentText(prev);
+}
+
+void ConnectionDialog::refreshKubeContexts(bool notifyIfEmpty) {
+    if (!kubeContext_) return;
+    QString cfgPath = kubeconfigPath_->text().trimmed();
+    if (cfgPath.isEmpty()) cfgPath = QDir::home().filePath(QStringLiteral(".kube/config"));
+    QFile f(cfgPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (notifyIfEmpty) setResult(QStringLiteral("无法读取 Kubeconfig 文件：%1").arg(cfgPath), QStringLiteral("#a63d32"));
+        return;
+    }
+    QString currentCtx;
+    const auto contexts = quesail::parseKubeconfigYaml(QString::fromUtf8(f.read(512 * 1024)), &currentCtx);
+    const QString prev = kubeContext_->currentText().trimmed();
+    const QSignalBlocker block(kubeContext_);
+    kubeContext_->clear();
+    for (const auto &c : contexts) {
+        kubeContext_->addItem(c.name, c.defaultNamespace);
+    }
+    if (!prev.isEmpty()) kubeContext_->setCurrentText(prev);
+    else if (!currentCtx.isEmpty()) kubeContext_->setCurrentText(currentCtx);
+    if (notifyIfEmpty) {
+        setResult(contexts.isEmpty() ? QStringLiteral("未在 Kubeconfig 中解析到 Context")
+                                     : QStringLiteral("已加载 %1 个集群 Context").arg(contexts.size()),
+                  contexts.isEmpty() ? QString{} : QStringLiteral("#24734b"));
+    }
+}
+
+void ConnectionDialog::refreshSshForwardTable() {
+    if (!sshForwardTree_) return;
+    sshForwardTree_->clear();
+    for (int i = 0; i < sshPortForwards_.size(); ++i) {
+        const auto &rule = sshPortForwards_.at(i);
+        const QString bindText = QStringLiteral("%1:%2")
+            .arg(rule.bindHost.trimmed().isEmpty()
+                     ? (rule.mode == quesail::SshForwardMode::Remote ? QStringLiteral("0.0.0.0") : QStringLiteral("127.0.0.1"))
+                     : rule.bindHost.trimmed())
+            .arg(rule.bindPort == 0 ? QStringLiteral("自动") : QString::number(rule.bindPort));
+        const QString targetText = rule.mode == quesail::SshForwardMode::Dynamic
+            ? QStringLiteral("SOCKS5 动态目标")
+            : QStringLiteral("%1:%2").arg(rule.targetHost).arg(rule.targetPort);
+        auto *item = new QTreeWidgetItem(sshForwardTree_, {
+            quesail::sshForwardModeLabel(rule.mode),
+            bindText,
+            targetText,
+            rule.autoStart ? QStringLiteral("是") : QStringLiteral("否"),
+            rule.name
+        });
+        item->setData(0, Qt::UserRole, i);
+    }
+}
+
+void ConnectionDialog::editSshForwardRule(int index) {
+    using namespace quesail::ui;
+    const bool editingRule = index >= 0 && index < sshPortForwards_.size();
+    quesail::SshPortForwardRule initial = editingRule ? sshPortForwards_.at(index) : quesail::SshPortForwardRule{};
+    Dialog dialog(this);
+    dialog.setWindowTitle(editingRule ? QStringLiteral("编辑端口转发规则") : QStringLiteral("新增端口转发规则"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+
+    auto *mode = new Select(&dialog);
+    mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Local), int(quesail::SshForwardMode::Local));
+    mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Remote), int(quesail::SshForwardMode::Remote));
+    mode->addItem(quesail::sshForwardModeLabel(quesail::SshForwardMode::Dynamic), int(quesail::SshForwardMode::Dynamic));
+    mode->setCurrentIndex(qMax(0, mode->findData(int(initial.mode))));
+
+    auto *bindHost = new TextInput(&dialog);
+    bindHost->setText(initial.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : initial.bindHost);
+
+    auto *localPort = new NumberInput(&dialog);
+    localPort->setRange(1, 65535);
+    localPort->setValue(initial.bindPort > 0 ? initial.bindPort : 15432);
+
+    auto *targetHost = new TextInput(&dialog);
+    targetHost->setText(initial.targetHost.isEmpty() ? QStringLiteral("127.0.0.1") : initial.targetHost);
+
+    auto *targetPort = new NumberInput(&dialog);
+    targetPort->setRange(1, 65535);
+    targetPort->setValue(initial.targetPort > 0 ? initial.targetPort : 5432);
+
+    auto *desc = new TextInput(&dialog);
+    desc->setText(initial.name);
+
+    auto *enabled = new CheckBox(QStringLiteral("连接时自动启动"), &dialog);
+    enabled->setChecked(initial.autoStart);
+
+    form->addRow(QStringLiteral("转发模式"), mode);
+    form->addRow(QStringLiteral("绑定地址"), bindHost);
+    form->addRow(QStringLiteral("监听端口"), localPort);
+    form->addRow(QStringLiteral("目标主机"), targetHost);
+    form->addRow(QStringLiteral("目标端口"), targetPort);
+    form->addRow(QStringLiteral("备注"), desc);
+    form->addRow(QString(), enabled);
+    layout->addLayout(form);
+
+    const auto syncMode = [&] {
+        const bool isDyn = static_cast<quesail::SshForwardMode>(mode->currentData().toInt()) == quesail::SshForwardMode::Dynamic;
+        targetHost->setEnabled(!isDyn);
+        targetPort->setEnabled(!isDyn);
+    };
+    connect(mode, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, syncMode);
+    syncMode();
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("确定"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto m = static_cast<quesail::SshForwardMode>(mode->currentData().toInt());
+        if (m != quesail::SshForwardMode::Dynamic && targetHost->text().trimmed().isEmpty()) {
+            targetHost->setFocus();
+            return;
+        }
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &Dialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+    quesail::SshPortForwardRule out = initial;
+    if (out.id.isEmpty()) out.id = QUuid::createUuid().toString(QUuid::Id128);
+    out.mode = static_cast<quesail::SshForwardMode>(mode->currentData().toInt());
+    out.bindHost = bindHost->text().trimmed();
+    out.bindPort = localPort->value();
+    out.targetHost = out.mode == quesail::SshForwardMode::Dynamic ? QString{} : targetHost->text().trimmed();
+    out.targetPort = out.mode == quesail::SshForwardMode::Dynamic ? 0 : targetPort->value();
+    out.name = desc->text().trimmed();
+    out.autoStart = enabled->isChecked();
+    if (editingRule) sshPortForwards_[index] = out;
+    else sshPortForwards_.append(out);
+    refreshSshForwardTable();
+    if (!testing_) setResult({});
+}
+
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;
-    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::Ssh){tabs_->setCurrentWidget(extra_->sshPage);}else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!quesail::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !quesail::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==quesail::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
+    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}
+    else if(kind_==K::Unknown){showPicker();return false;}
+    else if(p.driver==K::Ssh){tabs_->setCurrentWidget(extra_->sshPage);}
+    else if(quesail::isObjectStorage(p.driver) || quesail::isCommProtocol(p.driver) || quesail::isInfraService(p.driver)) {
+        if (p.driver == K::SerialPort && p.host.isEmpty()) { error = "请选择或填写串口设备路径。"; focus = serialDevice_; }
+        else if ((quesail::isObjectStorage(p.driver) || p.driver == K::Telnet || p.driver == K::TcpSocket || p.driver == K::Ldap) && p.host.isEmpty()) {
+            error = "请填写主机或服务地址。"; focus = host_;
+        }
+    }
+    else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!quesail::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !quesail::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==quesail::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
     if(error.isEmpty()){try{quesail::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:quesail::usesJdbcDriver(p.driver) && (quesail::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
 }
 void ConnectionDialog::setResult(const QString& text, const QString& color) {

@@ -7,12 +7,15 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/memory_diagnostics.hpp"
+#include "quesail/pro_runtime.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/version.hpp"
 #include "startup_timing.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFileInfo>
+#include <QFileOpenEvent>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QLibraryInfo>
@@ -110,6 +113,7 @@ int main(int argc, char **argv) {
 
     QDir().mkpath(data);
     quesail::setJdbcSharedDirectory(data);
+    quesail::ProRuntime::instance().setDefaultDataDirectory(data);
     QLockFile initLock(QDir(data).filePath("workspace-init.lock"));
     initLock.setStaleLockTime(10000);
     initLock.tryLock(10000);
@@ -215,6 +219,34 @@ int main(int argc, char **argv) {
         window.setWindowIcon(applicationIcon);
     window.show();
     startup.mark("window_show_returned");
+
+    struct LicenseFileOpenFilter final : public QObject {
+        MainWindow *win = nullptr;
+        explicit LicenseFileOpenFilter(MainWindow *w) : win(w) {}
+        bool eventFilter(QObject *obj, QEvent *ev) override {
+            if (ev && ev->type() == QEvent::FileOpen && win) {
+                auto *openEv = static_cast<QFileOpenEvent *>(ev);
+                const QString path = openEv->file();
+                if (path.endsWith(QStringLiteral(".qlic"), Qt::CaseInsensitive) && QFileInfo::exists(path)) {
+                    QTimer::singleShot(0, win, [w = win, path] { w->openLicenseActivationDialog(path); });
+                    return true;
+                }
+            }
+            return QObject::eventFilter(obj, ev);
+        }
+    };
+    LicenseFileOpenFilter licenseFileOpenFilter(&window);
+    app.installEventFilter(&licenseFileOpenFilter);
+
+    for (const QString &arg : parser.positionalArguments()) {
+        if (arg.endsWith(QStringLiteral(".qlic"), Qt::CaseInsensitive) && QFileInfo::exists(arg)) {
+            const QString absPath = QFileInfo(arg).absoluteFilePath();
+            QTimer::singleShot(0, &window, [&window, absPath] {
+                window.openLicenseActivationDialog(absPath);
+            });
+            break;
+        }
+    }
     if (primaryInstance)
         QTimer::singleShot(1500, &window, [&] { startup.write(data); });
 

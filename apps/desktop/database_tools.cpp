@@ -910,7 +910,7 @@ public:
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
         for (const auto& profile : profiles) {
-            if (profile.driver == DatabaseKind::Ssh) continue;
+            if (isNonDatabaseConnection(profile.driver)) continue;
             connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
             drivers_.insert(profile.id, profile.driver);
             namespaceControls_.insert(profile.id, searchNamespaces(profile));

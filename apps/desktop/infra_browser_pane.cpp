@@ -23,6 +23,8 @@
 #include <QProcess>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QTemporaryFile>
+#include <QTimer>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 
@@ -218,6 +220,7 @@ InfraBrowserPane::InfraBrowserPane(QWidget *parent) : WorkspacePane(parent) {
     auto *headerRow = new QHBoxLayout();
     headerRow->setSpacing(8);
     auto *title = new QLabel(QStringLiteral("基础设施资源与目录浏览器"), this);
+    titleLabel_ = title;
     title->setObjectName(QStringLiteral("sectionTitle"));
     headerRow->addWidget(title);
     headerRow->addWidget(quesail::ui::makeBadgeLabel(QStringLiteral("只读脱敏浏览"), QStringLiteral("dev"), this));
@@ -232,6 +235,54 @@ InfraBrowserPane::InfraBrowserPane(QWidget *parent) : WorkspacePane(parent) {
 
     updateKubeActionStates();
     updateLdapActionStates();
+}
+
+InfraBrowserPane::InfraBrowserPane(const quesail::ConnectionProfile &profile,
+                                   const QString &scope,
+                                   const QString &resourceKind,
+                                   QWidget *parent)
+    : InfraBrowserPane(parent) {
+    boundProfile_ = profile;
+    profileId = profile.id;
+    database = scope;
+    if (titleLabel_) {
+        titleLabel_->setText(QStringLiteral("%1 · %2").arg(profile.name, quesail::databaseKindName(profile.driver)));
+    }
+    if (profile.driver == quesail::DatabaseKind::Kubernetes) {
+        tabs_->removeTab(1);
+        if (!profile.kubernetes.kubeconfigPath.trimmed().isEmpty()) {
+            kubeconfigInput_->setText(profile.kubernetes.kubeconfigPath.trimmed());
+        }
+        if (!profile.kubernetes.context.trimmed().isEmpty()) {
+            const QString ctx = profile.kubernetes.context.trimmed();
+            kubeContextSelect_->clear();
+            kubeContextSelect_->addItem(ctx, ctx);
+        }
+        const QString ns = !scope.trimmed().isEmpty()
+            ? scope.trimmed()
+            : (profile.kubernetes.defaultNamespace.trimmed().isEmpty()
+                   ? QStringLiteral("default")
+                   : profile.kubernetes.defaultNamespace.trimmed());
+        kubeNamespaceInput_->setText(ns);
+        if (!resourceKind.trimmed().isEmpty()) {
+            const int idx = kubeKindSelect_->findData(resourceKind.trimmed().toLower());
+            if (idx >= 0) kubeKindSelect_->setCurrentIndex(idx);
+        }
+        QTimer::singleShot(0, this, [this] { queryKubeResources(); });
+    } else if (profile.driver == quesail::DatabaseKind::Ldap) {
+        tabs_->removeTab(0);
+        const QString scheme = profile.tls ? QStringLiteral("ldaps") : QStringLiteral("ldap");
+        const int port = profile.port > 0 ? profile.port : (profile.tls ? 636 : 389);
+        ldapUrlInput_->setText(QStringLiteral("%1://%2:%3").arg(scheme, profile.host.trimmed()).arg(port));
+        ldapBaseDnInput_->setText(!scope.trimmed().isEmpty() ? scope.trimmed() : profile.ldap.baseDn.trimmed());
+        ldapBindDnInput_->setText(profile.user.trimmed());
+        ldapFilterInput_->setText(profile.ldap.defaultFilter.trimmed().isEmpty()
+                                      ? QStringLiteral("(objectClass=*)")
+                                      : profile.ldap.defaultFilter.trimmed());
+        ldapStartTlsCheck_->setChecked(!profile.tls && profile.ldap.startTls);
+        ldapMaskSecretsCheck_->setChecked(profile.ldap.maskSecrets);
+        QTimer::singleShot(0, this, [this] { executeLdapSearch(); });
+    }
 }
 
 InfraBrowserPane::~InfraBrowserPane() {
@@ -717,6 +768,24 @@ void InfraBrowserPane::queryKubeResources() {
     const QString kubePath = resolvedKubeconfigPath();
     if (!kubePath.isEmpty())
         args = QStringList{QStringLiteral("--kubeconfig"), kubePath} + args;
+    QString k8sToken;
+    if (boundProfile_ && boundProfile_->driver == quesail::DatabaseKind::Kubernetes) {
+        const QString host = boundProfile_->host.trimmed();
+        if (!host.isEmpty()) {
+            QString serverUrl = host.contains(QStringLiteral("://"))
+                ? host
+                : QStringLiteral("%1://%2:%3")
+                      .arg(boundProfile_->tls ? QStringLiteral("https") : QStringLiteral("http"), host)
+                      .arg(boundProfile_->port > 0 ? boundProfile_->port : 6443);
+            args << QStringLiteral("--server") << serverUrl;
+        }
+        if (boundProfile_->kubernetes.insecureSkipTlsVerify)
+            args << QStringLiteral("--insecure-skip-tls-verify=true");
+        if (!boundProfile_->password.isEmpty()) {
+            k8sToken = boundProfile_->password;
+            args << QStringLiteral("--token=%1").arg(k8sToken);
+        }
+    }
 
     const quint64 gen = ++kubeGeneration_;
     kubeBusy_ = true;
@@ -729,7 +798,7 @@ void InfraBrowserPane::queryKubeResources() {
 
     launchProcessTask(
         QStringLiteral("kubectl"), args, env, kubeCancel_,
-        [guard, gen, resourceKind](CommandOutput output) {
+        [guard, gen, resourceKind, k8sToken](CommandOutput output) {
             if (!guard || gen != guard->kubeGeneration_)
                 return;
             guard->kubeBusy_ = false;
@@ -741,11 +810,12 @@ void InfraBrowserPane::queryKubeResources() {
                 return;
             }
             if (!output.started || output.timedOut || output.exitCode != 0) {
-                const QString err = !output.errorText.isEmpty()
+                QString err = !output.errorText.isEmpty()
                                         ? output.errorText
                                         : (!output.stderrText.trimmed().isEmpty()
                                                ? output.stderrText.trimmed()
                                                : QStringLiteral("kubectl 退出码 %1").arg(output.exitCode));
+                if (!k8sToken.isEmpty()) err.replace(k8sToken, QStringLiteral("******"));
                 guard->kubeStatusLabel_->setText(err);
                 quesail::ui::MessageDialog::warning(guard, QStringLiteral("查询 Kubernetes 资源失败"), err);
                 return;
@@ -796,6 +866,24 @@ void InfraBrowserPane::viewSelectedPodLogs() {
     const QString kubePath = resolvedKubeconfigPath();
     if (!kubePath.isEmpty())
         args = QStringList{QStringLiteral("--kubeconfig"), kubePath} + args;
+    QString k8sToken;
+    if (boundProfile_ && boundProfile_->driver == quesail::DatabaseKind::Kubernetes) {
+        const QString host = boundProfile_->host.trimmed();
+        if (!host.isEmpty()) {
+            QString serverUrl = host.contains(QStringLiteral("://"))
+                ? host
+                : QStringLiteral("%1://%2:%3")
+                      .arg(boundProfile_->tls ? QStringLiteral("https") : QStringLiteral("http"), host)
+                      .arg(boundProfile_->port > 0 ? boundProfile_->port : 6443);
+            args << QStringLiteral("--server") << serverUrl;
+        }
+        if (boundProfile_->kubernetes.insecureSkipTlsVerify)
+            args << QStringLiteral("--insecure-skip-tls-verify=true");
+        if (!boundProfile_->password.isEmpty()) {
+            k8sToken = boundProfile_->password;
+            args << QStringLiteral("--token=%1").arg(k8sToken);
+        }
+    }
 
     const quint64 gen = ++kubeGeneration_;
     kubeBusy_ = true;
@@ -809,7 +897,7 @@ void InfraBrowserPane::viewSelectedPodLogs() {
 
     launchProcessTask(
         QStringLiteral("kubectl"), args, env, kubeCancel_,
-        [guard, gen, podName](CommandOutput output) {
+        [guard, gen, podName, k8sToken](CommandOutput output) {
             if (!guard || gen != guard->kubeGeneration_)
                 return;
             guard->kubeBusy_ = false;
@@ -821,11 +909,12 @@ void InfraBrowserPane::viewSelectedPodLogs() {
                 return;
             }
             if (!output.started || output.timedOut || output.exitCode != 0) {
-                const QString err = !output.errorText.isEmpty()
+                QString err = !output.errorText.isEmpty()
                                         ? output.errorText
                                         : (!output.stderrText.trimmed().isEmpty()
                                                ? output.stderrText.trimmed()
                                                : QStringLiteral("kubectl logs 退出码 %1").arg(output.exitCode));
+                if (!k8sToken.isEmpty()) err.replace(k8sToken, QStringLiteral("******"));
                 guard->kubeStatusLabel_->setText(err);
                 quesail::ui::MessageDialog::warning(guard, QStringLiteral("获取 Pod 日志失败"), err);
                 return;
@@ -912,7 +1001,20 @@ void InfraBrowserPane::executeLdapSearch() {
     spec.bindDn = ldapBindDnInput_->text().trimmed();
     spec.startTls = ldapStartTlsCheck_->isChecked();
 
-    const QStringList args = quesail::buildLdapSearchArgs(spec, filter, 200);
+    QStringList args = quesail::buildLdapSearchArgs(spec, filter, 200);
+    std::shared_ptr<QTemporaryFile> pwFile;
+    if (boundProfile_ && boundProfile_->driver == quesail::DatabaseKind::Ldap &&
+        !spec.bindDn.isEmpty() && !boundProfile_->password.isEmpty()) {
+        pwFile = std::make_shared<QTemporaryFile>();
+        pwFile->setAutoRemove(true);
+        if (pwFile->open()) {
+            pwFile->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            pwFile->write(boundProfile_->password.toUtf8());
+            pwFile->flush();
+            pwFile->close();
+            args << QStringLiteral("-y") << pwFile->fileName();
+        }
+    }
     const bool maskSecrets = ldapMaskSecretsCheck_->isChecked();
 
     const quint64 gen = ++ldapGeneration_;
@@ -926,7 +1028,7 @@ void InfraBrowserPane::executeLdapSearch() {
 
     launchProcessTask(
         QStringLiteral("ldapsearch"), args, env, ldapCancel_,
-        [guard, gen, maskSecrets](CommandOutput output) {
+        [guard, gen, maskSecrets, pwFile](CommandOutput output) {
             if (!guard || gen != guard->ldapGeneration_)
                 return;
             guard->ldapBusy_ = false;

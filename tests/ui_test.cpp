@@ -3,6 +3,9 @@
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
+#include "object_storage_pane.hpp"
+#include "comm_pane.hpp"
+#include "server_ops_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "redis_workspace_tools.hpp"
@@ -4751,8 +4754,10 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(next && next->isEnabled());
         next->click();
         auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
-        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->count(), 3);
         QCOMPARE(tabs->tabText(0), QString("SSH"));
+        QCOMPARE(tabs->tabText(1), QString("端口转发"));
+        QCOMPARE(tabs->tabText(2), QString("备注"));
         QVERIFY(dialog.findChild<QLineEdit*>("connectionName")->isVisible());
         auto* host = dialog.findChild<QLineEdit*>("connection_sshHost");
         auto* user = dialog.findChild<QLineEdit*>("connection_sshUser");
@@ -16839,22 +16844,43 @@ a
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         QVERIFY(tabs);
 
-        auto* objAct = window.findChild<QAction*>("menuObjectStorage");
-        auto* srvAct = window.findChild<QAction*>("menuServerOps");
-        auto* commAct = window.findChild<QAction*>("menuCommTools");
-        QVERIFY(objAct && srvAct && commAct);
+        QVERIFY(!window.findChild<QAction*>("menuObjectStorage"));
+        QVERIFY(!window.findChild<QAction*>("menuServerOps"));
+        QVERIFY(!window.findChild<QAction*>("menuCommTools"));
+        QVERIFY(!window.findChild<QAction*>("menuInfraBrowser"));
 
-        objAct->trigger();
-        auto* storagePane = window.findChild<QWidget*>("objectStoragePane");
-        QVERIFY(storagePane && tabs->currentWidget() == storagePane);
+        quesail::ConnectionProfile ossProfile;
+        ossProfile.id = QStringLiteral("ui-oss");
+        ossProfile.name = QStringLiteral("OSS UI");
+        ossProfile.driver = DatabaseKind::AliyunOss;
+        ossProfile.host = QStringLiteral("127.0.0.1");
+        ossProfile.port = 9000;
+        ossProfile.tls = false;
+        ObjectStoragePane storagePaneObj(ossProfile);
+        QCOMPARE(storagePaneObj.objectName(), QString("objectStoragePane"));
+        QCOMPARE(storagePaneObj.profileId, QString("ui-oss"));
 
-        commAct->trigger();
-        auto* commPane = window.findChild<QWidget*>("commToolsPane");
-        QVERIFY(commPane && tabs->currentWidget() == commPane);
+        quesail::ConnectionProfile tcpProfile;
+        tcpProfile.id = QStringLiteral("ui-tcp");
+        tcpProfile.name = QStringLiteral("TCP UI");
+        tcpProfile.driver = DatabaseKind::TcpSocket;
+        tcpProfile.comm.mode = QStringLiteral("client");
+        tcpProfile.host = QStringLiteral("127.0.0.1");
+        tcpProfile.port = 8080;
+        CommPane commPaneObj(tcpProfile);
+        QCOMPARE(commPaneObj.objectName(), QString("commToolsPane"));
+        QCOMPARE(commPaneObj.profileId, QString("ui-tcp"));
 
-        srvAct->trigger();
-        auto* srvPane = window.findChild<QWidget*>("serverOpsPane");
-        QVERIFY(srvPane && tabs->currentWidget() == srvPane);
+        quesail::ConnectionProfile sshProfile;
+        sshProfile.id = QStringLiteral("ui-ssh");
+        sshProfile.name = QStringLiteral("SSH UI");
+        sshProfile.driver = DatabaseKind::Ssh;
+        sshProfile.ssh.enabled = true;
+        sshProfile.ssh.host = QStringLiteral("127.0.0.1");
+        sshProfile.ssh.port = 22;
+        sshProfile.ssh.user = QStringLiteral("ops");
+        ServerOpsPane srvPaneObj(sshProfile, {}, {}, ServerOpsPane::FocusSection::Nginx);
+        auto* srvPane = &srvPaneObj;
 
         auto* nginxEd = srvPane->findChild<QPlainTextEdit*>("serverOpsNginxEditor");
         auto* nginxValidate = srvPane->findChild<QToolButton*>("serverOpsNginxValidate");

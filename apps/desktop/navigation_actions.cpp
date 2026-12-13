@@ -1741,6 +1741,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
+      if (quesail::isNonDatabaseConnection(driver)) {
+        added = menu.addAction("打开", this, [this, id, node] { openInfraNode(id, node); });
+        break;
+      }
       if (quesail::supportsVectorService(driver) && node.kind.startsWith("vector")) {
         const auto label = kind == "vectorCollection" || kind == "vectorPartition" ? "预览实体" :
             kind == "vectorIndex" ? "查看索引" : "查看目录";

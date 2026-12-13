@@ -7,6 +7,7 @@
 > - 102+ 入口驱动覆盖与协议矩阵见 [驱动接入路线图](product-roadmap.md) 与 [数据库驱动验收](native-driver-validation.md)
 > - 30 款关系型库对象目录核查见 [数据库对象支持与代码核查矩阵](database-object-support-matrix.md)
 > - SSH、Redis、表设计、方言进度见 [SSH 工作区路线图](ssh-roadmap.md)、[Redis 工作台路线图](redis-roadmap.md)、[表设计接入进度](table-design-progress.md) 与 [SQL 方言接入进度](sql-dialect-progress.md)
+> - 现代数据库高阶能力、竞品付费逻辑、SSH 企业网络细节与 DevOps 边界调研见 [企业级能力与商业化定位调研](enterprise-capabilities-and-commercial-positioning.md)
 
 ---
 
@@ -332,3 +333,38 @@ flowchart LR
 2. **M2（发版/运维与用户迁入攻坚）**：交付 **P0-2（数据比对）**、**P0-3（跨库迁移）**、**P0-6（RDBMS 实时会话与锁监控）**，同步配合 **P1-1（深色模式 + 中英双语）**、**P1-2（Navicat/DBeaver 导入）**、**P1-3（生产红绿灯与脱敏）** 与 **P1-9（Homebrew/Scoop 包分发与瘦身）**，彻底消除用户从 DBX / Navicat / DBeaver 迁入的体验摩擦。
 3. **M3（建立差异化护城河）**：全面激活 Quesail 独有的底层技术资产——将 C++ 优化器的列血缘、DuckDB 本地引擎和跨库联邦查询引擎转化为 **P1-4 ~ P1-8** 的高直观桌面生产力。
 4. **M4（企业规模化、自托管与生态扩张）**：推进 **P2** 阶段云原生认证、自动化流水线、应用内自动更新、团队同步、Docker 自托管 Web 模式及 K8s/LDAP 工作区，并在安全沙箱验证通过后以 **P3** 插件 SDK（对标 `.dbxp` 生态）收官。
+
+---
+
+## 九、数据库高阶能力、企业级管控与商业化分层补充（对标调研增量）
+
+> 基于 [现代数据库高阶能力、企业级管控与商业化定位调研](enterprise-capabilities-and-commercial-positioning.md) 的横纵向分析，梳理除既有 P0–P3 能力交付外，下一阶段演进需补齐的 **高阶数据库内核可视化、SSH 企业网络细节、轻量 DevOps 防呆恢复巡检、以及开源/商业版能力分层**。
+
+### R-1 现代数据库高阶特性专属工作区（PG / Oracle / MySQL）
+*衡量标准：帮用户用数据库原生能力替代外部中间件与循环脚本。*
+- **物化视图增量刷新与查询重写可视化**：在现有物化视图管理基础上，针对 Oracle（主键/`ROWID` Fast Refresh、分区变更追踪 PCT、Query Rewrite 启用状态）与 PostgreSQL 补齐刷新策略配置、依赖表变更统计与查询重写命中诊断。
+- **PostgreSQL 多模扩展与 Oracle 23ai 原生特性面板**：
+  - PG：`pgvector` 向量索引与 Top-K 相似度检索预览、PostGIS 空间字段地理预览、TimescaleDB 超表分块/压缩策略、`JSONB` + GIN 与 `tsvector` 全文检索索引向导。
+  - Oracle 23ai / 国产高版本兼容：原生 `VECTOR` 类型与索引、`JSON Relational Duality Views` 双视角切换预览、`SQL/PGQ` 属性图拓扑查看、优先级事务阻塞识别。
+- **执行控制与无锁 DDL 提示**：MySQL 8.0 `ALGORITHM=INSTANT` 即时加列兼容性预判（修改前预警是否触发全表拷贝）；执行队列/并行 statement queuing 监控入口（补齐 P0-6）。
+
+### R-2 SSH 隧道与企业级网络配置深化
+*补充现有多跳跳板机、X11 转发与 `-L`/`-R`/`-D` 端口转发之外的竞品高频实用细节。*
+- **可复用网络配置文件（Network Profiles）与隧道共享**：将 SSH/跳板机/代理抽离为独立模板一键复用，当多连接满足“SSH 主机、端口、用户名及认证方式完全一致”时自动复用底层隧道。
+- **配置隔离、固定端口与特殊代理**：支持手动指定固定本地映射端口、`ProxyCommand` 堡垒机外挂程序、压缩开关、工作区局部配置共享 vs 全局存储隔离。
+- **排障诊断与安全护栏**：建连失败时主动探测目标 `sshd_config` 是否禁用 `AllowTcpForwarding` 并给出精确修复提示；高风险“跳过主机指纹校验”加显著警示；HTTP/SSH 隧道互斥提示与企业管理员全局策略禁用入口。
+
+### R-3 企业级 SQL 防呆、精准恢复与自动巡检（连接工具向轻量 DevOps 延伸）
+*明确工具层“防错与高效排障”定位，补足团队级可控性。*
+- **策略即代码（Policy-as-Code）SQL 防呆与 Dry-Run**：在 `query_safety.hpp` 行影响预估基础上，升级可版本化规则策略（按连接环境标签如 Prod/Staging/Dev 区分 `DROP`/`TRUNCATE` 强制阻断 vs 仅告警），并提供变更前自动生成单表备份与逆向回滚 SQL 模板、Dry-Run 模拟演练入口。
+- **精确恢复与闪回（Flashback / PITR）**：为 Oracle / 兼容引擎补齐表级/行级/事务级 Flashback 向导（无需整库还原）；为 MySQL/PG 提供基于 Binlog/WAL 的单表时间点恢复（PITR）脚本生成向导。
+- **定时自动化健康巡检与归因报告**：结合 P2-2 自动化调度与 PDF/Word/HTML 导出能力，新增每日/每周期实例配置、慢查询、安全合规（弱口令/敏感列扫描）与容量预测自动巡检报告，支持直连 AI 助手进行 CPU/锁等待根因追问。
+
+### R-4 商业化功能分层与基础设施连接定位矩阵
+结合目前 `.qreq` / `.qlic` / `.qdeact` 离线激活与动态库授权架构，明确**社区开源免费版**与**商业版/企业版**的清晰定位边界：
+
+| 定位层级 | 包含能力与基础设施连接类型 | 商业逻辑定位 |
+| --- | --- | --- |
+| **社区版（个人开发者免费闭环）** | 全量基础驱动连接、基础 SQL 编辑/补全、网格编辑、一级 SSH 隧道、**Telnet / 串口 / TCP 网络排障探针**、**S3/OSS 对象存储基础浏览**、基础导出与受限规模跨库迁移/文档导出（100 表/500 MB/100 页/50 页评估内） | **零门槛获客与诊断基础设施**：Telnet 等纯连通性诊断工具天然免费，不设付费墙 |
+| **商业版 / 团队版** | **不限页数/无水印 PDF & Word 导出**、**不限规模跨库迁移与评估**、**Schema/Data 比对**、**数据建模（Model）与 BI 多页看板**、**团队协作与 Git 非敏感工作区同步**、SQL 变更防呆规则与自动巡检调度 | **效率包 + 团队资产化**：对标 Navicat 建模/BI 与自动化能力，节省研发与 DBA 人力 |
+| **企业集成安全（商业/企业版核心卖点）** | **Kubernetes 集群内部数据库接入与资源浏览**、**LDAP / AD / SSO / Kerberos 统一身份与权限治理**、**HashiCorp Vault / AWS Secrets Manager 企业密钥库**、**多级跳板机与 Network Profiles 复用**、管理员全局安全策略（如禁用隧道/强审计） | **合规与环境适配壁垒**：让 Quesail 融入企业现有 K8s/AD/密钥基础设施，满足不落明文密码与可审计刚需 |

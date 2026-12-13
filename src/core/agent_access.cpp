@@ -180,7 +180,7 @@ bool agentIsCommandDriver(DatabaseKind kind) {
 }
 
 bool agentIsSqlDriver(DatabaseKind kind) {
-    return kind != DatabaseKind::Unknown && !agentIsSshDriver(kind) && !agentIsCommandDriver(kind);
+    return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !agentIsCommandDriver(kind);
 }
 
 bool agentSupportsDriverReadOnlyFlag(DatabaseKind kind) {

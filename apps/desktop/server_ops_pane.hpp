@@ -27,14 +27,22 @@ public:
     using TrustHostKey = std::function<bool(const QString &, const QString &)>;
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
 
+    enum class FocusSection { Monitor = 0, Systemd = 1, Nginx = 2, Docker = 3, Frp = 4 };
+
     ServerOpsPane(QVector<quesail::ConnectionProfile> profiles,
                   ResolveProfile resolveProfile,
                   TrustHostKey trustHostKey,
+                  QWidget *parent = nullptr);
+    ServerOpsPane(const quesail::ConnectionProfile &profile,
+                  ResolveProfile resolveProfile,
+                  TrustHostKey trustHostKey,
+                  FocusSection section = FocusSection::Monitor,
                   QWidget *parent = nullptr);
     ~ServerOpsPane() override;
 
     QJsonObject sessionState() const override;
     void setSshProfiles(QVector<quesail::ConnectionProfile> profiles, const QString &preferredId = {});
+    void openForSection(FocusSection section);
 
 private:
     using ExecDone = std::function<void(std::optional<quesail::SshExecResult>, QString)>;
@@ -76,6 +84,7 @@ private:
     std::shared_ptr<std::atomic_bool> cancel_;
 
     QComboBox *serverSelect_ = nullptr;
+    QLabel *serverPromptLabel_ = nullptr;
     QToolButton *stopBtn_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     QTabWidget *tabs_ = nullptr;

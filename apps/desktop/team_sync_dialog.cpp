@@ -401,7 +401,7 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
 
     localConnections_.reserve(localConnections.size());
     for (const auto &profile : localConnections) {
-        if (quesail::isCommandDatabase(profile.driver) || profile.driver == quesail::DatabaseKind::Ssh)
+        if (quesail::isCommandDatabase(profile.driver) || quesail::isNonDatabaseConnection(profile.driver))
             continue;
         localConnections_.append(quesail::toTeamConnectionSpec(profile));
     }

@@ -721,7 +721,7 @@ void DbMonitorPane::populateConnections(const QString &preferredId) {
 
     if (profiles_) {
         for (const auto &p : *profiles_) {
-            if (p.driver == quesail::DatabaseKind::Ssh || quesail::isCommandDatabase(p.driver))
+            if (quesail::isNonDatabaseConnection(p.driver) || quesail::isCommandDatabase(p.driver))
                 continue;
             const QString endpoint = quesail::isFileDatabase(p.driver)
                                          ? p.database

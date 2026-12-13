@@ -839,8 +839,45 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<quesail::CatalogNode>();
-    if (node.kind == "connection" && !node.expandable) {
-        openConnection(item);
+    if (node.kind == "connection") {
+        const auto id = item->data(0, ProfileRole).toString();
+        const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
+            return entry.id == id;
+        });
+        if (p != profiles_.cend()) {
+            if (quesail::isCommProtocol(p->driver)) {
+                emit infraNodeRequested(id, node);
+                return;
+            }
+            if (p->driver == quesail::DatabaseKind::Ssh) {
+                item->setExpanded(true);
+                requestLoad(item);
+                emit sshRequested(id);
+                return;
+            }
+            if (quesail::isObjectStorage(p->driver) || quesail::isInfraService(p->driver)) {
+                item->setExpanded(true);
+                requestLoad(item);
+                emit infraNodeRequested(id, node);
+                return;
+            }
+        }
+        if (!node.expandable) {
+            openConnection(item);
+            return;
+        }
+    }
+    if (node.kind == "k8s_namespace") {
+        const bool expanding = !item->isExpanded();
+        item->setExpanded(expanding);
+        if (expanding) requestLoad(item);
+        emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
+        return;
+    }
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(node.kind)) {
+        emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
         return;
     }
     if (node.kind == "redisKeys" || node.kind == "redisQuery") {
@@ -1506,7 +1543,7 @@ void NavigationPane::rebuild() {
         auto *item = items.take(profile.id);
         quesail::CatalogNode node;
         node.name = profile.name;
-        node.expandable = profile.driver != quesail::DatabaseKind::Ssh;
+        node.expandable = !quesail::isCommProtocol(profile.driver);
         if (item) {
             if (parent)
                 parent->addChild(item);
@@ -1573,12 +1610,24 @@ int NavigationPane::refreshConnectionStates(
             auto font = item->font(0);
             font.setBold(connected);
             item->setFont(0, font);
+            const QString endpointText = p.driver == quesail::DatabaseKind::SQLite
+                ? p.database
+                : p.driver == quesail::DatabaseKind::SerialPort
+                    ? QStringLiteral("%1 (%2 %3%4%5)").arg(p.host).arg(p.comm.baudRate).arg(p.comm.dataBits).arg(p.comm.parity).arg(p.comm.stopBits)
+                : p.driver == quesail::DatabaseKind::Kubernetes
+                    ? (!p.host.isEmpty() ? p.host : (!p.kubernetes.context.isEmpty() ? p.kubernetes.context : p.kubernetes.kubeconfigPath))
+                : p.driver == quesail::DatabaseKind::Ldap
+                    ? QStringLiteral("%1://%2:%3%4")
+                          .arg(p.tls ? QStringLiteral("ldaps") : QStringLiteral("ldap"), p.host)
+                          .arg(p.port)
+                          .arg(p.ldap.baseDn.isEmpty() ? QString{} : QStringLiteral(" · ") + p.ldap.baseDn)
+                : quesail::isObjectStorage(p.driver)
+                    ? QStringLiteral("%1%2").arg(p.host, p.objectStorage.bucket.isEmpty() ? QString{} : QStringLiteral("/") + p.objectStorage.bucket)
+                : p.host + ":" + QString::number(p.port);
             item->setToolTip(
                 0, p.name + " · " + quesail::databaseKindName(p.driver) +
-                       " · " + (connected ? "已打开" : "已关闭") + "\n" +
-                       (p.driver == quesail::DatabaseKind::SQLite
-                            ? p.database
-                            : p.host + ":" + QString::number(p.port)) +
+                       " · " + (connected ? "已打开" : "已关闭") +
+                       (endpointText.isEmpty() ? QString{} : "\n" + endpointText) +
                        (!p.serverVersion.isEmpty() ? "\n" + p.serverVersion
                                                    : QString{}));
         }
@@ -1590,8 +1639,31 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
         item->data(0, CatalogRole).value<quesail::CatalogNode>().kind !=
             "connection")
         return;
-    if (!item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable) {
-        emit sshRequested(item->data(0, ProfileRole).toString());
+    const auto id = item->data(0, ProfileRole).toString();
+    const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
+        return entry.id == id;
+    });
+    const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+    if (p != profiles_.cend()) {
+        if (quesail::isCommProtocol(p->driver)) {
+            emit infraNodeRequested(id, node);
+            return;
+        }
+        if (p->driver == quesail::DatabaseKind::Ssh) {
+            item->setExpanded(true);
+            requestLoad(item);
+            emit sshRequested(id);
+            return;
+        }
+        if (quesail::isObjectStorage(p->driver) || quesail::isInfraService(p->driver)) {
+            item->setExpanded(true);
+            requestLoad(item);
+            emit infraNodeRequested(id, node);
+            return;
+        }
+    }
+    if (!node.expandable) {
+        emit sshRequested(id);
         return;
     }
     item->setExpanded(true);
@@ -1696,7 +1768,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     const QPersistentModelIndex index(tree_->indexFromItem(item));
     setDialogOpen(true);
     const auto dialogClosed = qScopeGuard([this] { setDialogOpen(false); });
-    if (!prompt_(*it) || !index.isValid()) {
+    if (it->driver != quesail::DatabaseKind::Ssh && (!prompt_(*it) || !index.isValid())) {
         if (pendingFolder_ && pendingFolder_->parent == index)
             pendingFolder_.reset();
         if (cachedLocation_ && cachedLocation_->waiting == index) {

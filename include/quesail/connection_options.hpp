@@ -60,6 +60,30 @@ struct SslConnectionOptions {
     bool saveDamengKeystorePassword=false;
     bool operator==(const SslConnectionOptions& p)const{return std::tie(verification,caFile,certificateFile,keyFile,ciphers,tlsVersions,serverName,walletDirectory,serverDN,damengKeystoreDirectory,damengKeystorePassword,saveDamengKeystorePassword)==std::tie(p.verification,p.caFile,p.certificateFile,p.keyFile,p.ciphers,p.tlsVersions,p.serverName,p.walletDirectory,p.serverDN,p.damengKeystoreDirectory,p.damengKeystorePassword,p.saveDamengKeystorePassword);}
 };
+enum class SshForwardMode { Local, Remote, Dynamic };
+inline QString sshForwardModeLabel(SshForwardMode mode) {
+    switch (mode) {
+    case SshForwardMode::Local: return QStringLiteral("本地转发 (-L)");
+    case SshForwardMode::Remote: return QStringLiteral("远程转发 (-R)");
+    case SshForwardMode::Dynamic: return QStringLiteral("动态代理 (-D)");
+    }
+    return QStringLiteral("本地转发 (-L)");
+}
+struct SshPortForwardRule {
+    QString id;
+    QString name;
+    SshForwardMode mode = SshForwardMode::Local;
+    QString bindHost = QStringLiteral("127.0.0.1");
+    int bindPort = 0;
+    QString targetHost = QStringLiteral("127.0.0.1");
+    int targetPort = 0;
+    bool autoStart = false;
+    bool operator==(const SshPortForwardRule &other) const {
+        return std::tie(id, name, mode, bindHost, bindPort, targetHost, targetPort, autoStart) ==
+               std::tie(other.id, other.name, other.mode, other.bindHost, other.bindPort,
+                        other.targetHost, other.targetPort, other.autoStart);
+    }
+};
 struct SshConnectionOptions {
     bool enabled=false,savePassword=false,savePassphrase=false;
     QString host,user,password,keyFile,passphrase,knownHostsFile,hostKey;
@@ -70,7 +94,13 @@ struct SshConnectionOptions {
     std::optional<SshSessionOptions> sessionOptions;
     QString startupCommand;
     bool runStartupCommand=false;
-    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,environment,sessionOptions,startupCommand,runStartupCommand)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand);}
+    bool x11Forwarding = false;
+    int x11Screen = 0;
+    QString x11Display;
+    bool x11SingleConnection = false;
+    QVector<SshPortForwardRule> portForwards;
+    QString hopProfileId; // Runtime-only jump hop profile id; omitted from JSON and ==.
+    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,environment,sessionOptions,startupCommand,runStartupCommand,x11Forwarding,x11Screen,x11Display,x11SingleConnection,portForwards)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand,p.x11Forwarding,p.x11Screen,p.x11Display,p.x11SingleConnection,p.portForwards);}
 };
 struct HttpConnectionOptions {
     bool enabled=false,authentication=false,savePassword=false,base64=false,proxyEnabled=false;
@@ -84,6 +114,47 @@ struct OracleConnectionOptions {
     QString clientDirectory,configDirectory;
     bool externalAuthentication=false;
     bool operator==(const OracleConnectionOptions& p)const{return std::tie(addressKind,role,clientDirectory,configDirectory,externalAuthentication)==std::tie(p.addressKind,p.role,p.clientDirectory,p.configDirectory,p.externalAuthentication);}
+};
+struct ObjectStorageConnectionOptions {
+    QString region;
+    QString bucket;
+    bool pathStyle = false;
+    bool operator==(const ObjectStorageConnectionOptions &o) const {
+        return std::tie(region, bucket, pathStyle) == std::tie(o.region, o.bucket, o.pathStyle);
+    }
+};
+struct CommConnectionOptions {
+    QString mode = QStringLiteral("client"); // "client" or "server" for TcpSocket
+    int baudRate = 115200;
+    int dataBits = 8;
+    int stopBits = 1;
+    QString parity = QStringLiteral("N"); // "N", "E", "O"
+    int lineEnding = 1; // 0=None, 1=LF, 2=CRLF
+    bool hexDisplay = false;
+    bool operator==(const CommConnectionOptions &o) const {
+        return std::tie(mode, baudRate, dataBits, stopBits, parity, lineEnding, hexDisplay) ==
+               std::tie(o.mode, o.baudRate, o.dataBits, o.stopBits, o.parity, o.lineEnding, o.hexDisplay);
+    }
+};
+struct KubernetesConnectionOptions {
+    QString kubeconfigPath;
+    QString context;
+    QString defaultNamespace = QStringLiteral("default");
+    bool insecureSkipTlsVerify = false;
+    bool operator==(const KubernetesConnectionOptions &o) const {
+        return std::tie(kubeconfigPath, context, defaultNamespace, insecureSkipTlsVerify) ==
+               std::tie(o.kubeconfigPath, o.context, o.defaultNamespace, o.insecureSkipTlsVerify);
+    }
+};
+struct LdapConnectionOptions {
+    QString baseDn;
+    QString defaultFilter = QStringLiteral("(objectClass=*)");
+    bool startTls = false;
+    bool maskSecrets = true;
+    bool operator==(const LdapConnectionOptions &o) const {
+        return std::tie(baseDn, defaultFilter, startTls, maskSecrets) ==
+               std::tie(o.baseDn, o.defaultFilter, o.startTls, o.maskSecrets);
+    }
 };
 struct ConnectionProfile;
 SshSessionOptions effectiveSshSessionOptions(const ConnectionProfile &);
