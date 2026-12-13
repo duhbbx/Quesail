@@ -50,6 +50,44 @@ QString unquoteIdentToken(const QString &raw) {
     return t;
 }
 
+QString withoutLeadingComments(const QString &text, DatabaseKind sourceKind) {
+    const auto bytes = text.toUtf8();
+    const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, scriptDialect(sourceKind));
+    for (const auto &token : lexed.tokens) {
+        if (token.kind != sql::TokenKind::Comment)
+            return QString::fromUtf8(bytes.constData() + token.begin, bytes.size() - token.begin);
+    }
+    return {};
+}
+
+void classifySqlServerBody(const QString &source, RoutineBodyIR &body) {
+    const auto bytes = source.toUtf8();
+    const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, sql::Dialect::SQLServer);
+    QString previous;
+    for (const auto &token : lexed.tokens) {
+        if (token.kind == sql::TokenKind::Comment)
+            continue;
+        const auto spelling = QString::fromUtf8(bytes.constData() + token.begin, token.end - token.begin);
+        const auto word = token.kind == sql::TokenKind::Word ? spelling.toUpper() : QString{};
+        const auto identifier = token.kind == sql::TokenKind::Identifier
+            ? unquoteIdentToken(spelling).toUpper() : word;
+        if ((previous == QLatin1String("FROM") || previous == QLatin1String("JOIN")) &&
+            (identifier == QLatin1String("INSERTED") || identifier == QLatin1String("DELETED")))
+            body.usesTransitionRows = true;
+        if (previous == QLatin1String("FOR") && word == QLatin1String("JSON"))
+            body.usesJsonRowSerialization = true;
+        if ((previous == QLatin1String("BEGIN") && word == QLatin1String("TRY")) ||
+            word == QLatin1String("THROW") || word == QLatin1String("RAISERROR"))
+            body.usesExceptionHandling = true;
+        if ((previous == QLatin1String("BEGIN") && (word == QLatin1String("TRAN") || word == QLatin1String("TRANSACTION"))) ||
+            word == QLatin1String("COMMIT") || word == QLatin1String("ROLLBACK") || word == QLatin1String("XACT_ABORT"))
+            body.usesTransactionControl = true;
+        if (word == QLatin1String("SCOPE_IDENTITY") || word == QLatin1String("IDENT_CURRENT"))
+            body.readsGeneratedIdentity = true;
+        previous = word;
+    }
+}
+
 std::pair<QString, QString> splitQualifiedNameParts(const QString &rawQualified) {
     const QString trimmed = rawQualified.trimmed();
     if (trimmed.isEmpty())
@@ -458,6 +496,7 @@ QString stripSqlServerUnicodePrefix(const QString &expr) {
 RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
     RoutineBodyIR body;
     if (sourceKind == K::SQLServer) {
+        classifySqlServerBody(text, body);
         text = stripSqlServerUnicodePrefix(text);
         static const QRegularExpression noCountRx(
             QStringLiteral(R"(\bSET\s+NOCOUNT\s+(?:ON|OFF)\b\s*;?)"),
@@ -1188,11 +1227,88 @@ QString renderCustomTypeIr(const CustomTypeSpecIR &spec, DatabaseKind targetKind
 // ============================================================================
 // 4. Trigger & Routine Structural Header IR: Source (M) -> IR -> Target (N)
 // ============================================================================
-ViewSpecIR parseViewDdlToIr(const QString &ddl) {
+std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &object, DatabaseKind sourceKind) {
+    QVector<IndexKeyIR> keys;
+    if (object.expression.trimmed().isEmpty()) {
+        for (const auto &column : object.columns)
+            keys.append({column});
+        return keys.isEmpty() ? std::nullopt : std::make_optional(keys);
+    }
+    const auto bytes = object.expression.toUtf8();
+    const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, scriptDialect(sourceKind));
+    if (!lexed.diagnostics.empty())
+        return std::nullopt;
+    const auto &tokens = lexed.tokens;
+    const auto spelling = [&](size_t i) {
+        const auto &token = tokens[i];
+        return QString::fromUtf8(bytes.constData() + token.begin, token.end - token.begin);
+    };
+    size_t i = 0;
+    while (i < tokens.size()) {
+        if (tokens[i].kind != sql::TokenKind::Word && tokens[i].kind != sql::TokenKind::Identifier)
+            return std::nullopt;
+        IndexKeyIR key{unquoteIdentToken(spelling(i++))};
+        if (key.column.isEmpty())
+            return std::nullopt;
+        if (i < tokens.size() && tokens[i].kind == sql::TokenKind::Word) {
+            const auto order = spelling(i++).toUpper();
+            if (order == QLatin1String("DESC"))
+                key.order = IndexKeyOrder::Descending;
+            else if (order == QLatin1String("ASC"))
+                key.order = IndexKeyOrder::Ascending;
+            else
+                return std::nullopt;
+        }
+        keys.push_back(std::move(key));
+        if (i == tokens.size())
+            return keys;
+        if (tokens[i].kind != sql::TokenKind::Symbol || spelling(i++) != QLatin1Char(','))
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+QString renderIndexKeysFromIr(const QVector<IndexKeyIR> &keys, DatabaseKind targetKind) {
+    QStringList expressions;
+    for (const auto &key : keys) {
+        QString value = quoteIdentifier(key.column, targetKind);
+        if (key.order == IndexKeyOrder::Descending)
+            value += QStringLiteral(" DESC");
+        else if (key.order == IndexKeyOrder::Ascending)
+            value += QStringLiteral(" ASC");
+        expressions.append(value);
+    }
+    return expressions.join(QStringLiteral(", "));
+}
+
+QString unsupportedIndexMigration(const TableObject &index, const std::optional<QVector<IndexKeyIR>> &keys,
+                                  const QVector<TableColumn> &columns) {
+    if (!index.predicate.trimmed().isEmpty())
+        return QStringLiteral("筛选索引的谓词需要经过语义转换，不能当作全表索引创建");
+    if (!index.referenceColumns.isEmpty() || index.protectedReason.contains(QLatin1String("INCLUDE"), Qt::CaseInsensitive))
+        return QStringLiteral("索引的 INCLUDE 列需要目标库的覆盖索引映射");
+    static const QStringList ordinaryMethods{QString{}, QStringLiteral("BTREE"), QStringLiteral("NORMAL"),
+                                             QStringLiteral("NONCLUSTERED")};
+    if (!ordinaryMethods.contains(index.method.trimmed().toUpper()) || !index.enabled)
+        return QStringLiteral("索引的存储方法或启用状态需要目标库映射");
+    if (!keys)
+        return QStringLiteral("表达式索引需要可验证的目标表达式");
+    for (const auto &key : *keys) {
+        const auto column = std::find_if(columns.cbegin(), columns.cend(),
+            [&](const auto &column) { return column.name == key.column; });
+        if (column == columns.cend())
+            return QStringLiteral("无法在目标表中绑定索引键列 %1").arg(key.column);
+        if (index.unique && column->nullable)
+            return QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
+    }
+    return {};
+}
+
+ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind) {
     static const QRegularExpression header(
         QStringLiteral(R"sql(^\s*CREATE\s+(?:OR\s+(?:REPLACE|ALTER)\s+)?VIEW\s+((?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+))(\s+WITH\s+SCHEMABINDING)?\s+AS\s+([\s\S]+)$)sql"),
         QRegularExpression::CaseInsensitiveOption);
-    const auto match = header.match(ddl);
+    const auto match = header.match(withoutLeadingComments(ddl, sourceKind));
     if (!match.hasMatch())
         return {};
     const auto [schema, name] = splitQualifiedNameParts(match.captured(1));
@@ -1212,7 +1328,7 @@ TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKi
     QString work = ddl.trimmed();
     work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT)\\s+(?:ON|OFF)\\s*;?\\s*$")));
     work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*GO\\s*;?\\s*$")));
-    work = work.trimmed();
+    work = withoutLeadingComments(work, sourceKind);
 
     ir.usesRowSetPseudoTables = QRegularExpression(QStringLiteral("\\b(?:INSERTED|DELETED)\\b"),
                                                    QRegularExpression::CaseInsensitiveOption)
@@ -1243,6 +1359,8 @@ TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKi
             ir.events.append(ev.trimmed());
         ir.rowLevel = false;
         ir.body = lowerRoutineBody(tm.captured(5), sourceKind);
+        if (sourceKind == K::SQLServer)
+            ir.usesRowSetPseudoTables = ir.body.usesTransitionRows;
         return ir;
     }
 
@@ -1276,6 +1394,14 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
                             QStringList &notes, DdlConversionStatus &status) {
     if (!ir.parsed)
         return {};
+
+    if (ir.sourceKind != targetKind && ir.body.usesJsonRowSerialization) {
+        if (ir.usesRowSetPseudoTables)
+            addIrNote(notes, QStringLiteral("语句级触发器依赖 INSERTED / DELETED 行集，须保留每条 DML 的完整前后镜像"));
+        addIrNote(notes, QStringLiteral("FOR JSON 的行集聚合、NULL 字段和空行集行为需要目标库映射"));
+        escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        return {};
+    }
 
     const QString qTrg = formatQualifiedIdent(ir.schema, ir.name, targetKind);
     const QString qTbl = formatQualifiedIdent(ir.tableSchema, ir.tableName, targetKind);
@@ -1348,7 +1474,7 @@ RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKi
     QString work = ddl.trimmed();
     work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT)\\s+(?:ON|OFF)\\s*;?\\s*$")));
     work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*GO\\s*;?\\s*$")));
-    work = work.trimmed();
+    work = withoutLeadingComments(work, sourceKind);
 
     static const QRegularExpression procRx(
         QStringLiteral(R"sql(^\s*CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?(PROCEDURE|PROC|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+))(?=\s|\()([\s\S]*?)\b(?:AS|IS|BEGIN)\b([\s\S]+)$)sql"),
@@ -1442,6 +1568,8 @@ RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKi
         .hasMatch();
 
     ir.body = lowerRoutineBody(body, sourceKind);
+    ir.hasComplexControlFlow |= ir.body.usesExceptionHandling || ir.body.usesTransactionControl ||
+                                ir.body.readsGeneratedIdentity || ir.body.usesJsonRowSerialization;
     return ir;
 }
 
@@ -1495,9 +1623,21 @@ QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
         }
     }
 
-    if (ir.hasComplexControlFlow) {
-        addIrNote(notes, QStringLiteral("例程包含方言专有控制流（TRY/CATCH、表值参数或游标特性），建议使用「获取 AI 建议」辅助转换"));
+    if (ir.sourceKind != targetKind && ir.hasComplexControlFlow) {
+        if (std::any_of(ir.params.cbegin(), ir.params.cend(), [](const auto &param) { return param.readOnly; }))
+            addIrNote(notes, QStringLiteral("表值参数 TVP READONLY 需要目标端行集输入及调用接口映射"));
+        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)
+            addIrNote(notes, QStringLiteral("例程的异常传播和事务回滚边界需要目标库映射"));
+        if (ir.body.readsGeneratedIdentity)
+            addIrNote(notes, QStringLiteral("生成主键必须绑定到当前 INSERT，需保留作用域及并发语义"));
+        if (ir.body.usesJsonRowSerialization)
+            addIrNote(notes, QStringLiteral("FOR JSON 的序列化语义需要目标库映射"));
+        if (notes.isEmpty())
+            addIrNote(notes, QStringLiteral("例程包含需要目标库映射的控制流或参数声明"));
         escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        if (ir.body.usesExceptionHandling || ir.body.usesTransactionControl ||
+            ir.body.readsGeneratedIdentity || ir.body.usesJsonRowSerialization)
+            return {};
     } else if (ir.sourceKind != targetKind) {
         addIrNote(notes, QStringLiteral("已通过例程 IR 转换参数签名与基础表达式，请在目标库编译验证"));
         escalateIrStatus(status, DdlConversionStatus::Warning);

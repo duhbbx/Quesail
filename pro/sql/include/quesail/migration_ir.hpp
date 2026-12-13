@@ -83,7 +83,19 @@ struct ViewSpecIR {
     bool schemaBound = false;
 };
 
-ViewSpecIR parseViewDdlToIr(const QString &ddl);
+enum class IndexKeyOrder { Unspecified, Ascending, Descending };
+
+struct IndexKeyIR {
+    QString column;
+    IndexKeyOrder order = IndexKeyOrder::Unspecified;
+};
+
+std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &, DatabaseKind);
+QString renderIndexKeysFromIr(const QVector<IndexKeyIR> &, DatabaseKind);
+QString unsupportedIndexMigration(const TableObject &, const std::optional<QVector<IndexKeyIR>> &,
+                                  const QVector<TableColumn> &);
+
+ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind);
 QString renderViewFromIr(const ViewSpecIR &view, const QString &targetQuery, DatabaseKind targetKind);
 
 struct RoutineBodyIR {
@@ -95,6 +107,11 @@ struct RoutineBodyIR {
 
     QString sql;
     QVector<TemporalCall> temporalCalls;
+    bool usesTransitionRows = false;
+    bool usesJsonRowSerialization = false;
+    bool usesExceptionHandling = false;
+    bool usesTransactionControl = false;
+    bool readsGeneratedIdentity = false;
 };
 
 struct TriggerHeaderIR {

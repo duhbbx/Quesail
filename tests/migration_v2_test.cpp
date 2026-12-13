@@ -2532,6 +2532,129 @@ private slots:
         }
     }
 
+    void failedMigrationIndexUsesOrderedKeys() {
+        using K = quesail::DatabaseKind;
+        quesail::ConnectionProfile source, target;
+        source.driver = K::SQLServer;
+        target.driver = K::Dameng;
+        quesail::MigrationTaskPlan plan;
+        plan.sourceSchemas = {QStringLiteral("sales")};
+        plan.targetSchema = QStringLiteral("testaaa");
+        quesail::MigrationObjectPlan table;
+        table.kind = quesail::MigrationObjectKind::Table;
+        table.objectKey = QStringLiteral("table:sales:orders");
+        table.schema = QStringLiteral("sales");
+        table.name = QStringLiteral("orders");
+
+        auto &definition = table.tablePlan.targetDefinition;
+        for (const auto &name : {QStringLiteral("customer_id"), QStringLiteral("order_date")}) {
+            quesail::TableColumn column;
+            column.name = name;
+            column.type = name.startsWith(QLatin1String("customer")) ? QStringLiteral("INT") : QStringLiteral("DATE");
+            column.nullable = false;
+            definition.columns.append(column);
+        }
+        quesail::TableObject index;
+        index.name = QStringLiteral("ix_orders_customer_date");
+        // Older plans have only a source-dialect expression, with no column list.
+        index.expression = QStringLiteral("[customer_id], [order_date] DESC");
+        index.method = QStringLiteral("NONCLUSTERED");
+        definition.objects.append(index);
+        index.name = QStringLiteral("ux_orders_customer");
+        index.expression = QStringLiteral("[customer_id]");
+        index.unique = true;
+        definition.objects.append(index);
+        index.name = QStringLiteral("ux_orders_filtered");
+        index.predicate = QStringLiteral("[customer_id] > 5");
+        definition.objects.append(index);
+        plan.objects.append(table);
+
+        auto checkPlan = [&] {
+            const auto &result = plan.objects.front();
+            QCOMPARE(result.subObjects.size(), 3);
+            QCOMPARE(result.splitDdl.normalIndexSqls.size(), 1);
+            QCOMPARE(result.splitDdl.uniqueIndexSqls.size(), 1);
+            for (const auto &sub : result.subObjects) {
+                if (sub.name.contains(QStringLiteral("filtered"), Qt::CaseInsensitive)) {
+                    QCOMPARE(sub.conversionStatus, quesail::DdlConversionStatus::ManualRequired);
+                    QVERIFY(sub.activeTargetDdl().isEmpty());
+                    QVERIFY(sub.conversionNotes.join(QString()).contains(QStringLiteral("谓词")));
+                } else {
+                    const auto sql = sub.activeTargetDdl();
+                    QVERIFY2(sql.contains(QStringLiteral("\"testaaa\".\"ORDERS\"")), qPrintable(sql));
+                    QVERIFY2(sql.contains(sub.unique ? QStringLiteral("(\"CUSTOMER_ID\")")
+                                                    : QStringLiteral("(\"CUSTOMER_ID\", \"ORDER_DATE\" DESC)")),
+                             qPrintable(sql));
+                    QVERIFY(!sql.contains(QLatin1Char('[')));
+                }
+            }
+        };
+        quesail::applyIdentifierCaseAndSchemaPolicy(source, target, plan, quesail::IdentifierCasePolicy::TargetDefault, false);
+        checkPlan();
+        const auto json = quesail::tableDefinitionJson(plan.objects.front().tablePlan.targetDefinition);
+        plan.objects.front().tablePlan.targetDefinition = quesail::tableDefinitionFromJson(json);
+        quesail::applyIdentifierCaseAndSchemaPolicy(source, target, plan, quesail::IdentifierCasePolicy::TargetDefault, false);
+        checkPlan();
+    }
+
+    void failedMigrationViewAndProceduralSemantics() {
+        using K = quesail::DatabaseKind;
+        using O = quesail::MigrationObjectKind;
+        using Status = quesail::DdlConversionStatus;
+        QStringList notes;
+        Status status;
+        const QString view = quesail::convertObjectDdl(QStringLiteral(
+            "/* exported view */ CREATE VIEW sales.v_customer_orders AS "
+            "SELECT c.customer_id, c.full_name, c.city, COUNT_BIG(o.order_id) AS order_count, "
+            "COALESCE(SUM(o.total), 0) AS lifetime_total "
+            "FROM sales.customers c LEFT JOIN sales.orders o ON o.customer_id = c.customer_id "
+            "GROUP BY c.customer_id, c.full_name, c.city;"),
+            O::View, K::SQLServer, K::Dameng, notes, status);
+        QVERIFY2(status != Status::ManualRequired, qPrintable(notes.join(QLatin1Char('\n'))));
+        QVERIFY(view.contains(QStringLiteral("CREATE VIEW")));
+        QVERIFY(view.contains(QStringLiteral("AS BIGINT")));
+        QVERIFY(!view.contains(QStringLiteral("COUNT_BIG")));
+
+        const auto procSql = QStringLiteral(
+            "/* procedures */\nCREATE PROCEDURE sales.usp_create_order "
+            "@customer_id INT, @items sales.OrderItemList READONLY, @order_id INT OUTPUT AS BEGIN\n"
+            "SET XACT_ABORT ON; BEGIN TRY BEGIN TRANSACTION; "
+            "INSERT sales.orders(customer_id) VALUES (@customer_id); "
+            "SET @order_id = CAST(SCOPE_IDENTITY() AS INT); COMMIT TRANSACTION; END TRY "
+            "BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; THROW; END CATCH; END;");
+        const auto proc = quesail::parseRoutineHeaderToIr(procSql, K::SQLServer, false);
+        QVERIFY(proc.parsed);
+        QCOMPARE(proc.params.size(), 3);
+        QVERIFY(proc.params.at(1).readOnly);
+        QCOMPARE(proc.params.at(2).mode, QStringLiteral("IN OUT"));
+        QVERIFY(proc.body.usesExceptionHandling);
+        QVERIFY(proc.body.usesTransactionControl);
+        QVERIFY(proc.body.readsGeneratedIdentity);
+        QVERIFY(quesail::convertObjectDdl(procSql, O::Procedure, K::SQLServer, K::Dameng, notes, status).isEmpty());
+        QCOMPARE(status, Status::ManualRequired);
+        const auto procedureNotes = notes.join(QString());
+        QVERIFY(procedureNotes.contains(QStringLiteral("TVP READONLY")));
+        QVERIFY(procedureNotes.contains(QStringLiteral("事务回滚")));
+        QVERIFY(procedureNotes.contains(QStringLiteral("当前 INSERT")));
+
+        const auto triggerSql = QStringLiteral(
+            "-- audit\n/* DML trigger */ CREATE TRIGGER sales.trg_order_items_audit ON sales.order_items "
+            "AFTER INSERT, UPDATE, DELETE AS BEGIN SET NOCOUNT ON; "
+            "INSERT audit.change_log(payload) "
+            "SELECT (SELECT order_item_id FROM inserted UNION ALL SELECT order_item_id FROM deleted "
+            "FOR JSON PATH, INCLUDE_NULL_VALUES); END;");
+        const auto trigger = quesail::parseTriggerHeaderToIr(triggerSql, K::SQLServer);
+        QVERIFY(trigger.parsed);
+        QVERIFY(!trigger.rowLevel);
+        QCOMPARE(trigger.events.size(), 3);
+        QVERIFY(trigger.usesRowSetPseudoTables);
+        QVERIFY(trigger.body.usesJsonRowSerialization);
+        QVERIFY(quesail::convertObjectDdl(triggerSql, O::Trigger, K::SQLServer, K::Dameng, notes, status).isEmpty());
+        QCOMPARE(status, Status::ManualRequired);
+        QVERIFY(notes.join(QString()).contains(QStringLiteral("INSERTED / DELETED")));
+        QVERIFY(notes.join(QString()).contains(QStringLiteral("FOR JSON")));
+    }
+
     void sequenceNextvalSchemaCaseAndWarnings() {
         // 1. Lowercase target schema ("testaaa") stays consistent across table, sequence, NEXTVAL default, and FK refs.
         quesail::ConnectionProfile source;
