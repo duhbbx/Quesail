@@ -425,6 +425,93 @@ struct ResolvedTransferColumns {
     TableDefinition srcOrderDef;
 };
 
+bool syncTableDefinitionFromMappings(MigrationObjectPlan &obj, DatabaseKind targetKind) {
+    if (obj.kind != MigrationObjectKind::Table)
+        return false;
+    auto &tp = obj.tablePlan;
+    if (tp.targetDefinition.columns.isEmpty() || tp.columnMappings.isEmpty())
+        return false;
+
+    bool changed = false;
+    QHash<QString, QString> renamedCols;
+    const int n = tp.targetDefinition.columns.size();
+    for (int i = 0; i < n; ++i) {
+        auto &col = tp.targetDefinition.columns[i];
+        const ColumnTypeMapping *cm = nullptr;
+        if (i < tp.columnMappings.size()) {
+            const auto &cand = tp.columnMappings[i];
+            const QString effCand = cand.effectiveTargetColumnName();
+            if (effCand.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                cand.columnName.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                (!col.originalName.isEmpty() && cand.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0) ||
+                tp.columnMappings.size() == n) {
+                cm = &cand;
+            }
+        }
+        if (!cm) {
+            for (const auto &cand : tp.columnMappings) {
+                if (cand.effectiveTargetColumnName().compare(col.name, Qt::CaseInsensitive) == 0 ||
+                    cand.columnName.compare(col.name, Qt::CaseInsensitive) == 0 ||
+                    (!col.originalName.isEmpty() && cand.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0)) {
+                    cm = &cand;
+                    break;
+                }
+            }
+        }
+        if (!cm)
+            continue;
+
+        const QString effName = cm->effectiveTargetColumnName().trimmed();
+        if (!effName.isEmpty()) {
+            if (!cm->columnName.trimmed().isEmpty() && effName != cm->columnName.trimmed())
+                renamedCols.insert(cm->columnName.trimmed().toCaseFolded(), effName);
+            if (col.name != effName) {
+                renamedCols.insert(col.name.toCaseFolded(), effName);
+                col.name = effName;
+                changed = true;
+            }
+        }
+        if (!cm->targetType.trimmed().isEmpty() && col.type != cm->targetType.trimmed()) {
+            col.type = cm->targetType.trimmed();
+            changed = true;
+        }
+    }
+
+    if (!renamedCols.isEmpty()) {
+        for (auto &tobj : tp.targetDefinition.objects) {
+            bool objColsChanged = false;
+            for (QString &c : tobj.columns) {
+                const auto it = renamedCols.constFind(c.toCaseFolded());
+                if (it != renamedCols.constEnd() && c != it.value()) {
+                    c = it.value();
+                    objColsChanged = true;
+                    changed = true;
+                }
+            }
+            if (objColsChanged && tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
+                bool simpleList = tobj.expression.trimmed().isEmpty();
+                if (!simpleList) {
+                    try {
+                        simpleList = (parseIdentifierList(tobj.expression, targetKind).size() == tobj.columns.size());
+                    } catch (const std::exception &) {
+                        simpleList = false;
+                    }
+                }
+                if (simpleList)
+                    tobj.expression = formatIdentifierList(tobj.columns, targetKind);
+            }
+        }
+        for (QString &pk : obj.primaryKeyColumns) {
+            const auto it = renamedCols.constFind(pk.toCaseFolded());
+            if (it != renamedCols.constEnd() && pk != it.value()) {
+                pk = it.value();
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
 ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
                                                const TableDefinition &targetDef,
                                                DatabaseKind sourceKind,
@@ -437,14 +524,16 @@ ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
     auto findMapping = [&](int idx, const TableColumn &col) -> const ColumnTypeMapping * {
         if (idx >= 0 && idx < mappings.size()) {
             const auto &m = mappings[idx];
-            if (m.targetColumnName.compare(col.name, cs) == 0 ||
+            const QString effTarget = m.effectiveTargetColumnName();
+            if (effTarget.compare(col.name, cs) == 0 ||
                 m.columnName.compare(col.name, cs) == 0 ||
                 (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, cs) == 0)) {
                 return &m;
             }
         }
         for (const auto &m : mappings) {
-            if (!m.targetColumnName.isEmpty() && m.targetColumnName.compare(col.name, cs) == 0)
+            const QString effTarget = m.effectiveTargetColumnName();
+            if (!effTarget.isEmpty() && effTarget.compare(col.name, cs) == 0)
                 return &m;
             if (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, cs) == 0)
                 return &m;
@@ -469,13 +558,15 @@ ResolvedTransferColumns resolveTransferColumns(const MigrationObjectPlan &obj,
         const QString srcColName = (cm && !cm->columnName.trimmed().isEmpty())
                                        ? cm->columnName.trimmed()
                                        : (!col.originalName.trimmed().isEmpty() ? col.originalName.trimmed() : col.name);
-        const QString dstColName = (cm && !cm->targetColumnName.trimmed().isEmpty())
-                                       ? cm->targetColumnName.trimmed()
-                                       : col.name;
+        QString dstColName = cm ? cm->effectiveTargetColumnName().trimmed() : col.name;
+        if (dstColName.isEmpty())
+            dstColName = col.name;
 
         const int pos = out.transferCols.size();
         TableColumn dstCol = col;
         dstCol.name = dstColName;
+        if (cm && !cm->targetType.trimmed().isEmpty())
+            dstCol.type = cm->targetType.trimmed();
         out.transferCols.push_back(std::move(dstCol));
 
         TableColumn srcCol = col;
@@ -2461,6 +2552,39 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             obj.tablePlan.targetDefinition.node.object = obj.tablePlan.targetDefinition.node.name = effectiveTargetName;
                         }
                     }
+                }
+
+                const bool mappingsSynced = (obj.kind == MigrationObjectKind::Table)
+                                                ? syncTableDefinitionFromMappings(obj, target.driver)
+                                                : false;
+                if (mappingsSynced && !obj.manuallyEdited && !obj.tablePlan.targetDefinition.columns.isEmpty()) {
+                    TableDefinition syncedDef = obj.tablePlan.targetDefinition;
+                    syncedDef.node.kind = QStringLiteral("table");
+                    syncedDef.node.object = syncedDef.node.name = effectiveTargetName;
+                    if (isMySqlFamily(target.driver)) {
+                        syncedDef.node.database = effTargetSchema;
+                        syncedDef.node.schema.clear();
+                    } else {
+                        syncedDef.node.database = scopedDst.database;
+                        syncedDef.node.schema = effTargetSchema;
+                    }
+                    obj.tablePlan.targetDefinition.node = syncedDef.node;
+                    obj.tablePlan.targetTable = syncedDef.node;
+                    try {
+                        obj.tablePlan.createTableDdl = createTableSql(scopedDst, syncedDef);
+                        QString fullDdl = obj.tablePlan.createTableDdl;
+                        const QStringList extraCreates = tableObjectCreates(scopedDst, {}, syncedDef);
+                        if (!extraCreates.isEmpty())
+                            fullDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
+                        if (!fullDdl.trimmed().isEmpty())
+                            obj.convertedDdl = fullDdl.trimmed();
+                    } catch (const std::exception &) {
+                    }
+                    obj.splitDdl = buildSplitTableDdl(scopedDst, syncedDef);
+                    const QStringList objSrcQuals = collectSourceQualifiers(
+                        source, plan.sourceSchemas, effectiveSchemaName(source, obj.schema));
+                    populateTableSubObjects(source, target, obj, objSrcQuals, effTargetSchema,
+                                            plan.caseSensitiveMatching, nullptr);
                 }
 
                 QStringList stmts;
@@ -5203,6 +5327,9 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
             auto &cm = tp.columnMappings[i];
             if (cm.targetColumnName.trimmed().isEmpty())
                 cm.targetColumnName = col.name;
+            const QString effTargetCol = cm.effectiveTargetColumnName().trimmed();
+            if (!effTargetCol.isEmpty())
+                col.name = effTargetCol;
 
             const QString baseType = resolveBaseMappedTypeForPolicy(cm, col, target.driver);
             const QString srcColName = cm.columnName.trimmed().isEmpty() ? col.name : cm.columnName.trimmed();

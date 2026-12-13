@@ -34,6 +34,7 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <tuple>
 
@@ -101,6 +102,41 @@ QString catalogCountText(int count, bool truncated) {
     if (truncated)
         text += '+';
     return text;
+}
+
+constexpr int kMinCatalogObjectLimit = 100;
+constexpr int kMaxCatalogObjectLimit = 50000;
+
+QString folderLimitKey(const QString &profileId, const quesail::CatalogNode &node) {
+    return profileId + QChar(0x1f) + node.kind + QChar(0x1f) +
+           node.database + QChar(0x1f) + node.schema + QChar(0x1f) +
+           node.object + QChar(0x1f) + node.key;
+}
+
+int nextCatalogObjectLimit(int current) {
+    constexpr std::array<int, 4> kSteps{1000, 5000, 20000, 50000};
+    for (int step : kSteps) {
+        if (current < step)
+            return step;
+    }
+    return kMaxCatalogObjectLimit;
+}
+
+QString truncationTooltipNotice(int limit) {
+    return QStringLiteral("当前读取上限：%1，列表已截断，可能不完整（右键可提高上限并重新加载）").arg(limit);
+}
+
+QString withTruncationTooltip(QString base, bool truncated, int limit) {
+    const QString marker = QStringLiteral("当前读取上限：");
+    const int newlineIdx = base.indexOf(QLatin1Char('\n') + marker);
+    if (newlineIdx >= 0)
+        base.truncate(newlineIdx);
+    else if (base.startsWith(marker))
+        base.clear();
+    if (!truncated)
+        return base;
+    const QString notice = truncationTooltipNotice(limit);
+    return base.isEmpty() ? notice : base + QLatin1Char('\n') + notice;
 }
 
 void setNavigationAnnotations(QTreeWidgetItem *item, const QString &count, const QString &comment) {
@@ -935,6 +971,40 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         if (selected.size() > 1 && !id.isEmpty()) emit populateBatchContextMenu(&menu, id, selected);
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
+    if (item && selected.size() <= 1 && item->data(0, CatalogTruncatedRole).toBool()) {
+        auto *targetItem = item;
+        const auto itemNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if ((itemNode.kind == "tableGroup" || itemNode.kind == "favoriteTables") && item->parent())
+            targetItem = item->parent();
+        const auto id = targetItem->data(0, ProfileRole).toString();
+        const auto targetNode = targetItem->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (!id.isEmpty() && targetNode.expandable) {
+            const int currentLimit = effectiveCatalogLimit(id, targetNode);
+            const bool canIncrease = currentLimit < kMaxCatalogObjectLimit;
+            if (!menu.isEmpty())
+                menu.addSeparator();
+            auto *raiseAction = menu.addAction(
+                QStringLiteral("提高上限并重新加载"), this,
+                [this, index = QPersistentModelIndex(tree_->indexFromItem(targetItem)), id, targetNode, currentLimit] {
+                    if (!index.isValid() || currentLimit >= kMaxCatalogObjectLimit)
+                        return;
+                    const int nextLimit = nextCatalogObjectLimit(currentLimit);
+                    folderCatalogLimits_.insert(folderLimitKey(id, targetNode), nextLimit);
+                    if (auto *resolved = itemFor(index)) {
+                        resolved->setExpanded(true);
+                        expandCatalog(resolved, true);
+                    }
+                });
+            raiseAction->setObjectName(QStringLiteral("contextRaiseCatalogLimitAndReload"));
+            raiseAction->setToolTip(
+                canIncrease
+                    ? QStringLiteral("将当前目录上限从 %1 提高至 %2 并重新加载")
+                          .arg(currentLimit)
+                          .arg(nextCatalogObjectLimit(currentLimit))
+                    : QStringLiteral("当前目录已达到最大读取上限 %1").arg(kMaxCatalogObjectLimit));
+            raiseAction->setEnabled(canIncrease && !service_.busy() && !dialogOpen_);
+        }
+    }
     if (!menu.isEmpty())
         menu.execAt(global, tree_, true);
 }
@@ -1706,6 +1776,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
         }
         return;
     }
+    node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
     if (service_.catalog(*it, node, item->data(0, RequestRole).toString(),
                          isolated)) {
         catalogRequest_ = item->data(0, RequestRole).toString();
@@ -1952,6 +2023,7 @@ void NavigationPane::refreshNextItem() {
             else if (connection.driver == quesail::DatabaseKind::SQLServer)
                 connection.database = "master";
         }
+        node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
         if (service_.catalog(connection, node, request, true)) {
             refreshRequest_ = request;
             catalogRequest_ = request;
@@ -2006,11 +2078,12 @@ void NavigationPane::prefetchNextCounts() {
         constexpr int maxPrefetchBatch = 16;
         for (int i = 0; i < parent->childCount() && folders.size() < maxPrefetchBatch; ++i) {
             auto *child = parent->child(i);
-            const auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
+            auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
             if (child->isHidden() || child->isExpanded() || child->data(0, LoadedRole).toBool() ||
                 !child->data(0, PrefetchedCountRole).isNull() ||
                 !isCountableCatalogFolder(node.kind))
                 continue;
+            node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
             folders << node;
             targets << indexFor(child);
         }
@@ -2389,6 +2462,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             item->setFont(0, font);
             item->setToolTip(0, "已打开");
             item->setData(0, MutedIconRole, false);
+        } else if (loadedNode.kind != "connection") {
+            item->setToolTip(0, loadedNode.detail);
         }
         const auto profileId = item->data(0, ProfileRole).toString();
         if (loadedNode.kind == "tables")
@@ -2467,13 +2542,39 @@ bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
     return false;
 }
 
+void NavigationPane::setCatalogObjectLimit(int limit) {
+    const int clamped = std::clamp(limit, kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
+    if (catalogObjectLimit_ == clamped)
+        return;
+    catalogObjectLimit_ = clamped;
+    updateTreePresentation();
+}
+
+int NavigationPane::effectiveCatalogLimit(const QString &profileId,
+                                          const quesail::CatalogNode &node) const {
+    const auto it = folderCatalogLimits_.constFind(folderLimitKey(profileId, node));
+    if (it != folderCatalogLimits_.cend())
+        return std::clamp(it.value(), kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == profileId; });
+    if (profile != profiles_.cend() &&
+        profile->advanced.catalogObjectLimit >= kMinCatalogObjectLimit &&
+        profile->advanced.catalogObjectLimit <= kMaxCatalogObjectLimit) {
+        return profile->advanced.catalogObjectLimit;
+    }
+    return catalogObjectLimit_;
+}
+
 void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings &settings) {
     const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
                                    settings.showColumns != objectNavigation_.showColumns;
+    const bool limitChanged = settings.catalogObjectLimit != objectNavigation_.catalogObjectLimit;
     const bool recount = visibilityChanged || settings.showCounts != objectNavigation_.showCounts ||
                          settings.prefetchCounts != objectNavigation_.prefetchCounts ||
                          settings.showTableRowCounts != objectNavigation_.showTableRowCounts;
     objectNavigation_ = settings;
+    if (limitChanged)
+        catalogObjectLimit_ = std::clamp(settings.catalogObjectLimit, kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
     if (recount) {
         countParents_.clear();
         invalidatePrefetchedCounts();
@@ -2524,6 +2625,18 @@ void NavigationPane::updateTreePresentation() {
                     item->setText(0, display);
                 if (display != node.name && item->toolTip(0).isEmpty())
                     item->setToolTip(0, node.name);
+            }
+            if (data.isValid()) {
+                const bool truncated = item->data(0, CatalogTruncatedRole).toBool();
+                auto *limitTarget = item;
+                if ((node.kind == "tableGroup" || node.kind == "favoriteTables") && item->parent())
+                    limitTarget = item->parent();
+                const int limit = effectiveCatalogLimit(
+                    limitTarget->data(0, ProfileRole).toString(),
+                    limitTarget->data(0, CatalogRole).value<quesail::CatalogNode>());
+                const QString updatedTip = withTruncationTooltip(item->toolTip(0), truncated, limit);
+                if (item->toolTip(0) != updatedTip)
+                    item->setToolTip(0, updatedTip);
             }
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&

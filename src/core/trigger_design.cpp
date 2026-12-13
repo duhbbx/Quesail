@@ -446,6 +446,23 @@ bool supportsTriggerState(K k) {
     return k==K::SapHana || (usesPostgresTriggers(k) && k!=K::Doltgres) || usesOracleTriggers(k) ||
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
+bool supportsTriggerToggle(K k) {
+    switch (k) {
+    case K::Oracle:
+    case K::OceanBaseOracle:
+    case K::Dameng:
+    case K::YashanDb:
+    case K::PostgreSQL:
+    case K::OpenGauss:
+    case K::Kingbase:
+    case K::HighGo:
+    case K::IvorySql:
+    case K::SQLServer:
+        return true;
+    default:
+        return false;
+    }
+}
 QString triggerDesignHint(K k) {
     if (k==K::Derby)
         return "Derby 使用事务重建触发器。保存保留原编译 Schema，同类触发器后续顺序会受影响时仅允许查看和删除。";
@@ -1012,6 +1029,51 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
                qualified(n.schema, n.object, p.driver) + " ON " + table;
     return "ALTER TRIGGER " + qualified(n.schema, n.object, p.driver) +
            (enabled ? " ENABLE" : " DISABLE");
+}
+QString triggerToggleSql(K k, const CatalogNode &node, bool enable) {
+    if (!supportsTriggerToggle(k))
+        return {};
+    const QString triggerName = node.object.trimmed();
+    if (triggerName.isEmpty())
+        return {};
+    const QString triggerSchema = node.schema.trimmed();
+
+    switch (k) {
+    case K::Oracle:
+    case K::OceanBaseOracle:
+    case K::Dameng:
+    case K::YashanDb:
+        return QStringLiteral("ALTER TRIGGER ") + qualified(triggerSchema, triggerName, k) +
+               (enable ? QStringLiteral(" ENABLE") : QStringLiteral(" DISABLE"));
+    case K::PostgreSQL:
+    case K::OpenGauss:
+    case K::Kingbase:
+    case K::HighGo:
+    case K::IvorySql:
+    case K::SQLServer: {
+        QString tableName = node.tableProperties.value(QStringLiteral("table")).toString().trimmed();
+        if (tableName.isEmpty())
+            tableName = node.tableProperties.value(QStringLiteral("tableName")).toString().trimmed();
+        if (tableName.isEmpty())
+            tableName = node.key.trimmed();
+        if (tableName.isEmpty())
+            return {};
+        QString tableSchema = node.tableProperties.value(QStringLiteral("tableSchema")).toString().trimmed();
+        if (tableSchema.isEmpty())
+            tableSchema = triggerSchema;
+        const QString qualifiedTable = qualified(tableSchema, tableName, k);
+        if (k == K::SQLServer) {
+            return QString(enable ? QStringLiteral("ENABLE") : QStringLiteral("DISABLE")) +
+                   QStringLiteral(" TRIGGER ") + qualified(triggerSchema, triggerName, k) +
+                   QStringLiteral(" ON ") + qualifiedTable;
+        }
+        return QStringLiteral("ALTER TABLE ") + qualifiedTable +
+               (enable ? QStringLiteral(" ENABLE TRIGGER ") : QStringLiteral(" DISABLE TRIGGER ")) +
+               q(triggerName, k);
+    }
+    default:
+        return {};
+    }
 }
 QString rewriteTriggerTarget(const QString &sql, const ConnectionProfile &p, const CatalogNode &n) {
     auto parts = statements(sql, p.driver);

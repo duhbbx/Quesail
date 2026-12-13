@@ -699,7 +699,23 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     std::function<QComboBox*(QWidget*)> columnPicker;
     if (supportedCollations)
         columnPicker = [createPicker](QWidget* parent) { return createPicker(parent, "columnCollation", "排序规则"); };
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);
+    auto* fieldFilterBar = new QWidget(fieldPage_);
+    fieldFilterBar->setObjectName("tableFieldFilterBar");
+    auto* fieldFilterLayout = new QHBoxLayout(fieldFilterBar);
+    fieldFilterLayout->setContentsMargins(10, 6, 10, 6);
+    fieldFilterLayout->setSpacing(8);
+    auto* fieldFilterInput = new quesail::ui::TextInput(fieldFilterBar);
+    fieldFilterInput->setObjectName("tableFieldFilterInput");
+    fieldFilterInput->setPlaceholderText("筛选字段名、类型或注释");
+    fieldFilterInput->setClearButtonEnabled(true);
+    auto* fieldFilterCount = new QLabel(fieldFilterBar);
+    fieldFilterCount->setObjectName("tableFieldFilterCount");
+    fieldFilterCount->setStyleSheet("color:#5b738b;");
+    fieldFilterLayout->addWidget(fieldFilterInput, 1);
+    fieldFilterLayout->addWidget(fieldFilterCount);
+    fieldLayout->addWidget(fieldFilterBar);
+    fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);
     auto* defaultEdit=new quesail::ui::TextInput;
     defaultEdit->setObjectName("columnDefault");
@@ -829,6 +845,45 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     connect(model, &QAbstractItemModel::modelReset, this, refreshGeneratedChoices);
     connect(model, &QAbstractItemModel::rowsInserted, this, refreshGeneratedChoices);
     connect(model, &QAbstractItemModel::rowsRemoved, this, refreshGeneratedChoices);
+
+    const auto applyFieldFilter = [this, fieldFilterInput, fieldFilterCount](int keepVisibleRow) {
+        const QString query = fieldFilterInput->text().trimmed();
+        const int total = model->rowCount();
+        int visibleCount = 0;
+        int firstVisible = -1;
+        for (int r = 0; r < total; ++r) {
+            const auto& col = model->columns[r];
+            const bool match = query.isEmpty() || r == keepVisibleRow ||
+                col.name.contains(query, Qt::CaseInsensitive) ||
+                col.type.contains(query, Qt::CaseInsensitive) ||
+                col.comment.contains(query, Qt::CaseInsensitive);
+            fields->setRowHidden(r, !match);
+            if (match) {
+                ++visibleCount;
+                if (firstVisible < 0)
+                    firstVisible = r;
+            }
+        }
+        fieldFilterCount->setText(query.isEmpty()
+            ? QString("共 %1 个字段").arg(total)
+            : QString("匹配 %1 / %2").arg(visibleCount).arg(total));
+        const int currentRow = fields->currentIndex().row();
+        if (currentRow >= 0 && currentRow < total && fields->isRowHidden(currentRow)) {
+            if (firstVisible >= 0)
+                fields->setCurrentIndex(model->index(firstVisible, qMax(0, fields->currentIndex().column())));
+            else
+                fields->setCurrentIndex(QModelIndex{});
+        }
+    };
+    connect(fieldFilterInput, &QLineEdit::textChanged, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::modelReset, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::dataChanged, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsRemoved, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsMoved, this, [applyFieldFilter] { applyFieldFilter(-1); });
+    connect(model, &QAbstractItemModel::rowsInserted, this, [applyFieldFilter](const QModelIndex&, int first, int last) {
+        applyFieldFilter(first == last ? first : -1);
+    });
+    applyFieldFilter(-1);
 
     const auto populateReference = [this, fieldNames](ReferenceSelect* editor, const QModelIndex& index) {
         const auto* objectModel = static_cast<const TableObjectModel*>(index.model());
@@ -2050,5 +2105,5 @@ void TablePane::removeItem(){
     if (!remove->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){model->removeColumn(fields->currentIndex().row());return;}auto v=sections->currentWidget()->property("objectKind");if(v.isValid()){auto* m=objectModels[v.toInt()];m->remove(objectViews[v.toInt()]->currentIndex().row());syncTriggerEditor();}}
 void TablePane::syncTriggerEditor(){auto* m=objectModels[int(O::Trigger)];int r=objectViews[int(O::Trigger)]->currentIndex().row();QSignalBlocker block(triggerSql);bool valid=r>=0 && r<m->objects.size();triggerSql->setEnabled(valid && m->objects[r].protectedReason.isEmpty());triggerSql->setPlainText(valid?m->objects[r].sql:QString{});}
-void TablePane::focusObject(const QString& key,const QString& object,int operation){if(!loaded){pendingKind=key;pendingName=object;pendingOperation=operation;return;}if(key=="primaryKey" || key=="primaryKeys"){sections->setCurrentWidget(fieldPage_);if(operation==2){for(int i=0;i<model->rowCount();++i)model->setData(model->index(i,3),Qt::Unchecked,Qt::CheckStateRole);}return;}if(key=="column" || key=="columns"){sections->setCurrentWidget(fieldPage_);int r=-1;for(int i=0;i<model->rowCount();++i)if(model->columns[i].name==object)r=i;if(r>=0){fields->setCurrentIndex(model->index(r,0));fields->scrollTo(model->index(r,0));if(operation==5){fields->setFocus();fields->edit(model->index(r,0));}}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();return;}
+void TablePane::focusObject(const QString& key,const QString& object,int operation){if(!loaded){pendingKind=key;pendingName=object;pendingOperation=operation;return;}if(key=="primaryKey" || key=="primaryKeys"){sections->setCurrentWidget(fieldPage_);if(operation==2){for(int i=0;i<model->rowCount();++i)model->setData(model->index(i,3),Qt::Unchecked,Qt::CheckStateRole);}return;}if(key=="column" || key=="columns"){sections->setCurrentWidget(fieldPage_);int r=-1;for(int i=0;i<model->rowCount();++i)if(model->columns[i].name==object)r=i;if(r>=0){if(fields->isRowHidden(r)){if(auto* filter=fieldPage_->findChild<QLineEdit*>("tableFieldFilterInput"))filter->clear();}fields->setCurrentIndex(model->index(r,0));fields->scrollTo(model->index(r,0));if(operation==5){fields->setFocus();fields->edit(model->index(r,0));}}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();return;}
     auto type=key=="index" || key=="indexes"?O::Index:key=="foreignKey" || key=="foreignKeys"?O::ForeignKey:key=="check" || key=="checks"?O::Check:O::Trigger;for(int i=0;i<sections->count();++i)if(sections->widget(i)->property("objectKind").isValid() && sections->widget(i)->property("objectKind").toInt()==int(type))sections->setCurrentIndex(i);auto* m=objectModels[int(type)];int r=-1;for(int i=0;i<m->rowCount();++i)if(m->objects[i].name==object)r=i;auto* view=objectViews[int(type)];if(r>=0){view->setCurrentIndex(m->index(r,0));view->scrollTo(m->index(r,0));}if(operation==1)addItem();else if(operation==2 && r>=0)removeItem();else if((operation==3 || operation==4) && r>=0)m->setData(m->index(r,type==O::ForeignKey?9:2),operation==3?Qt::Checked:Qt::Unchecked,Qt::CheckStateRole);syncTriggerEditor();}

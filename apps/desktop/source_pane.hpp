@@ -13,6 +13,8 @@ class DebugPane;
 class QTabWidget;
 class QHBoxLayout;
 class QSplitter;
+class QTimer;
+namespace quesail::ui { class Select; }
 class SourcePane final:public WorkspacePane {
     Q_OBJECT
 public:
@@ -72,10 +74,18 @@ private:
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;
     QToolButton* materializedViewRevision_ = nullptr;
     QToolButton* deploymentDefinition_ = nullptr;
+    QToolButton* enableTrigger_ = nullptr;
+    QToolButton* disableTrigger_ = nullptr;
+    quesail::ui::Select* routineOutline_ = nullptr;
+    QTimer* routineOutlineTimer_ = nullptr;
+    quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;
     bool packageBodyNameEditable_ = false;
-    bool serviceBusy_=false, parameterMetadataLoaded_=false;
+    bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
+    void refreshRoutineOutline();
+    void jumpToRoutineOutline(int index);
+    void toggleTrigger(bool enable);
 };
 
 class PackageSplitPane final : public WorkspacePane {

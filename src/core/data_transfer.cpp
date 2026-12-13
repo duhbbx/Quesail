@@ -748,6 +748,111 @@ void insertBatchRows(Database &dstDb, const ConnectionProfile &target, const Tab
     }
 }
 
+const ColumnTypeMapping *findColumnMappingFor(const DataTransferTablePlan &tp, int idx, const TableColumn &col) {
+    const auto &mappings = tp.columnMappings;
+    if (idx >= 0 && idx < mappings.size()) {
+        const auto &m = mappings[idx];
+        const QString effTarget = m.effectiveTargetColumnName();
+        if (effTarget.compare(col.name, Qt::CaseInsensitive) == 0 ||
+            m.columnName.compare(col.name, Qt::CaseInsensitive) == 0 ||
+            (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0)) {
+            return &m;
+        }
+    }
+    for (const auto &m : mappings) {
+        const QString effTarget = m.effectiveTargetColumnName();
+        if (!effTarget.isEmpty() && effTarget.compare(col.name, Qt::CaseInsensitive) == 0)
+            return &m;
+        if (!col.originalName.isEmpty() && m.columnName.compare(col.originalName, Qt::CaseInsensitive) == 0)
+            return &m;
+        if (m.columnName.compare(col.name, Qt::CaseInsensitive) == 0)
+            return &m;
+    }
+    if (idx >= 0 && idx < mappings.size() && mappings.size() == tp.targetDefinition.columns.size())
+        return &mappings[idx];
+    return nullptr;
+}
+
+TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp,
+                                               DatabaseKind targetKind,
+                                               bool *defChangedOut = nullptr) {
+    TableDefinition def = tp.targetDefinition;
+    QHash<QString, QString> renamedCols;
+    bool changed = false;
+
+    for (int i = 0; i < def.columns.size(); ++i) {
+        auto &col = def.columns[i];
+        const ColumnTypeMapping *cm = findColumnMappingFor(tp, i, col);
+        if (!cm)
+            continue;
+        const QString effName = cm->effectiveTargetColumnName().trimmed();
+        if (!effName.isEmpty()) {
+            if (!cm->columnName.trimmed().isEmpty() &&
+                effName.compare(cm->columnName.trimmed(), Qt::CaseSensitive) != 0) {
+                renamedCols.insert(cm->columnName.trimmed().toCaseFolded(), effName);
+            }
+            if (col.name != effName) {
+                renamedCols.insert(col.name.toCaseFolded(), effName);
+                col.name = effName;
+                changed = true;
+            }
+        }
+        if (!cm->targetType.trimmed().isEmpty() && col.type != cm->targetType.trimmed()) {
+            col.type = cm->targetType.trimmed();
+            changed = true;
+        }
+    }
+
+    if (!renamedCols.isEmpty()) {
+        for (auto &tobj : def.objects) {
+            bool objColsChanged = false;
+            for (QString &c : tobj.columns) {
+                const auto it = renamedCols.constFind(c.toCaseFolded());
+                if (it != renamedCols.constEnd() && c != it.value()) {
+                    c = it.value();
+                    objColsChanged = true;
+                }
+            }
+            if (objColsChanged && tobj.kind == TableObjectKind::Index && !tobj.columns.isEmpty()) {
+                bool simpleList = tobj.expression.trimmed().isEmpty();
+                if (!simpleList) {
+                    try {
+                        simpleList = (parseIdentifierList(tobj.expression, targetKind).size() == tobj.columns.size());
+                    } catch (const std::exception &) {
+                        simpleList = false;
+                    }
+                }
+                if (simpleList)
+                    tobj.expression = formatIdentifierList(tobj.columns, targetKind);
+            }
+        }
+    }
+
+    if (defChangedOut)
+        *defChangedOut = changed;
+    return def;
+}
+
+QString resolveEffectiveCreateTableDdl(const ConnectionProfile &scopedDst, const DataTransferTablePlan &tp) {
+    bool defsDiffer = false;
+    const TableDefinition effectiveDef = resolveEffectiveTargetDefinition(tp, scopedDst.driver, &defsDiffer);
+    if (tp.createTableDdl.trimmed().isEmpty() || defsDiffer)
+        return createTableSql(scopedDst, effectiveDef);
+
+    for (const auto &cm : tp.columnMappings) {
+        const QString effName = cm.effectiveTargetColumnName().trimmed();
+        const QString srcName = cm.columnName.trimmed();
+        if (!effName.isEmpty() && !srcName.isEmpty() && effName != srcName) {
+            const QString quotedTarget = quoteIdentifier(effName, scopedDst.driver);
+            if (!tp.createTableDdl.contains(quotedTarget, Qt::CaseSensitive) &&
+                !tp.createTableDdl.contains(effName, Qt::CaseInsensitive)) {
+                return createTableSql(scopedDst, effectiveDef);
+            }
+        }
+    }
+    return tp.createTableDdl;
+}
+
 } // namespace
 
 QString mapColumnTypeBetweenDialects(const QString &sourceType, DatabaseKind sourceKind, DatabaseKind targetKind) {
@@ -1437,9 +1542,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
 
             if (plan.mode == DataTransferMode::DataOnly) {
                 if (plan.conflict == DataTransferConflict::DropAndRecreate) {
-                    const QString ddl = tp->createTableDdl.trimmed().isEmpty()
-                                            ? createTableSql(scopedDst, tp->targetDefinition)
-                                            : tp->createTableDdl;
+                    const QString ddl = resolveEffectiveCreateTableDdl(scopedDst, *tp);
                     const auto res = dstDb->executeDefinition(ddl, {}, cancel);
                     if (res.cancelled || (cancel && cancel->load())) {
                         report.cancelled = true;
@@ -1484,9 +1587,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             }
 
             if (!exists) {
-                const QString ddl = tp->createTableDdl.trimmed().isEmpty()
-                                        ? createTableSql(scopedDst, tp->targetDefinition)
-                                        : tp->createTableDdl;
+                const QString ddl = resolveEffectiveCreateTableDdl(scopedDst, *tp);
                 const auto res = dstDb->executeDefinition(ddl, {}, cancel);
                 if (res.cancelled || (cancel && cancel->load())) {
                     report.cancelled = true;
@@ -1528,12 +1629,32 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             QVector<TableColumn> transferCols;
             QStringList srcQuotedCols;
             QStringList dstQuotedCols;
-            for (const auto &col : tp->targetDefinition.columns) {
+            TableDefinition srcOrderDef;
+            srcOrderDef.withoutRowid = tp->targetDefinition.withoutRowid;
+            for (int colIdx = 0; colIdx < tp->targetDefinition.columns.size(); ++colIdx) {
+                const auto &col = tp->targetDefinition.columns[colIdx];
                 if (!col.generatedExpression.isEmpty())
                     continue;
-                transferCols.push_back(col);
-                srcQuotedCols.append(quoteIdentifier(col.name, source.driver));
-                dstQuotedCols.append(quoteIdentifier(col.name, target.driver));
+                const ColumnTypeMapping *cm = findColumnMappingFor(*tp, colIdx, col);
+                const QString srcColName = (cm && !cm->columnName.trimmed().isEmpty())
+                                               ? cm->columnName.trimmed()
+                                               : (!col.originalName.trimmed().isEmpty() ? col.originalName.trimmed() : col.name);
+                QString dstColName = cm ? cm->effectiveTargetColumnName().trimmed() : col.name;
+                if (dstColName.isEmpty())
+                    dstColName = col.name;
+
+                TableColumn dstCol = col;
+                dstCol.name = dstColName;
+                if (cm && !cm->targetType.trimmed().isEmpty())
+                    dstCol.type = cm->targetType.trimmed();
+                transferCols.push_back(std::move(dstCol));
+
+                TableColumn srcCol = col;
+                srcCol.name = srcColName;
+                srcOrderDef.columns.push_back(std::move(srcCol));
+
+                srcQuotedCols.append(quoteIdentifier(srcColName, source.driver));
+                dstQuotedCols.append(quoteIdentifier(dstColName, target.driver));
             }
 
             if (transferCols.isEmpty()) {
@@ -1543,7 +1664,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                 return report;
             }
 
-            const QStringList orderCols = buildOrderByColumns(tp->targetDefinition, source.driver);
+            const QStringList orderCols = buildOrderByColumns(srcOrderDef, source.driver);
 
             qint64 offset = 0;
             while (offset < tblReport.sourceRows) {

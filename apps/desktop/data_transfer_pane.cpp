@@ -37,6 +37,7 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -1297,7 +1298,7 @@ public:
     }
 
     int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : 5;
+        return parent.isValid() ? 0 : 6;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
@@ -1305,14 +1306,16 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("字段名");
+            return QStringLiteral("源字段名");
         case 1:
-            return QStringLiteral("源类型");
+            return QStringLiteral("目标字段名");
         case 2:
-            return QStringLiteral("目标类型");
+            return QStringLiteral("源类型");
         case 3:
-            return QStringLiteral("可空");
+            return QStringLiteral("目标类型");
         case 4:
+            return QStringLiteral("可空");
+        case 5:
             return QStringLiteral("主键");
         default:
             return {};
@@ -1323,7 +1326,7 @@ public:
         if (!index.isValid())
             return Qt::NoItemFlags;
         auto base = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
-        if (index.column() == 2 && obj_)
+        if ((index.column() == 1 || index.column() == 3) && obj_)
             base |= Qt::ItemIsEditable;
         return base;
     }
@@ -1332,17 +1335,20 @@ public:
         if (!index.isValid() || !obj_ || index.row() < 0 || index.row() >= obj_->tablePlan.columnMappings.size())
             return {};
         const auto &col = obj_->tablePlan.columnMappings[index.row()];
+        const QString effTargetName = col.effectiveTargetColumnName();
         if (role == Qt::DisplayRole || role == Qt::EditRole) {
             switch (index.column()) {
             case 0:
                 return col.columnName;
             case 1:
-                return col.sourceType;
+                return effTargetName;
             case 2:
-                return col.targetType;
+                return col.sourceType;
             case 3:
-                return col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL");
+                return col.targetType;
             case 4:
+                return col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL");
+            case 5:
                 return col.primaryKey > 0 ? QStringLiteral("PK(%1)").arg(col.primaryKey) : QStringLiteral("-");
             default:
                 return {};
@@ -1350,45 +1356,106 @@ public:
         }
         if (role == Qt::ForegroundRole) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            if (index.column() == 2 && col.sourceType.compare(col.targetType, Qt::CaseInsensitive) != 0)
+            if (index.column() == 1 && effTargetName != col.columnName)
                 return QColor(p.accent);
-            if (index.column() == 4 && col.primaryKey == 0)
+            if (index.column() == 3 && col.sourceType.compare(col.targetType, Qt::CaseInsensitive) != 0)
+                return QColor(p.accent);
+            if (index.column() == 5 && col.primaryKey == 0)
                 return QColor(p.textMuted);
         }
         if (role == Qt::ToolTipRole) {
-            return truncateBounded(QStringLiteral("%1: %2 → %3").arg(col.columnName, col.sourceType, col.targetType),
+            const QString namePart = (effTargetName != col.columnName)
+                                         ? QStringLiteral("%1 → %2").arg(col.columnName, effTargetName)
+                                         : col.columnName;
+            return truncateBounded(QStringLiteral("%1: %2 → %3").arg(namePart, col.sourceType, col.targetType),
                                    kMaxTooltipChars);
         }
         return {};
     }
 
     bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override {
-        if (!obj_ || index.column() != 2 || role != Qt::EditRole)
+        if (!obj_ || role != Qt::EditRole)
             return false;
         if (index.row() < 0 || index.row() >= obj_->tablePlan.columnMappings.size())
             return false;
-        const QString updated = value.toString().trimmed();
-        if (updated.isEmpty() || obj_->tablePlan.columnMappings[index.row()].targetType == updated)
-            return false;
 
-        obj_->tablePlan.columnMappings[index.row()].targetType = updated;
-        if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
-            obj_->tablePlan.targetDefinition.columns[index.row()].type = updated;
+        auto &col = obj_->tablePlan.columnMappings[index.row()];
+        if (index.column() == 1) {
+            const QString updated = value.toString().trimmed();
+            const QString nextTarget = updated.isEmpty() ? col.columnName : updated;
+            const QString prevTarget = col.effectiveTargetColumnName();
+            if (prevTarget == nextTarget)
+                return false;
 
-        if (targetProfile_) {
-            try {
-                const QString regenerated = quesail::createTableSql(*targetProfile_, obj_->tablePlan.targetDefinition);
-                obj_->tablePlan.createTableDdl = regenerated;
-                if (!obj_->manuallyEdited)
-                    obj_->convertedDdl = regenerated;
-            } catch (const std::exception &) {
+            col.targetColumnName = (nextTarget == col.columnName) ? QString{} : nextTarget;
+            const QString effectiveTarget = col.effectiveTargetColumnName();
+            if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
+                obj_->tablePlan.targetDefinition.columns[index.row()].name = effectiveTarget;
+
+            for (auto &tobj : obj_->tablePlan.targetDefinition.objects) {
+                bool objColsChanged = false;
+                for (QString &c : tobj.columns) {
+                    if (c == prevTarget || c == col.columnName) {
+                        c = effectiveTarget;
+                        objColsChanged = true;
+                    }
+                }
+                if (objColsChanged && tobj.kind == quesail::TableObjectKind::Index &&
+                    !tobj.columns.isEmpty() && targetProfile_) {
+                    bool simpleList = tobj.expression.trimmed().isEmpty();
+                    if (!simpleList) {
+                        try {
+                            simpleList = (quesail::parseIdentifierList(tobj.expression, targetProfile_->driver).size() ==
+                                          tobj.columns.size());
+                        } catch (const std::exception &) {
+                            simpleList = false;
+                        }
+                    }
+                    if (simpleList)
+                        tobj.expression = quesail::formatIdentifierList(tobj.columns, targetProfile_->driver);
+                }
             }
+            for (QString &pk : obj_->primaryKeyColumns) {
+                if (pk == prevTarget || pk == col.columnName)
+                    pk = effectiveTarget;
+            }
+
+            regenerateTargetDdl();
+            emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+            return true;
         }
-        emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
-        return true;
+
+        if (index.column() == 3) {
+            const QString updated = value.toString().trimmed();
+            if (updated.isEmpty() || col.targetType == updated)
+                return false;
+
+            col.targetType = updated;
+            if (index.row() < obj_->tablePlan.targetDefinition.columns.size())
+                obj_->tablePlan.targetDefinition.columns[index.row()].type = updated;
+
+            regenerateTargetDdl();
+            emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+            return true;
+        }
+
+        return false;
     }
 
 private:
+    void regenerateTargetDdl() {
+        if (!obj_ || !targetProfile_)
+            return;
+        try {
+            const QString regenerated = quesail::createTableSql(*targetProfile_, obj_->tablePlan.targetDefinition);
+            obj_->tablePlan.createTableDdl = regenerated;
+            if (!obj_->manuallyEdited)
+                obj_->convertedDdl = regenerated;
+            obj_->splitDdl = quesail::buildSplitTableDdl(*targetProfile_, obj_->tablePlan.targetDefinition);
+        } catch (const std::exception &) {
+        }
+    }
+
     quesail::MigrationObjectPlan *obj_ = nullptr;
     const quesail::ConnectionProfile *targetProfile_ = nullptr;
 };
@@ -3639,15 +3706,34 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     previewRightTabs_->addTab(sqlTab, QStringLiteral("数据 SQL 预览"));
 
     // Tab 2: Column Mapping
+    auto *mappingTab = new QWidget(previewRightTabs_);
+    auto *mappingLayout = new QVBoxLayout(mappingTab);
+    mappingLayout->setContentsMargins(0, 6, 0, 0);
+    mappingLayout->setSpacing(6);
+
+    auto *mappingSearchInput = new quesail::ui::TextInput(mappingTab);
+    mappingSearchInput->setObjectName(QStringLiteral("transferMappingSearchInput"));
+    mappingSearchInput->setPlaceholderText(QStringLiteral("按源字段名、目标字段名或类型筛选"));
+    mappingSearchInput->setClearButtonEnabled(true);
+    mappingLayout->addWidget(mappingSearchInput);
+
     mappingModel_ = new ColumnMappingModel(this);
-    mappingTableView_ = new QTableView(previewRightTabs_);
+    auto *mappingProxy = new QSortFilterProxyModel(this);
+    mappingProxy->setSourceModel(mappingModel_);
+    mappingProxy->setFilterKeyColumn(-1);
+    mappingProxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
+
+    mappingTableView_ = new QTableView(mappingTab);
     mappingTableView_->setObjectName(QStringLiteral("transferMappingTable"));
-    mappingTableView_->setModel(mappingModel_);
+    mappingTableView_->setModel(mappingProxy);
     mappingTableView_->setAlternatingRowColors(true);
     mappingTableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     mappingTableView_->verticalHeader()->setVisible(false);
     mappingTableView_->horizontalHeader()->setStretchLastSection(true);
-    previewRightTabs_->addTab(mappingTableView_, QStringLiteral("字段类型映射"));
+    mappingLayout->addWidget(mappingTableView_, 1);
+    previewRightTabs_->addTab(mappingTab, QStringLiteral("字段类型映射"));
+
+    connect(mappingSearchInput, &QLineEdit::textChanged, mappingProxy, &QSortFilterProxyModel::setFilterFixedString);
 
     // Tab 3: S4/S6 Split DDL Preview
     splitDdlEditor_ = new SqlEditor(previewRightTabs_, this);
