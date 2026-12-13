@@ -592,7 +592,7 @@ void SshTerminal::inputMethodEvent(QInputMethodEvent* event) {
 }
 
 void SshTerminal::contextMenuEvent(QContextMenuEvent* event) {
-    QMenu menu;
+    QMenu menu(this);
     auto *copyAction = menu.addAction("复制");
     copyAction->setEnabled(textCursor().hasSelection());
     connect(copyAction, &QAction::triggered, this, &QPlainTextEdit::copy);

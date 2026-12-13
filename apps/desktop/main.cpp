@@ -27,6 +27,7 @@
 
 int main(int argc, char **argv) {
     StartupTiming startup;
+    QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QApplication app(argc, argv);
     quesail::ui::MenuPopupStyle menuPopupStyle;
     // installEventFilter 把 &menuPopupStyle 注册到应用对象上，意味着整个应用中所有被发送到 app 的事件，
@@ -39,8 +40,7 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_MACOS
     quesail::ui::installNativeMouseSyncFilter(&app);
 #endif
-    app.setStyleSheet(QStringLiteral("QMenu { %1 padding:5px; }")
-                          .arg(quesail::ui::popupSurfaceStyle()));
+    app.setStyleSheet(quesail::ui::menuStyleSheet(quesail::ui::currentThemeMode()));
     startup.mark("qt_application");
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");

@@ -17055,7 +17055,6 @@ a
 
     void nativeContextMenuMouseSyncClearsStaleButtons() {
 #ifdef Q_OS_MACOS
-        QVERIFY(!quesail::ui::showNativeContextMenu(nullptr, nullptr, {}));
         quesail::ui::syncNativeMouseButtons(nullptr);
         if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
             QWidget window;
@@ -17087,6 +17086,94 @@ a
             QCOMPARE(clickedSpy.count(), 2);
         }
 #endif
+    }
+
+    void contextMenuUsesCrossPlatformQtMenu() {
+        quesail::ui::MenuPopupStyle menuPopupStyle;
+        qApp->installEventFilter(&menuPopupStyle);
+        const auto previousMode = quesail::ui::currentThemeMode();
+        const auto restoreState = qScopeGuard([&] {
+            qApp->removeEventFilter(&menuPopupStyle);
+            quesail::ui::setCurrentThemeMode(previousMode);
+            QWidget reset;
+            quesail::ui::applyTheme(&reset, previousMode);
+        });
+
+        QWidget window;
+        window.resize(360, 260);
+        quesail::ui::setCurrentThemeMode(quesail::ui::ThemeMode::Light);
+        quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Light);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto buildMenu = [&](QAction *&primaryAction, bool &triggered) {
+            auto menu = std::make_unique<quesail::ui::ContextMenu>(&window);
+            primaryAction = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Tables, "打开表", &window,
+                                                       [&] { triggered = true; });
+            auto *checkedAction = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Refresh, "自动刷新");
+            checkedAction->setCheckable(true);
+            checkedAction->setChecked(true);
+            auto *disabledAction = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Remove, "删除表");
+            disabledAction->setEnabled(false);
+            menu->addSeparator();
+            auto *submenu = quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Document, "生成 SQL");
+            quesail::ui::addIconAction(*submenu, quesail::ui::QuickActionIcon::Document, "SELECT");
+            return menu;
+        };
+
+        bool lightTriggered = false;
+        QAction *lightPrimary = nullptr;
+        auto lightMenu = buildMenu(lightPrimary, lightTriggered);
+        QVERIFY(lightPrimary && lightPrimary->isIconVisibleInMenu() && !lightPrimary->icon().pixmap(16, 16).isNull());
+        QWidget *lightPopup = nullptr;
+        QRect lightPopupGeometry;
+        bool lightWithinScreen = false;
+        bool lightScreenshotOk = true;
+        QTimer::singleShot(30, &window, [&] {
+            auto *active = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            lightPopup = active;
+            if (!active)
+                return;
+            lightPopupGeometry = active->frameGeometry();
+            if (const auto *screen = window.screen() ? window.screen() : QGuiApplication::primaryScreen())
+                lightWithinScreen = screen->availableGeometry().contains(lightPopupGeometry);
+            const auto shotPath = qEnvironmentVariable("QUESAIL_QT_MENU_LIGHT_SHOT");
+            if (!shotPath.isEmpty())
+                lightScreenshotOk = active->grab().save(shotPath);
+            lightPrimary->trigger();
+            active->close();
+        });
+        lightMenu->execAt(QPoint(100000, 100000), &window, false);
+        QCOMPARE(lightPopup, static_cast<QWidget *>(lightMenu.get()));
+        QVERIFY(lightTriggered);
+        QVERIFY(lightWithinScreen);
+        QVERIFY(lightScreenshotOk);
+
+        quesail::ui::setCurrentThemeMode(quesail::ui::ThemeMode::Dark);
+        quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Dark);
+        QVERIFY(qApp->styleSheet().contains("#162033"));
+        QVERIFY(qApp->styleSheet().contains("#334155"));
+
+        bool darkTriggered = false;
+        QAction *darkPrimary = nullptr;
+        auto darkMenu = buildMenu(darkPrimary, darkTriggered);
+        QWidget *darkPopup = nullptr;
+        bool darkScreenshotOk = true;
+        QTimer::singleShot(30, &window, [&] {
+            auto *active = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            darkPopup = active;
+            if (!active)
+                return;
+            const auto shotPath = qEnvironmentVariable("QUESAIL_QT_MENU_DARK_SHOT");
+            if (!shotPath.isEmpty())
+                darkScreenshotOk = active->grab().save(shotPath);
+            darkPrimary->trigger();
+            active->close();
+        });
+        darkMenu->execAt(window.mapToGlobal(QPoint(40, 40)), &window, false);
+        QCOMPARE(darkPopup, static_cast<QWidget *>(darkMenu.get()));
+        QVERIFY(darkTriggered);
+        QVERIFY(darkScreenshotOk);
     }
 };
 QTEST_MAIN(UiTest)

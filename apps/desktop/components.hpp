@@ -37,6 +37,7 @@
 #include <QStyleFactory>
 #include <QStyleOption>
 #include <QStyledItemDelegate>
+#include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
@@ -398,7 +399,6 @@ protected:
     virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };
 #ifdef Q_OS_MACOS
-bool showNativeContextMenu(QMenu *, QWidget *, const QPoint &);
 void syncNativeMouseButtons(QWidget *anchor = nullptr, bool flushEvents = true);
 void installNativeMouseSyncFilter(QCoreApplication *app);
 void injectNativeRightMouseDownForTest(QWidget *target, const QPoint &localPos);
@@ -1056,33 +1056,29 @@ public:
     }
     void execAt(const QPoint &globalPosition, QWidget *anchor, bool fitScreen = false) {
         auto position = globalPosition;
-        bool useColumns = false;
-        if (fitScreen) {
-            const auto *screen = QGuiApplication::screenAt(position);
-            if (!screen && anchor)
-                screen = anchor->screen();
-            if (screen) {
-                const auto available = screen->availableGeometry().adjusted(4, 4, -4, -4);
+        const auto *screen = QGuiApplication::screenAt(position);
+        if (!screen && anchor)
+            screen = anchor->screen();
+        if (!screen)
+            screen = QGuiApplication::primaryScreen();
+        if (screen) {
+            const auto available = screen->availableGeometry().adjusted(4, 4, -4, -4);
+            if (fitScreen) {
                 const auto preferred = sizeHint();
-                useColumns = preferred.height() > available.height() || actions().size() * 22 > available.height();
+                const bool useColumns =
+                    preferred.height() > available.height() || actions().size() * 22 > available.height();
                 if (useColumns) {
                     auto *columnStyle = new ColumnStyle;
                     columnStyle->setParent(this);
                     setStyle(columnStyle);
                 }
-                const auto menuSize = sizeHint();
-                position.setX(qBound(available.left(), position.x(),
-                                     qMax(available.left(), available.right() - menuSize.width() + 1)));
-                position.setY(qBound(available.top(), position.y(),
-                                     qMax(available.top(), available.bottom() - menuSize.height() + 1)));
             }
+            const auto menuSize = sizeHint();
+            position.setX(qBound(available.left(), position.x(),
+                                 qMax(available.left(), available.right() - menuSize.width() + 1)));
+            position.setY(qBound(available.top(), position.y(),
+                                 qMax(available.top(), available.bottom() - menuSize.height() + 1)));
         }
-#ifdef Q_OS_MACOS
-        if (!useColumns && QGuiApplication::platformName() == "cocoa" && showNativeContextMenu(this, anchor, position))
-            return;
-#else
-        Q_UNUSED(useColumns);
-#endif
         exec(position);
     }
 
@@ -1327,6 +1323,69 @@ inline ThemeMode &themeModeStorage() {
 inline ThemeMode currentThemeMode() { return themeModeStorage(); }
 inline void setCurrentThemeMode(ThemeMode mode) { themeModeStorage() = mode; }
 
+inline bool detectSystemDarkTheme() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (const auto *hints = QGuiApplication::styleHints()) {
+        const auto scheme = hints->colorScheme();
+        if (scheme == Qt::ColorScheme::Dark)
+            return true;
+        if (scheme == Qt::ColorScheme::Light)
+            return false;
+    }
+#endif
+    if (qApp)
+        return qApp->palette().color(QPalette::Window).lightness() < 128;
+    return false;
+}
+
+inline ThemeMode resolveThemeMode(const QString &setting,
+                                  std::optional<bool> osDarkOverride = std::nullopt) {
+    const QString lower = setting.trimmed().toLower();
+    if (lower == QLatin1String("dark"))
+        return ThemeMode::Dark;
+    if (lower == QLatin1String("light"))
+        return ThemeMode::Light;
+    if (lower == QLatin1String("system") || lower == QLatin1String("auto")) {
+        const bool isDark = osDarkOverride.has_value() ? *osDarkOverride : detectSystemDarkTheme();
+        return isDark ? ThemeMode::Dark : ThemeMode::Light;
+    }
+    return ThemeMode::Light;
+}
+
+inline QString menuStyleSheet(ThemeMode mode) {
+    if (mode == ThemeMode::Dark) {
+        const auto p = themePalette(mode);
+        return QStringLiteral(
+                   "QMenu { background:%1; border:1px solid %2; border-radius:%3px; padding:5px; font-size:13px; color:%4; }\n"
+                   "QMenu::item { padding:4px 24px 4px 10px; margin:1px 0px; border-radius:5px; color:%4; }\n"
+                   "QMenu::item:selected { background:%5; color:#ffffff; }\n"
+                   "QMenu::item:disabled { color:%6; }\n"
+                   "QMenu::item:disabled:selected { background:transparent; color:%6; }\n"
+                   "QMenu::separator { height:1px; background:%2; margin:5px 8px; }\n"
+                   "QMenu#toolbarPopup { font-size:12px; }\n"
+                   "QMenu#toolbarPopup::item { color:%4; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0px; }\n"
+                   "QMenu#toolbarPopup::item:selected { background:%7; color:#eff6ff; }\n"
+                   "QMenu#toolbarPopup::item:disabled { color:%6; }\n"
+                   "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:%6; }")
+            .arg(p.bgSurface, p.border)
+            .arg(popupCornerRadius)
+            .arg(p.textPrimary, p.accent, p.textMuted, p.bgSelected);
+    }
+    return QStringLiteral(
+               "QMenu { %1 padding:5px; font-size:13px; color:#253548; }\n"
+               "QMenu::item { padding:4px 24px 4px 10px; margin:1px 0px; border-radius:5px; color:#253548; }\n"
+               "QMenu::item:selected { background:#2878d8; color:#ffffff; }\n"
+               "QMenu::item:disabled { color:#99a6b4; }\n"
+               "QMenu::item:disabled:selected { background:transparent; color:#99a6b4; }\n"
+               "QMenu::separator { height:1px; background:#dce4ed; margin:5px 8px; }\n"
+               "QMenu#toolbarPopup { font-size:12px; }\n"
+               "QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0px; }\n"
+               "QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }\n"
+               "QMenu#toolbarPopup::item:disabled { color:#8795a5; }\n"
+               "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:#8795a5; }")
+        .arg(popupSurfaceStyle());
+}
+
 inline QLabel *makeBadgeLabel(const QString &text, const QString &kind, QWidget *parent = nullptr) {
     const auto p = themePalette(currentThemeMode());
     QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
@@ -1367,6 +1426,9 @@ inline void styleCardPanel(QFrame *frame, ThemeMode mode = currentThemeMode()) {
 }
 
 inline void applyTheme(QWidget *widget, ThemeMode mode) {
+    const auto menuCss = menuStyleSheet(mode);
+    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance()))
+        app->setStyleSheet(menuCss);
     if (mode == ThemeMode::Dark) {
         const auto p = themePalette(mode);
         widget->setStyleSheet(QStringLiteral(R"(
@@ -1425,14 +1487,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QDialog QListWidget, QDialog QListView, QDialog QTreeWidget, QDialog QTableView { background:%3; border:1px solid %6; border-radius:6px; outline:0; }
             QDialog QTabWidget::pane { border:1px solid %6; border-radius:6px; background:%3; }
             QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:%4; color:%9; }
-            QMenu { %1 background:%3; border:1px solid %6; padding:5px; font-size:13px; color:%7; }
-            QMenu::item { padding:3px 24px 3px 10px; margin:0px 1px; border-radius:3px; color:%7; }
-            QMenu::item:selected { background:%10; color:white; }
-            QMenu::item:disabled { color:%9; }
-            QMenu::separator { height:1px; background:%6; margin:5px 8px; }
-            QMenu#toolbarPopup { font-size:12px; }
-            QMenu#toolbarPopup::item { color:%7; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
-            QMenu#toolbarPopup::item:selected { background:%13; color:#eff6ff; }
+            %1
             QTabWidget::pane { border:0; background:%3; }
             QTabBar::tab { background:%4; color:%8; padding:5px 12px; border-right:1px solid %6; min-width:65px; }
             QTabBar::tab:selected { background:%3; color:#93c5fd; border-top:2px solid %12; padding-top:3px; }
@@ -1468,7 +1523,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QScrollBar::handle:vertical { background:#475569; min-height:30px; border-radius:4px; margin:2px; }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
         )")
-                                  .arg(popupSurfaceStyle(), p.bgCanvas, p.bgSurface, p.bgSubtle, p.bgHover, p.border,
+                                  .arg(menuCss, p.bgCanvas, p.bgSurface, p.bgSubtle, p.bgHover, p.border,
                                        p.textPrimary, p.textSecondary, p.textMuted, p.accent, p.accentHover,
                                        p.borderFocus, p.bgSelected));
         return;
@@ -1561,15 +1616,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             border:1px solid #d5e0ec; border-radius:6px; background:#ffffff;
         }
         QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:#edf2f7; color:#8795a5; }
-        QMenu { %1 padding:5px; font-size:13px; }
-        QMenu::item { padding:3px 24px 3px 10px; margin:0px 1px; border-radius:3px; color:#252525; }
-        QMenu::item:selected { background:#2878d8; color:white; }
-        QMenu::item:disabled { color:#999999; }
-        QMenu::separator { height:1px; background:#d7d7d7; margin:5px 8px; }
-        QMenu#toolbarPopup { font-size:12px; }
-        QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
-        QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }
-        QMenu#toolbarPopup::item:disabled { color:#8795a5; }
+        %1
         QTabWidget::pane { border:0; background:white; }
         QTabBar::tab { background:#edf2f7; padding:5px 12px; border-right:1px solid #dce4ec; min-width:65px; }
         QTabBar::tab:selected { background:white; color:#245c99; border-top:2px solid #3674b8; padding-top:3px; }
@@ -1607,7 +1654,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
         QScrollBar::handle:vertical { background:#c3cfdb; min-height:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
     )")
-                              .arg(popupSurfaceStyle()));
+                              .arg(menuCss));
 }
 
 inline void applyTheme(QWidget *widget) {
