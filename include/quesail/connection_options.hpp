@@ -75,7 +75,10 @@ struct AdvancedConnectionOptions {
     SqlServerAuthMode sqlServerAuthMode=SqlServerAuthMode::SqlPassword;
     SnowflakeAuthMode snowflakeAuthMode=SnowflakeAuthMode::Password;
     QString snowflakePrivateKeyFile;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile);}
+    QString clientTextEncoding;
+    bool restrictDdl = false;
+    int catalogObjectLimit = 0;
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;
@@ -116,6 +119,7 @@ QJsonObject connectionOptionsJson(const ConnectionProfile&);
 void readConnectionOptions(ConnectionProfile&,const QJsonObject&);
 void validateConnectionOptions(const ConnectionProfile&);
 QString connectionCharset(const ConnectionProfile&);
+QString effectiveMySqlTextCodecName(const ConnectionProfile&);
 QString oracleConnectDescriptor(const ConnectionProfile&);
 bool sqlServerUsesExternalAuth(const ConnectionProfile &profile);
 QString buildSqlServerOdbcConnectionString(const ConnectionProfile &profile, const QString &driver);
@@ -125,4 +129,5 @@ bool usesExternalDatabaseAuth(const ConnectionProfile &profile);
 QVector<QPair<QString, QString>> buildSnowflakeJdbcAuthProperties(const ConnectionProfile &profile);
 bool supportsConnectionProxy(DatabaseKind kind);
 void validateConnectionProxy(const ConnectionProfile &profile);
+QString normalizeSqliteDatabasePath(const QString &rawPath);
 }

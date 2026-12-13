@@ -196,6 +196,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         preferences_.themeMode == QLatin1String("dark")
             ? quesail::ui::ThemeMode::Dark
             : quesail::ui::ThemeMode::Light);
+    setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
     quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage));
     keymapProfile_ = quesail::builtinKeymapProfile(quesail::keymapPresetFromKey(preferences_.keymapPreset));
     quesail::ui::applyTheme(this);
@@ -223,6 +224,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         },
         split);
     navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
+    navigation_->setCatalogObjectLimit(preferences_.objectNavigation.catalogObjectLimit);
     split->addWidget(navigation_);
     removeConnectionButton_ = button("删除", "removeConnection");
     removeConnectionButton_->setParent(navigation_);
@@ -444,6 +446,46 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             this, &MainWindow::refreshWorkspaceActivity);
     connect(querySessions_, &QuerySessionController::operationFinished,
             this, &MainWindow::queryFinished);
+    connect(querySessions_, &QuerySessionController::operationFinished, this, [this] {
+        auto *pane = currentPane();
+        if (!pane || !pane->model || !pane->dataSource().has_value())
+            return;
+        const auto &ds = *pane->dataSource();
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [pane](const auto &p) {
+            return p.id == pane->profileId;
+        });
+        if (profile == profiles_.cend())
+            return;
+        const auto snap = metadata_->snapshot(*profile, ds.database, ds.schema);
+        if (!snap)
+            return;
+        const auto obj = std::find_if(snap->objects.cbegin(), snap->objects.cend(), [&ds](const auto &candidate) {
+            return candidate.name.compare(ds.object, Qt::CaseInsensitive) == 0 &&
+                   (candidate.kind == QLatin1String("table") || candidate.kind == QLatin1String("view") ||
+                    candidate.kind == QLatin1String("materializedView"));
+        });
+        if (obj == snap->objects.cend())
+            return;
+        QHash<QString, QString> commentMap;
+        for (const auto &col : obj->columns) {
+            const QString trimmed = col.comments.trimmed();
+            if (!trimmed.isEmpty())
+                commentMap.insert(col.name.toLower(), trimmed);
+        }
+        if (commentMap.isEmpty())
+            return;
+        const auto &resultCols = pane->model->result().columns;
+        QStringList comments;
+        comments.reserve(resultCols.size());
+        bool any = false;
+        for (const auto &colName : resultCols) {
+            const QString c = commentMap.value(colName.toLower());
+            any = any || !c.isEmpty();
+            comments.append(c);
+        }
+        if (any)
+            pane->model->setColumnComments(std::move(comments));
+    });
     connect(querySessions_, &QuerySessionController::statusChanged, status_, &QLabel::setText);
     connect(querySessions_, &QuerySessionController::errorOccurred, this, &MainWindow::showError);
     connect(querySessions_, &QuerySessionController::serverInfoReceived, this, &MainWindow::updateServerInfo);
@@ -1415,6 +1457,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         return;
     auto *pane = new QueryPane(profiles_, kind);
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
+    pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
+    pane->setShowColumnComments(preferences_.showGridColumnComments);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     if (kind == quesail::WorkspaceTabKind::Query) {
         pane->editor->setProperty("aiSelectionAction", true);
@@ -1746,12 +1790,20 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             break;
         }
 }
+QString MainWindow::dataPaneViewKey(const QString &profileId, const quesail::CatalogNode &node) {
+    return profileId + QChar('\x1f') + node.kind + QChar('\x1f') + node.database + QChar('\x1f') +
+           node.schema + QChar('\x1f') + node.object;
+}
+
 DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
                                      const quesail::CatalogNode &node) {
     auto *pane = new DataPane(p, node, service_, [this, id = p.id] {
         return connectionController_->authenticatedProfile(id);
     });
     pane->setDefaultPkSortDescending(preferences_.defaultTablePkSortDescending);
+    pane->setShowColumnComments(preferences_.showGridColumnComments);
+    if (const auto saved = lastDataPaneViews_.value(dataPaneViewKey(p.id, node)); !saved.isEmpty())
+        pane->restoreState(saved);
     const auto index = addWorkspaceTab(pane, pane->tabTitle());
     tabs_->setTabToolTip(index,
                          p.name + " / " + node.database + " / " + node.schema);
@@ -3255,8 +3307,18 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
     if (preferencesSaved) {
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
         preferences_ = settingsEditor_->settings();
+        setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
+        navigation_->setCatalogObjectLimit(preferences_.objectNavigation.catalogObjectLimit);
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
+                query->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
+                query->setShowColumnComments(preferences_.showGridColumnComments);
+            } else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) {
+                data->setShowColumnComments(preferences_.showGridColumnComments);
+            }
+        }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
             for (int i = 0; i < tabs_->count(); ++i)
                 if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))

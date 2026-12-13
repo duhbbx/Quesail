@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "result_model.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -16,7 +17,6 @@
 #include <QPointer>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
-#include <QRegularExpression>
 #include <QSet>
 #include <QScrollBar>
 #include <QShortcut>
@@ -48,12 +48,21 @@ QString markdownCellText(QString value) {
     return value;
 }
 
-QString sqlIdentifier(QString name) {
-    static const QRegularExpression simple(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
-    if (simple.match(name).hasMatch())
-        return name;
-    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + name + QLatin1Char('"');
+quesail::DatabaseKind gridDialect(const QTableView* grid) {
+    if (!grid)
+        return quesail::DatabaseKind::SQLite;
+    const auto dialect = static_cast<quesail::DatabaseKind>(
+        grid->property("quesailDialect").toInt());
+    return dialect == quesail::DatabaseKind::Unknown
+        ? quesail::DatabaseKind::SQLite
+        : dialect;
+}
+
+quesail::IdentifierQuoting gridQuoting(const QTableView* grid) {
+    const bool minimalQuoting = grid && grid->property("quesailMinimalQuoting").toBool();
+    return minimalQuoting
+        ? quesail::IdentifierQuoting::Minimal
+        : quesail::IdentifierQuoting::Always;
 }
 
 QString sqlLiteral(const QVariant& value) {
@@ -212,14 +221,16 @@ QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
         QString tableName = grid ? grid->property("quesailTableName").toString().trimmed() : QString();
         if (tableName.isEmpty())
             tableName = QStringLiteral("table_name");
-        const QString quotedTable = sqlIdentifier(tableName);
+        const auto dialect = gridDialect(grid);
+        const auto quoting = gridQuoting(grid);
+        const QString quotedTable = quesail::quoteIdentifier(tableName, dialect, quoting);
         QStringList cols;
         cols.reserve(snapshot.headers.size());
         for (int c = 0; c < snapshot.headers.size(); ++c) {
             const QString colName = snapshot.headers.at(c).isEmpty()
                 ? QStringLiteral("col_%1").arg(c + 1)
                 : snapshot.headers.at(c);
-            cols << sqlIdentifier(colName);
+            cols << quesail::quoteIdentifier(colName, dialect, quoting);
         }
         const QString prefix = QStringLiteral("INSERT INTO ") + quotedTable + QStringLiteral(" (") +
                                cols.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (");
@@ -512,11 +523,10 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                         return;
                     const QString col = grid->model()->headerData(index.column(), Qt::Horizontal, Qt::UserRole).toString();
                     const QVariant val = grid->model()->data(index, Qt::UserRole);
-                    const auto dialect = static_cast<quesail::DatabaseKind>(
-                        grid->property("quesailDialect").toInt());
+                    const auto dialect = gridDialect(grid);
+                    const auto quoting = gridQuoting(grid);
                     const QString pred = quesail::buildQuickFilterSql(
-                        col.isEmpty() ? QStringLiteral("col") : col, val, op,
-                        dialect == quesail::DatabaseKind::Unknown ? quesail::DatabaseKind::SQLite : dialect);
+                        col.isEmpty() ? QStringLiteral("col") : col, val, op, dialect, quoting);
                     QApplication::clipboard()->setText(pred);
                 });
             };

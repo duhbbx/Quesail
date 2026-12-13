@@ -735,6 +735,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   const int dmUnitIdx = damengVarcharUnit->findData(settings.damengVarcharUnit);
   damengVarcharUnit->setCurrentIndex(dmUnitIdx >= 0 ? dmUnitIdx : 0);
   query->addRow("达梦 VARCHAR 长度单位", damengVarcharUnit);
+  auto *minimalQuoting = new PreferenceSwitch("生成 SQL 仅对必要标识符加引号");
+  minimalQuoting->setObjectName("settingsMinimalSqlQuoting");
+  minimalQuoting->setChecked(settings.minimalSqlIdentifierQuoting);
+  query->addRow(minimalQuoting, "保留字、特殊字符及需区分大小写的名称仍自动加引号。");
+  auto *showGridComments = new PreferenceSwitch("在结果与数据表列头显示字段注释");
+  showGridComments->setObjectName("settingsShowGridColumnComments");
+  showGridComments->setChecked(settings.showGridColumnComments);
+  query->addRow(showGridComments);
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -844,6 +852,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
   auto *safetyPercent = safetyNumber("匹配比例达到", "settingsSqlSafetyPercent", risk.percentThreshold, 50, 100, " %");
   auto *safetyTimeout = safetyNumber("本次预查最多等待", "settingsSqlSafetyTimeout", risk.timeoutMs, 250, 10000, " ms");
+  auto *ddlGuard = new quesail::ui::Select;
+  ddlGuard->setObjectName("settingsSqlSafetyDdlGuard");
+  ddlGuard->addItem("允许执行", int(quesail::DdlGuardMode::Allow));
+  ddlGuard->addItem("执行前确认", int(quesail::DdlGuardMode::Confirm));
+  ddlGuard->addItem("禁止执行", int(quesail::DdlGuardMode::Block));
+  const int ddlIdx = ddlGuard->findData(int(risk.ddlGuard));
+  ddlGuard->setCurrentIndex(ddlIdx >= 0 ? ddlIdx : 0);
+  safety->addRow("DDL 语句保护", ddlGuard, "检测 CREATE / ALTER / DROP / TRUNCATE / RENAME 等结构变更语句。");
   auto *safetyNote = new QLabel("预查使用独立会话，结果可能随并发写入变化。含前序语句、临时对象或未提交事务时，只做能确认的静态检查。");
   safetyNote->setWordWrap(true);
   safety->addNote(safetyNote);
@@ -856,6 +872,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     safetyRows->setEnabled(enabled);
     safetyPercent->setEnabled(probe);
     safetyTimeout->setEnabled(probe);
+    ddlGuard->setEnabled(enabled);
   };
   for (auto *box : {safetyEnabled, safetyConfirm, safetyBeforeRun, safetyWhileEditing})
     QObject::connect(box, &QCheckBox::toggled, &dialog, updateSafety);
@@ -958,6 +975,13 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   hiddenTablePrefixes->setPlaceholderText("例如 t_, tb_, sys_");
   hiddenTablePrefixes->setText(navigationSettings.hiddenTablePrefixes);
   navigation->addRow("隐藏表名前缀", hiddenTablePrefixes, "逗号分隔；仅影响导航树展示名称，不影响 SQL 与表名复制。");
+  auto *catalogLimit = new quesail::ui::NumberInput;
+  catalogLimit->setObjectName("settingsNavigationCatalogObjectLimit");
+  catalogLimit->setRange(100, 50000);
+  catalogLimit->setSingleStep(500);
+  catalogLimit->setValue(qBound(100, navigationSettings.catalogObjectLimit, 50000));
+  catalogLimit->setSuffix(" 条");
+  navigation->addRow("单目录默认加载上限", catalogLimit, "每个连接或分组还可单独覆盖此上限（最大 50,000）。");
 
   auto *split = new quesail::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1367,6 +1391,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.sqlFileStatementLimit = fileStatements->value();
       settings.defaultTablePkSortDescending = defaultTablePkSortDesc->isChecked();
       settings.damengVarcharUnit = damengVarcharUnit->currentData().toString();
+      settings.minimalSqlIdentifierQuoting = minimalQuoting->isChecked();
+      settings.showGridColumnComments = showGridComments->isChecked();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
@@ -1374,13 +1400,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.sshCursorBlink = sshBlink->isChecked();
       settings.objectNavigation = {showSystemObjects->isChecked(), showColumns->isChecked(),
                                    showCounts->isChecked(), showComments->isChecked(), prefetchCounts->isChecked(),
-                                   showTableRowCounts->isChecked(), hiddenTablePrefixes->text().trimmed()};
+                                   showTableRowCounts->isChecked(), catalogLimit->value(), hiddenTablePrefixes->text().trimmed()};
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};
       settings.querySafety = {safetyEnabled->isChecked(), safetyConfirm->isChecked(),
           safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
-          safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value()};
+          safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value(),
+          quesail::DdlGuardMode(ddlGuard->currentData().toInt())};
       settings.optimizerAssumedRows = assumed->value();
       settings.optimizerMemoryMiB = operatorMemory->value();
       settings.optimizerTimeMs = planningTime->value();

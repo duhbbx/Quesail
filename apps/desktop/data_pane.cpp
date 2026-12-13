@@ -638,8 +638,26 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
 }
 QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
     if(o==Qt::Horizontal && role==Qt::UserRole)return index>=0 && index<schema.columns.size()?QVariant(schema.columns[index].name):QVariant{};
+    if(o==Qt::Horizontal && role==Qt::ToolTipRole) {
+        if(index<0 || index>=schema.columns.size())return {};
+        const auto& c=schema.columns[index];
+        return c.name + QLatin1Char('\n') + c.type +
+               (c.comment.isEmpty() ? QString{} : QLatin1Char('\n') + c.comment);
+    }
     if(role!=Qt::DisplayRole)return {};
-    if(o==Qt::Horizontal){if(index<0 || index>=schema.columns.size())return {};auto c=schema.columns[index];return c.name+"\n"+c.type;}
+    if(o==Qt::Horizontal){
+        if(index<0 || index>=schema.columns.size())return {};
+        const auto& c=schema.columns[index];
+        QString text = c.name + QLatin1Char('\n') + c.type;
+        if (showColumnComments_ && !c.comment.trimmed().isEmpty()) {
+            const QString singleLine = c.comment.simplified();
+            constexpr int kMaxCommentHeaderChars = 40;
+            text += QLatin1Char('\n') + (singleLine.size() > kMaxCommentHeaderChars
+                ? singleLine.left(kMaxCommentHeaderChars) + QStringLiteral("…")
+                : singleLine);
+        }
+        return text;
+    }
     if(index<0 || index>=rows.size())return {};auto state=rows[index].state;return QString(state==quesail::DataRowState::Inserted?"+ ":state==quesail::DataRowState::Deleted?"− ":state==quesail::DataRowState::Modified?"● ":"")+QString::number(index+1);
 }
 Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
@@ -722,6 +740,13 @@ void DataGridModel::setHighlightedMatchValue(std::optional<QVariant> value) {
     highlightedMatchValue_ = std::move(value);
     if (highlightMatchingValues_ && rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+}
+void DataGridModel::setShowColumnComments(bool show) {
+    if (showColumnComments_ == show)
+        return;
+    showColumnComments_ = show;
+    if (columnCount() > 0)
+        emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
 }
 void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {
@@ -1127,8 +1152,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             }
             auto* clearAct = quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Undo, "清除筛选",
                 this, &DataPane::clearQuickFilter);
-            clearAct->setEnabled(page.request.filter != Filter::None ||
-                !page.request.filters.isEmpty() || !page.request.filterExpression.isEmpty());
+            clearAct->setEnabled(hasActiveFilter());
 
             auto* formatMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "列显示格式");
             const auto currentFmt = model->columnFormat(col);
@@ -1715,6 +1739,14 @@ void DataPane::prepareFirstPage(){auto request=page.request;request.offset=0;req
 void DataPane::setDefaultPkSortDescending(bool descending) {
     page.request.descending = descending;
     pending.descending = descending;
+}
+void DataPane::setShowColumnComments(bool show) {
+    model->setShowColumnComments(show);
+}
+bool DataPane::hasActiveFilter() const {
+    return page.request.filter != Filter::None ||
+           !page.request.filters.isEmpty() ||
+           !page.request.filterExpression.isEmpty();
 }
 void DataPane::invalidateTable(const QString &replacementName) {
     if (!replacementName.isEmpty())

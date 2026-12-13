@@ -211,14 +211,41 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     return {};
 }
 QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int role) const {
-    if(orientation==Qt::Horizontal && role==Qt::UserRole)return result_.columns.value(section);
-    if(orientation==Qt::Horizontal && role==Qt::ToolTipRole)return result_.columns.value(section)+(result_.columnTypes.value(section).isEmpty()?QString{}:"\n"+result_.columnTypes.value(section));
-    if (role != Qt::DisplayRole) return {};
-    return orientation == Qt::Horizontal ? QVariant(result_.columns.value(section)+(result_.columnTypes.value(section).isEmpty()?QString{}:"\n"+result_.columnTypes.value(section))) : QVariant(section + 1);
+    if (orientation == Qt::Horizontal && role == Qt::UserRole)
+        return result_.columns.value(section);
+    if (orientation == Qt::Horizontal && role == Qt::ToolTipRole) {
+        QString tip = result_.columns.value(section);
+        const QString type = result_.columnTypes.value(section);
+        if (!type.isEmpty())
+            tip += QLatin1Char('\n') + type;
+        const QString comment = columnComments_.value(section);
+        if (!comment.isEmpty())
+            tip += QLatin1Char('\n') + comment;
+        return tip;
+    }
+    if (role != Qt::DisplayRole)
+        return {};
+    if (orientation != Qt::Horizontal)
+        return QVariant(section + 1);
+    QString text = result_.columns.value(section);
+    const QString type = result_.columnTypes.value(section);
+    if (!type.isEmpty())
+        text += QLatin1Char('\n') + type;
+    if (showColumnComments_) {
+        const QString comment = columnComments_.value(section).simplified();
+        if (!comment.isEmpty()) {
+            constexpr int kMaxCommentHeaderChars = 40;
+            text += QLatin1Char('\n') + (comment.size() > kMaxCommentHeaderChars
+                ? comment.left(kMaxCommentHeaderChars) + QStringLiteral("…")
+                : comment);
+        }
+    }
+    return text;
 }
 void ResultModel::setResult(quesail::QueryResult result) {
     beginResetModel();
     result_ = std::move(result);
+    columnComments_.clear();
     filter_.reset();
     whereFilter_.clear();
     whereRows_.clear();
@@ -227,6 +254,22 @@ void ResultModel::setResult(quesail::QueryResult result) {
     highlightedMatchValue_.reset();
     rebuildColumnCache();
     endResetModel();
+}
+
+void ResultModel::setColumnComments(QStringList comments) {
+    if (columnComments_ == comments)
+        return;
+    columnComments_ = std::move(comments);
+    if (columnCount() > 0)
+        emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
+}
+
+void ResultModel::setShowColumnComments(bool show) {
+    if (showColumnComments_ == show)
+        return;
+    showColumnComments_ = show;
+    if (columnCount() > 0)
+        emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
 }
 
 void ResultModel::setResultPreservingView(quesail::QueryResult result) {

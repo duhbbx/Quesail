@@ -121,6 +121,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     file(behavior, "socket", "Socket 文件");
 
     select(advancedForm, "charset", "客户端字符集", {"utf8mb4"}, true);
+    select(advancedForm, "clientTextEncoding", "文本解码覆盖", {"自动（跟随字符集）", "GBK", "GB18030", "UTF-8", "BIG5", "LATIN1"}, true)
+        ->setToolTip("当 MySQL 列（如 latin1 列）实际存储 GBK/GB18030 字节时，覆盖客户端文本读取解码编码。");
+    check(advancedForm, "restrictDdl", "禁止执行 DDL 语句")
+        ->setToolTip("在此连接上阻止执行 CREATE / ALTER / DROP / TRUNCATE / RENAME 语句。");
+    auto* catalogLimit = number(advancedForm, "catalogObjectLimit", "单目录对象读取上限", 0, 50000);
+    catalogLimit->setSpecialValueText("跟随全局");
+    catalogLimit->setToolTip("0 表示使用首选项中导航树全局上限；否则设为 100 至 50,000 条。");
     file(advancedForm, "jdbcDriverJar", "JDBC 驱动 JAR")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm, "oracleClient", "Oracle 客户端", true);
     file(advancedForm, "oracleConfig", "TNS 配置目录", true);
@@ -374,6 +381,9 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
     updateKind(p.driver);select_["charset"]->setCurrentText(quesail::connectionCharset(p));
+    select_["clientTextEncoding"]->setCurrentText(a.clientTextEncoding.trimmed().isEmpty() ? QStringLiteral("自动（跟随字符集）") : a.clientTextEncoding.trimmed());
+    check_["restrictDdl"]->setChecked(a.restrictDdl);
+    number_["catalogObjectLimit"]->setValue(a.catalogObjectLimit <= 0 ? 0 : qBound(100, a.catalogObjectLimit, 50000));
     text_["databendWarehouse"]->setText(p.databendWarehouse);
     text_["bigQueryLocation"]->setText(p.bigQueryLocation);
     text_["bigQueryMaxBilled"]->setText(p.bigQueryMaxBilled);
@@ -432,7 +442,17 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     a.sqlServerAuthMode=kind_==K::SQLServer?sqlServerAuthMode():quesail::SqlServerAuthMode::SqlPassword;
     a.snowflakeAuthMode=kind_==K::Snowflake?snowflakeAuthMode():quesail::SnowflakeAuthMode::Password;
     a.snowflakePrivateKeyFile=kind_==K::Snowflake?text_["snowflakePrivateKeyFile"]->text().trimmed():QString{};
-    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();a.extraOptions=extraOptions_->toPlainText();
+    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;
+    {
+        const QString codec = select_["clientTextEncoding"]->currentText().trimmed();
+        a.clientTextEncoding = (codec.isEmpty() || codec == QStringLiteral("自动（跟随字符集）")) ? QString{} : codec;
+    }
+    a.restrictDdl = check_["restrictDdl"]->isChecked();
+    {
+        const int lim = number_["catalogObjectLimit"]->value();
+        a.catalogObjectLimit = lim <= 0 ? 0 : qBound(100, lim, 50000);
+    }
+    a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();a.extraOptions=extraOptions_->toPlainText();
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
     p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
@@ -507,6 +527,9 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm, rows_["oracleClient"], oracle);
     showRow(advancedForm, rows_["oracleConfig"], oracle);
     showRow(advancedForm, select_["charset"], mysql || pg || oracle);
+    showRow(advancedForm, select_["clientTextEncoding"], mysql);
+    showRow(advancedForm, check_["restrictDdl"], kind != K::Ssh);
+    showRow(advancedForm, number_["catalogObjectLimit"], kind != K::Ssh);
     showRow(sessionForm, text_["applicationName"], pg || kind == K::SQLServer);
     showRow(advancedForm,text_["databendWarehouse"],kind==K::Databend);
     showRow(advancedForm,text_["cnosTenant"],kind==K::CnosDb);

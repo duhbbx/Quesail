@@ -49,6 +49,8 @@ public:
     void setHighlightMatchingValues(bool enabled);
     bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
     void setHighlightedMatchValue(std::optional<QVariant> value);
+    void setShowColumnComments(bool show);
+    bool showColumnComments() const { return showColumnComments_; }
 signals:
     void pendingChanged();
 private:
@@ -56,6 +58,7 @@ private:
     QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
+    bool showColumnComments_ = true;
     void rebuildColumnFormatCache();
 };
 
@@ -118,6 +121,8 @@ public:
     void requestRefresh();
     void stopAutomaticRefresh();
     void setDefaultPkSortDescending(bool descending);
+    void setShowColumnComments(bool show);
+    bool hasActiveFilter() const;
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
     void exportData();

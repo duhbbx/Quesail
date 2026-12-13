@@ -69,6 +69,8 @@ class QueryPane : public WorkspacePane {
     quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
     quesail::QueryResult unmaskedPrimaryResult_;
     bool applyingMask_ = false;
+    bool minimalQuoting_ = false;
+    bool showColumnComments_ = true;
     void hookGridSelection(QTableView *);
     void pinCurrentResult();
     void updateSelectionInspector(QTableView *);
@@ -132,6 +134,9 @@ public:
     void discardCachedResults();
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault);
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
+    void setMinimalIdentifierQuoting(bool minimal);
+    void setShowColumnComments(bool show);
+    const std::optional<quesail::QueryDataSource> &dataSource() const { return dataSource_; }
     qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }
     bool saveSqlFile(bool saveAs=false);

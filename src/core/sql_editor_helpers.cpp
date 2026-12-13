@@ -1,7 +1,9 @@
 #include "quesail/sql_editor_helpers.hpp"
 
 #include <QByteArray>
+#include <QSet>
 #include <QVector>
+#include <algorithm>
 
 namespace quesail {
 namespace {
@@ -33,21 +35,21 @@ QString unquoteIdentifier(QString text) {
     if (text.size() >= 2) {
         const QChar first = text.front();
         const QChar last = text.back();
-        if ((first == QLatin1Char('"') && last == QLatin1Char('"')) ||
-            (first == QLatin1Char('`') && last == QLatin1Char('`')) ||
-            (first == QLatin1Char('[') && last == QLatin1Char(']'))) {
-            return text.mid(1, text.size() - 2);
+        if (first == QLatin1Char('"') && last == QLatin1Char('"')) {
+            return text.mid(1, text.size() - 2).replace(QLatin1String("\"\""), QLatin1String("\""));
+        }
+        if (first == QLatin1Char('`') && last == QLatin1Char('`')) {
+            return text.mid(1, text.size() - 2).replace(QLatin1String("``"), QLatin1String("`"));
+        }
+        if (first == QLatin1Char('[') && last == QLatin1Char(']')) {
+            return text.mid(1, text.size() - 2).replace(QLatin1String("]]"), QLatin1String("]"));
         }
     }
     return text;
 }
 
-struct StatementSlice {
-    QVector<MappedToken> tokens;
-};
-
-QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffset, sql::Dialect dialect) {
-    if (sql.isEmpty() || sql.size() > 65536 || cursorOffset < 0 || cursorOffset > sql.size())
+QVector<MappedToken> lexAllTokens(const QString &sql, sql::Dialect dialect, int maxChars) {
+    if (sql.isEmpty() || sql.size() > maxChars)
         return {};
     const QByteArray utf8 = sql.toUtf8();
     const QVector<int> utf8To16 = buildUtf8ToUtf16Map(utf8);
@@ -67,6 +69,15 @@ QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffse
         const QString raw = sql.mid(s16, e16 - s16);
         all.push_back({tok.kind, s16, e16, raw, raw.toUpper()});
     }
+    return all;
+}
+
+QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffset, sql::Dialect dialect) {
+    if (cursorOffset < 0 || cursorOffset > sql.size())
+        return {};
+    const QVector<MappedToken> all = lexAllTokens(sql, dialect, 262144);
+    if (all.isEmpty())
+        return {};
 
     int stmtStart = 0;
     int stmtEnd = all.size();
@@ -292,6 +303,398 @@ ObjectIdentifierAtCursor findObjectIdentifierAtCursor(const QString &sql, int cu
         return out;
     }
     return {};
+}
+
+namespace {
+
+bool isWord(const MappedToken &tok, const char *kw) {
+    return tok.kind == sql::TokenKind::Word && tok.upper == QLatin1String(kw);
+}
+
+bool isSymbol(const MappedToken &tok, const char *sym) {
+    return tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(sym);
+}
+
+bool isWordIn(const MappedToken &tok, std::initializer_list<const char *> words) {
+    if (tok.kind != sql::TokenKind::Word)
+        return false;
+    for (const char *w : words) {
+        if (tok.upper == QLatin1String(w))
+            return true;
+    }
+    return false;
+}
+
+int parseQualifiedTable(const QVector<MappedToken> &tokens, int idx, int limit, QString &tableOut) {
+    if (idx < 0 || idx >= limit || !isIdentToken(tokens[idx]))
+        return idx;
+    if (idx + 2 < limit && isSymbol(tokens[idx + 1], ".") && isIdentToken(tokens[idx + 2])) {
+        if (idx + 4 < limit && isSymbol(tokens[idx + 3], ".") && isIdentToken(tokens[idx + 4])) {
+            tableOut = unquoteIdentifier(tokens[idx + 2].raw) + QLatin1Char('.') +
+                       unquoteIdentifier(tokens[idx + 4].raw);
+            return idx + 5;
+        }
+        tableOut = unquoteIdentifier(tokens[idx].raw) + QLatin1Char('.') +
+                   unquoteIdentifier(tokens[idx + 2].raw);
+        return idx + 3;
+    }
+    tableOut = unquoteIdentifier(tokens[idx].raw);
+    return idx + 1;
+}
+
+void appendUniqueTable(QStringList &tables, QSet<QString> &seen, const QString &name) {
+    if (name.isEmpty())
+        return;
+    const QString key = name.toLower();
+    if (seen.contains(key))
+        return;
+    seen.insert(key);
+    tables.push_back(name);
+}
+
+QStringList extractFromClauseTables(const QVector<MappedToken> &tokens, int fromIdx, int scopeEnd) {
+    QStringList tables;
+    QSet<QString> seen;
+    int depth = 0;
+    bool expectTable = true;
+
+    for (int i = fromIdx + 1; i < scopeEnd; ++i) {
+        const auto &tok = tokens[i];
+        if (isSymbol(tok, "(")) {
+            ++depth;
+            if (depth == 1)
+                expectTable = false;
+            continue;
+        }
+        if (isSymbol(tok, ")")) {
+            if (depth > 0)
+                --depth;
+            continue;
+        }
+        if (depth > 0)
+            continue;
+        if (isSymbol(tok, ",")) {
+            expectTable = true;
+            continue;
+        }
+        if (tok.kind == sql::TokenKind::Word) {
+            if (isWordIn(tok, {"WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
+                               "UNION", "INTERSECT", "EXCEPT", "MINUS", "WINDOW", "QUALIFY",
+                               "FOR", "INTO", "SET", "VALUES", "CONNECT", "START", "PREWHERE",
+                               "SETTINGS"})) {
+                break;
+            }
+            if (isWordIn(tok, {"JOIN", "STRAIGHT_JOIN", "APPLY"})) {
+                expectTable = true;
+                continue;
+            }
+            if (isWordIn(tok, {"INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "OUTER"}))
+                continue;
+            if (expectTable && isWordIn(tok, {"ONLY", "LATERAL"}))
+                continue;
+        }
+        if (expectTable && isIdentToken(tok)) {
+            QString tableName;
+            const int next = parseQualifiedTable(tokens, i, scopeEnd, tableName);
+            appendUniqueTable(tables, seen, tableName);
+            i = next - 1;
+            expectTable = false;
+        }
+    }
+    return tables;
+}
+
+bool isSelectProjectionTerminator(const MappedToken &tok) {
+    return isWordIn(tok, {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
+                          "UNION", "INTERSECT", "EXCEPT", "MINUS", "INTO", "FOR", "WINDOW",
+                          "QUALIFY", "PREWHERE"});
+}
+
+bool isSetListTerminator(const MappedToken &tok) {
+    return isWordIn(tok, {"WHERE", "FROM", "RETURNING", "OUTPUT", "ORDER", "LIMIT", "OFFSET"});
+}
+
+QStringList extractUpdateTargetTables(const QVector<MappedToken> &tokens, int updateIdx, int setIdx) {
+    QStringList tables;
+    QSet<QString> seen;
+    int depth = 0;
+    bool expectTable = true;
+
+    for (int i = updateIdx + 1; i < setIdx; ++i) {
+        const auto &tok = tokens[i];
+        if (isSymbol(tok, "(")) {
+            ++depth;
+            if (depth == 1)
+                expectTable = false;
+            continue;
+        }
+        if (isSymbol(tok, ")")) {
+            if (depth > 0)
+                --depth;
+            continue;
+        }
+        if (depth > 0)
+            continue;
+        if (isSymbol(tok, ",")) {
+            expectTable = true;
+            continue;
+        }
+        if (tok.kind == sql::TokenKind::Word) {
+            if (isWordIn(tok, {"JOIN", "STRAIGHT_JOIN"})) {
+                expectTable = true;
+                continue;
+            }
+            if (isWordIn(tok, {"INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "OUTER"}))
+                continue;
+            if (expectTable && tables.isEmpty() &&
+                isWordIn(tok, {"LOW_PRIORITY", "IGNORE", "OR", "ABORT", "FAIL", "REPLACE",
+                               "ROLLBACK", "ONLY", "TOP"})) {
+                continue;
+            }
+        }
+        if (expectTable && isIdentToken(tok)) {
+            QString tableName;
+            const int next = parseQualifiedTable(tokens, i, setIdx, tableName);
+            appendUniqueTable(tables, seen, tableName);
+            i = next - 1;
+            expectTable = false;
+        }
+    }
+    return tables;
+}
+
+int findTriggerTokenIndex(const QString &sql, const QVector<MappedToken> &tokens, int cursorOffset) {
+    int lastIdx = -1;
+    for (int i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].start16 < cursorOffset)
+            lastIdx = i;
+        else
+            break;
+    }
+    if (lastIdx < 0)
+        return -1;
+
+    const auto &last = tokens[lastIdx];
+    if (last.end16 < cursorOffset) {
+        if (cursorOffset > 0 && sql.at(cursorOffset - 1).isSpace())
+            return lastIdx;
+        return -1;
+    }
+
+    // Cursor is inside or at the end of a partial identifier following whitespace.
+    if (cursorOffset <= last.end16 && isIdentToken(last) && lastIdx > 0 &&
+        !isWordIn(last, {"DISTINCT", "ALL", "FROM", "WHERE", "SET", "JOIN", "INTO", "VALUES"}) &&
+        last.start16 > tokens[lastIdx - 1].end16 && sql.at(last.start16 - 1).isSpace()) {
+        return lastIdx - 1;
+    }
+    return -1;
+}
+
+} // namespace
+
+ColumnCompletionTarget findSelectOrSetCompletionTargets(const QString &sql, int cursorOffset, sql::Dialect dialect) {
+    const QVector<MappedToken> tokens = lexSignificantStatement(sql, cursorOffset, dialect);
+    if (tokens.isEmpty())
+        return {};
+
+    const int triggerIdx = findTriggerTokenIndex(sql, tokens, cursorOffset);
+    if (triggerIdx < 0)
+        return {};
+
+    int scopeStart = 0;
+    {
+        int depth = 0;
+        for (int j = triggerIdx; j >= 0; --j) {
+            if (isSymbol(tokens[j], ")")) {
+                ++depth;
+            } else if (isSymbol(tokens[j], "(")) {
+                if (depth == 0) {
+                    scopeStart = j + 1;
+                    break;
+                }
+                --depth;
+            }
+        }
+    }
+
+    int scopeEnd = tokens.size();
+    {
+        int depth = 0;
+        for (int j = triggerIdx + 1; j < tokens.size(); ++j) {
+            if (isSymbol(tokens[j], "(")) {
+                ++depth;
+            } else if (isSymbol(tokens[j], ")")) {
+                if (depth == 0) {
+                    scopeEnd = j;
+                    break;
+                }
+                --depth;
+            }
+        }
+    }
+
+    // Collect depth-0 token indices within [scopeStart, scopeEnd).
+    QVector<int> topIndices;
+    {
+        int depth = 0;
+        for (int j = scopeStart; j < scopeEnd; ++j) {
+            if (isSymbol(tokens[j], "(")) {
+                ++depth;
+                continue;
+            }
+            if (isSymbol(tokens[j], ")")) {
+                if (depth > 0)
+                    --depth;
+                continue;
+            }
+            if (depth == 0)
+                topIndices.push_back(j);
+        }
+    }
+
+    // 1. Check SELECT projection list.
+    int selectPos = -1;
+    for (int pos = 0; pos < topIndices.size(); ++pos) {
+        const int idx = topIndices[pos];
+        if (idx > triggerIdx)
+            break;
+        if (isWord(tokens[idx], "SELECT"))
+            selectPos = pos;
+    }
+    if (selectPos >= 0) {
+        bool terminated = false;
+        for (int pos = selectPos + 1; pos < topIndices.size() && topIndices[pos] <= triggerIdx; ++pos) {
+            if (isSelectProjectionTerminator(tokens[topIndices[pos]])) {
+                terminated = true;
+                break;
+            }
+        }
+        const int selectIdx = topIndices[selectPos];
+        const bool isSelectTrigger =
+            triggerIdx == selectIdx ||
+            (selectPos + 1 < topIndices.size() && triggerIdx == topIndices[selectPos + 1] &&
+             (isWord(tokens[triggerIdx], "DISTINCT") || isWord(tokens[triggerIdx], "ALL"))) ||
+            isSymbol(tokens[triggerIdx], ",");
+
+        if (!terminated && isSelectTrigger) {
+            int fromIdx = -1;
+            for (int pos = selectPos + 1; pos < topIndices.size(); ++pos) {
+                const int idx = topIndices[pos];
+                if (idx <= triggerIdx)
+                    continue;
+                if (isWordIn(tokens[idx], {"UNION", "INTERSECT", "EXCEPT", "MINUS"}))
+                    break;
+                if (isWord(tokens[idx], "FROM")) {
+                    fromIdx = idx;
+                    break;
+                }
+            }
+            if (fromIdx >= 0) {
+                ColumnCompletionTarget target;
+                target.active = true;
+                target.tables = extractFromClauseTables(tokens, fromIdx, scopeEnd);
+                return target;
+            }
+        }
+    }
+
+    // 2. Check UPDATE <tbl> SET ... assignment list.
+    int updatePos = -1;
+    for (int pos = 0; pos < topIndices.size(); ++pos) {
+        const int idx = topIndices[pos];
+        if (idx >= triggerIdx)
+            break;
+        if (isWord(tokens[idx], "UPDATE")) {
+            if (pos == 0 || (!isWord(tokens[topIndices[pos - 1]], "ON") &&
+                             !isWord(tokens[topIndices[pos - 1]], "FOR"))) {
+                updatePos = pos;
+            }
+        }
+    }
+    if (updatePos >= 0) {
+        int setPos = -1;
+        for (int pos = updatePos + 1; pos < topIndices.size() && topIndices[pos] <= triggerIdx; ++pos) {
+            const int idx = topIndices[pos];
+            if (isWord(tokens[idx], "SET")) {
+                setPos = pos;
+                break;
+            }
+            if (isWordIn(tokens[idx], {"SELECT", "FROM", "WHERE"}))
+                break;
+        }
+        if (setPos >= 0) {
+            bool terminated = false;
+            for (int pos = setPos + 1; pos < topIndices.size() && topIndices[pos] <= triggerIdx; ++pos) {
+                if (isSetListTerminator(tokens[topIndices[pos]])) {
+                    terminated = true;
+                    break;
+                }
+            }
+            const int setIdx = topIndices[setPos];
+            const bool isSetTrigger = triggerIdx == setIdx || isSymbol(tokens[triggerIdx], ",");
+            if (!terminated && isSetTrigger) {
+                ColumnCompletionTarget target;
+                target.active = true;
+                target.tables = extractUpdateTargetTables(tokens, topIndices[updatePos], setIdx);
+                return target;
+            }
+        }
+    }
+
+    return {};
+}
+
+QVector<RoutineOutlineMember> extractRoutineOutlineMembers(const QString &sql, sql::Dialect dialect) {
+    const QVector<MappedToken> tokens = lexAllTokens(sql, dialect, 2 * 1024 * 1024);
+    if (tokens.isEmpty())
+        return {};
+
+    QVector<int> lineStarts;
+    lineStarts.push_back(0);
+    for (int i = 0; i < sql.size(); ++i) {
+        if (sql.at(i) == QLatin1Char('\n'))
+            lineStarts.push_back(i + 1);
+    }
+    const auto lineForOffset = [&lineStarts](int offset16) {
+        const auto it = std::upper_bound(lineStarts.cbegin(), lineStarts.cend(), offset16);
+        return int(it - lineStarts.cbegin());
+    };
+
+    QVector<RoutineOutlineMember> members;
+    for (int i = 0; i + 1 < tokens.size(); ++i) {
+        const auto &tok = tokens[i];
+        if (!isWord(tok, "FUNCTION") && !isWord(tok, "PROCEDURE"))
+            continue;
+        if (i > 0 && isWordIn(tokens[i - 1], {"END", "DROP", "ALTER", "EXECUTE", "ON", "CALL"}))
+            continue;
+
+        int nameIdx = i + 1;
+        if (nameIdx + 3 < tokens.size() && isWord(tokens[nameIdx], "IF") &&
+            isWord(tokens[nameIdx + 1], "NOT") && isWord(tokens[nameIdx + 2], "EXISTS")) {
+            nameIdx += 3;
+        }
+        if (nameIdx >= tokens.size() || !isIdentToken(tokens[nameIdx]))
+            continue;
+        if (tokens[nameIdx].kind == sql::TokenKind::Word &&
+            isWordIn(tokens[nameIdx], {"IS", "AS", "RETURN", "RETURNS", "BEGIN", "END", "FROM",
+                                       "WHERE", "INTO", "VALUES", "SELECT", "SET", "IF", "THEN",
+                                       "ELSE", "IN", "OUT", "INOUT"})) {
+            continue;
+        }
+
+        QString memberName;
+        parseQualifiedTable(tokens, nameIdx, tokens.size(), memberName);
+        if (memberName.isEmpty())
+            continue;
+
+        RoutineOutlineMember member;
+        member.kind = tok.upper;
+        member.name = memberName;
+        member.offset = tok.start16;
+        member.line = lineForOffset(tok.start16);
+        members.push_back(std::move(member));
+    }
+    return members;
 }
 
 } // namespace quesail

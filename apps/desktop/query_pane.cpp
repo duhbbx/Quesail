@@ -448,12 +448,14 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             rowVals.append(grid->model()->index(cur.row(), c).data(Qt::UserRole));
         }
         QString colTypeHint;
+        QStringList colComments;
         if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
             const auto &types = rm->result().columnTypes;
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
+            colComments = rm->columnComments();
         }
-        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint);
+        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
     }
 }
 
@@ -819,8 +821,30 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
     emit resultEditActivityChanged();
 }
 
+void QueryPane::setMinimalIdentifierQuoting(bool minimal) {
+    minimalQuoting_ = minimal;
+    setProperty("quesailMinimalQuoting", minimal);
+    if (table)
+        table->setProperty("quesailMinimalQuoting", minimal);
+    for (auto *grid : findChildren<quesail::ui::ObjectGrid *>())
+        grid->setProperty("quesailMinimalQuoting", minimal);
+}
+
+void QueryPane::setShowColumnComments(bool show) {
+    showColumnComments_ = show;
+    if (model)
+        model->setShowColumnComments(show);
+    for (auto *grid : findChildren<quesail::ui::ObjectGrid *>())
+        if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+            rm->setShowColumnComments(show);
+}
+
 void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
+    if (grid)
+        grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto* source = static_cast<ResultModel*>(grid->model());
+    if (source)
+        source->setShowColumnComments(showColumnComments_);
     quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
         if (resultEditor_ && grid == table) {
             resultEditor_->appendCellActions(menu, index);
@@ -1386,8 +1410,10 @@ void QueryPane::pinCurrentResult() {
     auto *pinnedGrid = new quesail::ui::ObjectGrid;
     pinnedGrid->setObjectName("pinnedResultTable");
     pinnedGrid->setProperty("quesailDialect", int(resultExportDriver));
+    pinnedGrid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto *pinnedModel = new ResultModel(pinnedGrid);
     pinnedModel->setProperty("isPinnedSnapshot", true);
+    pinnedModel->setShowColumnComments(showColumnComments_);
     pinnedModel->setResult(std::move(snapshot));
     pinnedGrid->setModel(pinnedModel);
     quesail::ui::configureResultGrid(pinnedGrid, [this, pinnedGrid](QMenu &menu, const QModelIndex &) {

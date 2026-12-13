@@ -32,7 +32,8 @@ public:
     void inspectRow(const QStringList &columns,
                     const QVector<QVariant> &rowValues,
                     int focusedColumn = 0,
-                    const QString &columnTypeHint = {});
+                    const QString &columnTypeHint = {},
+                    const QStringList &columnComments = {});
     void clear();
     QSize sizeHint() const override;
 
@@ -52,6 +53,7 @@ private:
     QVector<QVariant> rowValues_;
     int focusedColumn_ = 0;
     QString columnTypeHint_;
+    QStringList columnComments_;
     QString currentFormattedText_;
 
     QLabel *rowSummaryBadge_ = nullptr;

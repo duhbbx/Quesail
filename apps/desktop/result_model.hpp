@@ -3,6 +3,7 @@
 #include <QAbstractTableModel>
 #include <QColor>
 #include <QHash>
+#include <QStringList>
 #include <optional>
 
 class ResultModel final : public QAbstractTableModel {
@@ -27,6 +28,10 @@ public:
     void finishPreview(const quesail::QueryResult &);
     void setResult(quesail::QueryResult result);
     void setResultPreservingView(quesail::QueryResult result);
+    void setColumnComments(QStringList comments);
+    const QStringList& columnComments() const { return columnComments_; }
+    void setShowColumnComments(bool show);
+    bool showColumnComments() const { return showColumnComments_; }
     void setColumnFormat(int column, ColumnDisplayFormat format);
     ColumnDisplayFormat columnFormat(int column) const;
     void setTypeColorCodingEnabled(bool enabled);
@@ -66,4 +71,6 @@ private:
     bool typeColorCoding_ = true;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
+    QStringList columnComments_;
+    bool showColumnComments_ = true;
 };

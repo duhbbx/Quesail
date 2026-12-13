@@ -342,8 +342,9 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         !pane.sessionContextChanged && !target.readOnly;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
-    if (mode == Mode::Run && action == quesail::TransactionAction::None && safetyPolicy_.enabled &&
-        quesail::mightNeedQuerySafety(target.driver, sql)) {
+    if (mode == Mode::Run && action == quesail::TransactionAction::None &&
+        ((safetyPolicy_.enabled && quesail::mightNeedQuerySafety(target.driver, sql)) ||
+         target.advanced.restrictDdl)) {
         if (liveSafetyCancel_) liveSafetyCancel_->store(true);
         const auto stop = quesail::cancellation();
         const auto policy = safetyPolicy_;

@@ -37,7 +37,12 @@ QVector<CatalogChildCount> countCatalogChildren(Database &, const ConnectionProf
                                                const QVector<CatalogNode> &, bool showSystemObjects,
                                                const Cancellation &);
 bool isSystemCatalogNode(DatabaseKind, const CatalogNode &);
+enum class IdentifierQuoting { Always, Minimal };
+bool identifierNeedsQuoting(const QString &name, quesail::DatabaseKind driver);
 QString quoteIdentifier(QString, quesail::DatabaseKind driver);
+QString quoteIdentifier(QString name, quesail::DatabaseKind driver, IdentifierQuoting mode);
+int effectiveCatalogObjectLimit(const ConnectionProfile &profile, const CatalogNode &parent,
+                                int fallbackLimit = 1000);
 QString previewSql(const ConnectionProfile &, const CatalogNode &);
 QString definitionSql(const ConnectionProfile &, const CatalogNode &);
 } // namespace quesail
