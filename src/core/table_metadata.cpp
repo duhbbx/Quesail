@@ -222,11 +222,19 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         d.objects << object;
     }
 
-    const auto indexes = query("SELECT i.INDEX_NAME,i.UNIQUENESS,i.INDEX_TYPE,i.OWNER,i.PARTITIONED,i.VISIBILITY "
-                               "FROM SYS.ALL_INDEXES i WHERE i.TABLE_OWNER=" + owner + " AND i.TABLE_NAME=" + table +
-                               " AND i.GENERATED='N' AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
-                               "WHERE c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME AND c.CONSTRAINT_TYPE IN ('P','U')) "
-                               "ORDER BY i.INDEX_NAME");
+    QVector<QVector<QVariant>> indexes;
+    try {
+        indexes = query(oracleIndexMetadataSql(owner, table, true));
+    } catch (const std::runtime_error& error) {
+        if (cancel->load())
+            throw;
+        const QString msg = QString::fromUtf8(error.what());
+        if (!msg.contains(QStringLiteral("VISIBILITY"), Qt::CaseInsensitive) &&
+            !msg.contains(QStringLiteral("ORA-00904"), Qt::CaseInsensitive)) {
+            throw;
+        }
+        indexes = query(oracleIndexMetadataSql(owner, table, false));
+    }
     static const QRegularExpression defaultStorage(R"(\s+STORAGE\s*\(ON\s+"MAIN"\s*,\s*CLUSTERBTR\s*\)\s*;?$)",
                                                    QRegularExpression::CaseInsensitiveOption);
     for (const auto& row : indexes) {
@@ -926,14 +934,31 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             o.protectedReason="请通过 SQL 修改尚未验证的约束";
         d.objects<<o;}
         if (k==K::OceanBaseOracle || yashan) {
-            r=q("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
-                "i.partitioned,i.visibility,i.status,i.tablespace_name "
-                "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
-                "c.index_name=i.index_name AND c.table_owner=i.table_owner AND c.table_name=i.table_name "
-                "WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
-                " AND NOT EXISTS(SELECT 1 FROM all_constraints x WHERE x.index_owner=i.owner AND "
-                "x.index_name=i.index_name AND x.constraint_type IN ('P','U')) "
-                "ORDER BY i.owner,i.index_name,c.column_position");
+            const auto buildObIndexSql = [&](bool includeVisibility) {
+                return QString("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
+                               "i.partitioned,%1,i.status,i.tablespace_name "
+                               "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
+                               "c.index_name=i.index_name AND c.table_owner=i.table_owner AND c.table_name=i.table_name "
+                               "WHERE i.table_owner=%2 AND i.table_name=%3"
+                               " AND NOT EXISTS(SELECT 1 FROM all_constraints x WHERE x.index_owner=i.owner AND "
+                               "x.index_name=i.index_name AND x.constraint_type IN ('P','U')) "
+                               "ORDER BY i.owner,i.index_name,c.column_position")
+                    .arg(includeVisibility ? QStringLiteral("i.visibility") : QStringLiteral("'VISIBLE' AS visibility"),
+                         l(d.node.schema),
+                         l(d.node.object));
+            };
+            try {
+                r = q(buildObIndexSql(true));
+            } catch (const std::runtime_error& error) {
+                if (cancel->load())
+                    throw;
+                const QString msg = QString::fromUtf8(error.what());
+                if (!msg.contains(QStringLiteral("VISIBILITY"), Qt::CaseInsensitive) &&
+                    !msg.contains(QStringLiteral("ORA-00904"), Qt::CaseInsensitive)) {
+                    throw;
+                }
+                r = q(buildObIndexSql(false));
+            }
             QMap<QPair<QString,QString>,int> indexes;
             for (const auto& row : r.rows) {
                 const auto owner=row[0].toString(), name=row[1].toString();
@@ -1007,5 +1032,18 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         }
     }
     d.detailsLoaded=true;
+}
+
+QString oracleIndexMetadataSql(const QString& ownerLiteral, const QString& tableLiteral, bool includeVisibility) {
+    const QString visibilityExpr = includeVisibility
+        ? QStringLiteral("i.VISIBILITY")
+        : QStringLiteral("'VISIBLE' AS VISIBILITY");
+    return QStringLiteral(
+               "SELECT i.INDEX_NAME,i.UNIQUENESS,i.INDEX_TYPE,i.OWNER,i.PARTITIONED,%1 "
+               "FROM SYS.ALL_INDEXES i WHERE i.TABLE_OWNER=%2 AND i.TABLE_NAME=%3 "
+               "AND i.GENERATED='N' AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
+               "WHERE c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME AND c.CONSTRAINT_TYPE IN ('P','U')) "
+               "ORDER BY i.INDEX_NAME")
+        .arg(visibilityExpr, ownerLiteral, tableLiteral);
 }
 }

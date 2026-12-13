@@ -219,6 +219,34 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   exportOpts.minimalIdentifierQuoting = parent &&
       (parent->property("quesailMinimalQuoting").toBool() ||
        (parent->window() && parent->window()->property("quesailMinimalQuoting").toBool()));
+  if (format == ResultExportFormat::Xlsx) {
+    if (tableDefinition) {
+      QHash<QString, QString> commentMap;
+      for (const auto &col : tableDefinition->columns)
+        commentMap.insert(col.name, col.comment);
+      for (const auto &colName : exported.columns)
+        exportOpts.columnComments << commentMap.value(colName);
+    } else if (parent && parent->property("quesailExportColumnComments").isValid()) {
+      exportOpts.columnComments = parent->property("quesailExportColumnComments").toStringList();
+    }
+    if (parent && parent->property("quesailXlsxHeaderMode").isValid()) {
+      const int mode = qBound(0, parent->property("quesailXlsxHeaderMode").toInt(), 2);
+      exportOpts.xlsxHeaderMode = static_cast<quesail::XlsxHeaderMode>(mode);
+    } else {
+      const QStringList headerChoices{
+          QStringLiteral("仅字段名"),
+          QStringLiteral("字段名（注释）"),
+          QStringLiteral("两行表头（字段名 + 注释）")};
+      bool accepted = false;
+      const QString picked = QInputDialog::getItem(
+          parent, QStringLiteral("Excel 表头样式"),
+          QStringLiteral("选择导出的表头格式："), headerChoices, 0, false, &accepted);
+      if (!accepted)
+        return {};
+      const int idx = headerChoices.indexOf(picked);
+      exportOpts.xlsxHeaderMode = static_cast<quesail::XlsxHeaderMode>(qMax(0, idx));
+    }
+  }
   if (auto* tasks = backgroundTasksFor(parent)) {
     QString rejection;
     const auto output = QFileInfo(path).absoluteFilePath();

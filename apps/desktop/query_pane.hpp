@@ -6,6 +6,7 @@
 #include "result_model.hpp"
 #include "quesail/script_document.hpp"
 #include "quesail/query_analysis.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/sql.hpp"
 #include "sql_ast_view.hpp"
 #include "estimated_plan_view.hpp"
@@ -60,7 +61,13 @@ class QueryPane : public WorkspacePane {
     quesail::DatabaseKind analysisDriver_ = quesail::DatabaseKind::Unknown;
     QHash<QWidget *, quesail::QueryResult> pendingResultGrids_;
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
+    QToolButton *resultLocateSearch_ = nullptr;
     QToolButton *resultInspectorToggle_ = nullptr, *piiMaskToggle_ = nullptr, *pinResultButton_ = nullptr;
+    QWidget *resultSearchBar_ = nullptr;
+    QLineEdit *resultSearchInput_ = nullptr;
+    QToolButton *resultSearchPrev_ = nullptr, *resultSearchNext_ = nullptr, *resultSearchClose_ = nullptr;
+    QLabel *resultSearchCount_ = nullptr;
+    QVector<quesail::StatementExecutionProgress> executedStatements_;
     QVector<QWidget *> pinnedResultTabs_;
     QLabel *resultFilteredRows_;
     QLabel *selectionSummary_ = nullptr;
@@ -85,6 +92,8 @@ class QueryPane : public WorkspacePane {
     QString recordResultProfile_;
     quesail::Cancellation resultFilterCancellation_;
     QTableView *activeResultGrid() const;
+    void updateResultSearchHighlight();
+    void stepResultSearchMatch(int delta);
     void updateResultColumnActions();
     void prepareResultGrid(quesail::ui::ObjectGrid*);
     void editResultFilter(QTableView&);
@@ -167,6 +176,8 @@ public:
     bool hasActiveTransaction() const;
     void resetSession();
     void startExecution(bool analyzeOnly, quesail::TransactionAction);
+    void onStatementProgress(const quesail::StatementExecutionProgress &progress);
+    const QVector<quesail::StatementExecutionProgress> &executedStatements() const { return executedStatements_; }
     void setSqlTools(const EditorSqlTools &tools) { sqlTools_ = &tools; }
     void openSqlTool(EditorSqlTool) override;
     void applyOutcome(const quesail::QueryOutcome &, const QString &summaryText,
@@ -302,9 +313,13 @@ public:
         headerLayout->addWidget(resultFilteredRows_);
         resultFilter_ = button("筛选", "queryResultFilter", Icon::Filter);
         resultFilter_->setToolTip("筛选当前结果的已缓存行");
+        resultLocateSearch_ = button("定位查找", "queryResultLocateSearch", Icon::Search);
+        resultLocateSearch_->setCheckable(true);
+        resultLocateSearch_->setToolTip("在当前结果中高亮查找并前后定位，保留上下文行");
         resultSort_ = button("排序", "queryResultSort", Icon::Down);
         resultSort_->setToolTip("排序当前结果的已缓存行");
         headerLayout->addWidget(resultFilter_);
+        headerLayout->addWidget(resultLocateSearch_);
         headerLayout->addWidget(resultSort_);
         resultColumns_ = button("显示字段", "queryResultColumns", Icon::Columns);
         resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
@@ -331,6 +346,28 @@ public:
         resultSource_ = button("编辑源表", "queryEditSourceTable", Icon::EditTable);
         headerLayout->addWidget(resultSource_);
         resultLayout->addWidget(resultHeader);
+        resultSearchBar_ = new QWidget;
+        resultSearchBar_->setObjectName("queryResultSearchBar");
+        auto* searchRow = new QHBoxLayout(resultSearchBar_);
+        searchRow->setContentsMargins(10, 3, 10, 3);
+        searchRow->setSpacing(6);
+        resultSearchInput_ = new quesail::ui::TextInput(resultSearchBar_);
+        resultSearchInput_->setObjectName("queryResultSearchInput");
+        resultSearchInput_->setPlaceholderText("在当前结果中高亮查找（保留相邻上下文）");
+        resultSearchInput_->setClearButtonEnabled(true);
+        resultSearchPrev_ = button("上一个", "queryResultSearchPrev", Icon::Up);
+        resultSearchNext_ = button("下一个", "queryResultSearchNext", Icon::Down);
+        resultSearchCount_ = new QLabel("0 匹配", resultSearchBar_);
+        resultSearchCount_->setObjectName("queryResultSearchCount");
+        resultSearchCount_->setMinimumWidth(68);
+        resultSearchClose_ = button("关闭", "queryResultSearchClose", Icon::Close);
+        searchRow->addWidget(resultSearchInput_, 1);
+        searchRow->addWidget(resultSearchPrev_);
+        searchRow->addWidget(resultSearchNext_);
+        searchRow->addWidget(resultSearchCount_);
+        searchRow->addWidget(resultSearchClose_);
+        resultSearchBar_->hide();
+        resultLayout->addWidget(resultSearchBar_);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
         resultBodySplitter_ = new QSplitter(Qt::Horizontal);
         resultBodySplitter_->setObjectName("resultBodySplitter");

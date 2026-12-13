@@ -21,6 +21,19 @@
 #include <array>
 
 namespace quesail {
+struct StatementExecutionProgress {
+    QString sessionId;
+    int statementIndex = 0;
+    int totalStatements = 0;
+    QString sqlPreview;
+    bool completed = false;
+    bool succeeded = true;
+    bool cancelled = false;
+    qint64 elapsedMs = 0;
+    qint64 rowOrAffectedCount = 0;
+    QString error;
+};
+
 struct CqlIndexRequest;
 struct CqlViewRequest;
 struct CqlTableRequest;
@@ -87,6 +100,7 @@ public:
 signals:
     void completed(quesail::QueryOutcome outcome);
     void previewReady(QString sessionId, quesail::QueryResult batch);
+    void statementProgress(quesail::StatementExecutionProgress progress);
     void metadataCompleted(QString requestId,quesail::MetadataResult result);
     void metadataInvalidated(QString profileId,QString database);
     void catalogCompleted(QString requestId, quesail::CatalogResult result);
@@ -153,3 +167,4 @@ private:
     void updateSessions(int count, const QStringList& ids);
 };
 }
+Q_DECLARE_METATYPE(quesail::StatementExecutionProgress)

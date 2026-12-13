@@ -115,7 +115,8 @@ public:
         }
     }
     QueryOutcome execute(const ConnectionProfile& profile,const QString& script,QueryLimits limits,const Cancellation& cancel,const QueryExecutionOptions& options,const std::function<void()>& connected={},const std::function<void()>& structureChanged={},
-                         const std::function<void(const QueryResult &)> &preview={}) {
+                         const std::function<void(const QueryResult &)> &preview={},
+                         const std::function<void(const StatementExecutionProgress &)> &onProgress={}) {
         const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze
             : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
@@ -417,6 +418,15 @@ public:
                     if(first=="SELECT")for(auto token:words)if(token.kind==sql::TokenKind::Word && text.toUtf8().mid(token.begin,token.end-token.begin).toUpper()=="SET_CONFIG")outcome.sessionContextChanged=true;
                     if(first=="CREATE")for(auto token:words)if(token.kind==sql::TokenKind::Word){auto raw=text.toUtf8().mid(token.begin,token.end-token.begin).toUpper();if(raw=="TEMP" || raw=="TEMPORARY")outcome.sessionContextChanged=true;}
                     QueryLimits current=limits;current.maxBytes=remaining;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
+                    if (onProgress) {
+                        StatementExecutionProgress started;
+                        started.sessionId = options.sessionId;
+                        started.statementIndex = int(i) + 1;
+                        started.totalStatements = int(statements.size());
+                        started.sqlPreview = text.simplified().left(240);
+                        started.completed = false;
+                        onProgress(started);
+                    }
                     QueryResult result;
                     const auto* bound = bindings.value(int(i));
                     if (options.traceStatements) {
@@ -438,6 +448,20 @@ public:
                     } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
                                                   : active.db->execute(text, current, cancel);
                     result.elapsedMs=statementTimer.elapsed();
+                    if (onProgress) {
+                        StatementExecutionProgress done;
+                        done.sessionId = options.sessionId;
+                        done.statementIndex = int(i) + 1;
+                        done.totalStatements = int(statements.size());
+                        done.sqlPreview = text.simplified().left(240);
+                        done.completed = true;
+                        done.succeeded = result.error.isEmpty() && !result.cancelled;
+                        done.cancelled = result.cancelled;
+                        done.elapsedMs = result.elapsedMs;
+                        done.rowOrAffectedCount = result.rows.isEmpty() ? result.affectedRows : result.rows.size();
+                        done.error = result.error.left(240);
+                        onProgress(done);
+                    }
                     const QString commentTitle = extractLeadingSqlCommentTitle(text);
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
                     auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
@@ -655,6 +679,11 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
                 deliverySlots->release();
             }, Qt::QueuedConnection);
         };
+        auto onProgress = [this](const StatementExecutionProgress &progress) {
+            QMetaObject::invokeMethod(this, [this, progress] {
+                emit statementProgress(progress);
+            }, Qt::QueuedConnection);
+        };
         auto outcome = lane->worker->execute(profile, sql, limits, token, options,
             [this, lane, options] {
                 const int count = lane->worker->sessions.size() + (options.explain ? 1 : 0);
@@ -667,7 +696,7 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
                 QMetaObject::invokeMethod(this, [this, profile] {
                     invalidateMetadata(profile.id, supportsVectorService(profile.driver) ? QString{} : profile.database);
                 }, Qt::QueuedConnection);
-            }, preview);
+            }, preview, onProgress);
         const int count = lane->worker->sessions.size();
         QMetaObject::invokeMethod(this,[this,lane,key,count,outcome=std::move(outcome)]()mutable{
             lane->count=count;lane->busy=false;if(!count && !lane->closing)queryLanes_.erase(key);
@@ -690,6 +719,7 @@ void QueryService::publishSessions(){
 }
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
+    qRegisterMetaType<StatementExecutionProgress>();
     qRegisterMetaType<QVector<CatalogChildCount>>();
     qRegisterMetaType<MysqlEventResult>();
     qRegisterMetaType<ScheduledJobResult>();
@@ -728,8 +758,16 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
     if(!options.sessionId.isEmpty())return runQuery(profile,sql,limits,options);
     if(busy())return false;
     busy_ = true; cancellation_ = cancellation(); auto token = cancellation_;
-    QMetaObject::invokeMethod(worker_, [this, profile, sql, limits, token,options] {
-        auto outcome = worker_->execute(profile,sql,limits,token,options,{},[this,profile]{QMetaObject::invokeMethod(this,[this,profile]{invalidateMetadata(profile.id,supportsVectorService(profile.driver) ? QString{} : profile.database);},Qt::QueuedConnection);});
+    QMetaObject::invokeMethod(worker_, [this, profile, sql, limits, token, options] {
+        const auto onProgress = [this](const StatementExecutionProgress &progress) {
+            emit statementProgress(progress);
+        };
+        auto outcome = worker_->execute(profile, sql, limits, token, options, {},
+            [this, profile] {
+                QMetaObject::invokeMethod(this, [this, profile] {
+                    invalidateMetadata(profile.id, supportsVectorService(profile.driver) ? QString{} : profile.database);
+                }, Qt::QueuedConnection);
+            }, {}, onProgress);
         const int count = worker_->sessions.size(); const auto ids=worker_->connectedProfiles();
         QMetaObject::invokeMethod(this, [this, count, ids, outcome = std::move(outcome)]() mutable {
             if (outcome.catalogChanged)

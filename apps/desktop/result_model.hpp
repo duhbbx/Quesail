@@ -3,6 +3,7 @@
 #include <QAbstractTableModel>
 #include <QColor>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <optional>
 
@@ -19,6 +20,10 @@ public:
     struct SortColumn {
         int column = -1;
         Qt::SortOrder order = Qt::AscendingOrder;
+    };
+    struct SearchMatch {
+        int row = -1;
+        int column = -1;
     };
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : hasView() ? displayRows_.size() : result_.rows.size(); }
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : result_.columns.size(); }
@@ -57,11 +62,17 @@ public:
     void setSortColumn(int column, Qt::SortOrder order, bool append = false);
     void setFilter(std::optional<Filter>);
     void setWhereFilter(QString, QVector<int>);
+    void setSearchHighlight(const QString& query, bool caseSensitive = false);
+    const QString& searchHighlightQuery() const { return searchHighlightQuery_; }
+    const QVector<SearchMatch>& searchMatches() const { return searchMatches_; }
+    int currentSearchMatchIndex() const { return currentSearchMatchIndex_; }
+    std::optional<SearchMatch> navigateSearchMatch(int delta);
     bool hasFilter() const { return filter_.has_value() || !whereFilter_.isEmpty(); }
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
     void rebuildView();
     void rebuildColumnCache();
+    void rebuildSearchMatches();
     bool isDarkPalette() const;
     quesail::QueryResult result_;
     std::optional<Filter> filter_;
@@ -80,4 +91,9 @@ private:
     QStringList columnComments_;
     bool showColumnComments_ = true;
     bool showInvisibleChars_ = false;
+    QString searchHighlightQuery_;
+    bool searchCaseSensitive_ = false;
+    QVector<SearchMatch> searchMatches_;
+    QSet<quint64> searchMatchKeys_;
+    int currentSearchMatchIndex_ = -1;
 };

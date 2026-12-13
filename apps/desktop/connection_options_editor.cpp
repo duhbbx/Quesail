@@ -14,9 +14,11 @@
 #include <QFileDialog>
 #include <QDialogButtonBox>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QSaveFile>
+#include <QTableWidget>
 #include "message_dialog.hpp"
 #include "quesail/http_tunnel.hpp"
 namespace {
@@ -181,7 +183,62 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     extraOptions_->setPlaceholderText("每行一个 key=value，例如：\nstatement_timeout=30000\nsearch_path=public");
     extraOptions_->setToolTip("附加到驱动或会话的连接参数（每行 key=value）。请勿在此填写密码或密钥。");
     sessionForm->addRow("附加连接选项", extraOptions_);
-    connect(extraOptions_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
+    connect(extraOptions_, &QPlainTextEdit::textChanged, this, [this] {
+        syncJdbcTableFromExtraOptions();
+        notify();
+    });
+
+    jdbcPropsRow_ = new QWidget;
+    auto *jdbcPropsLayout = new QVBoxLayout(jdbcPropsRow_);
+    jdbcPropsLayout->setContentsMargins(0, 0, 0, 0);
+    jdbcPropsLayout->setSpacing(6);
+    jdbcPropsTable_ = new QTableWidget(0, 2, jdbcPropsRow_);
+    jdbcPropsTable_->setObjectName("connection_jdbcPropertiesTable");
+    jdbcPropsTable_->setAccessibleName("JDBC 驱动属性");
+    jdbcPropsTable_->setHorizontalHeaderLabels({QStringLiteral("属性名"), QStringLiteral("属性值")});
+    jdbcPropsTable_->verticalHeader()->setVisible(false);
+    jdbcPropsTable_->horizontalHeader()->setStretchLastSection(true);
+    jdbcPropsTable_->setColumnWidth(0, 180);
+    jdbcPropsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    jdbcPropsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    jdbcPropsTable_->setFixedHeight(112);
+    jdbcPropsLayout->addWidget(jdbcPropsTable_);
+    auto *jdbcPropsBtns = new QHBoxLayout;
+    jdbcPropsBtns->setContentsMargins(0, 0, 0, 0);
+    jdbcPropsBtns->setSpacing(6);
+    auto *addPropBtn = new PushButton(QStringLiteral("添加属性"));
+    addPropBtn->setObjectName("connection_jdbcPropAdd");
+    auto *removePropBtn = new PushButton(QStringLiteral("删除属性"));
+    removePropBtn->setObjectName("connection_jdbcPropRemove");
+    jdbcPropsBtns->addWidget(addPropBtn);
+    jdbcPropsBtns->addWidget(removePropBtn);
+    jdbcPropsBtns->addStretch();
+    jdbcPropsLayout->addLayout(jdbcPropsBtns);
+    advancedForm->addRow("JDBC 驱动属性", jdbcPropsRow_);
+    rows_["jdbcProperties"] = jdbcPropsRow_;
+    connect(addPropBtn, &QPushButton::clicked, this, [this] {
+        syncingJdbcProps_ = true;
+        const int row = jdbcPropsTable_->rowCount();
+        jdbcPropsTable_->insertRow(row);
+        jdbcPropsTable_->setItem(row, 0, new QTableWidgetItem);
+        jdbcPropsTable_->setItem(row, 1, new QTableWidgetItem);
+        jdbcPropsTable_->setCurrentCell(row, 0);
+        syncingJdbcProps_ = false;
+    });
+    connect(removePropBtn, &QPushButton::clicked, this, [this] {
+        const int row = jdbcPropsTable_->currentRow();
+        if (row < 0)
+            return;
+        jdbcPropsTable_->removeRow(row);
+        syncExtraOptionsFromJdbcTable();
+        notify();
+    });
+    connect(jdbcPropsTable_, &QTableWidget::cellChanged, this, [this](int, int) {
+        if (syncingJdbcProps_)
+            return;
+        syncExtraOptionsFromJdbcTable();
+        notify();
+    });
 
     QVBoxLayout* sslColumn;
     sslPage = page(sslColumn, parent);
@@ -366,6 +423,11 @@ void ConnectionOptionsEditor::showSshSessionOptions(const quesail::SshSessionOpt
 }
 void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     text_["jdbcDriverJar"]->setText(p.jdbcDriverJar);
+    if (jdbcPropsTable_) {
+        syncingJdbcProps_ = true;
+        jdbcPropsTable_->setRowCount(0);
+        syncingJdbcProps_ = false;
+    }
     text_["jdbcDriverClass"]->setText(p.jdbcDriverClass);
     text_["jdbcConnectionUrl"]->setText(p.jdbcConnectionUrl);
     text_["cacheJava"]->setText(p.cacheJava);
@@ -460,7 +522,19 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         const int lim = number_["catalogObjectLimit"]->value();
         a.catalogObjectLimit = lim <= 0 ? 0 : qBound(100, lim, 50000);
     }
-    a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();a.extraOptions=extraOptions_->toPlainText();
+    a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
+    if (quesail::usesJdbcDriver(kind_) && jdbcPropsTable_ && jdbcPropsTable_->rowCount() > 0) {
+        QVector<QPair<QString, QString>> entries;
+        entries.reserve(jdbcPropsTable_->rowCount());
+        for (int r = 0; r < jdbcPropsTable_->rowCount(); ++r) {
+            const QString k = jdbcPropsTable_->item(r, 0) ? jdbcPropsTable_->item(r, 0)->text() : QString{};
+            const QString v = jdbcPropsTable_->item(r, 1) ? jdbcPropsTable_->item(r, 1)->text() : QString{};
+            entries.append({k, v});
+        }
+        a.extraOptions = formatJdbcDriverProperties(entries);
+    } else {
+        a.extraOptions = extraOptions_->toPlainText();
+    }
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
     p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
@@ -536,6 +610,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, check_["useSocket"], mysql);
     showRow(behaviorForm_, rows_["socket"], mysql);
     showRow(advancedForm, rows_["jdbcDriverJar"], quesail::usesJdbcDriver(kind));
+    showRow(advancedForm, rows_["jdbcProperties"], quesail::usesJdbcDriver(kind));
     showRow(advancedForm, rows_["oracleClient"], oracle);
     showRow(advancedForm, rows_["oracleConfig"], oracle);
     showRow(advancedForm, select_["charset"], mysql || pg || oracle);
@@ -646,4 +721,100 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
         text_[key]->setEnabled(netProxyOn);
     number_["netProxyPort"]->setEnabled(netProxyOn);
     check_["saveNetProxyPassword"]->setEnabled(netProxyOn && quesail::localSecretStoreAvailable());
+}
+
+namespace {
+bool isDisallowedJdbcPropertyKey(const QString& key) {
+    static const QRegularExpression forbidden(
+        QStringLiteral("(?:password|passwd|pwd|passphrase|secret|token|apikey|api_key)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return forbidden.match(key.trimmed()).hasMatch();
+}
+}
+
+QVector<QPair<QString, QString>> ConnectionOptionsEditor::parseJdbcDriverProperties(const QString& extraOptions) {
+    QVector<QPair<QString, QString>> out;
+    QString normalized = extraOptions;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        for (const QString& part : line.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            const QString trimmed = part.trimmed();
+            const int eq = trimmed.indexOf(QLatin1Char('='));
+            if (eq <= 0)
+                continue;
+            const QString key = trimmed.left(eq).trimmed();
+            const QString val = trimmed.mid(eq + 1).trimmed();
+            if (key.isEmpty() || isDisallowedJdbcPropertyKey(key))
+                continue;
+            bool updated = false;
+            for (auto& existing : out) {
+                if (existing.first == key) {
+                    existing.second = val;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated)
+                out.append({key, val});
+        }
+    }
+    return out;
+}
+
+QString ConnectionOptionsEditor::formatJdbcDriverProperties(const QVector<QPair<QString, QString>>& properties) {
+    QVector<QPair<QString, QString>> clean;
+    for (const auto& entry : properties) {
+        const QString key = entry.first.trimmed();
+        const QString val = entry.second.trimmed();
+        if (key.isEmpty() || isDisallowedJdbcPropertyKey(key))
+            continue;
+        bool updated = false;
+        for (auto& existing : clean) {
+            if (existing.first == key) {
+                existing.second = val;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated)
+            clean.append({key, val});
+    }
+    QStringList lines;
+    lines.reserve(clean.size());
+    for (const auto& entry : clean)
+        lines << (entry.first + QLatin1Char('=') + entry.second);
+    return lines.join(QLatin1Char('\n'));
+}
+
+void ConnectionOptionsEditor::syncJdbcTableFromExtraOptions() {
+    if (syncingJdbcProps_ || !jdbcPropsTable_)
+        return;
+    syncingJdbcProps_ = true;
+    const auto parsed = parseJdbcDriverProperties(extraOptions_->toPlainText());
+    jdbcPropsTable_->setRowCount(parsed.size());
+    for (int i = 0; i < parsed.size(); ++i) {
+        jdbcPropsTable_->setItem(i, 0, new QTableWidgetItem(parsed.at(i).first));
+        jdbcPropsTable_->setItem(i, 1, new QTableWidgetItem(parsed.at(i).second));
+    }
+    syncingJdbcProps_ = false;
+}
+
+void ConnectionOptionsEditor::syncExtraOptionsFromJdbcTable() {
+    if (syncingJdbcProps_ || !jdbcPropsTable_)
+        return;
+    QVector<QPair<QString, QString>> entries;
+    entries.reserve(jdbcPropsTable_->rowCount());
+    for (int i = 0; i < jdbcPropsTable_->rowCount(); ++i) {
+        const QString key = jdbcPropsTable_->item(i, 0) ? jdbcPropsTable_->item(i, 0)->text() : QString{};
+        const QString val = jdbcPropsTable_->item(i, 1) ? jdbcPropsTable_->item(i, 1)->text() : QString{};
+        entries.append({key, val});
+    }
+    syncingJdbcProps_ = true;
+    extraOptions_->setPlainText(formatJdbcDriverProperties(entries));
+    syncingJdbcProps_ = false;
 }

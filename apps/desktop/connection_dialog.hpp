@@ -15,6 +15,9 @@ class ConnectionStatusLabel;
 class ConnectionDialog final : public quesail::ui::Dialog {
 public:
     enum { ManageDrivers = 2 };
+    static QSet<quesail::DatabaseKind> favoriteDrivers();
+    static void setFavoriteDrivers(const QSet<quesail::DatabaseKind> &kinds);
+    static bool toggleFavoriteDriver(quesail::DatabaseKind kind);
     quesail::DatabaseKind driverKind() const { return kind_; }
     void resumeAfterDriverManagement(const QString& jar);
     ConnectionDialog(const quesail::ConnectionProfile&,bool editing,const QVector<quesail::ConnectionGroup>&,quesail::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false,bool readOnlyView=false);

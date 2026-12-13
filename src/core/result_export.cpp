@@ -518,7 +518,7 @@ QString markdownText(QString value) {
     return value;
 }
 
-XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableName) {
+XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableName, const ExportOptions& options = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     for (const auto& row : result.rows) {
         if (row.size() != result.columns.size()) fail("结果列数不一致");
@@ -527,6 +527,19 @@ XlsxSheetData resultToXlsxSheet(const QueryResult& result, const QString& tableN
     sheet.name = tableName.trimmed().isEmpty() ? QStringLiteral("Result") : tableName.trimmed();
     sheet.columns = result.columns;
     sheet.rows = result.rows;
+    if (options.xlsxHeaderMode == XlsxHeaderMode::NameAndComment) {
+        for (int i = 0; i < sheet.columns.size(); ++i) {
+            const QString comment = options.columnComments.value(i).trimmed();
+            if (!comment.isEmpty())
+                sheet.columns[i] = sheet.columns[i] + QStringLiteral(" (") + comment + QLatin1Char(')');
+        }
+    } else if (options.xlsxHeaderMode == XlsxHeaderMode::TwoRowNameAndComment) {
+        QVector<QVariant> commentRow;
+        commentRow.reserve(sheet.columns.size());
+        for (int i = 0; i < sheet.columns.size(); ++i)
+            commentRow << options.columnComments.value(i).trimmed();
+        sheet.rows.prepend(std::move(commentRow));
+    }
     return sheet;
 }
 
@@ -536,7 +549,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                  const QString& database = {}, const ExportOptions& options = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     if (format == ResultExportFormat::Xlsx) {
-        const auto bytes = writeXlsxBytes({resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
+        const auto bytes = writeXlsxBytes({resultToXlsxSheet(result, tableName, options)}, context.cancel, context.report);
         if (target.write(bytes) != bytes.size()) fail(target.errorString());
         return;
     }
@@ -950,7 +963,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
                             const QString& schema, bool identityInsert, const QString& database,
                             const ExportOptions& options) {
     if (format == ResultExportFormat::Xlsx) {
-        auto outcome = writeXlsxFile(path, {resultToXlsxSheet(result, tableName)}, context.cancel, context.report);
+        auto outcome = writeXlsxFile(path, {resultToXlsxSheet(result, tableName, options)}, context.cancel, context.report);
         if (outcome.cancelled)
             fail(outcome.error.isEmpty() ? QStringLiteral("导出已停止") : outcome.error);
         if (!outcome.error.isEmpty())

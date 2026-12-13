@@ -84,4 +84,36 @@ QString buildQuickFilterSql(const QString &columnName,
                             DatabaseKind dialect,
                             IdentifierQuoting quoting = IdentifierQuoting::Always);
 
+/**
+ * Aggregated frequency row for column distribution analysis.
+ */
+struct ValueFrequencyEntry {
+    QString displayValue;
+    bool isNull = false;
+    qint64 count = 0;
+    double percent = 0.0;
+};
+
+/**
+ * Bounded frequency distribution across values in a grid column.
+ */
+struct ValueFrequencyResult {
+    QVector<ValueFrequencyEntry> entries;
+    qint64 totalRows = 0;
+    qint64 distinctCount = 0;
+    bool truncated = false;
+};
+
+enum class ValueFrequencySort {
+    CountDesc,
+    CountAsc,
+    ValueAsc,
+    ValueDesc
+};
+
+ValueFrequencyResult computeValueFrequencies(const QVector<QVariant> &values,
+                                             int maxRows = 100000,
+                                             int maxDistinct = 10000);
+void sortValueFrequencies(QVector<ValueFrequencyEntry> &entries, ValueFrequencySort sort);
+
 } // namespace quesail

@@ -54,6 +54,13 @@ QuerySessionController::QuerySessionController(
         if (first)
             quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request->submitted.elapsed());
     });
+    connect(&service_, &quesail::QueryService::statementProgress, this,
+            [this](const quesail::StatementExecutionProgress &progress) {
+        const auto request = pending_.constFind(progress.sessionId);
+        if (request == pending_.cend() || !request->pane || request->pane->sessionId != progress.sessionId)
+            return;
+        request->pane->onStatementProgress(progress);
+    });
     connect(&service_, &quesail::QueryService::completed,
             this, &QuerySessionController::complete);
 }

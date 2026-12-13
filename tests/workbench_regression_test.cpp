@@ -1,5 +1,8 @@
 #include "cell_inspector_drawer.hpp"
+#include "connection_categories.hpp"
 #include "connection_controller.hpp"
+#include "connection_dialog.hpp"
+#include "connection_options_editor.hpp"
 #include "data_compare_pane.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
@@ -113,6 +116,8 @@ private slots:
     void testSprintMBugRegressions();
     void testSprintNFilterDefaultsInlineCommentsDdlModeHighlightAndDiff();
     void testSprintNBugRegressions();
+    void testSprintOMultiSqlProgressHighlightFreqFavoritesXlsxAndJdbcProps();
+    void testSprintOBugFixesAndRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -2536,6 +2541,278 @@ void WorkbenchRegressionTest::testSprintNBugRegressions() {
         const QString tip = gridModel.data(gridModel.index(0, 0), Qt::ToolTipRole).toString();
         QVERIFY(display.startsWith(QStringLiteral("2023-11-14")));
         QVERIFY(tip.contains(QStringLiteral("原始值: 1700000000")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintOMultiSqlProgressHighlightFreqFavoritesXlsxAndJdbcProps() {
+    // 1. Multi-SQL statement execution live progress & elapsed reset (#16784, #16762)
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("sprint_o_progress.sqlite"));
+        {
+            QFile f(dbPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        quesail::ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("sprint-o-progress");
+        sqlite.name = QStringLiteral("SprintOProgress");
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        sqlite.database = dbPath;
+
+        quesail::QueryService service;
+        QSignalSpy progressSpy(&service, &quesail::QueryService::statementProgress);
+        QSignalSpy completedSpy(&service, &quesail::QueryService::completed);
+        QVERIFY(service.run(sqlite, QStringLiteral("SELECT 1 AS a; SELECT 2 AS b;"), quesail::QueryLimits{}, {}));
+        QVERIFY(completedSpy.wait(5000));
+        QVERIFY(progressSpy.count() >= 4);
+
+        QueryPane pane({sqlite}, quesail::WorkspaceTabKind::Query);
+        pane.summary->setText(QStringLiteral("1 条 · 999 ms"));
+        pane.messages->setPlainText(QStringLiteral("stale line"));
+        pane.startExecution(false, quesail::TransactionAction::None);
+        QCOMPARE(pane.summary->text(), QStringLiteral("正在执行…"));
+        QVERIFY(pane.messages->toPlainText().isEmpty());
+
+        quesail::StatementExecutionProgress p1;
+        p1.statementIndex = 1;
+        p1.totalStatements = 2;
+        p1.sqlPreview = QStringLiteral("SELECT 1 AS a");
+        p1.completed = false;
+        pane.onStatementProgress(p1);
+        QVERIFY(pane.summary->text().contains(QStringLiteral("正在执行第 1 / 2 条")));
+
+        p1.completed = true;
+        p1.succeeded = true;
+        p1.elapsedMs = 12;
+        p1.rowOrAffectedCount = 1;
+        pane.onStatementProgress(p1);
+        QVERIFY(pane.summary->text().contains(QStringLiteral("已执行 1 / 2 条")));
+        QVERIFY(pane.messages->toPlainText().contains(QStringLiteral("#1/2 [成功] 12 ms")));
+        QCOMPARE(pane.executedStatements().size(), 1);
+    }
+
+    // 2. Result highlight-locate search keeping context rows visible (#16798)
+    {
+        ResultModel model;
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("id"), QStringLiteral("city")};
+        qr.rows = {{1, QStringLiteral("Hangzhou")}, {2, QStringLiteral("Shanghai")}, {3, QStringLiteral("Hangzhou Bay")}};
+        model.setResult(qr);
+        model.setSearchHighlight(QStringLiteral("hangzhou"), false);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.searchMatches().size(), 2);
+        QCOMPARE(model.currentSearchMatchIndex(), 0);
+        const QVariant focusedBg = model.data(model.index(0, 1), Qt::BackgroundRole);
+        const QVariant otherBg = model.data(model.index(2, 1), Qt::BackgroundRole);
+        QVERIFY(focusedBg.isValid());
+        QVERIFY(otherBg.isValid());
+        QVERIFY(focusedBg != otherBg);
+        QVERIFY(!model.data(model.index(1, 1), Qt::BackgroundRole).isValid());
+        const auto nextMatch = model.navigateSearchMatch(1);
+        QVERIFY(nextMatch.has_value());
+        QCOMPARE(nextMatch->row, 2);
+        const auto wrappedMatch = model.navigateSearchMatch(1);
+        QVERIFY(wrappedMatch.has_value());
+        QCOMPARE(wrappedMatch->row, 0);
+
+        quesail::ConnectionProfile sqlite;
+        sqlite.driver = quesail::DatabaseKind::SQLite;
+        QueryPane pane({sqlite}, quesail::WorkspaceTabKind::Query);
+        auto *locateBtn = pane.findChild<QToolButton *>(QStringLiteral("queryResultLocateSearch"));
+        QVERIFY(locateBtn != nullptr);
+        QVERIFY(pane.findChild<QLineEdit *>(QStringLiteral("queryResultSearchInput")) != nullptr);
+    }
+
+    // 3. Column value frequency analysis & sorting (#16607)
+    {
+        QVector<QVariant> vals{QStringLiteral("20"), QStringLiteral("3"), QStringLiteral("20"), QVariant(), QStringLiteral("3"), QStringLiteral("3")};
+        auto res = quesail::computeValueFrequencies(vals);
+        QCOMPARE(res.totalRows, 6);
+        QCOMPARE(res.distinctCount, 3);
+        QVERIFY(!res.truncated);
+        QCOMPARE(res.entries.first().displayValue, QStringLiteral("3"));
+        QCOMPARE(res.entries.first().count, 3);
+
+        quesail::sortValueFrequencies(res.entries, quesail::ValueFrequencySort::ValueAsc);
+        QVERIFY(res.entries.at(0).isNull);
+        QCOMPARE(res.entries.at(1).displayValue, QStringLiteral("3"));
+        QCOMPARE(res.entries.at(2).displayValue, QStringLiteral("20"));
+
+        auto capped = quesail::computeValueFrequencies(vals, 4, 2);
+        QCOMPARE(capped.totalRows, 4);
+        QCOMPARE(capped.distinctCount, 2);
+        QVERIFY(capped.truncated);
+    }
+
+    // 4. Connection dialog favorites category persistence (#16614)
+    {
+        QSettings settings;
+        const QVariant prev = settings.value(QStringLiteral("connectionDialog/favoriteDrivers"));
+        struct Restore {
+            QSettings &s;
+            QVariant p;
+            ~Restore() {
+                if (p.isValid()) s.setValue(QStringLiteral("connectionDialog/favoriteDrivers"), p);
+                else s.remove(QStringLiteral("connectionDialog/favoriteDrivers"));
+            }
+        } guard{settings, prev};
+
+        ConnectionDialog::setFavoriteDrivers({quesail::DatabaseKind::MySQL});
+        QVERIFY(ConnectionDialog::favoriteDrivers().contains(quesail::DatabaseKind::MySQL));
+        QVERIFY(ConnectionDialog::toggleFavoriteDriver(quesail::DatabaseKind::PostgreSQL));
+        QVERIFY(ConnectionDialog::favoriteDrivers().contains(quesail::DatabaseKind::PostgreSQL));
+        QVERIFY(!ConnectionDialog::toggleFavoriteDriver(quesail::DatabaseKind::PostgreSQL));
+        QVERIFY(!ConnectionDialog::favoriteDrivers().contains(quesail::DatabaseKind::PostgreSQL));
+        quesail::QueryService svc;
+        quesail::ConnectionProfile draft;
+        ConnectionDialog dlg(draft, false, {}, svc, nullptr, true);
+        auto *favFilterBtn = dlg.findChild<QPushButton *>(QStringLiteral("connectionFavoritesOnly"));
+        QVERIFY(favFilterBtn != nullptr);
+        QVERIFY(favFilterBtn->isCheckable());
+        favFilterBtn->setChecked(true);
+        auto *mysqlCard = dlg.findChild<QToolButton *>(QStringLiteral("choose_mysql"));
+        auto *pgCard = dlg.findChild<QToolButton *>(QStringLiteral("choose_postgres"));
+        QVERIFY(mysqlCard != nullptr && pgCard != nullptr);
+        QVERIFY(!mysqlCard->isHidden());
+        QVERIFY(pgCard->isHidden());
+    }
+
+    // 5. Excel (XLSX) export header styles (#16856)
+    {
+        quesail::QueryResult qr;
+        qr.columns = {QStringLiteral("user_id"), QStringLiteral("status")};
+        qr.rows = {{1, QStringLiteral("active")}};
+
+        quesail::ExportOptions optCombined;
+        optCombined.xlsxHeaderMode = quesail::XlsxHeaderMode::NameAndComment;
+        optCombined.columnComments = {QStringLiteral("用户编号"), QStringLiteral("")};
+        QTemporaryDir xlsxDir;
+        QVERIFY(xlsxDir.isValid());
+        const QString combinedPath = xlsxDir.filePath(QStringLiteral("combined.xlsx"));
+        quesail::exportResultFile(combinedPath, qr, quesail::ResultExportFormat::Xlsx,
+                                  quesail::DatabaseKind::MySQL, QStringLiteral("users"),
+                                  {quesail::cancellation(), {}}, {}, false, {}, optCombined);
+        const auto combinedPreview = quesail::readXlsxPreview(combinedPath);
+        QCOMPARE(combinedPreview.columns.at(0), QStringLiteral("user_id (用户编号)"));
+        QCOMPARE(combinedPreview.columns.at(1), QStringLiteral("status"));
+
+        quesail::ExportOptions optTwoRow;
+        optTwoRow.xlsxHeaderMode = quesail::XlsxHeaderMode::TwoRowNameAndComment;
+        optTwoRow.columnComments = {QStringLiteral("用户编号"), QStringLiteral("状态")};
+        const QString twoRowPath = xlsxDir.filePath(QStringLiteral("two_row.xlsx"));
+        quesail::exportResultFile(twoRowPath, qr, quesail::ResultExportFormat::Xlsx,
+                                  quesail::DatabaseKind::MySQL, QStringLiteral("users"),
+                                  {quesail::cancellation(), {}}, {}, false, {}, optTwoRow);
+        const auto twoRowPreview = quesail::readXlsxPreview(twoRowPath);
+        QCOMPARE(twoRowPreview.columns, QStringList({QStringLiteral("user_id"), QStringLiteral("status")}));
+        QCOMPARE(twoRowPreview.rows.size(), 2);
+        QCOMPARE(twoRowPreview.rows.first().at(0).toString(), QStringLiteral("用户编号"));
+        QCOMPARE(twoRowPreview.rows.first().at(1).toString(), QStringLiteral("状态"));
+    }
+
+    // 6. Structured JDBC driver properties parsing & secret filtering (#16576)
+    {
+        const QString raw = QStringLiteral("# comment\nuseSSL=false; password=leak; connectTimeout=5000\npwd=secret\ncharacterEncoding=utf8");
+        const auto parsed = ConnectionOptionsEditor::parseJdbcDriverProperties(raw);
+        QCOMPARE(parsed.size(), 3);
+        QCOMPARE(parsed.at(0), qMakePair(QStringLiteral("useSSL"), QStringLiteral("false")));
+        QCOMPARE(parsed.at(1), qMakePair(QStringLiteral("connectTimeout"), QStringLiteral("5000")));
+        QCOMPARE(parsed.at(2), qMakePair(QStringLiteral("characterEncoding"), QStringLiteral("utf8")));
+        const QString formatted = ConnectionOptionsEditor::formatJdbcDriverProperties(
+            {{QStringLiteral("password"), QStringLiteral("bad")},
+             {QStringLiteral("loginTimeout"), QStringLiteral("15")},
+             {QStringLiteral("loginTimeout"), QStringLiteral("30")}});
+        QCOMPARE(formatted, QStringLiteral("loginTimeout=30"));
+
+        QWidget host;
+        ConnectionOptionsEditor editor(&host);
+        quesail::ConnectionProfile jdbc;
+        jdbc.driver = quesail::DatabaseKind::CustomJdbc;
+        jdbc.advanced.extraOptions = QStringLiteral("fetchSize=200\nuseUnicode=true");
+        editor.setProfile(jdbc);
+        auto *table = editor.advancedPage->findChild<QTableWidget *>(QStringLiteral("connection_jdbcPropertiesTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("fetchSize"));
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("true"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintOBugFixesAndRegressions() {
+    // Bug #16742: Oracle 10g SYS.ALL_INDEXES lacks VISIBILITY column; fallback query succeeds on ORA-00904
+    {
+        const QString modernSql = quesail::oracleIndexMetadataSql(QStringLiteral("'HR'"), QStringLiteral("'EMP'"), true);
+        const QString legacySql = quesail::oracleIndexMetadataSql(QStringLiteral("'HR'"), QStringLiteral("'EMP'"), false);
+        QVERIFY(modernSql.contains(QStringLiteral("i.VISIBILITY")));
+        QVERIFY(legacySql.contains(QStringLiteral("'VISIBLE' AS VISIBILITY")));
+        QVERIFY(!legacySql.contains(QStringLiteral("i.VISIBILITY")));
+
+        struct Oracle10gSpyDatabase final : quesail::Database {
+            QStringList executedSql;
+            quesail::QueryResult execute(const QString &sql, quesail::QueryLimits,
+                                         const quesail::Cancellation &) override {
+                executedSql << sql;
+                quesail::QueryResult res;
+                if (sql.contains(QStringLiteral("SYS.ALL_INDEXES")) &&
+                    sql.contains(QStringLiteral("i.VISIBILITY"))) {
+                    res.error = QStringLiteral("ORA-00904: \"I\".\"VISIBILITY\": invalid identifier");
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("SYS.ALL_INDEXES")) &&
+                    sql.contains(QStringLiteral("'VISIBLE' AS VISIBILITY"))) {
+                    res.columns = {QStringLiteral("INDEX_NAME"), QStringLiteral("UNIQUENESS"),
+                                   QStringLiteral("INDEX_TYPE"), QStringLiteral("OWNER"),
+                                   QStringLiteral("PARTITIONED"), QStringLiteral("VISIBILITY")};
+                    res.rows = {{QStringLiteral("IDX_EMP_NAME"), QStringLiteral("NONUNIQUE"),
+                                 QStringLiteral("NORMAL"), QStringLiteral("HR"),
+                                 QStringLiteral("NO"), QStringLiteral("VISIBLE")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("DBMS_METADATA.GET_DDL"))) {
+                    res.columns = {QStringLiteral("DDL")};
+                    res.rows = {{QStringLiteral("CREATE INDEX \"HR\".\"IDX_EMP_NAME\" ON \"HR\".\"EMP\" (\"NAME\")")}};
+                    return res;
+                }
+                return res;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("10.2.0.5"); }
+        };
+
+        Oracle10gSpyDatabase spyDb;
+        quesail::ConnectionProfile dmProfile;
+        dmProfile.driver = quesail::DatabaseKind::Dameng;
+        dmProfile.database = QStringLiteral("HR");
+        quesail::TableDefinition def;
+        def.node.kind = QStringLiteral("table");
+        def.node.schema = QStringLiteral("HR");
+        def.node.object = def.node.name = QStringLiteral("EMP");
+        quesail::TableColumn c;
+        c.name = c.originalName = QStringLiteral("NAME");
+        c.type = QStringLiteral("VARCHAR2(64)");
+        def.columns = {c};
+
+        quesail::readTableDetails(spyDb, dmProfile, def, quesail::cancellation());
+        QVERIFY(def.detailsLoaded);
+        QVERIFY(std::any_of(def.objects.cbegin(), def.objects.cend(), [](const quesail::TableObject &o) {
+            return o.kind == quesail::TableObjectKind::Index && o.name == QStringLiteral("IDX_EMP_NAME");
+        }));
+        QVERIFY(std::any_of(spyDb.executedSql.cbegin(), spyDb.executedSql.cend(), [](const QString &s) {
+            return s.contains(QStringLiteral("'VISIBLE' AS VISIBILITY"));
+        }));
+    }
+
+    // Bug #16814, #16866, #16799, #16764: identifier quoting, empty selection safety, and safety analysis
+    {
+        QCOMPARE(quesail::quoteIdentifier(QStringLiteral("weird`col"), quesail::DatabaseKind::MySQL,
+                                          quesail::IdentifierQuoting::Minimal),
+                 QStringLiteral("`weird``col`"));
+        QCOMPARE(quesail::formatDelimitedTextAsInList(QStringLiteral("   \n\t "), true), QString());
+        const auto emptyFreq = quesail::computeValueFrequencies({});
+        QCOMPARE(emptyFreq.totalRows, 0);
+        QCOMPARE(emptyFreq.distinctCount, 0);
+        QVERIFY(!emptyFreq.truncated);
     }
 }
 

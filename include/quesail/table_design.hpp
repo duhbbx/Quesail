@@ -89,5 +89,7 @@ QString normalizeDamengCharacterType(const QString &rawType, const QString &char
                                      const QString &preferredUnit = QStringLiteral("auto"));
 QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit);
 bool isValidOracleRowId(const QString &rowId);
+QString oracleIndexMetadataSql(const QString &ownerLiteral, const QString &tableLiteral,
+                               bool includeVisibility = true);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

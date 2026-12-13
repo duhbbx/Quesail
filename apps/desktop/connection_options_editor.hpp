@@ -7,10 +7,13 @@
 #include <QRadioButton>
 #include <QMap>
 #include <functional>
+class QTableWidget;
 class SqlEditor;
 class ConnectionOptionsEditor final:public QObject {
 public:
     explicit ConnectionOptionsEditor(QWidget* parent);
+    static QVector<QPair<QString, QString>> parseJdbcDriverProperties(const QString& extraOptions);
+    static QString formatJdbcDriverProperties(const QVector<QPair<QString, QString>>& properties);
     QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*proxyPage,*notesPage;
     QFormLayout *advancedForm, *sessionForm, *sshForm;
     quesail::ui::CheckBox *tls,*savePassword,*externalAuthentication;
@@ -36,6 +39,9 @@ private:
     QMap<QString,quesail::ui::CheckBox*> check_;
     QMap<QString,QWidget*> rows_;
     QPlainTextEdit *notes_, *sshStartup_, *extraOptions_;
+    QWidget *jdbcPropsRow_ = nullptr;
+    QTableWidget *jdbcPropsTable_ = nullptr;
+    bool syncingJdbcProps_ = false;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;
     quesail::SshSessionOptions sshDefaults_;
@@ -48,6 +54,8 @@ private:
     quesail::ui::NumberInput* number(QFormLayout*,QString key,QString label,int min,int max);
     quesail::ui::Select* select(QFormLayout*,QString key,QString label,const QStringList&,bool editable=false);
     void watch(QWidget*);
+    void syncJdbcTableFromExtraOptions();
+    void syncExtraOptionsFromJdbcTable();
     void updateEnabled();
     void notify();
     void showSshSessionOptions(const quesail::SshSessionOptions &);

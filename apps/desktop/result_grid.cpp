@@ -23,6 +23,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <QVector>
@@ -604,6 +605,15 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 const bool isNullVal = !val.isValid() || val.isNull();
                 const QString valText = val.userType() == QMetaType::QByteArray
                     ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
+                auto* freqAct = addIconAction(menu, Icon::Bi, "列值分布与排序", grid, [grid, resultModel, col] {
+                    showColumnValueFrequencyDialog(grid, col, [resultModel, col](const QString& value, bool isNull) {
+                        resultModel->setFilter(ResultModel::Filter{
+                            col,
+                            isNull ? ResultModel::FilterOperator::IsNull : ResultModel::FilterOperator::Equals,
+                            isNull ? QString{} : value});
+                    });
+                });
+                freqAct->setObjectName(QStringLiteral("gridColumnValueFrequency"));
                 auto* filterMenu = addIconMenu(menu, Icon::Filter, "按当前值筛选结果");
                 if (!isNullVal) {
                     addIconAction(*filterMenu, Icon::Filter, "等于当前值", grid, [resultModel, col, valText] {
@@ -673,5 +683,143 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
         if (appendActions) appendActions(menu,index);
         if (!menu.isEmpty()) menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });
+}
+
+void showColumnValueFrequencyDialog(QTableView* grid, int column,
+                                    const std::function<void(const QString&, bool)>& onFilter) {
+    if (!grid || !grid->model() || column < 0 || column >= grid->model()->columnCount())
+        return;
+    auto* model = grid->model();
+    const int rowCount = model->rowCount();
+    QVector<QVariant> values;
+    values.reserve(qMin(rowCount, 100000));
+    for (int r = 0; r < rowCount && r < 100000; ++r)
+        values << model->data(model->index(r, column), Qt::UserRole);
+
+    auto freq = quesail::computeValueFrequencies(values);
+    QString columnName = model->headerData(column, Qt::Horizontal, Qt::UserRole).toString().trimmed();
+    if (columnName.isEmpty())
+        columnName = model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
+    if (columnName.isEmpty())
+        columnName = QStringLiteral("第 %1 列").arg(column + 1);
+
+    Dialog dialog(grid);
+    dialog.setObjectName(QStringLiteral("columnValueFrequencyDialog"));
+    dialog.setWindowTitle(QStringLiteral("列值分布与排序 - %1").arg(columnName));
+    dialog.resize(620, 440);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* summary = new QLabel(&dialog);
+    summary->setObjectName(QStringLiteral("columnFrequencySummary"));
+    summary->setText(QStringLiteral("共统计 %1 行 · 不同值 %2 个%3（点击表头“值”或“数量”可切换排序）")
+                         .arg(freq.totalRows)
+                         .arg(freq.distinctCount)
+                         .arg(freq.truncated ? QStringLiteral("（已按上限截断）") : QString{}));
+    layout->addWidget(summary);
+
+    auto* table = new QTableWidget(0, 3, &dialog);
+    table->setObjectName(QStringLiteral("columnFrequencyTable"));
+    table->setHorizontalHeaderLabels({QStringLiteral("值"), QStringLiteral("数量"), QStringLiteral("占比")});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setColumnWidth(0, 320);
+    table->setColumnWidth(1, 110);
+    layout->addWidget(table, 1);
+
+    auto currentSort = quesail::ValueFrequencySort::CountDesc;
+    const auto repopulate = [&] {
+        QSignalBlocker blocker(table);
+        table->setRowCount(freq.entries.size());
+        for (int i = 0; i < freq.entries.size(); ++i) {
+            const auto& entry = freq.entries.at(i);
+            auto* valItem = new QTableWidgetItem(entry.displayValue);
+            valItem->setData(Qt::UserRole, entry.isNull);
+            if (entry.isNull) {
+                QFont f = valItem->font();
+                f.setItalic(true);
+                valItem->setFont(f);
+            }
+            auto* cntItem = new QTableWidgetItem(QString::number(entry.count));
+            cntItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            auto* pctItem = new QTableWidgetItem(QString::number(entry.percent, 'f', 2) + QLatin1Char('%'));
+            pctItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            table->setItem(i, 0, valItem);
+            table->setItem(i, 1, cntItem);
+            table->setItem(i, 2, pctItem);
+        }
+        table->horizontalHeader()->setSortIndicatorShown(true);
+        const int colIdx = (currentSort == quesail::ValueFrequencySort::ValueAsc ||
+                            currentSort == quesail::ValueFrequencySort::ValueDesc) ? 0 : 1;
+        const Qt::SortOrder order = (currentSort == quesail::ValueFrequencySort::ValueAsc ||
+                                     currentSort == quesail::ValueFrequencySort::CountAsc)
+            ? Qt::AscendingOrder : Qt::DescendingOrder;
+        table->horizontalHeader()->setSortIndicator(colIdx, order);
+    };
+    repopulate();
+
+    QObject::connect(table->horizontalHeader(), &QHeaderView::sectionClicked, &dialog, [&](int section) {
+        if (section == 0) {
+            currentSort = currentSort == quesail::ValueFrequencySort::ValueAsc
+                ? quesail::ValueFrequencySort::ValueDesc
+                : quesail::ValueFrequencySort::ValueAsc;
+        } else if (section == 1 || section == 2) {
+            currentSort = currentSort == quesail::ValueFrequencySort::CountDesc
+                ? quesail::ValueFrequencySort::CountAsc
+                : quesail::ValueFrequencySort::CountDesc;
+        }
+        quesail::sortValueFrequencies(freq.entries, currentSort);
+        repopulate();
+    });
+
+    auto* buttons = new QHBoxLayout;
+    auto* copyBtn = new PushButton(QStringLiteral("复制统计"), &dialog);
+    copyBtn->setObjectName(QStringLiteral("columnFrequencyCopy"));
+    buttons->addWidget(copyBtn);
+    PushButton* filterBtn = nullptr;
+    if (onFilter) {
+        filterBtn = new PushButton(QStringLiteral("按选中值筛选"), &dialog);
+        filterBtn->setObjectName(QStringLiteral("columnFrequencyFilter"));
+        filterBtn->setEnabled(false);
+        buttons->addWidget(filterBtn);
+    }
+    buttons->addStretch();
+    auto* closeBtn = new PushButton(QStringLiteral("关闭"), &dialog);
+    buttons->addWidget(closeBtn);
+    layout->addLayout(buttons);
+
+    QObject::connect(copyBtn, &QPushButton::clicked, &dialog, [&] {
+        QStringList lines{QStringLiteral("值\t数量\t占比")};
+        for (const auto& entry : std::as_const(freq.entries)) {
+            lines << QStringLiteral("%1\t%2\t%3%")
+                         .arg(entry.displayValue)
+                         .arg(entry.count)
+                         .arg(QString::number(entry.percent, 'f', 2));
+        }
+        QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+    });
+
+    if (onFilter && filterBtn) {
+        const auto triggerFilter = [&](int row) {
+            if (row < 0 || row >= freq.entries.size())
+                return;
+            const auto& entry = freq.entries.at(row);
+            onFilter(entry.displayValue, entry.isNull);
+            dialog.accept();
+        };
+        QObject::connect(table, &QTableWidget::currentCellChanged, &dialog,
+                         [filterBtn](int row, int, int, int) { filterBtn->setEnabled(row >= 0); });
+        QObject::connect(filterBtn, &QPushButton::clicked, &dialog, [&] {
+            triggerFilter(table->currentRow());
+        });
+        QObject::connect(table, &QTableWidget::cellDoubleClicked, &dialog, [&](int row, int) {
+            triggerFilter(row);
+        });
+    }
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    dialog.exec();
 }
 }

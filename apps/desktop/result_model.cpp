@@ -219,6 +219,19 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         return {};
     }
     if (role == Qt::BackgroundRole) {
+        if (!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty()) {
+            const quint64 cellKey = (quint64(index.row()) << 32) | quint32(index.column());
+            if (searchMatchKeys_.contains(cellKey)) {
+                const bool dark = isDarkPalette();
+                const bool focused = currentSearchMatchIndex_ >= 0 &&
+                    currentSearchMatchIndex_ < searchMatches_.size() &&
+                    searchMatches_.at(currentSearchMatchIndex_).row == index.row() &&
+                    searchMatches_.at(currentSearchMatchIndex_).column == index.column();
+                if (focused)
+                    return dark ? QColor("#854d0e") : QColor("#fde047");
+                return dark ? QColor("#422006") : QColor("#fef9c3");
+            }
+        }
         if (highlightMatchingValues_ && highlightedMatchValue_.has_value() && !null &&
             sameHighlightValue(value, *highlightedMatchValue_))
             return matchingCellBackground(isDarkPalette());
@@ -275,6 +288,7 @@ void ResultModel::setResult(quesail::QueryResult result) {
     displayRows_.clear();
     highlightedMatchValue_.reset();
     rebuildColumnCache();
+    rebuildSearchMatches();
     endResetModel();
 }
 
@@ -654,7 +668,10 @@ void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
 
 void ResultModel::rebuildView() {
     displayRows_.clear();
-    if (!hasView()) return;
+    if (!hasView()) {
+        rebuildSearchMatches();
+        return;
+    }
     if (!whereFilter_.isEmpty()) {
         displayRows_ = whereRows_;
     } else {
@@ -663,7 +680,10 @@ void ResultModel::rebuildView() {
             if (!filter_ || matches(result_.rows[row].value(filter_->column), *filter_))
                 displayRows_ << row;
     }
-    if (sort_.isEmpty()) return;
+    if (sort_.isEmpty()) {
+        rebuildSearchMatches();
+        return;
+    }
     std::stable_sort(displayRows_.begin(), displayRows_.end(), [&](int a, int b) {
         for (const auto& sort : sort_) {
             const auto order = compareValues(result_.rows[a].value(sort.column),
@@ -672,6 +692,62 @@ void ResultModel::rebuildView() {
         }
         return false;
     });
+    rebuildSearchMatches();
+}
+
+void ResultModel::rebuildSearchMatches() {
+    searchMatches_.clear();
+    searchMatchKeys_.clear();
+    currentSearchMatchIndex_ = -1;
+    if (searchHighlightQuery_.isEmpty())
+        return;
+    const int rows = rowCount();
+    const int cols = columnCount();
+    const Qt::CaseSensitivity cs = searchCaseSensitive_ ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    constexpr int kMaxSearchMatches = 10000;
+    for (int r = 0; r < rows && searchMatches_.size() < kMaxSearchMatches; ++r) {
+        for (int c = 0; c < cols && searchMatches_.size() < kMaxSearchMatches; ++c) {
+            const QString cellText = data(index(r, c), Qt::DisplayRole).toString();
+            if (cellText.contains(searchHighlightQuery_, cs)) {
+                searchMatches_.append({r, c});
+                searchMatchKeys_.insert((quint64(r) << 32) | quint32(c));
+            }
+        }
+    }
+    if (!searchMatches_.isEmpty())
+        currentSearchMatchIndex_ = 0;
+}
+
+void ResultModel::setSearchHighlight(const QString& query, bool caseSensitive) {
+    if (searchHighlightQuery_ == query && searchCaseSensitive_ == caseSensitive)
+        return;
+    searchHighlightQuery_ = query;
+    searchCaseSensitive_ = caseSensitive;
+    rebuildSearchMatches();
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+}
+
+std::optional<ResultModel::SearchMatch> ResultModel::navigateSearchMatch(int delta) {
+    if (searchMatches_.isEmpty())
+        return std::nullopt;
+    const int previous = currentSearchMatchIndex_;
+    const int n = searchMatches_.size();
+    int next = previous < 0 ? 0 : (previous + delta) % n;
+    if (next < 0)
+        next += n;
+    currentSearchMatchIndex_ = next;
+    if (previous >= 0 && previous < n) {
+        const auto& m = searchMatches_.at(previous);
+        const QModelIndex idx = index(m.row, m.column);
+        if (idx.isValid())
+            emit dataChanged(idx, idx, {Qt::BackgroundRole});
+    }
+    const auto& cur = searchMatches_.at(currentSearchMatchIndex_);
+    const QModelIndex curIdx = index(cur.row, cur.column);
+    if (curIdx.isValid())
+        emit dataChanged(curIdx, curIdx, {Qt::BackgroundRole});
+    return cur;
 }
 
 void ResultModel::appendPreview(const quesail::QueryResult &batch) {
@@ -689,6 +765,11 @@ void ResultModel::appendPreview(const quesail::QueryResult &batch) {
     result_.rows += batch.rows;
     result_.cachedBytes += batch.cachedBytes;
     endInsertRows();
+    if (!searchHighlightQuery_.isEmpty()) {
+        rebuildSearchMatches();
+        if (rowCount() > 0 && columnCount() > 0)
+            emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+    }
 }
 
 void ResultModel::finishPreview(const quesail::QueryResult &result) {
@@ -713,4 +794,9 @@ void ResultModel::finishPreview(const quesail::QueryResult &result) {
     rebuildColumnCache();
     if (oldCount < result.rows.size())
         endInsertRows();
+    if (!searchHighlightQuery_.isEmpty()) {
+        rebuildSearchMatches();
+        if (rowCount() > 0 && columnCount() > 0)
+            emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+    }
 }

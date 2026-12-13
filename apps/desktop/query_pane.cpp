@@ -235,7 +235,39 @@ void QueryPane::connectControls() {
         emit stopRequested();
     });
     connect(format, &QToolButton::clicked, this, &QueryPane::formatRequested);
-    connect(exportButton, &QToolButton::clicked, this, &QueryPane::exportRequested);
+    connect(exportButton, &QToolButton::clicked, this, [this] {
+        QStringList exportComments;
+        if (auto* grid = activeResultGrid()) {
+            if (auto* data = dynamic_cast<const ResultModel*>(grid->model()))
+                exportComments = data->columnComments();
+        }
+        setProperty("quesailExportColumnComments", exportComments);
+        emit exportRequested();
+    });
+    if (resultLocateSearch_ && resultSearchBar_) {
+        connect(resultLocateSearch_, &QToolButton::toggled, this, [this](bool open) {
+            resultSearchBar_->setVisible(open);
+            if (open) {
+                resultSearchInput_->setFocus();
+                resultSearchInput_->selectAll();
+                updateResultSearchHighlight();
+            } else {
+                resultSearchInput_->clear();
+                updateResultSearchHighlight();
+            }
+        });
+        connect(resultSearchInput_, &QLineEdit::textChanged, this, [this] {
+            updateResultSearchHighlight();
+        });
+        connect(resultSearchInput_, &QLineEdit::returnPressed, this, [this] {
+            stepResultSearchMatch(1);
+        });
+        connect(resultSearchPrev_, &QToolButton::clicked, this, [this] { stepResultSearchMatch(-1); });
+        connect(resultSearchNext_, &QToolButton::clicked, this, [this] { stepResultSearchMatch(1); });
+        connect(resultSearchClose_, &QToolButton::clicked, this, [this] {
+            resultLocateSearch_->setChecked(false);
+        });
+    }
     connect(explain, &QToolButton::clicked, this, &QueryPane::explainCurrent);
     connect(editor, &SqlEditor::conversionRequested, this,
             &QueryPane::requestConversion);
@@ -705,6 +737,11 @@ void QueryPane::updateResultColumnActions() {
         exportButton->setEnabled(available && !executing && !previewing_);
     }
     resultFilter_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
+    if (resultLocateSearch_) {
+        resultLocateSearch_->setEnabled(available && !executing && !previewing_);
+        if (resultSearchBar_ && !available)
+            resultSearchBar_->hide();
+    }
     resultSort_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
     const auto* filterSource = data ? data : (resultEditor_ && grid == table ? model : nullptr);
     resultFilteredRows_->setVisible(filterSource && filterSource->hasFilter() && !previewing_);
@@ -1492,20 +1529,103 @@ void QueryPane::renameResultTab(int index) {
     }
 }
 
+void QueryPane::updateResultSearchHighlight() {
+    if (!resultSearchCount_)
+        return;
+    auto* grid = activeResultGrid();
+    auto* rm = grid ? dynamic_cast<ResultModel*>(grid->model()) : nullptr;
+    const QString query = resultSearchInput_ ? resultSearchInput_->text() : QString{};
+    if (!rm) {
+        resultSearchCount_->setText(QStringLiteral("0 匹配"));
+        if (resultSearchPrev_) resultSearchPrev_->setEnabled(false);
+        if (resultSearchNext_) resultSearchNext_->setEnabled(false);
+        return;
+    }
+    rm->setSearchHighlight(query, false);
+    const auto& matches = rm->searchMatches();
+    const int curIdx = rm->currentSearchMatchIndex();
+    if (matches.isEmpty()) {
+        resultSearchCount_->setText(query.isEmpty() ? QStringLiteral("0 匹配") : QStringLiteral("无匹配"));
+        if (resultSearchPrev_) resultSearchPrev_->setEnabled(false);
+        if (resultSearchNext_) resultSearchNext_->setEnabled(false);
+        return;
+    }
+    resultSearchCount_->setText(QStringLiteral("%1 / %2").arg(curIdx + 1).arg(matches.size()));
+    if (resultSearchPrev_) resultSearchPrev_->setEnabled(true);
+    if (resultSearchNext_) resultSearchNext_->setEnabled(true);
+    if (curIdx >= 0 && curIdx < matches.size()) {
+        const auto m = matches.at(curIdx);
+        const QModelIndex idx = rm->index(m.row, m.column);
+        if (idx.isValid()) {
+            grid->setCurrentIndex(idx);
+            grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        }
+    }
+}
+
+void QueryPane::stepResultSearchMatch(int delta) {
+    auto* grid = activeResultGrid();
+    auto* rm = grid ? dynamic_cast<ResultModel*>(grid->model()) : nullptr;
+    if (!rm || !resultSearchCount_)
+        return;
+    const auto next = rm->navigateSearchMatch(delta);
+    if (!next)
+        return;
+    const auto& matches = rm->searchMatches();
+    resultSearchCount_->setText(QStringLiteral("%1 / %2")
+        .arg(rm->currentSearchMatchIndex() + 1).arg(matches.size()));
+    const QModelIndex idx = rm->index(next->row, next->column);
+    if (idx.isValid()) {
+        grid->setCurrentIndex(idx);
+        grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+    }
+}
+
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {
     executing = true;
+    executedStatements_.clear();
     updateResultColumnActions();
     if (action != quesail::TransactionAction::None)
         return;
     if (!analyzeOnly) {
         summary->setWordWrap(false);
         summary->setText("正在执行…");
+        if (kind == quesail::WorkspaceTabKind::Query && messages)
+            messages->clear();
     }
     if (kind == quesail::WorkspaceTabKind::Query)
         analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
     else
         summary->setWordWrap(false);
     resetResultDetails();
+}
+
+void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &progress) {
+    if (!executing)
+        return;
+    if (!progress.completed) {
+        if (progress.totalStatements > 1) {
+            summary->setText(QStringLiteral("正在执行第 %1 / %2 条 SQL")
+                .arg(progress.statementIndex).arg(progress.totalStatements));
+        }
+        return;
+    }
+    executedStatements_.append(progress);
+    const QString statusLabel = progress.cancelled ? QStringLiteral("已取消")
+        : progress.succeeded ? QStringLiteral("成功") : QStringLiteral("失败");
+    if (progress.totalStatements > 1) {
+        summary->setText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）")
+            .arg(progress.statementIndex).arg(progress.totalStatements).arg(progress.elapsedMs));
+    }
+    if (kind == quesail::WorkspaceTabKind::Query && messages && progress.totalStatements > 1) {
+        messages->appendPlainText(QStringLiteral("#%1/%2 [%3] %4 ms · 影响/返回 %5 · %6")
+            .arg(progress.statementIndex)
+            .arg(progress.totalStatements)
+            .arg(statusLabel)
+            .arg(progress.elapsedMs)
+            .arg(progress.rowOrAffectedCount)
+            .arg(progress.sqlPreview));
+    }
 }
 
 void QueryPane::showReturnedDefinition(const quesail::QueryOutcome &outcome) {

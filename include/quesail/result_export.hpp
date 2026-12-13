@@ -8,8 +8,11 @@ struct TableInsertProjection {
 };
 TableInsertProjection projectTableInsert(const QueryResult&, const TableDefinition&, DatabaseKind);
 enum class ResultExportFormat { Csv, Json, Sql, Xlsx, Markdown, Html, Ndjson };
+enum class XlsxHeaderMode { NameOnly, NameAndComment, TwoRowNameAndComment };
 struct ExportOptions {
     bool minimalIdentifierQuoting = false;
+    XlsxHeaderMode xlsxHeaderMode = XlsxHeaderMode::NameOnly;
+    QStringList columnComments;
 };
 DatabaseKind cachedSqlDialect(DatabaseKind connectionKind, const QueryResult&);
 QByteArray exportResult(const QueryResult&, ResultExportFormat, DatabaseKind,

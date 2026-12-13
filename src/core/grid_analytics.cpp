@@ -701,4 +701,100 @@ QString buildQuickFilterSql(const QString &columnName,
     return col + QStringLiteral(" = ") + literal;
 }
 
+ValueFrequencyResult computeValueFrequencies(const QVector<QVariant> &values,
+                                             int maxRows,
+                                             int maxDistinct) {
+    ValueFrequencyResult out;
+    const int rowCap = qMax(0, maxRows);
+    const int distinctCap = qMax(1, maxDistinct);
+    const int countLimit = qMin(values.size(), rowCap);
+    out.truncated = values.size() > rowCap;
+    out.totalRows = countLimit;
+    if (countLimit == 0)
+        return out;
+
+    QHash<QString, int> bucketIndex;
+    bucketIndex.reserve(qMin(countLimit, 1024));
+    for (int i = 0; i < countLimit; ++i) {
+        const QVariant &v = values.at(i);
+        const bool nullVal = isNullVariant(v);
+        const QString display = nullVal
+            ? QStringLiteral("(NULL)")
+            : (v.userType() == QMetaType::QByteArray
+                   ? QStringLiteral("0x") + QString::fromLatin1(v.toByteArray().left(kMaxDistinctKeyChars / 2).toHex())
+                   : v.toString());
+        const QString key = nullVal ? QStringLiteral("\x01__NULL__") : QStringLiteral("v:") + distinctKeyForVariant(v);
+        auto it = bucketIndex.constFind(key);
+        if (it != bucketIndex.cend()) {
+            out.entries[it.value()].count += 1;
+            continue;
+        }
+        if (out.entries.size() >= distinctCap) {
+            out.truncated = true;
+            continue;
+        }
+        bucketIndex.insert(key, out.entries.size());
+        ValueFrequencyEntry entry;
+        entry.displayValue = display;
+        entry.isNull = nullVal;
+        entry.count = 1;
+        out.entries.push_back(std::move(entry));
+    }
+    out.distinctCount = out.entries.size();
+    for (auto &entry : out.entries) {
+        entry.percent = (static_cast<double>(entry.count) * 100.0) / static_cast<double>(out.totalRows);
+    }
+    sortValueFrequencies(out.entries, ValueFrequencySort::CountDesc);
+    return out;
+}
+
+void sortValueFrequencies(QVector<ValueFrequencyEntry> &entries, ValueFrequencySort sort) {
+    const auto parseDouble = [](const ValueFrequencyEntry &e, double &num) {
+        if (e.isNull)
+            return false;
+        bool ok = false;
+        const double parsed = QLocale::c().toDouble(e.displayValue.trimmed(), &ok);
+        if (ok && std::isfinite(parsed)) {
+            num = parsed;
+            return true;
+        }
+        return false;
+    };
+    const auto compareValueAsc = [&](const ValueFrequencyEntry &a, const ValueFrequencyEntry &b) {
+        if (a.isNull != b.isNull)
+            return a.isNull;
+        double da = 0.0, db = 0.0;
+        if (parseDouble(a, da) && parseDouble(b, db) && da != db)
+            return da < db;
+        const int cmp = QString::compare(a.displayValue, b.displayValue, Qt::CaseInsensitive);
+        if (cmp != 0)
+            return cmp < 0;
+        return a.displayValue < b.displayValue;
+    };
+
+    std::stable_sort(entries.begin(), entries.end(), [&](const ValueFrequencyEntry &a, const ValueFrequencyEntry &b) {
+        switch (sort) {
+        case ValueFrequencySort::CountDesc:
+            if (a.count != b.count)
+                return a.count > b.count;
+            return compareValueAsc(a, b);
+        case ValueFrequencySort::CountAsc:
+            if (a.count != b.count)
+                return a.count < b.count;
+            return compareValueAsc(a, b);
+        case ValueFrequencySort::ValueAsc:
+            if (a.displayValue != b.displayValue || a.isNull != b.isNull)
+                return compareValueAsc(a, b);
+            return a.count > b.count;
+        case ValueFrequencySort::ValueDesc:
+            if (a.isNull != b.isNull)
+                return !a.isNull;
+            if (a.displayValue != b.displayValue)
+                return compareValueAsc(b, a);
+            return a.count > b.count;
+        }
+        return false;
+    });
+}
+
 } // namespace quesail

@@ -23,6 +23,7 @@
 #include <QMouseEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSettings>
 #include <QResizeEvent>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -339,6 +340,11 @@ void ConnectionDialog::buildPicker() {
     search->setFixedWidth(270);
     search->addAction(icon("search"), QLineEdit::LeadingPosition);
     heading->addWidget(search);
+    auto* favoritesOnly = new quesail::ui::PushButton("仅看常用");
+    favoritesOnly->setObjectName("connectionFavoritesOnly");
+    favoritesOnly->setCheckable(true);
+    favoritesOnly->setToolTip("仅显示已收藏的常用连接类型");
+    heading->addWidget(favoritesOnly);
     heading->addStretch();
     const auto totalLabel = QString("%1 个连接类型").arg(kinds.size());
     auto* typeCount = new QLabel(totalLabel);
@@ -409,6 +415,11 @@ void ConnectionDialog::buildPicker() {
     selection->setObjectName("connectionTypeSelection");
     pickerFooter->addWidget(selection);
     pickerFooter->addStretch();
+    auto* favoriteBtn = new quesail::ui::PushButton("收藏到常用");
+    favoriteBtn->setObjectName("connectionFavoriteToggle");
+    favoriteBtn->setEnabled(false);
+    favoriteBtn->hide();
+    pickerFooter->addWidget(favoriteBtn);
     auto* cancel = new quesail::ui::PushButton("取消");
     pickerFooter->addWidget(cancel);
     next_ = new quesail::ui::PushButton("下一步");
@@ -437,15 +448,27 @@ void ConnectionDialog::buildPicker() {
         return map;
     }();
     QVector<ConnectionTypeCard*> cards;
+    const auto updateFavoriteButton = [this, favoriteBtn] {
+        if (pendingKind_ == K::Unknown) {
+            favoriteBtn->setEnabled(false);
+            favoriteBtn->hide();
+            return;
+        }
+        const bool fav = favoriteDrivers().contains(pendingKind_);
+        favoriteBtn->setText(fav ? QStringLiteral("取消常用") : QStringLiteral("收藏到常用"));
+        favoriteBtn->setEnabled(true);
+        favoriteBtn->show();
+    };
     for (int i = 0; i < kinds.size(); ++i) {
         const auto kind = kinds[i];
         const auto provider = providers.value(kind);
         auto* card = new ConnectionTypeCard(kind, [this] { showSettings(); });
+        card->setContextMenuPolicy(Qt::CustomContextMenu);
         if (!provider.isEmpty())
             card->setAccessibleDescription(provider);
         grid->addWidget(card, i / columns, i % columns);
         cards << card;
-        connect(card, &QToolButton::toggled, this, [this, card, kind, provider, selectionIcon, selection](bool checked) {
+        connect(card, &QToolButton::toggled, this, [this, card, kind, provider, selectionIcon, selection, updateFavoriteButton](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
                 selectionIcon->setPixmap(card->icon().pixmap(selectionIcon->size()));
@@ -454,30 +477,36 @@ void ConnectionDialog::buildPicker() {
                     ? QString("已选择 %1").arg(card->text())
                     : QString("已选择 %1  ·  %2").arg(card->text(), provider));
                 next_->setEnabled(true);
+                updateFavoriteButton();
             } else if (pendingKind_ == kind) {
                 pendingKind_ = K::Unknown;
                 selectionIcon->hide();
                 selectionIcon->clear();
                 selection->clear();
                 next_->setEnabled(false);
+                updateFavoriteButton();
             }
         });
     }
     cardScroll->setWidget(cardPanel);
-    const auto filter = [search, categories, cards, grid, content, cardScroll, empty,
+    const auto filter = [search, categories, favoritesOnly, cards, grid, content, cardScroll, empty,
                          typeCount, totalLabel, scrollbar] {
         const auto* selectedCategory = categories->currentItem();
         const auto category = selectedCategory
             ? static_cast<ConnectionCategory>(selectedCategory->data(Qt::UserRole).toInt())
             : ConnectionCategory::All;
         const auto text = search->text().trimmed();
+        const bool onlyFavorites = favoritesOnly->isChecked() || category == ConnectionCategory::Favorites;
+        const auto favorites = onlyFavorites ? favoriteDrivers() : QSet<K>{};
         int count = 0;
         for (int i = 0; i < cards.size(); ++i) {
             auto* card = cards[i];
             const auto provider = providers.value(kinds[i]);
             grid->removeWidget(card);
-            const bool show = (category == ConnectionCategory::All ||
-                               category == connectionCategory(kinds[i])) &&
+            const bool categoryMatch = category == ConnectionCategory::All ||
+                                       category == connectionCategory(kinds[i]);
+            const bool favoriteMatch = !onlyFavorites || favorites.contains(kinds[i]);
+            const bool show = categoryMatch && favoriteMatch &&
                               (card->text().contains(text, Qt::CaseInsensitive) ||
                                provider.contains(text, Qt::CaseInsensitive));
             if (!show && card->isChecked()) {
@@ -492,14 +521,46 @@ void ConnectionDialog::buildPicker() {
             }
         }
         scrollbar->setValue(scrollbar->minimum());
-        if (count == 0)
+        if (count == 0) {
+            empty->setText(onlyFavorites && text.isEmpty()
+                               ? QStringLiteral("暂无常用连接，右键或点击下方按钮收藏")
+                               : QStringLiteral("没有匹配的连接类型"));
             content->setCurrentWidget(empty);
-        else
+        } else {
             content->setCurrentWidget(cardScroll);
+        }
         typeCount->setText(count == cards.size()
                                ? totalLabel
                                : QString("显示 %1 / %2 个连接类型").arg(count).arg(cards.size()));
     };
+    connect(favoritesOnly, &QPushButton::toggled, this, filter);
+    connect(favoriteBtn, &QPushButton::clicked, this, [this, favoritesOnly, categories, filter, updateFavoriteButton] {
+        if (pendingKind_ == K::Unknown)
+            return;
+        toggleFavoriteDriver(pendingKind_);
+        updateFavoriteButton();
+        const auto* selectedCategory = categories->currentItem();
+        if (favoritesOnly->isChecked() || (selectedCategory &&
+            static_cast<ConnectionCategory>(selectedCategory->data(Qt::UserRole).toInt()) == ConnectionCategory::Favorites))
+            filter();
+    });
+    for (int i = 0; i < cards.size(); ++i) {
+        auto* card = cards[i];
+        const auto kind = kinds[i];
+        connect(card, &QWidget::customContextMenuRequested, card, [this, card, kind, favoritesOnly, categories, filter, updateFavoriteButton](const QPoint& pos) {
+            quesail::ui::ContextMenu menu(card);
+            const bool fav = favoriteDrivers().contains(kind);
+            menu.addAction(fav ? QStringLiteral("取消常用") : QStringLiteral("收藏到常用"), card, [this, kind, favoritesOnly, categories, filter, updateFavoriteButton] {
+                toggleFavoriteDriver(kind);
+                updateFavoriteButton();
+                const auto* selectedCategory = categories->currentItem();
+                if (favoritesOnly->isChecked() || (selectedCategory &&
+                    static_cast<ConnectionCategory>(selectedCategory->data(Qt::UserRole).toInt()) == ConnectionCategory::Favorites))
+                    filter();
+            });
+            menu.execAt(card->mapToGlobal(pos), card);
+        });
+    }
     connect(search, &QLineEdit::textChanged, this, [categories, filter](const QString& text) {
         if (!text.trimmed().isEmpty() && categories->currentRow() != 0)
             categories->setCurrentRow(0); // Category change refreshes the results.
@@ -2062,3 +2123,44 @@ void ConnectionDialog::setTesting(bool value) {
     initialDatabases_->setEnabled(!value && driverReady_);
 }
 void ConnectionDialog::reject(){if(testing_)service_.cancel();Dialog::reject();}
+
+namespace {
+constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers";
+}
+
+QSet<quesail::DatabaseKind> ConnectionDialog::favoriteDrivers() {
+    QSettings settings;
+    const QStringList keys = settings.value(QLatin1String(kFavoriteDriversKey)).toStringList();
+    QSet<quesail::DatabaseKind> result;
+    for (const QString& key : keys) {
+        const auto kind = quesail::databaseKindFromKey(key);
+        if (kind != quesail::DatabaseKind::Unknown)
+            result.insert(kind);
+    }
+    return result;
+}
+
+void ConnectionDialog::setFavoriteDrivers(const QSet<quesail::DatabaseKind>& kinds) {
+    QStringList keys;
+    keys.reserve(kinds.size());
+    for (const auto kind : kinds) {
+        if (kind != quesail::DatabaseKind::Unknown)
+            keys << quesail::databaseKindKey(kind);
+    }
+    std::sort(keys.begin(), keys.end());
+    QSettings settings;
+    settings.setValue(QLatin1String(kFavoriteDriversKey), keys);
+}
+
+bool ConnectionDialog::toggleFavoriteDriver(quesail::DatabaseKind kind) {
+    if (kind == quesail::DatabaseKind::Unknown)
+        return false;
+    auto current = favoriteDrivers();
+    const bool added = !current.contains(kind);
+    if (added)
+        current.insert(kind);
+    else
+        current.remove(kind);
+    setFavoriteDrivers(current);
+    return added;
+}

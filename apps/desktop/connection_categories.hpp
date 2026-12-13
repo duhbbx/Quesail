@@ -7,6 +7,7 @@ namespace quesail::ui {
 
 enum class ConnectionCategory {
     All,
+    Favorites,
     Relational,
     Analytics,
     Domestic,
