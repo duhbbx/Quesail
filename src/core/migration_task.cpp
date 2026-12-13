@@ -380,6 +380,7 @@ SourceDatabasePortrait sourcePortraitFromJson(const QJsonObject &obj) {
 QJsonObject targetPortraitToJson(const TargetDatabasePortrait &portrait) {
     QJsonObject obj;
     obj.insert(QStringLiteral("databaseKind"), databaseKindKey(portrait.databaseKind));
+    obj.insert(QStringLiteral("version"), portrait.version);
     obj.insert(QStringLiteral("schemaName"), portrait.schemaName);
     obj.insert(QStringLiteral("exists"), portrait.exists);
     obj.insert(QStringLiteral("existingObjectCount"), portrait.existingObjectCount);
@@ -399,6 +400,7 @@ QJsonObject targetPortraitToJson(const TargetDatabasePortrait &portrait) {
 TargetDatabasePortrait targetPortraitFromJson(const QJsonObject &obj) {
     TargetDatabasePortrait portrait;
     portrait.databaseKind = databaseKindFromKey(obj.value(QStringLiteral("databaseKind")).toString());
+    portrait.version = obj.value(QStringLiteral("version")).toString();
     portrait.schemaName = obj.value(QStringLiteral("schemaName")).toString();
     portrait.exists = obj.value(QStringLiteral("exists")).toBool(false);
     portrait.existingObjectCount = obj.value(QStringLiteral("existingObjectCount")).toInt();
@@ -581,9 +583,45 @@ QJsonObject verificationToJson(const PostMigrationVerification &v) {
         QJsonObject dObj;
         dObj.insert(QStringLiteral("schema"), d.schema);
         dObj.insert(QStringLiteral("tableName"), d.tableName);
+        if (!d.sourceTableName.isEmpty())
+            dObj.insert(QStringLiteral("sourceTableName"), d.sourceTableName);
+        if (!d.targetSchema.isEmpty())
+            dObj.insert(QStringLiteral("targetSchema"), d.targetSchema);
+        if (!d.sourceSampleSql.isEmpty())
+            dObj.insert(QStringLiteral("sourceSampleSql"), d.sourceSampleSql);
+        QJsonArray colTypesArr;
+        for (const SampledColumnTypeInfo &ct : d.columnTypes) {
+            QJsonObject ctObj;
+            ctObj.insert(QStringLiteral("columnIndex"), ct.columnIndex);
+            ctObj.insert(QStringLiteral("sourceColumnName"), ct.sourceColumnName);
+            ctObj.insert(QStringLiteral("sourceColumnType"), ct.sourceColumnType);
+            ctObj.insert(QStringLiteral("targetColumnName"), ct.targetColumnName);
+            ctObj.insert(QStringLiteral("targetColumnType"), ct.targetColumnType);
+            colTypesArr.append(ctObj);
+        }
+        if (!colTypesArr.isEmpty())
+            dObj.insert(QStringLiteral("columnTypes"), colTypesArr);
         dObj.insert(QStringLiteral("sampledRows"), d.sampledRows);
         dObj.insert(QStringLiteral("mismatchedRows"), d.mismatchedRows);
         dObj.insert(QStringLiteral("mismatchExamples"), QJsonArray::fromStringList(d.mismatchExamples));
+        QJsonArray detailsArr;
+        for (const SampledDiffDetail &dt : d.details) {
+            QJsonObject dtObj;
+            dtObj.insert(QStringLiteral("pkCondition"), dt.pkCondition);
+            dtObj.insert(QStringLiteral("columnIndex"), dt.columnIndex);
+            dtObj.insert(QStringLiteral("sourceColumnName"), dt.sourceColumnName);
+            dtObj.insert(QStringLiteral("sourceColumnType"), dt.sourceColumnType);
+            dtObj.insert(QStringLiteral("targetColumnName"), dt.targetColumnName);
+            dtObj.insert(QStringLiteral("targetColumnType"), dt.targetColumnType);
+            dtObj.insert(QStringLiteral("sourceValue"), dt.sourceValue);
+            dtObj.insert(QStringLiteral("targetValue"), dt.targetValue);
+            dtObj.insert(QStringLiteral("reason"), dt.reason);
+            dtObj.insert(QStringLiteral("sourceLookupSql"), dt.sourceLookupSql);
+            dtObj.insert(QStringLiteral("targetLookupSql"), dt.targetLookupSql);
+            detailsArr.append(dtObj);
+        }
+        if (!detailsArr.isEmpty())
+            dObj.insert(QStringLiteral("details"), detailsArr);
         diffsArr.append(dObj);
     }
     obj.insert(QStringLiteral("sampledDiffs"), diffsArr);
@@ -639,9 +677,38 @@ PostMigrationVerification verificationFromJson(const QJsonObject &obj) {
         SampledDataDiff d;
         d.schema = dObj.value(QStringLiteral("schema")).toString();
         d.tableName = dObj.value(QStringLiteral("tableName")).toString();
+        d.sourceTableName = dObj.value(QStringLiteral("sourceTableName")).toString();
+        d.targetSchema = dObj.value(QStringLiteral("targetSchema")).toString();
+        d.sourceSampleSql = dObj.value(QStringLiteral("sourceSampleSql")).toString();
+        for (const QJsonValue &ctVal : dObj.value(QStringLiteral("columnTypes")).toArray()) {
+            const QJsonObject ctObj = ctVal.toObject();
+            SampledColumnTypeInfo ct;
+            ct.columnIndex = ctObj.value(QStringLiteral("columnIndex")).toInt();
+            ct.sourceColumnName = ctObj.value(QStringLiteral("sourceColumnName")).toString();
+            ct.sourceColumnType = ctObj.value(QStringLiteral("sourceColumnType")).toString();
+            ct.targetColumnName = ctObj.value(QStringLiteral("targetColumnName")).toString();
+            ct.targetColumnType = ctObj.value(QStringLiteral("targetColumnType")).toString();
+            d.columnTypes.append(std::move(ct));
+        }
         d.sampledRows = dObj.value(QStringLiteral("sampledRows")).toInt();
         d.mismatchedRows = dObj.value(QStringLiteral("mismatchedRows")).toInt();
         d.mismatchExamples = stringListFromJsonArray(dObj.value(QStringLiteral("mismatchExamples")).toArray());
+        for (const QJsonValue &dtVal : dObj.value(QStringLiteral("details")).toArray()) {
+            const QJsonObject dtObj = dtVal.toObject();
+            SampledDiffDetail dt;
+            dt.pkCondition = dtObj.value(QStringLiteral("pkCondition")).toString();
+            dt.columnIndex = dtObj.value(QStringLiteral("columnIndex")).toInt(-1);
+            dt.sourceColumnName = dtObj.value(QStringLiteral("sourceColumnName")).toString();
+            dt.sourceColumnType = dtObj.value(QStringLiteral("sourceColumnType")).toString();
+            dt.targetColumnName = dtObj.value(QStringLiteral("targetColumnName")).toString();
+            dt.targetColumnType = dtObj.value(QStringLiteral("targetColumnType")).toString();
+            dt.sourceValue = dtObj.value(QStringLiteral("sourceValue")).toString();
+            dt.targetValue = dtObj.value(QStringLiteral("targetValue")).toString();
+            dt.reason = dtObj.value(QStringLiteral("reason")).toString();
+            dt.sourceLookupSql = dtObj.value(QStringLiteral("sourceLookupSql")).toString();
+            dt.targetLookupSql = dtObj.value(QStringLiteral("targetLookupSql")).toString();
+            d.details.append(std::move(dt));
+        }
         v.sampledDiffs.append(std::move(d));
     }
     for (const QJsonValue &val : obj.value(QStringLiteral("foreignKeyChecks")).toArray()) {
@@ -666,6 +733,8 @@ QJsonObject reportToJson(const MigrationTaskReport &report) {
     obj.insert(QStringLiteral("targetName"), report.targetName);
     obj.insert(QStringLiteral("sourceDriver"), databaseKindKey(report.sourceDriver));
     obj.insert(QStringLiteral("targetDriver"), databaseKindKey(report.targetDriver));
+    obj.insert(QStringLiteral("sourceVersion"), report.sourceVersion);
+    obj.insert(QStringLiteral("targetVersion"), report.targetVersion);
     obj.insert(QStringLiteral("startedAt"), report.startedAt);
     obj.insert(QStringLiteral("finishedAt"), report.finishedAt);
     obj.insert(QStringLiteral("elapsedMs"), report.elapsedMs);
@@ -748,6 +817,8 @@ MigrationTaskReport reportFromJson(const QJsonObject &obj) {
     report.targetName = obj.value(QStringLiteral("targetName")).toString();
     report.sourceDriver = databaseKindFromKey(obj.value(QStringLiteral("sourceDriver")).toString());
     report.targetDriver = databaseKindFromKey(obj.value(QStringLiteral("targetDriver")).toString());
+    report.sourceVersion = obj.value(QStringLiteral("sourceVersion")).toString();
+    report.targetVersion = obj.value(QStringLiteral("targetVersion")).toString();
     report.startedAt = obj.value(QStringLiteral("startedAt")).toString();
     report.finishedAt = obj.value(QStringLiteral("finishedAt")).toString();
     report.elapsedMs = obj.value(QStringLiteral("elapsedMs")).toVariant().toLongLong();

@@ -6,9 +6,11 @@
 #include <optional>
 
 class QButtonGroup;
+class QFrame;
 class QLabel;
 class QPlainTextEdit;
 class QTableView;
+class QTableWidget;
 
 namespace quesail::ui {
 class Button;
@@ -25,6 +27,17 @@ public:
                     std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate,
                     QWidget *parent = nullptr);
     ~DataComparePane() override;
+
+    struct SideBySideFieldDiff {
+        QString column;
+        QString sourceValue;
+        QString targetValue;
+        quesail::DataRowDiffKind rowKind = quesail::DataRowDiffKind::Identical;
+        bool changed = false;
+    };
+
+    static QVector<SideBySideFieldDiff> buildRowSideBySideDiff(
+        const quesail::DataCompareResult &result, int diffIndex, bool onlyChanged = false);
 
     QJsonObject sessionState() const override { return {}; }
 
@@ -50,6 +63,7 @@ private:
     void updateActionStates();
     void updateFilterButtons();
     void updateStatsSummary();
+    void refreshSideBySideDiff();
     std::optional<quesail::ConnectionProfile> resolveProfile(Side side, const QString &profileId);
     quesail::CatalogNode currentTableNode(Side side) const;
     QString currentProfileId(Side side) const;
@@ -79,10 +93,16 @@ private:
     quesail::ui::Button *filterIdentical_ = nullptr;
     quesail::ui::Button *selectAllButton_ = nullptr;
     quesail::ui::Button *deselectAllButton_ = nullptr;
+    quesail::ui::Button *toggleSideBySideButton_ = nullptr;
     QLabel *statsLabel_ = nullptr;
 
     QTableView *diffTable_ = nullptr;
     DiffTableModel *diffModel_ = nullptr;
+
+    QFrame *sideBySidePanel_ = nullptr;
+    QLabel *sideBySideSummary_ = nullptr;
+    quesail::ui::CheckBox *onlyChangedFieldsCheck_ = nullptr;
+    QTableWidget *sideBySideTable_ = nullptr;
 
     QPlainTextEdit *sqlPreview_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;

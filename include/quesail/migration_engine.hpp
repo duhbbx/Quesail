@@ -243,12 +243,39 @@ struct RoutineCompileCheck {
     QString statusText;
 };
 
+struct SampledColumnTypeInfo {
+    int columnIndex = 0;
+    QString sourceColumnName;
+    QString sourceColumnType;
+    QString targetColumnName;
+    QString targetColumnType;
+};
+
+struct SampledDiffDetail {
+    QString pkCondition;
+    int columnIndex = -1;
+    QString sourceColumnName;
+    QString sourceColumnType;
+    QString targetColumnName;
+    QString targetColumnType;
+    QString sourceValue;
+    QString targetValue;
+    QString reason; // "value_mismatch" / "missing_in_target" / "target_query_error"
+    QString sourceLookupSql;
+    QString targetLookupSql;
+};
+
 struct SampledDataDiff {
     QString schema;
     QString tableName;
+    QString sourceTableName;
+    QString targetSchema;
+    QString sourceSampleSql;
+    QVector<SampledColumnTypeInfo> columnTypes;
     int sampledRows = 0;
     int mismatchedRows = 0;
     QStringList mismatchExamples;
+    QVector<SampledDiffDetail> details;
 };
 
 struct ForeignKeyIntegrityCheck {
@@ -275,6 +302,8 @@ struct MigrationTaskReport {
     QString targetName;
     DatabaseKind sourceDriver = DatabaseKind::Unknown;
     DatabaseKind targetDriver = DatabaseKind::Unknown;
+    QString sourceVersion;
+    QString targetVersion;
     QString startedAt;
     QString finishedAt;
     qint64 elapsedMs = 0;
@@ -291,6 +320,71 @@ struct MigrationTaskReport {
     QVector<MigrationErrorRecord> errors;
     QVector<PreCheckItem> preChecks;
     PostMigrationVerification verification;
+};
+
+struct MigrationPhaseTimingStat {
+    QString key;          // "S4", "S5", "S6_INDEX", "S6_CONSTRAINT", "S6_FK", "S7"
+    QString label;
+    qint64 elapsedMs = 0;
+    double sharePercent = 0.0;
+};
+
+struct MigrationObjectKindStat {
+    MigrationObjectKind kind = MigrationObjectKind::Table;
+    int total = 0;
+    int success = 0;
+    int warning = 0;
+    int failed = 0;
+    int skipped = 0;
+    int resolved = 0;
+    qint64 totalElapsedMs = 0;
+};
+
+struct MigrationIssueItem {
+    QString severity; // "high" / "medium" / "info"
+    QString category;
+    QString title;
+    QString detail;
+    QString suggestion;
+};
+
+struct MigrationReportAnalysis {
+    int totalItems = 0;
+    int schemaObjectCount = 0;
+    int createdObjectCount = 0;
+    int dataTableCount = 0;
+    int successCount = 0;
+    int warningCount = 0;
+    int failedCount = 0;
+    int skippedCount = 0;
+    int resolvedCount = 0;
+    int unresolvedErrorCount = 0;
+    qint64 migratedRows = 0;
+    qint64 failedRows = 0;
+    double objectSuccessRatePercent = 100.0;
+    double throughputRowsPerSec = 0.0;
+
+    qint64 totalElapsedMs = 0;
+    qint64 schemaElapsedMs = 0;
+    qint64 dataElapsedMs = 0;
+    qint64 indexElapsedMs = 0;
+    qint64 constraintElapsedMs = 0;
+    qint64 foreignKeyElapsedMs = 0;
+    qint64 postConstraintsElapsedMs = 0;
+    qint64 verifyElapsedMs = 0;
+
+    qint64 sourceTotalBytes = 0;
+    qint64 targetTotalBytes = 0;
+    double storageRatio = 0.0;
+
+    int healthScore = 100;
+    QString healthGrade;
+    QString executiveSummary;
+
+    QVector<MigrationPhaseTimingStat> phaseTimings;
+    QVector<MigrationObjectKindStat> kindStats;
+    QVector<MigrationObjectResult> slowestObjects;
+    QVector<MigrationIssueItem> issues;
 };
 
 struct MigrationProgressUpdate {
@@ -468,9 +562,18 @@ MigrationTaskReport retryFailedMigrationObjects(const ConnectionProfile &source,
                                                 const Cancellation &cancel = cancellation(),
                                                 const MigrationProgressCallback &progress = {});
 
-/** Exports all converted DDLs of selected failed objects into one executable SQL script. */
+struct FailedObjectExportContext {
+    DatabaseKind sourceDriver = DatabaseKind::Unknown;
+    QString sourceVersion;
+    DatabaseKind targetDriver = DatabaseKind::Unknown;
+    QString targetVersion;
+    QVector<MigrationObjectResult> objectResults;
+};
+
+/** Exports all converted DDLs of selected failed objects into one self-contained diagnostic SQL script. */
 QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<MigrationErrorRecord> &errors,
-                               const QSet<QString> &selectedKeys = {});
+                               const QSet<QString> &selectedKeys = {},
+                               const FailedObjectExportContext &context = {});
 
 /** Builds LLM chat messages carrying source DDL, dialects, versions, callers/callees, rule notes, and optional compile error. */
 QJsonArray buildAiRoutineConversionMessages(const AiConversionContext &ctx);
@@ -494,6 +597,15 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                                                        int sampleRows = 20,
                                                        const Cancellation &cancel = cancellation());
 
+/** Exports sampled data verification diffs (including source/target column types and query SQLs) into a diagnostic report. */
+QString exportSampledDataDiffReport(const MigrationTaskPlan &plan,
+                                    const QVector<SampledDataDiff> &diffs,
+                                    int filterDiffIndex = -1,
+                                    const FailedObjectExportContext &context = {});
+
+/** Computes structured timing, object/row counts, storage footprint, potential issues, and health score for a migration report. */
+MigrationReportAnalysis analyzeMigrationReport(const MigrationTaskReport &report);
+
 /** Renders the complete migration report as HTML (for preview and PDF export) and exports CSV. */
 QString renderMigrationReportHtml(const MigrationTaskReport &report);
 bool exportMigrationReportCsv(const MigrationTaskReport &report, const QString &filePath, QString *errorOut = nullptr);
@@ -515,7 +627,14 @@ Q_DECLARE_METATYPE(quesail::MigrationTaskPlan)
 Q_DECLARE_METATYPE(quesail::ForeignKeyIntegrityCheck)
 Q_DECLARE_METATYPE(quesail::MigrationErrorRecord)
 Q_DECLARE_METATYPE(quesail::MigrationObjectResult)
+Q_DECLARE_METATYPE(quesail::SampledColumnTypeInfo)
+Q_DECLARE_METATYPE(quesail::SampledDiffDetail)
+Q_DECLARE_METATYPE(quesail::SampledDataDiff)
 Q_DECLARE_METATYPE(quesail::PostMigrationVerification)
+Q_DECLARE_METATYPE(quesail::MigrationPhaseTimingStat)
+Q_DECLARE_METATYPE(quesail::MigrationObjectKindStat)
+Q_DECLARE_METATYPE(quesail::MigrationIssueItem)
+Q_DECLARE_METATYPE(quesail::MigrationReportAnalysis)
 Q_DECLARE_METATYPE(quesail::MigrationTaskReport)
 Q_DECLARE_METATYPE(quesail::MigrationProgressUpdate)
 Q_DECLARE_METATYPE(quesail::AiConversionSuggestion)

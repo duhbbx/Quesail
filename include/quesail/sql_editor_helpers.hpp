@@ -46,7 +46,18 @@ QVector<RoutineOutlineMember> extractRoutineOutlineMembers(const QString &sql, s
 /// Formats comma/newline/tab/semicolon-separated values into a SQL IN list `(...)`.
 QString formatDelimitedTextAsInList(const QString &input, bool quoteAllStrings = true);
 
+struct SqlAliasRenameResult {
+    bool valid = false;
+    QString oldAlias;
+    QString rewrittenSql;
+    int replacements = 0;
+};
+
 /// Extracts a concise display title from leading SQL comments (`--`, `#`, `/* ... */`).
 QString extractLeadingSqlCommentTitle(const QString &sql);
+
+/// Safely renames the table/subquery alias at cursorOffset and its `alias.col` qualifiers in the current statement.
+SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOffset,
+                                               const QString &newAlias, sql::Dialect dialect);
 
 } // namespace quesail

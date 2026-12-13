@@ -7,6 +7,7 @@
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
+#include <optional>
 
 class QLabel;
 class QPlainTextEdit;
@@ -14,6 +15,7 @@ class QSortFilterProxyModel;
 class QStandardItemModel;
 class QTabWidget;
 class QTableView;
+class QTextBrowser;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -41,6 +43,9 @@ public:
     QSize sizeHint() const override;
     bool hasJsonTree() const;
     int jsonTreeTopLevelCount() const;
+    static std::optional<QString> extractHtmlPreview(const QVariant &value);
+    bool hasHtmlPreview() const;
+    bool exportCurrentValueToFile(const QString &path = {});
 
 signals:
     void closeRequested();
@@ -63,9 +68,13 @@ private:
     QString columnTypeHint_;
     QStringList columnComments_;
     QString currentFormattedText_;
+    QVariant currentRawValue_;
+    QString currentColumnName_;
     QJsonDocument currentJsonDoc_;
     bool hasJsonTree_ = false;
     int jsonTabIndex_ = -1;
+    bool hasHtmlPreview_ = false;
+    int htmlTabIndex_ = -1;
 
     QLabel *rowSummaryBadge_ = nullptr;
     Button *closeButton_ = nullptr;
@@ -85,6 +94,8 @@ private:
     QLabel *imagePreviewLabel_ = nullptr;
     QPlainTextEdit *previewEdit_ = nullptr;
     Button *copyFormattedButton_ = nullptr;
+    Button *exportFileButton_ = nullptr;
+    QTextBrowser *htmlPreview_ = nullptr;
 
     QTreeWidget *jsonTree_ = nullptr;
     QLabel *jsonMetaLabel_ = nullptr;

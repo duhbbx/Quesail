@@ -32,6 +32,7 @@ public:
     void openKey(const QByteArray&);
     void openTools(RedisToolsPage);
     void disconnect();
+    static void collapseSingleChildGroups(QTreeWidget *tree, QHash<QByteArray, QTreeWidgetItem *> *groups = nullptr);
 
 private:
     enum class Request { None, Scan, PrefixRefresh, Preview, ChangePreview, Apply, RowRemove, MemberApply };

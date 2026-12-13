@@ -43,7 +43,13 @@ class SqlHighlighter;
 class SqlReadOnlyView final : public SqlTextView {
     Q_OBJECT
 public:
+    enum class DdlDisplayMode { Raw, Formatted };
     explicit SqlReadOnlyView(QWidget* parent=nullptr);
+    static DdlDisplayMode defaultDisplayMode();
+    static void setDefaultDisplayMode(DdlDisplayMode mode);
+    DdlDisplayMode displayMode() const { return displayMode_; }
+    void setDisplayMode(DdlDisplayMode mode);
+    QString sourceSql() const { return sourceSql_; }
     void setDialect(quesail::sql::compiler::Dialect);
     void setDatabaseKind(quesail::DatabaseKind);
     void setFormatStyle(const quesail::sql::compiler::FormatStyle &);
@@ -55,6 +61,7 @@ public:
 signals:
     void formatStatusChanged(const QString &);
     void formatAvailabilityChanged();
+    void displayModeChanged(DdlDisplayMode);
 protected:
     void contextMenuEvent(QContextMenuEvent *) override;
 private:
@@ -64,8 +71,10 @@ private:
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     std::optional<quesail::sql::compiler::FormatStyle> formatStyle_;
     QString sourceSql_;
+    QString formattedSql_;
     quint64 formatContext_ = 0;
-    bool formattingEnabled_ = true, formatting_ = false;
+    DdlDisplayMode displayMode_ = DdlDisplayMode::Raw;
+    bool formattingEnabled_ = true, formatting_ = false, hasFormattedSql_ = false, autoFormatOnSource_ = false;
 };
 
 class SqlEditor : public SqlTextView {
@@ -110,6 +119,7 @@ public:
     void indentLines(bool remove=false);
     void toggleLineComment();
     bool convertSelectionToInList(bool quoteAllStrings = true);
+    bool renameSqlAliasAtCursor(const QString &newAlias = {});
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();

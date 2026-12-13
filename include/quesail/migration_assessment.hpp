@@ -115,6 +115,7 @@ struct SourceDatabasePortrait {
 
 struct TargetDatabasePortrait {
     DatabaseKind databaseKind = DatabaseKind::Unknown;
+    QString version;
     QString schemaName;
     bool exists = false;
     int existingObjectCount = 0;

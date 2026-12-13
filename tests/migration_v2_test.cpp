@@ -10,6 +10,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/types.hpp"
+#include "migration_report_dashboard.hpp"
 #include "migration_report_pdf.hpp"
 #include "data_transfer_pane.hpp"
 #include "editor.hpp"
@@ -29,12 +30,15 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QPixmap>
+#include <QPlainTextEdit>
 #include <QSplitter>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QWidget>
@@ -2999,6 +3003,551 @@ private slots:
         QVERIFY2(copied.contains(QStringLiteral("--- 源库 DDL ---")), qPrintable(copied));
         QVERIFY2(copied.contains(QStringLiteral("--- 目标库 DDL ---")), qPrintable(copied));
         QVERIFY2(copied.contains(QStringLiteral("原因：")), qPrintable(copied));
+    }
+
+    void failedObjectDiagnosticExportSingleAndAll() {
+        quesail::MigrationTaskPlan plan;
+        plan.taskId = QStringLiteral("mig-export-diag-test");
+        plan.targetSchema = QStringLiteral("TESTAAA");
+
+        // 1. Table object with FK sub-object having NO independent sourceDdl (must fall back to parent table + DDL)
+        quesail::MigrationObjectPlan ordersTbl;
+        ordersTbl.objectKey = QStringLiteral("table:sales:orders");
+        ordersTbl.schema = QStringLiteral("sales");
+        ordersTbl.name = QStringLiteral("orders");
+        ordersTbl.targetName = QStringLiteral("ORDERS");
+        ordersTbl.kind = quesail::MigrationObjectKind::Table;
+        ordersTbl.sourceDdl = QStringLiteral("CREATE TABLE [sales].[orders] (\n  [order_id] INT NOT NULL PRIMARY KEY,\n  [customer_id] INT NOT NULL\n)");
+        ordersTbl.convertedDdl = QStringLiteral("CREATE TABLE \"TESTAAA\".\"ORDERS\" (\n  \"ORDER_ID\" INT NOT NULL,\n  \"CUSTOMER_ID\" INT NOT NULL\n)");
+        ordersTbl.previewInsertSql = QStringLiteral("INSERT INTO \"TESTAAA\".\"ORDERS\" (\"ORDER_ID\", \"CUSTOMER_ID\") VALUES (?, ?)");
+
+        quesail::TableSubObjectPlan fkSub;
+        fkSub.objectKey = QStringLiteral("fk:sales:orders:fk_orders_customer");
+        fkSub.parentTableKey = ordersTbl.objectKey;
+        fkSub.schema = QStringLiteral("sales");
+        fkSub.tableName = QStringLiteral("orders");
+        fkSub.name = QStringLiteral("fk_orders_customer");
+        fkSub.targetName = QStringLiteral("FK_ORDERS_CUSTOMER");
+        fkSub.kind = quesail::MigrationObjectKind::ForeignKey;
+        fkSub.sourceDdl.clear(); // No independent source DDL -> should emit parent Table + parent DDL
+        fkSub.convertedDdl = QStringLiteral("ALTER TABLE \"TESTAAA\".\"ORDERS\" ADD CONSTRAINT \"FK_ORDERS_CUSTOMER\" FOREIGN KEY (\"CUSTOMER_ID\") REFERENCES \"TESTAAA\".\"CUSTOMERS\" (\"CUSTOMER_ID\")");
+        fkSub.conversionStatus = quesail::DdlConversionStatus::AutoSuccess;
+        ordersTbl.subObjects.push_back(fkSub);
+
+        // 2. Procedure object that cannot be auto-converted ("不能转换") with conversion notes
+        quesail::MigrationObjectPlan procObj;
+        procObj.objectKey = QStringLiteral("procedure:sales:usp_create_order");
+        procObj.schema = QStringLiteral("sales");
+        procObj.name = QStringLiteral("usp_create_order");
+        procObj.targetName = QStringLiteral("USP_CREATE_ORDER");
+        procObj.kind = quesail::MigrationObjectKind::Procedure;
+        procObj.sourceDdl = QStringLiteral("CREATE PROCEDURE [sales].[usp_create_order] @OrderItemList [sales].[OrderItemList] READONLY AS BEGIN SELECT 1; END");
+        procObj.convertedDdl.clear();
+        procObj.conversionStatus = quesail::DdlConversionStatus::ManualRequired;
+        procObj.conversionNotes = {QStringLiteral("不支持表值参数 (TVP READONLY)，需人工改写为达梦临时表或游标参数")};
+
+        plan.objects.push_back(ordersTbl);
+        plan.objects.push_back(procObj);
+
+        QVector<quesail::MigrationErrorRecord> errors;
+        {
+            quesail::MigrationErrorRecord e;
+            e.objectKey = fkSub.objectKey;
+            e.schema = QStringLiteral("sales");
+            e.objectName = QStringLiteral("orders.fk_orders_customer");
+            e.kind = quesail::MigrationObjectKind::ForeignKey;
+            e.phase = quesail::MigrationPhase::ConstraintAdd;
+            e.category = quesail::MigrationErrorCategory::MissingDependency;
+            e.failedSql = fkSub.convertedDdl;
+            e.errorCode = QStringLiteral("-2103");
+            e.rawMessage = QStringLiteral("引用表 CUSTOMERS 尚未就绪");
+            errors.push_back(e);
+        }
+        {
+            quesail::MigrationErrorRecord e;
+            e.objectKey = procObj.objectKey;
+            e.schema = QStringLiteral("sales");
+            e.objectName = QStringLiteral("usp_create_order");
+            e.kind = quesail::MigrationObjectKind::Procedure;
+            e.phase = quesail::MigrationPhase::RoutineCompile;
+            e.category = quesail::MigrationErrorCategory::Syntax;
+            e.failedSql = QStringLiteral("-- fallback SQL attempt\nCREATE PROCEDURE \"TESTAAA\".\"USP_CREATE_ORDER\" AS BEGIN NULL; END;");
+            e.rawMessage = QStringLiteral("第 3 行 [@] 附近出现语法错误");
+            errors.push_back(e);
+        }
+        {
+            quesail::MigrationErrorRecord e;
+            e.objectKey = QStringLiteral("data:sales:orders");
+            e.schema = QStringLiteral("sales");
+            e.objectName = QStringLiteral("orders");
+            e.kind = quesail::MigrationObjectKind::TableData;
+            e.phase = quesail::MigrationPhase::DataInsert;
+            e.category = quesail::MigrationErrorCategory::UniqueOrPkConflict;
+            e.failedSql = ordersTbl.previewInsertSql;
+            e.rawMessage = QStringLiteral("违反唯一性约束");
+            errors.push_back(e);
+        }
+
+        quesail::FailedObjectExportContext ctx;
+        ctx.sourceDriver = quesail::DatabaseKind::SQLServer;
+        ctx.sourceVersion = QStringLiteral("16.0.4150");
+        ctx.targetDriver = quesail::DatabaseKind::Dameng;
+        ctx.targetVersion = QStringLiteral("8.1.3.140");
+
+        // Export ALL failed objects
+        const QString allSql = quesail::exportFailedObjectsSql(plan, errors, {}, ctx);
+        QVERIFY2(allSql.contains(QStringLiteral("SQL Server 16.0.4150")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("达梦 DM8 8.1.3.140")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("对象类型: 外键")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("对象类型: 存储过程")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("对象类型: 表数据")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("(源对象无独立 DDL 语句)")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("所属父对象: 表 sales.orders")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("[父对象源库 DDL]")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("CREATE TABLE [sales].[orders]")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("不能转换（目标库不支持或无直接等价语法）")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("不支持表值参数 (TVP READONLY)")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("ALTER TABLE \"TESTAAA\".\"ORDERS\" ADD CONSTRAINT \"FK_ORDERS_CUSTOMER\"")), qPrintable(allSql));
+        QVERIFY2(allSql.contains(QStringLiteral("INSERT INTO \"TESTAAA\".\"ORDERS\"")), qPrintable(allSql));
+
+        // Single-object export: only procedure, must omit FK and TableData
+        const QString singleProc = quesail::exportFailedObjectsSql(plan, errors, {procObj.objectKey}, ctx);
+        QVERIFY(singleProc.contains(QStringLiteral("单对象导出（共 1 个对象）")));
+        QVERIFY(singleProc.contains(QStringLiteral("usp_create_order")));
+        QVERIFY(singleProc.contains(QStringLiteral("不能转换")));
+        QVERIFY(singleProc.contains(QStringLiteral("CREATE PROCEDURE [sales].[usp_create_order]")));
+        QVERIFY(singleProc.contains(QStringLiteral("CREATE PROCEDURE \"TESTAAA\".\"USP_CREATE_ORDER\"")));
+        QVERIFY(!singleProc.contains(QStringLiteral("fk_orders_customer")));
+        QVERIFY(!singleProc.contains(QStringLiteral("违反唯一性约束")));
+
+        // UI smoke: verify export-all and export-single buttons exist on DataTransferPane
+        QTemporaryDir uiDir;
+        QVERIFY(uiDir.isValid());
+        const QVector<quesail::ConnectionProfile> profiles;
+        DataTransferPane pane(&profiles, {}, uiDir.path());
+        QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferExportFailedSql")) != nullptr);
+        QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferExportSingleFailedSql")) != nullptr);
+        QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferExportReportSingleError")) != nullptr);
+    }
+
+    void identifierCasePreserveOverridesStalePlanTargetDefault() {
+        QCOMPARE(quesail::identifierCasePolicyFromKey(QString{}), quesail::IdentifierCasePolicy::Preserve);
+        QCOMPARE(quesail::identifierCasePolicyFromKey(QStringLiteral("preserve")), quesail::IdentifierCasePolicy::Preserve);
+        QCOMPARE(quesail::identifierCasePolicyFromKey(QStringLiteral("target_default")),
+                 quesail::IdentifierCasePolicy::TargetDefault);
+
+        // 1. Switching TargetDefault -> Preserve on Dameng target restores original mixed/lowercase names.
+        quesail::ConnectionProfile srcFake;
+        srcFake.driver = quesail::DatabaseKind::SQLServer;
+        srcFake.database = QStringLiteral("sales");
+        quesail::ConnectionProfile dmFake;
+        dmFake.driver = quesail::DatabaseKind::Dameng;
+        dmFake.database = QStringLiteral("testaaa");
+
+        quesail::MigrationTaskPlan dmPlan;
+        dmPlan.targetSchema = QStringLiteral("testaaa");
+        for (const auto &entry : {
+                 qMakePair(quesail::MigrationObjectKind::Sequence, QStringLiteral("shipment_number_seq")),
+                 qMakePair(quesail::MigrationObjectKind::Type, QStringLiteral("OrderItemList")),
+                 qMakePair(quesail::MigrationObjectKind::Table, QStringLiteral("customers")),
+                 qMakePair(quesail::MigrationObjectKind::Table, QStringLiteral("order_archive")),
+             }) {
+            quesail::MigrationObjectPlan obj;
+            obj.kind = entry.first;
+            obj.schema = QStringLiteral("sales");
+            obj.name = entry.second;
+            obj.targetName = entry.second.toUpper();
+            obj.objectKey = QStringLiteral("%1:sales:%2").arg(quesail::migrationObjectKindKey(entry.first), entry.second);
+            if (entry.first == quesail::MigrationObjectKind::Table) {
+                quesail::TableColumn pk;
+                pk.name = QStringLiteral("CUSTOMER_ID");
+                pk.originalName = QStringLiteral("customer_id");
+                pk.type = QStringLiteral("INT");
+                pk.primaryKey = 1;
+                dmPlan.objects.push_back(obj);
+                dmPlan.objects.back().tablePlan.targetDefinition.columns.push_back(pk);
+                quesail::TableObject idx;
+                idx.kind = quesail::TableObjectKind::Index;
+                idx.name = QStringLiteral("IDX_CUSTOMERS_NAME");
+                idx.originalName = QStringLiteral("idx_customers_name");
+                idx.columns = {QStringLiteral("CUSTOMER_ID")};
+                dmPlan.objects.back().tablePlan.targetDefinition.objects.push_back(idx);
+            } else {
+                dmPlan.objects.push_back(obj);
+            }
+        }
+
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            srcFake, dmFake, dmPlan, quesail::IdentifierCasePolicy::TargetDefault, false);
+        QCOMPARE(dmPlan.objects[0].targetName, QStringLiteral("SHIPMENT_NUMBER_SEQ"));
+        QCOMPARE(dmPlan.objects[1].targetName, QStringLiteral("ORDERITEMLIST"));
+        QCOMPARE(dmPlan.objects[2].targetName, QStringLiteral("CUSTOMERS"));
+
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            srcFake, dmFake, dmPlan, quesail::IdentifierCasePolicy::Preserve, false);
+        QCOMPARE(dmPlan.objects[0].targetName, QStringLiteral("shipment_number_seq"));
+        QCOMPARE(dmPlan.objects[1].targetName, QStringLiteral("OrderItemList"));
+        QCOMPARE(dmPlan.objects[2].targetName, QStringLiteral("customers"));
+        QCOMPARE(dmPlan.objects[3].targetName, QStringLiteral("order_archive"));
+        QCOMPARE(dmPlan.objects[2].tablePlan.targetDefinition.columns[0].name, QStringLiteral("customer_id"));
+        QCOMPARE(dmPlan.objects[2].tablePlan.targetDefinition.objects[0].name, QStringLiteral("idx_customers_name"));
+
+        // 2. Execution options Preserve must NOT be overridden by stale plan.identifierCasePolicy = TargetDefault.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("case-src"), QStringLiteral("CaseSrc"), dir.filePath(QStringLiteral("case_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("case-dst"), QStringLiteral("CaseDst"), dir.filePath(QStringLiteral("case_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral("CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, full_name TEXT)"));
+            execDef(*sDb, QStringLiteral("CREATE TABLE OrderItemList (OrderId INTEGER PRIMARY KEY, ItemTitle TEXT)"));
+            execSql(*sDb, QStringLiteral("INSERT INTO customers VALUES (1, 'Alice')"));
+            execSql(*sDb, QStringLiteral("INSERT INTO OrderItemList VALUES (10, 'Pen')"));
+        }
+
+        quesail::MigrationTaskPlan plan = quesail::planMigrationTask(
+            srcProfile, {QStringLiteral("main")}, dstProfile, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        // Simulate stale plan state whose targetName & policy were previously saved as TargetDefault uppercase.
+        plan.identifierCasePolicy = quesail::IdentifierCasePolicy::TargetDefault;
+        for (auto &obj : plan.objects)
+            obj.targetName = obj.name.toUpper();
+
+        quesail::MigrationExecutionOptions opts;
+        opts.identifierCasePolicy = quesail::IdentifierCasePolicy::Preserve;
+        opts.workerThreads = 1;
+        const auto rep = quesail::runMigrationTask(srcProfile, dstProfile, plan, opts);
+        QVERIFY2(rep.errors.isEmpty(), qPrintable(rep.errors.isEmpty() ? QString{} : rep.errors.first().rawMessage));
+        QCOMPARE(plan.identifierCasePolicy, quesail::IdentifierCasePolicy::Preserve);
+        for (const auto &obj : plan.objects)
+            QCOMPARE(obj.targetName, obj.name);
+
+        auto dDb = quesail::connectDatabase(dstProfile);
+        const auto res = dDb->execute(
+            QStringLiteral("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"),
+            {20, 4096, 256}, quesail::cancellation());
+        QVERIFY(res.error.isEmpty());
+        QStringList tables;
+        for (const auto &r : res.rows)
+            tables.append(r.value(0).toString());
+        QVERIFY2(tables.contains(QStringLiteral("customers")), qPrintable(tables.join(QLatin1Char(','))));
+        QVERIFY2(tables.contains(QStringLiteral("OrderItemList")), qPrintable(tables.join(QLatin1Char(','))));
+    }
+
+    void sampledDiffDetailsTypesQueryAndExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("sdiff-src"), QStringLiteral("DiffSrc"), dir.filePath(QStringLiteral("sdiff_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("sdiff-dst"), QStringLiteral("DiffDst"), dir.filePath(QStringLiteral("sdiff_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral(
+                "CREATE TABLE sales_orders ("
+                "id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, amount REAL NOT NULL, note TEXT NOT NULL)"));
+            execSql(*sDb, QStringLiteral(
+                "INSERT INTO sales_orders VALUES "
+                "(1, '2026-12-11 14:35:58', 100.00, 'same'), "
+                "(2, '2026-12-11 14:35:58.120000', 200.50, 'same2'), "
+                "(3, '2026-12-11 14:35:58.123000', 10.50, 'alpha'), "
+                "(4, '2026-12-11 15:00:00', 50.00, 'missing-target')"));
+        }
+        {
+            auto dDb = quesail::connectDatabase(dstProfile);
+            execDef(*dDb, QStringLiteral(
+                "CREATE TABLE sales_orders ("
+                "id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, amount REAL NOT NULL, note TEXT NOT NULL)"));
+            execSql(*dDb, QStringLiteral(
+                "INSERT INTO sales_orders VALUES "
+                "(1, '2026-12-11 14:35:58.000000', 100.00, 'same'), "
+                "(2, '2026-12-11 14:35:58.12', 200.50, 'same2'), "
+                "(3, '2026-12-11 14:35:58.456000', 10.99, 'beta')"));
+        }
+
+        quesail::MigrationTaskPlan plan = quesail::planMigrationTask(
+            srcProfile, {QStringLiteral("main")}, dstProfile, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        QVERIFY(!plan.objects.isEmpty());
+        for (auto &obj : plan.objects) {
+            if (obj.kind == quesail::MigrationObjectKind::Table && obj.name == QStringLiteral("sales_orders")) {
+                auto &maps = obj.tablePlan.columnMappings;
+                QCOMPARE(maps.size(), 4);
+                maps[0].sourceType = QStringLiteral("INT");
+                maps[0].targetType = QStringLiteral("INTEGER");
+                maps[1].sourceType = QStringLiteral("DATETIME");
+                maps[1].targetType = QStringLiteral("TIMESTAMP(6)");
+                maps[2].sourceType = QStringLiteral("DECIMAL(10,2)");
+                maps[2].targetType = QStringLiteral("NUMERIC(10,2)");
+                maps[3].sourceType = QStringLiteral("VARCHAR(50)");
+                maps[3].targetType = QStringLiteral("NVARCHAR(100)");
+            }
+        }
+
+        const auto ver = quesail::runPostMigrationVerification(srcProfile, dstProfile, plan, 20);
+        QCOMPARE(ver.sampledDiffs.size(), 1);
+        const auto &diff = ver.sampledDiffs.first();
+        QCOMPARE(diff.sampledRows, 4);
+        // Rows 1 & 2 match after fractional-zero normalization; rows 3 & 4 mismatch.
+        QCOMPARE(diff.mismatchedRows, 2);
+        QCOMPARE(diff.sourceTableName, QStringLiteral("sales_orders"));
+        QVERIFY(diff.sourceSampleSql.contains(QStringLiteral("SELECT"), Qt::CaseInsensitive));
+        QCOMPARE(diff.columnTypes.size(), 4);
+        QCOMPARE(diff.columnTypes[1].sourceColumnType, QStringLiteral("DATETIME"));
+        QCOMPARE(diff.columnTypes[1].targetColumnType, QStringLiteral("TIMESTAMP(6)"));
+        // Row 3 has 3 mismatched columns + Row 4 missing_in_target = 4 detail items total.
+        QCOMPARE(diff.details.size(), 4);
+        QCOMPARE(diff.details[0].sourceColumnName, QStringLiteral("created_at"));
+        QCOMPARE(diff.details[0].sourceColumnType, QStringLiteral("DATETIME"));
+        QCOMPARE(diff.details[0].targetColumnType, QStringLiteral("TIMESTAMP(6)"));
+        QVERIFY(diff.details[0].sourceLookupSql.contains(QStringLiteral("SELECT")));
+        QVERIFY(diff.details[0].targetLookupSql.contains(QStringLiteral("SELECT")));
+        QCOMPARE(diff.details[1].sourceColumnName, QStringLiteral("amount"));
+        QCOMPARE(diff.details[2].sourceColumnName, QStringLiteral("note"));
+        QCOMPARE(diff.details[3].reason, QStringLiteral("missing_in_target"));
+
+        quesail::FailedObjectExportContext ctx;
+        ctx.sourceDriver = quesail::DatabaseKind::SQLServer;
+        ctx.sourceVersion = QStringLiteral("16.0.4150");
+        ctx.targetDriver = quesail::DatabaseKind::Dameng;
+        ctx.targetVersion = QStringLiteral("8.1.3.140");
+
+        const QString reportSingle = quesail::exportSampledDataDiffReport(plan, ver.sampledDiffs, 0, ctx);
+        const QString reportAll = quesail::exportSampledDataDiffReport(plan, ver.sampledDiffs, -1, ctx);
+        for (const QString &repText : {reportSingle, reportAll}) {
+            QVERIFY2(repText.contains(QStringLiteral("SQL Server 16.0.4150")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("达梦 DM8 8.1.3.140")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("源库抽样查询方式")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("DATETIME")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("TIMESTAMP(6)")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("DECIMAL(10,2)")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("NUMERIC(10,2)")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("alpha")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("beta")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("源库核对查询 SQL:")), qPrintable(repText));
+            QVERIFY2(repText.contains(QStringLiteral("目标库核对查询 SQL:")), qPrintable(repText));
+        }
+
+        // JSON persistence round-trip preserves sampledDiffs details, columnTypes & sourceSampleSql.
+        quesail::MigrationTaskRecord rec;
+        rec.taskId = QStringLiteral("task-sample-diff");
+        rec.title = QStringLiteral("抽样差异持久化测试");
+        rec.report.verification = ver;
+        QString errMsg;
+        QVERIFY2(quesail::saveMigrationTask(dir.path(), rec, &errMsg), qPrintable(errMsg));
+        quesail::MigrationTaskRecord loaded;
+        QVERIFY(quesail::loadMigrationTask(dir.path(), rec.taskId, loaded));
+        QCOMPARE(loaded.report.verification.sampledDiffs.size(), 1);
+        QCOMPARE(loaded.report.verification.sampledDiffs[0].columnTypes.size(), 4);
+        QCOMPARE(loaded.report.verification.sampledDiffs[0].details.size(), 4);
+        QCOMPARE(loaded.report.verification.sampledDiffs[0].sourceSampleSql, diff.sourceSampleSql);
+
+        // UI smoke: verify detail inspector and copy/export buttons exist and follow UI conventions.
+        QTemporaryDir uiDir;
+        QVERIFY(uiDir.isValid());
+        const QVector<quesail::ConnectionProfile> profiles;
+        DataTransferPane pane(&profiles, {}, uiDir.path());
+        auto *detailView = pane.findChild<QPlainTextEdit *>(QStringLiteral("transferVerifySampleDetail"));
+        QVERIFY(detailView != nullptr);
+        QVERIFY(detailView->isReadOnly());
+        QVERIFY(detailView->textInteractionFlags() & Qt::TextSelectableByMouse);
+        for (const QString &btnName : {
+                 QStringLiteral("transferCopySampleDiff"),
+                 QStringLiteral("transferExportSingleSampleDiff"),
+                 QStringLiteral("transferExportAllSampleDiff"),
+             }) {
+            auto *btn = pane.findChild<QAbstractButton *>(btnName);
+            QVERIFY2(btn != nullptr, qPrintable(btnName));
+            QVERIFY2(!btn->text().contains(QStringLiteral("...")), qPrintable(btn->text()));
+            QVERIFY2(!btn->text().contains(QStringLiteral("…")), qPrintable(btn->text()));
+        }
+    }
+
+    void taskListMultiSelectBatchDelete() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QVector<quesail::ConnectionProfile> profiles;
+        DataTransferPane pane(&profiles, {}, dir.path());
+
+        const QString id1 = pane.createTaskWithTitle(QStringLiteral("批量任务-Alpha"));
+        const QString id2 = pane.createTaskWithTitle(QStringLiteral("批量任务-Beta"));
+        const QString id3 = pane.createTaskWithTitle(QStringLiteral("批量任务-Gamma"));
+        const QString id4 = pane.createTaskWithTitle(QStringLiteral("批量任务-Delta"));
+        QVERIFY(!id1.isEmpty());
+        QVERIFY(!id2.isEmpty());
+        QVERIFY(!id3.isEmpty());
+        QVERIFY(!id4.isEmpty());
+
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("transferTaskListTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->selectionMode(), QAbstractItemView::ExtendedSelection);
+        QAbstractItemModel *model = table->model();
+        QVERIFY(model != nullptr);
+        QCOMPARE(model->rowCount(), 4);
+
+        for (const QString &btnName : {
+                 QStringLiteral("transferTaskListSelectAllBtn"),
+                 QStringLiteral("transferTaskListClearSelBtn"),
+                 QStringLiteral("transferTaskListDeleteBtn"),
+             }) {
+            auto *btn = pane.findChild<QAbstractButton *>(btnName);
+            QVERIFY2(btn != nullptr, qPrintable(btnName));
+            QVERIFY2(!btn->text().contains(QStringLiteral("...")), qPrintable(btn->text()));
+            QVERIFY2(!btn->text().contains(QStringLiteral("…")), qPrintable(btn->text()));
+        }
+
+        // Check two rows using Qt::CheckStateRole on col 0 and verify delete button text updates dynamically.
+        QVERIFY(model->setData(model->index(0, 0), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(model->setData(model->index(1, 0), Qt::Checked, Qt::CheckStateRole));
+        auto *delBtn = pane.findChild<QAbstractButton *>(QStringLiteral("transferTaskListDeleteBtn"));
+        QVERIFY(delBtn != nullptr);
+        QVERIFY(delBtn->isEnabled());
+        QVERIFY2(delBtn->text().contains(QStringLiteral("2")), qPrintable(delBtn->text()));
+
+        // Select-all and clear-selection buttons toggle all visible checkboxes cleanly.
+        auto *selAllBtn = pane.findChild<QAbstractButton *>(QStringLiteral("transferTaskListSelectAllBtn"));
+        auto *clearSelBtn = pane.findChild<QAbstractButton *>(QStringLiteral("transferTaskListClearSelBtn"));
+        selAllBtn->click();
+        QVERIFY2(delBtn->text().contains(QStringLiteral("4")), qPrintable(delBtn->text()));
+        clearSelBtn->click();
+        QCOMPARE(model->data(model->index(0, 0), Qt::CheckStateRole).toInt(), static_cast<int>(Qt::Unchecked));
+
+        // Batch delete two tasks (including whichever is active), keeping remaining two.
+        QString err;
+        const int deletedCount = pane.deleteTasksByIds({id1, id3, id1}, &err);
+        QCOMPARE(deletedCount, 2);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(model->rowCount(), 2);
+
+        const QString taskDir = QDir(dir.path()).filePath(QStringLiteral("migration-tasks"));
+        QVERIFY(!QFileInfo::exists(QDir(taskDir).filePath(id1 + QStringLiteral(".json"))));
+        QVERIFY(!QFileInfo::exists(QDir(taskDir).filePath(id3 + QStringLiteral(".json"))));
+        QVERIFY(QFileInfo::exists(QDir(taskDir).filePath(id2 + QStringLiteral(".json"))));
+        QVERIFY(QFileInfo::exists(QDir(taskDir).filePath(id4 + QStringLiteral(".json"))));
+    }
+
+    void detailedReportAnalysisTimingStorageAndDashboard() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto srcProfile = makeSqliteProfile(
+            QStringLiteral("rpt-src"), QStringLiteral("RptSrc"), dir.filePath(QStringLiteral("rpt_src.sqlite")));
+        const auto dstProfile = makeSqliteProfile(
+            QStringLiteral("rpt-dst"), QStringLiteral("RptDst"), dir.filePath(QStringLiteral("rpt_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(srcProfile);
+            execDef(*sDb, QStringLiteral(
+                "CREATE TABLE parents (pid INTEGER PRIMARY KEY, pname TEXT NOT NULL)"));
+            execDef(*sDb, QStringLiteral(
+                "CREATE TABLE children ("
+                "cid INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES parents(pid), title TEXT)"));
+            execDef(*sDb, QStringLiteral("CREATE INDEX idx_children_pid ON children(pid)"));
+            execSql(*sDb, QStringLiteral("INSERT INTO parents VALUES (1, 'P1'), (2, 'P2')"));
+            execSql(*sDb, QStringLiteral("INSERT INTO children VALUES (10, 1, 'C1'), (11, 2, 'C2')"));
+        }
+
+        quesail::MigrationTaskPlan plan = quesail::planMigrationTask(
+            srcProfile, {QStringLiteral("main")}, dstProfile, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        quesail::MigrationExecutionOptions opts;
+        opts.splitTableConstraints = true;
+        opts.workerThreads = 1;
+        opts.sampleVerifyRows = 20;
+        const quesail::MigrationTaskReport report = quesail::runMigrationTask(srcProfile, dstProfile, plan, opts);
+
+        QVERIFY2(report.errors.isEmpty(), qPrintable(report.errors.isEmpty() ? QString{} : report.errors.first().rawMessage));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S4")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S5")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S6")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S6_INDEX")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S6_CONSTRAINT")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S6_FK")));
+        QVERIFY(report.stepElapsedMs.contains(QStringLiteral("S7")));
+        QVERIFY(report.targetTotalBytes > 0);
+        QVERIFY(report.sourceTotalBytes > 0);
+
+        const quesail::MigrationReportAnalysis analysis = quesail::analyzeMigrationReport(report);
+        QVERIFY(analysis.totalItems >= 5);
+        QVERIFY(analysis.schemaObjectCount >= 3);
+        QCOMPARE(analysis.createdObjectCount, analysis.schemaObjectCount);
+        QCOMPARE(analysis.dataTableCount, 2);
+        QCOMPARE(analysis.migratedRows, qint64(4));
+        QCOMPARE(analysis.failedCount, 0);
+        QVERIFY(analysis.healthScore >= 90);
+        QCOMPARE(analysis.healthGrade, QStringLiteral("优秀"));
+        QVERIFY(!analysis.executiveSummary.isEmpty());
+        QCOMPARE(analysis.phaseTimings.size(), 6);
+        QVERIFY(analysis.targetTotalBytes > 0);
+        QVERIFY(!analysis.slowestObjects.isEmpty());
+        for (int i = 1; i < analysis.slowestObjects.size(); ++i)
+            QVERIFY(analysis.slowestObjects[i - 1].elapsedMs >= analysis.slowestObjects[i].elapsedMs);
+
+        // Synthetic report with a warning & failed item triggers issue analysis + lower health score.
+        quesail::MigrationTaskReport mixed = report;
+        mixed.objects[0].status = QStringLiteral("warning");
+        quesail::MigrationErrorRecord errRec;
+        errRec.objectKey = QStringLiteral("view:main:v_bad");
+        errRec.objectName = QStringLiteral("v_bad");
+        errRec.category = quesail::MigrationErrorCategory::Syntax;
+        errRec.rawMessage = QStringLiteral("syntax error");
+        mixed.errors.push_back(errRec);
+        mixed.errorCategoryCounts[quesail::MigrationErrorCategory::Syntax] = 1;
+        const quesail::MigrationReportAnalysis mixedAnalysis = quesail::analyzeMigrationReport(mixed);
+        QVERIFY(mixedAnalysis.healthScore < analysis.healthScore);
+        QVERIFY(!mixedAnalysis.issues.isEmpty());
+
+        // HTML report contains rich analysis sections & storage/index/FK timing breakdowns.
+        const QString html = quesail::renderMigrationReportHtml(report);
+        QVERIFY2(html.contains(QStringLiteral("迁移健康度评分")), qPrintable(html.left(400)));
+        QVERIFY(html.contains(QStringLiteral("加索引耗时 (S6)")));
+        QVERIFY(html.contains(QStringLiteral("加约束与外键耗时 (S6)")));
+        QVERIFY(html.contains(QStringLiteral("迁移后目标占用空间")));
+        QVERIFY(html.contains(QStringLiteral("最慢对象耗时排行")));
+        QVERIFY(html.contains(QStringLiteral("逐对象迁移与耗时明细")));
+
+        // UI Dashboard & DataTransferPane integration smoke + QPainter paint verification
+        MigrationReportDashboard dash;
+        dash.resize(960, 720);
+        dash.setReport(mixed);
+        const QPixmap rendered = dash.grab();
+        QVERIFY(!rendered.isNull());
+
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportHealthGauge")) != nullptr);
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportStatusDonut")) != nullptr);
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportPhaseBarChart")) != nullptr);
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportKindStackedChart")) != nullptr);
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportSlowestBarChart")) != nullptr);
+        QVERIFY(dash.findChild<QWidget *>(QStringLiteral("transferReportStorageBarChart")) != nullptr);
+        auto *issuesTbl = dash.findChild<QTableWidget *>(QStringLiteral("transferReportIssuesTable"));
+        QVERIFY(issuesTbl != nullptr && issuesTbl->rowCount() >= 1);
+        auto *timingTbl = dash.findChild<QTableWidget *>(QStringLiteral("transferReportObjectTimingTable"));
+        QVERIFY(timingTbl != nullptr && timingTbl->rowCount() == mixed.objects.size());
+
+        for (const QString &btnName : {
+                 QStringLiteral("transferDashboardExportHtml"),
+                 QStringLiteral("transferDashboardExportPdf"),
+                 QStringLiteral("transferDashboardExportDocx"),
+                 QStringLiteral("transferDashboardExportCsv"),
+             }) {
+            auto *btn = dash.findChild<QAbstractButton *>(btnName);
+            QVERIFY2(btn != nullptr, qPrintable(btnName));
+            QVERIFY2(!btn->text().contains(QStringLiteral("...")), qPrintable(btn->text()));
+            QVERIFY2(!btn->text().contains(QStringLiteral("…")), qPrintable(btn->text()));
+        }
+
+        const QVector<quesail::ConnectionProfile> profiles;
+        DataTransferPane pane(&profiles, {}, dir.path());
+        auto *subTabs = pane.findChild<QTabWidget *>(QStringLiteral("transferResultSubTabs"));
+        QVERIFY(subTabs != nullptr && subTabs->count() == 4);
+        QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferOpenSummaryReportBtn")) != nullptr);
+        QVERIFY(pane.findChild<MigrationReportDashboard *>(QStringLiteral("transferReportDashboard")) != nullptr);
     }
 };
 

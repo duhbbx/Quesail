@@ -855,4 +855,223 @@ QString extractLeadingSqlCommentTitle(const QString &sql) {
     return lastTitle;
 }
 
+SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOffset,
+                                               const QString &newAlias, sql::Dialect dialect) {
+    const QString replacement = newAlias.trimmed();
+    if (replacement.isEmpty() || replacement.size() > 128)
+        return {};
+    const bool quotedNew = (replacement.size() >= 2 &&
+        ((replacement.front() == QLatin1Char('"') && replacement.back() == QLatin1Char('"')) ||
+         (replacement.front() == QLatin1Char('`') && replacement.back() == QLatin1Char('`')) ||
+         (replacement.front() == QLatin1Char('[') && replacement.back() == QLatin1Char(']'))));
+    if (!quotedNew) {
+        const QChar first = replacement.front();
+        if (!first.isLetter() && first != QLatin1Char('_'))
+            return {};
+        for (const QChar ch : replacement) {
+            if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') && ch != QLatin1Char('$'))
+                return {};
+        }
+    }
+
+    const QVector<MappedToken> tokens = lexSignificantStatement(sql, cursorOffset, dialect);
+    if (tokens.isEmpty())
+        return {};
+
+    int hit = -1;
+    for (int i = 0; i < tokens.size(); ++i) {
+        if (cursorOffset >= tokens[i].start16 && cursorOffset <= tokens[i].end16) {
+            hit = i;
+            break;
+        }
+    }
+    if (hit < 0 || !isIdentToken(tokens[hit]))
+        return {};
+
+    static const QSet<QString> clauseStops = {
+        QStringLiteral("WHERE"),   QStringLiteral("JOIN"),      QStringLiteral("INNER"),
+        QStringLiteral("LEFT"),    QStringLiteral("RIGHT"),     QStringLiteral("FULL"),
+        QStringLiteral("CROSS"),   QStringLiteral("OUTER"),     QStringLiteral("NATURAL"),
+        QStringLiteral("APPLY"),   QStringLiteral("STRAIGHT_JOIN"), QStringLiteral("ON"),
+        QStringLiteral("USING"),   QStringLiteral("GROUP"),     QStringLiteral("ORDER"),
+        QStringLiteral("HAVING"),  QStringLiteral("LIMIT"),     QStringLiteral("OFFSET"),
+        QStringLiteral("FETCH"),   QStringLiteral("UNION"),     QStringLiteral("INTERSECT"),
+        QStringLiteral("EXCEPT"),  QStringLiteral("MINUS"),     QStringLiteral("SET"),
+        QStringLiteral("VALUES"),  QStringLiteral("INTO"),      QStringLiteral("RETURNING"),
+        QStringLiteral("OUTPUT"),  QStringLiteral("WINDOW"),    QStringLiteral("QUALIFY"),
+        QStringLiteral("PREWHERE"), QStringLiteral("FOR"),      QStringLiteral("WITH"),
+        QStringLiteral("WHEN"),    QStringLiteral("THEN"),      QStringLiteral("ELSE"),
+        QStringLiteral("END"),     QStringLiteral("AND"),       QStringLiteral("OR"),
+        QStringLiteral("NOT"),     QStringLiteral("AS"),        QStringLiteral("SELECT"),
+        QStringLiteral("FROM"),    QStringLiteral("UPDATE"),    QStringLiteral("DELETE"),
+        QStringLiteral("INSERT"),  QStringLiteral("DISTINCT"),  QStringLiteral("PARTITION"),
+        QStringLiteral("SUBPARTITION")
+    };
+
+    const auto isAliasIdent = [&](const MappedToken &tok) {
+        if (tok.kind == sql::TokenKind::Identifier)
+            return true;
+        return tok.kind == sql::TokenKind::Word && !clauseStops.contains(tok.upper);
+    };
+
+    if (!isAliasIdent(tokens[hit]))
+        return {};
+
+    const QString targetName = unquoteIdentifier(tokens[hit].raw);
+    if (targetName.isEmpty())
+        return {};
+
+    const auto matchesTarget = [&](const MappedToken &tok) {
+        if (!isIdentToken(tok))
+            return false;
+        const QString candidate = unquoteIdentifier(tok.raw);
+        return candidate.compare(targetName, Qt::CaseInsensitive) == 0;
+    };
+
+    QSet<int> aliasDecls;
+    QSet<int> relationNameIdents;
+
+    int depth = 0;
+    QHash<int, bool> inFromByDepth;
+    QHash<int, bool> expectRelationByDepth;
+
+    const auto isRelationStarter = [&](int idx) {
+        const auto &tok = tokens[idx];
+        if (tok.kind != sql::TokenKind::Word)
+            return false;
+        return tok.upper == QLatin1String("FROM") || tok.upper == QLatin1String("JOIN") ||
+               tok.upper == QLatin1String("APPLY") || tok.upper == QLatin1String("UPDATE") ||
+               tok.upper == QLatin1String("INTO");
+    };
+
+    for (int i = 0; i < tokens.size(); ++i) {
+        const auto &tok = tokens[i];
+        if (tok.kind == sql::TokenKind::Symbol) {
+            if (tok.raw == QLatin1String("(")) {
+                ++depth;
+            } else if (tok.raw == QLatin1String(")") && depth > 0) {
+                --depth;
+                if (expectRelationByDepth.value(depth, false)) {
+                    int nextIdx = i + 1;
+                    if (nextIdx < tokens.size() && tokens[nextIdx].kind == sql::TokenKind::Word &&
+                        tokens[nextIdx].upper == QLatin1String("AS")) {
+                        ++nextIdx;
+                    }
+                    if (nextIdx < tokens.size() && isAliasIdent(tokens[nextIdx])) {
+                        aliasDecls.insert(nextIdx);
+                        i = nextIdx;
+                    }
+                    expectRelationByDepth[depth] = false;
+                }
+            } else if (tok.raw == QLatin1String(",") && inFromByDepth.value(depth, false)) {
+                expectRelationByDepth[depth] = true;
+            }
+            continue;
+        }
+
+        if (isRelationStarter(i)) {
+            inFromByDepth[depth] = true;
+            expectRelationByDepth[depth] = true;
+            while (i + 1 < tokens.size() && tokens[i + 1].kind == sql::TokenKind::Word &&
+                   (tokens[i + 1].upper == QLatin1String("ONLY") ||
+                    tokens[i + 1].upper == QLatin1String("LATERAL") ||
+                    tokens[i + 1].upper == QLatin1String("LOW_PRIORITY") ||
+                    tokens[i + 1].upper == QLatin1String("IGNORE"))) {
+                ++i;
+            }
+            continue;
+        }
+
+        if (tok.kind == sql::TokenKind::Word && clauseStops.contains(tok.upper) &&
+            tok.upper != QLatin1String("AS") && tok.upper != QLatin1String("PARTITION") &&
+            tok.upper != QLatin1String("SUBPARTITION")) {
+            inFromByDepth[depth] = false;
+            expectRelationByDepth[depth] = false;
+            continue;
+        }
+
+        if (inFromByDepth.value(depth, false) && expectRelationByDepth.value(depth, false) && isIdentToken(tok)) {
+            relationNameIdents.insert(i);
+            int j = i + 1;
+            while (j + 1 < tokens.size() && tokens[j].raw == QLatin1String(".") && isIdentToken(tokens[j + 1])) {
+                relationNameIdents.insert(j + 1);
+                j += 2;
+            }
+            // Skip optional Oracle PARTITION [FOR] (...) / SUBPARTITION [FOR] (...)
+            while (j < tokens.size() && tokens[j].kind == sql::TokenKind::Word &&
+                   (tokens[j].upper == QLatin1String("PARTITION") ||
+                    tokens[j].upper == QLatin1String("SUBPARTITION"))) {
+                ++j;
+                if (j < tokens.size() && tokens[j].kind == sql::TokenKind::Word &&
+                    tokens[j].upper == QLatin1String("FOR")) {
+                    ++j;
+                }
+                if (j < tokens.size() && tokens[j].raw == QLatin1String("(")) {
+                    int pDepth = 1;
+                    ++j;
+                    while (j < tokens.size() && pDepth > 0) {
+                        if (tokens[j].raw == QLatin1String("("))
+                            ++pDepth;
+                        else if (tokens[j].raw == QLatin1String(")"))
+                            --pDepth;
+                        ++j;
+                    }
+                }
+            }
+            if (j < tokens.size() && tokens[j].kind == sql::TokenKind::Word &&
+                tokens[j].upper == QLatin1String("AS")) {
+                ++j;
+            }
+            if (j < tokens.size() && isAliasIdent(tokens[j])) {
+                aliasDecls.insert(j);
+                i = j;
+            } else {
+                i = j - 1;
+            }
+            expectRelationByDepth[depth] = false;
+        }
+    }
+
+    QVector<int> replaceIndices;
+    bool hitRecognized = false;
+    for (int i = 0; i < tokens.size(); ++i) {
+        if (!matchesTarget(tokens[i]))
+            continue;
+        const bool isDecl = aliasDecls.contains(i);
+        const bool isQual = !relationNameIdents.contains(i) &&
+                            (i == 0 || tokens[i - 1].raw != QLatin1String(".")) &&
+                            (i + 1 < tokens.size() && tokens[i + 1].raw == QLatin1String("."));
+        if (isDecl || isQual) {
+            replaceIndices.push_back(i);
+            if (i == hit)
+                hitRecognized = true;
+        }
+    }
+
+    // Require at least one matching alias declaration (or qualified cursor hit with an alias decl)
+    bool hasMatchingDecl = false;
+    for (int idx : replaceIndices) {
+        if (aliasDecls.contains(idx)) {
+            hasMatchingDecl = true;
+            break;
+        }
+    }
+    if (!hitRecognized || !hasMatchingDecl || replaceIndices.isEmpty())
+        return {};
+
+    QString rewritten = sql;
+    std::sort(replaceIndices.begin(), replaceIndices.end());
+    for (int k = replaceIndices.size() - 1; k >= 0; --k) {
+        const auto &tok = tokens[replaceIndices[k]];
+        rewritten.replace(tok.start16, tok.end16 - tok.start16, replacement);
+    }
+
+    SqlAliasRenameResult res;
+    res.valid = true;
+    res.oldAlias = targetName;
+    res.rewrittenSql = std::move(rewritten);
+    res.replacements = replaceIndices.size();
+    return res;
+}
+
 } // namespace quesail

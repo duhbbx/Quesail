@@ -186,7 +186,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     if(!existing){try{baseline.sql=quesail::sourceTemplate(p,n);editor->setPlainText(baseline.sql);}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     refreshRoutineOutline();
     if(debugger)debugger->setContext(profile,baseline);
-    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
+    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(routineOutlineTimer_)routineOutlineTimer_->start();refreshModifiedLineHighlights();setBusy(serviceBusy_);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty() const {
     const auto sql = editor->toPlainText();
@@ -246,7 +246,62 @@ quesail::CatalogNode SourcePane::desiredNode()const{
     if(node.kind=="packageBody" && !packageBodyNameEditable_)return node;
     auto n=node;n.object=n.name=name->text().trimmed();return n;
 }
-void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;if(d.exists)packageBodyNameEditable_=false;if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}if(routineOutlineTimer_)routineOutlineTimer_->stop();refreshRoutineOutline();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();}
+void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;if(d.exists)packageBodyNameEditable_=false;if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}if(routineOutlineTimer_)routineOutlineTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();}
+
+QVector<QPair<int, QColor>> SourcePane::computeModifiedLineHighlights(
+    const QString &baselineSql, const QString &currentSql, bool dark) {
+    if (baselineSql.isEmpty() || baselineSql == currentSql)
+        return {};
+    QString normBase = baselineSql;
+    normBase.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QString normCur = currentSql;
+    normCur.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (normBase == normCur)
+        return {};
+
+    const QStringList baseLines = normBase.split(QLatin1Char('\n'));
+    const QStringList curLines = normCur.split(QLatin1Char('\n'));
+    if (baseLines.size() > 20000 || curLines.size() > 20000)
+        return {};
+
+    int prefix = 0;
+    const int minLen = qMin(baseLines.size(), curLines.size());
+    while (prefix < minLen && baseLines.at(prefix) == curLines.at(prefix))
+        ++prefix;
+
+    int suffix = 0;
+    while (suffix < (minLen - prefix) &&
+           baseLines.at(baseLines.size() - 1 - suffix) == curLines.at(curLines.size() - 1 - suffix)) {
+        ++suffix;
+    }
+
+    const int baseMid = baseLines.size() - prefix - suffix;
+    const int curEnd = curLines.size() - suffix;
+    const QColor modifiedColor = dark ? QColor(180, 120, 20, 65) : QColor(251, 191, 36, 70);
+    const QColor addedColor = dark ? QColor(34, 150, 80, 65) : QColor(74, 222, 128, 70);
+
+    QVector<QPair<int, QColor>> marks;
+    for (int i = prefix; i < curEnd; ++i) {
+        const int offsetInMid = i - prefix;
+        const bool isModified = offsetInMid < baseMid;
+        marks.push_back({i, isModified ? modifiedColor : addedColor});
+    }
+    return marks;
+}
+
+void SourcePane::refreshModifiedLineHighlights() {
+    if (!editor)
+        return;
+    if (!baseline.exists) {
+        editor->setDiffLineHighlights({});
+        return;
+    }
+    const QString base = node.kind == QLatin1String("sequence")
+        ? quesail::sequenceEditSql(baseline) : baseline.sql;
+    const bool dark = QApplication::instance() &&
+        QApplication::palette().color(QPalette::Window).lightness() < 128;
+    editor->setDiffLineHighlights(computeModifiedLineHighlights(base, editor->toPlainText(), dark));
+}
 void SourcePane::recoverPackageDraft(const quesail::SourceDefinition& d,bool keepEditor){
     const auto local=editor->toPlainText();
     auto draft=d;draft.exists=false;draft.creationContext["packageRecovery"]=true;

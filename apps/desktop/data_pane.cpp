@@ -36,6 +36,7 @@
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QShortcut>
 #include <QClipboard>
 #include <QApplication>
@@ -67,6 +68,41 @@ const QVector<QPair<QString, Filter>>& filterOperations() {
 
 bool filterNeedsValue(Filter operation) {
     return operation != Filter::None && operation != Filter::IsNull && operation != Filter::IsNotNull;
+}
+
+Filter defaultFilterOpSetting() {
+    const int raw = QSettings().value(QStringLiteral("dataPane/defaultFilterOperator"), int(Filter::Equal)).toInt();
+    const auto candidate = static_cast<Filter>(raw);
+    for (const auto& entry : filterOperations()) {
+        if (entry.second == candidate)
+            return candidate;
+    }
+    return Filter::Equal;
+}
+
+void saveDefaultFilterOpSetting(Filter op) {
+    for (const auto& entry : filterOperations()) {
+        if (entry.second == op) {
+            QSettings().setValue(QStringLiteral("dataPane/defaultFilterOperator"), int(op));
+            return;
+        }
+    }
+}
+
+QVector<QPair<QString, Filter>> orderedFilterOpsList() {
+    const auto preferred = defaultFilterOpSetting();
+    QVector<QPair<QString, Filter>> ordered;
+    const auto& all = filterOperations();
+    ordered.reserve(all.size());
+    for (const auto& entry : all) {
+        if (entry.second == preferred)
+            ordered.append(entry);
+    }
+    for (const auto& entry : all) {
+        if (entry.second != preferred)
+            ordered.append(entry);
+    }
+    return ordered;
 }
 
 QVector<quesail::DataSortTerm> selectedOrder(const quesail::DataPageRequest& request,
@@ -249,12 +285,13 @@ private:
         const auto operations = [this, filter](Filter preferred) {
             filter.op->clear();
             const bool partition = cqlPartition_.contains(filter.field->currentData().toString());
-            for (const auto& [label, op] : filterOperations()) {
+            for (const auto& [label, op] : orderedFilterOpsList()) {
                 const bool range = op == Filter::Less || op == Filter::AtMost || op == Filter::Greater || op == Filter::AtLeast;
                 if (!cql_ || op == Filter::Equal || (!partition && range))
                     filter.op->addItem(label, int(op));
             }
-            filter.op->setCurrentIndex(qMax(0, filter.op->findData(int(preferred))));
+            const auto targetOp = (preferred == Filter::None) ? defaultFilterOpSetting() : preferred;
+            filter.op->setCurrentIndex(qMax(0, filter.op->findData(int(targetOp))));
         };
         operations(initial.operation);
         if (cql_) connect(filter.field, qOverload<int>(&QComboBox::currentIndexChanged), filter.widget, [filter, operations] {
@@ -1155,9 +1192,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);quesail::ui::compactToolbarRow(controls,3,3);
     filterColumn=new quesail::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
     filterOp=new quesail::ui::Select;filterOp->setObjectName("dataFilterOperator");
-    filterOp->addItem("不筛选", int(Filter::None));
-    for (const auto& [label, op] : filterOperations())
-        filterOp->addItem(label, int(op));
+    filterOp->setContextMenuPolicy(Qt::CustomContextMenu);
+    rebuildFilterOperatorItems();
     controls->addWidget(filterOp);
     filterValue=new quesail::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText("筛选值");controls->addWidget(filterValue,1);
     sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem("按主键排序",-1);controls->addWidget(sortColumn);
@@ -1245,6 +1281,28 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     });
     connect(pageSize,QOverload<int>::of(&QComboBox::activated),this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});
     connect(filterOp, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataPane::updateActions);
+    connect(filterColumn, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        const int col = filterColumn->currentData().toInt();
+        if (col >= 0 && static_cast<Filter>(filterOp->currentData().toInt()) == Filter::None) {
+            if (const int idx = filterOp->findData(int(defaultFilterOperator())); idx >= 0)
+                filterOp->setCurrentIndex(idx);
+            filterValue->setFocus();
+        }
+    });
+    connect(filterOp, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        quesail::ui::ContextMenu menu(filterOp);
+        auto* defaultMenu = menu.addMenu(QStringLiteral("设为默认筛选条件"));
+        const auto currentDefault = defaultFilterOperator();
+        for (const auto& [label, op] : filterOperations()) {
+            auto* act = defaultMenu->addAction(label, this, [this, op] {
+                setDefaultFilterOperator(op);
+                rebuildFilterOperatorItems();
+            });
+            act->setCheckable(true);
+            act->setChecked(op == currentDefault);
+        }
+        menu.execAt(filterOp->mapToGlobal(pos), filterOp);
+    });
     grid->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){
         auto index=grid->indexAt(point);
@@ -1289,6 +1347,15 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             auto* quickFilterMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Filter, "按当前值筛选");
             const int col = index.column();
             if (!cqlBlocked) {
+                if (!quesail::isCqlFamily(driver_)) {
+                    quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Filter, "筛选此列", this,
+                        [this, col] { linkColumnToFilterBar(col); });
+                    if (!defaultValue && !isNullCell && !isBinaryCol) {
+                        quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Edit, "在筛选栏编辑当前值", this,
+                            [this, col, cellVal] { linkColumnToFilterBar(col, cellVal); });
+                    }
+                    quickFilterMenu->addSeparator();
+                }
                 if (!defaultValue && !isNullCell && !isBinaryCol) {
                     quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Filter, "等于当前值", this,
                         [this, col, cellVal] { applyQuickCellFilter(col, Filter::Equal, cellVal); });
@@ -1303,6 +1370,19 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                     [this, col] { applyQuickCellFilter(col, Filter::IsNull, {}); });
                 quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Filter, "非 NULL", this,
                     [this, col] { applyQuickCellFilter(col, Filter::IsNotNull, {}); });
+                quickFilterMenu->addSeparator();
+            }
+            if (!quesail::isCqlFamily(driver_)) {
+                auto* defaultOpMenu = quickFilterMenu->addMenu(QStringLiteral("默认筛选条件"));
+                const auto currentDefault = defaultFilterOperator();
+                for (const auto& [label, op] : filterOperations()) {
+                    auto* act = defaultOpMenu->addAction(label, this, [this, op] {
+                        setDefaultFilterOperator(op);
+                        rebuildFilterOperatorItems();
+                    });
+                    act->setCheckable(true);
+                    act->setChecked(op == currentDefault);
+                }
                 quickFilterMenu->addSeparator();
             }
             auto* clearAct = quesail::ui::addIconAction(*quickFilterMenu, quesail::ui::QuickActionIcon::Undo, "清除筛选",
@@ -1941,6 +2021,69 @@ bool DataPane::hasActiveFilter() const {
     return page.request.filter != Filter::None ||
            !page.request.filters.isEmpty() ||
            !page.request.filterExpression.isEmpty();
+}
+
+quesail::DataFilter DataPane::defaultFilterOperator() {
+    return defaultFilterOpSetting();
+}
+
+void DataPane::setDefaultFilterOperator(quesail::DataFilter op) {
+    saveDefaultFilterOpSetting(op);
+}
+
+QVector<QPair<QString, quesail::DataFilter>> DataPane::orderedFilterOperations() {
+    return orderedFilterOpsList();
+}
+
+void DataPane::rebuildFilterOperatorItems() {
+    const auto previous = filterOp->count() > 0 ? filterOp->currentData() : QVariant(int(Filter::None));
+    const QSignalBlocker block(filterOp);
+    filterOp->clear();
+    filterOp->addItem(QStringLiteral("不筛选"), int(Filter::None));
+    QString defaultLabel;
+    const auto preferred = defaultFilterOperator();
+    for (const auto& [label, op] : orderedFilterOperations()) {
+        filterOp->addItem(label, int(op));
+        if (op == preferred)
+            defaultLabel = label;
+    }
+    const int idx = filterOp->findData(previous);
+    filterOp->setCurrentIndex(idx >= 0 ? idx : 0);
+    filterOp->setToolTip(defaultLabel.isEmpty()
+        ? QStringLiteral("右键可设置默认筛选条件")
+        : QStringLiteral("当前默认筛选条件：%1（右键可修改）").arg(defaultLabel));
+}
+
+void DataPane::linkColumnToFilterBar(int column, const QVariant &initialValue) {
+    if (!loaded || busy_ || column < 0 || column >= model->schema.columns.size() || quesail::isCqlFamily(driver_))
+        return;
+    page.request.filters.clear();
+    page.request.filterExpression.clear();
+    page.request.matchAny = false;
+    pending.filters.clear();
+    pending.filterExpression.clear();
+    pending.matchAny = false;
+
+    const auto preferred = defaultFilterOperator();
+    {
+        const QSignalBlocker colBlock(filterColumn), opBlock(filterOp);
+        if (const int colIdx = filterColumn->findData(column); colIdx >= 0)
+            filterColumn->setCurrentIndex(colIdx);
+        if (const int opIdx = filterOp->findData(int(preferred)); opIdx >= 0)
+            filterOp->setCurrentIndex(opIdx);
+    }
+    if (initialValue.isValid() && !nullValue(initialValue) && filterNeedsValue(preferred))
+        filterValue->setText(initialValue.toString());
+    else if (!initialValue.isValid() || nullValue(initialValue) || !filterNeedsValue(preferred))
+        filterValue->clear();
+
+    updateActions();
+    if (filterValue->isEnabled()) {
+        filterValue->setFocus();
+        filterValue->selectAll();
+    } else {
+        filterOp->setFocus();
+    }
 }
 void DataPane::applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value) {
     auto resetPaginationAndFilter = [this](quesail::DataPageRequest &req) {

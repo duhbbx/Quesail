@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFileDialog>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -15,11 +16,13 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QSaveFile>
 #include <QSortFilterProxyModel>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTextBrowser>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -208,6 +211,12 @@ QString singleLineCellPreview(const QVariant &value, const CellInspection &inspe
     return text;
 }
 
+class OfflineHtmlBrowser final : public QTextBrowser {
+public:
+    using QTextBrowser::QTextBrowser;
+    QVariant loadResource(int, const QUrl &) override { return {}; }
+};
+
 } // namespace
 
 CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
@@ -319,11 +328,14 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     metaLabel_->setObjectName(QStringLiteral("muted"));
     metaLabel_->setTextFormat(Qt::PlainText);
     copyFormattedButton_ = new Button(QStringLiteral("复制格式化内容"), QStringLiteral("copyFormattedCell"), inspectTab);
+    exportFileButton_ = new Button(QStringLiteral("导出文件"), QStringLiteral("cellInspectorExportFile"), inspectTab);
+    exportFileButton_->setEnabled(false);
 
     inspectMetaRow->addWidget(kindBadge_);
     inspectMetaRow->addWidget(fieldTitleLabel_);
     inspectMetaRow->addWidget(metaLabel_, 1);
     inspectMetaRow->addWidget(copyFormattedButton_);
+    inspectMetaRow->addWidget(exportFileButton_);
     inspectLayout->addLayout(inspectMetaRow);
 
     imagePreviewLabel_ = new QLabel(inspectTab);
@@ -387,6 +399,15 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     jsonTabIndex_ = tabs_->addTab(jsonTab, QStringLiteral("JSON 结构树"));
     tabs_->setTabEnabled(jsonTabIndex_, false);
 
+    // Tab 4: 离线 HTML 预览
+    htmlPreview_ = new OfflineHtmlBrowser(tabs_);
+    htmlPreview_->setObjectName(QStringLiteral("cellInspectorHtmlPreview"));
+    htmlPreview_->setReadOnly(true);
+    htmlPreview_->setOpenLinks(false);
+    htmlPreview_->setOpenExternalLinks(false);
+    htmlTabIndex_ = tabs_->addTab(htmlPreview_, QStringLiteral("HTML 预览"));
+    tabs_->setTabVisible(htmlTabIndex_, false);
+
     // Connections
     connect(filterInput_, &QLineEdit::textChanged, this, [this](const QString &text) {
         filterModel_->setFilterFixedString(text);
@@ -423,6 +444,7 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     connect(copyValueButton_, &QToolButton::clicked, this, [this] { copySelectedFieldValue(); });
     connect(copyRowJsonButton_, &QToolButton::clicked, this, [this] { copyRowAsJson(); });
     connect(copyFormattedButton_, &QToolButton::clicked, this, [this] { copyFormattedInspection(); });
+    connect(exportFileButton_, &QToolButton::clicked, this, [this] { exportCurrentValueToFile(); });
 
     connect(expandJsonButton_, &QToolButton::clicked, this, [this] { jsonTree_->expandAll(); });
     connect(collapseJsonButton_, &QToolButton::clicked, this, [this] { jsonTree_->collapseAll(); });
@@ -524,6 +546,9 @@ void CellInspectorDrawer::clear() {
     columnTypeHint_.clear();
     columnComments_.clear();
     currentFormattedText_.clear();
+    currentRawValue_.clear();
+    currentColumnName_.clear();
+    hasHtmlPreview_ = false;
 
     transposeModel_->removeRows(0, transposeModel_->rowCount());
     filterInput_->clear();
@@ -535,11 +560,16 @@ void CellInspectorDrawer::clear() {
     imagePreviewLabel_->clear();
     imagePreviewLabel_->hide();
     previewEdit_->clear();
+    if (htmlPreview_)
+        htmlPreview_->clear();
+    if (htmlTabIndex_ >= 0)
+        tabs_->setTabVisible(htmlTabIndex_, false);
 
     copyFieldButton_->setEnabled(false);
     copyValueButton_->setEnabled(false);
     copyRowJsonButton_->setEnabled(false);
     copyFormattedButton_->setEnabled(false);
+    exportFileButton_->setEnabled(false);
 
     updateJsonTree(QVariant());
     if (jsonTabIndex_ >= 0 && tabs_->currentIndex() == jsonTabIndex_)
@@ -595,12 +625,122 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
     }
 
     currentFormattedText_ = info.formattedText;
+    currentRawValue_ = val;
+    currentColumnName_ = colName;
     previewEdit_->setLineWrapMode(
         info.kind == CellContentKind::Plain ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     previewEdit_->setPlainText(info.formattedText);
     copyFormattedButton_->setEnabled(!info.formattedText.isEmpty());
+    exportFileButton_->setEnabled(val.isValid() && !val.isNull());
+
+    if (const auto html = extractHtmlPreview(val)) {
+        hasHtmlPreview_ = true;
+        if (htmlPreview_)
+            htmlPreview_->setHtml(*html);
+        if (htmlTabIndex_ >= 0)
+            tabs_->setTabVisible(htmlTabIndex_, true);
+    } else {
+        hasHtmlPreview_ = false;
+        if (htmlPreview_)
+            htmlPreview_->clear();
+        if (htmlTabIndex_ >= 0)
+            tabs_->setTabVisible(htmlTabIndex_, false);
+    }
 
     updateJsonTree(val);
+}
+
+std::optional<QString> CellInspectorDrawer::extractHtmlPreview(const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return std::nullopt;
+    constexpr int kMaxHtmlBytes = 512 * 1024;
+    QString text;
+    if (value.userType() == QMetaType::QByteArray) {
+        const QByteArray bytes = value.toByteArray();
+        if (bytes.isEmpty() || bytes.size() > kMaxHtmlBytes || bytes.contains('\0'))
+            return std::nullopt;
+        text = QString::fromUtf8(bytes);
+    } else {
+        text = value.toString();
+        if (text.size() > kMaxHtmlBytes)
+            return std::nullopt;
+    }
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return std::nullopt;
+    const QString lower = trimmed.left(2048).toLower();
+    static const QStringList kHtmlPrefixes{
+        QStringLiteral("<!doctype html"),
+        QStringLiteral("<html"),
+        QStringLiteral("<head"),
+        QStringLiteral("<body"),
+        QStringLiteral("<div"),
+        QStringLiteral("<table"),
+        QStringLiteral("<p>"),
+        QStringLiteral("<p "),
+        QStringLiteral("<h1"),
+        QStringLiteral("<h2"),
+        QStringLiteral("<h3"),
+        QStringLiteral("<ul"),
+        QStringLiteral("<ol"),
+        QStringLiteral("<section"),
+        QStringLiteral("<article"),
+        QStringLiteral("<span"),
+        QStringLiteral("<style"),
+    };
+    for (const auto &prefix : kHtmlPrefixes) {
+        if (lower.startsWith(prefix))
+            return text;
+    }
+    if ((lower.contains(QStringLiteral("<html")) || lower.contains(QStringLiteral("<body")) ||
+         lower.contains(QStringLiteral("<div"))) &&
+        trimmed.contains(QStringLiteral("</"), Qt::CaseInsensitive)) {
+        return text;
+    }
+    return std::nullopt;
+}
+
+bool CellInspectorDrawer::hasHtmlPreview() const {
+    return hasHtmlPreview_;
+}
+
+bool CellInspectorDrawer::exportCurrentValueToFile(const QString &path) {
+    if (!currentRawValue_.isValid() || currentRawValue_.isNull())
+        return false;
+    QString ext = QStringLiteral("txt");
+    QString filter = QStringLiteral("文本文件 (*.txt);;所有文件 (*)");
+    if (hasHtmlPreview_) {
+        ext = QStringLiteral("html");
+        filter = QStringLiteral("HTML 文件 (*.html *.htm);;所有文件 (*)");
+    } else if (hasJsonTree_) {
+        ext = QStringLiteral("json");
+        filter = QStringLiteral("JSON 文件 (*.json);;所有文件 (*)");
+    } else if (currentRawValue_.userType() == QMetaType::QByteArray) {
+        ext = QStringLiteral("bin");
+        filter = QStringLiteral("二进制文件 (*.bin);;所有文件 (*)");
+    }
+    QString baseName = currentColumnName_.trimmed().isEmpty() ? QStringLiteral("cell_value") : currentColumnName_.trimmed();
+    for (QChar &ch : baseName) {
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':') ||
+            ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"') ||
+            ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|') || ch.isSpace()) {
+            ch = QLatin1Char('_');
+        }
+    }
+    QString target = path;
+    if (target.isEmpty()) {
+        target = QFileDialog::getSaveFileName(this, QStringLiteral("导出单元格内容"),
+                                              baseName + QLatin1Char('.') + ext, filter);
+    }
+    if (target.isEmpty())
+        return false;
+    const QByteArray payload = currentRawValue_.userType() == QMetaType::QByteArray
+        ? currentRawValue_.toByteArray()
+        : currentRawValue_.toString().toUtf8();
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size() || !file.commit())
+        return false;
+    return true;
 }
 
 void CellInspectorDrawer::applyKindBadgeStyle(CellContentKind kind, const QString &labelText) {

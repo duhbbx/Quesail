@@ -8,6 +8,7 @@
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
 #include <QApplication>
+#include <QButtonGroup>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDir>
@@ -207,7 +208,11 @@ void setSqlPreviewFormattingPath(QWidget &window, const QString &settingsPath) {
 
 void SqlReadOnlyView::setFormatStyle(const sc::FormatStyle &style) {
   formatStyle_ = style;
+  formattedSql_.clear();
+  hasFormattedSql_ = false;
   ++formatContext_;
+  if (displayMode_ == DdlDisplayMode::Formatted && !sourceSql_.isEmpty() && canFormat())
+    formatSql();
 }
 
 void SqlReadOnlyView::setFormattingEnabled(bool enabled) {
@@ -219,7 +224,40 @@ void SqlReadOnlyView::setFormattingEnabled(bool enabled) {
 }
 
 bool SqlReadOnlyView::canFormat() const {
-  return formattingEnabled_ && !formatting_ && !document()->isEmpty();
+  return formattingEnabled_ && !formatting_ && (!sourceSql_.isEmpty() || !document()->isEmpty());
+}
+
+SqlReadOnlyView::DdlDisplayMode SqlReadOnlyView::defaultDisplayMode() {
+  const QString raw = QSettings().value(QStringLiteral("sqlPreview/defaultDisplayMode"), QStringLiteral("raw")).toString();
+  return raw == QLatin1String("formatted") ? DdlDisplayMode::Formatted : DdlDisplayMode::Raw;
+}
+
+void SqlReadOnlyView::setDefaultDisplayMode(DdlDisplayMode mode) {
+  QSettings().setValue(QStringLiteral("sqlPreview/defaultDisplayMode"),
+                       mode == DdlDisplayMode::Formatted ? QStringLiteral("formatted") : QStringLiteral("raw"));
+}
+
+void SqlReadOnlyView::setDisplayMode(DdlDisplayMode mode) {
+  const bool changed = (displayMode_ != mode);
+  displayMode_ = mode;
+  if (mode == DdlDisplayMode::Raw) {
+    ++formatContext_;
+    formatting_ = false;
+    emit formatAvailabilityChanged();
+    if (toPlainText() != sourceSql_)
+      setPlainText(sourceSql_);
+    emit formatStatusChanged({});
+  } else {
+    if (hasFormattedSql_) {
+      if (toPlainText() != formattedSql_)
+        setPlainText(formattedSql_);
+      emit formatStatusChanged({});
+    } else if (canFormat()) {
+      formatSql();
+    }
+  }
+  if (changed)
+    emit displayModeChanged(displayMode_);
 }
 
 QWidget *SqlReadOnlyView::withActions(bool showCopy) {
@@ -230,10 +268,28 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   layout->setSpacing(0);
   auto *toolbar = new QHBoxLayout;
   quesail::ui::compactToolbarRow(toolbar);
-  auto *format = new quesail::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
-  format->setToolTip("按当前方言和格式设置重新排版预览");
+
+  auto *modeGroup = new QButtonGroup(panel);
+  modeGroup->setExclusive(true);
+
+  auto *rawBtn = new quesail::ui::Button("原始", "sqlPreviewRawMode");
+  rawBtn->setCheckable(true);
+  rawBtn->setToolTip("显示未格式化的原始 SQL");
+  modeGroup->addButton(rawBtn);
+  toolbar->addWidget(rawBtn);
+  connect(rawBtn, &QToolButton::clicked, this, [this] { setDisplayMode(DdlDisplayMode::Raw); });
+
+  auto *format = new quesail::ui::Button("格式化", "formatSqlPreview", Icon::Format);
+  format->setCheckable(true);
+  format->setToolTip("按当前方言和格式设置格式化显示 SQL");
+  modeGroup->addButton(format);
   toolbar->addWidget(format);
-  connect(format, &QToolButton::clicked, this, &SqlReadOnlyView::formatSql);
+  connect(format, &QToolButton::clicked, this, [this] { setDisplayMode(DdlDisplayMode::Formatted); });
+
+  auto *setDefaultBtn = new quesail::ui::Button("设为默认", "sqlPreviewSetDefaultMode");
+  setDefaultBtn->setToolTip("将当前 DDL 显示方式设为新标签页的默认值");
+  toolbar->addWidget(setDefaultBtn);
+
   if (showCopy) {
     auto *copy = new quesail::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
     toolbar->addWidget(copy);
@@ -249,7 +305,25 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   toolbar->addWidget(status, 1);
   connect(this, &SqlReadOnlyView::formatStatusChanged, status, &QLabel::setText);
   connect(this, &QPlainTextEdit::textChanged, status, &QLabel::clear);
-  const auto updateFormat = [this, format] { format->setEnabled(canFormat()); };
+  connect(setDefaultBtn, &QToolButton::clicked, this, [this, status] {
+    setDefaultDisplayMode(displayMode_);
+    autoFormatOnSource_ = (displayMode_ == DdlDisplayMode::Formatted);
+    status->setText(QStringLiteral("已将%1设为默认 DDL 显示方式")
+        .arg(displayMode_ == DdlDisplayMode::Formatted ? QStringLiteral("格式化") : QStringLiteral("原始")));
+  });
+  const auto syncModeButtons = [this, rawBtn, format] {
+    const QSignalBlocker b1(rawBtn), b2(format);
+    rawBtn->setChecked(displayMode_ == DdlDisplayMode::Raw);
+    format->setChecked(displayMode_ == DdlDisplayMode::Formatted);
+  };
+  syncModeButtons();
+  connect(this, &SqlReadOnlyView::displayModeChanged, rawBtn, [syncModeButtons](DdlDisplayMode) {
+    syncModeButtons();
+  });
+  const auto updateFormat = [this, rawBtn, format] {
+    rawBtn->setEnabled(!formatting_ && (!document()->isEmpty() || !sourceSql_.isEmpty()));
+    format->setEnabled(canFormat());
+  };
   connect(this, &SqlReadOnlyView::formatAvailabilityChanged, format, updateFormat);
   connect(this, &QPlainTextEdit::textChanged, format, updateFormat);
   updateFormat();
@@ -278,7 +352,9 @@ void SqlReadOnlyView::contextMenuEvent(QContextMenuEvent *event) {
 void SqlReadOnlyView::formatSql() {
   if (!canFormat())
     return;
-  const auto input = toPlainText();
+  const auto input = sourceSql_.isEmpty() ? toPlainText() : sourceSql_;
+  if (input.isEmpty())
+    return;
   if (input.toUtf8().size() > 1024 * 1024) {
     emit formatStatusChanged("预览格式化上限为 1 MiB");
     return;
@@ -288,7 +364,6 @@ void SqlReadOnlyView::formatSql() {
     return;
   }
   registerResult();
-  const auto revision = document()->revision();
   const auto context = formatContext_;
   auto *task = new FormatTask;
   task->dialect = dialect_;
@@ -307,11 +382,11 @@ void SqlReadOnlyView::formatSql() {
   formatting_ = true;
   emit formatAvailabilityChanged();
   emit formatStatusChanged("正在格式化…");
-  connect(task, &FormatTask::completed, this, [this, revision, context, death](const sc::FormatResult &result) {
+  connect(task, &FormatTask::completed, this, [this, context, death](const sc::FormatResult &result) {
     disconnect(death);
     formatting_ = false;
     emit formatAvailabilityChanged();
-    if (document()->revision() != revision || formatContext_ != context) {
+    if (formatContext_ != context) {
       emit formatStatusChanged({});
       return;
     }
@@ -320,9 +395,15 @@ void SqlReadOnlyView::formatSql() {
       return;
     }
     const auto output = QString::fromStdString(result.sql);
+    formattedSql_ = output;
+    hasFormattedSql_ = true;
+    const bool modeChanged = (displayMode_ != DdlDisplayMode::Formatted);
+    displayMode_ = DdlDisplayMode::Formatted;
     if (output != toPlainText())
       setPlainText(output);
     emit formatStatusChanged({});
+    if (modeChanged)
+      emit displayModeChanged(displayMode_);
   }, Qt::QueuedConnection);
   pool().start(task);
 }

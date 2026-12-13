@@ -35,6 +35,7 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QItemSelectionModel>
 #include <algorithm>
 namespace {
@@ -200,13 +201,22 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
         return quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Key, false);
     if(role==Qt::ToolTipRole){
         if(!c.protectedReason.isEmpty())return c.protectedReason;
+        if(i.column()==0 && !c.comment.trimmed().isEmpty())
+            return c.name + QStringLiteral(" — ") + c.comment.trimmed();
         if(i.column()==3)return c.primaryKey>0 ? QString("主键字段，顺序 %1。右键可调整顺序。").arg(c.primaryKey)
                                                 : QString("将此字段追加到主键");
         return {};
     }
     if(role==Qt::CheckStateRole){if(i.column()==2)return c.nullable?Qt::Unchecked:Qt::Checked;if(i.column()==3)return c.primaryKey?Qt::Checked:Qt::Unchecked;if(i.column()==7)return c.autoIncrement?Qt::Checked:Qt::Unchecked;}
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};
-    switch(i.column()){case 0:return c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return driver_==quesail::DatabaseKind::IoTDb || c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
+    switch(i.column()){case 0:return (role==Qt::DisplayRole && inlineComments_ && !c.comment.trimmed().isEmpty()) ? (c.name + QStringLiteral(" — ") + c.comment.trimmed()) : c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return driver_==quesail::DatabaseKind::IoTDb || c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
+}
+void TableColumnModel::setInlineComments(bool enabled) {
+    if (inlineComments_ == enabled)
+        return;
+    inlineComments_ = enabled;
+    if (!columns.isEmpty())
+        emit dataChanged(index(0, 0), index(columns.size() - 1, 0), {Qt::DisplayRole, Qt::ToolTipRole});
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) && s==5)return "字段类别";if(driver_==quesail::DatabaseKind::CnosDb && s==9)return "编码";if(driver_==quesail::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==quesail::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==quesail::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==quesail::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
@@ -770,8 +780,19 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     auto* fieldFilterCount = new QLabel(fieldFilterBar);
     fieldFilterCount->setObjectName("tableFieldFilterCount");
     fieldFilterCount->setStyleSheet("color:#5b738b;");
+    inlineColumnComments_ = new quesail::ui::Button(QStringLiteral("列名+注释同行"), QStringLiteral("tableInlineColumnComments"), Icon::Columns, fieldFilterBar);
+    inlineColumnComments_->setCheckable(true);
+    inlineColumnComments_->setToolTip(QStringLiteral("在字段名称列同时显示列名与注释"));
+    const bool inlineCommentsSaved = QSettings().value(QStringLiteral("tablePane/inlineColumnComments"), false).toBool();
+    inlineColumnComments_->setChecked(inlineCommentsSaved);
+    model->setInlineComments(inlineCommentsSaved);
+    connect(inlineColumnComments_, &QToolButton::toggled, this, [this](bool checked) {
+        QSettings().setValue(QStringLiteral("tablePane/inlineColumnComments"), checked);
+        model->setInlineComments(checked);
+    });
     fieldFilterLayout->addWidget(fieldFilterInput, 1);
     fieldFilterLayout->addWidget(fieldFilterCount);
+    fieldFilterLayout->addWidget(inlineColumnComments_);
     fieldLayout->addWidget(fieldFilterBar);
     fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);

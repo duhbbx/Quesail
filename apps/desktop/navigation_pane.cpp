@@ -811,6 +811,14 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(2);
     searchRow->addWidget(search_, 1);
+    scopeCurrentDb_ = new quesail::ui::Button("仅当前库", "navSearchCurrentScope");
+    scopeCurrentDb_->setCheckable(true);
+    scopeCurrentDb_->setToolTip("仅搜索当前导航树选中连接或数据库下的对象");
+    exactMatch_ = new quesail::ui::Button("精确", "navSearchExactMatch");
+    exactMatch_->setCheckable(true);
+    exactMatch_->setToolTip("仅精确匹配对象名称（也可输入 =名称）");
+    searchRow->addWidget(scopeCurrentDb_);
+    searchRow->addWidget(exactMatch_);
     locate_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Locate, false));
     locate_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     locate_->setToolTip("在导航树中打开路径并定位所选对象");
@@ -820,6 +828,15 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     collapse->setToolTip("折叠全部导航节点");
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
+
+    connect(scopeCurrentDb_, &QToolButton::toggled, this, [this] {
+        if (!search_->text().trimmed().isEmpty())
+            scheduleCachedSearch();
+    });
+    connect(exactMatch_, &QToolButton::toggled, this, [this] {
+        if (!search_->text().trimmed().isEmpty())
+            scheduleCachedSearch();
+    });
 
     connect(collapse, &QToolButton::clicked, this, [this] {
         if (cachedResults_->isVisible())
@@ -2983,17 +3000,70 @@ void NavigationPane::scheduleCachedSearch() {
     cachedSearchDelay_.start();
 }
 
+bool NavigationPane::matchesSearchScope(const QString &profileId,
+                                        const quesail::CachedObjectName &match,
+                                        const SearchScope &scope) {
+    if (!scope.active())
+        return true;
+    if (profileId != scope.profileId)
+        return false;
+    if (!scope.database.isEmpty() && match.database.compare(scope.database, Qt::CaseInsensitive) != 0)
+        return false;
+    if (!scope.schema.isEmpty() && match.schema.compare(scope.schema, Qt::CaseInsensitive) != 0)
+        return false;
+    return true;
+}
+
+bool NavigationPane::matchesExactObjectName(const QString &candidateName, const QString &term) {
+    QString clean = term.trimmed();
+    if (clean.startsWith(QLatin1Char('=')))
+        clean = clean.mid(1).trimmed();
+    return !clean.isEmpty() && candidateName.compare(clean, Qt::CaseInsensitive) == 0;
+}
+
+NavigationPane::SearchScope NavigationPane::currentSearchScope() const {
+    SearchScope scope;
+    for (auto *item = tree_ ? tree_->currentItem() : nullptr; item; item = item->parent()) {
+        const QString id = item->data(0, ProfileRole).toString();
+        const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (scope.schema.isEmpty()) {
+            if (!node.schema.isEmpty())
+                scope.schema = node.schema;
+            else if (node.kind == QLatin1String("schema") && !node.name.isEmpty())
+                scope.schema = node.name;
+        }
+        if (scope.database.isEmpty()) {
+            if (!node.database.isEmpty())
+                scope.database = node.database;
+            else if (node.kind == QLatin1String("database") && !node.name.isEmpty())
+                scope.database = node.name;
+        }
+        if (!id.isEmpty()) {
+            scope.profileId = id;
+            break;
+        }
+    }
+    return scope;
+}
+
 void NavigationPane::searchCachedObjects() {
-    const auto term = search_->text().trimmed();
+    const auto rawTerm = search_->text().trimmed();
+    const bool exactMode = (exactMatch_ && exactMatch_->isChecked()) || rawTerm.startsWith(QLatin1Char('='));
+    const auto term = rawTerm.startsWith(QLatin1Char('=')) ? rawTerm.mid(1).trimmed() : rawTerm;
     if (cachedSearchRunning_ || term.isEmpty() || term.size() > 512)
         return;
+    const SearchScope scope = (scopeCurrentDb_ && scopeCurrentDb_->isChecked())
+        ? currentSearchScope() : SearchScope{};
     struct Connection {
         QString id, identity;
         quesail::DatabaseKind driver;
     };
     QVector<Connection> connections;
-    for (const auto &profile : profiles_)
+    for (const auto &profile : profiles_) {
+        if (scope.active() && profile.id != scope.profileId)
+            continue;
         connections.push_back({profile.id, quesail::metadataIdentity(profile), profile.driver});
+    }
 
     constexpr int displayLimit = 200;
     struct ScoredCachedMatch {
@@ -3004,7 +3074,7 @@ void NavigationPane::searchCachedObjects() {
     using Matches = QVector<QPair<QString, QVector<ScoredCachedMatch>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
-    runDatabaseJob(this, [path = metadataPath_, term, settings = objectNavigation_,
+    runDatabaseJob(this, [path = metadataPath_, term, exactMode, scope, settings = objectNavigation_,
                           connections = std::move(connections)] {
         quesail::MetadataStore store(path);
         const int lastDot = term.lastIndexOf(QLatin1Char('.'));
@@ -3114,7 +3184,7 @@ void NavigationPane::searchCachedObjects() {
             QSet<QString> seen;
 
             auto consider = [&](quesail::CachedObjectName match, bool fromStore) {
-                if (!isVisible(connection, match))
+                if (!isVisible(connection, match) || !matchesSearchScope(connection.id, match, scope))
                     return;
                 const QString key = dedupKey(match);
                 if (seen.contains(key))
@@ -3123,6 +3193,15 @@ void NavigationPane::searchCachedObjects() {
 
                 if (qualified && afterDot.isEmpty()) {
                     ranked.push_back({ci, std::move(match), 1, {}});
+                    return;
+                }
+                if (exactMode) {
+                    if (!matchesExactObjectName(match.name, matchTerm))
+                        return;
+                    if (qualified && !fromStore && !matchesQualifier(match))
+                        return;
+                    const int len = int(match.name.size());
+                    ranked.push_back({ci, std::move(match), 1000, len > 0 ? QVector<QPoint>{QPoint(0, len)} : QVector<QPoint>{}});
                     return;
                 }
                 auto fuzzy = quesail::fuzzyMatchObjectName(matchTerm, match.name);
@@ -3146,7 +3225,7 @@ void NavigationPane::searchCachedObjects() {
                         return;
                     bindText(query.stmt, 1, connection.id);
                     bindText(query.stmt, 2, connection.identity);
-                    bindText(query.stmt, 3, likePattern);
+                    bindText(query.stmt, 3, exactMode ? matchTerm : likePattern);
                     while (sqlite3_step(query.stmt) == SQLITE_ROW) {
                         quesail::CachedObjectName item{
                             readText(query.stmt, 0), readText(query.stmt, 1),
@@ -3157,25 +3236,48 @@ void NavigationPane::searchCachedObjects() {
                         consider(std::move(item), false);
                     }
                 };
-                runQuery(
-                    "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
-                    " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
-                    " o.kind, o.name,"
-                    " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
-                    " '',"
-                    " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
-                    " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
-                    " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
-                    " AND o.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
-                if (settings.showColumns) {
+                if (exactMode) {
                     runQuery(
-                        "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
-                        " FROM scopes s"
-                        " JOIN objects o ON o.scope=s.cache_key"
-                        " JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key"
+                        "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
+                        " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
+                        " o.kind, o.name,"
+                        " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
+                        " '',"
+                        " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
+                        " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
                         " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
-                        " AND o.kind IN ('table','view','materializedView')"
-                        " AND m.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                        " AND LOWER(o.name) = LOWER(?3) LIMIT 4000");
+                    if (settings.showColumns) {
+                        runQuery(
+                            "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
+                            " FROM scopes s"
+                            " JOIN objects o ON o.scope=s.cache_key"
+                            " JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key"
+                            " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                            " AND o.kind IN ('table','view','materializedView')"
+                            " AND LOWER(m.name) = LOWER(?3) LIMIT 4000");
+                    }
+                } else {
+                    runQuery(
+                        "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
+                        " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
+                        " o.kind, o.name,"
+                        " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
+                        " '',"
+                        " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
+                        " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
+                        " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                        " AND o.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                    if (settings.showColumns) {
+                        runQuery(
+                            "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
+                            " FROM scopes s"
+                            " JOIN objects o ON o.scope=s.cache_key"
+                            " JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key"
+                            " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                            " AND o.kind IN ('table','view','materializedView')"
+                            " AND m.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                    }
                 }
             }
         }

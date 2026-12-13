@@ -52,6 +52,38 @@ rsync -a --delete \
   --exclude 'docs/release-*.md' \
   "$ROOT_DIR/" "$OUT_DIR/"
 
+# Clean any excluded files that may already exist in a pre-populated mirror clone
+# without using --delete-excluded (which could risk .git/).
+rm -rf \
+  "$OUT_DIR/pro" \
+  "$OUT_DIR/local-vms.md" \
+  "$OUT_DIR/local-pro-architecture.md" \
+  "$OUT_DIR/AGENTS.md" \
+  "$OUT_DIR/ROADMAP.md" \
+  "$OUT_DIR/.github/workflows/release-pro-sdk.yml" \
+  "$OUT_DIR/scripts/sync-public-mirror.sh" \
+  "$OUT_DIR/scripts/inventory-calcite.py" \
+  "$OUT_DIR/scripts/sql-grammar" \
+  "$OUT_DIR/scripts/probe-sql-native.py" \
+  "$OUT_DIR/scripts/audit-sqlite-operator-roundtrip.py" \
+  "$OUT_DIR/docs/enterprise-capabilities-and-commercial-positioning.md" \
+  "$OUT_DIR/docs/open-core-architecture.md" \
+  "$OUT_DIR/docs/feature-roadmap.md" \
+  "$OUT_DIR/docs/local-audits" \
+  "$OUT_DIR/docs/design" \
+  "$OUT_DIR/docs/driver-candidate-audit.md" \
+  "$OUT_DIR/docs/native-driver-validation.md" \
+  "$OUT_DIR/docs/product-roadmap.md" \
+  "$OUT_DIR/docs/workbench-roadmap.md" \
+  "$OUT_DIR/docs/ssh-roadmap.md" \
+  "$OUT_DIR/docs/redis-roadmap.md" \
+  "$OUT_DIR/docs/sql-dialect-progress.md" \
+  "$OUT_DIR/docs/table-design-progress.md" \
+  "$OUT_DIR/docs/database-object-support-matrix.md" \
+  "$OUT_DIR/docs/relational-system-namespaces.md" \
+  "$OUT_DIR/docs/profiling-and-memory-diagnostics.md"
+rm -f "$OUT_DIR"/docs/release-*.md
+
 for forbidden in \
   pro \
   local-vms.md \

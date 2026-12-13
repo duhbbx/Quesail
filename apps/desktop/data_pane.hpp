@@ -128,6 +128,10 @@ public:
     void setDefaultPkSortDescending(bool descending);
     void setShowColumnComments(bool show);
     bool hasActiveFilter() const;
+    static quesail::DataFilter defaultFilterOperator();
+    static void setDefaultFilterOperator(quesail::DataFilter op);
+    static QVector<QPair<QString, quesail::DataFilter>> orderedFilterOperations();
+    void linkColumnToFilterBar(int column, const QVariant &initialValue = {});
     void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
@@ -203,4 +207,5 @@ private:
     void queue(const quesail::DataPageRequest&,QVector<quesail::DataPageRequest>);
     void applyQuickCellFilter(int column, quesail::DataFilter op, const QVariant &value);
     void clearQuickFilter();
+    void rebuildFilterOperatorItems();
 };

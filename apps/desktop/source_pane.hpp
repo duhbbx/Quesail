@@ -40,6 +40,8 @@ public:
     bool dirty()const;
     bool sqlToolsAvailable()const;
     static QString suggestedLocalSqlFilename(const quesail::CatalogNode &node);
+    static QVector<QPair<int, QColor>> computeModifiedLineHighlights(
+        const QString &baselineSql, const QString &currentSql, bool dark);
     QString exportableSourceSql() const;
     bool saveSourceToLocalFile(const QString &path = {});
     QString tabTitle() const;
@@ -90,6 +92,7 @@ private:
     bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
     void refreshRoutineOutline();
+    void refreshModifiedLineHighlights();
     void jumpToRoutineOutline(int index);
     void toggleTrigger(bool enable);
 };

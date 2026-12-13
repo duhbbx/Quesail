@@ -22,10 +22,13 @@ class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
     quesail::DatabaseKind driver_;
+    bool inlineComments_ = false;
 public:
     QVector<quesail::TableColumn> columns;
     explicit TableColumnModel(quesail::DatabaseKind driver,QObject* parent=nullptr)
         :QAbstractTableModel(parent),driver_(driver){}
+    bool inlineComments() const { return inlineComments_; }
+    void setInlineComments(bool enabled);
     int rowCount(const QModelIndex& parent={})const override {return parent.isValid()?0:columns.size();}
     int columnCount(const QModelIndex& parent={})const override {return parent.isValid()?0:13;}
     QVariant data(const QModelIndex&,int role)const override;
@@ -121,7 +124,7 @@ private:
     int pendingOperation = 0;
     void updateSql();
     QWidget* fieldPage_;
-    QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr;
+    QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr, *inlineColumnComments_ = nullptr;
     void addItem(bool insertAtCurrent=false);
     void removeItem();
     void updateTools();

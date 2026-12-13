@@ -254,6 +254,21 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
         "TIMESTAMP", "TIMESTAMPTZ", "UNIQUEIDENTIFIER", "UUID",
         "SERIAL", "BIGSERIAL", "SMALLSERIAL"
     };
+    struct LexedTokenInfo {
+      quesail::sql::TokenKind kind;
+      int position = 0;
+      QString spelling;
+      std::string upper;
+      bool prevAt = false;
+      bool isKeyword = false;
+      bool isDataType = false;
+      bool isWordIdent = false;
+    };
+    std::vector<LexedTokenInfo> parsed;
+    parsed.reserve(tokens.tokens.size());
+    std::vector<int> sigIndices;
+    sigIndices.reserve(tokens.tokens.size());
+
     std::size_t previousEnd = 0;
     int position = start;
     bool prevAt = false;
@@ -264,38 +279,167 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                                     token.begin - previousEnd).size();
       const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
                                               token.end - token.begin);
-      QColor color;
+      LexedTokenInfo info;
+      info.kind = token.kind;
+      info.position = position;
+      info.spelling = spelling;
+      info.prevAt = prevAt;
       if (token.kind == quesail::sql::TokenKind::Symbol && spelling == QLatin1String("@")) {
-        color = QColor("#9b5823");
         prevAt = true;
-      } else if (token.kind == quesail::sql::TokenKind::Comment) {
-        color = QColor("#8997a3");
-        prevAt = false;
-      } else if (token.kind == quesail::sql::TokenKind::String) {
-        color = QColor("#247867");
-        prevAt = false;
-      } else if (token.kind == quesail::sql::TokenKind::Number) {
-        color = QColor("#a76932");
-        prevAt = false;
-      } else if (token.kind == quesail::sql::TokenKind::Word) {
-        const auto word = spelling.toUpper().toStdString();
-        if (prevAt) {
-          color = QColor("#9b5823");
-        } else if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
-                                         (word == "DIV" || word == "MOD" || word == "FOR" ||
-                                          word == "LOCK" || word == "NOWAIT" || word == "LOCKED"))) {
-          color = QColor("#315bb0");
-        } else if (dataTypes.count(word)) {
-          color = QColor("#0e7490");
+      } else {
+        if (token.kind == quesail::sql::TokenKind::Word) {
+          info.upper = spelling.toUpper().toStdString();
+          if (!info.prevAt) {
+            info.isKeyword = words.count(info.upper) ||
+                (dialect == quesail::sql::Dialect::MySQL &&
+                 (info.upper == "DIV" || info.upper == "MOD" || info.upper == "FOR" ||
+                  info.upper == "LOCK" || info.upper == "NOWAIT" || info.upper == "LOCKED"));
+            info.isDataType = !info.isKeyword && dataTypes.count(info.upper) > 0;
+            info.isWordIdent = !info.isKeyword && !info.isDataType;
+          }
+        } else if (token.kind == quesail::sql::TokenKind::Identifier) {
+          info.isWordIdent = true;
         }
         prevAt = false;
-      } else {
-        prevAt = false;
       }
-      if (color.isValid())
-        apply(position, spelling.size(), color);
+      if (token.kind != quesail::sql::TokenKind::Comment)
+        sigIndices.push_back(static_cast<int>(parsed.size()));
+      parsed.push_back(std::move(info));
       position += spelling.size();
       previousEnd = token.end;
+    }
+
+    static const std::unordered_set<std::string> tableIntroKeywords = {
+        "FROM", "JOIN", "INTO", "UPDATE", "TABLE", "VIEW", "TRUNCATE",
+        "DESC", "DESCRIBE", "CALL", "EXEC", "EXECUTE", "REFERENCES"
+    };
+    static const std::unordered_set<std::string> fromResetKeywords = {
+        "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION",
+        "INTERSECT", "EXCEPT", "SET", "VALUES", "RETURNING", "ON", "USING"
+    };
+    const auto isDot = [&](int sigPos) -> bool {
+      if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
+        return false;
+      const auto &t = parsed[sigIndices[sigPos]];
+      return t.kind == quesail::sql::TokenKind::Symbol && t.spelling == QLatin1String(".");
+    };
+    const auto isComma = [&](int sigPos) -> bool {
+      if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
+        return false;
+      const auto &t = parsed[sigIndices[sigPos]];
+      return t.kind == quesail::sql::TokenKind::Symbol && t.spelling == QLatin1String(",");
+    };
+    const auto isAnyIdent = [&](int sigPos) -> bool {
+      if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
+        return false;
+      const auto &t = parsed[sigIndices[sigPos]];
+      return (t.kind == quesail::sql::TokenKind::Word && !t.prevAt) ||
+             t.kind == quesail::sql::TokenKind::Identifier;
+    };
+    const auto chainStartBefore = [&](int sigPos, int &dots) -> int {
+      dots = 0;
+      int cur = sigPos;
+      while (cur >= 2 && isDot(cur - 1) && isAnyIdent(cur - 2)) {
+        ++dots;
+        cur -= 2;
+      }
+      return cur - 1;
+    };
+
+    const QColor schemaColor("#7c3aed");
+    const QColor aliasColor("#b45309");
+    std::vector<QColor> colors(parsed.size());
+    bool inFromClause = false;
+    for (int s = 0; s < static_cast<int>(sigIndices.size()); ++s) {
+      const int idx = sigIndices[s];
+      const auto &tok = parsed[idx];
+      if (isAnyIdent(s) && s + 2 < static_cast<int>(sigIndices.size()) && isDot(s + 1) &&
+          (isAnyIdent(s + 2) ||
+           (parsed[sigIndices[s + 2]].kind == quesail::sql::TokenKind::Symbol &&
+            parsed[sigIndices[s + 2]].spelling == QLatin1String("*")))) {
+        int backDots = 0;
+        const int beforeChain = chainStartBefore(s, backDots);
+        bool isTableChain = false;
+        if (beforeChain >= 0) {
+          const auto &prevTok = parsed[sigIndices[beforeChain]];
+          if (prevTok.isKeyword && tableIntroKeywords.count(prevTok.upper))
+            isTableChain = true;
+          else if (inFromClause && isComma(beforeChain))
+            isTableChain = true;
+        }
+        int forwardDots = 0;
+        int fwd = s;
+        while (fwd + 2 < static_cast<int>(sigIndices.size()) && isDot(fwd + 1) && isAnyIdent(fwd + 2)) {
+          ++forwardDots;
+          fwd += 2;
+        }
+        colors[idx] = (isTableChain || backDots + forwardDots >= 2) ? schemaColor : aliasColor;
+        continue;
+      }
+      if (tok.isKeyword) {
+        if (tok.upper == "FROM" || tok.upper == "JOIN")
+          inFromClause = true;
+        else if (fromResetKeywords.count(tok.upper))
+          inFromClause = false;
+        continue;
+      }
+      if (tok.kind == quesail::sql::TokenKind::Symbol &&
+          (tok.spelling == QLatin1String(";") || tok.spelling == QLatin1String(")"))) {
+        inFromClause = false;
+        continue;
+      }
+      if (!tok.isWordIdent)
+        continue;
+
+      if (inFromClause) {
+        int tableEndSig = -1;
+        if (s >= 2 && parsed[sigIndices[s - 1]].isKeyword &&
+            parsed[sigIndices[s - 1]].upper == "AS" &&
+            parsed[sigIndices[s - 2]].isWordIdent) {
+          tableEndSig = s - 2;
+        } else if (s >= 1 && parsed[sigIndices[s - 1]].isWordIdent &&
+                   (s < 2 || !isDot(s - 1))) {
+          // Wait: previous token cannot be followed by dot (since we only reach here if current isn't followed by dot)
+          // Verify previous token is the tail of a table chain after FROM / JOIN / ,.
+          tableEndSig = s - 1;
+        }
+        if (tableEndSig >= 0) {
+          int dummyDots = 0;
+          const int beforeTable = chainStartBefore(tableEndSig, dummyDots);
+          if (beforeTable >= 0) {
+            const auto &intro = parsed[sigIndices[beforeTable]];
+            if ((intro.isKeyword && (intro.upper == "FROM" || intro.upper == "JOIN")) ||
+                isComma(beforeTable)) {
+              colors[idx] = aliasColor;
+            }
+          }
+        }
+      }
+    }
+
+    for (std::size_t i = 0; i < parsed.size(); ++i) {
+      const auto &tok = parsed[i];
+      QColor color = colors[i];
+      if (!color.isValid()) {
+        if (tok.kind == quesail::sql::TokenKind::Symbol && tok.spelling == QLatin1String("@"))
+          color = QColor("#9b5823");
+        else if (tok.kind == quesail::sql::TokenKind::Comment)
+          color = QColor("#8997a3");
+        else if (tok.kind == quesail::sql::TokenKind::String)
+          color = QColor("#247867");
+        else if (tok.kind == quesail::sql::TokenKind::Number)
+          color = QColor("#a76932");
+        else if (tok.kind == quesail::sql::TokenKind::Word) {
+          if (tok.prevAt)
+            color = QColor("#9b5823");
+          else if (tok.isKeyword)
+            color = QColor("#315bb0");
+          else if (tok.isDataType)
+            color = QColor("#0e7490");
+        }
+      }
+      if (color.isValid())
+        apply(tok.position, tok.spelling.size(), color);
     }
     return std::any_of(tokens.diagnostics.begin(), tokens.diagnostics.end(),
                        [](const auto &diagnostic) {
@@ -530,7 +674,9 @@ QString logCopyTextAt(const QTextBlock &block) {
 }
 
 SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)
-    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())) {
+    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
+      displayMode_(defaultDisplayMode()),
+      autoFormatOnSource_(displayMode_ == DdlDisplayMode::Formatted) {
   setSqlTextStyle(this);
   setReadOnly(true);
 }
@@ -540,8 +686,14 @@ void SqlReadOnlyView::setDialect(quesail::sql::compiler::Dialect dialect) {
     return;
   extension_ = quesail::sql::compiler::SqlExtension::None;
   dialect_ = dialect;
+  formattedSql_.clear();
+  hasFormattedSql_ = false;
+  formatting_ = false;
   ++formatContext_;
   highlighter_->setDialect(dialect);
+  emit formatAvailabilityChanged();
+  if (autoFormatOnSource_ && !sourceSql_.isEmpty() && canFormat())
+    formatSql();
 }
 void SqlReadOnlyView::setDatabaseKind(quesail::DatabaseKind kind) {
   const auto extension = quesail::compilerExtensionFor(kind);
@@ -550,14 +702,32 @@ void SqlReadOnlyView::setDatabaseKind(quesail::DatabaseKind kind) {
   if (dialect_ == displayDialect(kind) && extension_ == extension) return;
   dialect_ = displayDialect(kind);
   extension_ = extension;
+  formattedSql_.clear();
+  hasFormattedSql_ = false;
+  formatting_ = false;
   highlighter_->setDialect(dialect_);
   ++formatContext_;
+  emit formatAvailabilityChanged();
+  if (autoFormatOnSource_ && !sourceSql_.isEmpty() && canFormat())
+    formatSql();
 }
 void SqlReadOnlyView::setSourceSql(const QString &sql) {
   if (sourceSql_ == sql)
     return;
   sourceSql_ = sql;
+  formattedSql_.clear();
+  hasFormattedSql_ = false;
+  formatting_ = false;
+  ++formatContext_;
+  const auto nextMode = autoFormatOnSource_ ? DdlDisplayMode::Formatted : DdlDisplayMode::Raw;
+  const bool modeChanged = (displayMode_ != nextMode);
+  displayMode_ = nextMode;
   setPlainText(sourceSql_);
+  emit formatAvailabilityChanged();
+  if (modeChanged)
+    emit displayModeChanged(displayMode_);
+  if (autoFormatOnSource_ && canFormat())
+    formatSql();
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
@@ -901,6 +1071,12 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     QPlainTextEdit::keyPressEvent(event);
     return;
   }
+  if (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier) {
+    if (renameSqlAliasAtCursor()) {
+      event->accept();
+      return;
+    }
+  }
   if (isManualCompletionShortcut(event)) {
     showCompletion();
     event->accept();
@@ -1167,6 +1343,18 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
         convertSelectionToInList(false);
       });
       inAuto->setObjectName("editorConvertToInListAuto");
+    }
+    const auto aliasProbe = quesail::renameSqlAliasInStatement(
+        toPlainText(), textCursor().position(), QStringLiteral("__quesail_alias_probe"),
+        displayDialect(highlightDialect_));
+    if (aliasProbe.valid) {
+      auto *renameAlias = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
+                                                     "重命名表别名", this, [this] {
+        renameSqlAliasAtCursor();
+      });
+      renameAlias->setObjectName("editorRenameSqlAlias");
+      renameAlias->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F6));
+      renameAlias->setShortcutVisibleInContextMenu(true);
     }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
