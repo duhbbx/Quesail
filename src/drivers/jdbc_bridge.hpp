@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/database.hpp"
+#include "quesail/memory_diagnostics.hpp"
 #include "quesail/sql.hpp"
 #include <QMap>
 

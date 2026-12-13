@@ -618,6 +618,9 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     connect(wrapValue_, &QCheckBox::toggled, this, [this](bool wrap) {
         formatted_->setLineWrapMode(wrap ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     });
+    ttlCountdownTimer_ = new QTimer(this);
+    ttlCountdownTimer_->setInterval(1000);
+    connect(ttlCountdownTimer_, &QTimer::timeout, this, &RedisBrowserPane::updateLiveTtlCountdown);
     for (auto *control : {detailActions_, valueTools_, memberTools_, scoreFilters_,
                           static_cast<QWidget *>(groupsButton_), static_cast<QWidget *>(nextValue_)})
         control->hide();
@@ -894,6 +897,9 @@ void RedisBrowserPane::finishPrefixPage(const quesail::QueryResult &result) {
 }
 
 void RedisBrowserPane::clearDetails() {
+    if (ttlCountdownTimer_) ttlCountdownTimer_->stop();
+    selectedInitialTtlMs_.reset();
+    selectedFactsPrefix_.clear();
     keyInfo_->setText("选中键后查看内容和 TTL");
     detailStatus_->clear();
     model_->setResult({});
@@ -1045,8 +1051,18 @@ void RedisBrowserPane::showDetails(quesail::QueryResult result) {
     QStringList facts{result.redisType.toUpper()};
     if (result.redisValueLength)
         facts << QString(result.redisType == "string" ? "%1 字节" : "%1 项").arg(*result.redisValueLength);
+    selectedFactsPrefix_ = facts.join("   ·   ") + QStringLiteral("   ·   ");
     facts << (result.redisTtlMs ? ttlLabel(*result.redisTtlMs) : QStringLiteral("TTL 不可用"));
     keyFacts_->setText(facts.join("   ·   "));
+    if (result.redisTtlMs && *result.redisTtlMs > 0) {
+        selectedInitialTtlMs_ = *result.redisTtlMs;
+        ttlLoadedElapsed_.start();
+        if (ttlCountdownTimer_ && !ttlCountdownTimer_->isActive())
+            ttlCountdownTimer_->start();
+    } else {
+        selectedInitialTtlMs_.reset();
+        if (ttlCountdownTimer_) ttlCountdownTimer_->stop();
+    }
     valueCursor_ = result.redisNextCursor;
     nextValue_->setVisible(!valueCursor_.isEmpty());
     detailActions_->show();
@@ -1509,7 +1525,22 @@ void RedisBrowserPane::restoreView(const QJsonObject &data) {
     treeMode_->setChecked(data["prefixTree"].toBool());
 }
 
+void RedisBrowserPane::updateLiveTtlCountdown() {
+    if (!isVisible() || !selected_ || !selectedInitialTtlMs_)
+        return;
+    const qint64 remaining = std::max<qint64>(0, *selectedInitialTtlMs_ - ttlLoadedElapsed_.elapsed());
+    const QString ttlText = remaining == 0 ? QStringLiteral("已过期") : ttlLabel(remaining);
+    keyFacts_->setText(selectedFactsPrefix_ + ttlText);
+    auto *item = tree_->currentItem();
+    if (item && item->data(0, keyRole).isValid() && item->data(0, keyRole).toByteArray() == *selected_)
+        item->setText(2, ttlText);
+    if (remaining == 0 && ttlCountdownTimer_)
+        ttlCountdownTimer_->stop();
+}
+
 void RedisBrowserPane::disconnect() {
+    if (ttlCountdownTimer_) ttlCountdownTimer_->stop();
+    selectedInitialTtlMs_.reset();
     workspaceTools_->disconnectSessions();
     queuedKey_.reset();
     requestedKey_.reset();

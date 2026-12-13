@@ -377,7 +377,11 @@ public:
         split->setSizes({500, 74});
         layout->addWidget(split, 1);
         auto *footer = new QHBoxLayout;
-        auto *hint = new QLabel("回车执行 · Shift+回车换行 · Ctrl+空格补全 · ↑↓浏览历史");
+#ifdef Q_OS_MACOS
+        auto *hint = new QLabel("回车执行 · Shift+回车换行 · Option+空格 / Option+/ 补全 · ↑↓浏览历史");
+#else
+        auto *hint = new QLabel("回车执行 · Shift+回车换行 · Ctrl+空格 / Alt+/ 补全 · ↑↓浏览历史");
+#endif
         hint->setObjectName("databaseConsoleHint");
         footer->addWidget(hint, 1);
         status_ = new QLabel("就绪");
@@ -703,7 +707,8 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
             if (hasRememberedSecrets(profile) && !profile.secretsLoaded) loadConnectionSecrets(profile);
             const bool missingDatabase = !isFileDatabase(profile.driver) && profile.password.isEmpty() &&
                 profile.credentialSource != CredentialSource::Passwordless &&
-                !(usesOracleSql(profile.driver) && profile.oracle.externalAuthentication);
+                !(usesOracleSql(profile.driver) && profile.oracle.externalAuthentication) &&
+                !sqlServerUsesExternalAuth(profile);
             const bool missingSsh = profile.ssh.enabled && profile.ssh.password.isEmpty() &&
                 (profile.ssh.authentication == SshAuthentication::Password ||
                  profile.ssh.authentication == SshAuthentication::PasswordAndKey);
@@ -809,7 +814,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";
-    if (isMySqlFamily(driver) && supportsMysqlEvents(driver)) kinds << "event";
+    if (supportsMysqlEvents(driver)) kinds << "event";
     return kinds;
 }
 
@@ -905,7 +910,7 @@ public:
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
         for (const auto& profile : profiles) {
-            if (profile.driver == DatabaseKind::Ssh) continue;
+            if (isNonDatabaseConnection(profile.driver)) continue;
             connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
             drivers_.insert(profile.id, profile.driver);
             namespaceControls_.insert(profile.id, searchNamespaces(profile));
@@ -1017,6 +1022,7 @@ public:
         status_->setObjectName("databaseSearchStatus");
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
+        status_->setMinimumHeight(status_->fontMetrics().lineSpacing() + 4);
         auto* resultHeader = new QHBoxLayout;
         resultHeader->setSpacing(9);
         toggleCriteria_ = new ui::Button({}, "toggleDatabaseSearchCriteria", ui::QuickActionIcon::Sidebar);
@@ -1304,14 +1310,23 @@ private:
 
     void resetResults() {
         hits_.clear();
-        model_->clear();
-        model_->setHorizontalHeaderLabels({"名称", "匹配数量", "类型", "数据库", "Schema", "命中范围", "摘要"});
-        const QList<int> widths{148, 76, 92, 110, 92, 104};
-        for (int column = 0; column < widths.size(); ++column)
-            grid_->setColumnWidth(column, widths[column]);
+        grid_->setUpdatesEnabled(false);
+        if (!headersInitialized_) {
+            model_->clear();
+            model_->setHorizontalHeaderLabels({"名称", "匹配数量", "类型", "数据库", "Schema", "命中范围", "摘要"});
+            const QList<int> widths{148, 76, 92, 110, 92, 104};
+            for (int column = 0; column < widths.size(); ++column)
+                grid_->setColumnWidth(column, widths[column]);
+            headersInitialized_ = true;
+        } else if (model_->rowCount() > 0) {
+            model_->removeRows(0, model_->rowCount());
+        }
         const auto namespaces = namespaceControls_.value(profileId);
-        grid_->setColumnHidden(3, !namespaces.database);
-        grid_->setColumnHidden(4, !namespaces.schema);
+        if (grid_->isColumnHidden(3) != !namespaces.database)
+            grid_->setColumnHidden(3, !namespaces.database);
+        if (grid_->isColumnHidden(4) != !namespaces.schema)
+            grid_->setColumnHidden(4, !namespaces.schema);
+        grid_->setUpdatesEnabled(true);
     }
 
     void updateControls() {
@@ -1424,7 +1439,8 @@ private:
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = fileDatabase ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
-            (usesOracleSql(kind) && profile->oracle.externalAuthentication);
+            (usesOracleSql(kind) && profile->oracle.externalAuthentication) ||
+            sqlServerUsesExternalAuth(*profile);
         updateControls();
         status_->setText("正在读取目录和搜索…");
         runDatabaseJob(this, [profile = *profile, request, cancel, databaseName,
@@ -1494,6 +1510,7 @@ private:
     QWidget *databaseLabel_, *schemaLabel_;
     ui::ObjectGrid *grid_;
     QStandardItemModel *model_;
+    bool headersInitialized_ = false;
 };
 }
 

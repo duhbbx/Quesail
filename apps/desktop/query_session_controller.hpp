@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include "quesail/types.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/query_history.hpp"
 #include "query_safety_controller.hpp"
 #include "query_messages.hpp"
 #include <QHash>
@@ -62,6 +63,7 @@ signals:
     void serverInfoReceived(const QString &profileId, const QString &version,
                             quesail::DatabaseVersion);
     void catalogChanged(const QString &profileId);
+    void queryExecuted(const quesail::QueryHistoryEntry &entry);
 
 private:
     enum class Mode { Run, Analyze, Explain };
@@ -74,7 +76,7 @@ private:
     using Authorization = std::shared_ptr<AuthorizedSql>;
     struct Request {
         QPointer<QueryPane> pane;
-        QString profileId, database;
+        QString profileId, database, schema, sql;
         QueryMessageSource source;
         QElapsedTimer submitted;
         Authorization authorization;

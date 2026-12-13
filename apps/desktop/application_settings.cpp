@@ -72,6 +72,16 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!exportDirectory.isUndefined() && !exportDirectory.isString())
         throw std::runtime_error("默认保存目录设置无效");
     s.exportDirectory = exportDirectory.toString();
+    const auto themeMode = root.value("themeMode");
+    if (!themeMode.isUndefined() && !themeMode.isString())
+        throw std::runtime_error("界面主题设置无效");
+    s.themeMode = themeMode.toString(QStringLiteral("light")).trimmed().toLower() == QLatin1String("dark")
+        ? QStringLiteral("dark") : QStringLiteral("light");
+    s.uiLanguage = root.value("uiLanguage").toString(QStringLiteral("zh_CN"));
+    s.keymapPreset = root.value("keymapPreset").toString(QStringLiteral("default"));
+    s.recordQueryHistory = flag("recordQueryHistory", true);
+    s.piiMaskingEnabled = flag("piiMaskingEnabled", false);
+    s.prodDefaultReadOnly = flag("prodDefaultReadOnly", true);
     s.sshDefaults = quesail::readSshSessionOptions(root.value("sshDefaults").toObject());
     s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote), int(SshCursorStyle::Remote),
                                              int(SshCursorStyle::Underline)));
@@ -227,6 +237,12 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},
                      {"exportDirectory", s.exportDirectory},
+                     {"themeMode", s.themeMode == QLatin1String("dark") ? QStringLiteral("dark") : QStringLiteral("light")},
+                     {"uiLanguage", s.uiLanguage},
+                     {"keymapPreset", s.keymapPreset},
+                     {"recordQueryHistory", s.recordQueryHistory},
+                     {"piiMaskingEnabled", s.piiMaskingEnabled},
+                     {"prodDefaultReadOnly", s.prodDefaultReadOnly},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
                      {"editorWordWrap", s.editorWordWrap},
                      {"resultsBeside", s.resultsBeside},

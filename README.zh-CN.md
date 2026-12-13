@@ -2,373 +2,81 @@
 
 <img src="resources/branding/quesail.png" alt="Quesail 应用图标" width="112" height="112">
 
-[English](README.md) · [路线图](ROADMAP.md#中文路线图) · [构建指南](BUILDING.md) · [Apache 2.0 许可证](LICENSE)
+[English](README.md) · [路线图](ROADMAP.md) · [构建指南](BUILDING.md) · [界面规范](docs/ui-conventions.md) · [Apache 2.0](LICENSE)
 
-Quesail 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
+Quesail 是一款基于 C++20 与 Qt Widgets 构建的原生跨平台数据库与基础设施工作台（另提供面向 Windows 7/8 的 Qt 5.15 / C++17 兼容构建）。在统一的桌面工作区中管理关系型、分析型、NoSQL、图/向量、时序、消息队列、SSH 主机与对象存储连接，并集成内置 AI 助手与本地 MCP 服务。
 
-[0.59.14 统一弹层边框和圆角](docs/release-0.59.14.md)
-[0.59.13 结构化 SQL 执行和范围记忆](docs/release-0.59.13.md)
+## 功能概览
 
-[0.59.12 MCP 工具详情和驱动覆盖](docs/release-0.59.12.md)
+### SQL 工作区与语言工具
 
-[0.59.11 AI SQL 校验和错误复制](docs/release-0.59.11.md)
+- **多标签页 SQL 编辑器** — 独立查询标签页，支持草稿恢复、`{{参数}}` 绑定、事务控制与后台 SQL 脚本执行。
+- **元数据感知智能补全** — 支持子序列模糊匹配（如输入 `abc` 匹配 `axxxbxxxc`），展示对象注释、方言关键字与库/模式上下文，并提供安静无弹窗干扰的 SQL 格式化。
+- **诊断与安全预览** — 实时 SQL 诊断、语句变更影响安全预览、SQL 语法树检视、跨方言 SQL 转换、本地优化建议以及服务端预估执行计划分析。
+- **查询片段（Query Snippets）** — 将常用 SQL 保存为多级目录结构，支持嵌套 `{{snippet: name}}` 引用与参数替换（[使用指南](docs/query-snippets.md)）。
+- **结果网格与导出** — 有界内存高性能数据表格，支持行内直接编辑，以及 CSV、JSON、SQL、Excel 等多种格式导出。
+- **独立 SQL 工具链** — 与 UI 完全解耦的 C++ SQL 前端与转换工具（`-DQUESAIL_COMPILER_ONLY=ON`，生成独立命令行工具 `quesail-sql`），覆盖 100+ 数据库方言。
 
-[0.59.10 搜索和自动发现 AI 模型](docs/release-0.59.10.md)
+### 数据库对象、结构设计与数据工具
 
-[0.59.9 MCP 连接授权布局](docs/release-0.59.9.md)
+- **分组导航与对象浏览** — 支持连接分组、系统库与系统模式过滤、对象属性页签、交互式对象依赖关系图，以及 `CREATE` / `DROP` DDL 草稿生成（[数据库对象支持矩阵](docs/database-object-support-matrix.md)）。
+- **全面对象类型支持** — 覆盖表、普通视图（[视图指南](docs/view-objects.md)）、物化视图/索引视图、序列（[序列指南](docs/sequence-objects.md)）、函数、存储过程、触发器（[例程支持](docs/routine-object-support.md)）、程序包（左右分栏规范/主体编辑器，[程序包指南](docs/package-objects.md)）、事件与定时任务（`pg_cron`、`pg_job`、MySQL Event）、同义词、类型/域/扩展/外部表/发布/订阅/规则/排序规则、表空间、服务账号与权限管理、TiDB 放置策略与资源组、Dolt 分支/标签/远程管理等。
+- **结构与数据工具** — 可视化表结构设计器、结果网格行内数据编辑、批量表维护、测试数据生成、跨库全局搜索（名称、定义、注释与数据内容），以及数据库字典导出（HTML、Markdown、Word、PDF）。
+- **ER 数据建模** — 从选定模式或表逆向生成模型、可视化编辑关联关系、生成建表或结构迁移 SQL，并支持导出 PNG、Markdown、Word 与 PDF（含目录）。
 
-[0.59.8 AI 回复中的 SQL 操作与对话历史](docs/release-0.59.8.md)
+### 存储过程与例程调试
 
-[0.59.7 紧凑 AI 工作区与模型凭据保存](docs/release-0.59.7.md)
+- **交互式断点调试** — 在受支持的 PostgreSQL、Oracle、openGauss、达梦（DM8）、崖山（YashanDB）与 InterSystems ObjectScript 引擎上支持断点、变量查看与调用栈步进调试。
+- **输出与追踪调试** — 其他受支持引擎提供输出采集与追踪执行工作流（[数据库调试器文档](docs/design/database-debugger.md)）。
 
-[0.59.6 模型配置窗口与按数据源选择 AI 任务](docs/release-0.59.6.md)
+### AI 助手、本地 MCP 服务与 Agent CLI
 
-[0.59.5 更新检查、AI 目标菜单和内置 Redis 组件](docs/release-0.59.5.md)
+- **内置 AI 助手侧边栏** — 支持 OpenAI 兼容接口、Anthropic 接口以及本地 Codex / Claude Code CLI，具备流式回复、SQL 预检校验、人工审批队列与直接执行控制。
+- **本地 MCP 服务与 Agent CLI（`quesail-cli`）** — 通过标准输入输出（stdio）与本地回环 HTTP（Bearer Token 鉴权）提供 Model Context Protocol（MCP）服务，并附带 Agent Skill（[skills/quesail/SKILL.md](skills/quesail/SKILL.md)）。
+- **细粒度权限与安全管控** — 按连接独立配置访问级别（`Disabled`、`Schema`、`ReadOnly`、`DataWrite`、`FullAccess`）、分库作用域限制、审计日志记录，以及桌面工作台联动（`quesail_open_object`、`quesail_open_sql_draft`）。
+- **全连接类型 MCP 工具集** — 涵盖 SQL 目录/模式/对象/DDL/依赖/搜索/执行计划/查询/采样/执行/快照会话，以及 Redis/Valkey、MongoDB/DocumentDB、通用命令与服务引擎、远程 SSH/SFTP 等专用工具集。
 
-[0.59.4 AI 对话排版和输入框拖动](docs/release-0.59.4.md)
+### SSH、运维与集群操作
 
-[0.59.3 MCP 工具集和聊天操作菜单](docs/release-0.59.3.md)
+- **SSH 与 SFTP 工作区** — 支持独立 SSH/SFTP 连接、交互式终端、SFTP 文件浏览与在线编辑、多级跳板机以及本地/远程端口转发（含通过 SSH 打开远程 SQLite）。
+- **服务器与集群运维** — 远程进程/Systemd/Docker 管理、Nginx 与 FRP 配置校验及重载、DNS 与防火墙状态检查、远程文件搜索，以及多主机集群广播命令执行。
 
-[0.59.2 MCP 数据和连接管理权限](docs/release-0.59.2.md)
+### 对象存储与通信调试工具
 
-[0.59.1 OceanBase MCP 数据访问与权限说明](docs/release-0.59.1.md)
+- **对象存储管理** — 支持 Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo 与自定义 S3 的存储桶/对象浏览、上传、下载及 SigV4 签名鉴权。
+- **通信协议调试工具** — 独立于 GUI 线程的 TCP 客户端/服务端、Telnet（RFC 854）与串口调试工具。
 
-[0.59.0 首选项窗口复用](docs/release-0.59.0.md)
+### 架构、安全与诊断
 
-[0.58.99 AI 对话跳转连接授权与瀚高系统模式显示](docs/release-0.58.99.md)
+- **高响应原生架构** — 网络与查询 I/O 均运行于后台工作线程，不阻塞界面；结果集严格限制行数、单元格复制大小与总缓存字节数，杜绝按单元格创建控件。
+- **凭据安全** — 不在配置文件、日志、测试夹具或版本库中持久化数据库明文密码；连接凭据采用手动输入、系统加密凭据存储或显式无密码模式。
+- **内存监控与性能分析** — 内置内存监控弹窗、多实例协同感知以及内存泄漏/性能剖析脚本（[性能与内存诊断文档](docs/profiling-and-memory-diagnostics.md)）。
 
-[0.58.98 AI 直接执行 SQL 与 SQLite 默认范围修复](docs/release-0.58.98.md)
+## 支持的连接与引擎
 
-[0.58.97 SQL 卡片状态图标、高亮和复制](docs/release-0.58.97.md)
+Quesail 在 11 大分类下支持 130+ 种连接类型：
 
-[0.58.96 AI 对话内审核和直接执行 SQL](docs/release-0.58.96.md)
+| 分类 | 支持的引擎与服务 |
+| --- | --- |
+| **关系型数据库** | MySQL、PostgreSQL、Oracle、SQL Server、MariaDB、IBM Db2、Firebird、Informix、InterSystems IRIS 与 Caché、HSQLDB、Apache Derby、Spanner（GoogleSQL / PostgreSQL） |
+| **分析型与数据仓库** | ClickHouse、Apache Doris、SelectDB、StarRocks、Snowflake、Amazon Redshift、Google BigQuery、Databricks SQL、Trino、PrestoSQL、Apache Hive、Spark SQL、Apache Kyuubi、Apache Impala、Dremio、Apache Phoenix、Apache Kylin、SAP HANA、Teradata、Vertica、Exasol、Databend、SingleStore、RisingWave、Materialize、Apache Cloudberry、Apache Ignite 2 & 3、Salesforce（SOQL） |
+| **分布式与国产/信创数据库** | OceanBase（MySQL / Oracle 模式）、TiDB、PolarDB（MySQL / PostgreSQL）、PolarDB-X、GreatSQL、TDSQL MySQL、GoldenDB、Dolt、DoltgreSQL、达梦 DM8、人大金仓 KingbaseES、openGauss、MogDB、华为 GaussDB、优炫 UXDB、瀚高 HighGo、海量 Vastbase、IvorySQL、崖山 YashanDB、OpenTenBase、南大通用 GBase 8a / 8c / 8s、Hologres、KWDB、SUNDB、神舟通用 OSCAR、虚谷 XuguDB、星环 Inceptor 与 ArgoDB、CockroachDB、YugabyteDB YSQL |
+| **轻量与边缘 SQL** | SQLite（本地与 SSH 远程）、DuckDB、H2 / H2 Legacy、Microsoft Access、rqlite、Turso、Cloudflare D1 |
+| **文档、缓存、宽列与检索** | Redis、Valkey、MongoDB、Amazon DocumentDB、Elasticsearch、OpenSearch、Easysearch、Apache Solr、Meilisearch、Manticore Search、Apache Cassandra、ScyllaDB、Amazon DynamoDB、CouchDB、Couchbase、Firestore、Azure Cosmos DB、RavenDB、Apache HBase |
+| **图与向量数据库** | Neo4j、NebulaGraph、Qdrant、Milvus、Weaviate、ChromaDB |
+| **时序数据库** | TimescaleDB、QuestDB、TDengine、CnosDB、Apache IoTDB、InfluxDB v2 / v3、VictoriaMetrics |
+| **消息队列与流引擎** | Apache Kafka、RabbitMQ、Apache RocketMQ、Apache Pulsar、MQTT、NATS JetStream、ActiveMQ Artemis、Amazon SQS、Azure Service Bus、Google Cloud Pub/Sub |
+| **配置中心与服务发现** | etcd v3 / v2、Apache ZooKeeper、Nacos、Consul |
+| **对象存储** | Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo、自定义 S3 |
+| **远程主机与自定义连接** | SSH / SFTP、自定义 MySQL、自定义 PostgreSQL、自定义 JDBC、JDBCX |
 
-[0.58.95 Codex CLI 提交 SQL 审核修复](docs/release-0.58.95.md)
+可在应用内通过 **工具 → 驱动与运行时** 查看当前版本与本机已启用的驱动适配器。Windows 7/8 兼容安装包内置 SQLite，其余引擎按需配合原生客户端 SDK 或官方 JDBC 驱动使用。各引擎与对象操作支持情况详见 [产品路线图](docs/product-roadmap.md)。
 
-[0.58.94 AI 跟随标签页与手动选库](docs/release-0.58.94.md)
+## 下载与源码构建
 
-[0.58.93 MCP 全局默认权限与 SQL 脚本审核](docs/release-0.58.93.md)
+各平台安装包与绿色便携归档发布于 [GitHub Releases](https://github.com/duhbbx/Quesail/releases)，CI 构建产物见 [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml)，完整平台矩阵、依赖说明与厂商驱动配置请查阅 [构建指南](BUILDING.md)。
 
-[0.58.92 本地 AI 模型提交 SQL 审核](docs/release-0.58.92.md)
-
-[0.58.91 AI 流式多轮对话与 SQL 执行授权](docs/release-0.58.91.md)
-
-[0.58.90 内嵌 AI 侧栏与会话工具](docs/release-0.58.90.md)
-
-[0.58.89 AI 对话面板与提供商下拉](docs/release-0.58.89.md)
-
-[0.58.88 AI 配置列表与 MCP 首选项](docs/release-0.58.88.md)
-
-[0.58.87 AI 首选项、SQL 上下文与请求恢复](docs/release-0.58.87.md)
-
-[0.58.86 只读 AI Agent、本机 AI CLI 和 MCP 权限](docs/release-0.58.86.md)
-
-[0.58.85 AI 助手、MCP、Agent CLI 和 Skill](docs/release-0.58.85.md)
-
-[0.58.84 Quesail 品牌迁移与表预览](docs/release-0.58.84.md)
-
-[0.58.83 自定义 JDBC 的 PostgreSQL 对象操作与例程追踪](docs/release-0.58.83.md) ·
-[0.58.82 RisingWave 函数部署定义](docs/release-0.58.82.md) ·
-[0.58.81 Ignite 2 账号管理](docs/release-0.58.81.md) ·
-[0.58.80 Ignite 3 SQL 导出与表复制](docs/release-0.58.80.md) ·
-[0.58.79 GBase 8a 物化视图](docs/release-0.58.79.md) ·
-[0.58.78 PrestoSQL 和 H2 物化视图另存新版](docs/release-0.58.78.md) ·
-[0.58.77 Trino 函数草稿试跑](docs/release-0.58.77.md) ·
-[0.58.76 Redshift 例程诊断](docs/release-0.58.76.md)
-
-[0.58.75 虚谷 XuguDB 例程输出追踪](docs/release-0.58.75.md)
-
-[0.58.74 编辑神通 OSCAR 物化视图查询](docs/release-0.58.74.md)
-
-[0.58.73 SQL 格式化、数据库转储与补全](docs/release-0.58.73.md)
-
-[0.58.72 表设计、SQL 编辑器与 OceanBase 修复](docs/release-0.58.72.md)
-
-[0.58.71 自定义 JDBC 的 PostgreSQL 物化视图管理](docs/release-0.58.71.md)
-
-[0.58.70 自定义 JDBC 普通视图管理](docs/release-0.58.70.md)
-
-[0.58.69 自定义 JDBC 表字段编辑](docs/release-0.58.69.md)
-
-[0.58.68 自定义 JDBC 缓存 SQL 导出](docs/release-0.58.68.md)
-
-[0.58.67 Caché 表维护](docs/release-0.58.67.md)
-
-[0.58.66 InterSystems ObjectScript 交互调试](docs/release-0.58.66.md)
-
-
-[0.58.65 Caché 类成员编辑与编译](docs/release-0.58.65.md)
-
-
-[0.58.64 Milvus 结果实体编辑](docs/release-0.58.64.md)
-
-[0.58.63 Qdrant 点编辑](docs/release-0.58.63.md)
-
-[0.58.62 Weaviate 结果行编辑](docs/release-0.58.62.md)
-
-[0.58.61 ChromaDB 结果行编辑](docs/release-0.58.61.md)
-
-[0.58.60 Apache Ignite 3 账号管理](docs/release-0.58.60.md)
-
-[0.58.59 Apache Ignite 2 表复制与 SQL 导出](docs/release-0.58.59.md)
-
-[0.58.58 Dremio Iceberg 主键操作](docs/release-0.58.58.md)
-
-[0.58.57 自定义 JDBC 与 JDBCX 数据工作区](docs/release-0.58.57.md)
-
-[0.58.56 Salesforce SOQL 与对象目录](docs/release-0.58.56.md)
-
-[0.58.55 MQTT Topic 与消息工作区](docs/release-0.58.55.md)
-
-[0.58.54 Google Cloud Pub/Sub 消息工作区](docs/release-0.58.54.md)
-
-[0.58.53 Azure Service Bus AMQP 消息工作区](docs/release-0.58.53.md)
-
-[0.58.52 Amazon SQS 消息工作区](docs/release-0.58.52.md)
-
-[0.58.51 ActiveMQ Artemis 队列浏览和消息工作区](docs/release-0.58.51.md)
-
-[0.58.50 NATS JetStream 发布与消息预览](docs/release-0.58.50.md)
-
-[0.58.49 RabbitMQ 消费者与消息](docs/release-0.58.49.md)
-
-[0.58.48 Apache RocketMQ 消息工作区](docs/release-0.58.48.md)
-
-[0.58.47 Apache Pulsar 目录与消息工作区](docs/release-0.58.47.md)
-
-[0.58.46 Kafka 消息发布与浏览](docs/release-0.58.46.md)
-
-[0.58.45 InterSystems Caché 对象与数据工作区](docs/release-0.58.45.md)
-
-[0.58.44 InterSystems IRIS 对象与数据工作区](docs/release-0.58.44.md)
-
-[0.58.43 Materialize 对象与数据工作区](docs/release-0.58.43.md)
-
-[0.58.42 RisingWave 对象与数据工作区](docs/release-0.58.42.md)
-
-[0.58.41 Spanner PostgreSQL 对象与数据工作区](docs/release-0.58.41.md)
-
-[0.58.40 Nacos 配置、历史与权限管理](docs/release-0.58.40.md)
-
-[0.58.39 Consul 键值浏览、编辑与搜索](docs/release-0.58.39.md)
-
-[0.58.38 ZooKeeper 节点编辑、ACL 与搜索](docs/release-0.58.38.md)
-
-[0.58.37 etcd v2 层级键与角色权限](docs/release-0.58.37.md)
-
-[0.58.36 etcd v3 键搜索、编辑与角色](docs/release-0.58.36.md)
-
-[0.58.35 ChromaDB 目录、集合与向量查询](docs/release-0.58.35.md)
-
-[0.58.34 Weaviate 集合、租户和 GraphQL 查询](docs/release-0.58.34.md)
-
-[0.58.33 Qdrant 集合、点与属性索引](docs/release-0.58.33.md)
-
-[0.58.32 Milvus 向量集合与查询](docs/release-0.58.32.md)
-
-[0.58.31 Apache Ignite 2.17 对象操作](docs/release-0.58.31.md)
-
-[0.58.30 Apache Ignite 3.1 对象操作](docs/release-0.58.30.md)
-
-[0.58.29 Apache Derby 对象操作](docs/release-0.58.29.md)
-
-[0.58.28 HyperSQL 对象操作](docs/release-0.58.28.md)
-
-[0.58.27 H2 2.1 Legacy 对象操作](docs/release-0.58.27.md)
-
-[0.58.26 H2 对象操作](docs/release-0.58.26.md)
-
-[0.58.25 Dremio 对象操作](docs/release-0.58.25.md)
-
-[0.58.24 PrestoSQL 350 对象操作](docs/release-0.58.24.md)
-
-[0.58.23 Trino 对象操作](docs/release-0.58.23.md)
-
-[0.58.22 Amazon Redshift 对象操作](docs/release-0.58.22.md)
-
-[0.58.21 虚谷 XuguDB 对象操作](docs/release-0.58.21.md)
-
-[0.58.20 神通 OSCAR 对象操作](docs/release-0.58.20.md)
-
-[0.58.19 科蓝 SUNDB 对象操作](docs/release-0.58.19.md)
-
-[0.58.18 南大通用 GBase 8s 对象操作](docs/release-0.58.18.md)
-[0.58.17 IBM Informix 对象操作](docs/release-0.58.17.md)
-[0.58.16 Firebird 对象操作](docs/release-0.58.16.md)
-[0.58.15 KWDB 对象操作](docs/release-0.58.15.md)
-[0.58.14 CnosDB 对象操作](docs/release-0.58.14.md)
-
-[0.58.13 Apache IoTDB 对象操作](docs/release-0.58.13.md)
-
-[0.58.12 TDengine 对象操作](docs/release-0.58.12.md)
-
-[0.58.11 QuestDB 对象操作](docs/release-0.58.11.md)
-
-[0.58.10 VictoriaMetrics 查询](docs/release-0.58.10.md)
-
-[0.58.9 InfluxDB 3.x 查询工作区](docs/release-0.58.9.md)
-
-[0.58.8 InfluxDB Flux 查询](docs/release-0.58.8.md)
-
-[0.58.7 Apache Phoenix 对象操作](docs/release-0.58.7.md)
-
-[0.58.6 GBase 8a 对象操作](docs/release-0.58.6.md)
-
-[0.58.5 Exasol 对象操作](docs/release-0.58.5.md)
-[0.58.4 Teradata 对象操作](docs/release-0.58.4.md)
-[0.58.3 Vertica 数据编辑、例程与账号管理](docs/release-0.58.3.md)
-
-[0.58.2 图标文字按钮留白](docs/release-0.58.2.md)
-[0.58.1 连接导航顺序](docs/release-0.58.1.md)
-
-[0.58.0 导航树字段图标](docs/release-0.58.0.md)
-
-[0.57.99 OceanBase 导航与表设计修复](docs/release-0.57.99.md)
-
-[0.57.40 崖山 YashanDB 对象操作和 JDBC 调试](docs/release-0.57.40.md)
-[0.57.41 MySQL 对象操作和 HeatWave 物化视图](docs/release-0.57.41.md)
-
-[0.57.42 MariaDB 对象操作和程序包成员](docs/release-0.57.42.md)
-
-[0.57.43 TiDB 对象操作和表约束](docs/release-0.57.43.md)
-
-- [0.57.95 Easysearch 索引操作](docs/release-0.57.95.md)
-- [0.57.94 OpenSearch 索引操作](docs/release-0.57.94.md)
-- [0.57.93 Elasticsearch 索引操作](docs/release-0.57.93.md)
-- [0.57.92 Cloudflare D1 REST SQL 与对象目录](docs/release-0.57.92.md)
-- [0.57.91 Turso HTTP SQL 与对象目录](docs/release-0.57.91.md)
-- [0.57.90 rqlite HTTP SQL 与对象目录](docs/release-0.57.90.md)
-- [0.57.89 SQLite 结果集和视图操作](docs/release-0.57.89.md)
-- [0.57.88 ScyllaDB 对象操作](docs/release-0.57.88.md)
-- [0.57.87 Apache Cassandra 对象操作](docs/release-0.57.87.md)
-- [0.57.86 IBM Db2 对象操作](docs/release-0.57.86.md)
-- [0.57.85 Valkey 连接与逻辑库操作](docs/release-0.57.85.md)
-- [0.57.84 Redis 逻辑库与命令结果](docs/release-0.57.84.md)
-- [0.57.83 星环 ArgoDB 对象操作](docs/release-0.57.83.md)
-- [0.57.82 星环 Inceptor 对象操作](docs/release-0.57.82.md)
-- [0.57.81 Apache Kylin 对象操作](docs/release-0.57.81.md)
-- [0.57.80 Apache Kyuubi 对象操作](docs/release-0.57.80.md)
-- [0.57.79 Apache Impala 对象操作](docs/release-0.57.79.md)
-- [0.57.78 Apache Spark SQL 对象操作](docs/release-0.57.78.md)
-- [0.57.77 Apache Hive 对象操作](docs/release-0.57.77.md)
-- [0.57.76 Databricks SQL 对象操作](docs/release-0.57.76.md)
-- [0.57.75 Snowflake 对象操作](docs/release-0.57.75.md)
-- [0.57.74 Amazon DocumentDB 对象操作](docs/release-0.57.74.md)
-- [0.57.73 MongoDB 对象操作](docs/release-0.57.73.md)
-- [0.57.72 自定义 PostgreSQL 对象操作](docs/release-0.57.72.md)
-- [0.57.71 DoltgreSQL 对象操作](docs/release-0.57.71.md)
-- [0.57.70 南大通用 GBase 8c 对象操作](docs/release-0.57.70.md)
-- [0.57.69 Apache Cloudberry 对象操作](docs/release-0.57.69.md)
-- [0.57.68 OpenTenBase 对象操作](docs/release-0.57.68.md)
-- [0.57.67 海量 Vastbase 对象操作](docs/release-0.57.67.md)
-- [0.57.66 瀚高 HighGo 对象操作](docs/release-0.57.66.md)
-- [0.57.65 优炫 UXDB 对象操作](docs/release-0.57.65.md)
-- [0.57.64 金仓 KingbaseES 对象操作](docs/release-0.57.64.md)
-- [0.57.63 华为 GaussDB 对象操作](docs/release-0.57.63.md)
-- [0.57.62 MogDB 对象操作](docs/release-0.57.62.md)
-- [0.57.61 恢复工作区时跳过自动连接](docs/release-0.57.61.md)
-- [0.57.60 openGauss 对象操作](docs/release-0.57.60.md)
-- [0.57.59 IvorySQL 对象操作](docs/release-0.57.59.md)
-- [0.57.58 PolarDB PostgreSQL 对象操作](docs/release-0.57.58.md)
-- [0.57.57 YugabyteDB YSQL 对象操作](docs/release-0.57.57.md)
-- [0.57.56 CockroachDB 对象操作](docs/release-0.57.56.md)
-- [0.57.55 TimescaleDB 对象操作](docs/release-0.57.55.md)
-- [0.57.54 PostgreSQL 对象操作](docs/release-0.57.54.md)
-- [0.57.53 SQL Server 对象操作](docs/release-0.57.53.md)
-- [0.57.52 自定义 MySQL 对象操作](docs/release-0.57.52.md)
-- [0.57.51 金篆 GoldenDB 对象操作](docs/release-0.57.51.md)
-- [0.57.50 腾讯云 TDSQL MySQL 对象操作](docs/release-0.57.50.md)
-- [0.57.49 Dolt 对象操作](docs/release-0.57.49.md)
-- [0.57.48 GreatSQL 对象操作](docs/release-0.57.48.md)
-
-- [0.57.47 PolarDB-X 标准版对象操作](docs/release-0.57.47.md)
-
-[0.57.46 PolarDB-X 对象操作](docs/release-0.57.46.md)
-
-[0.57.45 PolarDB MySQL 对象操作](docs/release-0.57.45.md)
-
-[0.57.44 OceanBase MySQL 对象操作](docs/release-0.57.44.md)
-
-[0.57.38 OceanBase Oracle 对象操作和数据编辑](docs/release-0.57.38.md)
-
-[0.57.37 Oracle 对象操作、数据工具和例程调用](docs/release-0.57.37.md)
-
-[0.57.36 MariaDB 表空间、Db2 Schema 级联删除和 CQL 导出](docs/release-0.57.36.md)
-
-[0.57.35 表数据工具和 ClickHouse 视图重命名](docs/release-0.57.35.md)
-
-[0.57.34 InnoDB 独立表空间迁移与 ClickHouse 数据库结构导出](docs/release-0.57.34.md)
-
-[0.57.33 CQL 键空间导出、分区内批量删除与 Firebird 数据库管理](docs/release-0.57.33.md)
-
-[0.57.32 CQL 记录编辑与 Db2 Schema 操作](docs/release-0.57.32.md)
-
-[0.57.31 CQL 新增记录、DuckDB Schema、Firebird 导出与 SQL Server 视图重命名](docs/release-0.57.31.md)
-
-[0.57.30 CQL 表设计、Db2 物化查询表和 Oracle 结构导出](docs/release-0.57.30.md)
-
-[0.57.29 CQL 数据浏览和 SQL Server 结构导出](docs/release-0.57.29.md)
-
-[0.57.28 物化视图、索引视图和 Db2 表空间迁移](docs/release-0.57.28.md)
-
-[0.57.27 MongoDB 对象属性](docs/release-0.57.27.md)
-[0.57.26 对象操作与结果集](docs/release-0.57.26.md)
-
-[0.57.25 视图管理扩展与物化视图刷新](docs/release-0.57.25.md)
-
-[0.57.24 扩展原生函数与存储过程管理](docs/release-0.57.24.md)
-
-[0.57.23 收起的标签页数量与未保存状态](docs/release-0.57.23.md)
-
-[0.57.19 序列参数表单与标签页菜单](docs/release-0.57.19.md) · [0.57.18 触发器与包内例程](docs/release-0.57.18.md) · [0.57.17 视图管理](docs/release-0.57.17.md) · [0.57.16 程序包并排编辑](docs/release-0.57.16.md) · [0.57.15 IvorySQL 与 MogDB 程序包](docs/release-0.57.15.md)
-
-[0.57.14 程序包、包头与包体](docs/release-0.57.14.md) · [程序包功能说明](docs/package-objects.md)
-
-[0.57.13 函数、存储过程与触发器](docs/release-0.57.13.md) · [例程对象支持矩阵](docs/routine-object-support.md)
-
-[0.57.12 达梦表设计](docs/release-0.57.12.md) · [0.57.11 工作区标签页](docs/release-0.57.11.md) · [0.57.10 发布说明](docs/release-0.57.10.md)
-[0.57.9 导航搜索高亮](docs/release-0.57.9.md) · [0.57.8 导航树数量预读](docs/release-0.57.8.md)
-[0.57.7 GreatSQL / PolarDB-X / DoltgreSQL](docs/release-0.57.7.md) · [0.57.6 序列对象更新](docs/release-0.57.6.md) · [序列功能说明](docs/sequence-objects.md)
-
-## 功能
-
-- **连接与对象管理** — 连接分组，浏览数据库、Schema、表、视图、索引、函数和存储过程。按驱动和构建版本支持 TLS、SSH 和 HTTP 隧道。
-- **程序包管理** — 包头、包体独立浏览和编辑，保留草稿，恢复依赖包体，按数据库能力编译、搜索源码及导出可执行 DDL。支持范围和实测边界见[程序包功能说明](docs/package-objects.md)。
-- **SQL 工作台** — 独立查询标签页提供补全、格式化、错误提示、事务控制和结果导出。支持使用本地元数据提供对象补全和检查。
-- **结构与数据编辑** — 编辑表结构和行数据，预览生成的 DDL，查看和编辑受支持的视图及例程。具体操作随数据库类型而异。
-- **SQL 分析与转换** — 查看语法树，在支持的方言之间转换 SQL，审阅转换明细，并对照本地优化建议和数据库返回的执行计划。
-- **例程调试** — PostgreSQL、Oracle 和 openGauss 环境就绪后支持断点、变量和调用栈，其他适用数据库提供输出、日志轨迹和选区执行。详见[数据库调试指南](docs/design/database-debugger.md)。
-- **ER 建模** — 选择 Schema 或表进行逆向建模，编辑关系，生成建库或差异 SQL。支持 PNG、Markdown、Word 和 PDF，Word 与 PDF 支持目录。
-
-## 支持的数据库
-
-| 数据库 | 连接驱动 | 说明 |
-| --- | --- | --- |
-| SQLite | SQLite C API | 所有桌面构建内置，可直接打开本地数据库文件 |
-| H2 | H2 官方 JDBC | 支持打开已有 MVStore 文件或 TCP 连接，浏览 Schema、执行查询和基本表设计 |
-| 金仓、优炫、GaussDB、Db2 LUW | 厂商 JDBC | 支持浏览 Schema、执行查询、基本表设计和基于元数据的 SQL 检查与补全 |
-| PolarDB MySQL / PostgreSQL | `libmysqlclient` / `libpq` | 原生连接，沿用相应的兼容 SQL 工具 |
-| Redis | `hiredis` | 单机、Sentinel、Cluster 连接，命令台、键维护、诊断和数据交换 |
-| MySQL | MySQL 官方 `libmysqlclient` | 支持 MySQL 连接和编辑器方言功能，认证与 TLS 能力取决于客户端版本 |
-| PostgreSQL | `libpq` | 支持数据库和 Schema 浏览、对象与数据编辑以及服务端执行计划 |
-| MariaDB | MySQL `libmysqlclient` | 独立连接类型和 SQL 方言，使用 MySQL 兼容协议 |
-| TiDB | MySQL `libmysqlclient` | 独立 TiDB 方言，使用 MySQL 兼容协议 |
-| OceanBase | MySQL `libmysqlclient` 或 OceanBase Connector/C | 支持选择 MySQL 或 Oracle 租户模式，Oracle 模式使用 OceanBase 客户端 SDK |
-| Oracle Database | ODPI-C / OCI | 目标机需安装相应架构的 Oracle Instant Client |
-| 达梦 DM8 | 达梦官方 JDBC | 支持 Schema 浏览、查询、事务和执行计划。使用含 JDBC 的构建，并选择达梦官方驱动 JAR。 |
-| Microsoft SQL Server | Microsoft ODBC Driver 18 或 17 | 目标机需安装微软驱动，应用需启用 ODBC 适配器 |
-
-在 **工具 → 驱动与运行时** 中可以查看当前构建内置的适配器。Windows 7 和 8 兼容包内置 SQLite。具体功能取决于构建选项、数据库版本、权限和方言覆盖范围。
-
-[驱动接入路线图](docs/product-roadmap.md) · [0.56.71 驱动接入更新说明](docs/release-0.56.71.md)
-
-## 下载与构建
-
-Windows、macOS 和受支持的 Linux 桌面目标提供绿色版和安装版，可在 [GitHub Releases](https://github.com/duhbbx/Quesail/releases) 下载。构建记录见 [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml)，各平台依赖和统信 UOS、麒麟、鸿蒙的构建入口见 [构建指南](BUILDING.md)。
-
-最新版本说明见 [0.57.95](docs/release-0.57.95.md)。
-
-桌面版需要 CMake 3.24+、C++20 编译器、Qt 6.4+（含 Core5Compat）和 SQLite 开发库。
+使用 CMake 3.24+、C++20 编译器、Qt 6.4+（含 Core5Compat）与 SQLite 开发库构建桌面端：
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -376,12 +84,16 @@ cmake --build build --parallel
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
-可使用 `-DCMAKE_PREFIX_PATH=/path/to/Qt` 指定 Qt。只构建独立 SQL 工具时，在单独的构建目录中使用 `-DQUESAIL_COMPILER_ONLY=ON`。
+如需指定 Qt 安装路径，请传入 `-DCMAKE_PREFIX_PATH=/path/to/Qt`。如需单独构建不依赖 Qt Widgets 的 SQL 命令行工具，可使用 `-DQUESAIL_COMPILER_ONLY=ON` 配置独立构建目录并运行 `build/bin/quesail-sql`。
 
-[0.56.27 更新说明](docs/release-0.56.27.md) · [0.56.26](docs/release-0.56.26.md) · [0.56.25](docs/release-0.56.25.md) · [0.56.24](docs/release-0.56.24.md) · [0.56.23](docs/release-0.56.23.md) · [0.56.22](docs/release-0.56.22.md) · [0.56.21](docs/release-0.56.21.md) · [0.56.20](docs/release-0.56.20.md) · [0.56.19](docs/release-0.56.19.md) · [0.56.18](docs/release-0.56.18.md) · [0.56.17](docs/release-0.56.17.md) · [0.56.16](docs/release-0.56.16.md) · [0.56.15](docs/release-0.56.15.md) · [0.56.14](docs/release-0.56.14.md) · [0.56.13](docs/release-0.56.13.md) · [0.56.12](docs/release-0.56.12.md) · [0.56.11](docs/release-0.56.11.md) · [0.56.10](docs/release-0.56.10.md) · [0.56.8 更新说明](docs/release-0.56.8.md) · [0.56.7](docs/release-0.56.7.md) · [0.56.6](docs/release-0.56.6.md) · [0.56.5](docs/release-0.56.5.md) · [0.56.4](docs/release-0.56.4.md) · [0.56.3](docs/release-0.56.3.md) · [0.56.2](docs/release-0.56.2.md) · [0.56.1](docs/release-0.56.1.md) · [0.56.0](docs/release-0.56.0.md) · [0.55.99](docs/release-0.55.99.md) · [0.55.98](docs/release-0.55.98.md) · [0.55.97](docs/release-0.55.97.md) · [0.55.96](docs/release-0.55.96.md) · [0.55.95](docs/release-0.55.95.md) · [0.55.94](docs/release-0.55.94.md) · [0.55.93](docs/release-0.55.93.md) · [0.55.92](docs/release-0.55.92.md) · [0.55.91](docs/release-0.55.91.md) · [0.55.90](docs/release-0.55.90.md) · [0.55.89](docs/release-0.55.89.md) · [0.55.88](docs/release-0.55.88.md) · [0.55.87](docs/release-0.55.87.md) · [0.55.86](docs/release-0.55.86.md) · [0.55.85](docs/release-0.55.85.md) · [0.55.84](docs/release-0.55.84.md) · [0.55.83](docs/release-0.55.83.md) · [0.55.82](docs/release-0.55.82.md) · [0.55.81](docs/release-0.55.81.md) · [0.55.80](docs/release-0.55.80.md) · [0.55.79](docs/release-0.55.79.md) · [0.55.78](docs/release-0.55.78.md) · [0.55.77](docs/release-0.55.77.md) · [0.55.76](docs/release-0.55.76.md) · [0.55.75](docs/release-0.55.75.md) · [0.55.74](docs/release-0.55.74.md) · [0.55.73](docs/release-0.55.73.md) · [0.55.72](docs/release-0.55.72.md) · [0.55.71](docs/release-0.55.71.md) · [0.55.70](docs/release-0.55.70.md) · [0.55.69](docs/release-0.55.69.md) · [0.55.68](docs/release-0.55.68.md) · [0.55.67](docs/release-0.55.67.md) · [0.55.66](docs/release-0.55.66.md) · [0.55.65](docs/release-0.55.65.md) · [0.55.64](docs/release-0.55.64.md) · [0.55.63](docs/release-0.55.63.md) · [0.55.62](docs/release-0.55.62.md) · [0.55.61](docs/release-0.55.61.md) · [0.55.60](docs/release-0.55.60.md) · [0.55.59](docs/release-0.55.59.md) · [0.55.58](docs/release-0.55.58.md) · [0.55.57](docs/release-0.55.57.md) · [0.55.56](docs/release-0.55.56.md) · [0.55.55](docs/release-0.55.55.md) · [0.55.54](docs/release-0.55.54.md) · [0.55.53](docs/release-0.55.53.md) · [0.55.52](docs/release-0.55.52.md) · [0.55.51](docs/release-0.55.51.md) · [0.55.50](docs/release-0.55.50.md) · [0.55.49](docs/release-0.55.49.md) · [0.55.48](docs/release-0.55.48.md) · [0.55.47](docs/release-0.55.47.md) · [0.55.46](docs/release-0.55.46.md) · [0.55.45](docs/release-0.55.45.md) · [0.55.44](docs/release-0.55.44.md) · [0.55.43](docs/release-0.55.43.md) · [0.55.42](docs/release-0.55.42.md) · [0.55.1](docs/release-0.55.1.md) · [0.55.0](docs/release-0.55.0.md) · [0.54.99](docs/release-0.54.99.md) · [0.54.98](docs/release-0.54.98.md) · [0.54.97](docs/release-0.54.97.md) · [0.54.96](docs/release-0.54.96.md) · [0.54.95](docs/release-0.54.95.md) · [0.54.94](docs/release-0.54.94.md) · [0.54.93](docs/release-0.54.93.md) · [0.54.92](docs/release-0.54.92.md) · [0.54.91](docs/release-0.54.91.md) · [0.54.90](docs/release-0.54.90.md) · [0.54.89](docs/release-0.54.89.md) · [0.54.88](docs/release-0.54.88.md) · [0.54.87](docs/release-0.54.87.md) · [0.54.86](docs/release-0.54.86.md) · [0.54.85](docs/release-0.54.85.md) · [0.54.84](docs/release-0.54.84.md) · [0.54.83](docs/release-0.54.83.md) · [0.54.82](docs/release-0.54.82.md) · [0.54.81](docs/release-0.54.81.md) · [0.54.80](docs/release-0.54.80.md) · [0.54.79](docs/release-0.54.79.md) · [0.54.78](docs/release-0.54.78.md) · [0.54.77](docs/release-0.54.77.md) · [0.54.76](docs/release-0.54.76.md) · [0.54.75](docs/release-0.54.75.md) · [0.54.74](docs/release-0.54.74.md) · [0.54.73](docs/release-0.54.73.md) · [0.54.72](docs/release-0.54.72.md) · [0.54.71](docs/release-0.54.71.md) · [0.54.70](docs/release-0.54.70.md) · [0.54.69](docs/release-0.54.69.md) · [0.54.68](docs/release-0.54.68.md) · [0.54.67](docs/release-0.54.67.md) · [0.54.66](docs/release-0.54.66.md) · [0.54.65](docs/release-0.54.65.md) · [0.54.64](docs/release-0.54.64.md) · [0.54.63](docs/release-0.54.63.md) · [0.54.62](docs/release-0.54.62.md) · [0.54.61](docs/release-0.54.61.md) · [0.54.60](docs/release-0.54.60.md) · [0.54.59](docs/release-0.54.59.md) · [0.54.58](docs/release-0.54.58.md) · [0.54.57](docs/release-0.54.57.md) · [0.54.56](docs/release-0.54.56.md) · [0.54.55](docs/release-0.54.55.md) · [0.54.54](docs/release-0.54.54.md) · [0.54.53](docs/release-0.54.53.md) · [0.54.52](docs/release-0.54.52.md) · [0.54.51](docs/release-0.54.51.md) · [0.54.50](docs/release-0.54.50.md) · [0.54.49](docs/release-0.54.49.md) · [0.54.48](docs/release-0.54.48.md) · [0.54.47](docs/release-0.54.47.md) · [0.54.46](docs/release-0.54.46.md) · [0.54.45](docs/release-0.54.45.md) · [0.54.44](docs/release-0.54.44.md) · [0.54.43](docs/release-0.54.43.md) · [0.54.42](docs/release-0.54.42.md) · [0.54.41](docs/release-0.54.41.md) · [0.54.40](docs/release-0.54.40.md) · [0.54.39](docs/release-0.54.39.md) · [0.54.38](docs/release-0.54.38.md) · [0.54.37](docs/release-0.54.37.md) · [0.54.36](docs/release-0.54.36.md) · [0.54.35](docs/release-0.54.35.md) · [0.54.34](docs/release-0.54.34.md) · [0.54.33](docs/release-0.54.33.md) · [0.54.32](docs/release-0.54.32.md) · [0.54.31](docs/release-0.54.31.md) · [0.54.30](docs/release-0.54.30.md) · [0.54.29](docs/release-0.54.29.md) · [0.54.28](docs/release-0.54.28.md) · [0.54.27](docs/release-0.54.27.md) · [0.54.26](docs/release-0.54.26.md) · [0.54.25](docs/release-0.54.25.md) · [0.54.24](docs/release-0.54.24.md) · [0.54.23](docs/release-0.54.23.md) · [0.54.22](docs/release-0.54.22.md) · [0.54.21](docs/release-0.54.21.md) · [0.54.20](docs/release-0.54.20.md) · [0.54.19](docs/release-0.54.19.md) · [0.54.18](docs/release-0.54.18.md) · [0.54.17](docs/release-0.54.17.md) · [0.54.16](docs/release-0.54.16.md) · [0.54.15](docs/release-0.54.15.md) · [0.54.14](docs/release-0.54.14.md) · [0.54.13](docs/release-0.54.13.md) · [0.54.12](docs/release-0.54.12.md) · [0.53.111](docs/release-0.53.111.md) · [0.53.110](docs/release-0.53.110.md) · [0.53.109](docs/release-0.53.109.md) · [0.53.108](docs/release-0.53.108.md) · [0.53.107](docs/release-0.53.107.md) · [0.53.106](docs/release-0.53.106.md) · [0.53.105](docs/release-0.53.105.md) · [0.53.104](docs/release-0.53.104.md) · [0.53.103](docs/release-0.53.103.md) · [0.53.102](docs/release-0.53.102.md) · [0.53.101](docs/release-0.53.101.md) · [0.53.100](docs/release-0.53.100.md) · [0.53.99](docs/release-0.53.99.md) · [0.53.98](docs/release-0.53.98.md) · [0.53.97](docs/release-0.53.97.md) · [0.53.96](docs/release-0.53.96.md) · [0.53.95](docs/release-0.53.95.md) · [0.53.94](docs/release-0.53.94.md) · [0.53.93](docs/release-0.53.93.md) · [0.53.92](docs/release-0.53.92.md) · [0.53.91](docs/release-0.53.91.md) · [0.53.90](docs/release-0.53.90.md) · [0.53.89](docs/release-0.53.89.md) · [0.53.88](docs/release-0.53.88.md) · [0.53.87](docs/release-0.53.87.md) · [0.53.86](docs/release-0.53.86.md) · [0.53.85](docs/release-0.53.85.md) · [0.53.84](docs/release-0.53.84.md) · [0.53.83](docs/release-0.53.83.md) · [0.53.82](docs/release-0.53.82.md) · [0.53.81](docs/release-0.53.81.md) · [0.53.80](docs/release-0.53.80.md) · [0.53.79](docs/release-0.53.79.md)
+## 相关文档
 
-[0.57.7 对象列表布局](docs/release-0.57.7.md) · [0.57.5 Redis 键行操作](docs/release-0.57.5.md) · [0.57.4 对象代码搜索](docs/release-0.57.4.md) · [0.57.3 导航树文字样式](docs/release-0.57.3.md) · [0.57.2 导航树缓存搜索](docs/release-0.57.2.md) · [0.57.1 Redis 预览与前缀操作](docs/release-0.57.1.md) · [0.57.0 紧凑工具栏](docs/release-0.57.0.md) · [0.56.99 对象搜索内容](docs/release-0.56.99.md) · [0.56.96 Redis 命令台保护](docs/release-0.56.96.md) · [0.56.95 Redis 数据浏览和命令台](docs/release-0.56.95.md) · [0.56.94 Redis 多库浏览](docs/release-0.56.94.md) · [0.56.93 对象搜索选项](docs/release-0.56.93.md) · [0.56.92 对象导航首选项与 Redis 工具](docs/release-0.56.92.md) · [0.56.91 对象搜索目录刷新](docs/release-0.56.91.md) · [0.56.90 SQL 文件执行窗口修复](docs/release-0.56.90.md) · [0.56.89 搜索系统对象过滤](docs/release-0.56.89.md) · [0.56.88 对象搜索栏与目录恢复](docs/release-0.56.88.md) · [0.56.87 数据库命令行与 Redis 工作台](docs/release-0.56.87.md) · [0.56.86 后台执行 SQL 文件](docs/release-0.56.86.md) · [0.56.85 SSH 工作流更新说明](docs/release-0.56.85.md) · [0.56.84 对象匹配高亮](docs/release-0.56.84.md) · [0.56.82 批量表维护](docs/release-0.56.82.md) · [0.56.81 SSH 设置更新说明](docs/release-0.56.81.md) · [0.56.80 SSH 工作区](docs/release-0.56.80.md) · [0.56.79 数据库命令列更新说明](docs/release-0.56.79.md) · [0.56.78](docs/release-0.56.78.md) · [0.56.77](docs/release-0.56.77.md) · [0.56.76](docs/release-0.56.76.md) · [0.56.75](docs/release-0.56.75.md) · [0.56.74 SSH 独立连接更新说明](docs/release-0.56.74.md)
-
-[0.57.15 序列适配补充](docs/release-0.57.15.md)
-
-[0.57.21 Java 内存、启动参数与环境变量](docs/release-0.57.21.md)
+- [构建指南](BUILDING.md) — 平台支持矩阵、依赖项、打包与厂商驱动配置
+- [路线图](ROADMAP.md) 与 [产品路线图](docs/product-roadmap.md) — 项目演进方向与功能覆盖追踪
+- [数据库对象支持矩阵](docs/database-object-support-matrix.md) — 各数据库对象操作支持详情
+- [界面规范](docs/ui-conventions.md) — 桌面端界面与交互约定
+- [数据库调试器文档](docs/design/database-debugger.md) — 例程调试架构与引擎能力说明
+- [程序包](docs/package-objects.md) · [视图](docs/view-objects.md) · [序列](docs/sequence-objects.md) · [例程](docs/routine-object-support.md) · [查询片段](docs/query-snippets.md)
+- [性能与内存诊断文档](docs/profiling-and-memory-diagnostics.md)
+- [Agent Skill](skills/quesail/SKILL.md) — Quesail MCP 与 `quesail-cli` 使用说明
+- [开源协议（Apache 2.0）](LICENSE) 与 [声明文件](NOTICE)

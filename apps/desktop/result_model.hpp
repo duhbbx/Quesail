@@ -1,10 +1,12 @@
 #pragma once
 #include "quesail/types.hpp"
 #include <QAbstractTableModel>
+#include <QHash>
 
 class ResultModel final : public QAbstractTableModel {
 public:
     using QAbstractTableModel::QAbstractTableModel;
+    enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds };
     enum class FilterOperator { Contains, Equals, StartsWith, IsNull, IsNotNull };
     struct Filter {
         int column = -1;
@@ -22,6 +24,11 @@ public:
     void appendPreview(const quesail::QueryResult &);
     void finishPreview(const quesail::QueryResult &);
     void setResult(quesail::QueryResult result);
+    void setResultPreservingView(quesail::QueryResult result);
+    void setColumnFormat(int column, ColumnDisplayFormat format);
+    ColumnDisplayFormat columnFormat(int column) const;
+    void setTypeColorCodingEnabled(bool enabled);
+    bool typeColorCodingEnabled() const { return typeColorCoding_; }
     const quesail::QueryResult& result() const { return result_; }
     int sourceRow(int row) const { return hasView() ? displayRows_.at(row) : row; }
     quesail::QueryResult displayedResult() const;
@@ -41,4 +48,6 @@ private:
     QVector<int> whereRows_;
     QVector<SortColumn> sort_;
     QVector<int> displayRows_;
+    QHash<QString, ColumnDisplayFormat> columnFormats_;
+    bool typeColorCoding_ = true;
 };

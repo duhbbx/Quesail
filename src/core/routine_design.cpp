@@ -42,8 +42,8 @@ bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
     if (usesOlapRoutines(driver) || driver==DatabaseKind::Exasol || driver==DatabaseKind::Dremio) return kind=="function";
     if (driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) return kind=="function";
-    // TDSQL distributed MySQL has no routine support; Dolt implements procedures only.
-    if(driver==DatabaseKind::TdSql || (driver==DatabaseKind::Dolt && kind=="function"))return false;
+    // TDSQL distributed MySQL has no routine support.
+    if(driver==DatabaseKind::TdSql)return false;
     using K = DatabaseKind;
     if((driver==K::Spanner || driver==K::Trino || usesExpressionRoutines(driver)) && kind=="procedure")return false;
     const auto k = routineSqlKind(driver);

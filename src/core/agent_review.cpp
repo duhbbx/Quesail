@@ -3,6 +3,7 @@
 #include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/secret_store.hpp"
@@ -135,8 +136,30 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
     const auto driver = profile.driver;
     const auto versions = compilerServerVersions(profile);
     auto dialect = compilerProfileFor(driver, versions);
-    if (!dialect)
-        return QStringLiteral("当前 SQL 方言不支持在 AI 对话中执行。");
+    if (!dialect) {
+        const auto text = QString::fromUtf8(source.data(), qsizetype(source.size())).trimmed();
+        if (text.isEmpty())
+            return QStringLiteral("语句不能为空。");
+        if (permission == AgentPermission::DataWrite) {
+            const auto lexed = sql::lex(source, connectionScriptDialect(profile)).tokens;
+            const auto first = std::find_if(lexed.cbegin(), lexed.cend(), [](const auto &token) {
+                return token.kind != sql::TokenKind::Comment && token.kind == sql::TokenKind::Word;
+            });
+            const auto head = first == lexed.cend() ? QString() :
+                QString::fromUtf8(source.data() + first->begin, int(first->end - first->begin)).toUpper();
+            if (head != "INSERT" && head != "UPDATE" && head != "DELETE")
+                return QStringLiteral("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。");
+            if (head == "UPDATE" || head == "DELETE") {
+                const auto findings = inspectQuerySafety(driver, text, {});
+                const bool safe = !findings.isEmpty() && std::all_of(findings.cbegin(), findings.cend(), [](const auto &finding) {
+                    return !finding.syntaxError && finding.risk == QueryRisk::None;
+                });
+                if (!safe)
+                    return QStringLiteral("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。");
+            }
+        }
+        return {};
+    }
     if (agentUsesPostgresSql(driver)) {
         const auto tokens = sql::lex(source, sql::Dialect::PostgreSQL).tokens;
         const auto first = std::find_if(tokens.cbegin(), tokens.cend(), [](const auto &token) {
@@ -147,8 +170,13 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
                 .compare(QStringLiteral("DO"), Qt::CaseInsensitive) == 0)
             return QStringLiteral("DO 匿名块可在运行时生成 SQL，AI 无法逐条核对目标范围。请打开 SQL 草稿，在查询页确认后运行。");
     }
-    const auto expected = agentUsesPostgresSql(driver) ? (schema.isEmpty() ? QString("public") : schema) :
-                          driver == DatabaseKind::SQLite ? QString("main") : database;
+    const bool pgExpected = agentUsesPostgresSql(driver) || usesPostgresCompatibleSql(driver) ||
+                            isDistributedPostgres(driver) || isStreamingSql(driver) ||
+                            driver == DatabaseKind::CustomPostgres || driver == DatabaseKind::Hologres ||
+                            driver == DatabaseKind::Doltgres || driver == DatabaseKind::Redshift;
+    const auto expected = pgExpected ? (schema.isEmpty() ? QString("public") : schema) :
+                          (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver)) ? QString("main") :
+                          (!schema.isEmpty() ? schema : database);
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
     if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
         return scopeError;
@@ -377,7 +405,7 @@ ScriptCheck proposedScript(const QString &workspace, const QJsonObject &policy, 
     const auto source = text.toUtf8().toStdString();
     if (source.size() > scriptBytes)
         return {0, QStringLiteral("SQL 脚本超过 %1 字节上限。").arg(preferences.sqlByteLimit)};
-    const auto dialect = scriptDialect(profile.driver);
+    const auto dialect = connectionScriptDialect(profile);
     try {
         const auto spans = sql::splitStatements(source, dialect, {scriptBytes, std::size_t(agentReviewStatementLimit(permission, preferences.sqlStatementLimit))});
         if (spans.empty())

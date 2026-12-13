@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -40,6 +41,27 @@ ConnectionController::ConnectionController(
 
 void ConnectionController::create(const QString &groupId) {
     open(Mode::Create, {}, groupId);
+}
+
+void ConnectionController::view(const QString &id) {
+    if (dialog_) {
+        if (dialog_->isVisible()) dialog_->raise();
+        return;
+    }
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &profile) { return profile.id == id; });
+    if (found == profiles_.cend())
+        return;
+    auto snapshot = *found;
+    snapshot.credentialStorePath = storePath_;
+    ConnectionDialog preview(snapshot, true, workspace_.groups(), service_, owner_, false, true);
+    dialog_ = &preview;
+    preview.setSshDefaults(sshDefaults_);
+    preview.configureSshRoutes(profiles_, snapshot.id,
+        [this](auto &profile, bool credentials) { return resolveSshRoute(profile, credentials); },
+        [this](const auto &hopId, const auto &key) { return trustSshHop(hopId, key); });
+    preview.exec();
+    dialog_.clear();
 }
 
 void ConnectionController::edit(const QString &id) {
@@ -156,7 +178,9 @@ void ConnectionController::runDialog(const quesail::ConnectionProfile &original,
         auto profile = dialog->profile();
         profile.id = editing ? id : QUuid::createUuid().toString(QUuid::Id128);
         profile.credentialStorePath = storePath_;
-        if (profile.driver == quesail::DatabaseKind::Ssh && !resolveSshRoute(profile, false)) continue;
+        if ((profile.driver == quesail::DatabaseKind::Ssh ||
+             (profile.ssh.enabled && !profile.ssh.jumpIds.isEmpty())) &&
+            !resolveSshRoute(profile, false)) continue;
         profile.sshJumps.clear();
         if (editing && (profile.driver != original.driver || profile.host != original.host ||
                         profile.port != original.port || profile.database != original.database ||
@@ -208,8 +232,12 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
         [&](const auto &entry) { return entry.id == id; });
     if (profile == profiles_.end()) return {};
     if (profile->driver != quesail::DatabaseKind::Ssh) {
-        if (!promptPassword(*profile)) return {};
         auto authenticated = *profile;
+        if (authenticated.ssh.enabled && !authenticated.ssh.jumpIds.isEmpty() &&
+            !resolveSshRoute(authenticated, true)) {
+            return {};
+        }
+        if (!promptPassword(authenticated)) return {};
         if (quesail::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == quesail::SshEnvironment::Production)
             authenticated.readOnly = true;
@@ -238,32 +266,70 @@ bool ConnectionController::resolveSshRoute(quesail::ConnectionProfile &target, b
     target.sshJumps.clear();
     if (credentials && !target.ssh.sessionOptions) target.ssh.sessionOptions = sshDefaults_;
     if (target.ssh.jumpIds.isEmpty()) return true;
-    const auto endpoint = [](const auto &ssh) { return ssh.host.toCaseFolded() + '\n' + QString::number(ssh.port); };
-    QSet<QString> seen{endpoint(target.ssh)};
+
+    const auto endpoint = [](const auto &ssh) {
+        return ssh.host.trimmed().toCaseFolded() + '\n' + QString::number(ssh.port);
+    };
+    const auto showError = [&](const QString &error) {
+        quesail::ui::MessageDialog::warning(dialog_ && dialog_->isVisible() ? dialog_.data() : owner_,
+                                            "SSH 跳板配置", error);
+    };
+
+    QSet<QString> seenEndpoints{endpoint(target.ssh)};
+    QSet<QString> visitingIds;
+    QSet<QString> addedIds;
+    if (!target.id.isEmpty()) visitingIds.insert(target.id);
     QVector<quesail::ConnectionProfile> hops;
-    for (const auto &id : target.ssh.jumpIds) {
+
+    std::function<bool(const QString &)> expand = [&](const QString &id) -> bool {
+        if (addedIds.contains(id)) return true;
+        if (visitingIds.contains(id)) {
+            showError(QStringLiteral("检测到 SSH 跳板链路循环引用，请调整跳板顺序。"));
+            return false;
+        }
         const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return p.id == id && p.driver == quesail::DatabaseKind::Ssh;
         });
-        const int hop = hops.size() + 1;
-        QString error;
-        if (entry == profiles_.cend()) error = QString("第 %1 跳连接已移除，请重新选择跳板。").arg(hop);
-        else if (target.id == id || seen.contains(endpoint(entry->ssh)))
-            error = QString("第 %1 跳 %2 与链路中的主机重复。").arg(hop).arg(entry->name);
-        if (!error.isEmpty()) {
-            quesail::ui::MessageDialog::warning(dialog_ && dialog_->isVisible() ? dialog_.data() : owner_,
-                                                "SSH 跳板配置", error);
+        if (entry == profiles_.cend()) {
+            showError(QStringLiteral("第 %1 跳连接已移除，请重新选择跳板。").arg(hops.size() + 1));
             return false;
         }
-        seen.insert(endpoint(entry->ssh));
+        visitingIds.insert(id);
+        for (const auto &parentHopId : entry->ssh.jumpIds) {
+            if (!expand(parentHopId)) return false;
+        }
+        visitingIds.remove(id);
+
+        const QString ep = endpoint(entry->ssh);
+        if (seenEndpoints.contains(ep)) {
+            showError(QStringLiteral("第 %1 跳 %2 与链路中的主机重复。").arg(hops.size() + 1).arg(entry->name));
+            return false;
+        }
+        if (hops.size() >= quesail::maxSshJumpHosts) {
+            showError(QStringLiteral("SSH 跳板链路最多支持 %1 跳。").arg(quesail::maxSshJumpHosts));
+            return false;
+        }
+        seenEndpoints.insert(ep);
+        addedIds.insert(id);
         hops.append(*entry);
+        return true;
+    };
+
+    for (const auto &id : target.ssh.jumpIds) {
+        if (!expand(id)) return false;
     }
+
     for (auto &hop : hops) {
+        if (hop.credentialStorePath.isEmpty()) hop.credentialStorePath = storePath_;
         if (credentials && !promptPassword(hop)) return false;
         auto ssh = hop.ssh;
         ssh.jumpIds.clear();
+        ssh.hopProfileId = hop.id;
         if (credentials && !ssh.sessionOptions) ssh.sessionOptions = sshDefaults_;
-        if (!credentials) { ssh.password.clear(); ssh.passphrase.clear(); }
+        if (!credentials) {
+            ssh.password.clear();
+            ssh.passphrase.clear();
+        }
         target.sshJumps.append(std::move(ssh));
     }
     return true;
@@ -307,7 +373,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
             return false;
         p.ssh.password = password;
     }
-    if (p.driver == quesail::DatabaseKind::Ssh && p.ssh.passphrase.isEmpty() &&
+    if (p.ssh.enabled && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == quesail::SshAuthentication::PublicKey ||
          p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey) &&
         !unencryptedOpenSshKey(p.ssh.keyFile) && !quesail::hasSshKeychainPassphrase(p.ssh.keyFile)) {
@@ -341,9 +407,13 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         p.redis.sentinelPassword = password;
     }
     if (p.driver == quesail::DatabaseKind::Ssh || p.driver == quesail::DatabaseKind::SQLite ||
+        quesail::isCommProtocol(p.driver) ||
+        p.driver == quesail::DatabaseKind::Kubernetes ||
+        (p.driver == quesail::DatabaseKind::Ldap && p.user.trimmed().isEmpty()) ||
         p.credentialSource == quesail::CredentialSource::Passwordless ||
         (p.driver == quesail::DatabaseKind::Oracle &&
          p.oracle.externalAuthentication) ||
+        quesail::sqlServerUsesExternalAuth(p) ||
         !p.password.isEmpty())
         return true;
     bool ok = false;

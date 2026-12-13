@@ -19,7 +19,7 @@ bool transwarp(K k) { return usesTranswarpWarehouse(k); }
 }
 bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
-           k == K::HighGo || k == K::SunDb || k == K::Oscar || k == K::Db2 ||
+           k == K::SunDb || k == K::Oscar || k == K::Db2 ||
            k == K::PolarDbPostgres || k == K::GoldenDb;
 }
 QString oracleObjects(K k) {
@@ -1092,7 +1092,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return oracle(k) || k == K::Firebird || k == K::GBase8s ||
-           usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
+           usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::HighGo || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
     return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c && !transwarp(k);
@@ -1101,7 +1101,7 @@ bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
            k == K::Kingbase || k == K::XuguDb || k == K::GBase8s ||
            k == K::UxDb || k == K::OpenTenBase || k == K::IvorySql ||
-           transwarp(k);
+           k == K::HighGo || transwarp(k);
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (transwarp(p.driver))

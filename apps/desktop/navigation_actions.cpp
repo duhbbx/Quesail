@@ -7,6 +7,8 @@
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/node_actions.hpp"
+#include "quesail/extended_objects.hpp"
+#include "quesail/mysql_event_design.hpp"
 #include "quesail/consul_acl.hpp"
 #include "quesail/nacos_commands.hpp"
 #include "quesail/pulsar_commands.hpp"
@@ -55,6 +57,7 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::GenerateSql:
   case A::MongoInsertDocument: return Icon::Query;
   case A::NewConnection: return Icon::Connection;
+  case A::ViewConnection: return Icon::Info;
   case A::Connect: return Icon::Plug;
   case A::Disconnect: return Icon::Disconnect;
   case A::CloseDatabase: return Icon::Close;
@@ -114,6 +117,7 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
   case A::ServerAccounts: return Icon::Users;
+  case A::OpenScheduledJobs: return Icon::Automation;
   case A::NewSqlServerIndexedView: return Icon::Views;
   case A::BuildSqlServerIndexedView: return Icon::Key;
   case A::NewDb2Mqt: return Icon::Views;
@@ -136,6 +140,8 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::NewSourceList: return Icon::Add;
   case A::NamespaceProperties:
   case A::ObjectProperties: return Icon::Info;
+  case A::ViewDependencies: return Icon::Network;
+  case A::ViewDependents: return Icon::Link;
   case A::DatabaseConsole: return Icon::Terminal;
   case A::RunDatabaseSqlFile:
   case A::CompileObject:
@@ -773,7 +779,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::BuildSqlServerIndexedView: {
       const bool existing = action == A::BuildSqlServerIndexedView;
       added = menu.addAction(existing ? "建立唯一聚集索引" : "新建索引视图", this, [this, id, node, existing] {
-        sqlServerIndexedViewDialog(id, node, existing);
+        openSqlServerIndexedViewPane(id, node, existing);
       });
       added->setObjectName(existing ? "contextBuildSqlServerIndexedView" : "contextNewSqlServerIndexedView");
       added->setEnabled(idle && sourceWritable);
@@ -817,7 +823,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::EditCqlView: {
       const bool edit = action == A::EditCqlView;
       added = menu.addAction(edit ? "编辑物化视图属性" : "新建物化视图", this, [this, id, node, edit] {
-        cqlViewDialog(id, node, edit);
+        openCqlViewPane(id, node, edit);
       });
       added->setObjectName(edit ? "contextEditCqlView" : "contextNewCqlView");
       added->setEnabled(idle && sourceWritable);
@@ -827,7 +833,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DropCqlIndex: {
       const bool drop = action == A::DropCqlIndex;
       added = menu.addAction(drop ? "删除索引" : "新建索引", this, [this, id, node, drop] {
-        cqlIndexDialog(id, node, drop);
+        if (drop)
+          cqlIndexDialog(id, node, true);
+        else
+          openCqlIndexPane(id, node);
       });
       added->setObjectName(drop ? "contextDropCqlIndex" : "contextNewCqlIndex");
       added->setEnabled(idle && !readOnly);
@@ -892,9 +901,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             : type == T::Update ? Icon::Edit : Icon::Remove;
         addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
-      if (quesail::nodeActions(kind,opened,driver).contains(A::GenerateSql)) {
+      if (kind == "table" || kind == "iotdbDevice" || quesail::isSourceRelation(kind)) {
         add("SELECT", quesail::StatementTemplate::Select);
-        if ((kind == "table" || kind=="iotdbDevice") && driver!=quesail::DatabaseKind::Kylin) {
+        if ((kind == "table" || kind == "iotdbDevice") && driver!=quesail::DatabaseKind::Kylin) {
           add("INSERT", quesail::StatementTemplate::Insert);
           if (driver!=quesail::DatabaseKind::PrestoSql) add("UPDATE", quesail::StatementTemplate::Update);
           if (driver != quesail::DatabaseKind::QuestDb) add("DELETE", quesail::StatementTemplate::Delete);
@@ -1059,8 +1068,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ServerAccounts:
       added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); });
       break;
+    case A::OpenScheduledJobs:
+      added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); });
+      added->setObjectName("contextScheduledJobs");
+      break;
     case A::Connect:
       menu.addAction(connectAction_);
+      break;
+    case A::ViewConnection:
+      added = menu.addAction("查看连接", this, [this, id] { connectionController_->view(id); });
       break;
     case A::EditConnection:
       menu.addAction(editConnectionAction_);
@@ -1696,6 +1712,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::Refresh:
+      appendFolderBatchSqlMenu(menu, id, actionNode);
       added = menu.addAction("刷新", this, [this, item, refreshSearch, driver, id, node, group] {
         if (refreshSearch) {
           refreshSearch();
@@ -1724,6 +1741,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
+      if (quesail::isNonDatabaseConnection(driver)) {
+        added = menu.addAction("打开", this, [this, id, node] { openInfraNode(id, node); });
+        break;
+      }
       if (quesail::supportsVectorService(driver) && node.kind.startsWith("vector")) {
         const auto label = kind == "vectorCollection" || kind == "vectorPartition" ? "预览实体" :
             kind == "vectorIndex" ? "查看索引" : "查看目录";
@@ -1745,7 +1766,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         auto target = node;
         target.kind = object;
         addIconAction(*objects, Icon::Add, quesail::catalogObjectTypeName(object), this,
-                           [this, id, target] { if(target.kind=="sequence") sequenceDialog(id,target,false); else openSource(id, target, false); });
+                           [this, id, target] { if(target.kind=="sequence") openSequencePane(id,target,false); else openSource(id, target, false); });
       }
       break;
     }
@@ -1762,12 +1783,34 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewSequence:
     case A::EditSequence:
       added = menu.addAction(action == A::NewSequence ? "新建序列" : !quesail::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
-          [this,id,node,action] { sequenceDialog(id,node,action==A::EditSequence); });
+          [this,id,node,action] { openSequencePane(id,node,action==A::EditSequence); });
       added->setObjectName(action==A::NewSequence ? "contextNewSequence" : "contextEditSequence");
       added->setEnabled(idle && (action==A::EditSequence || sourceWritable));
       added=nullptr;
       break;
     case A::NewSource: {
+      if ((kind == "events" || kind == "event") && quesail::supportsMysqlEvents(driver)) {
+        auto *act = menu.addAction("新建事件", this, [this, id, node] {
+          quesail::MysqlEventDefinition def;
+          def.database = node.database;
+          def.schema = node.schema;
+          openMysqlEventEditor(id, node, def, nullptr, {});
+        });
+        act->setObjectName("contextNewEvent");
+        act->setEnabled(idle && sourceWritable);
+        break;
+      }
+      if (quesail::isExtendedObjectFolderKind(kind) || quesail::isExtendedObjectKind(kind)) {
+        const auto label = "新建" + quesail::catalogObjectTypeName(kind);
+        auto *act = menu.addAction(label, this, [this, id, node, profile] {
+          if (profile == profiles_.cend()) return;
+          const auto sql = quesail::extendedObjectCreateTemplate(*profile, node);
+          newQuery(sql, id, node.database, quesail::WorkspaceTabKind::Query, node.schema);
+        });
+        act->setObjectName("contextNewExtendedObject");
+        act->setEnabled(idle && sourceWritable);
+        break;
+      }
       if (driver == quesail::DatabaseKind::TimescaleDb && (kind=="timescaleAggregates" ||
           node.tableProperties.value("timescaleContinuous").toBool())) {
         auto target=node;
@@ -1785,11 +1828,23 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::EditPackageSplit:
-      added = menu.addAction("并排编辑包头与包体", this,
-                             [this, id, node] { openPackageSplit(id, node); });
-      added->setObjectName("contextEditPackageSplit");
+      if (kind == "packages") {
+        added = menu.addAction("并排新建包头与包体", this,
+                               [this, id, node] { openNewPackageSplit(id, node); });
+        added->setObjectName("contextNewPackageSplit");
+        added->setEnabled(idle && sourceWritable);
+        added = nullptr;
+      } else {
+        added = menu.addAction("并排编辑包头与包体", this,
+                               [this, id, node] { openPackageSplit(id, node); });
+        added->setObjectName("contextEditPackageSplit");
+      }
       break;
     case A::EditSource:
+      if (kind == "event") {
+        added = menu.addAction("编辑事件", this, [this, id, node] { openMysqlEventList(id, node, true); });
+        break;
+      }
       added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
           kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
                              [this, item] { openSource(item, true); });
@@ -1993,7 +2048,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DisableTrigger: {
       const auto change = action==A::EnableTrigger ? quesail::CatalogObjectChange::EnableTrigger
                                                   : quesail::CatalogObjectChange::DisableTrigger;
-      added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,
+      const QString toggleLabel = quesail::isExtendedObjectKind(kind)
+          ? QString(action == A::EnableTrigger ? "启用" : "禁用") + quesail::catalogObjectTypeName(kind)
+          : QString(action == A::EnableTrigger ? "启用触发器" : "禁用触发器");
+      added=menu.addAction(toggleLabel,this,
                            [this,id,node,change]{changeObject(id,node,change);});
       bool supported = true;
       if (driver==quesail::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
@@ -2038,9 +2096,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::RenameObject:
-      added = menu.addAction("重命名", this,
-        [this, id, node] { changeObject(id,node,quesail::CatalogObjectChange::Rename); });
-      added->setObjectName("contextRenameObject");
+      if (node.kind == "column") {
+        added = menu.addAction("重命名字段", this, [this, item] { editTableChild(item, 5); });
+        added->setObjectName("contextRenameColumn");
+        added->setToolTip("在表设计器中编辑字段名");
+      } else {
+        added = menu.addAction("重命名", this,
+          [this, id, node] { changeObject(id,node,quesail::CatalogObjectChange::Rename); });
+        added->setObjectName("contextRenameObject");
+      }
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
@@ -2049,6 +2113,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                                  ? "属性 / CQL 定义" : "属性",
                              this, [this, id, node] { showObjectProperties(id, node); });
       added->setObjectName("contextObjectProperties");
+      break;
+    case A::ViewDependencies:
+      added = menu.addAction("查看依赖关系", this,
+                             [this, id, node] { showObjectProperties(id, node, "dependencies"); });
+      added->setObjectName("contextViewDependencies");
+      added->setEnabled(idle);
+      break;
+    case A::ViewDependents:
+      added = menu.addAction("查看被依赖关系", this,
+                             [this, id, node] { showObjectProperties(id, node, "dependents"); });
+      added->setObjectName("contextViewDependents");
+      added->setEnabled(idle);
       break;
     case A::DebugSource:
     case A::CallSource: {

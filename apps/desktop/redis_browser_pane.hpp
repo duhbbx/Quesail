@@ -2,9 +2,11 @@
 
 #include "workspace_pane.hpp"
 #include "quesail/types.hpp"
+#include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
 #include <functional>
+#include <optional>
 
 class QLabel;
 class QTreeWidget;
@@ -59,6 +61,7 @@ private:
     void readPrefixPage();
     void finishPrefixPage(const quesail::QueryResult &);
     void clearDetails();
+    void updateLiveTtlCountdown();
     void rebuildTree();
     QTreeWidgetItem* addKey(const QByteArray &);
     void showKeyMetadata(QTreeWidgetItem *, const QString &, const QVariant &);
@@ -108,6 +111,10 @@ private:
     ResultModel *model_;
     QTableView *table_;
     QTimer *autoRefresh_;
+    QTimer *ttlCountdownTimer_ = nullptr;
+    QElapsedTimer ttlLoadedElapsed_;
+    std::optional<qint64> selectedInitialTtlMs_;
+    QString selectedFactsPrefix_;
     QPlainTextEdit *formatted_;
     QStackedWidget *details_;
     RedisWorkspaceTools *workspaceTools_;

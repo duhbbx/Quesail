@@ -308,11 +308,61 @@ public:
         if(!p.ssl.caFile.isEmpty())add("sslrootcert",QFile::encodeName(p.ssl.caFile));if(!p.ssl.certificateFile.isEmpty())add("sslcert",QFile::encodeName(p.ssl.certificateFile));if(!p.ssl.keyFile.isEmpty())add("sslkey",QFile::encodeName(p.ssl.keyFile));
         if(!p.ssl.tlsVersions.isEmpty()){auto versions=p.ssl.tlsVersions.split(',',Qt::SkipEmptyParts);for(auto v:versions)if(v.trimmed()!="TLSv1.2" && v.trimmed()!="TLSv1.3")fail("PostgreSQL TLS 版本仅支持 TLSv1.2 / TLSv1.3");add("ssl_min_protocol_version",versions.contains("TLSv1.2")?"TLSv1.2":"TLSv1.3");add("ssl_max_protocol_version",versions.contains("TLSv1.3")?"TLSv1.3":"TLSv1.2");}
         if(p.advanced.keepAlive){add("keepalives","1");add("keepalives_idle",QByteArray::number(p.advanced.keepAliveSeconds));add("keepalives_interval","10");add("keepalives_count","3");}
-        if(p.advanced.readTimeout)add("options",("-c statement_timeout="+QString::number(p.advanced.readTimeout*1000)).toUtf8());
+        QString pgOptions;
+        if (p.advanced.readTimeout)
+            pgOptions = "-c statement_timeout=" + QString::number(p.advanced.readTimeout * 1000);
+        if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+            static const QSet<QString> reservedPgParams{
+                "host", "hostaddr", "port", "dbname", "user", "password",
+                "sslmode", "sslrootcert", "sslcert", "sslkey",
+                "ssl_min_protocol_version", "ssl_max_protocol_version"
+            };
+            for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
+                if (reservedPgParams.contains(entry.first.toLower()))
+                    fail("附加连接选项不能覆盖核心连接或 TLS 参数：" + entry.first);
+                if (entry.first == "options")
+                    pgOptions = pgOptions.isEmpty() ? entry.second : pgOptions + " " + entry.second;
+                else
+                    add(entry.first.toUtf8(), entry.second.toUtf8());
+            }
+        }
+        if (!pgOptions.isEmpty()) add("options", pgOptions.toUtf8());
         QVector<const char*> keyPointers,valuePointers;for(int i=0;i<keys.size();++i){keyPointers<<keys[i].constData();valuePointers<<values[i].constData();}keyPointers<<nullptr;valuePointers<<nullptr;
         db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
         if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
-        auto encoding=connectionCharset(p).toUtf8();if(PQsetClientEncoding(db_,encoding.constData())!=0){PQfinish(db_);db_=nullptr;fail("无法设置 PostgreSQL 客户端字符集");}
+        const auto requestedCharset = connectionCharset(p);
+        const auto currentCharset = QString::fromUtf8(PQparameterStatus(db_, "client_encoding")
+            ? PQparameterStatus(db_, "client_encoding") : "");
+        const auto isUtf8Family = [](const QString& value) {
+            const auto upper = value.trimmed().toUpper();
+            return upper == "UTF8" || upper == "UTF-8" || upper == "UNICODE";
+        };
+        const bool alreadyMatched = !currentCharset.isEmpty() &&
+            (currentCharset.compare(requestedCharset, Qt::CaseInsensitive) == 0 ||
+             (isUtf8Family(currentCharset) && isUtf8Family(requestedCharset)));
+        if (!alreadyMatched) {
+            auto encoding = requestedCharset.toUtf8();
+            if (PQsetClientEncoding(db_, encoding.constData()) != 0) {
+                bool recovered = false;
+                if (p.advanced.charset.isEmpty()) {
+                    if (PQsetClientEncoding(db_, "UNICODE") == 0) {
+                        recovered = true;
+                    } else {
+                        auto* r = PQexec(db_, "SET client_encoding TO 'UTF8'");
+                        recovered = r && PQresultStatus(r) == PGRES_COMMAND_OK;
+                        if (r) PQclear(r);
+                    }
+                }
+                if (!recovered) {
+                    const auto pgError = codec_.decode(PQerrorMessage(db_)).trimmed();
+                    PQfinish(db_);
+                    db_ = nullptr;
+                    fail(pgError.isEmpty()
+                        ? QString("无法设置 PostgreSQL 客户端字符集")
+                        : QString("无法设置 PostgreSQL 客户端字符集：%1").arg(pgError));
+                }
+            }
+        }
         if (p.readOnly && !streamingReadOnly_) {
             auto* r = PQexec(db_, "SET default_transaction_read_only = on");
             const bool ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
@@ -506,9 +556,30 @@ public:
         try {
             option(MYSQL_OPT_CONNECT_TIMEOUT,&connectTimeout);option(MYSQL_OPT_READ_TIMEOUT,&readTimeout);option(MYSQL_OPT_WRITE_TIMEOUT,&writeTimeout);auto charset=connectionCharset(p).toUtf8();option(MYSQL_SET_CHARSET_NAME,charset.constData());
             unsigned protocol=p.advanced.socketFile.isEmpty()?MYSQL_PROTOCOL_TCP:MYSQL_PROTOCOL_SOCKET;option(MYSQL_OPT_PROTOCOL,&protocol);
+#ifdef QUESAIL_MYSQL_HAS_SSL_MODE
             auto ssl=!p.tls?SSL_MODE_DISABLED:p.ssl.verification==SslVerification::Identity && p.ssl.serverName.isEmpty() && p.transportHost.isEmpty()?SSL_MODE_VERIFY_IDENTITY:p.ssl.verification!=SslVerification::Encryption?SSL_MODE_VERIFY_CA:SSL_MODE_REQUIRED;option(MYSQL_OPT_SSL_MODE,&ssl);
+#else
+            if (p.tls) {
+#ifdef MYSQL_OPT_SSL_ENFORCE
+                bool enforce = true;
+                option(MYSQL_OPT_SSL_ENFORCE, &enforce);
+#endif
+                if (p.ssl.verification != SslVerification::Encryption) {
+#ifdef MYSQL_OPT_SSL_VERIFY_SERVER_CERT
+                    bool verify = true;
+                    option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+#endif
+                }
+            }
+#endif
             auto textOption=[&](mysql_option key,const QString& text){if(!text.isEmpty()){auto value=text.toUtf8();option(key,value.constData());}};
-            textOption(MYSQL_OPT_SSL_CA,p.ssl.caFile);textOption(MYSQL_OPT_SSL_CERT,p.ssl.certificateFile);textOption(MYSQL_OPT_SSL_KEY,p.ssl.keyFile);textOption(MYSQL_OPT_SSL_CIPHER,p.ssl.ciphers);textOption(MYSQL_OPT_TLS_VERSION,p.ssl.tlsVersions);
+            textOption(MYSQL_OPT_SSL_CA,p.ssl.caFile);textOption(MYSQL_OPT_SSL_CERT,p.ssl.certificateFile);textOption(MYSQL_OPT_SSL_KEY,p.ssl.keyFile);textOption(MYSQL_OPT_SSL_CIPHER,p.ssl.ciphers);
+#ifdef MYSQL_OPT_TLS_VERSION
+            textOption(MYSQL_OPT_TLS_VERSION,p.ssl.tlsVersions);
+#else
+            if (p.tls && !p.ssl.tlsVersions.isEmpty())
+                fail("当前 MySQL 客户端不支持指定 TLS 版本");
+#endif
 #ifdef QUESAIL_MYSQL_HAS_SNI
             if(p.tls){auto server=p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName;if(QHostAddress(server).isNull())textOption(MYSQL_OPT_TLS_SNI_SERVERNAME,server);}
 #else
@@ -520,7 +591,7 @@ public:
             if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS))fail(codec_.decode(mysql_error(db_)));
             if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty())configureKeepAlive(db_->net.fd,p.advanced.keepAliveSeconds);
             if(p.tls && p.ssl.verification==SslVerification::Identity && (!p.ssl.serverName.isEmpty() || !p.transportHost.isEmpty())){
-#if MYSQL_VERSION_ID >= 80029
+#ifdef QUESAIL_MYSQL_HAS_SSL_SESSION_DATA
                 unsigned int length=0;void* pem=mysql_get_ssl_session_data(db_,0,&length);if(!pem)fail("当前 MySQL TLS 会话未提供可验证的证书");
                 struct SessionData {MYSQL* mysql;void* data;~SessionData(){mysql_free_ssl_session_data(mysql,data);}} sessionData{db_,pem};
                 std::unique_ptr<BIO,decltype(&BIO_free)> bio(BIO_new_mem_buf(pem,length),BIO_free);std::unique_ptr<SSL_SESSION,decltype(&SSL_SESSION_free)> session(PEM_read_bio_SSL_SESSION(bio.get(),nullptr,nullptr,nullptr),SSL_SESSION_free);auto* certificate=session?SSL_SESSION_get0_peer(session.get()):nullptr;
@@ -532,6 +603,28 @@ public:
         }catch(...){mysql_close(db_);db_=nullptr;throw;}
         if (p.readOnly && !manticoreReadOnly_ && mysql_query(db_, "SET SESSION TRANSACTION READ ONLY")) {
             auto error = codec_.decode(mysql_error(db_)); mysql_close(db_); db_ = nullptr; fail(error);
+        }
+        if (!p.advanced.extraOptions.trimmed().isEmpty() && p.driver != DatabaseKind::ManticoreSearch) {
+            try {
+                static const QRegularExpression sqlIdent(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+                static const QRegularExpression unquotedLiteral(QStringLiteral("^(?:-?\\d+(?:\\.\\d+)?|ON|OFF|TRUE|FALSE|DEFAULT)$"),
+                    QRegularExpression::CaseInsensitiveOption);
+                for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
+                    if (!sqlIdent.match(entry.first).hasMatch())
+                        fail("MySQL 会话选项名称无效：" + entry.first);
+                    auto val = entry.second;
+                    const QString formatted = unquotedLiteral.match(val).hasMatch()
+                        ? val
+                        : ("'" + val.replace('\\', "\\\\").replace('\'', "''") + "'");
+                    const auto stmt = QString("SET SESSION %1 = %2").arg(entry.first, formatted).toUtf8();
+                    if (mysql_query(db_, stmt.constData()))
+                        fail("应用连接选项失败（" + entry.first + "）：" + codec_.decode(mysql_error(db_)));
+                }
+            } catch (...) {
+                mysql_close(db_);
+                db_ = nullptr;
+                throw;
+            }
         }
         if(p.driver==DatabaseKind::OceanBase) {
             try { auto r=execute("SELECT OB_VERSION()",{},cancellation()); if(!r.rows.isEmpty())version_=r.rows[0][0].toString(); }
@@ -559,7 +652,7 @@ public:
     QueryResult execute(const QString& query,QueryLimits limits,const Cancellation& cancel)override{
         if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
         validate(query,sql::Dialect::MySQL,definitionMode_);Collector guard(limits,&codec_);auto bytes=codec_.encode(query);if(cancel->load()){guard.result.cancelled=true;return guard.result;}
-#if MYSQL_VERSION_ID >= 80016
+#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
         QElapsedTimer waiting;waiting.start();net_async_status status;
         while((status=mysql_real_query_nonblocking(db_,bytes.constData(),bytes.size()))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();guard.result.cancelled=true;return guard.result;}if(readTimeout_>0 && waiting.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 查询超过读取超时");}QThread::msleep(2);}if(status!=NET_ASYNC_COMPLETE)fail(codec_.decode(mysql_error(db_)));
 #else
@@ -570,7 +663,7 @@ public:
             if(!raw){if(mysql_field_count(db_))fail(codec_.decode(mysql_error(db_)));c.result.affectedRows=static_cast<qint64>(mysql_affected_rows(db_));}
             else {std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> owned(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);}MYSQL_ROW row=nullptr;
                 for(;;){
-#if MYSQL_VERSION_ID >= 80016
+#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
                     QElapsedTimer receiving;receiving.start();net_async_status fetch;
                     while((fetch=mysql_fetch_row_nonblocking(raw,&row))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();c.result.cancelled=true;break;}if(readTimeout_>0 && receiving.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 结果读取超时");}QThread::msleep(2);}if(c.result.cancelled)break;if(fetch==NET_ASYNC_ERROR)fail(codec_.decode(mysql_error(db_)));
 #else
@@ -582,7 +675,7 @@ public:
             }
             remaining-=c.result.cachedBytes;if(set==0)first=std::move(c.result);else if(set<32)first.moreResults<<std::move(c.result);else first.truncated=true;++set;
             if(first.cancelled || cancel->load()){first.cancelled=true;first.rows.clear();interrupted();return first;}
-#if MYSQL_VERSION_ID >= 80016
+#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
             QElapsedTimer moving;moving.start();net_async_status transition;
             while((transition=mysql_next_result_nonblocking(db_))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();first.cancelled=true;return first;}if(readTimeout_>0 && moving.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 后续结果读取超时");}QThread::msleep(2);}if(transition==NET_ASYNC_ERROR)fail(codec_.decode(mysql_error(db_)));if(transition==NET_ASYNC_COMPLETE_NO_MORE_RESULTS)break;
 #else
@@ -738,7 +831,16 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 节点与 ACL", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting", {}, false, 9876},
-        {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
+        {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、X11、端口转发与集群运维", {}, false, 22},
+        {DatabaseKind::AliyunOss, "阿里云 OSS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::TencentCos, "腾讯云 COS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::AmazonS3, "Amazon S3", "AWS S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::QiniuKodo, "七牛云 Kodo", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
+        {DatabaseKind::Telnet, "Telnet", "RFC 854 Telnet 终端与报文调试", {}, false, 23},
+        {DatabaseKind::SerialPort, "串口通信", "RS-232 / USB-TTL 原生串口调试", {}, false, 0},
+        {DatabaseKind::TcpSocket, "TCP 调试", "TCP Client / Server 原始报文收发", {}, false, 8080},
+        {DatabaseKind::Kubernetes, "Kubernetes", "kubectl · 命名空间、Pod 与容器日志浏览", {}, true, 6443},
+        {DatabaseKind::Ldap, "LDAP", "ldapsearch · 目录树与实体属性检索", {}, false, 389},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka", {}, false, 9092},
@@ -768,19 +870,19 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
-        {DatabaseKind::OpenGauss, "openGauss", "openGauss 官方 JDBC", {}, false, 5432},
+        {DatabaseKind::OpenGauss, "openGauss", "基于 PostgreSQL 9.2 演进的独立内核 · openGauss 官方 JDBC", {}, false, 5432},
         {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · MongoDB 兼容协议", {}, false, 27017},
         {DatabaseKind::MongoDb, "MongoDB", "MongoDB 官方 libmongoc", {}, false, 27017},
         {DatabaseKind::Doris, "Apache Doris", "MySQL 官方 C API · Doris MySQL 协议", {}, false, 9030},
         {DatabaseKind::StarRocks, "StarRocks", "MySQL 官方 C API · StarRocks MySQL 协议", {}, false, 9030},
-        {DatabaseKind::CockroachDb, "CockroachDB", "PostgreSQL 官方 libpq · CockroachDB pgwire", {}, false, 26257},
-        {DatabaseKind::YugabyteDb, "YugabyteDB YSQL", "PostgreSQL 官方 libpq · YugabyteDB YSQL", {}, false, 5433},
+        {DatabaseKind::CockroachDb, "CockroachDB", "基于 PostgreSQL wire 协议的分布式数据库 · 原生 libpq", {}, false, 26257},
+        {DatabaseKind::YugabyteDb, "YugabyteDB YSQL", "基于 PostgreSQL 查询层的分布式数据库（YSQL）· 原生 libpq", {}, false, 5433},
         {DatabaseKind::SQLite, "SQLite", "SQLite 官方 C API", {}, false, 0},
         {DatabaseKind::MySQL, "MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
-        {DatabaseKind::MariaDB, "MariaDB", "原生 libmysqlclient · MariaDB 兼容协议", {}, false, 3306},
+        {DatabaseKind::MariaDB, "MariaDB", "基于 MySQL 分支的独立内核 · 原生 libmysqlclient（支持序列、Oracle 模式包、RETURNING 与系统版本表，与 MySQL 8.x 系统表及默认认证存在差异）", {}, false, 3306},
         {DatabaseKind::PostgreSQL, "PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432},
         {DatabaseKind::Oracle, "Oracle", "Oracle ODPI-C / OCI", {}, false, 1521},
-        {DatabaseKind::TiDB, "TiDB", "原生 libmysqlclient · TiDB MySQL 兼容协议", {}, false, 4000},
+        {DatabaseKind::TiDB, "TiDB", "基于 MySQL 协议的分布式 HTAP 数据库 · 原生 libmysqlclient（支持表、视图、序列、外键、放置策略与资源组；标准版不支持触发器、存储过程、事件与表空间）", {}, false, 4000},
         {DatabaseKind::OceanBaseOracle, "OceanBase（Oracle 模式）", "OceanBase 官方 Connector/C", {}, false, 2881},
         {DatabaseKind::OceanBase, "OceanBase（MySQL 模式）", "MySQL 官方 C API · OceanBase 文档认可", {}, false, 2881},
         {DatabaseKind::SQLServer, "SQL Server", "Microsoft ODBC Driver 18 / 17", {}, false, 1433},
@@ -788,22 +890,56 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Redis, "Redis", "Redis 官方 hiredis C API", {}, false, 6379},
         {DatabaseKind::Valkey, "Valkey", "hiredis · RESP", {}, false, 6379},
         {DatabaseKind::H2, "H2", "H2 官方 JDBC", {}, false, 9092},
-        {DatabaseKind::Kingbase, "金仓 KingbaseES", "金仓官方 JDBC", {}, false, 54321},
-        {DatabaseKind::UxDb, "优炫 UXDB", "优炫官方 JDBC", {}, false, 5432},
-        {DatabaseKind::GaussDb, "华为 GaussDB", "华为官方 JDBC", {}, false, 8000},
+        {DatabaseKind::Kingbase, "金仓 KingbaseES", "基于 PostgreSQL 兼容内核（支持 Oracle/PG 模式）· 金仓官方 JDBC", {}, false, 54321},
+        {DatabaseKind::UxDb, "优炫 UXDB", "基于 PostgreSQL 兼容内核 · 优炫官方 JDBC", {}, false, 5432},
+        {DatabaseKind::GaussDb, "华为 GaussDB", "基于 openGauss / PostgreSQL 演进的华为内核 · 华为官方 JDBC", {}, false, 8000},
         {DatabaseKind::Db2, "IBM Db2", "IBM JCC Type 4 JDBC", {}, false, 50000},
-        {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
-        {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
+        {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "基于 MySQL 8.0 / 5.7 兼容内核 · 原生 libmysqlclient", {}, false, 3306},
+        {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "基于 PostgreSQL 兼容内核（含 Oracle 兼容包）· 原生 libpq", {}, false, 5432}};
     for (const auto &service : httpServiceInfos())
         drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),usesTimeSeriesHttpQuery(service.kind) ? "原生 HTTP(S) · 时序查询" : "原生 HTTP(S) · 服务信息",{},false,service.port};
     for (const auto &preset:nativeWireProfiles()) {
-        const auto provider = preset.protocol == DatabaseKind::MySQL ? "libmysqlclient · MySQL 协议" : "libpq · PostgreSQL 协议";
+        QString provider;
+        switch (preset.kind) {
+        case DatabaseKind::PolarDbX: provider = "基于 MySQL 协议的分布式数据库（CN/DN 分片架构）· 原生 libmysqlclient"; break;
+        case DatabaseKind::PolarDbXStandard: provider = "基于 MySQL 8.0 + X-Paxos 一致性协议（三节点标准版）· 原生 libmysqlclient"; break;
+        case DatabaseKind::GreatSql: provider = "基于 Percona / MySQL 8.0 兼容内核（支持 MGR、物化视图与序列）· 原生 libmysqlclient"; break;
+        case DatabaseKind::Dolt: provider = "基于 MySQL 协议的版本控制数据库（分支与提交）· 原生 libmysqlclient"; break;
+        case DatabaseKind::TdSql: provider = "基于 MySQL 兼容内核（腾讯云分布式）· 原生 libmysqlclient"; break;
+        case DatabaseKind::GoldenDb: provider = "基于 MySQL 兼容内核（金篆分布式）· 原生 libmysqlclient"; break;
+        case DatabaseKind::CustomMySql: provider = "基于 MySQL 兼容协议 · 原生 libmysqlclient（兼容自研或第三方 MySQL 分支）"; break;
+        case DatabaseKind::TimescaleDb: provider = "基于 PostgreSQL 兼容内核（支持超表与连续聚合）· 原生 libpq"; break;
+        case DatabaseKind::IvorySql: provider = "基于 PostgreSQL 兼容内核（支持 Oracle 模式）· 原生 libpq"; break;
+        case DatabaseKind::MogDb: provider = "基于 openGauss 兼容内核 · 原生 libpq"; break;
+        case DatabaseKind::HighGo: provider = "基于 PostgreSQL 兼容内核（支持 Oracle 兼容扩展）· 原生 libpq"; break;
+        case DatabaseKind::Vastbase: provider = "基于 openGauss 兼容内核 · 原生 libpq"; break;
+        case DatabaseKind::OpenTenBase: provider = "基于 PostgreSQL 的分布式数据库 · 原生 libpq"; break;
+        case DatabaseKind::Cloudberry: provider = "基于 PostgreSQL / Greenplum 的 MPP 数据库 · 原生 libpq"; break;
+        case DatabaseKind::GBase8c: provider = "基于 openGauss 的多模分布式数据库 · 原生 libpq"; break;
+        case DatabaseKind::Doltgres: provider = "基于 PostgreSQL 协议的版本控制数据库 · 原生 libpq"; break;
+        case DatabaseKind::CustomPostgres: provider = "基于 PostgreSQL 兼容协议 · 原生 libpq（兼容自研或第三方 PG 分支）"; break;
+        default: provider = preset.protocol == DatabaseKind::MySQL ? "基于 MySQL 协议 · 原生 libmysqlclient" : "基于 PostgreSQL 协议 · 原生 libpq"; break;
+        }
         drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};
     }
-    for (const auto &preset:manualJdbcProfiles())
-        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),"JDBC · 自选厂商驱动",{},false,preset.port};
+    for (const auto &preset:manualJdbcProfiles()) {
+        QString provider;
+        switch (preset.kind) {
+        case DatabaseKind::YashanDb: provider = QStringLiteral("自研高性能关系型数据库（兼容 Oracle 语法与系统视图）· 崖山官方 JDBC"); break;
+        case DatabaseKind::MogDb: provider = QStringLiteral("基于 openGauss / PostgreSQL 兼容内核 · 云和恩墨 MogDB JDBC"); break;
+        case DatabaseKind::GBase8s: provider = QStringLiteral("基于 Informix 兼容内核 · 南大通用 GBase 8s JDBC"); break;
+        case DatabaseKind::GBase8a: provider = QStringLiteral("分布式分析型数据库 · 南大通用 GBase 8a JDBC"); break;
+        case DatabaseKind::Oscar: provider = QStringLiteral("自研企业级关系型数据库 · 神通 OSCAR JDBC"); break;
+        case DatabaseKind::SunDb: provider = QStringLiteral("自主分布式关系型数据库 · 科蓝 SUNDB JDBC"); break;
+        case DatabaseKind::XuguDb: provider = QStringLiteral("分布式关系型数据库 · 虚谷 XuguDB JDBC"); break;
+        default: provider = QStringLiteral("JDBC · 自选厂商驱动"); break;
+        }
+        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};
+    }
     for (auto& driver : drivers) {
-        driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable() : compiled.contains(driver.id);
+        driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable()
+                     : isNonDatabaseConnection(driver.id) ? true
+                     : compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
         if (driver.id == DatabaseKind::NebulaGraph)
             driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
@@ -1096,6 +1232,9 @@ public:
 }
 static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
     if (original.driver == DatabaseKind::Ssh) fail("请在 SSH 工作区打开此连接");
+    if (isObjectStorage(original.driver)) fail("请在对象存储工作区打开此连接");
+    if (isCommProtocol(original.driver)) fail("请在通信调试工作区打开此连接");
+    if (isInfraService(original.driver)) fail("请在基础设施浏览工作区打开此连接");
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }

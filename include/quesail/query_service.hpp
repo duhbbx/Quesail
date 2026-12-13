@@ -9,6 +9,7 @@
 #include "table_actions.hpp"
 #include "source_design.hpp"
 #include "object_management.hpp"
+#include "object_dependencies.hpp"
 #include "metadata_cache.hpp"
 #include "mysql_event_design.hpp"
 #include "scheduled_jobs.hpp"
@@ -45,6 +46,7 @@ public:
     bool dataPage(const ConnectionProfile&,const DataPageRequest&,QString requestId);
     bool commitData(const ConnectionProfile&,const TableDefinition&,const QVector<DataRowChange>&,QString requestId);
     bool objectDetails(const ConnectionProfile&, const CatalogNode&, QString requestId, bool indexTablespace = false);
+    bool objectDependencies(const ConnectionProfile&, const CatalogNode&, bool completeGraph, QString requestId);
     bool changeObject(const ConnectionProfile&, const CatalogNode&, CatalogObjectChange, QString requestId, const QString& newName = {});
     bool dropObjects(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade, QString requestId);
     bool sourceDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);
@@ -98,6 +100,7 @@ signals:
     void namespaceCompleted(QString requestId,quesail::NamespaceResult result);
     void tableDesignCompleted(QString requestId,quesail::TableDesignResult result);
     void objectDetailsCompleted(QString requestId, quesail::CatalogObjectDetails);
+    void objectDependenciesCompleted(QString requestId, quesail::CatalogDependencyResult);
     void objectChangeCompleted(QString requestId, quesail::CatalogObjectChangeResult);
     void innoDbTransportInspected(QString requestId, quesail::InnoDbTransportState);
     void innoDbTransportCompleted(QString requestId, quesail::InnoDbTransportResult);

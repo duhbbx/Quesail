@@ -58,7 +58,10 @@ ScheduledJobsPane::ScheduledJobsPane(ConnectionProfile profile, QueryService &se
     table_->setAlternatingRowColors(true);
     model_ = new QStandardItemModel(table_);
     QStringList columns{"任务", "所有者", "状态"};
-    if (usesOracleScheduler(profile_.driver) || profile_.driver == Kind::Kingbase)
+    const bool openGaussJob = profile_.driver == Kind::OpenGauss || profile_.driver == Kind::MogDb ||
+                              profile_.driver == Kind::GaussDb || profile_.driver == Kind::Vastbase ||
+                              profile_.driver == Kind::GBase8c;
+    if (usesOracleScheduler(profile_.driver) || profile_.driver == Kind::Kingbase || openGaussJob)
         columns << "运行状态" << "下次执行" << "计划";
     else if (supportsPgCron(profile_.driver))
         columns << "执行数据库" << "计划";
@@ -109,7 +112,10 @@ void ScheduledJobsPane::setJobs(QVector<ScheduledJob> jobs, bool truncated) {
     for (const auto &job : jobs_) {
         const auto status = profile_.driver == Kind::Db2 ? job.state : job.enabled ? QString("启用") : QString("停用");
         QStringList fields{displayName(job), job.owner, status};
-        if (usesOracleScheduler(profile_.driver) || profile_.driver == Kind::Kingbase)
+        const bool openGaussJob = profile_.driver == Kind::OpenGauss || profile_.driver == Kind::MogDb ||
+                                  profile_.driver == Kind::GaussDb || profile_.driver == Kind::Vastbase ||
+                                  profile_.driver == Kind::GBase8c;
+        if (usesOracleScheduler(profile_.driver) || profile_.driver == Kind::Kingbase || openGaussJob)
             fields << job.state << job.nextRun << job.schedule;
         else if (supportsPgCron(profile_.driver))
             fields << job.database << job.schedule;
@@ -278,6 +284,8 @@ QWidget *ScheduledJobEditor::createEditor() {
     const auto db2 = kind == Kind::Db2;
     const auto kingbase = kind == Kind::Kingbase;
     const auto dameng = kind == Kind::Dameng;
+    const auto openGaussJob = kind == Kind::OpenGauss || kind == Kind::MogDb ||
+                              kind == Kind::GaussDb || kind == Kind::Vastbase || kind == Kind::GBase8c;
     auto *definition = new QWidget;
     auto *definitionLayout = new QVBoxLayout(definition);
     auto *identity = new QFormLayout;
@@ -350,6 +358,9 @@ QWidget *ScheduledJobEditor::createEditor() {
         form->addRow("开始时间（服务器本地时间）", start_);
         form->addRow("结束时间（可选）", end_);
         form->addRow("Cron 最大执行次数（0 表示暂停）", runs_);
+    } else if (openGaussJob) {
+        form->addRow("重复间隔表达式", schedule_);
+        form->addRow("下次运行时间（可选）", start_);
     } else {
         form->addRow("调度方式", frequency_);
         form->addRow("间隔天数", days_);
@@ -441,7 +452,9 @@ void ScheduledJobEditor::loadFields(const ScheduledJob &job) {
     const QVector<QWidget *> choices{enabled_, preserve_, frequency_, runs_};
     for (auto *field : choices)
         field->setEnabled(writable);
-    if ((usesOracleScheduler(kind) || kind == Kind::Dameng) && existing) {
+    const bool openGaussJob = kind == Kind::OpenGauss || kind == Kind::MogDb ||
+                              kind == Kind::GaussDb || kind == Kind::Vastbase || kind == Kind::GBase8c;
+    if ((usesOracleScheduler(kind) || kind == Kind::Dameng || openGaussJob) && existing) {
         enabled_->setEnabled(false);
         enabled_->setToolTip("在任务列表中启用或停用现有任务。");
     } else {

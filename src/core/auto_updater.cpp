@@ -1,0 +1,768 @@
+#include "quesail/auto_updater.hpp"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QRegularExpression>
+#include <QSysInfo>
+#include <algorithm>
+#include <tuple>
+
+namespace quesail {
+namespace {
+
+constexpr qint64 kMaxManifestBytes = 8 * 1024 * 1024;
+constexpr qint64 kHashChunkBytes = 64 * 1024;
+
+struct ParsedSemVer {
+    QVector<qulonglong> core;
+    QStringList preRelease;
+    bool valid = false;
+};
+
+ParsedSemVer parseSemVer(const QString &input) {
+    ParsedSemVer out;
+    QString s = input.trimmed();
+    if (s.startsWith(QLatin1Char('v')) || s.startsWith(QLatin1Char('V')))
+        s.remove(0, 1);
+    const int plusIdx = s.indexOf(QLatin1Char('+'));
+    if (plusIdx >= 0)
+        s = s.left(plusIdx);
+    if (s.isEmpty())
+        return out;
+
+    const int dashIdx = s.indexOf(QLatin1Char('-'));
+    const QString coreStr = dashIdx >= 0 ? s.left(dashIdx) : s;
+    const QString preStr = dashIdx >= 0 ? s.mid(dashIdx + 1) : QString();
+
+    const QStringList coreParts = coreStr.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    if (coreParts.isEmpty())
+        return out;
+    for (const QString &part : coreParts) {
+        bool ok = false;
+        const qulonglong val = part.toULongLong(&ok);
+        if (!ok)
+            return ParsedSemVer{};
+        out.core.append(val);
+    }
+    while (out.core.size() < 3)
+        out.core.append(0);
+
+    if (dashIdx >= 0 && !preStr.isEmpty())
+        out.preRelease = preStr.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    out.valid = true;
+    return out;
+}
+
+bool isAllDigits(const QString &s) {
+    if (s.isEmpty())
+        return false;
+    for (const QChar c : s) {
+        if (c < QLatin1Char('0') || c > QLatin1Char('9'))
+            return false;
+    }
+    return true;
+}
+
+int comparePreReleaseIdentifier(const QString &a, const QString &b) {
+    const bool aNum = isAllDigits(a);
+    const bool bNum = isAllDigits(b);
+    if (aNum && bNum) {
+        bool okA = false;
+        bool okB = false;
+        const qulonglong va = a.toULongLong(&okA);
+        const qulonglong vb = b.toULongLong(&okB);
+        if (okA && okB) {
+            if (va < vb)
+                return -1;
+            if (va > vb)
+                return 1;
+            return 0;
+        }
+    }
+    if (aNum != bNum)
+        return aNum ? -1 : 1; // Numeric identifiers have lower precedence than non-numeric.
+    const int cmp = QString::compare(a, b, Qt::CaseSensitive);
+    if (cmp < 0)
+        return -1;
+    if (cmp > 0)
+        return 1;
+    return 0;
+}
+
+QString normalizePlatformKey(const QString &platform) {
+    const QString p = platform.trimmed().toLower();
+    if (p == QLatin1String("darwin") || p == QLatin1String("osx") || p == QLatin1String("mac"))
+        return QStringLiteral("macos");
+    if (p == QLatin1String("win") || p == QLatin1String("win32") || p == QLatin1String("win64"))
+        return QStringLiteral("windows");
+    if (p == QLatin1String("uniontech") || p == QLatin1String("deepin"))
+        return QStringLiteral("uos");
+    if (p == QLatin1String("kylinos") || p == QLatin1String("neokylin"))
+        return QStringLiteral("kylin");
+    if (p == QLatin1String("ohos") || p == QLatin1String("harmony"))
+        return QStringLiteral("harmonyos");
+    return p;
+}
+
+QString normalizeArchKey(const QString &arch) {
+    const QString a = arch.trimmed().toLower();
+    if (a == QLatin1String("aarch64"))
+        return QStringLiteral("arm64");
+    if (a == QLatin1String("amd64") || a == QLatin1String("x64"))
+        return QStringLiteral("x86_64");
+    return a;
+}
+
+bool isValidSha256Hex(const QString &hex) {
+    static const QRegularExpression kSha256Regex(QStringLiteral("\\A[0-9a-fA-F]{64}\\z"));
+    return kSha256Regex.match(hex).hasMatch();
+}
+
+bool isValidSignatureHexFormat(const QString &hex) {
+    if (hex.size() < 64 || (hex.size() % 2) != 0)
+        return false;
+    for (const QChar c : hex) {
+        const bool isHex = (c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
+                           (c >= QLatin1Char('a') && c <= QLatin1Char('f')) ||
+                           (c >= QLatin1Char('A') && c <= QLatin1Char('F'));
+        if (!isHex)
+            return false;
+    }
+    return true;
+}
+
+bool copyFileWithPermissions(const QString &srcPath, const QString &dstPath, QString *error) {
+    const QFileInfo srcInfo(srcPath);
+    if (!srcInfo.exists() || !srcInfo.isFile()) {
+        if (error)
+            *error = QStringLiteral("源文件不存在：%1").arg(srcPath);
+        return false;
+    }
+    const QString parentDir = QFileInfo(dstPath).absolutePath();
+    if (!QDir().mkpath(parentDir)) {
+        if (error)
+            *error = QStringLiteral("无法创建目标目录：%1").arg(parentDir);
+        return false;
+    }
+    if (QFileInfo::exists(dstPath)) {
+        if (QFileInfo(dstPath).isDir()) {
+            if (!QDir(dstPath).removeRecursively()) {
+                if (error)
+                    *error = QStringLiteral("无法清理目标目录：%1").arg(dstPath);
+                return false;
+            }
+        } else if (!QFile::remove(dstPath)) {
+            if (error)
+                *error = QStringLiteral("无法覆盖目标文件：%1").arg(dstPath);
+            return false;
+        }
+    }
+    if (!QFile::copy(srcPath, dstPath)) {
+        if (error)
+            *error = QStringLiteral("复制文件失败：%1 -> %2").arg(srcPath, dstPath);
+        return false;
+    }
+    QFile::setPermissions(dstPath, QFile::permissions(srcPath));
+    return true;
+}
+
+bool copyDirectoryRecursively(const QString &srcDirPath, const QString &dstDirPath, QString *error) {
+    const QDir srcDir(srcDirPath);
+    if (!srcDir.exists()) {
+        if (error)
+            *error = QStringLiteral("源目录不存在：%1").arg(srcDirPath);
+        return false;
+    }
+    if (!QDir().mkpath(dstDirPath)) {
+        if (error)
+            *error = QStringLiteral("无法创建目标目录：%1").arg(dstDirPath);
+        return false;
+    }
+
+    const QFileInfoList entries = srcDir.entryInfoList(
+        QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden | QDir::System);
+    for (const QFileInfo &entry : entries) {
+        const QString srcItem = entry.absoluteFilePath();
+        const QString dstItem = QDir(dstDirPath).filePath(entry.fileName());
+        if (entry.isSymLink()) {
+            if (QFileInfo::exists(dstItem))
+                QFile::remove(dstItem);
+            if (!QFile::link(entry.symLinkTarget(), dstItem)) {
+                if (error)
+                    *error = QStringLiteral("复制符号链接失败：%1 -> %2").arg(srcItem, dstItem);
+                return false;
+            }
+        } else if (entry.isDir()) {
+            if (!copyDirectoryRecursively(srcItem, dstItem, error))
+                return false;
+        } else {
+            if (!copyFileWithPermissions(srcItem, dstItem, error))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool copyBundleOrFile(const QString &srcPath, const QString &dstPath, QString *error) {
+    const QFileInfo info(srcPath);
+    if (info.isDir())
+        return copyDirectoryRecursively(srcPath, dstPath, error);
+    return copyFileWithPermissions(srcPath, dstPath, error);
+}
+
+bool removeBundleOrFile(const QString &path, QString *error) {
+    const QFileInfo info(path);
+    if (!info.exists() && !info.isSymLink())
+        return true;
+    if (info.isDir() && !info.isSymLink()) {
+        if (!QDir(path).removeRecursively()) {
+            if (error)
+                *error = QStringLiteral("无法移除目录：%1").arg(path);
+            return false;
+        }
+        return true;
+    }
+    if (!QFile::remove(path)) {
+        if (error)
+            *error = QStringLiteral("无法移除文件：%1").arg(path);
+        return false;
+    }
+    return true;
+}
+
+QString uniqueSiblingTempPath(const QString &path, const QString &tag) {
+    const QFileInfo info(path);
+    const QString parent = info.absolutePath();
+    const QString base = info.fileName();
+    for (int i = 0; i < 64; ++i) {
+        const QString candidate = QDir(parent).filePath(
+            QStringLiteral(".%1.%2.%3").arg(base, tag).arg(i));
+        if (!QFileInfo::exists(candidate))
+            return candidate;
+    }
+    return QDir(parent).filePath(
+        QStringLiteral(".%1.%2.%3").arg(base, tag, QString::number(QDateTime::currentMSecsSinceEpoch())));
+}
+
+} // namespace
+
+QString updateChannelKey(UpdateChannel channel) {
+    switch (channel) {
+    case UpdateChannel::Stable:
+        return QStringLiteral("stable");
+    case UpdateChannel::Beta:
+        return QStringLiteral("beta");
+    }
+    return QStringLiteral("stable");
+}
+
+UpdateChannel updateChannelFromKey(const QString &key) {
+    const QString lower = key.trimmed().toLower();
+    if (lower == QLatin1String("beta") || lower == QLatin1String("prerelease") ||
+        lower == QLatin1String("pre-release") || lower == QLatin1String("preview")) {
+        return UpdateChannel::Beta;
+    }
+    return UpdateChannel::Stable;
+}
+
+QString updateChannelLabel(UpdateChannel channel) {
+    switch (channel) {
+    case UpdateChannel::Stable:
+        return QStringLiteral("稳定版 (Stable)");
+    case UpdateChannel::Beta:
+        return QStringLiteral("测试版 (Beta)");
+    }
+    return QStringLiteral("稳定版 (Stable)");
+}
+
+bool ReleaseArtifact::operator==(const ReleaseArtifact &other) const {
+    return std::tie(platform, arch, format, downloadUrl, sha256Hex, signatureHex, byteSize) ==
+           std::tie(other.platform, other.arch, other.format, other.downloadUrl,
+                    other.sha256Hex, other.signatureHex, other.byteSize);
+}
+
+bool ReleaseManifest::operator==(const ReleaseManifest &other) const {
+    return std::tie(version, channel, publishedAtIso, releaseNotes, artifacts) ==
+           std::tie(other.version, other.channel, other.publishedAtIso, other.releaseNotes, other.artifacts);
+}
+
+int compareSemVer(const QString &a, const QString &b) {
+    const ParsedSemVer pa = parseSemVer(a);
+    const ParsedSemVer pb = parseSemVer(b);
+    if (!pa.valid && !pb.valid)
+        return QString::compare(a.trimmed(), b.trimmed(), Qt::CaseSensitive) < 0 ? -1
+             : (QString::compare(a.trimmed(), b.trimmed(), Qt::CaseSensitive) > 0 ? 1 : 0);
+    if (!pa.valid)
+        return -1;
+    if (!pb.valid)
+        return 1;
+
+    const int maxCore = std::max(pa.core.size(), pb.core.size());
+    for (int i = 0; i < maxCore; ++i) {
+        const qulonglong va = i < pa.core.size() ? pa.core.at(i) : 0;
+        const qulonglong vb = i < pb.core.size() ? pb.core.at(i) : 0;
+        if (va < vb)
+            return -1;
+        if (va > vb)
+            return 1;
+    }
+
+    const bool aHasPre = !pa.preRelease.isEmpty();
+    const bool bHasPre = !pb.preRelease.isEmpty();
+    if (!aHasPre && !bHasPre)
+        return 0;
+    if (aHasPre && !bHasPre)
+        return -1; // Pre-release has lower precedence than normal version.
+    if (!aHasPre && bHasPre)
+        return 1;
+
+    const int minPre = std::min(pa.preRelease.size(), pb.preRelease.size());
+    for (int i = 0; i < minPre; ++i) {
+        const int cmp = comparePreReleaseIdentifier(pa.preRelease.at(i), pb.preRelease.at(i));
+        if (cmp != 0)
+            return cmp;
+    }
+    if (pa.preRelease.size() < pb.preRelease.size())
+        return -1;
+    if (pa.preRelease.size() > pb.preRelease.size())
+        return 1;
+    return 0;
+}
+
+ReleaseManifest parseReleaseManifest(const QByteArray &jsonBytes, QString *error) {
+    if (error)
+        error->clear();
+
+    if (jsonBytes.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("更新清单内容为空。");
+        return {};
+    }
+    if (jsonBytes.size() > kMaxManifestBytes) {
+        if (error)
+            *error = QStringLiteral("更新清单体积超过安全上限。");
+        return {};
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error)
+            *error = QStringLiteral("更新清单 JSON 解析失败：%1").arg(parseError.errorString());
+        return {};
+    }
+
+    const QJsonObject obj = doc.object();
+    ReleaseManifest manifest;
+
+    manifest.version = obj.value(QStringLiteral("version")).toString().trimmed();
+    if (manifest.version.isEmpty()) {
+        QString tag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
+        if (tag.startsWith(QLatin1Char('v')) || tag.startsWith(QLatin1Char('V')))
+            tag.remove(0, 1);
+        manifest.version = tag;
+    }
+    if (manifest.version.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("更新清单缺少 version 字段。");
+        return {};
+    }
+
+    const QString channelStr = obj.value(QStringLiteral("channel")).toString().trimmed();
+    if (!channelStr.isEmpty()) {
+        manifest.channel = updateChannelFromKey(channelStr);
+    } else if (obj.value(QStringLiteral("prerelease")).toBool(false)) {
+        manifest.channel = UpdateChannel::Beta;
+    } else {
+        manifest.channel = UpdateChannel::Stable;
+    }
+
+    manifest.publishedAtIso = obj.value(QStringLiteral("publishedAtIso")).toString().trimmed();
+    if (manifest.publishedAtIso.isEmpty())
+        manifest.publishedAtIso = obj.value(QStringLiteral("published_at")).toString().trimmed();
+    if (manifest.publishedAtIso.isEmpty())
+        manifest.publishedAtIso = obj.value(QStringLiteral("publishedAt")).toString().trimmed();
+
+    manifest.releaseNotes = obj.value(QStringLiteral("releaseNotes")).toString();
+    if (manifest.releaseNotes.isEmpty())
+        manifest.releaseNotes = obj.value(QStringLiteral("release_notes")).toString();
+    if (manifest.releaseNotes.isEmpty())
+        manifest.releaseNotes = obj.value(QStringLiteral("notes")).toString();
+    if (manifest.releaseNotes.isEmpty())
+        manifest.releaseNotes = obj.value(QStringLiteral("body")).toString();
+
+    const QJsonValue artifactsVal = obj.contains(QStringLiteral("artifacts"))
+                                        ? obj.value(QStringLiteral("artifacts"))
+                                        : obj.value(QStringLiteral("assets"));
+    if (artifactsVal.isArray()) {
+        const QJsonArray arr = artifactsVal.toArray();
+        manifest.artifacts.reserve(arr.size());
+        for (const QJsonValue &entry : arr) {
+            if (!entry.isObject())
+                continue;
+            const QJsonObject item = entry.toObject();
+            ReleaseArtifact artifact;
+            artifact.platform = normalizePlatformKey(item.value(QStringLiteral("platform")).toString());
+            artifact.arch = normalizeArchKey(item.value(QStringLiteral("arch")).toString());
+            artifact.format = item.value(QStringLiteral("format")).toString().trimmed().toLower();
+            artifact.downloadUrl = item.value(QStringLiteral("downloadUrl")).toString().trimmed();
+            if (artifact.downloadUrl.isEmpty())
+                artifact.downloadUrl = item.value(QStringLiteral("url")).toString().trimmed();
+            if (artifact.downloadUrl.isEmpty())
+                artifact.downloadUrl = item.value(QStringLiteral("download_url")).toString().trimmed();
+
+            artifact.sha256Hex = item.value(QStringLiteral("sha256Hex")).toString().trimmed().toLower();
+            if (artifact.sha256Hex.isEmpty())
+                artifact.sha256Hex = item.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+
+            artifact.signatureHex = item.value(QStringLiteral("signatureHex")).toString().trimmed().toLower();
+            if (artifact.signatureHex.isEmpty())
+                artifact.signatureHex = item.value(QStringLiteral("signature")).toString().trimmed().toLower();
+
+            const QJsonValue sizeVal = item.contains(QStringLiteral("byteSize"))
+                                           ? item.value(QStringLiteral("byteSize"))
+                                           : item.value(QStringLiteral("size"));
+            artifact.byteSize = std::max<qint64>(0, sizeVal.toVariant().toLongLong());
+
+            if (!artifact.platform.isEmpty() || !artifact.downloadUrl.isEmpty())
+                manifest.artifacts.append(artifact);
+        }
+    }
+
+    return manifest;
+}
+
+std::optional<ReleaseArtifact> selectArtifactForPlatform(const ReleaseManifest &manifest,
+                                                         const QString &platform,
+                                                         const QString &arch) {
+    const QString targetPlatform = normalizePlatformKey(platform);
+    const QString targetArch = normalizeArchKey(arch);
+    if (targetPlatform.isEmpty())
+        return std::nullopt;
+
+    for (const ReleaseArtifact &artifact : manifest.artifacts) {
+        if (normalizePlatformKey(artifact.platform) != targetPlatform)
+            continue;
+        const QString artArch = normalizeArchKey(artifact.arch);
+        if (!targetArch.isEmpty() && artArch == targetArch)
+            return artifact;
+    }
+
+    for (const ReleaseArtifact &artifact : manifest.artifacts) {
+        if (normalizePlatformKey(artifact.platform) != targetPlatform)
+            continue;
+        const QString artArch = normalizeArchKey(artifact.arch);
+        if (targetArch.isEmpty() || artArch == QLatin1String("universal") || artArch == QLatin1String("any"))
+            return artifact;
+    }
+
+    return std::nullopt;
+}
+
+UpdateCheckResult evaluateUpdateAvailability(const QString &currentVersion,
+                                             UpdateChannel channel,
+                                             const QString &platform,
+                                             const QString &arch,
+                                             const QByteArray &manifestJson) {
+    UpdateCheckResult result;
+    result.currentVersion = currentVersion.trimmed();
+
+    QString parseError;
+    const ReleaseManifest manifest = parseReleaseManifest(manifestJson, &parseError);
+    if (!parseError.isEmpty()) {
+        result.error = parseError;
+        return result;
+    }
+
+    result.manifest = manifest;
+    result.latestVersion = manifest.version;
+    result.matchedArtifact = selectArtifactForPlatform(manifest, platform, arch);
+
+    // Stable channel ignores Beta manifests. Beta channel accepts both Beta and Stable manifests.
+    if (channel == UpdateChannel::Stable && manifest.channel == UpdateChannel::Beta) {
+        result.hasUpdate = false;
+        return result;
+    }
+
+    if (compareSemVer(result.currentVersion, manifest.version) >= 0) {
+        result.hasUpdate = false;
+        return result;
+    }
+
+    if (!result.matchedArtifact.has_value()) {
+        result.hasUpdate = false;
+        result.error = QStringLiteral("发现新版本 %1，但当前平台（%2 / %3）暂无匹配安装包。")
+                           .arg(manifest.version, platform, arch);
+        return result;
+    }
+
+    result.hasUpdate = true;
+    return result;
+}
+
+UpdateVerificationResult verifyFileSha256(const QString &filePath,
+                                          const QString &expectedSha256Hex,
+                                          const QString &signatureHex) {
+    return verifyFileSha256Cancellable(filePath, expectedSha256Hex, signatureHex, {});
+}
+
+UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
+                                                     const QString &expectedSha256Hex,
+                                                     const QString &signatureHex,
+                                                     const Cancellation &cancel) {
+    UpdateVerificationResult result;
+
+    const QFileInfo info(filePath);
+    if (filePath.trimmed().isEmpty() || !info.exists() || !info.isFile()) {
+        result.error = QStringLiteral("安装包文件不存在：%1").arg(filePath);
+        return result;
+    }
+
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        result.error = QStringLiteral("无法读取安装包文件：%1").arg(file.errorString());
+        return result;
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QByteArray buffer;
+    buffer.resize(static_cast<int>(kHashChunkBytes));
+    qint64 totalBytes = 0;
+
+    while (!file.atEnd()) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            result.error = QStringLiteral("文件校验已取消。");
+            return result;
+        }
+        const qint64 readBytes = file.read(buffer.data(), buffer.size());
+        if (readBytes < 0) {
+            result.error = QStringLiteral("读取安装包时出错：%1").arg(file.errorString());
+            return result;
+        }
+        if (readBytes == 0)
+            break;
+        hash.addData(buffer.constData(), static_cast<int>(readBytes));
+        totalBytes += readBytes;
+    }
+
+    result.actualBytes = totalBytes;
+    result.actualSha256Hex = QString::fromLatin1(hash.result().toHex()).toLower();
+
+    const QString expectedNormalized = expectedSha256Hex.trimmed().toLower();
+    if (!isValidSha256Hex(expectedNormalized)) {
+        result.sha256Valid = false;
+        result.error = QStringLiteral("期望的 SHA-256 校验和格式无效（应为 64 位十六进制字符）。");
+    } else {
+        result.sha256Valid = (result.actualSha256Hex == expectedNormalized);
+        if (!result.sha256Valid) {
+            result.error = QStringLiteral("SHA-256 校验失败：期望 %1，实际 %2。")
+                               .arg(expectedNormalized, result.actualSha256Hex);
+        }
+    }
+
+    const QString sigNormalized = signatureHex.trimmed();
+    if (!sigNormalized.isEmpty()) {
+        result.signatureFormatValid = isValidSignatureHexFormat(sigNormalized);
+        if (!result.signatureFormatValid) {
+            const QString sigErr = QStringLiteral("签名格式无效（应为至少 64 位偶数长度的十六进制字符串）。");
+            result.error = result.error.isEmpty() ? sigErr : (result.error + QLatin1Char(' ') + sigErr);
+        }
+    } else {
+        result.signatureFormatValid = false;
+    }
+
+    return result;
+}
+
+UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,
+                                    const QString &targetInstallPath,
+                                    const QString &backupDir,
+                                    bool hasUnsavedDrafts,
+                                    bool hasRunningTasks) {
+    UpdateInstallPlan plan;
+    plan.stagedPackagePath = stagedPackagePath.trimmed();
+    plan.targetPath = targetInstallPath.trimmed();
+
+    QStringList blockers;
+    if (hasUnsavedDrafts)
+        blockers.append(QStringLiteral("存在未保存的编辑器草稿，请先保存或关闭后再安装更新"));
+    if (hasRunningTasks)
+        blockers.append(QStringLiteral("存在正在运行的后台任务，请等待完成或取消后再安装更新"));
+    if (!blockers.isEmpty()) {
+        plan.ready = false;
+        plan.error = blockers.join(QStringLiteral("；")) + QStringLiteral("。");
+        return plan;
+    }
+
+    if (plan.stagedPackagePath.isEmpty() || !QFileInfo::exists(plan.stagedPackagePath)) {
+        plan.ready = false;
+        plan.error = QStringLiteral("已暂存的安装包不存在：%1").arg(plan.stagedPackagePath);
+        return plan;
+    }
+
+    if (plan.targetPath.isEmpty()) {
+        plan.ready = false;
+        plan.error = QStringLiteral("目标安装路径不能为空。");
+        return plan;
+    }
+
+    const QString cleanBackupDir = backupDir.trimmed();
+    if (cleanBackupDir.isEmpty()) {
+        plan.ready = false;
+        plan.error = QStringLiteral("备份目录不能为空。");
+        return plan;
+    }
+
+    const QFileInfo targetInfo(plan.targetPath);
+    const QString baseName = targetInfo.fileName().isEmpty() ? QStringLiteral("Quesail") : targetInfo.fileName();
+    plan.backupPath = QDir(cleanBackupDir).filePath(baseName + QStringLiteral(".backup"));
+
+    plan.steps = {
+        QStringLiteral("1. 检查工作区安全状态（无未保存草稿、无运行中后台任务）"),
+        QStringLiteral("2. 校验暂存安装包完整性：%1").arg(plan.stagedPackagePath),
+        QStringLiteral("3. 备份当前安装目标 %1 至 %2").arg(plan.targetPath, plan.backupPath),
+        QStringLiteral("4. 替换并部署新版本至 %1").arg(plan.targetPath),
+        QStringLiteral("5. 如部署失败，自动从 %1 回滚恢复").arg(plan.backupPath),
+    };
+    plan.ready = true;
+    return plan;
+}
+
+bool applyUpdateStage(const UpdateInstallPlan &plan, QString *error) {
+    if (error)
+        error->clear();
+
+    if (!plan.ready) {
+        if (error)
+            *error = plan.error.isEmpty() ? QStringLiteral("安装计划未就绪，无法执行暂存部署。") : plan.error;
+        return false;
+    }
+    if (!QFileInfo::exists(plan.stagedPackagePath)) {
+        if (error)
+            *error = QStringLiteral("暂存安装包不存在：%1").arg(plan.stagedPackagePath);
+        return false;
+    }
+
+    const bool hadTarget = QFileInfo::exists(plan.targetPath);
+    if (hadTarget) {
+        if (QFileInfo::exists(plan.backupPath) && !removeBundleOrFile(plan.backupPath, error))
+            return false;
+        if (!copyBundleOrFile(plan.targetPath, plan.backupPath, error))
+            return false;
+    }
+
+    const QString tempOld = uniqueSiblingTempPath(plan.targetPath, QStringLiteral("pre-stage"));
+    bool movedOld = false;
+    if (hadTarget) {
+        if (!QDir().rename(plan.targetPath, tempOld)) {
+            if (!removeBundleOrFile(plan.targetPath, error))
+                return false;
+        } else {
+            movedOld = true;
+        }
+    }
+
+    QString copyErr;
+    if (!copyBundleOrFile(plan.stagedPackagePath, plan.targetPath, &copyErr)) {
+        if (movedOld) {
+            removeBundleOrFile(plan.targetPath, nullptr);
+            QDir().rename(tempOld, plan.targetPath);
+        } else if (hadTarget) {
+            rollbackUpdateStage(plan, nullptr);
+        }
+        if (error)
+            *error = copyErr;
+        return false;
+    }
+
+    if (movedOld)
+        removeBundleOrFile(tempOld, nullptr);
+    return true;
+}
+
+bool rollbackUpdateStage(const UpdateInstallPlan &plan, QString *error) {
+    if (error)
+        error->clear();
+
+    if (plan.backupPath.trimmed().isEmpty() || plan.targetPath.trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("回滚失败：备份路径或目标路径为空。");
+        return false;
+    }
+    if (!QFileInfo::exists(plan.backupPath)) {
+        if (error)
+            *error = QStringLiteral("回滚失败：备份路径不存在（%1）。").arg(plan.backupPath);
+        return false;
+    }
+
+    const bool hadTarget = QFileInfo::exists(plan.targetPath) || QFileInfo(plan.targetPath).isSymLink();
+    const QString tempFailed = uniqueSiblingTempPath(plan.targetPath, QStringLiteral("pre-rollback"));
+    bool movedFailed = false;
+    if (hadTarget) {
+        if (QDir().rename(plan.targetPath, tempFailed)) {
+            movedFailed = true;
+        } else if (!removeBundleOrFile(plan.targetPath, error)) {
+            return false;
+        }
+    }
+
+    QString restoreErr;
+    if (!copyBundleOrFile(plan.backupPath, plan.targetPath, &restoreErr)) {
+        if (movedFailed)
+            QDir().rename(tempFailed, plan.targetPath);
+        if (error)
+            *error = restoreErr;
+        return false;
+    }
+
+    if (movedFailed)
+        removeBundleOrFile(tempFailed, nullptr);
+    return true;
+}
+
+QString currentUpdatePlatform() {
+#if defined(Q_OS_MACOS)
+    return QStringLiteral("macos");
+#elif defined(Q_OS_WIN)
+    return QStringLiteral("windows");
+#elif defined(Q_OS_HARMONYOS) || defined(__OHOS__)
+    return QStringLiteral("harmonyos");
+#elif defined(Q_OS_LINUX)
+    QFile osRelease(QStringLiteral("/etc/os-release"));
+    if (osRelease.open(QIODevice::ReadOnly)) {
+        const QString text = QString::fromUtf8(osRelease.read(4096)).toLower();
+        if (text.contains(QLatin1String("id=uos")) || text.contains(QLatin1String("id=\"uos\"")) ||
+            text.contains(QLatin1String("uniontech"))) {
+            return QStringLiteral("uos");
+        }
+        if (text.contains(QLatin1String("id=kylin")) || text.contains(QLatin1String("id=\"kylin\"")) ||
+            text.contains(QLatin1String("kylinos"))) {
+            return QStringLiteral("kylin");
+        }
+    }
+    return QStringLiteral("linux");
+#else
+    return QStringLiteral("linux");
+#endif
+}
+
+QString currentUpdateArch() {
+#if defined(Q_OS_MACOS)
+#if defined(__aarch64__) || defined(__arm64__)
+    return QStringLiteral("arm64");
+#elif defined(__x86_64__)
+    return QStringLiteral("x86_64");
+#endif
+#endif
+    return normalizeArchKey(QSysInfo::currentCpuArchitecture());
+}
+
+} // namespace quesail

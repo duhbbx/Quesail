@@ -1,0 +1,1282 @@
+#include "quesail/web_workbench.hpp"
+
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/sql.hpp"
+
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QHash>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QPointer>
+#include <QSet>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <limits>
+#include <mutex>
+#include <optional>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+namespace quesail {
+namespace {
+
+constexpr int maxHeaderBytes = 16 * 1024;
+constexpr qint64 maxBodyBytes = 1024 * 1024; // 1 MiB JSON body cap
+constexpr int maxConcurrentSockets = 64;
+constexpr int maxConcurrentQueries = 16;
+constexpr int requestTimeoutMs = 30000;
+constexpr int maxScriptStatements = 64;
+
+bool constantTimeEquals(const QByteArray &candidate, const QByteArray &expected) {
+    const qsizetype length = std::max(candidate.size(), expected.size());
+    unsigned diff = static_cast<unsigned>(candidate.size() != expected.size());
+    for (qsizetype i = 0; i < length; ++i) {
+        const unsigned char a = i < candidate.size() ? static_cast<unsigned char>(candidate.at(i)) : 0u;
+        const unsigned char b = i < expected.size() ? static_cast<unsigned char>(expected.at(i)) : 0u;
+        diff |= static_cast<unsigned>(a ^ b);
+    }
+    return diff == 0u;
+}
+
+bool isAuthorizedBearer(const QByteArray &authorizationHeader, const QByteArray &expectedToken) {
+    if (expectedToken.isEmpty())
+        return false;
+    constexpr int prefixLength = 7; // "Bearer "
+    if (authorizationHeader.size() < prefixLength)
+        return false;
+    if (authorizationHeader.left(prefixLength).compare("Bearer ", Qt::CaseInsensitive) != 0)
+        return false;
+    return constantTimeEquals(authorizationHeader.mid(prefixLength), expectedToken);
+}
+
+QByteArray httpReasonPhrase(int status) {
+    switch (status) {
+    case 200: return QByteArrayLiteral("OK");
+    case 400: return QByteArrayLiteral("Bad Request");
+    case 401: return QByteArrayLiteral("Unauthorized");
+    case 404: return QByteArrayLiteral("Not Found");
+    case 405: return QByteArrayLiteral("Method Not Allowed");
+    case 408: return QByteArrayLiteral("Request Timeout");
+    case 411: return QByteArrayLiteral("Length Required");
+    case 413: return QByteArrayLiteral("Payload Too Large");
+    case 431: return QByteArrayLiteral("Request Header Fields Too Large");
+    case 500: return QByteArrayLiteral("Internal Server Error");
+    case 503: return QByteArrayLiteral("Service Unavailable");
+    default: return QByteArrayLiteral("Error");
+    }
+}
+
+void writeHttpResponse(QTcpSocket *socket, int status, const QByteArray &contentType,
+                       const QByteArray &body, const QByteArray &extraHeaders = {}) {
+    if (!socket || socket->state() != QAbstractSocket::ConnectedState)
+        return;
+    QByteArray response;
+    response.reserve(256 + extraHeaders.size() + body.size());
+    response += "HTTP/1.1 " + QByteArray::number(status) + ' ' + httpReasonPhrase(status) + "\r\n";
+    response += "Content-Type: " + contentType + "\r\n";
+    response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+    response += "Cache-Control: no-store\r\n";
+    response += "X-Content-Type-Options: nosniff\r\n";
+    response += "Connection: close\r\n";
+    if (status == 401)
+        response += "WWW-Authenticate: Bearer\r\n";
+    if (!extraHeaders.isEmpty())
+        response += extraHeaders;
+    response += "\r\n";
+    response += body;
+    socket->write(response);
+    socket->disconnectFromHost();
+}
+
+void writeJsonResponse(QTcpSocket *socket, int status, const QJsonDocument &doc) {
+    writeHttpResponse(socket, status, QByteArrayLiteral("application/json; charset=utf-8"),
+                      doc.toJson(QJsonDocument::Compact));
+}
+
+void writeJsonError(QTcpSocket *socket, int status, const QString &message) {
+    writeJsonResponse(socket, status, QJsonDocument(QJsonObject{{QStringLiteral("error"), message}}));
+}
+
+QJsonObject sanitizedProfileJson(const ConnectionProfile &profile, bool forceReadOnly) {
+    return QJsonObject{
+        {QStringLiteral("id"), profile.id},
+        {QStringLiteral("name"), profile.name},
+        {QStringLiteral("driver"), databaseKindKey(profile.driver)},
+        {QStringLiteral("host"), profile.host},
+        {QStringLiteral("port"), profile.port},
+        {QStringLiteral("database"), profile.database},
+        {QStringLiteral("environment"), connectionEnvironmentKey(profile.environment)},
+        {QStringLiteral("readOnly"), profile.readOnly || forceReadOnly},
+    };
+}
+
+QJsonArray serializeProfilesList(const QVector<ConnectionProfile> &profiles, bool forceReadOnly) {
+    QJsonArray array;
+    for (const auto &profile : profiles)
+        array.append(sanitizedProfileJson(profile, forceReadOnly));
+    return array;
+}
+
+QJsonValue cellToJson(const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return QJsonValue::Null;
+    switch (value.userType()) {
+    case QMetaType::Bool:
+        return QJsonValue(value.toBool());
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::LongLong:
+        return QJsonValue(static_cast<qint64>(value.toLongLong()));
+    case QMetaType::ULongLong: {
+        const qulonglong raw = value.toULongLong();
+        if (raw <= static_cast<qulonglong>(std::numeric_limits<qint64>::max()))
+            return QJsonValue(static_cast<qint64>(raw));
+        return QJsonValue(value.toString());
+    }
+    case QMetaType::Double:
+    case QMetaType::Float: {
+        const double number = value.toDouble();
+        return std::isfinite(number) ? QJsonValue(number) : QJsonValue(value.toString());
+    }
+    case QMetaType::QByteArray:
+        return QJsonValue(QString::fromLatin1(value.toByteArray().toBase64()));
+    default:
+        return QJsonValue::fromVariant(value);
+    }
+}
+
+QJsonObject queryPayloadJson(const QStringList &columns, const QVector<QVector<QVariant>> &rows,
+                             qint64 elapsedMs, qint64 affectedRows, bool truncated, const QString &error) {
+    QJsonArray jsonRows;
+    for (const auto &row : rows) {
+        QJsonArray cells;
+        for (const auto &cell : row)
+            cells.append(cellToJson(cell));
+        jsonRows.append(cells);
+    }
+    return QJsonObject{
+        {QStringLiteral("columns"), QJsonArray::fromStringList(columns)},
+        {QStringLiteral("rows"), jsonRows},
+        {QStringLiteral("elapsedMs"), static_cast<qint64>(elapsedMs)},
+        {QStringLiteral("affectedRows"), static_cast<qint64>(affectedRows)},
+        {QStringLiteral("truncated"), truncated},
+        {QStringLiteral("error"), error},
+    };
+}
+
+bool isReadOnlySqlStatement(const QString &sql, sql::Dialect dialect) {
+    const QByteArray bytes = sql.toUtf8();
+    const auto lexed = sql::lex(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())), dialect);
+    if (!lexed.diagnostics.empty())
+        return false;
+
+    static const QSet<QString> readHeads{
+        QStringLiteral("SELECT"),   QStringLiteral("WITH"),   QStringLiteral("SHOW"),
+        QStringLiteral("DESCRIBE"), QStringLiteral("DESC"),   QStringLiteral("EXPLAIN"),
+        QStringLiteral("VALUES"),   QStringLiteral("TABLE"),
+    };
+    static const QSet<QString> forbiddenKeywords{
+        QStringLiteral("INSERT"),   QStringLiteral("UPDATE"),   QStringLiteral("DELETE"),
+        QStringLiteral("MERGE"),    QStringLiteral("UPSERT"),   QStringLiteral("REPLACE"),
+        QStringLiteral("CREATE"),   QStringLiteral("ALTER"),    QStringLiteral("DROP"),
+        QStringLiteral("TRUNCATE"), QStringLiteral("RENAME"),   QStringLiteral("GRANT"),
+        QStringLiteral("REVOKE"),   QStringLiteral("CALL"),     QStringLiteral("EXEC"),
+        QStringLiteral("EXECUTE"),  QStringLiteral("COPY"),     QStringLiteral("ATTACH"),
+        QStringLiteral("DETACH"),   QStringLiteral("VACUUM"),   QStringLiteral("LOAD"),
+        QStringLiteral("IMPORT"),   QStringLiteral("RESET"),    QStringLiteral("PURGE"),
+        QStringLiteral("DISCARD"),  QStringLiteral("INTO"),     QStringLiteral("OUTFILE"),
+        QStringLiteral("DUMPFILE"),
+    };
+
+    QString firstWord;
+    bool hasEquals = false;
+    for (const auto &token : lexed.tokens) {
+        if (token.kind == sql::TokenKind::Comment)
+            continue;
+        const QString text = QString::fromUtf8(bytes.constData() + token.begin,
+                                               static_cast<int>(token.end - token.begin));
+        if (token.kind == sql::TokenKind::Symbol && text.contains(QLatin1Char('='))) {
+            hasEquals = true;
+            continue;
+        }
+        if (token.kind != sql::TokenKind::Word)
+            continue;
+        const QString upper = text.toUpper();
+        if (firstWord.isEmpty())
+            firstWord = upper;
+        if (forbiddenKeywords.contains(upper))
+            return false;
+    }
+
+    if (firstWord.isEmpty())
+        return false;
+    if (firstWord == QLatin1String("PRAGMA"))
+        return !hasEquals;
+    return readHeads.contains(firstWord);
+}
+
+std::optional<ConnectionProfile> findProfileById(const QVector<ConnectionProfile> &profiles, const QString &id) {
+    for (const auto &profile : profiles) {
+        if (profile.id == id)
+            return profile;
+    }
+    return std::nullopt;
+}
+
+struct QueryExecutionOutcome {
+    int httpStatus = 200;
+    QJsonObject payload;
+};
+
+QueryExecutionOutcome executeQueryTask(const WebWorkbenchConfig &config,
+                                       std::optional<ConnectionProfile> resolvedProfile,
+                                       const QString &connectionId,
+                                       const QString &requestedDatabase,
+                                       const QString &sql,
+                                       const Cancellation &cancel) {
+    QElapsedTimer timer;
+    timer.start();
+
+    const auto failOutcome = [&](int status, const QString &message) -> QueryExecutionOutcome {
+        return {status, queryPayloadJson({}, {}, timer.elapsed(), 0, false, message)};
+    };
+
+    if (cancel && cancel->load())
+        return failOutcome(200, QStringLiteral("query cancelled"));
+
+    if (!resolvedProfile.has_value() && !config.dataDirectory.isEmpty()) {
+        try {
+            const ProfileStore store(localStorePath(config.dataDirectory));
+            resolvedProfile = findProfileById(store.load(), connectionId);
+        } catch (const std::exception &error) {
+            return failOutcome(500, QString::fromUtf8(error.what()));
+        }
+    }
+
+    if (!resolvedProfile.has_value())
+        return failOutcome(404, QStringLiteral("connection not found"));
+
+    ConnectionProfile profile = *resolvedProfile;
+    if (config.readOnlyMode)
+        profile.readOnly = true;
+
+    const QString dbOverride = requestedDatabase.trimmed();
+    if (!dbOverride.isEmpty()) {
+        if (isFileDatabase(profile.driver)) {
+            const QString fileName = QFileInfo(profile.database).fileName();
+            if (dbOverride != profile.database && dbOverride != fileName)
+                return failOutcome(400, QStringLiteral("cannot override file database path"));
+        } else {
+            profile.database = dbOverride;
+        }
+    }
+
+    QueryLimits limits;
+    limits.maxRows = std::clamp(config.maxResultRows, 1, 100000);
+    limits.maxBytes = std::max<qint64>(config.maxResultBytes, 128);
+    limits.maxCellBytes = 64 * 1024;
+
+    try {
+        if (isCommandDatabase(profile.driver)) {
+            auto db = connectDatabase(profile);
+            if (cancel && cancel->load())
+                return failOutcome(200, QStringLiteral("query cancelled"));
+            auto result = db->execute(sql, limits, cancel);
+            const QString err = (result.cancelled && result.error.isEmpty())
+                ? QStringLiteral("query cancelled")
+                : result.error;
+            return {200, queryPayloadJson(result.columns, result.rows, timer.elapsed(),
+                                          result.affectedRows, result.truncated, err)};
+        }
+
+        const auto dialect = connectionScriptDialect(profile);
+        const QByteArray sqlBytes = sql.toUtf8();
+        const std::string_view source(sqlBytes.constData(), static_cast<std::size_t>(sqlBytes.size()));
+        const auto spans = sql::splitStatements(
+            source, dialect, {static_cast<std::size_t>(maxBodyBytes), static_cast<std::size_t>(maxScriptStatements)});
+
+        QVector<QPair<QString, bool>> statements;
+        statements.reserve(static_cast<int>(spans.size()));
+        for (const auto &span : spans) {
+            const auto part = sql::statementSource(source, span, dialect);
+            const QString text = QString::fromUtf8(part.data(), static_cast<int>(part.size())).trimmed();
+            if (text.isEmpty())
+                continue;
+            const auto stmtDialect = sql::statementLexicalDialect(dialect, span);
+            if (profile.readOnly && !isReadOnlySqlStatement(text, stmtDialect)) {
+                return failOutcome(200, QStringLiteral("read-only mode rejects non-read SQL statements"));
+            }
+            statements.append({text, span.compound});
+        }
+
+        if (statements.isEmpty())
+            return failOutcome(400, QStringLiteral("empty sql statement"));
+
+        auto db = connectDatabase(profile);
+        QueryResult lastResult;
+        qint64 totalAffectedRows = 0;
+        for (const auto &entry : std::as_const(statements)) {
+            if (cancel && cancel->load())
+                return failOutcome(200, QStringLiteral("query cancelled"));
+            lastResult = entry.second
+                ? db->executeDefinition(entry.first, limits, cancel)
+                : db->execute(entry.first, limits, cancel);
+            totalAffectedRows += lastResult.affectedRows;
+            if (!lastResult.error.isEmpty() || lastResult.cancelled)
+                break;
+        }
+
+        const QString err = (lastResult.cancelled && lastResult.error.isEmpty())
+            ? QStringLiteral("query cancelled")
+            : lastResult.error;
+        return {200, queryPayloadJson(lastResult.columns, lastResult.rows, timer.elapsed(),
+                                      totalAffectedRows, lastResult.truncated, err)};
+    } catch (const std::exception &error) {
+        return failOutcome(200, QString::fromUtf8(error.what()));
+    }
+}
+
+struct ClientState {
+    QByteArray buffer;
+    int bodyOffset = -1;
+    qint64 contentLength = 0;
+    QByteArray method;
+    QByteArray path;
+    QHash<QByteArray, QByteArray> headers;
+    bool dispatched = false;
+    bool failed = false;
+    Cancellation cancel;
+};
+
+struct SharedState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stopping = false;
+    int activeWorkers = 0;
+    QVector<Cancellation> activeCancellations;
+};
+
+} // namespace
+
+struct WebWorkbenchServer::Impl {
+    WebWorkbenchServer *owner = nullptr;
+    WebWorkbenchConfig config;
+    QTcpServer *tcpServer = nullptr;
+    std::function<QVector<ConnectionProfile>()> profilesProvider;
+    std::shared_ptr<SharedState> shared = std::make_shared<SharedState>();
+    QSet<QTcpSocket *> openSockets;
+
+    void onNewConnection();
+    void handleReadyRead(QTcpSocket *socket, const std::shared_ptr<ClientState> &client);
+    bool parseHeaders(QTcpSocket *socket, ClientState &client, int headerEnd);
+    void dispatchRequest(QTcpSocket *socket, const std::shared_ptr<ClientState> &client, const QByteArray &body);
+    void spawnQueryWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client,
+                          std::optional<ConnectionProfile> resolvedProfile,
+                          const QString &connectionId, const QString &database, const QString &sql);
+    void spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client);
+};
+
+WebWorkbenchServer::WebWorkbenchServer(WebWorkbenchConfig config, QObject *parent)
+    : QObject(parent), impl_(std::make_unique<Impl>()) {
+    impl_->owner = this;
+    impl_->config = std::move(config);
+    impl_->tcpServer = new QTcpServer(this);
+    connect(impl_->tcpServer, &QTcpServer::newConnection, this, [this] {
+        impl_->onNewConnection();
+    });
+}
+
+WebWorkbenchServer::~WebWorkbenchServer() {
+    stop();
+}
+
+bool WebWorkbenchServer::start(QString *error) {
+    if (impl_->tcpServer->isListening())
+        return true;
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->shared->mutex);
+        impl_->shared->stopping = false;
+    }
+
+    const QString bind = impl_->config.bindAddress.trimmed();
+    QHostAddress address = bind.isEmpty() ? QHostAddress(QHostAddress::LocalHost) : QHostAddress(bind);
+    if (address.isNull()) {
+        if (error)
+            *error = QStringLiteral("Invalid bind address: %1").arg(impl_->config.bindAddress);
+        return false;
+    }
+
+    if (!impl_->tcpServer->listen(address, impl_->config.port)) {
+        if (error)
+            *error = impl_->tcpServer->errorString();
+        return false;
+    }
+    return true;
+}
+
+void WebWorkbenchServer::stop() {
+    if (!impl_)
+        return;
+
+    if (impl_->tcpServer->isListening())
+        impl_->tcpServer->close();
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->shared->mutex);
+        impl_->shared->stopping = true;
+        for (const auto &token : std::as_const(impl_->shared->activeCancellations)) {
+            if (token)
+                token->store(true);
+        }
+    }
+
+    const auto sockets = impl_->openSockets.values();
+    for (QTcpSocket *socket : sockets) {
+        if (socket) {
+            socket->abort();
+            socket->deleteLater();
+        }
+    }
+    impl_->openSockets.clear();
+
+    std::unique_lock<std::mutex> lock(impl_->shared->mutex);
+    impl_->shared->cv.wait(lock, [this] { return impl_->shared->activeWorkers == 0; });
+}
+
+bool WebWorkbenchServer::isListening() const {
+    return impl_->tcpServer && impl_->tcpServer->isListening();
+}
+
+quint16 WebWorkbenchServer::serverPort() const {
+    return impl_->tcpServer ? impl_->tcpServer->serverPort() : 0;
+}
+
+void WebWorkbenchServer::setProfilesProvider(std::function<QVector<ConnectionProfile>()> provider) {
+    impl_->profilesProvider = std::move(provider);
+}
+
+void WebWorkbenchServer::Impl::onNewConnection() {
+    while (tcpServer->hasPendingConnections()) {
+        QTcpSocket *socket = tcpServer->nextPendingConnection();
+        if (!socket)
+            continue;
+
+        if (openSockets.size() >= maxConcurrentSockets) {
+            writeJsonError(socket, 503, QStringLiteral("server busy"));
+            socket->deleteLater();
+            continue;
+        }
+
+        openSockets.insert(socket);
+        socket->setReadBufferSize(maxBodyBytes + maxHeaderBytes + 4096);
+        const auto client = std::make_shared<ClientState>();
+
+        QObject::connect(socket, &QTcpSocket::disconnected, owner, [this, socket, client] {
+            if (client->cancel)
+                client->cancel->store(true);
+            openSockets.remove(socket);
+            socket->deleteLater();
+        });
+        QObject::connect(socket, &QTcpSocket::readyRead, owner, [this, socket, client] {
+            handleReadyRead(socket, client);
+        });
+        QTimer::singleShot(requestTimeoutMs, socket, [socket, client] {
+            if (!client->dispatched && !client->failed && socket->state() == QAbstractSocket::ConnectedState) {
+                client->failed = true;
+                writeJsonError(socket, 408, QStringLiteral("request timeout"));
+            }
+        });
+
+        if (socket->bytesAvailable() > 0)
+            handleReadyRead(socket, client);
+    }
+}
+
+void WebWorkbenchServer::Impl::handleReadyRead(QTcpSocket *socket, const std::shared_ptr<ClientState> &client) {
+    if (client->dispatched || client->failed) {
+        socket->readAll();
+        return;
+    }
+
+    client->buffer += socket->readAll();
+    if (client->bodyOffset < 0) {
+        const int headerEnd = client->buffer.indexOf("\r\n\r\n");
+        if (headerEnd < 0) {
+            if (client->buffer.size() > maxHeaderBytes) {
+                client->failed = true;
+                writeJsonError(socket, 431, QStringLiteral("headers too large"));
+            }
+            return;
+        }
+        if (headerEnd > maxHeaderBytes) {
+            client->failed = true;
+            writeJsonError(socket, 431, QStringLiteral("headers too large"));
+            return;
+        }
+        if (!parseHeaders(socket, *client, headerEnd)) {
+            client->failed = true;
+            return;
+        }
+    }
+
+    const qint64 availableBody = static_cast<qint64>(client->buffer.size()) - client->bodyOffset;
+    if (availableBody < client->contentLength)
+        return;
+
+    const QByteArray body = client->buffer.mid(client->bodyOffset, static_cast<int>(client->contentLength));
+    client->buffer.clear();
+    client->dispatched = true;
+    dispatchRequest(socket, client, body);
+}
+
+bool WebWorkbenchServer::Impl::parseHeaders(QTcpSocket *socket, ClientState &client, int headerEnd) {
+    const QList<QByteArray> lines = client.buffer.left(headerEnd).split('\n');
+    if (lines.isEmpty()) {
+        writeJsonError(socket, 400, QStringLiteral("empty request"));
+        return false;
+    }
+
+    const QList<QByteArray> requestLine = lines.at(0).trimmed().split(' ');
+    if (requestLine.size() != 3 ||
+        (requestLine.at(2) != "HTTP/1.1" && requestLine.at(2) != "HTTP/1.0")) {
+        writeJsonError(socket, 400, QStringLiteral("malformed request line"));
+        return false;
+    }
+
+    client.method = requestLine.at(0).toUpper();
+    const QByteArray target = requestLine.at(1);
+    const int queryIndex = target.indexOf('?');
+    client.path = queryIndex >= 0 ? target.left(queryIndex) : target;
+
+    static const QSet<QByteArray> singletonHeaders{
+        QByteArrayLiteral("content-length"),
+        QByteArrayLiteral("transfer-encoding"),
+        QByteArrayLiteral("authorization"),
+        QByteArrayLiteral("host"),
+    };
+
+    for (int i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines.at(i).trimmed();
+        if (line.isEmpty())
+            continue;
+        const int colon = line.indexOf(':');
+        if (colon <= 0) {
+            writeJsonError(socket, 400, QStringLiteral("malformed header"));
+            return false;
+        }
+        const QByteArray name = line.left(colon).trimmed().toLower();
+        const QByteArray value = line.mid(colon + 1).trimmed();
+        if (name.isEmpty()) {
+            writeJsonError(socket, 400, QStringLiteral("malformed header"));
+            return false;
+        }
+        if (singletonHeaders.contains(name) && client.headers.contains(name)) {
+            writeJsonError(socket, 400, QStringLiteral("duplicate header"));
+            return false;
+        }
+        client.headers.insert(name, value);
+    }
+
+    if (client.headers.contains(QByteArrayLiteral("transfer-encoding"))) {
+        writeJsonError(socket, 400, QStringLiteral("transfer-encoding not supported"));
+        return false;
+    }
+
+    if (client.headers.contains(QByteArrayLiteral("content-length"))) {
+        const QByteArray rawLen = client.headers.value(QByteArrayLiteral("content-length"));
+        bool ok = false;
+        const qint64 len = rawLen.toLongLong(&ok);
+        if (!ok || len < 0) {
+            writeJsonError(socket, 400, QStringLiteral("invalid content-length"));
+            return false;
+        }
+        if (len > maxBodyBytes) {
+            writeJsonError(socket, 413, QStringLiteral("payload too large"));
+            return false;
+        }
+        if (client.method == "GET" && len > 0) {
+            writeJsonError(socket, 400, QStringLiteral("get request cannot contain a body"));
+            return false;
+        }
+        client.contentLength = len;
+    } else if (client.method == "POST") {
+        writeJsonError(socket, 411, QStringLiteral("content-length required"));
+        return false;
+    }
+
+    client.bodyOffset = headerEnd + 4;
+    return true;
+}
+
+void WebWorkbenchServer::Impl::dispatchRequest(QTcpSocket *socket, const std::shared_ptr<ClientState> &client,
+                                               const QByteArray &body) {
+    if (client->path == "/") {
+        if (client->method != "GET") {
+            writeJsonError(socket, 405, QStringLiteral("method not allowed"));
+            return;
+        }
+        writeHttpResponse(socket, 200, QByteArrayLiteral("text/html; charset=utf-8"),
+                          WebWorkbenchServer::renderWorkbenchHtml());
+        return;
+    }
+
+    if (client->path == "/api/health") {
+        if (client->method != "GET") {
+            writeJsonError(socket, 405, QStringLiteral("method not allowed"));
+            return;
+        }
+        writeJsonResponse(socket, 200, QJsonDocument(QJsonObject{
+            {QStringLiteral("status"), QStringLiteral("ok")},
+            {QStringLiteral("readOnly"), config.readOnlyMode},
+        }));
+        return;
+    }
+
+    if (client->path == "/api/connections") {
+        if (client->method != "GET") {
+            writeJsonError(socket, 405, QStringLiteral("method not allowed"));
+            return;
+        }
+        if (!isAuthorizedBearer(client->headers.value(QByteArrayLiteral("authorization")),
+                                config.authToken.toUtf8())) {
+            writeJsonError(socket, 401, QStringLiteral("unauthorized"));
+            return;
+        }
+        if (profilesProvider) {
+            const auto profiles = profilesProvider();
+            writeJsonResponse(socket, 200, QJsonDocument(serializeProfilesList(profiles, config.readOnlyMode)));
+            return;
+        }
+        spawnConnectionsWorker(socket, client);
+        return;
+    }
+
+    if (client->path == "/api/query") {
+        if (client->method != "POST") {
+            writeJsonError(socket, 405, QStringLiteral("method not allowed"));
+            return;
+        }
+        if (!isAuthorizedBearer(client->headers.value(QByteArrayLiteral("authorization")),
+                                config.authToken.toUtf8())) {
+            writeJsonError(socket, 401, QStringLiteral("unauthorized"));
+            return;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(body, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            writeJsonResponse(socket, 400, QJsonDocument(queryPayloadJson(
+                {}, {}, 0, 0, false, QStringLiteral("invalid json body"))));
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        const QString connectionId = obj.value(QStringLiteral("connectionId")).toString().trimmed();
+        const QString database = obj.value(QStringLiteral("database")).toString();
+        const QString sql = obj.value(QStringLiteral("sql")).toString();
+        if (connectionId.isEmpty() || sql.trimmed().isEmpty() || sql.contains(QChar::Null)) {
+            writeJsonResponse(socket, 400, QJsonDocument(queryPayloadJson(
+                {}, {}, 0, 0, false, QStringLiteral("connectionId and non-empty sql are required"))));
+            return;
+        }
+
+        std::optional<ConnectionProfile> resolvedProfile;
+        if (profilesProvider) {
+            resolvedProfile = findProfileById(profilesProvider(), connectionId);
+            if (!resolvedProfile.has_value()) {
+                writeJsonResponse(socket, 404, QJsonDocument(queryPayloadJson(
+                    {}, {}, 0, 0, false, QStringLiteral("connection not found"))));
+                return;
+            }
+        } else if (config.dataDirectory.trimmed().isEmpty()) {
+            writeJsonResponse(socket, 404, QJsonDocument(queryPayloadJson(
+                {}, {}, 0, 0, false, QStringLiteral("connection store unavailable"))));
+            return;
+        }
+
+        spawnQueryWorker(socket, client, std::move(resolvedProfile), connectionId, database, sql);
+        return;
+    }
+
+    writeJsonError(socket, 404, QStringLiteral("not found"));
+}
+
+void WebWorkbenchServer::Impl::spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client) {
+    const Cancellation cancel = cancellation();
+    client->cancel = cancel;
+
+    {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        if (shared->stopping || shared->activeWorkers >= maxConcurrentQueries) {
+            writeJsonError(socket, 503, QStringLiteral("server busy"));
+            return;
+        }
+        ++shared->activeWorkers;
+        shared->activeCancellations.append(cancel);
+    }
+
+    const QPointer<WebWorkbenchServer> ownerGuard(owner);
+    const QPointer<QTcpSocket> socketGuard(socket);
+    const std::shared_ptr<SharedState> state = shared;
+    const QString dataDir = config.dataDirectory;
+    const bool readOnlyMode = config.readOnlyMode;
+
+    std::thread([ownerGuard, socketGuard, state, cancel, dataDir, readOnlyMode] {
+        int status = 200;
+        QByteArray payload;
+        try {
+            QVector<ConnectionProfile> profiles;
+            if (!dataDir.trimmed().isEmpty()) {
+                const ProfileStore store(localStorePath(dataDir));
+                profiles = store.load();
+            }
+            payload = QJsonDocument(serializeProfilesList(profiles, readOnlyMode)).toJson(QJsonDocument::Compact);
+        } catch (const std::exception &error) {
+            status = 500;
+            payload = QJsonDocument(QJsonObject{{QStringLiteral("error"), QString::fromUtf8(error.what())}})
+                          .toJson(QJsonDocument::Compact);
+        }
+
+        bool canReply = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            canReply = !state->stopping && !(cancel && cancel->load());
+        }
+        if (canReply && ownerGuard) {
+            QMetaObject::invokeMethod(
+                ownerGuard,
+                [state, socketGuard, status, payload] {
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        if (state->stopping)
+                            return;
+                    }
+                    if (socketGuard) {
+                        writeHttpResponse(socketGuard, status,
+                                          QByteArrayLiteral("application/json; charset=utf-8"), payload);
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->activeCancellations.removeOne(cancel);
+        --state->activeWorkers;
+        state->cv.notify_all();
+    }).detach();
+}
+
+void WebWorkbenchServer::Impl::spawnQueryWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client,
+                                              std::optional<ConnectionProfile> resolvedProfile,
+                                              const QString &connectionId, const QString &database,
+                                              const QString &sql) {
+    const Cancellation cancel = cancellation();
+    client->cancel = cancel;
+
+    {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        if (shared->stopping || shared->activeWorkers >= maxConcurrentQueries) {
+            writeJsonResponse(socket, 503, QJsonDocument(queryPayloadJson(
+                {}, {}, 0, 0, false, QStringLiteral("too many concurrent queries"))));
+            return;
+        }
+        ++shared->activeWorkers;
+        shared->activeCancellations.append(cancel);
+    }
+
+    const QPointer<WebWorkbenchServer> ownerGuard(owner);
+    const QPointer<QTcpSocket> socketGuard(socket);
+    const std::shared_ptr<SharedState> state = shared;
+    const WebWorkbenchConfig cfg = config;
+
+    std::thread([ownerGuard, socketGuard, state, cancel, cfg,
+                 resolvedProfile = std::move(resolvedProfile), connectionId, database, sql]() mutable {
+        const QueryExecutionOutcome outcome =
+            executeQueryTask(cfg, std::move(resolvedProfile), connectionId, database, sql, cancel);
+
+        bool canReply = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            canReply = !state->stopping;
+        }
+        if (canReply && ownerGuard) {
+            const QByteArray payload = QJsonDocument(outcome.payload).toJson(QJsonDocument::Compact);
+            const int status = outcome.httpStatus;
+            QMetaObject::invokeMethod(
+                ownerGuard,
+                [state, socketGuard, status, payload] {
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        if (state->stopping)
+                            return;
+                    }
+                    if (socketGuard) {
+                        writeHttpResponse(socketGuard, status,
+                                          QByteArrayLiteral("application/json; charset=utf-8"), payload);
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->activeCancellations.removeOne(cancel);
+        --state->activeWorkers;
+        state->cv.notify_all();
+    }).detach();
+}
+
+QByteArray WebWorkbenchServer::renderWorkbenchHtml() {
+    return QByteArrayLiteral(R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quesail Web Workbench</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-2: #0b1220;
+  --border: #334155;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-strong: #0284c7;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --err: #ef4444;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 16px;
+}
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--accent);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.badge.warn {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--warn);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  max-width: 1400px;
+  width: 100%;
+  margin: 0 auto;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+label {
+  font-size: 13px;
+  color: var(--muted);
+}
+input, select, textarea, button {
+  font: inherit;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+input, select {
+  padding: 7px 10px;
+  min-width: 180px;
+}
+input[type="password"] {
+  min-width: 240px;
+}
+textarea {
+  width: 100%;
+  min-height: 140px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+button {
+  padding: 7px 14px;
+  cursor: pointer;
+  background: var(--surface);
+  font-weight: 500;
+}
+button.primary {
+  background: var(--accent-strong);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.status-line {
+  font-size: 13px;
+  color: var(--muted);
+}
+.error-box {
+  display: none;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.table-wrap {
+  overflow: auto;
+  max-height: 55vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th, td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 420px;
+}
+th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  font-weight: 600;
+}
+.null-val {
+  color: var(--muted);
+  font-style: italic;
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>Quesail Web Workbench</span>
+    <span id="modeBadge" class="badge">Checking</span>
+  </div>
+  <div id="healthStatus" class="status-line">Connecting</div>
+</header>
+<main>
+  <section class="card">
+    <div class="row">
+      <label for="tokenInput">Access Token</label>
+      <input id="tokenInput" type="password" placeholder="Enter Bearer token" autocomplete="off">
+      <button id="loginBtn" class="primary" type="button">Connect</button>
+      <button id="clearTokenBtn" type="button">Clear</button>
+      <span id="authStatus" class="status-line"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="margin-bottom: 10px;">
+      <label for="connectionSelect">Connection</label>
+      <select id="connectionSelect" disabled>
+        <option value="">No connections loaded</option>
+      </select>
+      <label for="databaseInput">Database</label>
+      <input id="databaseInput" type="text" placeholder="Optional database override" disabled>
+      <button id="refreshBtn" type="button" disabled>Refresh</button>
+    </div>
+    <textarea id="sqlInput" placeholder="SELECT 1 + 1 AS value;" spellcheck="false"></textarea>
+    <div class="row" style="margin-top: 10px; justify-content: space-between;">
+      <div class="row">
+        <button id="runBtn" class="primary" type="button" disabled>Run</button>
+        <span class="status-line">Ctrl/Cmd + Enter to execute</span>
+      </div>
+      <span id="queryMeta" class="status-line"></span>
+    </div>
+  </section>
+
+  <div id="errorBox" class="error-box"></div>
+
+  <section class="card">
+    <div class="table-wrap">
+      <table id="resultsTable">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  const tokenInput = document.getElementById("tokenInput");
+  const loginBtn = document.getElementById("loginBtn");
+  const clearTokenBtn = document.getElementById("clearTokenBtn");
+  const authStatus = document.getElementById("authStatus");
+  const modeBadge = document.getElementById("modeBadge");
+  const healthStatus = document.getElementById("healthStatus");
+  const connectionSelect = document.getElementById("connectionSelect");
+  const databaseInput = document.getElementById("databaseInput");
+  const refreshBtn = document.getElementById("refreshBtn");
+  const sqlInput = document.getElementById("sqlInput");
+  const runBtn = document.getElementById("runBtn");
+  const queryMeta = document.getElementById("queryMeta");
+  const errorBox = document.getElementById("errorBox");
+  const resultsHead = document.querySelector("#resultsTable thead");
+  const resultsBody = document.querySelector("#resultsTable tbody");
+
+  let authToken = sessionStorage.getItem("quesail_web_token") || "";
+  if (authToken) tokenInput.value = authToken;
+
+  function showError(msg) {
+    if (!msg) {
+      errorBox.style.display = "none";
+      errorBox.textContent = "";
+      return;
+    }
+    errorBox.style.display = "block";
+    errorBox.textContent = msg;
+  }
+
+  function clearTable() {
+    resultsHead.textContent = "";
+    resultsBody.textContent = "";
+  }
+
+  function setControlsEnabled(enabled) {
+    connectionSelect.disabled = !enabled;
+    databaseInput.disabled = !enabled;
+    refreshBtn.disabled = !enabled;
+    runBtn.disabled = !enabled || !connectionSelect.value;
+  }
+
+  async function checkHealth() {
+    try {
+      const res = await fetch("/api/health");
+      const data = await res.json();
+      healthStatus.textContent = res.ok && data.status === "ok" ? "Server Ready" : "Server Degraded";
+      modeBadge.textContent = data.readOnly ? "Read-Only" : "Read-Write";
+      modeBadge.className = data.readOnly ? "badge" : "badge warn";
+    } catch (err) {
+      healthStatus.textContent = "Server Unreachable";
+    }
+  }
+
+  async function loadConnections() {
+    showError("");
+    if (!authToken) {
+      authStatus.textContent = "Token required";
+      setControlsEnabled(false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/connections", {
+        headers: { "Authorization": "Bearer " + authToken }
+      });
+      if (res.status === 401) {
+        authStatus.textContent = "Unauthorized";
+        setControlsEnabled(false);
+        showError("Invalid or missing Bearer token.");
+        return;
+      }
+      const list = await res.json();
+      if (!res.ok || !Array.isArray(list)) {
+        showError((list && list.error) || "Failed to load connections.");
+        return;
+      }
+      connectionSelect.textContent = "";
+      if (list.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No connections configured";
+        connectionSelect.appendChild(opt);
+      } else {
+        for (const item of list) {
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          const ro = item.readOnly ? " [RO]" : "";
+          opt.textContent = item.name + " (" + item.driver + ")" + ro;
+          connectionSelect.appendChild(opt);
+        }
+      }
+      authStatus.textContent = "Connected (" + list.length + " profiles)";
+      setControlsEnabled(true);
+    } catch (err) {
+      showError("Network error while loading connections.");
+      setControlsEnabled(false);
+    }
+  }
+
+  async function runQuery() {
+    showError("");
+    const connectionId = connectionSelect.value;
+    const sql = sqlInput.value;
+    if (!connectionId || !sql.trim()) {
+      showError("Select a connection and enter a SQL statement.");
+      return;
+    }
+    runBtn.disabled = true;
+    queryMeta.textContent = "Running";
+    try {
+      const res = await fetch("/api/query", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + authToken,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          connectionId: connectionId,
+          database: databaseInput.value,
+          sql: sql
+        })
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        authStatus.textContent = "Unauthorized";
+        showError("Session unauthorized. Re-enter Bearer token.");
+        queryMeta.textContent = "";
+        return;
+      }
+      clearTable();
+      if (Array.isArray(data.columns) && data.columns.length > 0) {
+        const tr = document.createElement("tr");
+        for (const col of data.columns) {
+          const th = document.createElement("th");
+          th.textContent = String(col);
+          tr.appendChild(th);
+        }
+        resultsHead.appendChild(tr);
+      }
+      if (Array.isArray(data.rows)) {
+        for (const row of data.rows) {
+          const tr = document.createElement("tr");
+          for (const cell of row) {
+            const td = document.createElement("td");
+            if (cell === null || cell === undefined) {
+              td.className = "null-val";
+              td.textContent = "NULL";
+            } else if (typeof cell === "object") {
+              td.textContent = JSON.stringify(cell);
+            } else {
+              td.textContent = String(cell);
+            }
+            tr.appendChild(td);
+          }
+          resultsBody.appendChild(tr);
+        }
+      }
+      const rowCount = Array.isArray(data.rows) ? data.rows.length : 0;
+      const parts = [
+        rowCount + " row" + (rowCount === 1 ? "" : "s"),
+        (data.elapsedMs || 0) + " ms"
+      ];
+      if (data.affectedRows) parts.push("affected: " + data.affectedRows);
+      if (data.truncated) parts.push("truncated");
+      queryMeta.textContent = parts.join(" | ");
+      if (data.error) showError(data.error);
+    } catch (err) {
+      showError("Query request failed.");
+      queryMeta.textContent = "";
+    } finally {
+      runBtn.disabled = !connectionSelect.value;
+    }
+  }
+
+  loginBtn.addEventListener("click", () => {
+    authToken = tokenInput.value.trim();
+    if (authToken) sessionStorage.setItem("quesail_web_token", authToken);
+    else sessionStorage.removeItem("quesail_web_token");
+    loadConnections();
+  });
+
+  clearTokenBtn.addEventListener("click", () => {
+    authToken = "";
+    tokenInput.value = "";
+    sessionStorage.removeItem("quesail_web_token");
+    connectionSelect.textContent = "";
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No connections loaded";
+    connectionSelect.appendChild(opt);
+    authStatus.textContent = "Cleared";
+    setControlsEnabled(false);
+    clearTable();
+    showError("");
+  });
+
+  refreshBtn.addEventListener("click", loadConnections);
+  connectionSelect.addEventListener("change", () => {
+    runBtn.disabled = !connectionSelect.value;
+  });
+  runBtn.addEventListener("click", runQuery);
+  sqlInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!runBtn.disabled) runQuery();
+    }
+  });
+
+  checkHealth();
+  if (authToken) loadConnections();
+})();
+</script>
+</body>
+</html>)HTML");
+}
+
+} // namespace quesail

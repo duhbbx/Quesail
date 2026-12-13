@@ -17,6 +17,10 @@ struct AgentConnectionAccess {
 
 AgentConnectionAccess agentConnectionAccess(const QJsonObject &policy, const ConnectionProfile &profile);
 
+bool agentIsSshDriver(DatabaseKind kind);
+bool agentIsCommandDriver(DatabaseKind kind);
+bool agentIsSqlDriver(DatabaseKind kind);
+bool agentSupportsDriverReadOnlyFlag(DatabaseKind kind);
 bool agentSupportsSchema(const ConnectionProfile &profile);
 bool agentSupportsSchemaCatalog(const ConnectionProfile &profile);
 bool agentSupportsQuery(const ConnectionProfile &profile);
@@ -86,8 +90,11 @@ AgentToolResult runScopedAgentTool(const QString &workspace, const AgentScope &s
                                    const ConnectionProfile *runtime = nullptr);
 QJsonArray agentToolDefinitions();
 bool isAgentDocumentWriteTool(const QString &name);
+bool isAgentSshWriteTool(const QString &name);
+bool isAgentWriteTool(const QString &name);
 AgentToolResult runAgentTool(const QString &workspace, const QString &name, const QJsonObject &args,
                              const Cancellation &cancellation = {}, AgentReadSession *session = nullptr,
                              const ConnectionProfile *runtime = nullptr, const AgentScope *discoveryScope = nullptr);
 QJsonObject agentMetadataObject(const MetadataObject &object, bool includeColumns);
+QJsonObject agentResultData(const QueryResult &result);
 }

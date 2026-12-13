@@ -33,12 +33,22 @@ struct SshShellOutput {
     int exitStatus = 0;
 };
 
+struct SshExecResult {
+    QString stdoutText;
+    QString stderrText;
+    int exitStatus = -1;
+    bool truncated = false;
+    bool cancelled = false;
+};
+
 using SftpProgress = std::function<void(qint64)>;
 
 class SshSession {
 public:
     virtual ~SshSession() = default;
     virtual QString serverBanner() const = 0;
+    virtual bool x11ForwardingActive() const { return false; }
+    virtual QString x11StatusMessage() const { return {}; }
     virtual void openShell(int columns, int rows, const QString &startupCommand = {}) = 0;
     virtual void keepAlive() = 0;
     virtual void resizeShell(int columns, int rows) = 0;
@@ -62,6 +72,8 @@ public:
     virtual void transferFile(bool upload, const QString &local, const QString &remote, bool overwrite,
                               const QString &checkpointDirectory, bool restart,
                               const Cancellation &, const SftpProgress &) = 0;
+    virtual SshExecResult execCommand(const QString &command, const Cancellation &cancel,
+                                      qint64 maxBytes = 1024 * 1024) = 0;
 };
 
 QString sshPublicKeyFingerprint(const QByteArray &publicKey);

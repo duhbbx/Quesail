@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
+  "version": "0.59.39",
+  "description": "Cross-platform database and infrastructure workbench with AI assistant and local MCP server",
+  "homepage": "https://github.com/duhbbx/Quesail",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/duhbbx/Quesail/releases/download/v0.59.39/Quesail-0.59.39-Win10-x64-Portable.zip",
+      "extract_dir": "Quesail-Win10-x64"
+    }
+  },
+  "bin": [
+    "quesail.exe",
+    "quesail-cli.exe"
+  ],
+  "shortcuts": [
+    [
+      "quesail.exe",
+      "Quesail"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/duhbbx/Quesail"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/duhbbx/Quesail/releases/download/v$version/Quesail-$version-Win10-x64-Portable.zip"
+      }
+    }
+  }
+}

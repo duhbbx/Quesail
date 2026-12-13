@@ -74,23 +74,23 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     setWindowTitle(title);
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     setStyleSheet(R"(
-        QDialog { color:#20384f; background:#ffffff; }
+        QDialog#messageDialog { color:#20384f; background:#ffffff; }
         QWidget#messageHeader, QWidget#messageBody { background:#ffffff; }
-        QLabel { background:transparent; color:#314b62; border:0; }
+        QDialog#messageDialog QLabel { background:transparent; color:#314b62; border:0; }
         QLabel#messageTitle { font-size:17px; font-weight:600; color:#20384f; }
         QLabel#messageDescription, QLabel#messageInformative { font-size:13px; }
         QLabel#messageInformative { color:#536b81; }
         QScrollArea#messageScroll { background:#ffffff; border:0; }
         QWidget#messageFooter { background:#f2f6fa; border-top:1px solid #d9e4ef; }
-        QPushButton { background:#ffffff; border:1px solid #c7d6e5; border-radius:6px;
+        QDialog#messageDialog QPushButton { background:#ffffff; border:1px solid #c7d6e5; border-radius:6px;
                       min-height:20px; min-width:60px; padding:5px 12px; color:#23435f; }
-        QPushButton:hover { background:#e8f1f9; border-color:#abc4dc; }
-        QPushButton:pressed { background:#dceaf7; }
-        QPushButton[messagePrimary=true] { background:#245f96; border-color:#245f96; color:#ffffff; }
-        QPushButton[messagePrimary=true]:hover { background:#1c4e7e; border-color:#1c4e7e; }
-        QPushButton[messageDiscard=true] { color:#9a4529; }
-        QPushButton:focus { border:2px solid #6e9dca; padding:4px 11px; }
-        QPlainTextEdit { background:#f5f8fb; border:1px solid #d9e4ef; border-radius:6px; }
+        QDialog#messageDialog QPushButton:hover { background:#e8f1f9; border-color:#abc4dc; }
+        QDialog#messageDialog QPushButton:pressed { background:#dceaf7; }
+        QDialog#messageDialog QPushButton[messagePrimary=true] { background:#245f96; border-color:#245f96; color:#ffffff; }
+        QDialog#messageDialog QPushButton[messagePrimary=true]:hover { background:#1c4e7e; border-color:#1c4e7e; }
+        QDialog#messageDialog QPushButton[messageDiscard=true] { color:#9a4529; }
+        QDialog#messageDialog QPushButton:focus { border:2px solid #6e9dca; padding:4px 11px; }
+        QDialog#messageDialog QPlainTextEdit { background:#f5f8fb; border:1px solid #d9e4ef; border-radius:6px; }
     )");
 
     auto* layout = new QVBoxLayout(this);

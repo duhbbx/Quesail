@@ -1,7 +1,10 @@
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
+#include "editor_completion_popup.hpp"
 #include "components.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/vector_service.hpp"
 #include "quesail/operation_timing.hpp"
 #include <QAbstractItemView>
 #include <QFontDatabase>
@@ -116,6 +119,29 @@ void setSqlTextStyle(QPlainTextEdit *view) {
   installSqlTextAppearance(*view);
   view->setLineWrapMode(QPlainTextEdit::NoWrap);
 }
+
+bool isManualCompletionShortcut(const QKeyEvent *event) {
+  const auto key = event->key();
+  const auto modifiers = event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+  const auto spaceShortcuts = Qt::ControlModifier
+#ifdef Q_OS_MACOS
+      | Qt::MetaModifier
+#endif
+      ;
+  if (key == Qt::Key_Space && (modifiers & spaceShortcuts) &&
+      !(modifiers & ~spaceShortcuts))
+    return true;
+#ifdef Q_OS_MACOS
+  if (key == Qt::Key_Space && modifiers == Qt::AltModifier)
+    return true;
+#endif
+  if ((key == Qt::Key_Slash || key == Qt::Key_division) && modifiers == Qt::AltModifier)
+    return true;
+  if (key == Qt::Key_Escape && modifiers == Qt::AltModifier)
+    return true;
+  return false;
+}
 } // namespace
 
 QFont sqlTextFont(const QString &family, int size) {
@@ -185,42 +211,83 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                          dialect);
     static const std::unordered_set<std::string> words = {
         "SELECT", "FROM",   "WHERE",   "JOIN",   "ON",    "AS",     "LEFT",
-        "RIGHT",  "INNER",  "OUTER",   "GROUP",  "BY",    "HAVING", "ORDER",
-        "DESC",   "ASC",    "LIMIT",   "OFFSET", "AND",   "OR",     "NOT",
-        "NULL",   "IS",     "IN",      "WITH",   "UNION", "ALL",    "DISTINCT",
-        "INSERT", "INTO",   "VALUES",  "UPDATE", "SET",   "DELETE", "CREATE",
-        "TABLE",  "DROP",   "ALTER",   "CASE",   "WHEN",  "THEN",   "ELSE",
-        "END",    "COUNT",  "SUM",     "ROUND",  "AVG",   "MIN",    "MAX",
-        "BEGIN",  "COMMIT", "ROLLBACK", "DATABASE", "SCHEMA", "USER",
-        "INDEX", "VIEW", "MATERIALIZED", "TRIGGER", "FUNCTION", "PROCEDURE",
-        "PACKAGE", "DECLARE", "RETURN", "RETURNS", "LANGUAGE", "EXECUTE",
-        "CALL", "IF", "EXISTS", "PRIMARY", "FOREIGN", "KEY", "REFERENCES",
-        "DEFAULT", "CHECK", "CONSTRAINT", "UNIQUE", "COLLATE", "OWNER",
-        "CHARACTER", "CHARSET", "ENGINE", "TABLESPACE", "ADD", "COLUMN",
-        "RENAME", "CASCADE", "RESTRICT", "OVER", "PARTITION", "WINDOW",
-        "RETURNING", "OUTPUT", "TOP", "FETCH", "NEXT", "ONLY", "CONFLICT",
-        "REPLACE", "GRANT", "REVOKE", "INTEGER", "INT", "BIGINT", "VARCHAR",
-        "VARCHAR2", "TEXT", "DECIMAL", "NUMERIC", "BOOLEAN", "TIMESTAMP"};
+        "RIGHT",  "INNER",  "OUTER",   "FULL",   "CROSS", "GROUP",  "BY",
+        "HAVING", "ORDER",  "DESC",    "ASC",    "LIMIT", "OFFSET", "AND",
+        "OR",     "NOT",    "NULL",    "IS",     "IN",    "EXISTS", "BETWEEN",
+        "LIKE",   "WITH",   "UNION",   "ALL",    "DISTINCT", "TOP",
+        "INSERT", "INTO",   "VALUES",  "UPDATE", "SET",   "DELETE", "MERGE",
+        "USING",  "MATCHED", "CREATE", "TABLE",  "DROP",  "ALTER",  "TRUNCATE",
+        "CASE",   "WHEN",   "THEN",    "ELSE",   "ELSIF", "ELSEIF", "END",
+        "COUNT",  "SUM",    "ROUND",   "AVG",    "MIN",   "MAX",    "COALESCE",
+        "ISNULL", "CAST",   "CONVERT", "BEGIN",  "COMMIT", "ROLLBACK",
+        "DATABASE", "SCHEMA", "USER",  "INDEX",  "VIEW",  "MATERIALIZED",
+        "TRIGGER", "FUNCTION", "PROCEDURE", "PROC", "PACKAGE", "BODY",
+        "SEQUENCE", "TYPE", "SYNONYM", "PUBLIC", "OBJECT", "VARRAY", "RECORD",
+        "DECLARE", "RETURN", "RETURNS", "LANGUAGE", "EXECUTE", "EXEC", "CALL",
+        "IF",     "PRIMARY", "FOREIGN", "KEY",   "REFERENCES", "DEFAULT",
+        "CHECK",  "CONSTRAINT", "UNIQUE", "COLLATE", "OWNER", "CHARACTER",
+        "CHARSET", "ENGINE", "TABLESPACE", "ADD", "COLUMN", "RENAME",
+        "CASCADE", "RESTRICT", "FORCE", "OVER",  "PARTITION", "WINDOW",
+        "RETURNING", "OUTPUT", "FETCH", "NEXT",  "ONLY",  "CONFLICT", "REPLACE",
+        "GRANT",  "REVOKE", "START",   "INCREMENT", "MINVALUE", "MAXVALUE",
+        "NOMINVALUE", "NOMAXVALUE", "CYCLE", "NOCYCLE", "CACHE", "NOCACHE",
+        "NO",     "NOORDER", "RESTART", "IDENTITY", "GENERATED", "ALWAYS",
+        "AFTER",  "BEFORE", "INSTEAD", "OF",    "EACH",  "ROW",    "FOR",
+        "LOOP",   "WHILE",  "EXCEPTION", "NOCOUNT", "GO", "USE",   "OUT",
+        "INOUT",  "CURSOR", "OPEN",    "CLOSE", "DEALLOCATE", "COMMENT",
+        "ENABLE", "DISABLE", "TRUE",   "FALSE", "CLUSTERED", "NONCLUSTERED",
+        "DEFINER", "INVOKER", "DETERMINISTIC", "OFF", "EXIT", "CONTINUE",
+        "RAISE",  "THROW",  "TRY",     "CATCH", "READONLY", "NEXT VALUE"
+    };
+    static const std::unordered_set<std::string> dataTypes = {
+        "INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT",
+        "DECIMAL", "NUMERIC", "NUMBER", "FLOAT", "DOUBLE", "REAL", "PRECISION",
+        "MONEY", "SMALLMONEY", "BIT", "BOOLEAN", "BOOL",
+        "VARCHAR", "VARCHAR2", "NVARCHAR", "NVARCHAR2", "CHAR", "NCHAR",
+        "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "CLOB", "NCLOB",
+        "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
+        "BYTEA", "RAW", "IMAGE", "XML", "JSON", "JSONB", "SYSNAME",
+        "DATE", "TIME", "DATETIME", "DATETIME2", "DATETIMEOFFSET", "SMALLDATETIME",
+        "TIMESTAMP", "TIMESTAMPTZ", "UNIQUEIDENTIFIER", "UUID",
+        "SERIAL", "BIGSERIAL", "SMALLSERIAL"
+    };
     std::size_t previousEnd = 0;
     int position = start;
+    bool prevAt = false;
     for (auto token : tokens.tokens) {
+      if (token.begin > previousEnd)
+        prevAt = false;
       position += QString::fromUtf8(bytes.constData() + previousEnd,
                                     token.begin - previousEnd).size();
       const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
                                               token.end - token.begin);
       QColor color;
-      if (token.kind == quesail::sql::TokenKind::Comment)
+      if (token.kind == quesail::sql::TokenKind::Symbol && spelling == QLatin1String("@")) {
+        color = QColor("#9b5823");
+        prevAt = true;
+      } else if (token.kind == quesail::sql::TokenKind::Comment) {
         color = QColor("#8997a3");
-      else if (token.kind == quesail::sql::TokenKind::String)
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::String) {
         color = QColor("#247867");
-      else if (token.kind == quesail::sql::TokenKind::Number)
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::Number) {
         color = QColor("#a76932");
-      else if (token.kind == quesail::sql::TokenKind::Word) {
+        prevAt = false;
+      } else if (token.kind == quesail::sql::TokenKind::Word) {
         const auto word = spelling.toUpper().toStdString();
-        if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
-                                  (word == "DIV" || word == "MOD" || word == "FOR" ||
-                                   word == "LOCK" || word == "NOWAIT" || word == "LOCKED")))
+        if (prevAt) {
+          color = QColor("#9b5823");
+        } else if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
+                                         (word == "DIV" || word == "MOD" || word == "FOR" ||
+                                          word == "LOCK" || word == "NOWAIT" || word == "LOCKED"))) {
           color = QColor("#315bb0");
+        } else if (dataTypes.count(word)) {
+          color = QColor("#0e7490");
+        }
+        prevAt = false;
+      } else {
+        prevAt = false;
       }
       if (color.isValid())
         apply(position, spelling.size(), color);
@@ -328,7 +395,33 @@ protected:
       setCurrentBlockState(0);
       return;
     }
-    if (quesail::isMongoFamily(kind)) {
+    const auto jsonCommandDatabase = [](quesail::DatabaseKind k) {
+      using K = quesail::DatabaseKind;
+      return quesail::isMongoFamily(k) || quesail::supportsSearchIndexManagement(k) ||
+             quesail::isEtcd(k) || quesail::supportsVectorService(k) ||
+             k == K::DynamoDb || k == K::ZooKeeper || k == K::Kafka ||
+             k == K::Pulsar || k == K::RocketMq || k == K::RabbitMq ||
+             k == K::Nacos || k == K::Consul ||
+             (quesail::isHttpMetadataService(k) && !quesail::usesRemoteSqliteDialect(k) &&
+              k != K::InfluxDb && k != K::InfluxDb3 &&
+              k != K::VictoriaMetrics && k != K::Salesforce);
+    };
+    if (jsonCommandDatabase(kind)) {
+      static const QRegularExpression punctuation(R"re([\{\}\[\]:,])re");
+      for (auto it = punctuation.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#5b6b7c"));
+      }
+      static const QRegularExpression numbers(R"re(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)re");
+      for (auto it = numbers.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#9c4a1a"));
+      }
+      static const QRegularExpression literals(R"re(\b(?:true|false|null)\b)re");
+      for (auto it = literals.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#7c3aed"));
+      }
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);
       while (matches.hasNext()) {
@@ -465,7 +558,7 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
-      completionList_(new QTreeView(completionHost ? completionHost : this)) {
+      completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)) {
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
@@ -505,22 +598,9 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
 
   // The list is a child of the editor or its container. It can receive clicks without
   // opening a Qt::Popup, which grabs mouse events for the entire window.
-  auto *popup = completionList_.data();
-  popup->setObjectName("sqlCompletionPopup");
-  popup->setAccessibleName("SQL 补全");
-  popup->setFocusPolicy(Qt::NoFocus);
-  popup->setRootIsDecorated(false);
-  popup->setUniformRowHeights(true);
-  popup->setHeaderHidden(true);
-  popup->setItemsExpandable(false);
-  popup->setSelectionMode(QAbstractItemView::SingleSelection);
-  popup->setSelectionBehavior(QAbstractItemView::SelectRows);
-  popup->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  popup->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  popup->header()->setStretchLastSection(true);
-  popup->setStyleSheet("QTreeView#sqlCompletionPopup { background: white; border: 1px solid #a9bfd4; }");
-  auto *model = new QStandardItemModel(0, 2, popup);
-  popup->setModel(model);
+  auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data());
+  popup->setSqlFont(font());
+  auto *model = qobject_cast<QStandardItemModel *>(popup->model());
   popup->hide();
   installEventFilter(this);
   connect(
@@ -529,38 +609,46 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         if (isReadOnly() || !isVisible() || !hasFocus())
           return;
         setProperty("sqlCompletionStatus", result.status);
+        popup->setStatusText(result.status);
+        popup->setSqlFont(font());
         if (result.items.isEmpty()) {
           popup->hide();
           return;
         }
         model->setRowCount(result.items.size());
-        static const QMap<QString, QString> labels = {
-            {"table", "表"},      {"view", "视图"},      {"column", "字段"},
-            {"alias", "别名"},    {"function", "函数"},  {"procedure", "过程"}, {"cursor", "游标"},
-            {"variable", "变量"}, {"parameter", "例程参数"}, {"keyword", "关键字"}, {"snippet", "模板"},
-            {"type", "类型"},     {"schema", "模式"},{"database","数据库"},{"index","索引"},
-            {"sequence","序列"},{"trigger","触发器"},{"materializedView","物化视图"},
-            {"synonym","同义词"},{"package","包"},{"event","事件"},{"tableGroup","表组"}};
+        const QString docText = textSnapshot();
+        const int caretPos = textCursor().position();
         int row = 0;
         for (const auto &item : result.items) {
           auto *name = new QStandardItem(item.label);
-          name->setData(item.insertText, Qt::UserRole);
-          name->setData(item.begin, Qt::UserRole + 1);
-          name->setData(item.end, Qt::UserRole + 2);
-          name->setData(item.cursor, Qt::UserRole + 3);
-          name->setData(item.selection, Qt::UserRole + 4);
-          auto description = labels.value(item.kind, item.kind);
-          if (!item.detail.isEmpty()) description += " · " + item.detail;
+          name->setData(item.insertText, CompletionInsertRole);
+          name->setData(item.begin, CompletionBeginRole);
+          name->setData(item.end, CompletionEndRole);
+          name->setData(item.cursor, CompletionCursorRole);
+          name->setData(item.selection, CompletionSelectionRole);
+          name->setData(item.kind, CompletionKindRole);
+          const QString kindLabel = completionKindDisplayName(item.kind);
+          name->setData(kindLabel, CompletionKindLabelRole);
+          name->setData(item.detail, CompletionDetailRole);
+          name->setData(item.comment, CompletionCommentRole);
+          QString matchPrefix;
+          if (item.begin >= 0 && caretPos > item.begin && caretPos <= docText.size())
+            matchPrefix = docText.mid(item.begin, caretPos - item.begin);
+          name->setData(matchPrefix, CompletionMatchPrefixRole);
+
+          auto description = kindLabel;
           auto summary = description;
           if (!item.comment.isEmpty()) summary += " · " + item.comment.simplified();
+          if (!item.detail.isEmpty()) summary += " · " + item.detail;
+          if (!item.detail.isEmpty()) description += " · " + item.detail;
           const auto tooltip = item.comment.isEmpty() ? description : description + "\n" + item.comment;
           auto *detail = new QStandardItem(summary);
           const auto tooltipHtml = "<p style=\"white-space:pre-wrap\">" + tooltip.toHtmlEscaped() + "</p>";
           name->setToolTip(tooltipHtml);
           detail->setToolTip(tooltipHtml);
           detail->setForeground(QColor("#778995"));
-          model->setItem(row,0,name);
-          model->setItem(row++,1,detail);
+          model->setItem(row, 0, name);
+          model->setItem(row++, 1, detail);
         }
         completionRevision_ = document()->revision();
         popup->setCurrentIndex(model->index(0, 0));
@@ -613,7 +701,10 @@ void SqlEditor::dismissCompletion() {
 }
 
 void SqlEditor::showCompletionList() {
-  auto *host = completionList_->parentWidget();
+  auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data());
+  if (!popup)
+    return;
+  auto *host = popup->parentWidget();
   const bool overlay = host != this;
   const QRect viewportBounds(viewport()->mapTo(host, QPoint{}), viewport()->size());
   auto area = viewportBounds;
@@ -624,27 +715,27 @@ void SqlEditor::showCompletionList() {
   area.adjust(1, 1, -1, -1);
   const auto caret = cursorRect().translated(viewportBounds.topLeft());
   const int gap = overlay ? 4 : qMax(24, fontMetrics().height() + 12);
-  const int rowHeight = qMax(fontMetrics().height(), completionList_->sizeHintForRow(0));
-  const int frameHeight = 2 * completionList_->frameWidth();
-  const int desiredHeight = qMin(7, completionList_->model()->rowCount()) * rowHeight + frameHeight;
-  const int below = area.bottom() - caret.bottom() - gap;
-  const int above = caret.top() - gap - area.top();
-  const bool showBelow = below >= desiredHeight || below >= above;
-  const int height = qMin(desiredHeight, showBelow ? below : above);
+  const int below = qMax(0, area.bottom() - caret.bottom() - gap);
+  const int above = qMax(0, caret.top() - gap - area.top());
+  const int fullDesired = popup->preferredHeight(10000);
+  const bool showBelow = below >= fullDesired || below >= above;
+  bool useFooter = true;
+  const int height = popup->preferredHeight(showBelow ? below : above, &useFooter);
   // With zero document margin Qt can place the scrolled caret just beyond
   // the horizontal viewport edge. Anchor the popup inside the viewport.
   const auto caretBounds = viewportBounds.adjusted(-2, 0, 2, 0);
-  if (!caretBounds.intersects(caret) || height < rowHeight + frameHeight) {
-    completionList_->hide();
+  const int minHeight = qMax(28, popup->sizeHintForRow(0)) + 10;
+  if (!caretBounds.intersects(caret) || height < minHeight) {
+    popup->hide();
     return;
   }
-  const int width = qMin(560, area.width());
+  popup->setShowFooter(useFooter);
+  const int width = popup->preferredWidth(area.width());
   const int x = qBound(area.left(), caret.left(), area.right() - width + 1);
   const int y = showBelow ? caret.bottom() + gap + 1 : caret.top() - gap - height;
-  completionList_->setGeometry(x, y, width, height);
-  completionList_->setColumnWidth(0, qMin(220, width / 2));
-  completionList_->show();
-  completionList_->raise();
+  popup->setGeometry(x, y, width, height);
+  popup->show();
+  popup->raise();
 }
 
 void SqlEditor::resizeEvent(QResizeEvent *event) {
@@ -786,6 +877,11 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     QPlainTextEdit::keyPressEvent(event);
     return;
   }
+  if (isManualCompletionShortcut(event)) {
+    showCompletion();
+    event->accept();
+    return;
+  }
   if (event->key() == Qt::Key_Escape) {
     dismissCompletion();
     event->accept();
@@ -793,15 +889,6 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
   }
   if (handleCompletionKey(event))
     return;
-  const auto completionShortcut = Qt::ControlModifier
-#ifdef Q_OS_MACOS
-      | Qt::MetaModifier
-#endif
-      ;
-  if (event->key() == Qt::Key_Space && (event->modifiers() & completionShortcut)) {
-    showCompletion();
-    return;
-  }
   if (event->key() == Qt::Key_Backtab ||
       (event->key() == Qt::Key_Tab &&
        event->modifiers().testFlag(Qt::ShiftModifier))) {
@@ -815,7 +902,37 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
       insertPlainText("    ");
     return;
   }
+  const bool completionWasVisible = completionList_ && completionList_->isVisible();
   QPlainTextEdit::keyPressEvent(event);
+  if (event->key() == Qt::Key_Backspace &&
+      !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    if (completionWasVisible && completionEnabled_ && !largeDocument_) {
+      const auto caret = textCursor();
+      const int offset = caret.positionInBlock();
+      const auto blockText = caret.block().text();
+      const QChar prev = offset > 0 ? blockText.at(offset - 1) : QChar();
+      if (prev == QLatin1Char('(') || prev == QLatin1Char(',') ||
+          (offset >= 2 && blockText.mid(offset - 2, 2) == QLatin1String("=>"))) {
+        completionController_->request(SqlCompletionController::Activation::ColumnList);
+      } else {
+        auto cursor = caret;
+        cursor.select(QTextCursor::WordUnderCursor);
+        const auto word = cursor.selectedText();
+        const bool spaceAfterToken = prev == QLatin1Char(' ') && offset >= 2 &&
+            !blockText.at(offset - 2).isSpace();
+        if (prev == QLatin1Char('.') || prev == QLatin1Char('%') ||
+            prev == QLatin1Char('{') || prev == QLatin1Char(':') ||
+            spaceAfterToken ||
+            (word.size() >= completionPrefix_ && !prev.isNull() &&
+             (prev.isLetterOrNumber() || prev == QLatin1Char('_') ||
+              prev == QLatin1Char('@') || prev == QLatin1Char('$') ||
+              prev == QLatin1Char('#')))) {
+          completionController_->request();
+        }
+      }
+    }
+    return;
+  }
   if (!(event->modifiers() &
         (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
     requestCompletionForText(event->text());
@@ -881,6 +998,13 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
 }
 
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
+  if (event->type() == QEvent::ShortcutOverride && !isReadOnly() && !largeDocument_) {
+    const auto *keyEvent = static_cast<QKeyEvent *>(event);
+    if (isManualCompletionShortcut(keyEvent)) {
+      event->accept();
+      return true;
+    }
+  }
   if (event->type() == QEvent::KeyPress || event->type() == QEvent::Hide ||
       (event->type() == QEvent::FocusOut && !diagnosticCard_->underMouse()))
     diagnosticCard_->hide();
@@ -897,6 +1021,26 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  if (!isReadOnly() && !largeDocument_) {
+    menu.addSeparator();
+    auto *complete = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Outline, "补全 SQL",
+                                                this, [this] {
+      QTimer::singleShot(0, this, [this] { showCompletion(); });
+    });
+    complete->setObjectName("editorCompleteSql");
+    complete->setShortcut(QKeySequence("Alt+/"));
+    complete->setShortcutVisibleInContextMenu(true);
+  }
+  const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
+  menu.addSeparator();
+  auto *copyShot = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制代码截图",
+                                              this, &SqlEditor::copyCodeScreenshot);
+  copyShot->setObjectName("editorCopyCodeScreenshot");
+  copyShot->setEnabled(hasCode);
+  auto *saveShot = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Save, "保存代码截图",
+                                              this, &SqlEditor::saveCodeScreenshot);
+  saveShot->setObjectName("editorSaveCodeScreenshot");
+  saveShot->setEnabled(hasCode);
   if (property("aiSelectionAction").toBool() && textCursor().hasSelection()) {
     menu.addSeparator();
     auto *send = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Message, "发送 SQL 选区给 AI",
@@ -956,8 +1100,11 @@ void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (!largeDocument_)
     setFoldDialect(dialect, displayDialect(dialect), extension_,
                    !quesail::isCommandDatabase(diagnosticKind_));
-  if (highlightDialect_ == dialect)
+  if (highlightDialect_ == dialect) {
+    if (!largeDocument_ && highlighter_->document())
+      highlighter_->rehighlight();
     return;
+  }
   highlightDialect_ = dialect;
   highlighter_->setDialect(dialect);
   highlightInvalidated_ = true;
@@ -1027,6 +1174,10 @@ void SqlEditor::scheduleEditorSelections() {
     updateEditorSelections();
   });
 }
+void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
+  diffLineHighlights_ = std::move(highlights);
+  updateEditorSelections();
+}
 void SqlEditor::updateEditorSelections() {
   QList<QTextEdit::ExtraSelection> selections;
   QTextEdit::ExtraSelection line;
@@ -1035,6 +1186,16 @@ void SqlEditor::updateEditorSelections() {
   line.cursor = textCursor();
   line.cursor.clearSelection();
   selections << line;
+  for (const auto &[blockNumber, color] : diffLineHighlights_) {
+    const auto block = document()->findBlockByNumber(blockNumber);
+    if (!block.isValid() || !color.isValid())
+      continue;
+    QTextEdit::ExtraSelection diffMark;
+    diffMark.cursor = QTextCursor(block);
+    diffMark.format.setProperty(QTextFormat::FullWidthSelection, true);
+    diffMark.format.setBackground(color);
+    selections << diffMark;
+  }
   for (const auto &diagnostic : diagnostics_) {
     QTextEdit::ExtraSelection mark;
     mark.cursor = QTextCursor(document());
@@ -1125,6 +1286,8 @@ void SqlEditor::applyPreferences(int size, int indent, bool wrap,
   setProperty(sqlLocalFont, fallback);
   setProperty(sqlLocalIndent, indentWidth_);
   refreshSqlTextAppearance(*this);
+  if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
+    popup->setSqlFont(font());
   setLineWrapMode(wrap && !largeDocument_ ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
   updateMargins();
   viewport()->update();

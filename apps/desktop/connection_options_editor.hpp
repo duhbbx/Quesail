@@ -18,6 +18,7 @@ public:
     QRadioButton *serviceName,*sid;
     QString hostKey;
     bool sshEnabled() const;
+    quesail::SqlServerAuthMode sqlServerAuthMode() const;
     std::function<void()> changed;
     std::function<quesail::ui::ExportContext()> outputContext;
     void setProfile(const quesail::ConnectionProfile&);
@@ -33,7 +34,7 @@ private:
     QMap<QString,quesail::ui::NumberInput*> number_;
     QMap<QString,quesail::ui::CheckBox*> check_;
     QMap<QString,QWidget*> rows_;
-    QPlainTextEdit *notes_, *sshStartup_;
+    QPlainTextEdit *notes_, *sshStartup_, *extraOptions_;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;
     quesail::SshSessionOptions sshDefaults_;

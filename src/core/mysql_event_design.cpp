@@ -196,11 +196,13 @@ MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profi
 bool supportsMysqlEvents(DatabaseKind kind) {
     return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB ||
            kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GreatSql ||
-           kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || kind == DatabaseKind::GBase8a || usesGaussEvents(kind);
+           kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || kind == DatabaseKind::GoldenDb ||
+           kind == DatabaseKind::GBase8a || usesGaussEvents(kind);
 }
 
 bool usesGaussEvents(DatabaseKind kind) {
-    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb;
+    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+           kind == DatabaseKind::MogDb || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c;
 }
 
 bool supportsMysqlEventServer(DatabaseKind kind, const QString &serverVersion) {

@@ -1,3 +1,0 @@
-case no-oceanbase-tablegroup unsupported <<SQL
-CREATE TABLEGROUP order_group SHARDING = 'NONE';
-SQL

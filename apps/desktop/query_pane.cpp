@@ -128,15 +128,46 @@ QThreadPool &scriptReadPool() {
 void QueryPane::connectControls() {
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
+    const auto refreshResultModelView = [this] {
+        if (resultEditor_ && !hasResultEdits() && !committingResultEdits() &&
+            dataSource_ && dataSource_->editableSnapshot) {
+            const auto target = *dataSource_;
+            closeCleanResultEditor();
+            emit autoEditResultRequested(target);
+        }
+    };
+    connect(model, &QAbstractItemModel::layoutChanged, this, refreshResultModelView);
+    connect(model, &QAbstractItemModel::modelReset, this, refreshResultModelView);
     connect(resultFilter_, &QToolButton::clicked, this, [this] {
+        if (resultEditor_ && !hasResultEdits() && !committingResultEdits()) {
+            closeCleanResultEditor();
+            editResultFilter(*table);
+            if (dataSource_ && dataSource_->editableSnapshot && !resultEditor_)
+                emit autoEditResultRequested(*dataSource_);
+            return;
+        }
         if (auto* grid = activeResultGrid()) editResultFilter(*grid);
     });
     connect(resultSort_, &QToolButton::clicked, this, [this] {
+        if (resultEditor_ && !hasResultEdits() && !committingResultEdits()) {
+            closeCleanResultEditor();
+            auto* header = table->horizontalHeader();
+            auto column = table->currentIndex().column();
+            for (int visual = 0; column < 0 && visual < header->count(); ++visual) {
+                const int candidate = header->logicalIndex(visual);
+                if (!header->isSectionHidden(candidate)) column = candidate;
+            }
+            const auto position = resultSort_->mapToGlobal(QPoint(0, resultSort_->height()));
+            showResultSortMenu(*table, column, position);
+            if (dataSource_ && dataSource_->editableSnapshot && !resultEditor_)
+                emit autoEditResultRequested(*dataSource_);
+            return;
+        }
         auto* grid = activeResultGrid();
         if (!grid) return;
         auto* header = grid->horizontalHeader();
         auto column = grid->currentIndex().column();
-        for (int visual = 0; column < 0 && visual < header->count(); ++visual) {
+        for (int visual = 0; visual < header->count() && column < 0; ++visual) {
             const int candidate = header->logicalIndex(visual);
             if (!header->isSectionHidden(candidate)) column = candidate;
         }
@@ -151,6 +182,36 @@ void QueryPane::connectControls() {
         if (auto* grid = activeResultGrid())
             quesail::ui::jumpToResultColumn(*grid);
     });
+    if (resultInspectorToggle_ && inspectorDrawer_) {
+        connect(resultInspectorToggle_, &QToolButton::toggled, this, [this](bool checked) {
+            inspectorDrawer_->setVisible(checked);
+            if (checked) {
+                if (resultBodySplitter_)
+                    resultBodySplitter_->setSizes({qMax(400, width() - 340), 340});
+                updateSelectionInspector(activeResultGrid());
+            }
+        });
+        connect(inspectorDrawer_, &quesail::ui::CellInspectorDrawer::closeRequested, this, [this] {
+            if (resultInspectorToggle_)
+                resultInspectorToggle_->setChecked(false);
+        });
+    }
+    if (piiMaskToggle_) {
+        connect(piiMaskToggle_, &QToolButton::toggled, this, [this](bool checked) {
+            if (applyingMask_ || resultEditor_ || unmaskedPrimaryResult_.columns.isEmpty())
+                return;
+            const QScopedValueRollback<bool> guard(applyingMask_, true);
+            if (checked && piiMaskConfig_.enabled)
+                model->setResult(quesail::maskQueryResult(unmaskedPrimaryResult_, piiMaskConfig_));
+            else
+                model->setResult(unmaskedPrimaryResult_);
+            if (chartView && resultTabs->currentWidget() == chartView)
+                chartView->setResult(model->displayedResult());
+            updateSelectionInspector(activeResultGrid());
+        });
+    }
+    if (pinResultButton_)
+        connect(pinResultButton_, &QToolButton::clicked, this, &QueryPane::pinCurrentResult);
     connect(resultSource_, &QToolButton::clicked, this, [this] {
         if (dataSource_ && resultSource_->isEnabled()) {
             const auto target = *dataSource_;
@@ -272,10 +333,135 @@ void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
     if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
+    updateSqlActions();
+}
+
+void QueryPane::updateEnvironmentBadge(quesail::ConnectionEnvironment env) {
+    if (!envBadge_)
+        return;
+    const QString key = quesail::connectionEnvironmentKey(env);
+    if (key.isEmpty()) {
+        envBadge_->hide();
+        envBadge_->clear();
+        return;
+    }
+    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+    QString bg = p.bgSubtle, fg = p.textSecondary, border = p.border;
+    if (env == quesail::ConnectionEnvironment::Production) {
+        bg = p.badgeProdBg; fg = p.badgeProdFg; border = fg;
+    } else if (env == quesail::ConnectionEnvironment::Staging) {
+        bg = p.badgeStagingBg; fg = p.badgeStagingFg; border = fg;
+    } else if (env == quesail::ConnectionEnvironment::Testing) {
+        bg = p.badgeTestBg; fg = p.badgeTestFg; border = fg;
+    } else if (env == quesail::ConnectionEnvironment::Development) {
+        bg = p.badgeDevBg; fg = p.badgeDevFg; border = fg;
+    }
+    envBadge_->setText(quesail::connectionEnvironmentLabel(env));
+    envBadge_->setStyleSheet(
+        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
+                       "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+            .arg(bg, fg, border));
+    envBadge_->setToolTip(QStringLiteral("当前连接环境：%1").arg(quesail::connectionEnvironmentLabel(env)));
+    envBadge_->show();
+}
+
+void QueryPane::setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault) {
+    piiMaskConfig_ = config;
+    if (piiMaskToggle_) {
+        const QScopedValueRollback<bool> guard(applyingMask_, true);
+        piiMaskToggle_->setChecked(enabledByDefault);
+    }
+}
+
+void QueryPane::setPiiMaskingConfig(const quesail::PiiMaskingConfig &config) {
+    piiMaskConfig_ = config;
+    if (piiMaskToggle_ && piiMaskToggle_->isChecked() && !resultEditor_ && !unmaskedPrimaryResult_.columns.isEmpty()) {
+        const QScopedValueRollback<bool> guard(applyingMask_, true);
+        model->setResult(config.enabled
+                             ? quesail::maskQueryResult(unmaskedPrimaryResult_, piiMaskConfig_)
+                             : unmaskedPrimaryResult_);
+        updateSelectionInspector(activeResultGrid());
+    }
+}
+
+void QueryPane::hookGridSelection(QTableView *grid) {
+    if (!grid || !grid->selectionModel())
+        return;
+    auto *sel = grid->selectionModel();
+    if (sel->property("_quesailSelectionHooked").toBool())
+        return;
+    sel->setProperty("_quesailSelectionHooked", true);
+    connect(sel, &QItemSelectionModel::selectionChanged, this,
+            [this, g = QPointer<QTableView>(grid)](const QItemSelection &, const QItemSelection &) {
+                if (g && g == activeResultGrid())
+                    updateSelectionInspector(g);
+            });
+    connect(sel, &QItemSelectionModel::currentChanged, this,
+            [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) {
+                if (g && g == activeResultGrid())
+                    updateSelectionInspector(g);
+            });
+}
+
+void QueryPane::updateSelectionInspector(QTableView *grid) {
+    if (!grid || !grid->model() || !grid->selectionModel()) {
+        if (selectionSummary_) {
+            selectionSummary_->hide();
+            selectionSummary_->clear();
+        }
+        return;
+    }
+    const auto selected = grid->selectionModel()->selectedIndexes();
+    if (selectionSummary_) {
+        if (selected.size() <= 1) {
+            selectionSummary_->hide();
+        } else {
+            QVector<QVariant> values;
+            const int take = qMin(int(selected.size()), 50000);
+            values.reserve(take);
+            for (int i = 0; i < take; ++i)
+                values.push_back(selected[i].data(Qt::UserRole));
+            const auto stats = quesail::computeSelectionSummary(values, 50000);
+            if (!stats.formattedStatus.isEmpty()) {
+                selectionSummary_->setText(stats.formattedStatus);
+                selectionSummary_->show();
+            } else {
+                selectionSummary_->hide();
+            }
+        }
+    }
+    if (inspectorDrawer_ && inspectorDrawer_->isVisible()) {
+        const QModelIndex cur = grid->currentIndex().isValid()
+                                    ? grid->currentIndex()
+                                    : (selected.isEmpty() ? QModelIndex() : selected.first());
+        if (!cur.isValid()) {
+            inspectorDrawer_->clear();
+            return;
+        }
+        const int colCount = grid->model()->columnCount();
+        QStringList cols;
+        QVector<QVariant> rowVals;
+        cols.reserve(colCount);
+        rowVals.reserve(colCount);
+        for (int c = 0; c < colCount; ++c) {
+            cols.append(grid->model()->headerData(c, Qt::Horizontal, Qt::UserRole).toString());
+            rowVals.append(grid->model()->index(cur.row(), c).data(Qt::UserRole));
+        }
+        QString colTypeHint;
+        if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
+            const auto &types = rm->result().columnTypes;
+            if (cur.column() >= 0 && cur.column() < types.size())
+                colTypeHint = types[cur.column()];
+        }
+        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint);
+    }
 }
 
 void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
     statementDialect_ = quesail::connectionScriptDialect(profile);
+    updateEnvironmentBadge(profile.environment);
+    if (table)
+        table->setProperty("quesailDialect", int(profile.driver));
     if (scriptReady()) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == quesail::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
@@ -283,6 +469,7 @@ void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
             kind == quesail::DatabaseKind::InfluxDb ? QString("输入查询 · InfluxQL（1.x）或 Flux（2.x）") :
             kind == quesail::DatabaseKind::InfluxDb3 ? QString("输入 SQL 查询") :
             kind == quesail::DatabaseKind::VictoriaMetrics ? QString("输入 MetricsQL 查询，例如 up") :
+            quesail::supportsSearchIndexManagement(kind) ? QString(R"({"operation":"search","index":"my_index","body":{"query":{"match_all":{}}}})") :
             quesail::supportsVectorService(kind) ? quesail::vectorServiceCommandText({{"operation","collections"}}) :
             ((quesail::isHttpMetadataService(kind) && !quesail::usesRemoteSqliteDialect(kind)) || kind==quesail::DatabaseKind::Mqtt || kind==quesail::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
     }
@@ -295,7 +482,8 @@ void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {
-    return scriptReady() && !exclusiveOperation && !executing && !safetyReviewPending_ && !resultEditor_ &&
+    return scriptReady() && !exclusiveOperation && !executing && !safetyReviewPending_ &&
+        (!resultEditor_ || (!hasResultEdits() && !committingResultEdits())) &&
         !property("closingWorkspace").toBool();
 }
 
@@ -322,13 +510,27 @@ void QueryPane::updateSqlActions() {
     const bool interactive = canRun(activity_.exclusiveOperation);
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
+    const bool searchNoSql = quesail::supportsSearchIndexManagement(statementDriver_);
+    const bool jsonFormatSupported = searchNoSql || quesail::isMongoFamily(statementDriver_) ||
+        quesail::supportsVectorService(statementDriver_);
+    if (kind == quesail::WorkspaceTabKind::Query) {
+        if (transactionTools_) transactionTools_->setVisible(!searchNoSql);
+        runStatement->setVisible(!searchNoSql);
+        for (auto *sqlOnly : {parseAst, conversion, optimize, explain, outlineToggle_}) {
+            if (!sqlOnly) continue;
+            sqlOnly->setProperty("overflowExcluded", searchNoSql);
+            sqlOnly->setVisible(!searchNoSql);
+        }
+        if (checkStatus_) checkStatus_->setVisible(!searchNoSql);
+        format->setText(jsonFormatSupported ? "格式化 JSON" : "格式化 SQL");
+    }
     const bool command = quesail::isCommandDatabase(statementDriver_);
     const bool cql = quesail::isCqlFamily(statementDriver_);
     const bool hasCompiler = !command && !cql && statementDriver_ != quesail::DatabaseKind::Dameng;
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
                         (!command || quesail::isMongoFamily(statementDriver_)) && !cql);
-    format->setEnabled(sourceAvailable && hasCompiler);
+    format->setEnabled(sourceAvailable && (hasCompiler || jsonFormatSupported));
     conversion->setEnabled(sourceAvailable && hasCompiler);
     optimize->setEnabled(sourceAvailable && !command && !cql);
     if (auto *save = findChild<QToolButton *>("saveSqlFile"))
@@ -454,12 +656,24 @@ void QueryPane::resetSession() {
 
 void QueryPane::resetResultDetails() {
     dataSource_.reset();
+    unmaskedPrimaryResult_ = {};
     recordResultProfile_.clear();
+    if (selectionSummary_) {
+        selectionSummary_->hide();
+        selectionSummary_->clear();
+    }
+    if (inspectorDrawer_)
+        inspectorDrawer_->clear();
+    closeCleanResultEditor();
     updateResultColumnActions();
     analysisOutcome_ = {};
-    analysisPending_ = astPending_ = generatedPending_ = false;
+    analysisPending_ = astPending_ = generatedPending_ = chartPending_ = false;
     astView->reset();
     generatedSql->setSourceSql({});
+    if (chartView) {
+        chartView->clear();
+        resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+    }
 }
 
 QTableView* QueryPane::activeResultGrid() const {
@@ -473,26 +687,30 @@ void QueryPane::updateResultColumnActions() {
     const auto* grid = activeResultGrid();
     const auto* data = grid ? dynamic_cast<const ResultModel*>(grid->model()) : nullptr;
     const bool available = data != nullptr;
+    const bool cleanInlineEditor = resultEditor_ && grid == table && !hasResultEdits() && !committingResultEdits();
     if (resultEditor_) {
         resultEditor_->setVisible(resultTabs->currentWidget() == table);
         resultEditor_->updateActions();
     }
     if (kind == quesail::WorkspaceTabKind::Query)
-        exportButton->setEnabled(!resultEditor_);
+        exportButton->setEnabled(!resultEditor_ || cleanInlineEditor);
     if (kind != quesail::WorkspaceTabKind::Query) {
         for (auto* control : {resultFilter_, resultSort_, resultColumns_, resultColumnJump_, exportButton})
             control->setVisible(available);
         exportButton->setEnabled(available && !executing && !previewing_);
     }
-    resultFilter_->setEnabled(available && !executing && !previewing_);
-    resultSort_->setEnabled(available && !executing && !previewing_);
-    resultFilteredRows_->setVisible(data && data->hasFilter() && !previewing_);
-    if (data && data->hasFilter())
-        resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(data->rowCount()).arg(data->result().rows.size()));
+    resultFilter_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
+    resultSort_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
+    const auto* filterSource = data ? data : (resultEditor_ && grid == table ? model : nullptr);
+    resultFilteredRows_->setVisible(filterSource && filterSource->hasFilter() && !previewing_);
+    if (filterSource && filterSource->hasFilter())
+        resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(filterSource->rowCount()).arg(filterSource->result().rows.size()));
     resultColumns_->setEnabled(grid != nullptr);
     resultColumnJump_->setEnabled(grid != nullptr);
-    const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
-    resultSource_->setVisible(hasSource);
+    if (pinResultButton_)
+        pinResultButton_->setEnabled(grid != nullptr && !grid->model()->property("isPinnedSnapshot").toBool());
+    const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && (available || resultEditor_);
+    resultSource_->setVisible(hasSource && !resultEditor_);
     const bool cachedAutocommit=hasSource && dataSource_->editableSnapshot &&
         transactionState==quesail::TransactionState::Unavailable;
     resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) && !property("bindingQueryParameters").toBool() &&
@@ -535,15 +753,38 @@ void QueryPane::replacePrimaryResultModel(QAbstractItemModel* replacement) {
     table->horizontalHeader()->restoreState(header);
     if (row >= 0 && column >= 0)
         table->setCurrentIndex(replacement->index(row, column));
+    hookGridSelection(table);
     vertical->setValue(top);
     horizontal->setValue(left);
 }
 
+void QueryPane::closeCleanResultEditor() {
+    if (!resultEditor_ || hasResultEdits() || committingResultEdits())
+        return;
+    finishResultCellEditing();
+    auto* closing = std::exchange(resultEditor_, nullptr);
+    closing->disconnect(this);
+    closing->setObjectName({});
+    closing->hide();
+    table->setItemDelegate(resultReadDelegate_);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setEnabled(true);
+    replacePrimaryResultModel(model);
+    closing->deleteLater();
+    updateWorkspaceActivity(activity_);
+    emit resultEditActivityChanged();
+}
+
 void QueryPane::editResultRows(quesail::QueryService& service, const quesail::ConnectionProfile& profile,
                                const quesail::EditableQuerySnapshot& snapshot,
-                               std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile) {
-    if (!resultSource_->isEnabled() || resultTabs->currentWidget() != table || resultEditor_ ||
-        property("bindingQueryParameters").toBool() || !dataSource_ || dataSource_->editableSnapshot.get() != &snapshot)
+                               std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile,
+                               bool focusGrid) {
+    const bool cachedAutocommit = transactionState == quesail::TransactionState::Unavailable;
+    if (resultTabs->currentWidget() != table || resultEditor_ ||
+        !canRun(activity_.exclusiveOperation) ||
+        (transactionState != quesail::TransactionState::Idle && !cachedAutocommit) ||
+        sessionContextChanged || property("bindingQueryParameters").toBool() ||
+        !dataSource_ || dataSource_->editableSnapshot.get() != &snapshot)
         return;
     resultReadDelegate_ = table->itemDelegate();
     resultEditor_ = new CachedQueryRowsEditor(*table, *model, service, profile, snapshot, std::move(resolveProfile));
@@ -551,8 +792,13 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
     replacePrimaryResultModel(resultEditor_->model());
     resultEditor_->attach();
     connect(resultEditor_, &CachedQueryRowsEditor::activityChanged, this, &QueryPane::resultEditActivityChanged);
+    connect(resultEditor_->model(), &DataGridModel::pendingChanged, this, [this] {
+        updateWorkspaceActivity(activity_);
+        emit resultEditActivityChanged();
+    });
     connect(resultEditor_, &CachedQueryRowsEditor::closed, this, [this](const QString& status, bool stale) {
         auto* closing = std::exchange(resultEditor_, nullptr);
+        closing->setObjectName({});
         closing->hide();
         table->setItemDelegate(resultReadDelegate_);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -568,7 +814,7 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
         updateWorkspaceActivity(activity_);
         emit resultEditActivityChanged();
     });
-    table->setFocus();
+    if (focusGrid) table->setFocus();
     updateWorkspaceActivity(activity_);
     emit resultEditActivityChanged();
 }
@@ -756,6 +1002,8 @@ void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
     connect(header, &QHeaderView::customContextMenuRequested, this, [this, grid, header](const QPoint& position) {
         showResultSortMenu(*grid, header->logicalIndexAt(position), header->mapToGlobal(position));
     });
+    grid->setProperty("quesailDialect", int(resultExportDriver));
+    hookGridSelection(grid);
 }
 
 void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& screenPosition) {
@@ -953,6 +1201,8 @@ void QueryPane::materializeResultPage() {
         }
         generatedSql->setDatabaseKind(analysisDriver_);
         generatedSql->setSourceSql(text);
+    } else if (active == chartView && std::exchange(chartPending_, false)) {
+        chartView->setResult(model->displayedResult());
     } else if (auto entry = pendingResultGrids_.find(active); entry != pendingResultGrids_.end()) {
         auto *grid = static_cast<quesail::ui::ObjectGrid *>(active);
         auto *data = new ResultModel(grid);
@@ -990,7 +1240,8 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *widget = resultTabs->widget(i);
         if (widget == table || widget == messages || widget == analysis || widget == astView ||
-            widget == generatedSqlPage_ || widget == planView)
+            widget == generatedSqlPage_ || widget == planView || widget == chartView ||
+            pinnedResultTabs_.contains(widget))
             continue;
         pendingResultGrids_.remove(widget);
         resultTabs->removeTab(i);
@@ -1008,10 +1259,14 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         if (count >= 32)
             break;
         if (count == 0) {
+            unmaskedPrimaryResult_ = result;
+            const auto displayResult = (piiMaskToggle_ && piiMaskToggle_->isChecked() && piiMaskConfig_.enabled && query && !outcome.explained && !previewing_)
+                ? quesail::maskQueryResult(result, piiMaskConfig_)
+                : result;
             if (previewing_ && !outcome.result.cancelled && outcome.result.error.isEmpty())
-                model->finishPreview(result);
+                model->finishPreview(displayResult);
             else
-                model->setResult(result);
+                model->setResult(displayResult);
             if (query)
                 resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
         } else {
@@ -1031,6 +1286,18 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
             model->setResult(outcome.result);
         else
             model->setResult({});
+    }
+    if (chartView) {
+        const bool showChart = query && !outcome.explained && count > 0 &&
+            !model->displayedResult().rows.isEmpty() && model->displayedResult().columns.size() >= 1;
+        chartPending_ = showChart;
+        resultTabs->setTabVisible(resultTabs->indexOf(chartView), showChart);
+        if (!showChart)
+            chartView->clear();
+        else if (resultTabs->currentWidget() == chartView) {
+            chartPending_ = false;
+            chartView->setResult(model->displayedResult());
+        }
     }
     previewing_ = false;
     if (!query || (outcome.result.error.isEmpty() && !outcome.result.cancelled && count))
@@ -1082,10 +1349,12 @@ qint64 QueryPane::cachedResultBytes() const {
 
 void QueryPane::discardCachedResults() {
     if (resultEditor_) return;
+    unmaskedPrimaryResult_ = {};
     model->setResult({});
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *page = resultTabs->widget(i);
-        if (page->objectName() != "neo4jGraphResults") continue;
+        if (page->objectName() != "neo4jGraphResults" && !pinnedResultTabs_.contains(page)) continue;
+        pinnedResultTabs_.removeAll(page);
         resultTabs->removeTab(i);
         delete page;
     }
@@ -1097,6 +1366,54 @@ void QueryPane::discardCachedResults() {
     analysis->clear();
     resetResultDetails();
     summary->setText("为释放内存，已清理此标签的缓存结果。可重新执行查询。");
+}
+
+void QueryPane::pinCurrentResult() {
+    auto *grid = activeResultGrid();
+    if (!grid) return;
+    quesail::QueryResult snapshot;
+    if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+        snapshot = rm->displayedResult();
+    else if (resultEditor_ && grid == table)
+        snapshot = resultEditor_->model()->exportResult();
+    if (snapshot.columns.isEmpty()) return;
+    constexpr int maxPinnedTabs = 8;
+    if (pinnedResultTabs_.size() >= maxPinnedTabs) {
+        summary->setText(QString("最多同时固定 %1 个结果快照，请先关闭不需要的固定结果页。").arg(maxPinnedTabs));
+        return;
+    }
+    auto *pinnedGrid = new quesail::ui::ObjectGrid;
+    pinnedGrid->setObjectName("pinnedResultTable");
+    pinnedGrid->setProperty("quesailDialect", int(resultExportDriver));
+    auto *pinnedModel = new ResultModel(pinnedGrid);
+    pinnedModel->setProperty("isPinnedSnapshot", true);
+    pinnedModel->setResult(std::move(snapshot));
+    pinnedGrid->setModel(pinnedModel);
+    quesail::ui::configureResultGrid(pinnedGrid, [this, pinnedGrid](QMenu &menu, const QModelIndex &) {
+        menu.addSeparator();
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Close, "关闭固定结果", pinnedGrid, [this, pinnedGrid] {
+            pinnedResultTabs_.removeAll(pinnedGrid);
+            const int idx = resultTabs->indexOf(pinnedGrid);
+            if (idx >= 0) resultTabs->removeTab(idx);
+            pinnedGrid->deleteLater();
+        });
+    });
+    hookGridSelection(pinnedGrid);
+    pinnedGrid->horizontalHeader()->setSortIndicatorShown(true);
+    pinnedGrid->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
+    connect(pinnedGrid->horizontalHeader(), &QHeaderView::sectionClicked, this, [this, pinnedGrid, pinnedModel](int column) {
+        if (column < 0 || column >= pinnedModel->columnCount()) return;
+        const auto order = pinnedGrid->horizontalHeader()->sortIndicatorSection() == column
+            ? pinnedGrid->horizontalHeader()->sortIndicatorOrder() : Qt::AscendingOrder;
+        pinnedModel->setSortColumn(column, order, false);
+        updateResultColumnActions();
+    });
+    const QString sourceTitle = resultTabs->tabText(resultTabs->currentIndex());
+    const int insertAt = resultTabs->indexOf(messages);
+    const int tabIndex = resultTabs->insertTab(insertAt >= 0 ? insertAt : resultTabs->count(),
+                                             pinnedGrid, "固定 · " + sourceTitle);
+    pinnedResultTabs_.append(pinnedGrid);
+    resultTabs->setCurrentIndex(tabIndex);
 }
 
 void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {
@@ -1233,6 +1550,9 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         dataSource_ = profile && !profile->readOnly && kind == quesail::WorkspaceTabKind::Query &&
             !sessionContextChanged && !outcome.sessionClosed ? outcome.dataSource : std::nullopt;
     updateResultColumnActions();
+    if (hasResults && dataSource_ && dataSource_->editableSnapshot &&
+        outcome.result.error.isEmpty() && !outcome.result.cancelled)
+        emit autoEditResultRequested(*dataSource_);
     if (transactionState == quesail::TransactionState::Active ||
         transactionState == quesail::TransactionState::Failed) {
         const QSignalBlocker blocker(autoCommit);

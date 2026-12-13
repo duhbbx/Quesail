@@ -2,6 +2,8 @@
 #include "application_settings.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/pii_masking.hpp"
+#include "quesail/keymap_presets.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/statement_templates.hpp"
 #include <QJsonObject>
@@ -60,17 +62,28 @@ class MySqlAccountsPane;
 class ServerAccountsPane;
 class EventEditorPane;
 class ScheduledJobsPane;
+class ObjectDesignPane;
+class SequencePane;
+class SqlServerIndexedViewPane;
+class CqlIndexPane;
+class CqlViewPane;
+class MemoryMonitorDialog;
+struct WorkspaceMemorySnapshot;
+class QEvent;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
+    friend class UiTest;
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
-                        StartupTiming *startup = nullptr, bool autoConnectOnStartup = true);
+                        StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
+                        bool primaryInstance = true);
     ~MainWindow() override;
     void runCurrent();
     bool openAgentTarget(const QJsonObject &request);
     QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();
     void scheduleUpdateCheck();
+    void openLicenseActivationDialog(const QString &preloadedLicenseFile = {});
     bool restoredSession() const { return restoredSession_; }
   signals:
     void queryFinished();
@@ -88,6 +101,8 @@ class MainWindow final : public QMainWindow {
     QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
+    quesail::PiiMaskingConfig piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+    quesail::KeymapProfile keymapProfile_ = quesail::builtinKeymapProfile(quesail::KeymapPreset::Default);
     std::unique_ptr<ApplicationSettingsEditor> settingsEditor_;
     void openAiAssistant();
     void toggleAiAssistant();
@@ -100,6 +115,7 @@ class MainWindow final : public QMainWindow {
     QComboBox *connection_;
     QLabel *status_, *connectionCount_;
     QPointer<SourcePane> sourcePane_;
+    QPointer<MemoryMonitorDialog> memoryMonitor_;
     QString closingConnectionStatusId_;
     void handleQueryCatalog(const QString &, const quesail::CatalogResult &);
     void handleNavigationCatalog(const QString &, const quesail::CatalogNode &,
@@ -177,8 +193,15 @@ class MainWindow final : public QMainWindow {
     void openTableView(QTreeWidgetItem *, const QJsonObject &);
     bool restoredSession_ = false;
     bool autoConnectOnStartup_ = true;
+    bool primaryInstance_ = true;
+    QByteArray lastConnectionsDigest_;
     void restoreSession();
     void setupMenus();
+    void launchNewInstance();
+    void openMemoryMonitor();
+    WorkspaceMemorySnapshot collectWorkspaceMemorySnapshot() const;
+    int runningInstanceCount() const;
+    void reloadSharedConnectionsIfChanged();
     quesail::CatalogNode quickEntryContext(QString &profileId) const;
     void openQueryLibraryFile(const QString& id, const QString& database, const QString& schema, const QString& file);
     void openQueryLibrary(const QString &id = {}, const QString &database = {},
@@ -260,10 +283,13 @@ class MainWindow final : public QMainWindow {
     SourcePane *findSourceEditor(const QString &, const quesail::CatalogNode &, bool includeDraft = false) const;
     PackageSplitPane *addPackageSplitTab(SourcePane *, SourcePane *, bool restored = false);
     void openPackageSplit(const QString &, const quesail::CatalogNode &);
+    void openNewPackageSplit(const QString &, const quesail::CatalogNode &);
     void restoreSourceTab(const quesail::ConnectionProfile &, const QJsonObject &);
     void withPackageBody(const QString &, const quesail::CatalogNode &,
                          std::function<void(quesail::CatalogNode, bool)>);
-    void sequenceDialog(const QString &, quesail::CatalogNode, bool existing);
+    SequencePane *openSequencePane(const QString &, quesail::CatalogNode, bool existing,
+                                   const QJsonObject &restore = {});
+    bool restoreObjectDesignWorkspace(const QJsonObject &);
     void openSource(QTreeWidgetItem *, bool existing);
     void openSource(const QString &profileId, quesail::CatalogNode, bool existing);
     void openPackageBody(const QString&, const quesail::CatalogNode&);
@@ -271,12 +297,16 @@ class MainWindow final : public QMainWindow {
     void loadSource(SourcePane *);
     void saveSource(SourcePane *);
     void populateBatchObjectMenu(QMenu *, const QString &, const QVector<quesail::CatalogNode> &);
+    void appendFolderBatchSqlMenu(QMenu &, const QString &, const quesail::CatalogNode &);
     void submitBatchObjectSql(const QString &, const QVector<quesail::CatalogNode> &,
                               std::optional<quesail::StatementTemplate>, bool saveFile);
+    void submitFolderBatchSql(const QString &, const quesail::CatalogNode &, const QString &,
+                               std::optional<quesail::StatementTemplate>, bool saveFile);
     void submitCatalogDdl(const QString &, const quesail::CatalogNode &, quesail::CatalogDdl);
     void deleteSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &, bool cascade);
     void materializedViewSettingsDialog(const QString&, const quesail::CatalogNode&);
-    void showObjectProperties(const QString &profileId, const quesail::CatalogNode &);
+    void showObjectProperties(const QString &profileId, const quesail::CatalogNode &,
+                              const QString &initialSection = {});
     void changeObject(const QString &profileId, const quesail::CatalogNode &, quesail::CatalogObjectChange);
     void openTriggerFunction(const QString&,const quesail::CatalogNode&);
     void dropSource(QTreeWidgetItem *);
@@ -286,6 +316,28 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
+    void openInfraNode(const QString &id, const quesail::CatalogNode &node);
+    void openSchemaCompare();
+    void openDataCompare();
+    void openQueryHistory();
+    void openImportWizard();
+    void openDataTransfer();
+    void openDbMonitor();
+    void openFileAnalytics();
+    void openLineagePlan();
+    void openFederatedQuery();
+    void openVisualQueryBuilder();
+    void openBiDashboard();
+    void openAutomationPane();
+    void openPiiMaskingDialog();
+    void openTeamSyncDialog();
+    void openGitWorkspace();
+    void openKeymapDialog();
+    void openCloudSecretDialog();
+    void openOlapDesigner();
+    void openPluginManager();
+    void openMqSshTools();
+    void openInAppUpdater();
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
@@ -299,13 +351,17 @@ class MainWindow final : public QMainWindow {
     void handleConnectionSaved(const QString &id, bool edited, bool endpointChanged);
     void namespaceDialog(QTreeWidgetItem *, quesail::NamespaceKind);
     void cqlTableDialog(const QString&, const quesail::CatalogNode&, quesail::CqlTableAction);
-    void cqlViewDialog(const QString&, const quesail::CatalogNode&, bool edit);
-    void cqlIndexDialog(const QString&, const quesail::CatalogNode&, bool drop);
+    CqlViewPane *openCqlViewPane(const QString &, const quesail::CatalogNode &, bool edit,
+                                 const QJsonObject &restore = {});
+    CqlIndexPane *openCqlIndexPane(const QString &, const quesail::CatalogNode &,
+                                   const QJsonObject &restore = {});
+    void cqlIndexDialog(const QString &, const quesail::CatalogNode &, bool drop);
     void innoDbTablespaceTransportDialog(const QString &id, const quesail::CatalogNode &);
     void tablespaceDialog(const QString &id, const quesail::CatalogNode &, quesail::TablespaceAction);
     void db2TableMoveDialog(const QString &id, const quesail::CatalogNode &);
     void db2MqtDialog(const QString &id, const quesail::CatalogNode &, quesail::Db2MqtAction);
-    void sqlServerIndexedViewDialog(const QString &id, const quesail::CatalogNode &, bool existing);
+    SqlServerIndexedViewPane *openSqlServerIndexedViewPane(const QString &id, const quesail::CatalogNode &,
+                                                           bool existing, const QJsonObject &restore = {});
     bool bulkTableBusy_ = false;
     void bulkTableDialog(const QString &, const quesail::CatalogNode &, bool drop);
     void tableTaskDialog(QTreeWidgetItem *, quesail::TableAction,
@@ -335,6 +391,7 @@ class MainWindow final : public QMainWindow {
     void exportCurrent();
     QueryPane *currentPane() const;
     void refreshWorkspaceActivity();
+    bool event(QEvent *) override;
     void closeEvent(QCloseEvent *) override;
     void paintEvent(QPaintEvent *) override;
 };

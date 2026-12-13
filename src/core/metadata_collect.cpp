@@ -412,10 +412,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath.front(), p);
     const auto scope = searchOnly ? QString{} : " AND owner=" + sch;
-    tables = "SELECT DISTINCT owner,object_name,LOWER(object_type),object_name FROM all_objects "
-             "WHERE object_type IN('TABLE','VIEW')" + scope + " ORDER BY owner,object_name";
-    columns = "SELECT owner,table_name,column_id,column_name,data_type FROM all_tab_columns "
-              "WHERE 1=1" + scope + " ORDER BY owner,table_name,column_id";
+    tables = "SELECT DISTINCT o.owner,o.object_name,"
+             "CASE WHEN o.object_type='VIEW' AND BITAND(s.info1,512)>0 THEN 'materializedView' ELSE LOWER(o.object_type) END,"
+             "o.object_name,cm.comments FROM all_objects o LEFT JOIN sys.vsysobjects s ON s.id=o.object_id "
+             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
+             "WHERE o.object_type IN('TABLE','VIEW') AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" +
+             QString(searchOnly ? QString{} : " AND o.owner=" + sch) + " ORDER BY o.owner,o.object_name";
+    columns = "SELECT c.owner,c.table_name,c.column_id,c.column_name,c.data_type,0,0,cc.comments FROM all_tab_columns c "
+              "LEFT JOIN all_col_comments cc ON cc.owner=c.owner AND cc.table_name=c.table_name AND cc.column_name=c.column_name "
+              "WHERE 1=1" + QString(searchOnly ? QString{} : " AND c.owner=" + sch) + " ORDER BY c.owner,c.table_name,c.column_id";
     routines = "SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id),0,2147483647,1 "
                "FROM all_objects WHERE object_type IN('FUNCTION','PROCEDURE')" + scope +
                " ORDER BY owner,object_name";
@@ -563,7 +568,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     throw std::runtime_error("metadata collection unavailable for this driver");
   const bool mysqlComments = isMySqlFamily(p.driver);
   const bool postgresComments = usesNativePostgres(p.driver);
-  out.commentsRead = mysqlComments || postgresComments;
+  const bool damengComments = p.driver == DatabaseKind::Dameng;
+  out.commentsRead = mysqlComments || postgresComments || damengComments;
   QMap<QPair<QString, QString>, int> relations;
   QHash<QString, int> routineIds;
   auto tableRows = query(tables, 20000);
@@ -575,7 +581,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.name = row[1].toString();
     o.kind = row[2].toString();
     o.database = p.database;
-    if (out.commentsRead) o.comments = row.value(mysqlComments ? 3 : 8).toString();
+    if (out.commentsRead) o.comments = row.value(mysqlComments ? 3 : damengComments ? 4 : 8).toString();
     if (heatWave && o.kind == "view" && !cancel->load() && elapsed.elapsed() < 5000) {
       CatalogNode view;
       view.kind = "view";
@@ -627,7 +633,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.minArgs = row[5].toInt();
     o.maxArgs = row[6].toInt();
     o.variadic = row[7].toBool();
-    if (out.commentsRead) o.comments = row.value(mysqlComments ? 8 : 11).toString();
+    if (out.commentsRead && !damengComments) o.comments = row.value(mysqlComments ? 8 : 11).toString();
     using RK=sql::compiler::RoutineKind;using FV=sql::compiler::FunctionVolatility;
     if(o.kind=="procedure")o.routineKind=RK::Procedure;
     else if(isMySqlFamily(p.driver))o.routineKind=RK::Scalar;

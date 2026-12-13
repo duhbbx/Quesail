@@ -75,6 +75,16 @@ public:
         suggestions_->setAccessibleName("Redis 命令补全");
         suggestions_->setFont(font());
         suggestions_->setFocusPolicy(Qt::NoFocus);
+        suggestions_->setFrameShape(QFrame::NoFrame);
+        suggestions_->setStyleSheet(QStringLiteral(
+            "QListWidget#redisInlineSuggestions {"
+            " background: #ffffff; border: 1px solid #ccd7e3; border-radius: 9px; padding: 4px; outline: 0; }"
+            "QListWidget#redisInlineSuggestions::item {"
+            " padding: 4px 8px; border-radius: 5px; color: #253548; }"
+            "QListWidget#redisInlineSuggestions::item:hover {"
+            " background: #f1f5f9; }"
+            "QListWidget#redisInlineSuggestions::item:selected {"
+            " background: #e2effd; color: #194b80; }"));
         suggestions_->hide();
         completion_.setContext(profile.driver, database, {}, false);
         connect(&completion_, &SqlCompletionController::cleared, suggestions_, &QWidget::hide);
@@ -137,7 +147,17 @@ protected:
         const auto modifiers = event->modifiers();
         const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
         if (!isReadOnly()) {
-            if (key == Qt::Key_Space && (modifiers & (Qt::ControlModifier | Qt::MetaModifier))) {
+            const auto maskedModifiers = modifiers &
+                (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+            const bool manualCompletion =
+                (key == Qt::Key_Space && (maskedModifiers & (Qt::ControlModifier | Qt::MetaModifier)) &&
+                 !(maskedModifiers & ~(Qt::ControlModifier | Qt::MetaModifier))) ||
+#ifdef Q_OS_MACOS
+                (key == Qt::Key_Space && maskedModifiers == Qt::AltModifier) ||
+#endif
+                ((key == Qt::Key_Slash || key == Qt::Key_division) && maskedModifiers == Qt::AltModifier) ||
+                (key == Qt::Key_Escape && maskedModifiers == Qt::AltModifier);
+            if (manualCompletion) {
                 completion_.request(SqlCompletionController::Activation::Manual);
                 return;
             }
@@ -368,13 +388,13 @@ void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profil
         }
     });
     resultToolbar->addWidget(exportResult);
+    consoleResultStatus_->setText("当前尚无可展示的表格结果。运行 Redis 命令后可在此查看结果。");
     outputTabs_->addTab(resultPage,"表格");
-    outputTabs_->setTabEnabled(1,false);
     layout->addWidget(outputTabs_,1);
     connect(consoleResults_, qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index) {
         if (index<0 || index>=resultPages_.size()) {
             consoleResultModel_->setResult({});
-            consoleResultStatus_->clear();
+            consoleResultStatus_->setText("当前尚无可展示的表格结果。运行 Redis 命令后可在此查看结果。");
             return;
         }
         const auto& result=resultPages_[index];
@@ -386,7 +406,9 @@ void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profil
         console_->clear();
         resultPages_.clear();
         consoleResults_->clear();
-        outputTabs_->setTabEnabled(1,false);
+        consoleResults_->setVisible(false);
+        consoleResultModel_->setResult({});
+        consoleResultStatus_->setText("当前尚无可展示的表格结果。运行 Redis 命令后可在此查看结果。");
     });
 
     auto *entry = new QHBoxLayout;
@@ -676,7 +698,17 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
         for (const auto &part : outcome.results) {
             if (!part.error.isEmpty()) continue;
             limited|=part.truncated || part.cellTruncated;
-            if (!part.columns.isEmpty()) resultPages_<<part;
+            if (!part.columns.isEmpty()) {
+                resultPages_<<part;
+            } else if (!part.rows.isEmpty()) {
+                quesail::QueryResult tablePart;
+                tablePart.columns = {"序号", "结果"};
+                tablePart.truncated = part.truncated;
+                tablePart.cellTruncated = part.cellTruncated;
+                for (qsizetype i = 0; i < part.rows.size(); ++i)
+                    tablePart.rows.append({int(i + 1), part.rows[i].size() > 1 ? part.rows[i].value(1) : part.rows[i].value(0)});
+                resultPages_<<std::move(tablePart);
+            }
             for (const auto &row : part.rows) {
                 const auto value = row.value(1);
                 appendConsole(value.isNull() ? QStringLiteral("(nil)") : value.toString(),
@@ -686,7 +718,16 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
         for (qsizetype index=0;index<resultPages_.size();++index)
             consoleResults_->addItem(QString("结果 %1").arg(index+1));
         consoleResults_->setVisible(resultPages_.size()>1);
-        outputTabs_->setTabEnabled(1,!resultPages_.isEmpty());
+        if (!resultPages_.isEmpty()) {
+            consoleResults_->setCurrentIndex(0);
+            const auto& first=resultPages_.first();
+            consoleResultModel_->setResult(first);
+            consoleResultStatus_->setText(QString("%1 行%2").arg(first.rows.size()).arg(
+                first.truncated || first.cellTruncated ? " · 已达到输出上限" : ""));
+        } else {
+            consoleResultModel_->setResult({});
+            consoleResultStatus_->setText("该命令已执行，无表格数据。");
+        }
         if (result.cancelled || !result.error.isEmpty())
             appendConsole(result.cancelled ? QStringLiteral("已停止") : result.error, QColor("#ff9b91"));
         else if (limited || result.truncated || result.cellTruncated)

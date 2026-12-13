@@ -1,7 +1,11 @@
 #include "application_help.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
+#include "license_dialog.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/pro_runtime.hpp"
+#include "quesail/version.hpp"
 #include "startup_timing.hpp"
 
 #include "message_dialog.hpp"
@@ -49,7 +53,7 @@ struct DesktopInfoField {
 std::array<DesktopInfoField, 4> desktopInfo() {
     auto version = QCoreApplication::applicationVersion();
     if (version.isEmpty())
-        version = QStringLiteral(QUESAIL_VERSION);
+        version = quesail::versionString();
     if (!version.startsWith('v'))
         version.prepend('v');
 
@@ -134,15 +138,17 @@ public:
     TimingLogDialog(QWidget *owner, bool operations, const QString &directory, std::function<QString()> readReport)
         : Dialog(owner), readReport_(std::move(readReport)), columns_(operations ? 4 : 3) {
         setObjectName(operations ? "operationLogDialog" : "startupLogDialog");
-        setWindowTitle(operations ? "运行耗时日志" : "启动日志");
+        const QString title = operations ? "运行耗时日志" : "启动日志";
+        const QString subtitle = operations
+            ? QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。").arg(quesail::operationLogThresholdMs)
+            : QString("记录应用启动各阶段耗时与初始化顺序。");
+        setWindowTitle(title);
         setAttribute(Qt::WA_DeleteOnClose);
-        resize(operations ? 840 : 720, 430);
+        resize(operations ? 840 : 720, 450);
 
-        auto *layout = new QVBoxLayout(this);
-        if (operations)
-            layout->addWidget(new QLabel(QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")
-                                             .arg(quesail::operationLogThresholdMs),
-                                         this));
+        namespace appearance = quesail::ui::databaseActionForm;
+        auto *layout = appearance::layout(*this, title, subtitle, "sliders-horizontal");
+        auto *panel = appearance::panel(layout, "databaseActionPanel", 1);
         text_ = new QPlainTextEdit(this);
         text_->setObjectName(operations ? "operationLogText" : "startupLogText");
         text_->setReadOnly(true);
@@ -153,20 +159,37 @@ public:
             font.setFamily("monospace");
         // Use the resolved platform font so the app's global font rule cannot
         // override the fixed pitch needed to align the report columns.
-        text_->setStyleSheet(QStringLiteral("font-family: \"%1\"; font-size: 13px;").arg(QFontInfo(font).family()));
-        layout->addWidget(text_, 1);
+        text_->setStyleSheet(QStringLiteral(
+            "QPlainTextEdit { font-family: \"%1\"; font-size: 13px; background: #fcfdff; "
+            "border: 1px solid #d5e0ec; border-radius: 6px; padding: 8px 10px; }").arg(QFontInfo(font).family()));
+        panel->addWidget(text_, 1);
 
-        auto *buttons = new QDialogButtonBox(this);
+        auto *footer = appearance::footerBar(layout);
         if (operations) {
-            auto *refreshButton = buttons->addButton("刷新", QDialogButtonBox::ActionRole);
+            auto *refreshButton = new quesail::ui::PushButton("刷新", this);
             refreshButton->setObjectName("refreshOperationLog");
+            refreshButton->setAutoDefault(false);
+            footer->addWidget(refreshButton);
             connect(refreshButton, &QPushButton::clicked, this, &TimingLogDialog::refresh);
         }
-        auto *copy = buttons->addButton("复制日志", QDialogButtonBox::ActionRole);
-        auto *folder = buttons->addButton("打开日志目录", QDialogButtonBox::ActionRole);
-        auto *close = buttons->addButton("关闭", QDialogButtonBox::RejectRole);
-        layout->addWidget(buttons);
-        connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(report_); });
+        auto *copy = new quesail::ui::PushButton("复制日志", this);
+        auto *folder = new quesail::ui::PushButton("打开日志目录", this);
+        auto *copied = appearance::message("已复制");
+        copied->hide();
+        auto *close = new quesail::ui::PushButton("关闭", this);
+        close->setProperty("primary", true);
+        close->setDefault(true);
+        for (auto *btn : {copy, folder, close})
+            btn->setAutoDefault(btn == close);
+        footer->addWidget(copy);
+        footer->addWidget(folder);
+        footer->addWidget(copied);
+        footer->addStretch();
+        footer->addWidget(close);
+        connect(copy, &QPushButton::clicked, this, [this, copied] {
+            QApplication::clipboard()->setText(report_);
+            copied->show();
+        });
         connect(folder, &QPushButton::clicked, this,
                 [directory] { QDesktopServices::openUrl(QUrl::fromLocalFile(directory)); });
         connect(close, &QPushButton::clicked, this, &QDialog::close);
@@ -330,6 +353,10 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     })->setObjectName("menuOperationLog");
     menu->addSeparator();
     using Icon = quesail::ui::QuickActionIcon;
+    auto *licenseAct = quesail::ui::addIconAction(*menu, Icon::Key, "许可证与商业版激活", this,
+                                                  [this] { showLicenseDialog(); });
+    licenseAct->setObjectName("menuLicenseActivation");
+    licenseAct->setMenuRole(QAction::NoRole);
     auto *about = quesail::ui::addIconAction(*menu, Icon::Help, "关于 Quesail", this, &ApplicationHelp::showAbout);
     about->setObjectName("menuAboutQuesail");
     about->setMenuRole(QAction::NoRole);
@@ -340,6 +367,22 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     });
     copy->setObjectName("menuCopySystemInfo");
     copy->setMenuRole(QAction::NoRole);
+}
+
+void ApplicationHelp::showLicenseDialog(const QString &preloadedLicenseFile) {
+    const QString licDir = quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_);
+    LicenseDialog dialog(owner_, licDir);
+    connect(&dialog, &LicenseDialog::licenseStatusChanged, this, [this](bool active, const QString &plan) {
+        if (auto *status = owner_ ? owner_->findChild<QStatusBar *>() : nullptr) {
+            status->showMessage(
+                active ? QStringLiteral("商业版授权已激活（%1）").arg(plan.toUpper())
+                       : QStringLiteral("当前设备已恢复为社区版授权"),
+                4000);
+        }
+    });
+    if (!preloadedLicenseFile.trimmed().isEmpty())
+        dialog.loadLicenseFile(preloadedLicenseFile);
+    dialog.exec();
 }
 
 void ApplicationHelp::showAbout() {
@@ -412,6 +455,31 @@ void ApplicationHelp::showAbout() {
         value->setWordWrap(true);
         fields->addWidget(label, row, 0);
         fields->addWidget(value, row++, 1);
+    }
+    {
+        auto *divider = new QFrame;
+        divider->setObjectName("aboutSystemDivider");
+        divider->setFixedHeight(1);
+        fields->addWidget(divider, row++, 0, 1, 2);
+
+        const auto lic = quesail::ProRuntime::instance().licenseStatus(
+            quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_));
+        const QString licSummary = lic.active
+            ? QStringLiteral("商业版 (%1) · %2")
+                  .arg(lic.plan.toUpper(),
+                       lic.customer.isEmpty() ? QStringLiteral("商业用户") : lic.customer)
+            : QStringLiteral("社区版（免费额度）");
+        auto *licLabel = new QLabel(QStringLiteral("授权版本"));
+        licLabel->setProperty("aboutFieldLabel", true);
+        licLabel->setMinimumHeight(34);
+        auto *licValue = new QLabel(licSummary);
+        licValue->setObjectName(QStringLiteral("aboutLicenseEdition"));
+        licValue->setProperty("aboutFieldValue", true);
+        licValue->setTextFormat(Qt::PlainText);
+        licValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        licValue->setWordWrap(true);
+        fields->addWidget(licLabel, row, 0);
+        fields->addWidget(licValue, row++, 1);
     }
     layout->addWidget(panel, 1);
 

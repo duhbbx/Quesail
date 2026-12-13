@@ -273,6 +273,10 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   });
   updateSelection();
 }
+void ObjectsPane::requestRefresh() {
+  if (refresh_ && refresh_->isEnabled())
+    refresh_->click();
+}
 void ObjectsPane::setContext(const quesail::ConnectionProfile &p,
                              const quesail::CatalogNode &node) {
   const bool changed = profileId != p.id || driver_ != p.driver || folder.kind != node.kind ||

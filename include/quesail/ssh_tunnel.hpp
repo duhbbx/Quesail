@@ -15,6 +15,14 @@ public:
     virtual int port()const=0;
     virtual bool active() const = 0;
 };
+class SshPortForwardHandle {
+public:
+    virtual ~SshPortForwardHandle() = default;
+    virtual int localPort() const = 0;
+    virtual bool active() const = 0;
+    virtual QString statusText() const = 0;
+    virtual QString errorText() const = 0;
+};
 class SshWorkerChannel {
 public:
     virtual ~SshWorkerChannel()=default;
@@ -25,4 +33,6 @@ bool sshAvailable();
 std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &);
 // A zero local port lets the OS pick a free loopback port.
 std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile&, int localPort = 0);
+std::unique_ptr<SshPortForwardHandle> openSshPortForward(const ConnectionProfile &,
+                                                          const SshPortForwardRule &);
 }

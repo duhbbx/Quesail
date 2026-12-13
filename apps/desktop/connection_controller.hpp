@@ -1,10 +1,14 @@
 #pragma once
 
+#include "quesail/connection_archive.hpp"
 #include "quesail/types.hpp"
 #include <QObject>
 #include <QPointer>
+#include <QStringList>
 #include <functional>
 #include <optional>
+
+quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const QString &baseDir, QStringList &issues);
 
 class QWidget;
 class ConnectionDialog;
@@ -30,10 +34,12 @@ public:
                          WorkspaceAccess, QWidget *owner);
 
     void create(const QString &groupId);
+    void view(const QString &id);
     void edit(const QString &id);
     void duplicate(const QString &id);
     void prepareDuplicate(quesail::ConnectionProfile &) const;
     void importConnections();
+    void importThirdPartyConnections();
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
     bool promptPassword(quesail::ConnectionProfile &);

@@ -1,5 +1,6 @@
 #include "sqlite_fixture.hpp"
 #include "../src/core/ai_protocol.hpp"
+#include "../src/core/agent_commands.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/agent_management.hpp"
@@ -755,12 +756,18 @@ private slots:
 
         profile.ssh.environment = ConnectionProfile{}.ssh.environment;
         profile.driver = DatabaseKind::OceanBaseOracle;
-        const auto schemaOnly = agentConnectionAccess(policy, profile);
-        QCOMPARE(schemaOnly.requested, AgentPermission::FullAccess);
-        QCOMPARE(schemaOnly.effective, AgentPermission::Schema);
-        QCOMPARE(schemaOnly.limit, AgentAccessLimit::SchemaOnly);
+        const auto oracleFull = agentConnectionAccess(policy, profile);
+        QCOMPARE(oracleFull.requested, AgentPermission::FullAccess);
+        QCOMPARE(oracleFull.effective, AgentPermission::FullAccess);
+        QCOMPARE(oracleFull.limit, AgentAccessLimit::None);
+
+        profile.driver = DatabaseKind::Unknown;
+        const auto unknownDriver = agentConnectionAccess(policy, profile);
+        QCOMPARE(unknownDriver.effective, AgentPermission::Disabled);
+        QCOMPARE(unknownDriver.limit, AgentAccessLimit::Unsupported);
 
         setAgentDefaultPermission(policy, AgentPermission::Disabled);
+        profile.driver = DatabaseKind::OceanBaseOracle;
         QCOMPARE(agentPermission(policy, profile), AgentPermission::Disabled);
     }
 
@@ -2529,6 +2536,240 @@ FOR EACH ROW EXECUTE FUNCTION app.trg_demo_obj_main_bi();
         client.send(request, prompt);
         QCOMPARE(failed.size(), 1);
         QVERIFY(!client.active());
+    }
+
+    void allRegisteredConnectionTypesSupportFullAccess() {
+        QJsonObject fullPolicy;
+        setAgentDefaultPermission(fullPolicy, AgentPermission::FullAccess);
+        const auto registry = driverRegistry();
+        QVERIFY(registry.size() >= 100);
+        for (const auto &entry : registry) {
+            ConnectionProfile profile;
+            profile.id = "driver-" + databaseKindKey(entry.id);
+            profile.driver = entry.id;
+            QVERIFY2(agentSupportsSchema(profile), qPrintable(databaseKindKey(entry.id)));
+            QVERIFY2(agentSupportsQuery(profile), qPrintable(databaseKindKey(entry.id)));
+            QVERIFY2(agentSupportsDataWrite(profile), qPrintable(databaseKindKey(entry.id)));
+            const auto access = agentConnectionAccess(fullPolicy, profile);
+            QCOMPARE(access.selection, AgentPermission::Inherit);
+            QCOMPARE(access.requested, AgentPermission::FullAccess);
+            QCOMPARE(access.effective, AgentPermission::FullAccess);
+            QCOMPARE(access.limit, AgentAccessLimit::None);
+
+            auto ro = profile;
+            ro.readOnly = true;
+            const auto roAccess = agentConnectionAccess(fullPolicy, ro);
+            QCOMPARE(roAccess.effective, AgentPermission::ReadOnly);
+            QCOMPARE(roAccess.limit, AgentAccessLimit::ReadOnlyConnection);
+
+            auto prod = profile;
+            prod.ssh.environment = SshEnvironment::Production;
+            const auto prodAccess = agentConnectionAccess(fullPolicy, prod);
+            QCOMPARE(prodAccess.effective, AgentPermission::ReadOnly);
+            QCOMPARE(prodAccess.limit, AgentAccessLimit::Production);
+        }
+
+        ConnectionProfile sqliteSsh;
+        sqliteSsh.driver = DatabaseKind::SQLite;
+        sqliteSsh.ssh.enabled = true;
+        QCOMPARE(agentConnectionAccess(fullPolicy, sqliteSsh).effective, AgentPermission::FullAccess);
+
+        ConnectionProfile httpTunnel;
+        httpTunnel.driver = DatabaseKind::MySQL;
+        httpTunnel.http.enabled = true;
+        QCOMPARE(agentConnectionAccess(fullPolicy, httpTunnel).effective, AgentPermission::FullAccess);
+
+        ConnectionProfile unknown;
+        unknown.driver = DatabaseKind::Unknown;
+        QCOMPARE(agentConnectionAccess(fullPolicy, unknown).limit, AgentAccessLimit::Unsupported);
+    }
+
+    void universalSqlToolsAndFullAccessExecution() {
+        Fixture f;
+        QVERIFY(f.root.isValid());
+        f.create();
+        f.grant(AgentPermission::Schema);
+
+        const auto info = runAgentTool(f.workspace, "quesail_server_info", {{"connection", f.profile.id}});
+        QVERIFY2(info, qPrintable(info.message));
+        QCOMPARE(info.data.value("category").toString(), QString("sql"));
+        QVERIFY(!info.data.value("serverVersion").toString().isEmpty());
+
+        const auto catalog = runAgentTool(f.workspace, "quesail_catalog", {{"connection", f.profile.id}});
+        QVERIFY2(catalog, qPrintable(catalog.message));
+        QVERIFY(!catalog.data.value("nodes").toArray().isEmpty());
+
+        const auto schemas = runAgentTool(f.workspace, "quesail_schemas", {{"connection", f.profile.id}});
+        QVERIFY2(schemas, qPrintable(schemas.message));
+        QVERIFY(schemas.data.value("schemas").toArray().contains(QString("main")));
+
+        const auto ddl = runAgentTool(f.workspace, "quesail_ddl", {{"connection", f.profile.id}, {"object", "agent_values"}});
+        QVERIFY2(ddl, qPrintable(ddl.message));
+        QVERIFY(ddl.data.value("sql").toString().contains("CREATE TABLE", Qt::CaseInsensitive));
+
+        const auto deps = runAgentTool(f.workspace, "quesail_dependencies", {{"connection", f.profile.id}});
+        QVERIFY2(deps, qPrintable(deps.message));
+        QVERIFY(deps.data.contains("edges"));
+
+        const auto metaSearch = runAgentTool(f.workspace, "quesail_search", {{"connection", f.profile.id}, {"text", "agent_val"}, {"scope", "objects"}});
+        QVERIFY2(metaSearch, qPrintable(metaSearch.message));
+        QVERIFY(!metaSearch.data.value("hits").toArray().isEmpty());
+        QCOMPARE(runAgentTool(f.workspace, "quesail_search", {{"connection", f.profile.id}, {"text", "summary"}, {"scope", "data"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(f.workspace, "quesail_explain", {{"connection", f.profile.id}, {"sql", "SELECT * FROM agent_values"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(f.workspace, "quesail_execute", {{"connection", f.profile.id}, {"sql", "INSERT INTO agent_values VALUES (2, 'x', NULL)"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+
+        f.grant(AgentPermission::ReadOnly);
+        const auto dataSearch = runAgentTool(f.workspace, "quesail_search", {{"connection", f.profile.id}, {"text", "summary"}, {"scope", "data"}});
+        QVERIFY2(dataSearch, qPrintable(dataSearch.message));
+        QVERIFY(!dataSearch.data.value("hits").toArray().isEmpty());
+
+        const auto plan = runAgentTool(f.workspace, "quesail_explain", {{"connection", f.profile.id}, {"sql", "SELECT * FROM agent_values WHERE id = 1"}});
+        QVERIFY2(plan, qPrintable(plan.message));
+        QVERIFY(!plan.data.value("rows").toArray().isEmpty());
+
+        QCOMPARE(runAgentTool(f.workspace, "quesail_execute", {{"connection", f.profile.id}, {"sql", "INSERT INTO agent_values VALUES (2, 'x', NULL)"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+
+        f.grant(AgentPermission::DataWrite);
+        const auto ins = runAgentTool(f.workspace, "quesail_execute", {{"connection", f.profile.id}, {"sql", "INSERT INTO agent_values VALUES (2, 'dw', NULL)"}});
+        QVERIFY2(ins, qPrintable(ins.message));
+        QCOMPARE(ins.data.value("executedStatements").toInt(), 1);
+        QCOMPARE(runAgentTool(f.workspace, "quesail_execute", {{"connection", f.profile.id}, {"sql", "UPDATE agent_values SET note = 'all'"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(f.workspace, "quesail_execute", {{"connection", f.profile.id}, {"sql", "CREATE TABLE blocked_ddl(id INT)"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+
+        f.grant(AgentPermission::FullAccess);
+        const auto ddlExec = runAgentTool(f.workspace, "quesail_execute", {
+            {"connection", f.profile.id},
+            {"transactional", true},
+            {"sql", "CREATE TABLE exec_items(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO exec_items VALUES (10, 'ok');"}
+        });
+        QVERIFY2(ddlExec, qPrintable(ddlExec.message));
+        QCOMPARE(ddlExec.data.value("executedStatements").toInt(), 2);
+
+        // Transactional rollback on failure
+        const auto rollbackExec = runAgentTool(f.workspace, "quesail_execute", {
+            {"connection", f.profile.id},
+            {"transactional", true},
+            {"sql", "INSERT INTO exec_items VALUES (20, 'rolled'); INSERT INTO exec_items VALUES (10, 'dup');"}
+        });
+        QCOMPARE(rollbackExec.code, QString("QUERY_FAILED"));
+        const auto checkCount = runAgentTool(f.workspace, "quesail_query", {{"connection", f.profile.id}, {"sql", "SELECT count(*) FROM exec_items"}});
+        QCOMPARE(checkCount.data.value("rows").toArray().first().toArray().first().toVariant().toInt(), 1);
+
+        // Scoped embedded session denies quesail_execute
+        const AgentScope scope{f.profile.id, f.profile.database, "main"};
+        QCOMPARE(runScopedAgentTool(f.workspace, scope, "quesail_execute", {{"sql", "DROP TABLE exec_items"}}).code,
+                 QString("SCOPE_DENIED"));
+        QVERIFY(!QJsonDocument(scopedAgentToolDefinitions(scope)).toJson().contains("quesail_execute"));
+
+        // Stdio MCP exposes quesail_execute in full mode and hides all write tools in --read-only mode
+        QProcess child;
+        child.start(QStringLiteral(QUESAIL_TEST_AGENT_CLI), {"--data-dir", f.directory, "mcp", "--read-only"});
+        QVERIFY(child.waitForStarted(3000));
+        const auto stopChild = qScopeGuard([&] {
+            if (child.state() != QProcess::NotRunning) {
+                child.closeWriteChannel();
+                if (!child.waitForFinished(1000)) { child.terminate(); child.waitForFinished(1000); }
+            }
+        });
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                             {"params", QJsonObject{{"protocolVersion", "2025-11-25"}}}}));
+        QVERIFY(receive(child).contains("result"));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}));
+        const auto roTools = QJsonDocument(receive(child).value("result").toObject().value("tools").toArray()).toJson();
+        QVERIFY(roTools.contains("quesail_server_info") && roTools.contains("quesail_catalog") && roTools.contains("quesail_explain"));
+        QVERIFY(!roTools.contains("quesail_execute") && !roTools.contains("quesail_command_execute") && !roTools.contains("quesail_ssh_exec"));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+                             {"params", QJsonObject{{"name", "quesail_execute"},
+                                                    {"arguments", QJsonObject{{"connection", f.profile.id}, {"sql", "DROP TABLE exec_items"}}}}}}));
+        const auto deniedWrite = receive(child).value("result").toObject().value("structuredContent").toObject();
+        QCOMPARE(deniedWrite.value("error").toObject().value("code").toString(), QString("ACCESS_DENIED"));
+    }
+
+    void commandAndSshPermissionGatingAndValidation() {
+        QVERIFY(isReadOnlyAgentCommand(DatabaseKind::Elasticsearch, R"({"operation":"search","index":"logs","query":{}})"));
+        QVERIFY(!isReadOnlyAgentCommand(DatabaseKind::Elasticsearch, R"({"operation":"delete","index":"logs","id":"1"})"));
+        QVERIFY(isHighRiskAgentCommand(DatabaseKind::Elasticsearch, R"({"operation":"delete_index","index":"logs"})"));
+        QVERIFY(!isHighRiskAgentCommand(DatabaseKind::Elasticsearch, R"({"operation":"index","index":"logs","id":"1","document":{}})"));
+        QVERIFY(isReadOnlyAgentCommand(DatabaseKind::Neo4j, "MATCH (n) RETURN n LIMIT 10"));
+        QVERIFY(!isReadOnlyAgentCommand(DatabaseKind::Neo4j, "CREATE (n:Test {name:'a'}) RETURN n"));
+        QVERIFY(isHighRiskAgentCommand(DatabaseKind::Neo4j, "MATCH (n) DETACH DELETE n"));
+        QVERIFY(isReadOnlyAgentCommand(DatabaseKind::Kafka, "topics"));
+        QVERIFY(!isReadOnlyAgentCommand(DatabaseKind::Kafka, R"({"operation":"publish","topic":"t","value":"v"})"));
+        QVERIFY(isReadOnlyAgentCommand(DatabaseKind::ZooKeeper, "ls /"));
+        QVERIFY(isHighRiskAgentCommand(DatabaseKind::ZooKeeper, "rmr /temp"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = localStorePath(dir.path());
+        ConnectionProfile es;
+        es.id = "es-conn";
+        es.name = "ES fixture";
+        es.driver = DatabaseKind::Elasticsearch;
+        es.host = "127.0.0.1";
+        es.port = 9200;
+        es.tls = false;
+        es.credentialSource = CredentialSource::Passwordless;
+
+        ConnectionProfile ssh;
+        ssh.id = "ssh-conn";
+        ssh.name = "SSH fixture";
+        ssh.driver = DatabaseKind::Ssh;
+        ssh.ssh.host = "127.0.0.1";
+        ssh.ssh.port = 22;
+        ssh.ssh.user = "ops";
+        ssh.ssh.authentication = SshAuthentication::Agent;
+
+        ProfileStore(workspace).save({es, ssh});
+        QJsonObject policy;
+        setAgentDefaultPermission(policy, AgentPermission::Schema);
+        saveAgentPolicy(workspace, policy);
+
+        const auto conns = runAgentTool(workspace, "quesail_connections", {});
+        QVERIFY(conns);
+        QCOMPARE(conns.data.value("connections").toArray().size(), 2);
+        const auto esObj = conns.data.value("connections").toArray().at(0).toObject();
+        const auto sshObj = conns.data.value("connections").toArray().at(1).toObject();
+        QCOMPARE(esObj.value("category").toString(), QString("command"));
+        QCOMPARE(sshObj.value("category").toString(), QString("ssh"));
+        QCOMPARE(sshObj.value("reads").toString(), QString("ssh-ls"));
+
+        // Schema permission rejects command_read, ssh_read_file, ssh_inspect, and writes
+        QCOMPARE(runAgentTool(workspace, "quesail_command_read", {{"connection", es.id}, {"command", R"({"operation":"indices"})"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_ssh_read_file", {{"connection", ssh.id}, {"path", "/etc/hosts"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_ssh_inspect", {{"connection", ssh.id}, {"kind", "system"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+
+        setAgentDefaultPermission(policy, AgentPermission::ReadOnly);
+        saveAgentPolicy(workspace, policy);
+        QCOMPARE(runAgentTool(workspace, "quesail_command_read", {{"connection", es.id}, {"command", R"({"operation":"delete_index","index":"x"})"}}).code,
+                 QString("QUERY_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_command_execute", {{"connection", es.id}, {"command", R"({"operation":"index","index":"x","id":"1"})"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_ssh_write_file", {{"connection", ssh.id}, {"path", "/tmp/x"}, {"content", "hi"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+
+        setAgentDefaultPermission(policy, AgentPermission::DataWrite);
+        saveAgentPolicy(workspace, policy);
+        QCOMPARE(runAgentTool(workspace, "quesail_command_execute", {{"connection", es.id}, {"command", R"({"operation":"delete_index","index":"x"})"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_ssh_manage_path", {{"connection", ssh.id}, {"operation", "remove"}, {"path", "/tmp/x"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_ssh_exec", {{"connection", ssh.id}, {"command", "uptime"}}).code,
+                 QString("WRITE_NOT_ALLOWED"));
+
+        // Scoped SSH visible tools match permissions
+        const auto sshTools = QJsonDocument(visibleAgentTools(workspace, {ssh.id, {}, {}})).toJson();
+        QVERIFY(sshTools.contains("quesail_ssh_ls") && sshTools.contains("quesail_ssh_read_file") && sshTools.contains("quesail_ssh_inspect"));
+        QVERIFY(!sshTools.contains("quesail_ssh_exec") && !sshTools.contains("quesail_ssh_write_file"));
     }
 };
 

@@ -1,7 +1,10 @@
 #include "agent_sample.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/query_context.hpp"
 #include <QJsonArray>
 #include <QSet>
 #include <stdexcept>
@@ -74,7 +77,82 @@ bool fields(const QJsonObject &entry, const QStringList &allowed) {
 }
 
 QString marker(DatabaseKind kind, int index) {
-    return agentUsesPostgresSql(kind) ? QString("$%1").arg(index) : QString("?");
+    if (usesNativePostgres(kind) || isStreamingSql(kind) || kind == DatabaseKind::DuckDb ||
+        kind == DatabaseKind::QuestDb || kind == DatabaseKind::KwDb || agentUsesPostgresSql(kind))
+        return QString("$%1").arg(index);
+    if (kind == DatabaseKind::Oracle)
+        return QString(":%1").arg(index);
+    return QString("?");
+}
+
+QString sqlLiteralFallback(const QVariant &value, DatabaseKind kind) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    if (value.userType() == QMetaType::Bool)
+        return value.toBool() ? (kind == DatabaseKind::SQLServer ? QStringLiteral("1") : QStringLiteral("TRUE"))
+                              : (kind == DatabaseKind::SQLServer ? QStringLiteral("0") : QStringLiteral("FALSE"));
+    if (value.userType() == QMetaType::Int || value.userType() == QMetaType::LongLong ||
+        value.userType() == QMetaType::UInt || value.userType() == QMetaType::ULongLong ||
+        value.userType() == QMetaType::Double)
+        return value.toString();
+    auto text = value.toString();
+    text.replace('\'', QStringLiteral("''"));
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("N'%1'").arg(text);
+    return QStringLiteral("'%1'").arg(text);
+}
+
+QString inlineBoundValues(QString sql, const QVector<QVariant> &values, DatabaseKind kind) {
+    if (values.isEmpty())
+        return sql;
+    if (usesNativePostgres(kind) || isStreamingSql(kind) || kind == DatabaseKind::DuckDb ||
+        kind == DatabaseKind::QuestDb || kind == DatabaseKind::KwDb || agentUsesPostgresSql(kind) ||
+        kind == DatabaseKind::Oracle) {
+        const QString prefix = kind == DatabaseKind::Oracle ? QStringLiteral(":") : QStringLiteral("$");
+        for (int i = values.size(); i >= 1; --i)
+            sql.replace(prefix + QString::number(i), sqlLiteralFallback(values.at(i - 1), kind));
+        return sql;
+    }
+    int idx = 0;
+    QString out;
+    out.reserve(sql.size() + values.size() * 8);
+    bool inQuote = false;
+    for (int i = 0; i < sql.size(); ++i) {
+        const QChar ch = sql.at(i);
+        if (ch == '\'') {
+            inQuote = !inQuote;
+            out.append(ch);
+        } else if (!inQuote && ch == '?' && idx < values.size()) {
+            out.append(sqlLiteralFallback(values.at(idx++), kind));
+        } else {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
+bool usesTopLimit(DatabaseKind kind) {
+    return kind == DatabaseKind::SQLServer || kind == DatabaseKind::Access;
+}
+
+bool usesFirstLimit(DatabaseKind kind) {
+    return kind == DatabaseKind::Firebird;
+}
+
+bool usesFetchFirstLimit(DatabaseKind kind) {
+    return usesOracleSql(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng ||
+           kind == DatabaseKind::Derby || kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s ||
+           kind == DatabaseKind::Teradata || kind == DatabaseKind::YashanDb;
+}
+
+bool usesCastDate(DatabaseKind kind) {
+    return agentUsesPostgresSql(kind) || usesPostgresCompatibleSql(kind) || isStreamingSql(kind) ||
+           isDistributedPostgres(kind) || kind == DatabaseKind::CustomPostgres || kind == DatabaseKind::DuckDb ||
+           kind == DatabaseKind::SQLServer || usesOracleSql(kind) || kind == DatabaseKind::Dameng ||
+           kind == DatabaseKind::Db2 || kind == DatabaseKind::Snowflake || kind == DatabaseKind::Trino ||
+           kind == DatabaseKind::PrestoSql || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::QuestDb ||
+           kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy || kind == DatabaseKind::HsqlDb ||
+           kind == DatabaseKind::Derby || kind == DatabaseKind::Firebird || kind == DatabaseKind::Databend;
 }
 
 bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
@@ -114,7 +192,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         if (!identifier(name) || aliases.contains(name))
             return false;
         const auto expression = transform == "identity" ? col :
-            agentUsesPostgresSql(kind) ? "CAST(" + col + " AS date)" : "DATE(" + col + ")";
+            usesCastDate(kind) ? "CAST(" + col + " AS DATE)" : "DATE(" + col + ")";
         aliases.insert(name);
         out.select.append(expression + " AS " + quoteAgentCatalogIdentifier(name, kind));
         out.grouping.append(expression);
@@ -188,9 +266,94 @@ QString quoteAgentCatalogIdentifier(const QString &name, DatabaseKind kind) {
 }
 
 bool agentSupportsSample(DatabaseKind kind) {
-    return kind == DatabaseKind::SQLite || kind == DatabaseKind::MySQL ||
-           kind == DatabaseKind::MariaDB || agentUsesPostgresSql(kind) ||
-           kind == DatabaseKind::OceanBase;
+    return agentIsSqlDriver(kind);
+}
+
+AgentToolResult readAgentGenericSchemaCatalog(Database &db, const ConnectionProfile &profile, const QString &schema,
+                                              const QString &filter, int limit, const Cancellation &cancel) {
+    CatalogNode root;
+    root.kind = "connection";
+    root.database = profile.database;
+    const auto top = loadCatalog(db, profile, root, cancel);
+    if (cancel->load() || top.cancelled)
+        return {{}, "TIMEOUT", "Schema catalog inspection timed out."};
+    if (!top.error.isEmpty())
+        return {{}, "CATALOG_ERROR", top.error.left(600)};
+
+    QStringList collected;
+    QStringList databases;
+    auto pushUnique = [](QStringList &target, const QString &value) {
+        if (!value.isEmpty() && !target.contains(value))
+            target.append(value);
+    };
+
+    for (const auto &node : top.nodes) {
+        if (node.kind == "schema" || node.kind == "keyspace" || node.kind == "dataset") {
+            pushUnique(collected, node.name);
+        } else if (node.kind == "database") {
+            pushUnique(databases, node.name);
+        } else if (node.kind == "schemas" || node.kind == "databases") {
+            const auto nested = loadCatalog(db, profile, node, cancel);
+            if (!nested.cancelled && nested.error.isEmpty()) {
+                for (const auto &child : nested.nodes) {
+                    if (child.kind == "schema" || child.kind == "keyspace" || child.kind == "dataset")
+                        pushUnique(collected, child.name);
+                    else if (child.kind == "database")
+                        pushUnique(databases, child.name);
+                }
+            }
+        }
+    }
+
+    if (collected.isEmpty() && !databases.isEmpty()) {
+        const QString targetDb = !profile.database.isEmpty() ? profile.database : databases.front();
+        const auto dbIt = std::find_if(top.nodes.cbegin(), top.nodes.cend(), [&targetDb](const CatalogNode &node) {
+            return node.kind == "database" && node.name == targetDb;
+        });
+        if (dbIt != top.nodes.cend()) {
+            const auto dbChildren = loadCatalog(db, profile, *dbIt, cancel);
+            if (!dbChildren.cancelled && dbChildren.error.isEmpty()) {
+                for (const auto &child : dbChildren.nodes) {
+                    if (child.kind == "schema" || child.kind == "keyspace" || child.kind == "dataset")
+                        pushUnique(collected, child.name);
+                    else if (child.kind == "schemas") {
+                        const auto nested = loadCatalog(db, profile, child, cancel);
+                        if (!nested.cancelled && nested.error.isEmpty())
+                            for (const auto &s : nested.nodes)
+                                if (s.kind == "schema" || s.kind == "keyspace" || s.kind == "dataset")
+                                    pushUnique(collected, s.name);
+                    }
+                }
+            }
+        }
+    }
+
+    const QStringList &source = collected.isEmpty() ? databases : collected;
+    QJsonArray names;
+    bool truncated = top.truncated;
+    for (const auto &name : source) {
+        if (!schema.isEmpty() && name.compare(schema, Qt::CaseInsensitive) != 0)
+            continue;
+        if (!filter.isEmpty() && !name.contains(filter, Qt::CaseInsensitive))
+            continue;
+        if (names.size() == limit) {
+            truncated = true;
+            break;
+        }
+        names.append(name);
+    }
+    QJsonObject result{
+        {"database", profile.database},
+        {"schemas", names},
+        {"truncated", truncated},
+        {"currentSchema", schema.isEmpty() ? (collected.isEmpty() ? QJsonValue(profile.database) : QJsonValue(collected.front()))
+                                           : QJsonValue(schema)}
+    };
+    if (!databases.isEmpty())
+        result.insert("databases", QJsonArray::fromStringList(databases.mid(0, limit)));
+    if (!schema.isEmpty())
+        result.insert("requestedSchema", schema);
+    return {result, {}, {}};
 }
 
 AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
@@ -285,21 +448,24 @@ QJsonObject agentSelectProperties() {
 AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
                                  const QJsonObject &args, const Cancellation &cancel, bool inSession) {
     const auto kind = profile.driver;
+    const bool strict = agentUsesStrictServerSelect(kind) || kind == DatabaseKind::SQLite;
     const bool sqlite = kind == DatabaseKind::SQLite;
     const bool postgres = agentUsesPostgresSql(kind);
     const QString table = args.value("object").toString();
     QString schema = args.value("schema").toString();
-    if (schema.isEmpty())
-        schema = sqlite ? QString("main") : postgres ? QString("public") : profile.database;
-    if ((sqlite && schema != "main") || (!sqlite && !postgres && schema != profile.database) ||
-        (postgres && !agentPostgresUserSchema(kind, schema)))
-        return error("SCOPE_DENIED", "Select a user schema in the authorized database.");
+    if (strict) {
+        if (schema.isEmpty())
+            schema = sqlite ? QString("main") : postgres ? QString("public") : profile.database;
+        if ((sqlite && schema != "main") || (!sqlite && !postgres && schema != profile.database) ||
+            (postgres && !agentPostgresUserSchema(kind, schema)))
+            return error("SCOPE_DENIED", "Select a user schema in the authorized database.");
+    }
 
     TableSelect select;
     if (!buildSelect(args, kind, select))
         return error("INVALID_SELECT", "Provide named columns or metrics and valid filters, grouping, and order options.");
 
-    if (!sqlite) {
+    if (strict && !sqlite) {
         if (!inSession) {
             const auto transaction = db.execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
                                                           "START TRANSACTION READ ONLY", {}, cancel);
@@ -318,27 +484,74 @@ AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
         for (const auto &column : std::as_const(select.columns))
             if (!available.contains(column))
                 return error("COLUMN_NOT_SAMPLEABLE", "One of the requested columns is unavailable for sampling.");
+    } else if (!strict) {
+        if (!schema.isEmpty()) {
+            try {
+                applyQuerySchema(db, profile, schema, cancel);
+            } catch (const std::exception &) {
+                // Drivers without independent session schema switching qualify object names directly.
+            }
+        }
+        if (schema.isEmpty()) {
+            try {
+                const auto snapshot = collectMetadata(db, profile, schema, cancel);
+                for (const auto &obj : snapshot.objects) {
+                    if (obj.name == table && (obj.kind == "table" || obj.kind == "view" ||
+                                              obj.kind == "materializedView" || obj.kind == "materialized_view" ||
+                                              obj.kind == "foreignTable")) {
+                        schema = obj.schema;
+                        break;
+                    }
+                }
+            } catch (const std::exception &) {
+                // Metadata catalog optional; fall back to unqualified or connection database name.
+            }
+        }
     }
 
     const auto rowLimit = args.value("limit").toInt(20);
-    auto sql = QStringLiteral("SELECT %1 FROM %2%3.%4")
-        .arg(select.select.join(", "), postgres ? "ONLY " : "", quoteAgentCatalogIdentifier(schema, kind),
-             quoteAgentCatalogIdentifier(table, kind));
+    const QString targetName = schema.isEmpty()
+        ? quoteAgentCatalogIdentifier(table, kind)
+        : (postgres ? QStringLiteral("ONLY ") : QString()) + quoteAgentCatalogIdentifier(schema, kind) + '.' +
+              quoteAgentCatalogIdentifier(table, kind);
+    const int fetchLimit = rowLimit + 1;
+    QString sql;
+    if (usesTopLimit(kind))
+        sql = QStringLiteral("SELECT TOP %1 %2 FROM %3").arg(QString::number(fetchLimit), select.select.join(", "), targetName);
+    else if (usesFirstLimit(kind))
+        sql = QStringLiteral("SELECT FIRST %1 %2 FROM %3").arg(QString::number(fetchLimit), select.select.join(", "), targetName);
+    else
+        sql = QStringLiteral("SELECT %1 FROM %2").arg(select.select.join(", "), targetName);
     if (!select.predicates.isEmpty())
         sql += " WHERE " + select.predicates.join(" AND ");
     if (!select.grouping.isEmpty())
         sql += " GROUP BY " + select.grouping.join(", ");
     if (!select.order.isEmpty())
         sql += " ORDER BY " + select.order.join(", ");
-    sql += " LIMIT " + QString::number(rowLimit + 1);
+    if (usesFetchFirstLimit(kind))
+        sql += QStringLiteral(" FETCH FIRST %1 ROWS ONLY").arg(fetchLimit);
+    else if (!usesTopLimit(kind) && !usesFirstLimit(kind))
+        sql += QStringLiteral(" LIMIT %1").arg(fetchLimit);
+
     const QueryLimits limits{rowLimit, 128 * 1024, 4096};
-    const auto result = sqlite ? db.executeAgentRead(sql, limits, cancel, select.values) :
-                                 db.executeBound(sql, select.values, limits, cancel);
+    QueryResult result;
+    if (sqlite) {
+        result = db.executeAgentRead(sql, limits, cancel, select.values);
+    } else if (select.values.isEmpty()) {
+        result = db.execute(sql, limits, cancel);
+    } else {
+        try {
+            result = db.executeBound(sql, select.values, limits, cancel);
+        } catch (const std::exception &) {
+            result = db.execute(inlineBoundValues(sql, select.values, kind), limits, cancel);
+        }
+    }
     // The caller owns a short-lived connection. Its destruction closes the read-only transaction.
     if (result.cancelled || cancel->load())
         return error("TIMEOUT", "Table sampling exceeded its time limit.");
     if (!result.error.isEmpty())
-        return error("SAMPLE_FAILED", "Table sampling failed. Check the exact names and SELECT privileges.");
+        return error("SAMPLE_FAILED", strict ? QStringLiteral("Table sampling failed. Check the exact names and SELECT privileges.")
+                                             : result.error.left(600));
     auto data = agentResultData(result);
     data.insert("sql", sql);
     data.insert("parameters", select.parameters);

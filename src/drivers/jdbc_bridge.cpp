@@ -3,12 +3,18 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLockFile>
 #include <QProcess>
+#include <QTcpSocket>
 #include <QThread>
 #include <QtEndian>
 #include <algorithm>
@@ -17,12 +23,30 @@
 #include <map>
 #include <limits>
 #include <mutex>
+#include <optional>
+#include <vector>
 
 namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc };
+
+std::mutex &sharedDirectoryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+QString &sharedDirectoryStorage() {
+    static QString directory;
+    return directory;
+}
+
+struct SharedEndpoint {
+    qint64 pid = 0;
+    quint16 port = 0;
+    QString token;
+};
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -91,16 +115,32 @@ struct JdbcReply {
     bool cancelled = false;
 };
 
-// A single I/O thread owns the child process. Query workers can wait independently,
-// and the child runs requests from different JDBC sessions concurrently.
+// A single I/O thread owns the child process or shared socket channel. Query workers
+// can wait independently, and the JVM runs requests from different sessions concurrently.
 class Bridge final : private QThread {
 public:
-    explicit Bridge(Bundle bundle) : bundle_(std::move(bundle)) { start(); }
+    explicit Bridge(Bundle bundle, std::optional<SharedEndpoint> shared = std::nullopt)
+        : bundle_(std::move(bundle)), shared_(std::move(shared)) {
+        if (shared_) pid_.store(shared_->pid);
+        start();
+    }
     ~Bridge() override {
         stopping_ = true;
+        ready_.notify_all();
         wait();
     }
     bool healthy() const { return !stopping_ && !failed_; }
+    bool isShared() const { return shared_.has_value(); }
+    qint64 pid() const { return pid_.load(); }
+    bool waitUntilConnected(int timeoutMs) {
+        std::unique_lock lock(mutex_);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (!connected_ && healthy()) {
+            if (ready_.wait_until(lock, deadline) == std::cv_status::timeout)
+                break;
+        }
+        return connected_ && healthy();
+    }
     bool matches(const Bundle& other) const {
         return bundle_.java == other.java && bundle_.bridge == other.bridge &&
                bundle_.compilerJar == other.compilerJar && bundle_.vmOptions == other.vmOptions &&
@@ -162,7 +202,99 @@ private:
         error_ = error;
         ready_.notify_all();
     }
+    void processIncoming(QByteArray &incoming) {
+        while (incoming.size() >= 4) {
+            const auto size = qFromBigEndian<quint32>(incoming.constData());
+            if (size < 5 || size > maxFrame) {
+                std::lock_guard lock(mutex_);
+                disconnectLocked("JDBC 辅助进程返回了无效消息");
+                break;
+            }
+            if (incoming.size() < 4 + qsizetype(size))
+                break;
+            const auto id = qFromBigEndian<quint32>(incoming.constData() + 4);
+            auto payload = incoming.mid(8, size - 4);
+            incoming.remove(0, size + 4);
+            std::lock_guard lock(mutex_);
+            auto found = pending_.find(id);
+            if (found != pending_.end()) {
+                found->second->payload = std::move(payload);
+                found->second->done = true;
+                ready_.notify_all();
+            }
+        }
+    }
+    void runShared() {
+        QTcpSocket socket;
+        socket.connectToHost(QHostAddress::LocalHost, shared_->port);
+        if (!socket.waitForConnected(2500)) {
+            std::lock_guard lock(mutex_);
+            disconnectLocked("无法连接到共享 JDBC 辅助进程。");
+            return;
+        }
+        QByteArray hello("QSJ1", 4);
+        {
+            QDataStream auth(&hello, QIODevice::Append);
+            configure(auth);
+            auth << shared_->token;
+        }
+        if (socket.write(hello) != hello.size() || !socket.waitForBytesWritten(2500)) {
+            std::lock_guard lock(mutex_);
+            disconnectLocked("共享 JDBC 辅助进程认证发送失败。");
+            return;
+        }
+        while (socket.bytesAvailable() < 2 && socket.state() == QAbstractSocket::ConnectedState) {
+            if (!socket.waitForReadyRead(2500))
+                break;
+        }
+        if (socket.read(2) != "OK") {
+            std::lock_guard lock(mutex_);
+            disconnectLocked("共享 JDBC 辅助进程认证未通过。");
+            return;
+        }
+        {
+            std::lock_guard lock(mutex_);
+            connected_ = true;
+            ready_.notify_all();
+        }
+        QByteArray incoming, sending;
+        qsizetype sent = 0;
+        while (healthy() && socket.state() == QAbstractSocket::ConnectedState) {
+            if (sending.isEmpty()) {
+                std::lock_guard lock(mutex_);
+                if (!outgoing_.empty()) {
+                    sending = std::move(outgoing_.front());
+                    outgoing_.pop_front();
+                    sent = 0;
+                }
+            }
+            if (!sending.isEmpty()) {
+                const auto written = socket.write(sending.constData() + sent,
+                    qMin<qsizetype>(64 * 1024, sending.size() - sent));
+                if (written < 0)
+                    break;
+                sent += written;
+                if (sent == sending.size()) {
+                    sending.clear();
+                    socket.flush();
+                }
+            }
+            socket.waitForReadyRead(sending.isEmpty() ? 10 : 1);
+            incoming += socket.readAll();
+            processIncoming(incoming);
+        }
+        socket.disconnectFromHost();
+        if (socket.state() != QAbstractSocket::UnconnectedState)
+            socket.waitForDisconnected(400);
+        std::lock_guard lock(mutex_);
+        if (!failed_)
+            disconnectLocked("共享 Java 辅助进程连接已断开");
+    }
     void run() override {
+        if (shared_) {
+            runShared();
+            return;
+        }
         QProcess process;
         process.setProgram(bundle_.java);
         process.setArguments(bundle_.runtimeOptions + bundle_.vmOptions + QStringList{"-cp",
@@ -177,6 +309,12 @@ private:
             std::lock_guard lock(mutex_);
             disconnectLocked("无法启动 Java 辅助进程，请在驱动管理中检查运行时路径、启动参数和环境配置。");
             return;
+        }
+        pid_.store(process.processId());
+        {
+            std::lock_guard lock(mutex_);
+            connected_ = true;
+            ready_.notify_all();
         }
         QByteArray incoming, sending;
         qsizetype sent = 0;
@@ -201,26 +339,7 @@ private:
             process.waitForReadyRead(sending.isEmpty() ? 15 : 1);
             incoming += process.readAllStandardOutput();
             process.readAllStandardError();
-            while (incoming.size() >= 4) {
-                const auto size = qFromBigEndian<quint32>(incoming.constData());
-                if (size < 5 || size > maxFrame) {
-                    std::lock_guard lock(mutex_);
-                    disconnectLocked("JDBC 辅助进程返回了无效消息");
-                    break;
-                }
-                if (incoming.size() < 4 + qsizetype(size))
-                    break;
-                const auto id = qFromBigEndian<quint32>(incoming.constData() + 4);
-                auto payload = incoming.mid(8, size - 4);
-                incoming.remove(0, size + 4);
-                std::lock_guard lock(mutex_);
-                auto found = pending_.find(id);
-                if (found != pending_.end()) {
-                    found->second->payload = std::move(payload);
-                    found->second->done = true;
-                    ready_.notify_all();
-                }
-            }
+            processIncoming(incoming);
         }
         if (process.state() != QProcess::NotRunning) {
             process.closeWriteChannel();
@@ -236,7 +355,10 @@ private:
     }
 
     Bundle bundle_;
+    std::optional<SharedEndpoint> shared_;
+    std::atomic<qint64> pid_{0};
     std::atomic_bool stopping_{false}, failed_{false};
+    bool connected_ = false;
     std::mutex mutex_;
     std::condition_variable ready_;
     QString error_;
@@ -245,6 +367,128 @@ private:
     std::deque<QByteArray> outgoing_;
 };
 
+std::mutex &bridgeRegistryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::weak_ptr<Bridge>> &bridgeRegistry() {
+    static std::vector<std::weak_ptr<Bridge>> registry;
+    return registry;
+}
+
+void registerBridge(const std::shared_ptr<Bridge> &bridge) {
+    if (!bridge) return;
+    std::lock_guard lock(bridgeRegistryMutex());
+    auto &registry = bridgeRegistry();
+    registry.erase(std::remove_if(registry.begin(), registry.end(),
+        [](const std::weak_ptr<Bridge> &item) { return item.expired(); }), registry.end());
+    registry.push_back(bridge);
+}
+
+QVector<std::shared_ptr<Bridge>> activeBridges() {
+    std::lock_guard lock(bridgeRegistryMutex());
+    auto &registry = bridgeRegistry();
+    QVector<std::shared_ptr<Bridge>> active;
+    registry.erase(std::remove_if(registry.begin(), registry.end(),
+        [&](const std::weak_ptr<Bridge> &item) {
+            if (auto locked = item.lock()) {
+                if (locked->healthy())
+                    active.push_back(std::move(locked));
+                return false;
+            }
+            return true;
+        }), registry.end());
+    return active;
+}
+
+QString bundleFingerprint(const Bundle &bundle) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto add = [&](const QString &value) {
+        const auto utf8 = value.toUtf8();
+        hash.addData(utf8);
+        hash.addData(QByteArrayView("\0", 1));
+    };
+    add(bundle.java);
+    add(bundle.bridge);
+    add(bundle.compilerJar);
+    add(bundle.ignoreSpannerEmulator ? QStringLiteral("1") : QStringLiteral("0"));
+    for (const auto &opt : bundle.runtimeOptions) add(opt);
+    add(QStringLiteral("--vm--"));
+    for (const auto &opt : bundle.vmOptions) add(opt);
+    add(QStringLiteral("--env--"));
+    auto envList = bundle.environment.toStringList();
+    envList.sort();
+    for (const auto &entry : envList) add(entry);
+    return QString::fromLatin1(hash.result().toHex().left(16));
+}
+
+std::optional<SharedEndpoint> readSharedEndpoint(const QString &descriptorPath) {
+    QFile file(descriptorPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const auto doc = QJsonDocument::fromJson(file.read(16 * 1024));
+    if (!doc.isObject())
+        return std::nullopt;
+    const auto obj = doc.object();
+    const auto port = obj.value("port").toInt();
+    const auto pid = obj.value("pid").toVariant().toLongLong();
+    const auto token = obj.value("token").toString();
+    if (obj.value("protocol").toInt() != 1 || port <= 0 || port > 65535 || pid <= 0 || token.isEmpty())
+        return std::nullopt;
+    return SharedEndpoint{pid, quint16(port), token};
+}
+
+std::shared_ptr<Bridge> connectOrLaunchSharedBridge(const Bundle &bundle) {
+    const auto sharedDir = jdbcSharedDirectory();
+    if (sharedDir.isEmpty())
+        return {};
+    if (!QDir().mkpath(sharedDir))
+        return {};
+    const auto fp = bundleFingerprint(bundle);
+    const auto descriptorPath = QDir(sharedDir).filePath("jdbc-shared-" + fp + ".json");
+    const auto lockPath = QDir(sharedDir).filePath("jdbc-shared-" + fp + ".lock");
+    QLockFile lock(lockPath);
+    lock.setStaleLockTime(15000);
+    if (!lock.tryLock(10000))
+        return {};
+
+    if (const auto endpoint = readSharedEndpoint(descriptorPath)) {
+        auto candidate = std::make_shared<Bridge>(bundle, *endpoint);
+        if (candidate->waitUntilConnected(2000))
+            return candidate;
+        QFile::remove(descriptorPath);
+    }
+
+    QProcess process;
+    process.setProgram(bundle.java);
+    const auto classpath = bundle.compilerJar.isEmpty()
+        ? bundle.bridge : bundle.bridge + QDir::listSeparator() + bundle.compilerJar;
+    process.setArguments(bundle.runtimeOptions + bundle.vmOptions + QStringList{
+        "-cp", classpath, "app.quesail.jdbc.Bridge", "--serve", descriptorPath, "60"});
+    auto environment = bundle.environment;
+    if (bundle.ignoreSpannerEmulator) environment.remove("SPANNER_EMULATOR_HOST");
+    process.setProcessEnvironment(environment);
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+    qint64 launchedPid = 0;
+    if (!process.startDetached(&launchedPid))
+        return {};
+
+    QElapsedTimer waitTimer;
+    waitTimer.start();
+    while (waitTimer.elapsed() < 5000) {
+        if (const auto endpoint = readSharedEndpoint(descriptorPath)) {
+            auto candidate = std::make_shared<Bridge>(bundle, *endpoint);
+            if (candidate->waitUntilConnected(2500))
+                return candidate;
+        }
+        QThread::msleep(50);
+    }
+    return {};
+}
+
 std::shared_ptr<Bridge> sharedBridge() {
     static std::mutex mutex;
     static std::weak_ptr<Bridge> cached;
@@ -252,7 +496,11 @@ std::shared_ptr<Bridge> sharedBridge() {
     auto bundle = requiredJdbcBundle();
     auto active = cached.lock();
     if (!active || !active->healthy() || !active->matches(bundle)) {
-        active = std::make_shared<Bridge>(std::move(bundle));
+        if (!jdbcSharedDirectory().isEmpty())
+            active = connectOrLaunchSharedBridge(bundle);
+        if (!active)
+            active = std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(active);
         cached = active;
     }
     return active;
@@ -274,25 +522,39 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
         });
         if (!java17) fail("自选 JDBC 运行时需要 Java 17");
         bundle.vmOptions = spec.vmOptions;
-        return std::make_shared<Bridge>(std::move(bundle));
+        auto bridge = std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(bridge);
+        return bridge;
     }
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
         auto bundle=requiredJdbcBundle();
         bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
-        return std::make_shared<Bridge>(std::move(bundle));
+        auto bridge = std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(bridge);
+        return bridge;
     }
     if (spec.driverClass == "com.google.cloud.spanner.jdbc.JdbcDriver") {
         auto bundle = requiredJdbcBundle();
         bundle.ignoreSpannerEmulator = true;
-        return std::make_shared<Bridge>(std::move(bundle));
+        auto bridge = std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(bridge);
+        return bridge;
     }
-    if (spec.driverClass != "org.h2.Driver")
-        return spec.isolatedProcess ? std::make_shared<Bridge>(requiredJdbcBundle()) : sharedBridge();
+    if (spec.driverClass != "org.h2.Driver") {
+        if (!spec.isolatedProcess) return sharedBridge();
+        auto bridge = std::make_shared<Bridge>(requiredJdbcBundle());
+        registerBridge(bridge);
+        return bridge;
+    }
     auto bundle = requiredJdbcBundle();
     bundle.compilerJar = QFileInfo(spec.driverJar).canonicalFilePath();
     if (bundle.compilerJar.isEmpty() || bundle.compilerJar.contains(QDir::listSeparator()))
         fail("H2 驱动路径无效或含 Java 类路径分隔符");
-    if (spec.isolatedProcess) return std::make_shared<Bridge>(std::move(bundle));
+    if (spec.isolatedProcess) {
+        auto bridge = std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(bridge);
+        return bridge;
+    }
     static std::mutex mutex;
     static std::map<std::pair<QString, QString>,std::weak_ptr<Bridge>> helpers;
     std::lock_guard lock(mutex);
@@ -302,7 +564,9 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     auto active=cached.lock();
     if(!active || !active->healthy() || !active->matches(bundle)){
         if(helpers.size()>16)fail("已达到 H2 驱动版本数量上限");
-        active=std::make_shared<Bridge>(std::move(bundle));cached=active;
+        active=std::make_shared<Bridge>(std::move(bundle));
+        registerBridge(active);
+        cached=active;
     }
     return active;
 }
@@ -811,6 +1075,174 @@ private:
     const bool genericJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
+
+std::optional<JdbcBridgeMemorySnapshot> decodeMemoryPayload(const QByteArray &payload) {
+    QDataStream in(payload);
+    configure(in);
+    quint8 status = 0;
+    in >> status;
+    if (status != 0)
+        return std::nullopt;
+    JdbcBridgeMemorySnapshot snap;
+    snap.running = true;
+    qint32 driverCount = 0;
+    in >> snap.pid >> snap.sharedMode >> snap.activeClients >> snap.activeSessions >> driverCount;
+    if (in.status() != QDataStream::Ok || driverCount < 0 || driverCount > 256)
+        return std::nullopt;
+    for (int i = 0; i < driverCount; ++i) {
+        QString name;
+        in >> name;
+        snap.loadedDrivers << name;
+    }
+    in >> snap.uptimeMs >> snap.threadCount >> snap.javaVersion
+       >> snap.heapUsedBytes >> snap.heapCommittedBytes >> snap.heapMaxBytes
+       >> snap.nonHeapUsedBytes >> snap.nonHeapCommittedBytes >> snap.nonHeapMaxBytes;
+    qint32 poolCount = 0;
+    in >> poolCount;
+    if (in.status() != QDataStream::Ok || poolCount < 0 || poolCount > 256)
+        return std::nullopt;
+    for (int i = 0; i < poolCount; ++i) {
+        JdbcMemoryPoolInfo pool;
+        in >> pool.name >> pool.heap >> pool.usedBytes >> pool.committedBytes >> pool.maxBytes;
+        snap.pools << std::move(pool);
+    }
+    qint32 gcCount = 0;
+    in >> gcCount;
+    if (in.status() != QDataStream::Ok || gcCount < 0 || gcCount > 128)
+        return std::nullopt;
+    for (int i = 0; i < gcCount; ++i) {
+        JdbcGcInfo gc;
+        in >> gc.name >> gc.count >> gc.timeMs;
+        snap.collectors << std::move(gc);
+    }
+    if (in.status() != QDataStream::Ok || !in.atEnd())
+        return std::nullopt;
+    const auto os = readProcessMemory(snap.pid);
+    if (os.valid) {
+        snap.osPhysicalBytes = os.physicalBytes;
+        snap.osResidentBytes = os.residentBytes;
+    }
+    snap.label = snap.sharedMode ? QStringLiteral("共享 JDBC 运行时") : QStringLiteral("独立 JDBC 进程");
+    return snap;
+}
+
+std::optional<JdbcBridgeMemorySnapshot> queryEndpointMemory(const SharedEndpoint &endpoint, Operation op) {
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, endpoint.port);
+    if (!socket.waitForConnected(1000))
+        return std::nullopt;
+    QByteArray hello("QSJ1", 4);
+    {
+        QDataStream auth(&hello, QIODevice::Append);
+        configure(auth);
+        auth << endpoint.token;
+    }
+    if (socket.write(hello) != hello.size() || !socket.waitForBytesWritten(1000))
+        return std::nullopt;
+    while (socket.bytesAvailable() < 2 && socket.state() == QAbstractSocket::ConnectedState) {
+        if (!socket.waitForReadyRead(1000))
+            break;
+    }
+    if (socket.read(2) != "OK")
+        return std::nullopt;
+
+    QByteArray frame;
+    {
+        QDataStream out(&frame, QIODevice::WriteOnly);
+        configure(out);
+        out << quint32(9) << quint32(1) << quint8(op) << qint32(0);
+    }
+    if (socket.write(frame) != frame.size() || !socket.waitForBytesWritten(1500))
+        return std::nullopt;
+    QByteArray incoming;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 4000 && socket.state() == QAbstractSocket::ConnectedState) {
+        socket.waitForReadyRead(100);
+        incoming += socket.readAll();
+        if (incoming.size() >= 4) {
+            const auto size = qFromBigEndian<quint32>(incoming.constData());
+            if (size < 5 || size > maxFrame)
+                return std::nullopt;
+            if (incoming.size() >= 4 + qsizetype(size)) {
+                auto payload = incoming.mid(8, size - 4);
+                socket.disconnectFromHost();
+                return decodeMemoryPayload(payload);
+            }
+        }
+    }
+    return std::nullopt;
+}
+} // namespace
+
+void setJdbcSharedDirectory(const QString &directory) {
+    std::lock_guard lock(sharedDirectoryMutex());
+    sharedDirectoryStorage() = directory.trimmed();
+}
+
+QString jdbcSharedDirectory() {
+    std::lock_guard lock(sharedDirectoryMutex());
+    return sharedDirectoryStorage();
+}
+
+QVector<JdbcBridgeMemorySnapshot> inspectJdbcBridges() {
+    QVector<JdbcBridgeMemorySnapshot> out;
+    QVector<qint64> seenPids;
+    for (const auto &bridge : activeBridges()) {
+        try {
+            const auto reply = bridge->request(Operation::MemoryInfo, 0, {}, 3000, {}, 500);
+            if (!reply.cancelled) {
+                if (auto snap = decodeMemoryPayload(reply.payload)) {
+                    seenPids << snap->pid;
+                    out << std::move(*snap);
+                }
+            }
+        } catch (...) {}
+    }
+    const auto dir = jdbcSharedDirectory();
+    if (!dir.isEmpty()) {
+        const auto files = QDir(dir).entryInfoList(QStringList{"jdbc-shared-*.json"}, QDir::Files);
+        for (const auto &info : files) {
+            const auto endpoint = readSharedEndpoint(info.absoluteFilePath());
+            if (!endpoint || seenPids.contains(endpoint->pid))
+                continue;
+            if (auto snap = queryEndpointMemory(*endpoint, Operation::MemoryInfo)) {
+                seenPids << snap->pid;
+                out << std::move(*snap);
+            }
+        }
+    }
+    return out;
+}
+
+bool triggerJdbcBridgeGc() {
+    bool triggered = false;
+    QVector<qint64> seenPids;
+    for (const auto &bridge : activeBridges()) {
+        try {
+            const auto reply = bridge->request(Operation::TriggerGc, 0, {}, 5000, {}, 500);
+            if (!reply.cancelled) {
+                if (auto snap = decodeMemoryPayload(reply.payload)) {
+                    seenPids << snap->pid;
+                    triggered = true;
+                }
+            }
+        } catch (...) {}
+    }
+    const auto dir = jdbcSharedDirectory();
+    if (!dir.isEmpty()) {
+        const auto files = QDir(dir).entryInfoList(QStringList{"jdbc-shared-*.json"}, QDir::Files);
+        for (const auto &info : files) {
+            const auto endpoint = readSharedEndpoint(info.absoluteFilePath());
+            if (!endpoint || seenPids.contains(endpoint->pid))
+                continue;
+            if (auto snap = queryEndpointMemory(*endpoint, Operation::TriggerGc)) {
+                seenPids << snap->pid;
+                triggered = true;
+            }
+        }
+    }
+    return triggered;
 }
 
 bool bundledJdbcAvailable() { return !jdbcBundle().java.isEmpty(); }

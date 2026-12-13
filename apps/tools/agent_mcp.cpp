@@ -2,6 +2,7 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
+#include "quesail/version.hpp"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -120,8 +121,8 @@ public:
             return rpcResult(id, {{"supportedVersions", QJsonArray::fromStringList(QStringList{modernMcp} + legacyVersions)},
                 {"capabilities", QJsonObject{{"tools", QJsonObject{}}}},
                 {"_meta", QJsonObject{{"io.modelcontextprotocol/serverInfo",
-                    QJsonObject{{"name", "quesail"}, {"version", QUESAIL_VERSION}}}}},
-                {"instructions", "Inspect explicitly authorized schemas or data through Quesail."}}, true);
+                    QJsonObject{{"name", "quesail"}, {"version", quesail::versionString()}}}}},
+                {"instructions", "Inspect and operate on explicitly authorized SQL, NoSQL, command/service, and SSH connections through Quesail."}}, true);
         if (!modern && method.toString() == "initialize")
             return initialize(id, params.toObject());
         if (method.toString() == "ping")
@@ -212,7 +213,7 @@ private:
         try { policy = loadAgentPreferences(workspace_); } catch (const std::exception &) { return {}; }
         for (int i = 0; i < tools.size(); ++i) {
             auto tool = tools.at(i).toObject();
-            if (isAgentDocumentWriteTool(tool.value("name").toString())) {
+            if (isAgentWriteTool(tool.value("name").toString())) {
                 if (readOnly_ || !scope_.connection.isEmpty()) tools.removeAt(i--);
                 continue;
             }
@@ -295,7 +296,7 @@ private:
                 return {{}, "ACCESS_DENIED", "SQL review tools are unavailable to this read-only scoped client."};
             return runAgentReviewTool(workspace_, call.name, call.arguments);
         }
-        if (isAgentDocumentWriteTool(call.name) &&
+        if (isAgentWriteTool(call.name) &&
             (readOnly_ || !scope_.connection.isEmpty() || call.arguments.contains("session")))
             return {{}, "ACCESS_DENIED", "Writes are unavailable from a read-only, scoped or pinned MCP client."};
         auto args = call.arguments;
@@ -403,9 +404,9 @@ private:
         client_ = clientName(params.value("clientInfo").toObject());
         return rpcResult(id, {{"protocolVersion", legacyVersions.contains(requested.toString()) ?
             requested : QJsonValue(legacyVersions.front())},
-            {"serverInfo", QJsonObject{{"name", "quesail"}, {"version", QUESAIL_VERSION}}},
+            {"serverInfo", QJsonObject{{"name", "quesail"}, {"version", quesail::versionString()}}},
             {"capabilities", QJsonObject{{"tools", QJsonObject{}}}},
-            {"instructions", "List explicitly shared connections first. Inspect schema before drafting SQL."}});
+            {"instructions", "List explicitly shared connections first with quesail_connections. Use quesail_server_info and quesail_catalog for universal discovery, SQL/command/SSH tools for queries and operations."}});
     }
 };
 

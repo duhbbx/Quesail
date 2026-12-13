@@ -13,6 +13,9 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "sequence_dialog.hpp"
+#include "sqlserver_indexed_view_dialog.hpp"
+#include "cql_index_dialog.hpp"
+#include "cql_view_dialog.hpp"
 #include "main_window.hpp"
 #include "quesail/database_tools.hpp"
 #include "metadata_controller.hpp"
@@ -25,6 +28,7 @@
 #include "object_dialogs.hpp"
 #include "navigation_pane.hpp"
 #include "workspace_tabs.hpp"
+#include <memory>
 #include <QUuid>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -357,6 +361,10 @@ void MainWindow::openSource(const QString& id, quesail::CatalogNode node, bool e
     }
     auto* pane = createSourcePane(*profile, node, existing);
     if (existing) loadSource(pane);
+    else if (node.kind == "trigger") {
+        pane->name->setFocus();
+        pane->name->selectAll();
+    }
 }
 void MainWindow::loadSource(SourcePane* pane) {
     if (service_.busy() || workspaceCloseFlow_ || sourceWorkspace(pane)->property("closingWorkspace").toBool()) return;
@@ -375,6 +383,18 @@ void MainWindow::loadSource(SourcePane* pane) {
 void MainWindow::saveSource(SourcePane* pane) {
     if (service_.busy() || workspaceCloseFlow_ || sourceWorkspace(pane)->property("closingWorkspace").toBool() || !pane->loaded || pane->needsReload)
         return;
+    if (auto *split = dynamic_cast<PackageSplitPane *>(sourceWorkspace(pane))) {
+        const auto specName = split->spec->name->text().trimmed();
+        const auto bodyName = split->body->name->text().trimmed();
+        if (specName.isEmpty() || bodyName.isEmpty()) {
+            showError("对象名称为空", "请先填写包头和包体名称");
+            return;
+        }
+        if (specName != bodyName) {
+            showError("包名称不一致", "并排编辑包头与包体时，包头名称与包体名称必须一致");
+            return;
+        }
+    }
     const auto node = pane->desiredNode();
     if (node.object.isEmpty()) {
         showError("对象名称为空", "请先填写对象名称");
@@ -409,17 +429,36 @@ void MainWindow::saveSource(SourcePane* pane) {
     refreshWorkspaceActivity();
     pane->message->setText("正在保存对象定义…");
 }
-void MainWindow::showObjectProperties(const QString& id, const quesail::CatalogNode& node) {
+void MainWindow::showObjectProperties(const QString& id, const quesail::CatalogNode& node,
+                                      const QString& initialSection) {
     if (service_.busy()) return;
     const auto target = databaseToolProfile(id, node);
     if (!target || !quesail::supportsObjectProperties(target->driver, node.kind)) return;
-    auto* dialog = new quesail::ui::ObjectDetailsDialog(*target, node, this);
+    const auto connection = *target;
+    auto* dialog = new quesail::ui::ObjectDetailsDialog(connection, node, this, initialSection);
     const auto request = QUuid::createUuid().toString(QUuid::Id128);
     connect(&service_, &quesail::QueryService::objectDetailsCompleted, dialog,
             [dialog, request](const QString& done, const quesail::CatalogObjectDetails& details) {
                 if (done == request) dialog->showDetails(details);
             });
-    if (!service_.objectDetails(*target, node, request)) {
+    connect(&service_, &quesail::QueryService::objectDependenciesCompleted, dialog,
+            [dialog](const QString& done, const quesail::CatalogDependencyResult& result) {
+                if (done == dialog->pendingDependencyRequest()) dialog->showDependencies(result);
+            });
+    dialog->requestDependencies = [this, connection, node](bool completeGraph, const QString& requestId) {
+        return service_.objectDependencies(connection, node, completeGraph, requestId);
+    };
+    dialog->openDependency = [this, id, driver = connection.driver](const quesail::CatalogDependencyObject& object) {
+        if (object.object.isEmpty() || !quesail::supportsObjectProperties(driver, object.kind)) return;
+        quesail::CatalogNode dependency;
+        dependency.kind = object.kind;
+        dependency.database = object.database;
+        dependency.schema = object.schema;
+        dependency.object = dependency.name = object.object;
+        if (object.kind == "trigger") dependency.key = object.container;
+        showObjectProperties(id, dependency);
+    };
+    if (!service_.objectDetails(connection, node, request)) {
         dialog->deleteLater();
         return;
     }
@@ -682,7 +721,15 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                 [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
-                    if (result.applied || result.cancelled) navigation_->queueRefresh(id);
+                    if (result.applied || result.cancelled) {
+                        if (change == Change::Compile)
+                            navigation_->refreshFolder(id, node,
+                                quesail::isPackageObject(node.kind) ? QString("packages")
+                                    : node.kind == "materializedView" ? QString("materializedViews")
+                                    : node.kind + "s");
+                        else
+                            navigation_->queueRefresh(id);
+                    }
                     if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
                         for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
                     if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
@@ -726,6 +773,8 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                             }
                         }
                         status_->setText(change==Change::Rename ? "已重命名为 " + newName : QString("对象已删除"));
+                        if (change==Change::Rename && !result.diagnostics.isEmpty())
+                            quesail::ui::MessageDialog::information(this, "重命名完成", result.diagnostics);
                         if (tabs_->count() == 0) newQuery();
                     }
                     refreshWorkspaceActivity();
@@ -1243,6 +1292,37 @@ void MainWindow::openPackageSplit(const QString &id, const quesail::CatalogNode 
     });
 }
 
+void MainWindow::openNewPackageSplit(const QString &id, const quesail::CatalogNode &folder) {
+    if (service_.busy() || workspaceCloseFlow_)
+        return;
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+        [&](const auto &entry) { return entry.id == id; });
+    if (profile == profiles_.cend() || !quesail::supportsPackages(profile->driver) ||
+        profile->readOnly || profile->http.enabled)
+        return;
+    auto specNode = folder;
+    specNode.kind = "packageSpec";
+    specNode.object = "new_package";
+    if (quesail::usesOracleSql(quesail::routineSqlKind(profile->driver)) ||
+        profile->driver == quesail::DatabaseKind::Dameng ||
+        profile->driver == quesail::DatabaseKind::Db2 ||
+        profile->driver == quesail::DatabaseKind::H2)
+        specNode.object = specNode.object.toUpper();
+    specNode.name = specNode.object;
+    specNode.key.clear();
+    specNode.detail.clear();
+    specNode.expandable = false;
+    auto bodyNode = specNode;
+    bodyNode.kind = "packageBody";
+    auto *spec = createSourcePane(*profile, specNode, false, false);
+    auto *body = createSourcePane(*profile, bodyNode, false, false);
+    body->setPackageBodyNameEditable(true);
+    addPackageSplitTab(spec, body);
+    focusSourceEditor(spec);
+    spec->name->setFocus();
+    spec->name->selectAll();
+}
+
 void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<quesail::SourceDefinition> &drafts) {
     const QPointer<QWidget> current = tabs_->currentWidget();
     for (const auto &draft : drafts) {
@@ -1256,66 +1336,319 @@ void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<ques
         tabs_->setCurrentWidget(current);
 }
 
-void MainWindow::sequenceDialog(const QString &id, quesail::CatalogNode node, bool existing) {
-    if (service_.busy() || workspaceCloseFlow_) return;
+SequencePane *MainWindow::openSequencePane(const QString &id, quesail::CatalogNode node,
+                                           bool existing, const QJsonObject &restore) {
+    if (restore.isEmpty() && workspaceCloseFlow_)
+        return nullptr;
     node.kind = "sequence";
-    auto target = databaseToolProfile(id,node);
-    if (!target || !quesail::supportsSequences(*target)) return;
-    if (!existing) {
-        if (target->readOnly || target->http.enabled) return;
+    std::optional<quesail::ConnectionProfile> target;
+    if (restore.isEmpty()) {
+        target = databaseToolProfile(id, node);
+    } else {
+        const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &p) { return p.id == id; });
+        if (found != profiles_.cend())
+            target = quesail::scopeDatabase(*found, node);
+    }
+    if (!target || !quesail::supportsSequences(*target))
+        return nullptr;
+    if (existing && restore.isEmpty()) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *pane = dynamic_cast<SequencePane *>(tabs_->widget(i));
+                pane && pane->matchesSequence(id, node)) {
+                tabs_->setCurrentIndex(i);
+                return pane;
+            }
+        }
+    }
+    if (!existing && restore.isEmpty()) {
+        if (target->readOnly || target->http.enabled)
+            return nullptr;
         node.name = node.object = "new_sequence";
-        node.key.clear(); node.detail.clear(); node.tableProperties.clear(); node.expandable = false;
+        node.key.clear();
+        node.detail.clear();
+        node.tableProperties.clear();
+        node.expandable = false;
         using K = quesail::DatabaseKind;
         if (node.schema.isEmpty()) {
             if (quesail::usesNativePostgres(target->driver) || quesail::usesPostgresCompatibleSql(target->driver) ||
-                (quesail::nativeWireProfile(target->driver) && quesail::nativeWireProfile(target->driver)->protocol==K::PostgreSQL)) node.schema="public";
-            else if (target->driver==K::SQLServer) node.schema="dbo";
-            else if (target->driver==K::H2 || target->driver==K::H2Legacy || target->driver==K::HsqlDb) node.schema="PUBLIC";
-            else if (target->driver==K::Derby) node.schema=target->user.isEmpty()?QString("APP"):target->user.toUpper();
-            else if (quesail::usesOracleSql(target->driver) || quesail::usesSchemaOnlyJdbc(target->driver) || target->driver==K::Db2) node.schema=target->user.toUpper();
+                (quesail::nativeWireProfile(target->driver) && quesail::nativeWireProfile(target->driver)->protocol == K::PostgreSQL))
+                node.schema = "public";
+            else if (target->driver == K::SQLServer)
+                node.schema = "dbo";
+            else if (target->driver == K::H2 || target->driver == K::H2Legacy || target->driver == K::HsqlDb)
+                node.schema = "PUBLIC";
+            else if (target->driver == K::Derby)
+                node.schema = target->user.isEmpty() ? QString("APP") : target->user.toUpper();
+            else if (quesail::usesOracleSql(target->driver) || quesail::usesSchemaOnlyJdbc(target->driver) || target->driver == K::Db2)
+                node.schema = target->user.toUpper();
         }
     }
-    SequenceDialog dialog(*target,node,existing,this);
-    QString request;
-    bool saving = false;
-    connect(&service_, &quesail::QueryService::sourceDesignCompleted, &dialog,
-        [this,&dialog,&request,&saving](const QString &done, const quesail::SourceDesignResult &result) {
-            if (done!=request) return;
-            if (saving) dialog.showResult(result);
-            else if (!result.error.isEmpty() || result.cancelled || !result.definition.exists)
-                dialog.loadFailed(result.cancelled?QString("读取已停止，可重新读取。"):result.error.isEmpty()?QString("序列不存在或无权读取。"):result.error);
-            else dialog.acceptDefinition(result.definition);
+    auto *pane = new SequencePane(*target, node, existing);
+    struct SessionState {
+        QString request;
+        bool saving = false;
+    };
+    auto session = std::make_shared<SessionState>();
+    pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
+    pane->titleChanged = [this, pane] {
+        if (const int index = tabs_->indexOf(pane); index >= 0)
+            tabs_->setTabText(index, pane->tabTitle());
+    };
+    connect(&service_, &quesail::QueryService::sourceDesignCompleted, pane,
+        [this, pane, session](const QString &done, const quesail::SourceDesignResult &result) {
+            if (done != session->request)
+                return;
+            if (session->saving) {
+                pane->showResult(result);
+            } else if (!result.error.isEmpty() || result.cancelled || !result.definition.exists) {
+                pane->loadFailed(result.cancelled
+                                     ? QString("读取已停止，可重新读取。")
+                                     : result.error.isEmpty() ? QString("序列不存在或无权读取。") : result.error);
+            } else {
+                pane->acceptDefinition(result.definition);
+            }
             refreshWorkspaceActivity();
         });
-    connect(&dialog,&SequenceDialog::reloadRequested,&dialog,[this,&dialog,&request,&saving,target] {
-        if (service_.busy()) return;
-        request=QUuid::createUuid().toString(QUuid::Id128); saving=false;
-        if (service_.sourceDefinition(*target,dialog.desiredNode(),request)) {
-            dialog.setBusy(true); refreshWorkspaceActivity();
-        } else dialog.loadFailed("暂时无法读取，请稍后重试。");
-    });
-    connect(&dialog,&SequenceDialog::executeRequested,&dialog,[this,&dialog,&request,&saving,target] {
-        if (service_.busy()) return;
-        // Submit the immutable, displayed SQL; the worker rechecks the baseline.
-        const auto sql=dialog.previewSql();
-        request=QUuid::createUuid().toString(QUuid::Id128); saving=true;
-        if (service_.saveSource(*target,dialog.baseline(),dialog.desiredNode(),sql,false,request)) {
-            dialog.setBusy(true); refreshWorkspaceActivity();
+    connect(pane, &SequencePane::reloadRequested, pane, [this, pane, session] {
+        if (service_.busy())
+            return;
+        const auto currentTarget = databaseToolProfile(pane->profileId, pane->desiredNode());
+        if (!currentTarget)
+            return;
+        session->request = QUuid::createUuid().toString(QUuid::Id128);
+        session->saving = false;
+        if (service_.sourceDefinition(*currentTarget, pane->desiredNode(), session->request)) {
+            pane->setOperationBusy(true);
+            refreshWorkspaceActivity();
+        } else {
+            pane->loadFailed("暂时无法读取，请稍后重试。");
         }
     });
-    connect(&dialog,&SequenceDialog::cancelRequested,&service_,&quesail::QueryService::cancel);
-    if (existing) emit dialog.reloadRequested();
-    dialog.exec();
-    refreshWorkspaceActivity();
-    if (!dialog.changedServer()) return;
-    const auto changed=dialog.desiredNode();
-    for (int i=0;i<tabs_->count();++i)
-        for (auto *pane : sourceEditors(tabs_->widget(i)))
-            if (pane->profileId==id && pane->node.kind=="sequence" && pane->node.database==changed.database &&
-                pane->node.schema==changed.schema && pane->node.object==changed.object) {
-                pane->needsReload=true;
-                pane->message->setText("序列参数已通过表单操作，请重新读取服务器定义后再保存。未保存的 SQL 草稿已保留。");
-                pane->setBusy(false);
+    connect(pane, &SequencePane::executeRequested, pane, [this, pane, session] {
+        if (service_.busy())
+            return;
+        const auto currentTarget = databaseToolProfile(pane->profileId, pane->desiredNode());
+        if (!currentTarget)
+            return;
+        // Submit the immutable, displayed SQL; the worker rechecks the baseline.
+        const auto sql = pane->previewSql();
+        session->request = QUuid::createUuid().toString(QUuid::Id128);
+        session->saving = true;
+        if (service_.saveSource(*currentTarget, pane->baseline(), pane->desiredNode(), sql, false, session->request)) {
+            pane->setOperationBusy(true);
+            refreshWorkspaceActivity();
+        }
+    });
+    connect(pane, &SequencePane::cancelRequested, &service_, &quesail::QueryService::cancel);
+    connect(pane, &SequencePane::applied, this, [this, id](const quesail::CatalogNode &changed) {
+        status_->setText("序列操作已执行");
+        for (int i = 0; i < tabs_->count(); ++i) {
+            for (auto *source : sourceEditors(tabs_->widget(i))) {
+                if (source->profileId == id && source->node.kind == "sequence" &&
+                    source->node.database == changed.database &&
+                    source->node.schema == changed.schema &&
+                    source->node.object == changed.object) {
+                    source->needsReload = true;
+                    source->message->setText("序列参数已通过表单操作，请重新读取服务器定义后再保存。未保存的 SQL 草稿已保留。");
+                    source->setBusy(false);
+                }
             }
-    QTimer::singleShot(0,this,[this,id,changed] { navigation_->refreshFolder(id,changed,"sequences"); });
+        }
+        QTimer::singleShot(0, this, [this, id, changed] { navigation_->refreshFolder(id, changed, "sequences"); });
+    });
+
+    const int index = addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon("sequence"));
+    QStringList tooltip{target->name, node.database, node.schema, existing ? node.object : QString("新建序列")};
+    tooltip.removeAll(QString{});
+    tabs_->setTabToolTip(index, tooltip.join(" · "));
+    tabs_->setCurrentIndex(index);
+    pane->setBusy(service_.busy());
+    if (!restore.isEmpty())
+        pane->restoreState(restore);
+    else if (existing)
+        pane->requestReload();
+    else
+        pane->focusName();
+    return pane;
+}
+
+SqlServerIndexedViewPane *MainWindow::openSqlServerIndexedViewPane(const QString &id,
+                                                                   const quesail::CatalogNode &scope,
+                                                                   bool existing,
+                                                                   const QJsonObject &restore) {
+    if (restore.isEmpty() && workspaceCloseFlow_)
+        return nullptr;
+    std::optional<quesail::ConnectionProfile> profile;
+    if (restore.isEmpty()) {
+        profile = databaseToolProfile(id, scope);
+    } else {
+        const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &p) { return p.id == id; });
+        if (found != profiles_.cend())
+            profile = quesail::scopeDatabase(*found, scope);
+    }
+    if (!profile || profile->readOnly || profile->http.enabled ||
+        !quesail::supportsSqlServerIndexedViewTarget(profile->driver, scope))
+        return nullptr;
+    if (existing && restore.isEmpty()) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *pane = dynamic_cast<SqlServerIndexedViewPane *>(tabs_->widget(i));
+                pane && pane->matchesTarget(id, scope)) {
+                tabs_->setCurrentIndex(i);
+                return pane;
+            }
+        }
+    }
+    auto *pane = new SqlServerIndexedViewPane(
+        *profile, scope, existing, service_,
+        [this, id, scope] { return databaseToolProfile(id, scope); });
+    pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
+    pane->titleChanged = [this, pane] {
+        if (const int index = tabs_->indexOf(pane); index >= 0)
+            tabs_->setTabText(index, pane->tabTitle());
+    };
+    connect(pane, &SqlServerIndexedViewPane::activityChanged, this, &MainWindow::refreshWorkspaceActivity);
+    connect(pane, &SqlServerIndexedViewPane::applied, this, [this, pane, id, existing](const quesail::CatalogNode &changed) {
+        requestCloseWorkspaceTab(pane);
+        status_->setText(existing ? "唯一聚集索引已建立" : "索引视图已创建");
+        QTimer::singleShot(0, this, [this, id, changed] { navigation_->refreshFolder(id, changed, "views"); });
+    });
+    const int index = addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon(existing ? "index" : "view"));
+    QStringList tooltip{profile->name, scope.schema, existing ? scope.object : QString("新建索引视图")};
+    tooltip.removeAll(QString{});
+    tabs_->setTabToolTip(index, tooltip.join(" · "));
+    tabs_->setCurrentIndex(index);
+    pane->setBusy(service_.busy());
+    if (!restore.isEmpty())
+        pane->restoreState(restore);
+    else if (existing)
+        pane->requestInspect();
+    else
+        pane->focusInput();
+    return pane;
+}
+
+CqlIndexPane *MainWindow::openCqlIndexPane(const QString &profileId,
+                                           const quesail::CatalogNode &node,
+                                           const QJsonObject &restore) {
+    if (restore.isEmpty() && workspaceCloseFlow_)
+        return nullptr;
+    std::optional<quesail::ConnectionProfile> profile;
+    if (restore.isEmpty()) {
+        profile = databaseToolProfile(profileId, node);
+    } else {
+        const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &p) { return p.id == profileId; });
+        if (found != profiles_.cend())
+            profile = quesail::scopeDatabase(*found, node);
+    }
+    if (!profile || !quesail::isCqlFamily(profile->driver) || profile->readOnly ||
+        quesail::protectedSchema(profile->driver, node.schema))
+        return nullptr;
+    auto *pane = new CqlIndexPane(
+        *profile, node, service_,
+        [this, profileId, node] { return databaseToolProfile(profileId, node); });
+    pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
+    pane->titleChanged = [this, pane] {
+        if (const int index = tabs_->indexOf(pane); index >= 0)
+            tabs_->setTabText(index, pane->tabTitle());
+    };
+    connect(pane, &CqlIndexPane::activityChanged, this, &MainWindow::refreshWorkspaceActivity);
+    connect(pane, &CqlIndexPane::applied, this, [this, pane, profileId](const quesail::CatalogNode &changed) {
+        requestCloseWorkspaceTab(pane);
+        status_->setText("索引已创建。数据库构建完成后可用于查询。");
+        QTimer::singleShot(0, this, [this, profileId, changed] { navigation_->refreshFolder(profileId, changed, "indexes"); });
+    });
+    const int index = addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon("index"));
+    tabs_->setTabToolTip(index, profile->name + " · " + node.schema + " · " + node.object);
+    tabs_->setCurrentIndex(index);
+    pane->setBusy(service_.busy());
+    if (!restore.isEmpty())
+        pane->restoreState(restore);
+    else {
+        pane->requestLoadColumns();
+        pane->focusName();
+    }
+    return pane;
+}
+
+CqlViewPane *MainWindow::openCqlViewPane(const QString &profileId,
+                                         const quesail::CatalogNode &node,
+                                         bool edit,
+                                         const QJsonObject &restore) {
+    if (restore.isEmpty() && workspaceCloseFlow_)
+        return nullptr;
+    std::optional<quesail::ConnectionProfile> profile;
+    if (restore.isEmpty()) {
+        profile = databaseToolProfile(profileId, node);
+    } else {
+        const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &p) { return p.id == profileId; });
+        if (found != profiles_.cend())
+            profile = quesail::scopeDatabase(*found, node);
+    }
+    if (!profile || !quesail::isCqlFamily(profile->driver) || profile->readOnly || profile->http.enabled ||
+        node.schema.isEmpty() || quesail::protectedSchema(profile->driver, node.schema) ||
+        node.tableProperties.value("indexStorageView").toBool())
+        return nullptr;
+    if (edit && restore.isEmpty()) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *pane = dynamic_cast<CqlViewPane *>(tabs_->widget(i));
+                pane && pane->matchesTarget(profileId, node)) {
+                tabs_->setCurrentIndex(i);
+                return pane;
+            }
+        }
+    }
+    auto *pane = new CqlViewPane(
+        *profile, node, edit, service_,
+        [this, profileId, node] { return databaseToolProfile(profileId, node); });
+    pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
+    pane->titleChanged = [this, pane] {
+        if (const int index = tabs_->indexOf(pane); index >= 0)
+            tabs_->setTabText(index, pane->tabTitle());
+    };
+    connect(pane, &CqlViewPane::activityChanged, this, &MainWindow::refreshWorkspaceActivity);
+    connect(pane, &CqlViewPane::applied, this, [this, pane, profileId, edit](const quesail::CatalogNode &changed) {
+        requestCloseWorkspaceTab(pane);
+        status_->setText(edit ? "物化视图属性已保存" : "物化视图已创建，数据库构建完成后可用于查询。");
+        QTimer::singleShot(0, this, [this, profileId, changed] { navigation_->refreshFolder(profileId, changed, "views"); });
+    });
+    const int index = addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon("view"));
+    tabs_->setTabToolTip(index, profile->name + " · " + node.schema + (edit ? " · " + node.object : QString{}));
+    tabs_->setCurrentIndex(index);
+    pane->setBusy(service_.busy());
+    if (!restore.isEmpty())
+        pane->restoreState(restore);
+    else {
+        pane->requestLoad();
+        pane->focusInput();
+    }
+    return pane;
+}
+
+bool MainWindow::restoreObjectDesignWorkspace(const QJsonObject &state) {
+    const auto kind = state["kind"].toString();
+    const auto id = state["profileId"].toString();
+    if (kind == "sequenceDesigner") {
+        openSequencePane(id, deserializeCatalogNode(state["node"].toObject()),
+                         state["existing"].toBool(), state);
+        return true;
+    }
+    if (kind == "sqlServerIndexedView") {
+        openSqlServerIndexedViewPane(id, deserializeCatalogNode(state["scope"].toObject()),
+                                     state["existing"].toBool(), state);
+        return true;
+    }
+    if (kind == "cqlIndex") {
+        openCqlIndexPane(id, deserializeCatalogNode(state["node"].toObject()), state);
+        return true;
+    }
+    if (kind == "cqlView") {
+        openCqlViewPane(id, deserializeCatalogNode(state["node"].toObject()),
+                        state["edit"].toBool(), state);
+        return true;
+    }
+    return false;
 }

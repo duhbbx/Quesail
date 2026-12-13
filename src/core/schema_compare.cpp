@@ -1,0 +1,1216 @@
+#include "quesail/schema_compare.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_types.hpp"
+#include "quesail/er_model.hpp"
+#include "quesail/table_design.hpp"
+
+#include <QHash>
+#include <QQueue>
+#include <QSet>
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace quesail {
+namespace {
+
+using K = DatabaseKind;
+
+QString normalizeName(const QString &name, bool caseInsensitive) {
+    return caseInsensitive ? name.toCaseFolded() : name;
+}
+
+QString effectiveSchema(const er::Project &project, const TableDefinition &table) {
+    if (!table.node.schema.isEmpty())
+        return table.node.schema;
+    if (isMySqlFamily(project.driver))
+        return project.database.isEmpty() ? project.schema : project.database;
+    return project.schema;
+}
+
+QString effectiveTargetSchema(const ConnectionProfile &target, const QString &schema) {
+    if (!schema.isEmpty())
+        return schema;
+    if (target.driver == K::SQLite)
+        return QStringLiteral("main");
+    return target.database;
+}
+
+bool supportsTransactionalDdl(DatabaseKind kind) {
+    return kind == K::SQLite || usesRemoteSqliteDialect(kind) ||
+           (usesNativePostgres(kind) && !isDistributedPostgres(kind)) ||
+           kind == K::SQLServer || kind == K::DuckDb || kind == K::OpenGauss ||
+           kind == K::Firebird || kind == K::Db2 || kind == K::Derby ||
+           usesPostgresTableDesignJdbc(kind);
+}
+
+QStringList extractForeignKeyTargets(const TableDefinition &table) {
+    QStringList targets;
+    QSet<QString> seen;
+    for (const auto &obj : table.objects) {
+        if (obj.kind != TableObjectKind::ForeignKey || obj.referenceTable.isEmpty())
+            continue;
+        const QString key = obj.referenceTable.toCaseFolded();
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            targets.append(obj.referenceTable);
+        }
+    }
+    return targets;
+}
+
+QString formatColumnSummary(const TableColumn &col) {
+    QStringList parts{col.type};
+    parts << (col.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+    if (col.primaryKey > 0)
+        parts << QStringLiteral("PK(%1)").arg(col.primaryKey);
+    if (!col.defaultExpression.trimmed().isEmpty())
+        parts << QStringLiteral("DEFAULT %1").arg(col.defaultExpression.trimmed());
+    if (col.autoIncrement)
+        parts << QStringLiteral("AUTO_INCREMENT");
+    return parts.join(QStringLiteral(" "));
+}
+
+QString formatObjectSummary(const TableObject &obj) {
+    switch (obj.kind) {
+    case TableObjectKind::Index: {
+        QStringList parts;
+        parts << (obj.unique ? QStringLiteral("UNIQUE") : QStringLiteral("INDEX"));
+        if (!obj.expression.trimmed().isEmpty())
+            parts << QStringLiteral("(%1)").arg(obj.expression.trimmed());
+        else if (!obj.columns.isEmpty())
+            parts << QStringLiteral("(%1)").arg(obj.columns.join(QStringLiteral(", ")));
+        if (!obj.predicate.trimmed().isEmpty())
+            parts << QStringLiteral("WHERE %1").arg(obj.predicate.trimmed());
+        return parts.join(QStringLiteral(" "));
+    }
+    case TableObjectKind::ForeignKey:
+        return QStringLiteral("(%1) -> %2(%3) [DELETE %4, UPDATE %5]")
+            .arg(obj.columns.join(QStringLiteral(", ")),
+                 obj.referenceTable,
+                 obj.referenceColumns.join(QStringLiteral(", ")),
+                 obj.onDelete,
+                 obj.onUpdate);
+    case TableObjectKind::Check:
+        return QStringLiteral("CHECK (%1)").arg(obj.expression.trimmed());
+    case TableObjectKind::Trigger:
+        return obj.sql.simplified().left(160);
+    }
+    return {};
+}
+
+QString normalizedIndexExpression(const TableObject &obj, DatabaseKind dialect, bool caseInsensitive) {
+    const QString expr = obj.expression.trimmed();
+    if (!expr.isEmpty()) {
+        try {
+            const auto ids = parseIdentifierList(expr, dialect);
+            if (!ids.isEmpty()) {
+                QStringList norm;
+                norm.reserve(ids.size());
+                for (const auto &id : ids)
+                    norm.append(normalizeName(id, caseInsensitive));
+                return norm.join(QStringLiteral(", "));
+            }
+        } catch (const std::exception &) {
+        }
+        return normalizeName(expr.simplified(), caseInsensitive);
+    }
+    if (!obj.columns.isEmpty()) {
+        QStringList norm;
+        norm.reserve(obj.columns.size());
+        for (const auto &col : obj.columns)
+            norm.append(normalizeName(col, caseInsensitive));
+        return norm.join(QStringLiteral(", "));
+    }
+    return {};
+}
+
+QString normalizedViewQuery(const TableDefinition &view, DatabaseKind dialect) {
+    const QString raw = view.rawSql.trimmed();
+    if (raw.isEmpty())
+        return {};
+    try {
+        return er::viewBody(raw, dialect).simplified();
+    } catch (const std::exception &) {
+        return raw.simplified();
+    }
+}
+
+QStringList normalizedIdentifierList(const QStringList &items, bool caseInsensitive) {
+    QStringList out;
+    out.reserve(items.size());
+    for (const auto &item : items)
+        out.append(normalizeName(item, caseInsensitive));
+    return out;
+}
+
+void compareTableProperties(const TableDefinition &src, const TableDefinition &dst,
+                            DatabaseKind srcDialect, DatabaseKind dstDialect,
+                            const QString &srcSchema, const QString &dstSchema,
+                            const SchemaCompareOptions &options,
+                            bool renamed,
+                            QVector<SchemaPropertyDiff> &out) {
+    if (renamed)
+        out.push_back({QStringLiteral("表名"), src.node.object, dst.node.object});
+
+    const QString kind = src.node.kind.isEmpty() ? QStringLiteral("table") : src.node.kind;
+    if (kind == QLatin1String("view")) {
+        const QString srcBody = normalizedViewQuery(src, srcDialect);
+        const QString dstBody = normalizedViewQuery(dst, dstDialect);
+        if (srcBody != dstBody)
+            out.push_back({QStringLiteral("视图定义"), srcBody, dstBody});
+        if (!options.ignoreComments && src.comment != dst.comment)
+            out.push_back({QStringLiteral("视图注释"), src.comment, dst.comment});
+        return;
+    }
+
+    if (!options.ignoreComments && src.comment != dst.comment)
+        out.push_back({QStringLiteral("表注释"), src.comment, dst.comment});
+
+    if (!options.ignoreTableOptions) {
+        if (src.engine.compare(dst.engine, Qt::CaseInsensitive) != 0)
+            out.push_back({QStringLiteral("存储引擎"), src.engine, dst.engine});
+        if (src.charset.compare(dst.charset, Qt::CaseInsensitive) != 0)
+            out.push_back({QStringLiteral("字符集"), src.charset, dst.charset});
+        if (src.collation.compare(dst.collation, Qt::CaseInsensitive) != 0)
+            out.push_back({QStringLiteral("排序规则"), src.collation, dst.collation});
+        if (src.rowFormat.compare(dst.rowFormat, Qt::CaseInsensitive) != 0)
+            out.push_back({QStringLiteral("行格式"), src.rowFormat, dst.rowFormat});
+        if (src.tablespace != dst.tablespace)
+            out.push_back({QStringLiteral("表空间"), src.tablespace, dst.tablespace});
+        if (src.withoutRowid != dst.withoutRowid)
+            out.push_back({QStringLiteral("WITHOUT ROWID"),
+                           src.withoutRowid ? QStringLiteral("是") : QStringLiteral("否"),
+                           dst.withoutRowid ? QStringLiteral("是") : QStringLiteral("否")});
+        if (src.strict != dst.strict)
+            out.push_back({QStringLiteral("STRICT"),
+                           src.strict ? QStringLiteral("是") : QStringLiteral("否"),
+                           dst.strict ? QStringLiteral("是") : QStringLiteral("否")});
+    }
+
+    QHash<QString, int> dstColIndex;
+    for (int i = 0; i < dst.columns.size(); ++i)
+        dstColIndex.insert(normalizeName(dst.columns[i].name, options.caseInsensitiveNames), i);
+
+    QSet<QString> matchedDstCols;
+    for (const auto &sc : src.columns) {
+        const QString key = normalizeName(sc.name, options.caseInsensitiveNames);
+        const auto it = dstColIndex.constFind(key);
+        if (it == dstColIndex.cend()) {
+            out.push_back({QStringLiteral("字段 %1").arg(sc.name), formatColumnSummary(sc), QStringLiteral("(不存在)")});
+            continue;
+        }
+        matchedDstCols.insert(key);
+        const auto &dc = dst.columns[*it];
+        if (sc.type.simplified().compare(dc.type.simplified(), Qt::CaseInsensitive) != 0)
+            out.push_back({QStringLiteral("字段 %1.类型").arg(sc.name), sc.type, dc.type});
+        if (sc.nullable != dc.nullable)
+            out.push_back({QStringLiteral("字段 %1.可空").arg(sc.name),
+                           sc.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"),
+                           dc.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL")});
+        if (sc.primaryKey != dc.primaryKey)
+            out.push_back({QStringLiteral("字段 %1.主键").arg(sc.name),
+                           sc.primaryKey ? QString::number(sc.primaryKey) : QStringLiteral("否"),
+                           dc.primaryKey ? QString::number(dc.primaryKey) : QStringLiteral("否")});
+        if (sc.defaultExpression.trimmed() != dc.defaultExpression.trimmed())
+            out.push_back({QStringLiteral("字段 %1.默认值").arg(sc.name),
+                           sc.defaultExpression.trimmed(), dc.defaultExpression.trimmed()});
+        if (!options.ignoreAutoIncrement && sc.autoIncrement != dc.autoIncrement)
+            out.push_back({QStringLiteral("字段 %1.自增").arg(sc.name),
+                           sc.autoIncrement ? QStringLiteral("是") : QStringLiteral("否"),
+                           dc.autoIncrement ? QStringLiteral("是") : QStringLiteral("否")});
+        if (!options.ignoreComments && sc.comment != dc.comment)
+            out.push_back({QStringLiteral("字段 %1.注释").arg(sc.name), sc.comment, dc.comment});
+        if (sc.generatedExpression.simplified() != dc.generatedExpression.simplified() ||
+            sc.generation.compare(dc.generation, Qt::CaseInsensitive) != 0) {
+            out.push_back({QStringLiteral("字段 %1.生成表达式").arg(sc.name),
+                           sc.generatedExpression.simplified(),
+                           dc.generatedExpression.simplified()});
+        }
+        if (!options.ignoreTableOptions) {
+            if (sc.collation != dc.collation)
+                out.push_back({QStringLiteral("字段 %1.排序规则").arg(sc.name), sc.collation, dc.collation});
+            if (sc.attributes.simplified() != dc.attributes.simplified())
+                out.push_back({QStringLiteral("字段 %1.属性").arg(sc.name), sc.attributes.simplified(), dc.attributes.simplified()});
+        }
+    }
+
+    for (const auto &dc : dst.columns) {
+        const QString key = normalizeName(dc.name, options.caseInsensitiveNames);
+        if (!matchedDstCols.contains(key))
+            out.push_back({QStringLiteral("字段 %1").arg(dc.name), QStringLiteral("(不存在)"), formatColumnSummary(dc)});
+    }
+
+    auto objectKey = [&](const TableObject &obj) {
+        return QString::number(int(obj.kind)) + QLatin1Char(':') + normalizeName(obj.name, options.caseInsensitiveNames);
+    };
+
+    QHash<QString, int> dstObjIndex;
+    for (int i = 0; i < dst.objects.size(); ++i)
+        dstObjIndex.insert(objectKey(dst.objects[i]), i);
+
+    QSet<QString> matchedDstObjs;
+    for (const auto &so : src.objects) {
+        const QString key = objectKey(so);
+        const auto it = dstObjIndex.constFind(key);
+        const QString labelPrefix = tableObjectKindName(so.kind) + QLatin1Char(' ') + so.name;
+        if (it == dstObjIndex.cend()) {
+            out.push_back({labelPrefix, formatObjectSummary(so), QStringLiteral("(不存在)")});
+            continue;
+        }
+        matchedDstObjs.insert(key);
+        const auto &do_ = dst.objects[*it];
+        switch (so.kind) {
+        case TableObjectKind::Index: {
+            if (so.unique != do_.unique)
+                out.push_back({labelPrefix + QStringLiteral(".唯一"),
+                               so.unique ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.unique ? QStringLiteral("是") : QStringLiteral("否")});
+            if (so.constraint != do_.constraint)
+                out.push_back({labelPrefix + QStringLiteral(".约束"),
+                               so.constraint ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.constraint ? QStringLiteral("是") : QStringLiteral("否")});
+            const QString sExpr = normalizedIndexExpression(so, srcDialect, options.caseInsensitiveNames);
+            const QString dExpr = normalizedIndexExpression(do_, dstDialect, options.caseInsensitiveNames);
+            if (sExpr != dExpr)
+                out.push_back({labelPrefix + QStringLiteral(".字段"), sExpr, dExpr});
+            if (so.predicate.simplified() != do_.predicate.simplified())
+                out.push_back({labelPrefix + QStringLiteral(".条件"), so.predicate.simplified(), do_.predicate.simplified()});
+            if (so.enabled != do_.enabled)
+                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                               so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
+            if (!options.ignoreComments && so.comment != do_.comment)
+                out.push_back({labelPrefix + QStringLiteral(".注释"), so.comment, do_.comment});
+            if (!options.ignoreTableOptions) {
+                if (so.method.compare(do_.method, Qt::CaseInsensitive) != 0)
+                    out.push_back({labelPrefix + QStringLiteral(".方法"), so.method, do_.method});
+                if (so.tablespace != do_.tablespace)
+                    out.push_back({labelPrefix + QStringLiteral(".表空间"), so.tablespace, do_.tablespace});
+            }
+            break;
+        }
+        case TableObjectKind::ForeignKey: {
+            const auto sCols = normalizedIdentifierList(so.columns, options.caseInsensitiveNames);
+            const auto dCols = normalizedIdentifierList(do_.columns, options.caseInsensitiveNames);
+            if (sCols != dCols)
+                out.push_back({labelPrefix + QStringLiteral(".本表字段"),
+                               so.columns.join(QStringLiteral(", ")),
+                               do_.columns.join(QStringLiteral(", "))});
+            const QString sRefTable = normalizeName(so.referenceTable, options.caseInsensitiveNames);
+            const QString dRefTable = normalizeName(do_.referenceTable, options.caseInsensitiveNames);
+            if (sRefTable != dRefTable)
+                out.push_back({labelPrefix + QStringLiteral(".引用表"), so.referenceTable, do_.referenceTable});
+            const auto sRefCols = normalizedIdentifierList(so.referenceColumns, options.caseInsensitiveNames);
+            const auto dRefCols = normalizedIdentifierList(do_.referenceColumns, options.caseInsensitiveNames);
+            if (sRefCols != dRefCols)
+                out.push_back({labelPrefix + QStringLiteral(".引用字段"),
+                               so.referenceColumns.join(QStringLiteral(", ")),
+                               do_.referenceColumns.join(QStringLiteral(", "))});
+            const QString sRefSchema = (so.referenceSchema.isEmpty() || so.referenceSchema == srcSchema)
+                                           ? QString() : so.referenceSchema;
+            const QString dRefSchema = (do_.referenceSchema.isEmpty() || do_.referenceSchema == dstSchema)
+                                           ? QString() : do_.referenceSchema;
+            if (normalizeName(sRefSchema, options.caseInsensitiveNames) !=
+                normalizeName(dRefSchema, options.caseInsensitiveNames)) {
+                out.push_back({labelPrefix + QStringLiteral(".引用 Schema"), sRefSchema, dRefSchema});
+            }
+            if (so.onDelete.compare(do_.onDelete, Qt::CaseInsensitive) != 0)
+                out.push_back({labelPrefix + QStringLiteral(".ON DELETE"), so.onDelete, do_.onDelete});
+            if (so.onUpdate.compare(do_.onUpdate, Qt::CaseInsensitive) != 0)
+                out.push_back({labelPrefix + QStringLiteral(".ON UPDATE"), so.onUpdate, do_.onUpdate});
+            if (so.deferrable != do_.deferrable || so.initiallyDeferred != do_.initiallyDeferred)
+                out.push_back({labelPrefix + QStringLiteral(".延迟检查"),
+                               QStringLiteral("%1/%2").arg(so.deferrable).arg(so.initiallyDeferred),
+                               QStringLiteral("%1/%2").arg(do_.deferrable).arg(do_.initiallyDeferred)});
+            if (so.enabled != do_.enabled)
+                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                               so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
+            break;
+        }
+        case TableObjectKind::Check:
+            if (so.expression.simplified() != do_.expression.simplified())
+                out.push_back({labelPrefix + QStringLiteral(".表达式"),
+                               so.expression.simplified(), do_.expression.simplified()});
+            if (so.enabled != do_.enabled)
+                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                               so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
+            break;
+        case TableObjectKind::Trigger:
+            if (so.sql.simplified() != do_.sql.simplified())
+                out.push_back({labelPrefix + QStringLiteral(".定义"), so.sql.simplified(), do_.sql.simplified()});
+            if (so.enabled != do_.enabled)
+                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                               so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
+                               do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
+            break;
+        }
+    }
+
+    for (const auto &do_ : dst.objects) {
+        const QString key = objectKey(do_);
+        if (!matchedDstObjs.contains(key)) {
+            const QString labelPrefix = tableObjectKindName(do_.kind) + QLatin1Char(' ') + do_.name;
+            out.push_back({labelPrefix, QStringLiteral("(不存在)"), formatObjectSummary(do_)});
+        }
+    }
+}
+
+void fillSqliteMissingReferenceColumns(er::Project &project) {
+    if (project.driver != K::SQLite && !usesRemoteSqliteDialect(project.driver))
+        return;
+    const auto graph = er::makeGraph(project);
+    for (const auto &edge : graph.edges) {
+        auto &entity = project.entities[edge.from];
+        auto &fk = entity.table.objects[edge.constraint];
+        if (std::none_of(fk.referenceColumns.cbegin(), fk.referenceColumns.cend(),
+                         [](const QString &col) { return col.isEmpty(); })) {
+            continue;
+        }
+        QVector<QString> pkNames;
+        const auto &target = std::as_const(project.entities)[edge.to].table;
+        for (const auto &c : target.columns) {
+            if (c.primaryKey > 0 && c.primaryKey <= target.columns.size()) {
+                if (pkNames.size() < c.primaryKey)
+                    pkNames.resize(c.primaryKey);
+                pkNames[c.primaryKey - 1] = c.name;
+            }
+        }
+        if (pkNames.size() == fk.referenceColumns.size()) {
+            for (int i = 0; i < pkNames.size(); ++i)
+                fk.referenceColumns[i] = pkNames[i];
+        }
+    }
+}
+
+er::Project reverseSchemaProject(const ConnectionProfile &profile, const QString &schema,
+                                 const Cancellation &cancel, QStringList &warnings) {
+    auto scoped = profile;
+    if (isMySqlFamily(scoped.driver) && !schema.isEmpty())
+        scoped.database = schema;
+    scoped.advanced.initialSql.clear();
+    auto db = connectDatabase(scoped);
+
+    if (cancel && cancel->load())
+        return {};
+
+    if (er::supportsReverse(scoped.driver)) {
+        er::ImportOptions opts;
+        opts.schema = schema;
+        opts.includeViews = true;
+        auto imported = er::reverse(*db, scoped, opts, cancel);
+        warnings.append(imported.notices);
+        auto &project = imported.project;
+        if (scoped.driver == K::SQLite || usesRemoteSqliteDialect(scoped.driver)) {
+            for (auto &entity : project.entities) {
+                if (cancel && cancel->load())
+                    return project;
+                if (entity.removed || entity.table.node.kind != QLatin1String("table"))
+                    continue;
+                entity.table = readTableDefinition(*db, scoped, entity.table.node, cancel, true);
+                entity.baseline = entity.table;
+            }
+            fillSqliteMissingReferenceColumns(project);
+        }
+        return project;
+    }
+
+    er::Project project;
+    project.driver = scoped.driver;
+    project.version = detectVersion(scoped.driver, db->serverVersion());
+    if (project.version == DatabaseVersion::Unknown)
+        project.version = scoped.version;
+    project.profileId = scoped.id;
+    project.database = scoped.database;
+    project.schema = schema;
+
+    for (const auto &folderKind : {QStringLiteral("tables"), QStringLiteral("views")}) {
+        if (cancel && cancel->load())
+            return project;
+        CatalogNode folder;
+        folder.kind = folderKind;
+        folder.database = scoped.database;
+        folder.schema = schema;
+        const auto cat = loadCatalog(*db, scoped, folder, cancel);
+        if (cat.cancelled || (cancel && cancel->load()))
+            return project;
+        if (!cat.error.isEmpty())
+            throw std::runtime_error(cat.error.toStdString());
+        for (const auto &node : cat.nodes) {
+            if (cancel && cancel->load())
+                return project;
+            project.add(readTableDefinition(*db, scoped, node, cancel, true), true);
+        }
+    }
+    return project;
+}
+
+void prepareTableForCreate(TableDefinition &tbl, const ConnectionProfile &target,
+                           const QString &targetSchema, const QString &sourceSchema) {
+    tbl.exists = false;
+    tbl.node.database = target.database;
+    if (isMySqlFamily(target.driver)) {
+        if (!targetSchema.isEmpty())
+            tbl.node.database = targetSchema;
+        tbl.node.schema.clear();
+    } else if (target.driver == K::SQLite) {
+        tbl.node.schema = targetSchema.isEmpty() ? QStringLiteral("main") : targetSchema;
+    } else {
+        tbl.node.schema = targetSchema;
+    }
+    for (auto &col : tbl.columns)
+        col.originalName.clear();
+    for (auto &obj : tbl.objects) {
+        obj.originalName.clear();
+        if (obj.kind != TableObjectKind::Trigger)
+            obj.sql.clear();
+        if (obj.kind == TableObjectKind::Index && obj.expression.trimmed().isEmpty() && !obj.columns.isEmpty())
+            obj.expression = formatIdentifierList(obj.columns, target.driver);
+        if (obj.kind == TableObjectKind::ForeignKey) {
+            if (target.driver == K::SQLite || usesRemoteSqliteDialect(target.driver)) {
+                obj.referenceSchema.clear();
+                obj.referenceDatabase.clear();
+            } else if (!targetSchema.isEmpty() && (obj.referenceSchema.isEmpty() || obj.referenceSchema == sourceSchema)) {
+                obj.referenceSchema = targetSchema;
+            }
+        }
+    }
+}
+
+void alignTableForModify(const TableDefinition &before, TableDefinition &desired,
+                         const ConnectionProfile &target, const QString &targetSchema,
+                         const QString &sourceSchema, bool caseInsensitive) {
+    desired.node = before.node;
+    desired.exists = before.exists;
+    if (!before.node.tableProperties.isEmpty() && desired.node.tableProperties.isEmpty())
+        desired.node.tableProperties = before.node.tableProperties;
+
+    QHash<QString, QString> beforeColNames;
+    for (const auto &c : before.columns)
+        beforeColNames.insert(normalizeName(c.name, caseInsensitive), c.name);
+
+    for (auto &c : desired.columns) {
+        const auto it = beforeColNames.constFind(normalizeName(c.name, caseInsensitive));
+        if (it != beforeColNames.cend())
+            c.originalName = *it;
+        else
+            c.originalName.clear();
+    }
+
+    auto objKey = [&](const TableObject &obj) {
+        return QString::number(int(obj.kind)) + QLatin1Char(':') + normalizeName(obj.name, caseInsensitive);
+    };
+    QHash<QString, QString> beforeObjNames;
+    for (const auto &o : before.objects)
+        beforeObjNames.insert(objKey(o), o.name);
+
+    for (auto &o : desired.objects) {
+        const auto it = beforeObjNames.constFind(objKey(o));
+        if (it != beforeObjNames.cend())
+            o.originalName = *it;
+        else
+            o.originalName.clear();
+        if (o.kind != TableObjectKind::Trigger)
+            o.sql.clear();
+        if (o.kind == TableObjectKind::Index && o.expression.trimmed().isEmpty() && !o.columns.isEmpty()) {
+            o.expression = formatIdentifierList(o.columns, target.driver);
+        }
+        if (o.kind == TableObjectKind::ForeignKey) {
+            if (target.driver == K::SQLite || usesRemoteSqliteDialect(target.driver)) {
+                o.referenceSchema.clear();
+                o.referenceDatabase.clear();
+            } else if (!targetSchema.isEmpty() && (o.referenceSchema.isEmpty() || o.referenceSchema == sourceSchema)) {
+                o.referenceSchema = targetSchema;
+            }
+        }
+    }
+}
+
+QString renameTableSql(const ConnectionProfile &target, const TableDefinition &before, const QString &newObjectName) {
+    const QString oldTable = tableQualifiedName(target, before.node);
+    if (target.driver == K::SQLServer) {
+        QString escapedOld = oldTable;
+        escapedOld.replace(QLatin1Char('\''), QStringLiteral("''"));
+        QString escapedNew = newObjectName;
+        escapedNew.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("EXEC sys.sp_rename @objname=N'%1', @newname=N'%2'").arg(escapedOld, escapedNew);
+    }
+    return QStringLiteral("ALTER TABLE %1 RENAME TO %2").arg(oldTable, quoteIdentifier(newObjectName, target.driver));
+}
+
+QString viewCreateOrReplaceSql(const ConnectionProfile &target, const TableDefinition &view, bool exists) {
+    QString body = view.rawSql.trimmed();
+    try {
+        body = er::viewBody(body, target.driver);
+    } catch (const std::exception &) {
+    }
+    const QString qualified = tableQualifiedName(target, view.node);
+    const QString stmt = QStringLiteral("VIEW %1 AS\n%2").arg(qualified, body);
+    if (!exists)
+        return QStringLiteral("CREATE ") + stmt;
+    if (target.driver == K::SQLServer)
+        return QStringLiteral("ALTER ") + stmt;
+    return QStringLiteral("CREATE OR REPLACE ") + stmt;
+}
+
+QVector<int> topologicalOrderTables(const QVector<int> &indices,
+                                    const QVector<SchemaObjectDiff> &diffs,
+                                    bool useSourceSide) {
+    if (indices.size() <= 1)
+        return indices;
+
+    QHash<QString, int> nameToLocal;
+    for (int i = 0; i < indices.size(); ++i) {
+        const auto &d = diffs[indices[i]];
+        const QString &name = useSourceSide && !d.sourceMatchedName.isEmpty() ? d.sourceMatchedName : d.objectName;
+        nameToLocal.insert(name.toCaseFolded(), i);
+    }
+
+    QVector<int> inDegree(indices.size(), 0);
+    QVector<QVector<int>> dependents(indices.size());
+
+    for (int i = 0; i < indices.size(); ++i) {
+        const auto &d = diffs[indices[i]];
+        const auto &tblOpt = useSourceSide ? d.sourceTable : d.targetTable;
+        QStringList refs;
+        if (tblOpt) {
+            for (const auto &obj : tblOpt->objects) {
+                if (obj.kind == TableObjectKind::ForeignKey && !obj.referenceTable.isEmpty())
+                    refs.append(obj.referenceTable);
+            }
+        } else {
+            refs = d.foreignKeyTargets;
+        }
+
+        QSet<int> uniqueParents;
+        for (const QString &ref : refs) {
+            const int parentLocal = nameToLocal.value(ref.toCaseFolded(), -1);
+            if (parentLocal >= 0 && parentLocal != i && !uniqueParents.contains(parentLocal)) {
+                uniqueParents.insert(parentLocal);
+                dependents[parentLocal].push_back(i);
+                ++inDegree[i];
+            }
+        }
+    }
+
+    // Min-priority ordering by objectName for deterministic output among zero-in-degree nodes.
+    QVector<int> ready;
+    for (int i = 0; i < indices.size(); ++i) {
+        if (inDegree[i] == 0)
+            ready.push_back(i);
+    }
+    auto byName = [&](int a, int b) {
+        return diffs[indices[a]].objectName.compare(diffs[indices[b]].objectName, Qt::CaseInsensitive) < 0;
+    };
+    std::sort(ready.begin(), ready.end(), byName);
+
+    QVector<int> orderedLocal;
+    orderedLocal.reserve(indices.size());
+    QVector<bool> visited(indices.size(), false);
+
+    while (!ready.isEmpty()) {
+        const int u = ready.front();
+        ready.removeFirst();
+        if (visited[u])
+            continue;
+        visited[u] = true;
+        orderedLocal.push_back(u);
+        for (int v : dependents[u]) {
+            if (--inDegree[v] == 0) {
+                ready.push_back(v);
+                std::sort(ready.begin(), ready.end(), byName);
+            }
+        }
+    }
+
+    // Append any cycle participants in deterministic order.
+    if (orderedLocal.size() < indices.size()) {
+        QVector<int> remaining;
+        for (int i = 0; i < indices.size(); ++i) {
+            if (!visited[i])
+                remaining.push_back(i);
+        }
+        std::sort(remaining.begin(), remaining.end(), byName);
+        for (int u : remaining)
+            orderedLocal.push_back(u);
+    }
+
+    QVector<int> result;
+    result.reserve(indices.size());
+    for (int local : orderedLocal)
+        result.push_back(indices[local]);
+    return result;
+}
+
+} // namespace
+
+SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::Project &target,
+                                          const SchemaCompareOptions &options,
+                                          const Cancellation &cancel) {
+    SchemaCompareResult result;
+    result.sourceSchema = source.schema.isEmpty() ? source.database : source.schema;
+    result.targetSchema = target.schema.isEmpty() ? target.database : target.schema;
+
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+
+    if (source.driver != target.driver &&
+        !(isMySqlFamily(source.driver) && isMySqlFamily(target.driver))) {
+        result.warnings.append(QStringLiteral("源数据库 (%1) 与目标数据库 (%2) 方言不同，部分类型或选项差异可能需要手动调整。")
+                                   .arg(databaseKindName(source.driver), databaseKindName(target.driver)));
+    }
+
+    auto makeKey = [&](const TableDefinition &tbl) {
+        const QString kind = tbl.node.kind.isEmpty() ? QStringLiteral("table") : tbl.node.kind;
+        return kind + QLatin1Char(':') + normalizeName(tbl.node.object, options.caseInsensitiveNames);
+    };
+
+    QHash<QString, int> sourceMap, targetMap;
+    QVector<int> sourceActive, targetActive;
+    for (int i = 0; i < source.entities.size(); ++i) {
+        const auto &e = source.entities[i];
+        if (e.removed)
+            continue;
+        const QString key = makeKey(e.table);
+        if (!sourceMap.contains(key)) {
+            sourceMap.insert(key, i);
+            sourceActive.push_back(i);
+        }
+    }
+    for (int i = 0; i < target.entities.size(); ++i) {
+        const auto &e = target.entities[i];
+        if (e.removed)
+            continue;
+        const QString key = makeKey(e.table);
+        if (!targetMap.contains(key)) {
+            targetMap.insert(key, i);
+            targetActive.push_back(i);
+        }
+    }
+
+    QSet<int> pairedSource, pairedTarget;
+
+    // 1. Exact key matches (respecting caseInsensitiveNames).
+    for (int si : sourceActive) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        const auto &st = source.entities[si].table;
+        const QString key = makeKey(st);
+        const auto tit = targetMap.constFind(key);
+        if (tit == targetMap.cend())
+            continue;
+        const int ti = *tit;
+        const auto &dt = target.entities[ti].table;
+        pairedSource.insert(si);
+        pairedTarget.insert(ti);
+
+        SchemaObjectDiff diff;
+        diff.objectKind = st.node.kind.isEmpty() ? QStringLiteral("table") : st.node.kind;
+        diff.objectName = dt.node.object;
+        diff.sourceSchema = effectiveSchema(source, st);
+        diff.targetSchema = effectiveSchema(target, dt);
+        diff.sourceTable = st;
+        diff.targetTable = dt;
+        diff.foreignKeyTargets = extractForeignKeyTargets(st);
+
+        compareTableProperties(st, dt, source.driver, target.driver,
+                               diff.sourceSchema, diff.targetSchema, options, false, diff.properties);
+        if (diff.properties.isEmpty()) {
+            diff.kind = SchemaDiffKind::Identical;
+            ++result.identicalCount;
+        } else {
+            diff.kind = SchemaDiffKind::Modified;
+            ++result.modifiedCount;
+        }
+        result.diffs.push_back(std::move(diff));
+    }
+
+    // 2. Heuristic table rename detection between unmatched source and target tables.
+    if (options.detectRenames) {
+        struct RenameCandidate {
+            int si = -1;
+            int ti = -1;
+            double score = 0.0;
+            int overlap = 0;
+        };
+        QVector<int> unmatchedSrc, unmatchedDst;
+        for (int si : sourceActive) {
+            if (!pairedSource.contains(si) &&
+                (source.entities[si].table.node.kind.isEmpty() ||
+                 source.entities[si].table.node.kind == QLatin1String("table"))) {
+                unmatchedSrc.push_back(si);
+            }
+        }
+        for (int ti : targetActive) {
+            if (!pairedTarget.contains(ti) &&
+                (target.entities[ti].table.node.kind.isEmpty() ||
+                 target.entities[ti].table.node.kind == QLatin1String("table"))) {
+                unmatchedDst.push_back(ti);
+            }
+        }
+
+        auto columnSet = [&](const TableDefinition &t) {
+            QSet<QString> s;
+            for (const auto &c : t.columns)
+                s.insert(normalizeName(c.name, options.caseInsensitiveNames));
+            return s;
+        };
+
+        QVector<RenameCandidate> candidates;
+        for (int si : unmatchedSrc) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                return result;
+            }
+            const auto sCols = columnSet(source.entities[si].table);
+            if (sCols.size() < 2)
+                continue;
+            for (int ti : unmatchedDst) {
+                const auto dCols = columnSet(target.entities[ti].table);
+                if (dCols.size() < 2)
+                    continue;
+                int inter = 0;
+                for (const auto &c : sCols) {
+                    if (dCols.contains(c))
+                        ++inter;
+                }
+                const int uni = sCols.size() + dCols.size() - inter;
+                if (inter >= 2 && uni > 0) {
+                    const double jaccard = static_cast<double>(inter) / static_cast<double>(uni);
+                    if (jaccard >= 0.6)
+                        candidates.push_back({si, ti, jaccard, inter});
+                }
+            }
+        }
+
+        std::sort(candidates.begin(), candidates.end(), [&](const RenameCandidate &a, const RenameCandidate &b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            if (a.overlap != b.overlap)
+                return a.overlap > b.overlap;
+            return source.entities[a.si].table.node.object < source.entities[b.si].table.node.object;
+        });
+
+        for (const auto &cand : candidates) {
+            if (pairedSource.contains(cand.si) || pairedTarget.contains(cand.ti))
+                continue;
+            pairedSource.insert(cand.si);
+            pairedTarget.insert(cand.ti);
+
+            const auto &st = source.entities[cand.si].table;
+            const auto &dt = target.entities[cand.ti].table;
+
+            SchemaObjectDiff diff;
+            diff.objectKind = QStringLiteral("table");
+            diff.objectName = dt.node.object;
+            diff.sourceMatchedName = st.node.object;
+            diff.sourceSchema = effectiveSchema(source, st);
+            diff.targetSchema = effectiveSchema(target, dt);
+            diff.sourceTable = st;
+            diff.targetTable = dt;
+            diff.foreignKeyTargets = extractForeignKeyTargets(st);
+            diff.kind = SchemaDiffKind::Modified;
+
+            compareTableProperties(st, dt, source.driver, target.driver,
+                                   diff.sourceSchema, diff.targetSchema, options, true, diff.properties);
+            ++result.modifiedCount;
+            result.diffs.push_back(std::move(diff));
+        }
+    }
+
+    // 3. Remaining unmatched source objects -> OnlyInSource.
+    for (int si : sourceActive) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        if (pairedSource.contains(si))
+            continue;
+        const auto &st = source.entities[si].table;
+        SchemaObjectDiff diff;
+        diff.objectKind = st.node.kind.isEmpty() ? QStringLiteral("table") : st.node.kind;
+        diff.objectName = st.node.object;
+        diff.sourceSchema = effectiveSchema(source, st);
+        diff.targetSchema = result.targetSchema;
+        diff.kind = SchemaDiffKind::OnlyInSource;
+        diff.sourceTable = st;
+        diff.foreignKeyTargets = extractForeignKeyTargets(st);
+        diff.properties.push_back({QStringLiteral("对象状态"), QStringLiteral("存在"), QStringLiteral("(不存在)")});
+        for (const auto &col : st.columns)
+            diff.properties.push_back({QStringLiteral("字段 %1").arg(col.name), formatColumnSummary(col), QStringLiteral("(不存在)")});
+        for (const auto &obj : st.objects)
+            diff.properties.push_back({tableObjectKindName(obj.kind) + QLatin1Char(' ') + obj.name, formatObjectSummary(obj), QStringLiteral("(不存在)")});
+        ++result.onlyInSourceCount;
+        result.diffs.push_back(std::move(diff));
+    }
+
+    // 4. Remaining unmatched target objects -> OnlyInTarget.
+    for (int ti : targetActive) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        if (pairedTarget.contains(ti))
+            continue;
+        const auto &dt = target.entities[ti].table;
+        SchemaObjectDiff diff;
+        diff.objectKind = dt.node.kind.isEmpty() ? QStringLiteral("table") : dt.node.kind;
+        diff.objectName = dt.node.object;
+        diff.sourceSchema = result.sourceSchema;
+        diff.targetSchema = effectiveSchema(target, dt);
+        diff.kind = SchemaDiffKind::OnlyInTarget;
+        diff.targetTable = dt;
+        diff.foreignKeyTargets = extractForeignKeyTargets(dt);
+        diff.properties.push_back({QStringLiteral("对象状态"), QStringLiteral("(不存在)"), QStringLiteral("存在")});
+        for (const auto &col : dt.columns)
+            diff.properties.push_back({QStringLiteral("字段 %1").arg(col.name), QStringLiteral("(不存在)"), formatColumnSummary(col)});
+        for (const auto &obj : dt.objects)
+            diff.properties.push_back({tableObjectKindName(obj.kind) + QLatin1Char(' ') + obj.name, QStringLiteral("(不存在)"), formatObjectSummary(obj)});
+        ++result.onlyInTargetCount;
+        result.diffs.push_back(std::move(diff));
+    }
+
+    std::sort(result.diffs.begin(), result.diffs.end(), [](const SchemaObjectDiff &a, const SchemaObjectDiff &b) {
+        const int kindCmp = a.objectKind.compare(b.objectKind, Qt::CaseInsensitive);
+        if (kindCmp != 0)
+            return kindCmp < 0;
+        return a.objectName.compare(b.objectName, Qt::CaseInsensitive) < 0;
+    });
+
+    return result;
+}
+
+SchemaCompareResult compareSchemas(const ConnectionProfile &source, const QString &sourceSchema,
+                                   const ConnectionProfile &target, const QString &targetSchema,
+                                   const SchemaCompareOptions &options,
+                                   const Cancellation &cancel) {
+    SchemaCompareResult result;
+    result.sourceSchema = sourceSchema.isEmpty() ? source.database : sourceSchema;
+    result.targetSchema = targetSchema.isEmpty() ? target.database : targetSchema;
+
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+
+    QStringList warnings;
+    try {
+        const auto sourceProject = reverseSchemaProject(source, sourceSchema, cancel, warnings);
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        const auto targetProject = reverseSchemaProject(target, targetSchema, cancel, warnings);
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        result = compareSchemaProjects(sourceProject, targetProject, options, cancel);
+        result.warnings = warnings + result.warnings;
+        result.warnings.removeDuplicates();
+        return result;
+    } catch (const std::exception &) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        throw;
+    }
+}
+
+QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaCompareResult &result,
+                                  const QStringList &selectedObjects, bool reverseDirection) {
+    if (selectedObjects.isEmpty())
+        return {};
+
+    QSet<QString> selectedSet;
+    for (const QString &name : selectedObjects)
+        selectedSet.insert(name);
+
+    const QString destSchemaRaw = reverseDirection ? result.sourceSchema : result.targetSchema;
+    const QString originSchemaRaw = reverseDirection ? result.targetSchema : result.sourceSchema;
+    const QString destSchema = effectiveTargetSchema(target, destSchemaRaw);
+
+    QVector<int> dropViewIdx, dropTableIdx, createTableIdx, modifyTableIdx, upsertViewIdx;
+    for (int i = 0; i < result.diffs.size(); ++i) {
+        const auto &diff = result.diffs[i];
+        if (diff.kind == SchemaDiffKind::Identical)
+            continue;
+        const bool selected = selectedSet.contains(diff.objectName) ||
+                              (!diff.sourceMatchedName.isEmpty() && selectedSet.contains(diff.sourceMatchedName));
+        if (!selected)
+            continue;
+
+        const bool isView = diff.objectKind == QLatin1String("view");
+        SchemaDiffKind effectiveKind = diff.kind;
+        if (reverseDirection) {
+            if (diff.kind == SchemaDiffKind::OnlyInSource)
+                effectiveKind = SchemaDiffKind::OnlyInTarget;
+            else if (diff.kind == SchemaDiffKind::OnlyInTarget)
+                effectiveKind = SchemaDiffKind::OnlyInSource;
+        }
+
+        if (effectiveKind == SchemaDiffKind::OnlyInSource) {
+            if (isView)
+                upsertViewIdx.push_back(i);
+            else
+                createTableIdx.push_back(i);
+        } else if (effectiveKind == SchemaDiffKind::OnlyInTarget) {
+            if (isView)
+                dropViewIdx.push_back(i);
+            else
+                dropTableIdx.push_back(i);
+        } else if (effectiveKind == SchemaDiffKind::Modified) {
+            if (isView)
+                upsertViewIdx.push_back(i);
+            else
+                modifyTableIdx.push_back(i);
+        }
+    }
+
+    QStringList statements;
+
+    // 1. Drop views.
+    for (int idx : dropViewIdx) {
+        const auto &diff = result.diffs[idx];
+        const auto &tblOpt = reverseDirection ? diff.sourceTable : diff.targetTable;
+        CatalogNode node;
+        if (tblOpt) {
+            node = tblOpt->node;
+        } else {
+            node.kind = QStringLiteral("view");
+            node.object = node.name = diff.objectName;
+            node.database = target.database;
+            node.schema = destSchema;
+        }
+        statements << QStringLiteral("DROP VIEW ") + tableQualifiedName(target, node);
+    }
+
+    // 2. Drop tables in reverse FK dependency order (child tables dropped before parents).
+    const QVector<int> dropOrderForward = topologicalOrderTables(dropTableIdx, result.diffs, reverseDirection);
+    for (int i = dropOrderForward.size() - 1; i >= 0; --i) {
+        const auto &diff = result.diffs[dropOrderForward[i]];
+        const auto &tblOpt = reverseDirection ? diff.sourceTable : diff.targetTable;
+        CatalogNode node;
+        if (tblOpt) {
+            node = tblOpt->node;
+        } else {
+            node.kind = QStringLiteral("table");
+            node.object = node.name = diff.objectName;
+            node.database = target.database;
+            node.schema = destSchema;
+        }
+        statements << QStringLiteral("DROP TABLE ") + tableQualifiedName(target, node);
+    }
+
+    // 3. Create tables in FK topological order (parent tables created before children).
+    const QVector<int> createOrder = topologicalOrderTables(createTableIdx, result.diffs, !reverseDirection);
+    for (int idx : createOrder) {
+        const auto &diff = result.diffs[idx];
+        const auto &srcOpt = reverseDirection ? diff.targetTable : diff.sourceTable;
+        if (!srcOpt)
+            continue;
+        TableDefinition tbl = *srcOpt;
+        prepareTableForCreate(tbl, target, destSchema, originSchemaRaw);
+        statements << createTableSql(target, tbl);
+        statements << tableObjectCreates(target, {}, tbl);
+        statements << tablePropertySql(target, {}, tbl);
+    }
+
+    // 4. Modify tables via tableChangeSql(target, beforeTable, desiredTable).
+    for (int idx : modifyTableIdx) {
+        const auto &diff = result.diffs[idx];
+        const auto &beforeOpt = reverseDirection ? diff.sourceTable : diff.targetTable;
+        const auto &desiredOpt = reverseDirection ? diff.targetTable : diff.sourceTable;
+        if (!beforeOpt || !desiredOpt)
+            continue;
+        TableDefinition before = *beforeOpt;
+        TableDefinition desired = *desiredOpt;
+
+        if (!diff.sourceMatchedName.isEmpty()) {
+            const QString newName = desired.node.object;
+            if (!newName.isEmpty() && newName != before.node.object) {
+                statements << renameTableSql(target, before, newName);
+                before.node.object = before.node.name = newName;
+            }
+        }
+
+        alignTableForModify(before, desired, target, destSchema, originSchemaRaw, true);
+        statements << tableChangeSql(target, before, desired);
+    }
+
+    // 5. Create or update views.
+    for (int idx : upsertViewIdx) {
+        const auto &diff = result.diffs[idx];
+        const auto &srcOpt = reverseDirection ? diff.targetTable : diff.sourceTable;
+        if (!srcOpt)
+            continue;
+        TableDefinition view = *srcOpt;
+        view.node.kind = QStringLiteral("view");
+        view.node.database = target.database;
+        if (isMySqlFamily(target.driver)) {
+            if (!destSchema.isEmpty())
+                view.node.database = destSchema;
+            view.node.schema.clear();
+        } else if (target.driver == K::SQLite) {
+            view.node.schema = destSchema.isEmpty() ? QStringLiteral("main") : destSchema;
+        } else {
+            view.node.schema = destSchema;
+        }
+        const bool isModify = (diff.kind == SchemaDiffKind::Modified);
+        if (isModify && target.driver == K::SQLite) {
+            statements << QStringLiteral("DROP VIEW ") + tableQualifiedName(target, view.node);
+            statements << viewCreateOrReplaceSql(target, view, false);
+        } else {
+            statements << viewCreateOrReplaceSql(target, view, isModify);
+        }
+    }
+
+    statements.erase(std::remove_if(statements.begin(), statements.end(),
+                                    [](const QString &s) { return s.trimmed().isEmpty(); }),
+                     statements.end());
+    return statements;
+}
+
+SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const QStringList &statements,
+                                         const Cancellation &cancel) {
+    SchemaSyncApplyResult result;
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        result.error = QStringLiteral("结构同步已取消");
+        return result;
+    }
+    if (target.readOnly) {
+        result.error = QStringLiteral("目标连接为只读模式，无法执行结构同步");
+        return result;
+    }
+
+    QStringList nonEmpty;
+    nonEmpty.reserve(statements.size());
+    for (const QString &stmt : statements) {
+        if (!stmt.trimmed().isEmpty())
+            nonEmpty.append(stmt);
+    }
+    if (nonEmpty.isEmpty())
+        return result;
+
+    std::unique_ptr<Database> db;
+    bool inTransaction = false;
+    bool commitAttempted = false;
+    bool sqliteRestoreFk = false;
+    bool sqliteHasRebuild = false;
+
+    try {
+        auto scoped = target;
+        scoped.advanced.initialSql.clear();
+        db = connectDatabase(scoped);
+
+        if (target.driver == K::SQLite) {
+            for (const QString &stmt : nonEmpty) {
+                if (stmt.contains(QStringLiteral("__quesail_rebuild_")) ||
+                    stmt.trimmed().startsWith(QStringLiteral("DROP TABLE "), Qt::CaseInsensitive)) {
+                    sqliteHasRebuild = true;
+                    break;
+                }
+            }
+            if (sqliteHasRebuild) {
+                const auto fk = db->execute(QStringLiteral("PRAGMA foreign_keys"), {}, cancel);
+                if (fk.error.isEmpty() && !fk.rows.isEmpty() && fk.rows.front().value(0).toInt() != 0) {
+                    sqliteRestoreFk = true;
+                    const auto off = db->execute(QStringLiteral("PRAGMA foreign_keys=OFF"), {}, cancel);
+                    if (off.cancelled || (cancel && cancel->load())) {
+                        result.cancelled = true;
+                        result.error = QStringLiteral("结构同步已取消");
+                        return result;
+                    }
+                    if (!off.error.isEmpty())
+                        throw std::runtime_error(off.error.toStdString());
+                }
+                db->execute(QStringLiteral("PRAGMA legacy_alter_table=ON"), {}, cancel);
+            }
+        }
+
+        if (supportsTransactionalDdl(target.driver)) {
+            const auto tx = db->transaction(TransactionAction::Begin, cancel);
+            if (tx.cancelled || (cancel && cancel->load())) {
+                result.cancelled = true;
+                result.error = QStringLiteral("结构同步已取消");
+                return result;
+            }
+            if (tx.error.isEmpty())
+                inTransaction = true;
+        }
+
+        for (const QString &stmt : nonEmpty) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                throw std::runtime_error("结构同步已取消");
+            }
+            const auto execRes = db->executeDefinition(stmt, {}, cancel);
+            if (execRes.cancelled || (cancel && cancel->load())) {
+                result.cancelled = true;
+                throw std::runtime_error("结构同步已取消");
+            }
+            if (!execRes.error.isEmpty())
+                throw std::runtime_error(execRes.error.toStdString());
+            ++result.appliedStatements;
+        }
+
+        if (target.driver == K::SQLite && sqliteHasRebuild && sqliteRestoreFk) {
+            const auto check = db->execute(QStringLiteral("PRAGMA foreign_key_check"), {}, cancel);
+            if (!check.error.isEmpty())
+                throw std::runtime_error(check.error.toStdString());
+            if (!check.rows.isEmpty())
+                throw std::runtime_error("同步后存在外键约束冲突，已取消提交");
+        }
+
+        if (inTransaction) {
+            commitAttempted = true;
+            const auto commitRes = db->transaction(TransactionAction::Commit, cancel);
+            if (commitRes.cancelled || (cancel && cancel->load())) {
+                result.cancelled = true;
+                throw std::runtime_error("结构同步在提交阶段被取消");
+            }
+            if (!commitRes.error.isEmpty())
+                throw std::runtime_error(commitRes.error.toStdString());
+            inTransaction = false;
+        }
+
+        if (target.driver == K::SQLite && sqliteHasRebuild) {
+            db->execute(QStringLiteral("PRAGMA legacy_alter_table=OFF"), {}, cancellation());
+            if (sqliteRestoreFk)
+                db->execute(QStringLiteral("PRAGMA foreign_keys=ON"), {}, cancellation());
+        }
+    } catch (const std::exception &e) {
+        result.error = QString::fromUtf8(e.what());
+        if (cancel && cancel->load())
+            result.cancelled = true;
+        if (inTransaction && db) {
+            try {
+                const auto rb = db->transaction(TransactionAction::Rollback, cancellation());
+                result.rolledBack = !commitAttempted && !rb.cancelled && rb.error.isEmpty();
+            } catch (...) {
+            }
+        }
+        if (target.driver == K::SQLite && sqliteHasRebuild && db) {
+            try {
+                db->execute(QStringLiteral("PRAGMA legacy_alter_table=OFF"), {}, cancellation());
+                if (sqliteRestoreFk)
+                    db->execute(QStringLiteral("PRAGMA foreign_keys=ON"), {}, cancellation());
+            } catch (...) {
+            }
+        }
+    }
+
+    return result;
+}
+
+} // namespace quesail

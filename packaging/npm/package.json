@@ -1,0 +1,32 @@
+{
+  "name": "@quesail/mcp-cli",
+  "version": "0.59.39",
+  "description": "MCP server and Agent CLI wrapper for the Quesail database workbench",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/duhbbx/Quesail",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duhbbx/Quesail.git"
+  },
+  "bugs": {
+    "url": "https://github.com/duhbbx/Quesail/issues"
+  },
+  "bin": {
+    "quesail-mcp": "bin/quesail-mcp.js"
+  },
+  "files": [
+    "bin/quesail-mcp.js"
+  ],
+  "keywords": [
+    "quesail",
+    "mcp",
+    "model-context-protocol",
+    "database",
+    "sql",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "preferGlobal": false
+}

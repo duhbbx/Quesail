@@ -56,6 +56,7 @@ Family family(K k) {
     case K::PostgreSQL:
     case K::CustomPostgres:
     case K::PolarDbPostgres:
+    case K::IvorySql:
     case K::TimescaleDb:
     case K::CockroachDb:
     case K::YugabyteDb:
@@ -65,6 +66,7 @@ Family family(K k) {
     case K::UxDb:
     case K::GaussDb:
     case K::OpenGauss:
+    case K::MogDb:
     case K::GBase8c:
     case K::KwDb:
     case K::HighGo:
@@ -148,7 +150,7 @@ bool supportsSequenceTypeClause(const ConnectionProfile &profile) {
     const auto f = family(k);
     return (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
             f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
-           k != K::OpenGauss && k != K::GaussDb && k != K::GBase8c &&
+           k != K::OpenGauss && k != K::GaussDb && k != K::MogDb && k != K::GBase8c &&
            (k != K::HighGo || compilerServerVersions(profile).postgresMajor != 9);
 }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {

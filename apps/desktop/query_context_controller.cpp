@@ -244,8 +244,8 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
       (part == QueryContextPart::Schema && schema == pane->schema))
     return true;
   QScopedValueRollback<bool> changing(pane->changingContext, true);
-  if (pane->executing || pane->editingResultRows() || service_.operationBusy() ||
-      !querySessions_->release(*pane)) {
+  if (pane->executing || pane->hasResultEdits() || pane->committingResultEdits() ||
+      service_.operationBusy() || !querySessions_->release(*pane)) {
     {
       QSignalBlocker block(pane->connection);
       pane->connection->setCurrentIndex(
@@ -254,6 +254,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
     configureQueryContext(pane);
     return false;
   }
+  pane->closeCleanResultEditor();
   if (part == QueryContextPart::Connection) {
     pane->profileId = id;
     if (profile->driver==quesail::DatabaseKind::SparkSql || quesail::configuredKyuubiEngine(*profile)=="SPARK_SQL")

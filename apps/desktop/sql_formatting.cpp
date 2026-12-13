@@ -673,7 +673,11 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   appearanceNote->setWordWrap(true);
   editor->addNote(appearanceNote);
   editor->section("补全");
-  editor->addRow(completion, "按 Ctrl+Space 可手动触发。");
+#ifdef Q_OS_MACOS
+  editor->addRow(completion, "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。");
+#else
+  editor->addRow(completion, "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
+#endif
   editor->addRow("自动补全的最短前缀", prefix);
   editor->section("数据库调试");
   auto *debugKeymap = new quesail::ui::Select;

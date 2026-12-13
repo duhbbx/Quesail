@@ -7,13 +7,32 @@
 #include <QTemporaryFile>
 #include <QJsonDocument>
 #include <QSet>
+#include <chrono>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <thread>
 namespace quesail {
 namespace {
+struct BusyError final : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 void check(int rc, sqlite3 *db) {
+  if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED)
+    throw BusyError(sqlite3_errmsg(db));
   if (rc != SQLITE_OK && rc != SQLITE_ROW && rc != SQLITE_DONE)
     throw std::runtime_error(sqlite3_errmsg(db));
+}
+template <typename Fn>
+auto retryBusy(Fn &&fn) {
+  for (int attempt = 0;; ++attempt) {
+    try {
+      return fn();
+    } catch (const BusyError &) {
+      if (attempt >= 8)
+        throw;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15 * (attempt + 1)));
+    }
+  }
 }
 struct Statement {
   sqlite3 *db;
@@ -151,22 +170,64 @@ LocalStore::LocalStore(const QString &path) : d(std::make_unique<Impl>()) {
                             SQLITE_OPEN_NOMUTEX,
                         nullptr),
         d->db);
-  sqlite3_busy_timeout(d->db, 1500);
+  sqlite3_busy_timeout(d->db, 10000);
+  int userVersion = 0;
   {
     Statement s(d->db, "PRAGMA user_version");
-    if (s.row() && sqlite3_column_int(s.s, 0) > 1)
+    if (s.row())
+      userVersion = sqlite3_column_int(s.s, 0);
+    if (userVersion > 1)
       throw std::runtime_error("本地数据库版本较新，未覆盖");
   }
-  if (!QFile::setPermissions(path,
-                             QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-    throw std::runtime_error("无法设置本地配置文件权限");
-  d->exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA "
-          "foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA "
-          "journal_size_limit=8388608; PRAGMA max_page_count=16384;");
-  d->exec("CREATE TABLE IF NOT EXISTS app_documents(key TEXT PRIMARY KEY,value "
-          "BLOB NOT NULL CHECK(length(value)<=8388608));CREATE TABLE IF NOT "
-          "EXISTS connection_secrets(profile_id TEXT PRIMARY KEY,cipher BLOB "
-          "NOT NULL CHECK(length(cipher)<=65536));PRAGMA user_version=1;");
+  QString journalMode;
+  {
+    Statement s(d->db, "PRAGMA journal_mode");
+    if (s.row())
+      journalMode = QString::fromUtf8(
+          reinterpret_cast<const char *>(sqlite3_column_text(s.s, 0))).toLower();
+  }
+  bool schemaMissing = false;
+  if (userVersion >= 1) {
+    Statement s(d->db,
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND "
+                "name IN ('app_documents','connection_secrets')");
+    if (s.row())
+      schemaMissing = sqlite3_column_int(s.s, 0) < 2;
+  }
+  d->exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA "
+          "secure_delete=ON; PRAGMA journal_size_limit=8388608; PRAGMA "
+          "max_page_count=16384;");
+  if (userVersion < 1 || journalMode != "wal" || schemaMissing) {
+    if (!QFile::setPermissions(path,
+                               QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+      throw std::runtime_error("无法设置本地配置文件权限");
+    retryBusy([&] {
+      if (journalMode != "wal") {
+        d->exec("PRAGMA journal_mode=WAL;");
+        journalMode = QStringLiteral("wal");
+      }
+      if (userVersion < 1 || schemaMissing) {
+        d->exec("BEGIN IMMEDIATE");
+        try {
+          d->exec("CREATE TABLE IF NOT EXISTS app_documents(key TEXT PRIMARY "
+                  "KEY,value BLOB NOT NULL CHECK(length(value)<=8388608));"
+                  "CREATE TABLE IF NOT EXISTS connection_secrets(profile_id "
+                  "TEXT PRIMARY KEY,cipher BLOB NOT NULL "
+                  "CHECK(length(cipher)<=65536));PRAGMA user_version=1;");
+          d->exec("COMMIT");
+          userVersion = 1;
+          schemaMissing = false;
+        } catch (...) {
+          try {
+            if (!sqlite3_get_autocommit(d->db))
+              d->exec("ROLLBACK");
+          } catch (...) {
+          }
+          throw;
+        }
+      }
+    });
+  }
 }
 LocalStore::~LocalStore() = default;
 int LocalStore::dataVersion() const {
@@ -184,11 +245,13 @@ std::optional<QByteArray> LocalStore::document(const QString &key) const {
 void LocalStore::putDocument(const QString &key, const QByteArray &bytes) {
   if (bytes.size() > 8 * 1024 * 1024)
     throw std::runtime_error("本地配置超过 8 MiB");
-  Statement s(d->db, "INSERT INTO app_documents(key,value) VALUES(?,?) ON "
-                     "CONFLICT(key) DO UPDATE SET value=excluded.value");
-  s.text(1, key);
-  s.blob(2, bytes);
-  s.row();
+  retryBusy([&] {
+    Statement s(d->db, "INSERT INTO app_documents(key,value) VALUES(?,?) ON "
+                       "CONFLICT(key) DO UPDATE SET value=excluded.value");
+    s.text(1, key);
+    s.blob(2, bytes);
+    s.row();
+  });
 }
 std::optional<QByteArray> LocalStore::secret(const QString &key) const {
   Statement s(d->db,
@@ -201,17 +264,21 @@ std::optional<QByteArray> LocalStore::secret(const QString &key) const {
 void LocalStore::putSecret(const QString &key, const QByteArray &bytes) {
   if (bytes.size() > 65536)
     throw std::runtime_error("加密凭据超过上限");
-  Statement s(d->db,
-              "INSERT INTO connection_secrets(profile_id,cipher) VALUES(?,?) "
-              "ON CONFLICT(profile_id) DO UPDATE SET cipher=excluded.cipher");
-  s.text(1, key);
-  s.blob(2, bytes);
-  s.row();
+  retryBusy([&] {
+    Statement s(d->db,
+                "INSERT INTO connection_secrets(profile_id,cipher) VALUES(?,?) "
+                "ON CONFLICT(profile_id) DO UPDATE SET cipher=excluded.cipher");
+    s.text(1, key);
+    s.blob(2, bytes);
+    s.row();
+  });
 }
 void LocalStore::removeSecret(const QString &key) {
-  Statement s(d->db, "DELETE FROM connection_secrets WHERE profile_id=?");
-  s.text(1, key);
-  s.row();
+  retryBusy([&] {
+    Statement s(d->db, "DELETE FROM connection_secrets WHERE profile_id=?");
+    s.text(1, key);
+    s.row();
+  });
 }
 void LocalStore::retainSecrets(const QStringList &profiles) {
   Statement s(d->db, "SELECT profile_id FROM connection_secrets");
@@ -227,17 +294,20 @@ void LocalStore::retainSecrets(const QStringList &profiles) {
     removeSecret(id);
 }
 void LocalStore::transaction(const std::function<void()> &fn) {
-  d->exec("BEGIN IMMEDIATE");
-  try {
-    fn();
-    d->exec("COMMIT");
-  } catch (...) {
+  retryBusy([&] {
+    d->exec("BEGIN IMMEDIATE");
     try {
-      d->exec("ROLLBACK");
+      fn();
+      d->exec("COMMIT");
     } catch (...) {
+      try {
+        if (!sqlite3_get_autocommit(d->db))
+          d->exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
     }
-    throw;
-  }
+  });
 }
 std::optional<QByteArray> localDocument(const QString &database,
                                         const QString &key,

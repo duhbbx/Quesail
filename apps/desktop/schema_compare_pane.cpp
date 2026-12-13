@@ -1,0 +1,1181 @@
+#include "schema_compare_pane.hpp"
+#include "components.hpp"
+#include "export_paths.hpp"
+#include "message_dialog.hpp"
+
+#include <QAbstractTableModel>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QClipboard>
+#include <QColor>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QSaveFile>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QTableView>
+#include <QThread>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+
+namespace {
+
+constexpr int kMaxPreviewStatements = 4000;
+constexpr int kMaxTooltipChars = 1024;
+
+QString truncateTooltip(const QString &text) {
+    if (text.size() <= kMaxTooltipChars)
+        return text;
+    return text.left(kMaxTooltipChars) + QStringLiteral("…");
+}
+
+QString diffKindText(quesail::SchemaDiffKind kind) {
+    switch (kind) {
+    case quesail::SchemaDiffKind::Identical:
+        return QStringLiteral("一致");
+    case quesail::SchemaDiffKind::OnlyInSource:
+        return QStringLiteral("仅源端");
+    case quesail::SchemaDiffKind::OnlyInTarget:
+        return QStringLiteral("仅目标");
+    case quesail::SchemaDiffKind::Modified:
+        return QStringLiteral("有差异");
+    }
+    return {};
+}
+
+QString summarizeObjectDiff(const quesail::SchemaObjectDiff &diff) {
+    switch (diff.kind) {
+    case quesail::SchemaDiffKind::Identical:
+        return QStringLiteral("结构完全一致");
+    case quesail::SchemaDiffKind::OnlyInSource: {
+        const int cols = diff.sourceTable ? diff.sourceTable->columns.size() : 0;
+        return cols > 0 ? QStringLiteral("源端独有（%1 个字段）").arg(cols) : QStringLiteral("源端独有");
+    }
+    case quesail::SchemaDiffKind::OnlyInTarget: {
+        const int cols = diff.targetTable ? diff.targetTable->columns.size() : 0;
+        return cols > 0 ? QStringLiteral("目标独有（%1 个字段）").arg(cols) : QStringLiteral("目标独有");
+    }
+    case quesail::SchemaDiffKind::Modified: {
+        const QString prefix = diff.sourceMatchedName.isEmpty()
+                                   ? QString()
+                                   : QStringLiteral("重命名自 %1；").arg(diff.sourceMatchedName);
+        return prefix + QStringLiteral("%1 项差异").arg(diff.properties.size());
+    }
+    }
+    return {};
+}
+
+QString filterButtonStyle() {
+    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+    return QStringLiteral(
+               "QToolButton[filterPill=\"true\"] { background:%1; border:1px solid %2; border-radius:12px; "
+               "padding:3px 10px; color:%3; font-weight:500; }"
+               "QToolButton[filterPill=\"true\"]:hover { background:%4; }"
+               "QToolButton[filterPill=\"true\"]:checked { background:%5; border-color:%5; color:#ffffff; }")
+        .arg(p.bgSubtle, p.border, p.textSecondary, p.bgHover, p.accent);
+}
+
+} // namespace
+
+class SchemaComparePane::ObjectDiffModel final : public QAbstractTableModel {
+public:
+    explicit ObjectDiffModel(QObject *parent = nullptr) : QAbstractTableModel(parent) {}
+
+    void setResult(const quesail::SchemaCompareResult *result) {
+        beginResetModel();
+        result_ = result;
+        checked_.clear();
+        visibleRows_.clear();
+        if (result_) {
+            checked_.resize(result_->diffs.size());
+            for (int i = 0; i < result_->diffs.size(); ++i)
+                checked_[i] = (result_->diffs[i].kind != quesail::SchemaDiffKind::Identical);
+        }
+        rebuildVisibleRows();
+        endResetModel();
+    }
+
+    void setFilter(DiffFilter filter) {
+        if (filter_ == filter)
+            return;
+        beginResetModel();
+        filter_ = filter;
+        rebuildVisibleRows();
+        endResetModel();
+    }
+
+    void setVisibleChecked(bool checked) {
+        if (!result_ || visibleRows_.isEmpty())
+            return;
+        for (int idx : visibleRows_) {
+            if (result_->diffs[idx].kind != quesail::SchemaDiffKind::Identical)
+                checked_[idx] = checked;
+        }
+        if (rowCount() > 0)
+            emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
+    }
+
+    int checkedCount() const {
+        if (!result_)
+            return 0;
+        int count = 0;
+        for (int i = 0; i < result_->diffs.size(); ++i) {
+            if (i < checked_.size() && checked_[i] && result_->diffs[i].kind != quesail::SchemaDiffKind::Identical)
+                ++count;
+        }
+        return count;
+    }
+
+    QStringList selectedObjectNames() const {
+        QStringList names;
+        if (!result_)
+            return names;
+        for (int i = 0; i < result_->diffs.size(); ++i) {
+            if (i < checked_.size() && checked_[i] && result_->diffs[i].kind != quesail::SchemaDiffKind::Identical)
+                names.append(result_->diffs[i].objectName);
+        }
+        return names;
+    }
+
+    const quesail::SchemaObjectDiff *diffAtVisibleRow(int row) const {
+        if (!result_ || row < 0 || row >= visibleRows_.size())
+            return nullptr;
+        const int idx = visibleRows_[row];
+        if (idx < 0 || idx >= result_->diffs.size())
+            return nullptr;
+        return &result_->diffs[idx];
+    }
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : visibleRows_.size();
+    }
+
+    int columnCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : 4;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
+            return {};
+        switch (section) {
+        case 0:
+            return QStringLiteral("同步");
+        case 1:
+            return QStringLiteral("对象名称");
+        case 2:
+            return QStringLiteral("差异状态");
+        case 3:
+            return QStringLiteral("摘要");
+        default:
+            return {};
+        }
+    }
+
+    Qt::ItemFlags flags(const QModelIndex &index) const override {
+        if (!index.isValid())
+            return Qt::NoItemFlags;
+        auto base = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+        if (index.column() == 0) {
+            if (const auto *diff = diffAtVisibleRow(index.row())) {
+                if (diff->kind != quesail::SchemaDiffKind::Identical)
+                    base |= Qt::ItemIsUserCheckable;
+            }
+        }
+        return base;
+    }
+
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
+        if (!index.isValid())
+            return {};
+        const auto *diff = diffAtVisibleRow(index.row());
+        if (!diff)
+            return {};
+        const int diffIdx = visibleRows_[index.row()];
+
+        if (index.column() == 0) {
+            if (role == Qt::CheckStateRole && diff->kind != quesail::SchemaDiffKind::Identical)
+                return (diffIdx < checked_.size() && checked_[diffIdx]) ? Qt::Checked : Qt::Unchecked;
+            return {};
+        }
+
+        if (role == Qt::DecorationRole && index.column() == 1)
+            return quesail::ui::objectIcon(diff->objectKind);
+
+        if (role == Qt::DisplayRole) {
+            switch (index.column()) {
+            case 1:
+                return diff->sourceMatchedName.isEmpty()
+                           ? diff->objectName
+                           : QStringLiteral("%1 → %2").arg(diff->sourceMatchedName, diff->objectName);
+            case 2:
+                return diffKindText(diff->kind);
+            case 3:
+                return summarizeObjectDiff(*diff);
+            default:
+                return {};
+            }
+        }
+
+        if (role == Qt::ToolTipRole) {
+            return truncateTooltip(QStringLiteral("%1 (%2) · %3")
+                                       .arg(diff->objectName, diff->objectKind, summarizeObjectDiff(*diff)));
+        }
+
+        if (role == Qt::ForegroundRole && index.column() == 2) {
+            const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+            switch (diff->kind) {
+            case quesail::SchemaDiffKind::OnlyInSource:
+                return QColor(p.success);
+            case quesail::SchemaDiffKind::OnlyInTarget:
+                return QColor(p.danger);
+            case quesail::SchemaDiffKind::Modified:
+                return QColor(p.warning);
+            case quesail::SchemaDiffKind::Identical:
+                return QColor(p.textMuted);
+            }
+        }
+
+        return {};
+    }
+
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override {
+        if (!index.isValid() || index.column() != 0 || role != Qt::CheckStateRole)
+            return false;
+        const auto *diff = diffAtVisibleRow(index.row());
+        if (!diff || diff->kind == quesail::SchemaDiffKind::Identical)
+            return false;
+        const int diffIdx = visibleRows_[index.row()];
+        if (diffIdx < 0 || diffIdx >= checked_.size())
+            return false;
+        checked_[diffIdx] = (static_cast<Qt::CheckState>(value.toInt()) == Qt::Checked);
+        emit dataChanged(index, index, {Qt::CheckStateRole});
+        return true;
+    }
+
+private:
+    void rebuildVisibleRows() {
+        visibleRows_.clear();
+        if (!result_)
+            return;
+        for (int i = 0; i < result_->diffs.size(); ++i) {
+            const auto kind = result_->diffs[i].kind;
+            bool match = false;
+            switch (filter_) {
+            case DiffFilter::All:
+                match = true;
+                break;
+            case DiffFilter::OnlyInSource:
+                match = (kind == quesail::SchemaDiffKind::OnlyInSource);
+                break;
+            case DiffFilter::OnlyInTarget:
+                match = (kind == quesail::SchemaDiffKind::OnlyInTarget);
+                break;
+            case DiffFilter::Modified:
+                match = (kind == quesail::SchemaDiffKind::Modified);
+                break;
+            case DiffFilter::Identical:
+                match = (kind == quesail::SchemaDiffKind::Identical);
+                break;
+            }
+            if (match)
+                visibleRows_.push_back(i);
+        }
+    }
+
+    const quesail::SchemaCompareResult *result_ = nullptr;
+    QVector<bool> checked_;
+    QVector<int> visibleRows_;
+    DiffFilter filter_ = DiffFilter::All;
+};
+
+class SchemaComparePane::PropertyDiffModel final : public QAbstractTableModel {
+public:
+    explicit PropertyDiffModel(QObject *parent = nullptr) : QAbstractTableModel(parent) {}
+
+    void setProperties(QVector<quesail::SchemaPropertyDiff> properties) {
+        beginResetModel();
+        properties_ = std::move(properties);
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : properties_.size();
+    }
+
+    int columnCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : 3;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
+            return {};
+        switch (section) {
+        case 0:
+            return QStringLiteral("属性");
+        case 1:
+            return QStringLiteral("源端值");
+        case 2:
+            return QStringLiteral("目标值");
+        default:
+            return {};
+        }
+    }
+
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= properties_.size())
+            return {};
+        const auto &prop = properties_[index.row()];
+        if (role == Qt::DisplayRole) {
+            switch (index.column()) {
+            case 0:
+                return prop.property;
+            case 1:
+                return prop.sourceValue;
+            case 2:
+                return prop.targetValue;
+            default:
+                return {};
+            }
+        }
+        if (role == Qt::ToolTipRole) {
+            switch (index.column()) {
+            case 0:
+                return truncateTooltip(prop.property);
+            case 1:
+                return truncateTooltip(prop.sourceValue);
+            case 2:
+                return truncateTooltip(prop.targetValue);
+            default:
+                return {};
+            }
+        }
+        if (role == Qt::ForegroundRole && index.column() > 0) {
+            const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+            const QString &val = (index.column() == 1) ? prop.sourceValue : prop.targetValue;
+            if (val == QLatin1String("(不存在)"))
+                return QColor(p.textMuted);
+            if (prop.sourceValue != prop.targetValue)
+                return QColor(index.column() == 1 ? p.success : p.warning);
+        }
+        return {};
+    }
+
+private:
+    QVector<quesail::SchemaPropertyDiff> properties_;
+};
+
+SchemaComparePane::SchemaComparePane(
+    const QVector<quesail::ConnectionProfile> *profiles,
+    std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate,
+    QWidget *parent)
+    : WorkspacePane(parent), profiles_(profiles), authenticate_(std::move(authenticate)) {
+    kind = quesail::WorkspaceTabKind::Definition;
+    setObjectName(QStringLiteral("schemaComparePane"));
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 10, 12, 10);
+    root->setSpacing(8);
+
+    // 1. Top configuration card.
+    topCard_ = new QFrame(this);
+    topCard_->setObjectName(QStringLiteral("schemaCompareTopCard"));
+    quesail::ui::styleCardPanel(topCard_);
+    auto *cardLayout = new QVBoxLayout(topCard_);
+    cardLayout->setContentsMargins(12, 10, 12, 10);
+    cardLayout->setSpacing(8);
+
+    auto *endpointRow = new QHBoxLayout;
+    endpointRow->setSpacing(8);
+
+    auto *srcLabel = new QLabel(QStringLiteral("源端"), topCard_);
+    srcLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
+    sourceConnSelect_ = new quesail::ui::Select(topCard_);
+    sourceConnSelect_->setObjectName(QStringLiteral("schemaSourceConnection"));
+    sourceConnSelect_->setProperty("elideCurrentText", true);
+    sourceConnSelect_->setMinimumWidth(170);
+    sourceConnSelect_->enableTextFilter();
+
+    sourceSchemaInput_ = new quesail::ui::TextInput(topCard_);
+    sourceSchemaInput_->setObjectName(QStringLiteral("schemaSourceInput"));
+    sourceSchemaInput_->setPlaceholderText(QStringLiteral("源 Schema / 数据库"));
+    sourceSchemaInput_->setMinimumWidth(130);
+    sourceSchemaInput_->setMaximumWidth(210);
+
+    swapButton_ = new quesail::ui::Button(QStringLiteral("交换"), QStringLiteral("swapSchemaSides"),
+                                          quesail::ui::QuickActionIcon::Compare, topCard_);
+
+    auto *dstLabel = new QLabel(QStringLiteral("目标"), topCard_);
+    dstLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
+    targetConnSelect_ = new quesail::ui::Select(topCard_);
+    targetConnSelect_->setObjectName(QStringLiteral("schemaTargetConnection"));
+    targetConnSelect_->setProperty("elideCurrentText", true);
+    targetConnSelect_->setMinimumWidth(170);
+    targetConnSelect_->enableTextFilter();
+
+    targetSchemaInput_ = new quesail::ui::TextInput(topCard_);
+    targetSchemaInput_->setObjectName(QStringLiteral("schemaTargetInput"));
+    targetSchemaInput_->setPlaceholderText(QStringLiteral("目标 Schema / 数据库"));
+    targetSchemaInput_->setMinimumWidth(130);
+    targetSchemaInput_->setMaximumWidth(210);
+
+    endpointRow->addWidget(srcLabel);
+    endpointRow->addWidget(sourceConnSelect_, 1);
+    endpointRow->addWidget(sourceSchemaInput_);
+    endpointRow->addWidget(swapButton_);
+    endpointRow->addWidget(dstLabel);
+    endpointRow->addWidget(targetConnSelect_, 1);
+    endpointRow->addWidget(targetSchemaInput_);
+    cardLayout->addLayout(endpointRow);
+
+    auto *optionRow = new QHBoxLayout;
+    optionRow->setSpacing(12);
+
+    ignoreCommentsCheck_ = new quesail::ui::CheckBox(QStringLiteral("忽略注释"), topCard_);
+    ignoreCommentsCheck_->setObjectName(QStringLiteral("schemaIgnoreComments"));
+    ignoreTableOptionsCheck_ = new quesail::ui::CheckBox(QStringLiteral("忽略表选项"), topCard_);
+    ignoreTableOptionsCheck_->setObjectName(QStringLiteral("schemaIgnoreTableOptions"));
+    ignoreTableOptionsCheck_->setChecked(true);
+    caseInsensitiveCheck_ = new quesail::ui::CheckBox(QStringLiteral("不区分大小写"), topCard_);
+    caseInsensitiveCheck_->setObjectName(QStringLiteral("schemaCaseInsensitive"));
+    caseInsensitiveCheck_->setChecked(true);
+    detectRenamesCheck_ = new quesail::ui::CheckBox(QStringLiteral("识别重命名"), topCard_);
+    detectRenamesCheck_->setObjectName(QStringLiteral("schemaDetectRenames"));
+    detectRenamesCheck_->setChecked(true);
+
+    compareButton_ = new quesail::ui::PushButton(QStringLiteral("开始比对"), topCard_);
+    compareButton_->setObjectName(QStringLiteral("startSchemaCompare"));
+    compareButton_->setProperty("primary", true);
+
+    stopButton_ = new quesail::ui::Button(QStringLiteral("停止"), QStringLiteral("stopSchemaCompare"),
+                                          quesail::ui::QuickActionIcon::Stop, topCard_);
+
+    optionRow->addWidget(ignoreCommentsCheck_);
+    optionRow->addWidget(ignoreTableOptionsCheck_);
+    optionRow->addWidget(caseInsensitiveCheck_);
+    optionRow->addWidget(detectRenamesCheck_);
+    optionRow->addStretch();
+    optionRow->addWidget(compareButton_);
+    optionRow->addWidget(stopButton_);
+    cardLayout->addLayout(optionRow);
+
+    root->addWidget(topCard_);
+
+    // 2. Status filter pills & summary badges bar.
+    auto *filterBar = new QHBoxLayout;
+    filterBar->setSpacing(6);
+
+    filterGroup_ = new QButtonGroup(this);
+    filterGroup_->setExclusive(true);
+
+    auto makePill = [&](const QString &text, const QString &name, DiffFilter filter) {
+        auto *btn = new quesail::ui::Button(text, name, this);
+        btn->setCheckable(true);
+        btn->setProperty("filterPill", true);
+        btn->setStyleSheet(filterButtonStyle());
+        filterGroup_->addButton(btn, static_cast<int>(filter));
+        filterBar->addWidget(btn);
+        return btn;
+    };
+
+    filterAllButton_ = makePill(QStringLiteral("全部 (0)"), QStringLiteral("filterSchemaAll"), DiffFilter::All);
+    filterAllButton_->setChecked(true);
+    filterOnlySourceButton_ = makePill(QStringLiteral("仅源端 (0)"), QStringLiteral("filterSchemaOnlySource"), DiffFilter::OnlyInSource);
+    filterOnlyTargetButton_ = makePill(QStringLiteral("仅目标 (0)"), QStringLiteral("filterSchemaOnlyTarget"), DiffFilter::OnlyInTarget);
+    filterModifiedButton_ = makePill(QStringLiteral("有差异 (0)"), QStringLiteral("filterSchemaModified"), DiffFilter::Modified);
+    filterIdenticalButton_ = makePill(QStringLiteral("一致 (0)"), QStringLiteral("filterSchemaIdentical"), DiffFilter::Identical);
+
+    onlySourceBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("新增 0"), QStringLiteral("success"), this);
+    onlyTargetBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("删除 0"), QStringLiteral("danger"), this);
+    modifiedBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("修改 0"), QStringLiteral("warning"), this);
+    identicalBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("一致 0"), QStringLiteral("neutral"), this);
+
+    filterBar->addSpacing(8);
+    filterBar->addWidget(onlySourceBadge_);
+    filterBar->addWidget(onlyTargetBadge_);
+    filterBar->addWidget(modifiedBadge_);
+    filterBar->addWidget(identicalBadge_);
+    filterBar->addStretch();
+
+    selectAllButton_ = new quesail::ui::Button(QStringLiteral("全选差异"), QStringLiteral("selectAllSchemaDiffs"), this);
+    deselectAllButton_ = new quesail::ui::Button(QStringLiteral("取消全选"), QStringLiteral("deselectAllSchemaDiffs"), this);
+    filterBar->addWidget(selectAllButton_);
+    filterBar->addWidget(deselectAllButton_);
+
+    root->addLayout(filterBar);
+
+    // 3. Main vertical splitter (diff tables on top, collapsible SQL preview on bottom).
+    mainSplitter_ = new QSplitter(Qt::Vertical, this);
+    mainSplitter_->setChildrenCollapsible(false);
+
+    diffSplitter_ = new QSplitter(Qt::Horizontal, mainSplitter_);
+    diffSplitter_->setChildrenCollapsible(false);
+
+    objectModel_ = new ObjectDiffModel(this);
+    objectTable_ = new quesail::ui::ObjectGrid(diffSplitter_);
+    objectTable_->setObjectName(QStringLiteral("schemaObjectDiffTable"));
+    objectTable_->setModel(objectModel_);
+    objectTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    objectTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    objectTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    objectTable_->setAlternatingRowColors(true);
+    objectTable_->verticalHeader()->hide();
+    objectTable_->horizontalHeader()->resizeSection(0, 46);
+    objectTable_->horizontalHeader()->resizeSection(1, 210);
+    objectTable_->horizontalHeader()->resizeSection(2, 86);
+    objectTable_->horizontalHeader()->setStretchLastSection(true);
+
+    propertyModel_ = new PropertyDiffModel(this);
+    propertyTable_ = new quesail::ui::ObjectGrid(diffSplitter_);
+    propertyTable_->setObjectName(QStringLiteral("schemaPropertyDiffTable"));
+    propertyTable_->setModel(propertyModel_);
+    propertyTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    propertyTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    propertyTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    propertyTable_->setAlternatingRowColors(true);
+    propertyTable_->verticalHeader()->hide();
+    propertyTable_->horizontalHeader()->resizeSection(0, 170);
+    propertyTable_->horizontalHeader()->resizeSection(1, 210);
+    propertyTable_->horizontalHeader()->setStretchLastSection(true);
+
+    diffSplitter_->addWidget(objectTable_);
+    diffSplitter_->addWidget(propertyTable_);
+    diffSplitter_->setStretchFactor(0, 5);
+    diffSplitter_->setStretchFactor(1, 6);
+
+    // 4. Bottom collapsible/resizable SQL preview panel.
+    previewCard_ = new QFrame(mainSplitter_);
+    previewCard_->setObjectName(QStringLiteral("schemaSyncPreviewCard"));
+    quesail::ui::styleCardPanel(previewCard_);
+    auto *previewLayout = new QVBoxLayout(previewCard_);
+    previewLayout->setContentsMargins(10, 8, 10, 8);
+    previewLayout->setSpacing(6);
+
+    auto *sqlToolbar = new QHBoxLayout;
+    sqlToolbar->setSpacing(6);
+
+    auto *previewTitle = new QLabel(QStringLiteral("同步 SQL 预览"), previewCard_);
+    previewTitle->setStyleSheet(QStringLiteral("font-weight:600;"));
+    reverseDirectionCheck_ = new quesail::ui::CheckBox(QStringLiteral("反向同步 (目标 → 源)"), previewCard_);
+    reverseDirectionCheck_->setObjectName(QStringLiteral("reverseSchemaSync"));
+
+    generateSqlButton_ = new quesail::ui::Button(QStringLiteral("生成同步 SQL"), QStringLiteral("generateSchemaSyncSql"), previewCard_);
+    copySqlButton_ = new quesail::ui::Button(QStringLiteral("复制 SQL"), QStringLiteral("copySchemaSyncSql"), previewCard_);
+    exportSqlButton_ = new quesail::ui::Button(QStringLiteral("导出 SQL"), QStringLiteral("exportSchemaSyncSql"), previewCard_);
+    applySyncButton_ = new quesail::ui::PushButton(QStringLiteral("执行同步"), previewCard_);
+    applySyncButton_->setObjectName(QStringLiteral("applySchemaSyncSql"));
+    applySyncButton_->setProperty("destructive", true);
+    togglePreviewButton_ = new quesail::ui::Button(QStringLiteral("收起预览"), QStringLiteral("toggleSchemaSqlPreview"), previewCard_);
+
+    sqlToolbar->addWidget(previewTitle);
+    sqlToolbar->addSpacing(8);
+    sqlToolbar->addWidget(reverseDirectionCheck_);
+    sqlToolbar->addStretch();
+    sqlToolbar->addWidget(generateSqlButton_);
+    sqlToolbar->addWidget(copySqlButton_);
+    sqlToolbar->addWidget(exportSqlButton_);
+    sqlToolbar->addWidget(applySyncButton_);
+    sqlToolbar->addWidget(togglePreviewButton_);
+    previewLayout->addLayout(sqlToolbar);
+
+    sqlPreview_ = new QPlainTextEdit(previewCard_);
+    sqlPreview_->setObjectName(QStringLiteral("schemaSyncSqlPreview"));
+    sqlPreview_->setReadOnly(true);
+    sqlPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    sqlPreview_->setPlaceholderText(QStringLiteral("比对完成后勾选需要同步的对象，点击“生成同步 SQL”查看脚本"));
+    sqlPreview_->setMinimumHeight(90);
+    previewLayout->addWidget(sqlPreview_, 1);
+
+    statusLabel_ = new QLabel(QStringLiteral("请选择源端与目标端连接后开始结构比对"), previewCard_);
+    statusLabel_->setObjectName(QStringLiteral("schemaCompareStatus"));
+    statusLabel_->setTextFormat(Qt::PlainText);
+    statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    previewLayout->addWidget(statusLabel_);
+
+    mainSplitter_->addWidget(diffSplitter_);
+    mainSplitter_->addWidget(previewCard_);
+    mainSplitter_->setStretchFactor(0, 3);
+    mainSplitter_->setStretchFactor(1, 2);
+
+    root->addWidget(mainSplitter_, 1);
+
+    // Wire signals.
+    populateConnections();
+
+    connect(sourceConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onConnectionChanged(Side::Source); });
+    connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onConnectionChanged(Side::Target); });
+    connect(swapButton_, &QToolButton::clicked, this, &SchemaComparePane::swapSides);
+    connect(compareButton_, &QPushButton::clicked, this, &SchemaComparePane::startCompare);
+    connect(stopButton_, &QToolButton::clicked, this, &SchemaComparePane::stopOperation);
+
+    connect(filterGroup_, &QButtonGroup::idClicked, this, [this](int id) {
+        applyFilter(static_cast<DiffFilter>(id));
+    });
+    connect(selectAllButton_, &QToolButton::clicked, this, [this] { selectVisibleDiffs(true); });
+    connect(deselectAllButton_, &QToolButton::clicked, this, [this] { selectVisibleDiffs(false); });
+
+    connect(objectTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex &, const QModelIndex &) { onObjectSelectionChanged(); });
+    connect(objectModel_, &QAbstractItemModel::dataChanged, this, [this] {
+        generatedStatements_.clear();
+        sqlPreview_->clear();
+        updateActionStates();
+    });
+    connect(reverseDirectionCheck_, &QCheckBox::toggled, this, [this](bool) {
+        generatedStatements_.clear();
+        sqlPreview_->clear();
+        updateActionStates();
+    });
+
+    connect(generateSqlButton_, &QToolButton::clicked, this, &SchemaComparePane::generateSyncSql);
+    connect(copySqlButton_, &QToolButton::clicked, this, &SchemaComparePane::copySql);
+    connect(exportSqlButton_, &QToolButton::clicked, this, &SchemaComparePane::exportSql);
+    connect(applySyncButton_, &QPushButton::clicked, this, &SchemaComparePane::executeSyncSql);
+    connect(togglePreviewButton_, &QToolButton::clicked, this, &SchemaComparePane::togglePreviewCollapsed);
+
+    updateFilterControls();
+    updateActionStates();
+}
+
+SchemaComparePane::~SchemaComparePane() {
+    if (activeCancel_)
+        activeCancel_->store(true);
+    if (activeThread_) {
+        activeThread_->disconnect(this);
+        activeThread_->wait();
+    }
+}
+
+void SchemaComparePane::setBusy(bool busy) {
+    externalBusy_ = busy;
+    updateActionStates();
+}
+
+void SchemaComparePane::refreshConnections() {
+    populateConnections();
+    updateActionStates();
+}
+
+void SchemaComparePane::setSourceSelection(const QString &profileId, const QString &schema) {
+    const int idx = sourceConnSelect_->findData(profileId);
+    if (idx >= 0)
+        sourceConnSelect_->setCurrentIndex(idx);
+    if (!schema.isEmpty())
+        sourceSchemaInput_->setText(schema);
+    updateActionStates();
+}
+
+void SchemaComparePane::setTargetSelection(const QString &profileId, const QString &schema) {
+    const int idx = targetConnSelect_->findData(profileId);
+    if (idx >= 0)
+        targetConnSelect_->setCurrentIndex(idx);
+    if (!schema.isEmpty())
+        targetSchemaInput_->setText(schema);
+    updateActionStates();
+}
+
+void SchemaComparePane::populateConnections() {
+    const QString prevSrc = currentProfileId(Side::Source);
+    const QString prevDst = currentProfileId(Side::Target);
+
+    QSignalBlocker srcBlock(sourceConnSelect_);
+    QSignalBlocker dstBlock(targetConnSelect_);
+    sourceConnSelect_->clear();
+    targetConnSelect_->clear();
+
+    if (profiles_) {
+        for (const auto &profile : *profiles_) {
+            if (quesail::isCommandDatabase(profile.driver) || quesail::isNonDatabaseConnection(profile.driver))
+                continue;
+            const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
+            const QString label = profile.name.isEmpty() ? profile.database : profile.name;
+            sourceConnSelect_->addItem(icon, label, profile.id);
+            targetConnSelect_->addItem(icon, label, profile.id);
+        }
+    }
+
+    if (!prevSrc.isEmpty()) {
+        const int idx = sourceConnSelect_->findData(prevSrc);
+        if (idx >= 0)
+            sourceConnSelect_->setCurrentIndex(idx);
+    }
+    if (!prevDst.isEmpty()) {
+        const int idx = targetConnSelect_->findData(prevDst);
+        if (idx >= 0)
+            targetConnSelect_->setCurrentIndex(idx);
+    } else if (targetConnSelect_->count() > 1 && sourceConnSelect_->currentIndex() == 0) {
+        targetConnSelect_->setCurrentIndex(1);
+    }
+
+    onConnectionChanged(Side::Source);
+    onConnectionChanged(Side::Target);
+}
+
+void SchemaComparePane::onConnectionChanged(Side side) {
+    const auto profileOpt = findProfile(currentProfileId(side));
+    auto *input = (side == Side::Source) ? sourceSchemaInput_ : targetSchemaInput_;
+    QString &lastAuto = (side == Side::Source) ? lastAutoSourceSchema_ : lastAutoTargetSchema_;
+
+    if (!profileOpt) {
+        if (input->text() == lastAuto)
+            input->clear();
+        lastAuto.clear();
+        updateActionStates();
+        return;
+    }
+
+    const QString suggested = defaultSchemaForProfile(*profileOpt);
+    if (input->text().trimmed().isEmpty() || input->text() == lastAuto) {
+        input->setText(suggested);
+    }
+    lastAuto = suggested;
+    updateActionStates();
+}
+
+void SchemaComparePane::swapSides() {
+    if (busy_ || externalBusy_)
+        return;
+    const QString srcId = currentProfileId(Side::Source);
+    const QString dstId = currentProfileId(Side::Target);
+    const QString srcSchema = sourceSchemaInput_->text();
+    const QString dstSchema = targetSchemaInput_->text();
+
+    {
+        QSignalBlocker b1(sourceConnSelect_);
+        QSignalBlocker b2(targetConnSelect_);
+        const int sIdx = sourceConnSelect_->findData(dstId);
+        const int tIdx = targetConnSelect_->findData(srcId);
+        if (sIdx >= 0)
+            sourceConnSelect_->setCurrentIndex(sIdx);
+        if (tIdx >= 0)
+            targetConnSelect_->setCurrentIndex(tIdx);
+    }
+    sourceSchemaInput_->setText(dstSchema);
+    targetSchemaInput_->setText(srcSchema);
+    std::swap(lastAutoSourceSchema_, lastAutoTargetSchema_);
+    updateActionStates();
+}
+
+std::optional<quesail::ConnectionProfile> SchemaComparePane::findProfile(const QString &profileId) const {
+    if (!profiles_ || profileId.isEmpty())
+        return std::nullopt;
+    for (const auto &p : *profiles_) {
+        if (p.id == profileId)
+            return p;
+    }
+    return std::nullopt;
+}
+
+std::optional<quesail::ConnectionProfile> SchemaComparePane::authenticateProfile(const QString &profileId) {
+    if (authenticate_) {
+        if (auto auth = authenticate_(profileId))
+            return auth;
+        return std::nullopt;
+    }
+    return findProfile(profileId);
+}
+
+QString SchemaComparePane::currentProfileId(Side side) const {
+    auto *combo = (side == Side::Source) ? sourceConnSelect_ : targetConnSelect_;
+    return combo->currentData().toString();
+}
+
+QString SchemaComparePane::defaultSchemaForProfile(const quesail::ConnectionProfile &profile) const {
+    if (profile.driver == quesail::DatabaseKind::SQLite)
+        return QStringLiteral("main");
+    if (quesail::isMySqlFamily(profile.driver))
+        return profile.database;
+    return {};
+}
+
+quesail::SchemaCompareOptions SchemaComparePane::currentOptions() const {
+    quesail::SchemaCompareOptions opts;
+    opts.ignoreComments = ignoreCommentsCheck_->isChecked();
+    opts.ignoreTableOptions = ignoreTableOptionsCheck_->isChecked();
+    opts.caseInsensitiveNames = caseInsensitiveCheck_->isChecked();
+    opts.detectRenames = detectRenamesCheck_->isChecked();
+    return opts;
+}
+
+void SchemaComparePane::startCompare() {
+    if (busy_ || externalBusy_)
+        return;
+
+    const QString srcId = currentProfileId(Side::Source);
+    const QString dstId = currentProfileId(Side::Target);
+    if (srcId.isEmpty() || dstId.isEmpty()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("开始比对"),
+                                            QStringLiteral("请先选择源端与目标端连接。"));
+        return;
+    }
+
+    const auto srcProfile = authenticateProfile(srcId);
+    if (!srcProfile) {
+        statusLabel_->setText(QStringLiteral("已取消源端连接认证"));
+        return;
+    }
+    const auto dstProfile = authenticateProfile(dstId);
+    if (!dstProfile) {
+        statusLabel_->setText(QStringLiteral("已取消目标端连接认证"));
+        return;
+    }
+
+    const QString srcSchema = sourceSchemaInput_->text().trimmed();
+    const QString dstSchema = targetSchemaInput_->text().trimmed();
+    const auto options = currentOptions();
+
+    busy_ = true;
+    activeCancel_ = quesail::cancellation();
+    const auto cancel = activeCancel_;
+    generatedStatements_.clear();
+    sqlPreview_->clear();
+    propertyModel_->setProperties({});
+    statusLabel_->setText(QStringLiteral("正在读取并比对数据库结构"));
+    updateActionStates();
+
+    struct CompareOutcome {
+        quesail::SchemaCompareResult result;
+        QString error;
+    };
+    auto outcome = std::make_shared<CompareOutcome>();
+
+    auto *thread = QThread::create([src = *srcProfile, srcSchema, dst = *dstProfile, dstSchema, options, cancel, outcome] {
+        try {
+            outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel);
+        } catch (const std::exception &e) {
+            outcome->error = QString::fromUtf8(e.what());
+        }
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, outcome, srcProfile = *srcProfile, dstProfile = *dstProfile, srcSchema, dstSchema] {
+        busy_ = false;
+        activeCancel_.reset();
+        activeThread_.clear();
+
+        if (!outcome->error.isEmpty()) {
+            statusLabel_->setText(QStringLiteral("比对失败：%1").arg(outcome->error));
+            updateActionStates();
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("结构比对失败"), outcome->error);
+            return;
+        }
+        if (outcome->result.cancelled) {
+            statusLabel_->setText(QStringLiteral("结构比对已停止"));
+            updateActionStates();
+            return;
+        }
+
+        compareResult_ = std::move(outcome->result);
+        lastSourceProfile_ = srcProfile;
+        lastTargetProfile_ = dstProfile;
+        lastSourceSchema_ = srcSchema;
+        lastTargetSchema_ = dstSchema;
+
+        objectModel_->setResult(&compareResult_);
+        updateFilterControls();
+        if (objectModel_->rowCount() > 0)
+            objectTable_->selectRow(0);
+        else
+            propertyModel_->setProperties({});
+
+        QString summary = QStringLiteral("比对完成：共 %1 个对象（新增 %2，删除 %3，有差异 %4，一致 %5）")
+                              .arg(compareResult_.diffs.size())
+                              .arg(compareResult_.onlyInSourceCount)
+                              .arg(compareResult_.onlyInTargetCount)
+                              .arg(compareResult_.modifiedCount)
+                              .arg(compareResult_.identicalCount);
+        if (!compareResult_.warnings.isEmpty())
+            summary += QStringLiteral(" · 提示：%1").arg(compareResult_.warnings.first());
+        statusLabel_->setText(summary);
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void SchemaComparePane::stopOperation() {
+    if (activeCancel_) {
+        activeCancel_->store(true);
+        statusLabel_->setText(QStringLiteral("正在停止当前操作"));
+    }
+}
+
+void SchemaComparePane::applyFilter(DiffFilter filter) {
+    currentFilter_ = filter;
+    objectModel_->setFilter(filter);
+    if (objectModel_->rowCount() > 0)
+        objectTable_->selectRow(0);
+    else
+        propertyModel_->setProperties({});
+    updateActionStates();
+}
+
+void SchemaComparePane::onObjectSelectionChanged() {
+    const QModelIndex current = objectTable_->currentIndex();
+    if (!current.isValid()) {
+        propertyModel_->setProperties({});
+        return;
+    }
+    const auto *diff = objectModel_->diffAtVisibleRow(current.row());
+    propertyModel_->setProperties(diff ? diff->properties : QVector<quesail::SchemaPropertyDiff>{});
+}
+
+void SchemaComparePane::selectVisibleDiffs(bool checked) {
+    objectModel_->setVisibleChecked(checked);
+    generatedStatements_.clear();
+    sqlPreview_->clear();
+    updateActionStates();
+}
+
+void SchemaComparePane::generateSyncSql() {
+    if (!lastTargetProfile_ || !lastSourceProfile_)
+        return;
+
+    const QStringList selected = objectModel_->selectedObjectNames();
+    if (selected.isEmpty()) {
+        quesail::ui::MessageDialog::information(this, QStringLiteral("生成同步 SQL"),
+                                                QStringLiteral("请先勾选至少一个需要同步的差异对象。"));
+        return;
+    }
+
+    const bool reverse = reverseDirectionCheck_->isChecked();
+    const auto &destProfile = reverse ? *lastSourceProfile_ : *lastTargetProfile_;
+
+    try {
+        generatedStatements_ = quesail::generateSchemaSyncSql(destProfile, compareResult_, selected, reverse);
+    } catch (const std::exception &e) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("生成同步 SQL 失败"),
+                                            QString::fromUtf8(e.what()));
+        return;
+    }
+
+    if (generatedStatements_.isEmpty()) {
+        sqlPreview_->clear();
+        statusLabel_->setText(QStringLiteral("所选对象没有需要生成的同步 DDL 语句"));
+        updateActionStates();
+        return;
+    }
+
+    QString preview;
+    const int limit = qMin(generatedStatements_.size(), kMaxPreviewStatements);
+    for (int i = 0; i < limit; ++i)
+        preview += generatedStatements_[i] + QStringLiteral(";\n\n");
+    if (generatedStatements_.size() > kMaxPreviewStatements) {
+        preview += QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句。\n")
+                       .arg(kMaxPreviewStatements)
+                       .arg(generatedStatements_.size());
+    }
+    sqlPreview_->setPlainText(preview);
+    if (previewCollapsed_)
+        togglePreviewCollapsed();
+    statusLabel_->setText(QStringLiteral("已生成 %1 条同步 SQL 语句").arg(generatedStatements_.size()));
+    updateActionStates();
+}
+
+void SchemaComparePane::copySql() {
+    if (generatedStatements_.isEmpty())
+        return;
+    QString fullSql;
+    for (const QString &stmt : generatedStatements_)
+        fullSql += stmt + QStringLiteral(";\n\n");
+    QApplication::clipboard()->setText(fullSql);
+    statusLabel_->setText(QStringLiteral("已复制 %1 条同步 SQL 到剪贴板").arg(generatedStatements_.size()));
+}
+
+void SchemaComparePane::exportSql() {
+    if (generatedStatements_.isEmpty() || !lastTargetProfile_ || !lastSourceProfile_)
+        return;
+
+    const bool reverse = reverseDirectionCheck_->isChecked();
+    const auto &destProfile = reverse ? *lastSourceProfile_ : *lastTargetProfile_;
+    const QString &destSchema = reverse ? lastSourceSchema_ : lastTargetSchema_;
+    const auto context = quesail::ui::exportContext(destProfile, destProfile.database, destSchema);
+
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出同步 SQL"), context,
+        QStringLiteral("结构同步"), QStringLiteral("SQL 脚本 (*.sql);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
+                                            QStringLiteral("无法写入文件：%1").arg(file.errorString()));
+        return;
+    }
+
+    for (const QString &stmt : generatedStatements_) {
+        const QByteArray bytes = (stmt + QStringLiteral(";\n\n")).toUtf8();
+        if (file.write(bytes) != bytes.size()) {
+            file.cancelWriting();
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
+                                                QStringLiteral("写入文件失败：%1").arg(file.errorString()));
+            return;
+        }
+    }
+    if (!file.commit()) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
+                                            QStringLiteral("保存文件失败：%1").arg(file.errorString()));
+        return;
+    }
+
+    statusLabel_->setText(QStringLiteral("已导出同步 SQL 到：%1").arg(QFileInfo(path).fileName()));
+}
+
+void SchemaComparePane::executeSyncSql() {
+    if (busy_ || externalBusy_ || !lastTargetProfile_ || !lastSourceProfile_)
+        return;
+
+    if (generatedStatements_.isEmpty())
+        generateSyncSql();
+    if (generatedStatements_.isEmpty())
+        return;
+
+    const bool reverse = reverseDirectionCheck_->isChecked();
+    const QString destId = reverse ? lastSourceProfile_->id : lastTargetProfile_->id;
+    const QString destSchema = reverse ? lastSourceSchema_ : lastTargetSchema_;
+
+    const auto destProfile = authenticateProfile(destId);
+    if (!destProfile) {
+        statusLabel_->setText(QStringLiteral("已取消目标连接认证"));
+        return;
+    }
+    if (destProfile->readOnly) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("执行同步"),
+                                            QStringLiteral("目标连接为只读模式，无法执行结构同步。"));
+        return;
+    }
+
+    bool hasDrops = false;
+    for (const QString &stmt : generatedStatements_) {
+        const QString trimmed = stmt.trimmed();
+        if (trimmed.startsWith(QStringLiteral("DROP "), Qt::CaseInsensitive)) {
+            hasDrops = true;
+            break;
+        }
+    }
+
+    const QString destName = (destProfile->name.isEmpty() ? destProfile->database : destProfile->name) +
+                             (destSchema.isEmpty() ? QString() : QStringLiteral(" · %1").arg(destSchema));
+    QString confirmText = QStringLiteral("即将在目标库「%1」上执行 %2 条 DDL 同步语句。")
+                              .arg(destName)
+                              .arg(generatedStatements_.size());
+    if (hasDrops)
+        confirmText += QStringLiteral("\n注意：脚本包含 DROP 语句，可能导致表或视图及其数据被永久删除。");
+    confirmText += QStringLiteral("\n\n确认继续执行同步吗？");
+
+    const auto answer = quesail::ui::MessageDialog::question(
+        this, QStringLiteral("确认执行同步"), confirmText,
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+        return;
+
+    busy_ = true;
+    activeCancel_ = quesail::cancellation();
+    const auto cancel = activeCancel_;
+    const QStringList statements = generatedStatements_;
+    statusLabel_->setText(QStringLiteral("正在执行结构同步"));
+    updateActionStates();
+
+    auto out = std::make_shared<quesail::SchemaSyncApplyResult>();
+    auto *thread = QThread::create([profile = *destProfile, statements, cancel, out] {
+        *out = quesail::applySchemaSyncSql(profile, statements, cancel);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, out] {
+        busy_ = false;
+        activeCancel_.reset();
+        activeThread_.clear();
+        updateActionStates();
+
+        if (out->cancelled) {
+            statusLabel_->setText(QStringLiteral("同步已取消（已执行 %1 条%2）")
+                                      .arg(out->appliedStatements)
+                                      .arg(out->rolledBack ? QStringLiteral("，事务已回滚") : QString()));
+            return;
+        }
+        if (!out->error.isEmpty()) {
+            statusLabel_->setText(QStringLiteral("同步失败（已执行 %1 条）").arg(out->appliedStatements));
+            quesail::ui::MessageDialog::warning(
+                this, QStringLiteral("执行同步失败"),
+                QStringLiteral("%1\n已执行语句：%2 条；事务状态：%3")
+                    .arg(out->error)
+                    .arg(out->appliedStatements)
+                    .arg(out->rolledBack ? QStringLiteral("已回滚") : QStringLiteral("未回滚")));
+            return;
+        }
+
+        statusLabel_->setText(QStringLiteral("同步完成：已成功执行 %1 条 DDL 语句").arg(out->appliedStatements));
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("同步完成"),
+            QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”刷新结构差异。").arg(out->appliedStatements));
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void SchemaComparePane::togglePreviewCollapsed() {
+    previewCollapsed_ = !previewCollapsed_;
+    sqlPreview_->setVisible(!previewCollapsed_);
+    togglePreviewButton_->setText(previewCollapsed_ ? QStringLiteral("展开预览") : QStringLiteral("收起预览"));
+    if (previewCollapsed_) {
+        previewCard_->setMaximumHeight(previewCard_->sizeHint().height());
+    } else {
+        previewCard_->setMaximumHeight(QWIDGETSIZE_MAX);
+        mainSplitter_->setSizes({420, 220});
+    }
+}
+
+void SchemaComparePane::updateFilterControls() {
+    const int total = compareResult_.diffs.size();
+    filterAllButton_->setText(QStringLiteral("全部 (%1)").arg(total));
+    filterOnlySourceButton_->setText(QStringLiteral("仅源端 (%1)").arg(compareResult_.onlyInSourceCount));
+    filterOnlyTargetButton_->setText(QStringLiteral("仅目标 (%1)").arg(compareResult_.onlyInTargetCount));
+    filterModifiedButton_->setText(QStringLiteral("有差异 (%1)").arg(compareResult_.modifiedCount));
+    filterIdenticalButton_->setText(QStringLiteral("一致 (%1)").arg(compareResult_.identicalCount));
+
+    onlySourceBadge_->setText(QStringLiteral("新增 %1").arg(compareResult_.onlyInSourceCount));
+    onlyTargetBadge_->setText(QStringLiteral("删除 %1").arg(compareResult_.onlyInTargetCount));
+    modifiedBadge_->setText(QStringLiteral("修改 %1").arg(compareResult_.modifiedCount));
+    identicalBadge_->setText(QStringLiteral("一致 %1").arg(compareResult_.identicalCount));
+}
+
+void SchemaComparePane::updateActionStates() {
+    const bool locked = busy_ || externalBusy_;
+    const bool hasEndpoints = !currentProfileId(Side::Source).isEmpty() && !currentProfileId(Side::Target).isEmpty();
+    const bool hasChecked = objectModel_->checkedCount() > 0;
+    const bool hasSql = !generatedStatements_.isEmpty();
+    const bool hasVisibleDiffs = objectModel_->rowCount() > 0 && currentFilter_ != DiffFilter::Identical;
+
+    sourceConnSelect_->setEnabled(!locked);
+    sourceSchemaInput_->setEnabled(!locked);
+    swapButton_->setEnabled(!locked && hasEndpoints);
+    targetConnSelect_->setEnabled(!locked);
+    targetSchemaInput_->setEnabled(!locked);
+    ignoreCommentsCheck_->setEnabled(!locked);
+    ignoreTableOptionsCheck_->setEnabled(!locked);
+    caseInsensitiveCheck_->setEnabled(!locked);
+    detectRenamesCheck_->setEnabled(!locked);
+
+    compareButton_->setEnabled(!locked && hasEndpoints);
+    stopButton_->setEnabled(busy_);
+
+    selectAllButton_->setEnabled(!locked && hasVisibleDiffs);
+    deselectAllButton_->setEnabled(!locked && hasVisibleDiffs);
+    reverseDirectionCheck_->setEnabled(!locked);
+    generateSqlButton_->setEnabled(!locked && hasChecked);
+    copySqlButton_->setEnabled(!locked && hasSql);
+    exportSqlButton_->setEnabled(!locked && hasSql);
+    applySyncButton_->setEnabled(!locked && (hasSql || hasChecked));
+}

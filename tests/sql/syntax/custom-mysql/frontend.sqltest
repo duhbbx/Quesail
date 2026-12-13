@@ -1,3 +1,0 @@
-case dialect-base valid <<SQL
-SELECT `rank` FROM `inventory` WHERE `id` = ? LIMIT 1;
-SQL

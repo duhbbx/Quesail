@@ -1,241 +1,457 @@
-#include "main_window.hpp"
+#include "sqlserver_indexed_view_dialog.hpp"
 #include "database_action_form.hpp"
-#include "navigation_pane.hpp"
+#include "quesail/query_service.hpp"
 
-#include <QDialogButtonBox>
+#include <QJsonArray>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSplitter>
 #include <QStandardItemModel>
 #include <QUuid>
 
-namespace {
 namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
 
-class IndexedViewDialog final : public ui::Dialog {
-public:
-    using ui::Dialog::Dialog;
-    void reject() override { if (!saving) ui::Dialog::reject(); }
-    bool saving = false;
-};
-}
+SqlServerIndexedViewPane::SqlServerIndexedViewPane(quesail::ConnectionProfile profile,
+                                                   quesail::CatalogNode scope,
+                                                   bool existing,
+                                                   quesail::QueryService &service,
+                                                   ObjectProfileProvider authenticate,
+                                                   QWidget *parent)
+    : ObjectDesignPane(parent),
+      profile_(std::move(profile)),
+      scope_(std::move(scope)),
+      node_(scope_),
+      existing_(existing),
+      service_(service),
+      authenticate_(std::move(authenticate)),
+      readId_(QUuid::createUuid().toString(QUuid::Id128)),
+      writeId_(QUuid::createUuid().toString(QUuid::Id128)) {
+    kind = quesail::WorkspaceTabKind::Definition;
+    profileId = profile_.id;
+    database = scope_.database;
+    node_.kind = "view";
+    setObjectName("sqlServerIndexedViewPane");
 
-void MainWindow::sqlServerIndexedViewDialog(const QString& id, const quesail::CatalogNode& scope, bool existing) {
-    using quesail::CatalogNode;
-    if (service_.busy() || workspaceCloseFlow_) return;
-    const auto profile = databaseToolProfile(id, scope);
-    if (!profile || profile->readOnly || profile->http.enabled ||
-        !quesail::supportsSqlServerIndexedViewTarget(profile->driver, scope)) return;
+    const QString title = existing_ ? "建立唯一聚集索引" : "新建索引视图";
+    const auto context = profile_.name + " / " + scope_.schema +
+                         (existing_ ? " / " + scope_.object : QString{});
+    auto *layout = appearance::layout(*this, title, context, "database");
 
-    IndexedViewDialog dialog(this);
-    dialog.setObjectName("sqlServerIndexedViewDialog");
-    dialog.setProperty("databaseAction", true);
-    const QString title = existing ? "建立唯一聚集索引" : "新建索引视图";
-    dialog.setWindowTitle(title);
-    dialog.resize(755, existing ? 570 : 755);
-    const auto context = profile->name + " / " + scope.schema + (existing ? " / " + scope.object : QString{});
-    auto* layout = appearance::layout(dialog, title, context, "database");
-    auto* form = ui::connectionForm::section(layout, "视图与索引", "sliders-horizontal");
-    ui::TextInput* name = nullptr;
-    SqlEditor* select = nullptr;
-    if (!existing) {
-        name = new ui::TextInput;
-        name->setObjectName("sqlServerIndexedViewName");
-        name->setProperty("databaseActionInput", true);
-        form->addRow("视图名称", name);
-        select = new SqlEditor;
-        select->setDatabaseContext(*profile, profile->database, scope.schema);
-        select->setObjectName("sqlServerIndexedViewSelect");
-        select->setPlaceholderText("SELECT ... FROM schema.table");
-        select->setMinimumHeight(108);
-        select->setMaximumHeight(165);
-        form->addRow("SELECT 查询", select);
+    auto *split = new QSplitter;
+    split->setChildrenCollapsible(false);
+
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->viewport()->setAutoFillBackground(false);
+    auto *left = new QWidget;
+    auto *leftLayout = new QVBoxLayout(left);
+    leftLayout->setContentsMargins(0, 0, 8, 0);
+    leftLayout->setSpacing(10);
+
+    auto *form = ui::connectionForm::section(leftLayout, "视图与索引", "sliders-horizontal");
+    if (!existing_) {
+        name_ = new ui::TextInput;
+        name_->setObjectName("sqlServerIndexedViewName");
+        name_->setProperty("databaseActionInput", true);
+        form->addRow("视图名称", name_);
+
+        auto *selectFrame = new QFrame;
+        selectFrame->setObjectName("databaseActionEditorFrame");
+        auto *selectLayout = new QVBoxLayout(selectFrame);
+        selectLayout->setContentsMargins(1, 1, 1, 1);
+        select_ = new SqlEditor(selectFrame);
+        select_->setDatabaseContext(profile_, profile_.database, scope_.schema);
+        select_->setObjectName("sqlServerIndexedViewSelect");
+        select_->setPlaceholderText("SELECT ... FROM schema.table");
+        select_->setMinimumHeight(120);
+        select_->setMaximumHeight(200);
+        selectLayout->addWidget(select_);
+        form->addRow("SELECT 查询", selectFrame);
     }
-    auto* index = new ui::TextInput;
-    index->setObjectName("sqlServerIndexedViewIndex");
-    index->setProperty("databaseActionInput", true);
-    if (existing) index->setText(("IX_" + scope.object).left(128));
-    form->addRow("索引名称", index);
 
-    auto* controls = new QWidget;
-    auto* keyRow = new QHBoxLayout(controls);
+    index_ = new ui::TextInput;
+    index_->setObjectName("sqlServerIndexedViewIndex");
+    index_->setProperty("databaseActionInput", true);
+    if (existing_) {
+        initialIndexName_ = ("IX_" + scope_.object).left(128);
+        index_->setText(initialIndexName_);
+    }
+    form->addRow("索引名称", index_);
+
+    auto *controls = new QWidget;
+    auto *keyRow = new QHBoxLayout(controls);
     keyRow->setContentsMargins(0, 0, 0, 0);
-    auto* columns = new ui::Select;
-    columns->setObjectName("sqlServerIndexedViewColumn");
-    auto* analyze = new ui::Button("读取字段", "sqlServerIndexedViewAnalyze", ui::QuickActionIcon::Refresh);
-    auto* add = new ui::Button("添加", "sqlServerIndexedViewAddKey", ui::QuickActionIcon::Add);
-    keyRow->addWidget(columns, 1);
-    keyRow->addWidget(analyze);
-    keyRow->addWidget(add);
+    columns_ = new ui::Select;
+    columns_->setObjectName("sqlServerIndexedViewColumn");
+    analyze_ = new ui::Button("读取字段", "sqlServerIndexedViewAnalyze", ui::QuickActionIcon::Refresh);
+    add_ = new ui::Button("添加", "sqlServerIndexedViewAddKey", ui::QuickActionIcon::Add);
+    keyRow->addWidget(columns_, 1);
+    keyRow->addWidget(analyze_);
+    keyRow->addWidget(add_);
     form->addRow("可用字段", controls);
 
-    auto* keyPanel = new QWidget;
-    auto* keyLayout = new QHBoxLayout(keyPanel);
+    auto *keyPanel = new QWidget;
+    auto *keyLayout = new QHBoxLayout(keyPanel);
     keyLayout->setContentsMargins(0, 0, 0, 0);
-    auto* list = new ui::ObjectList;
-    list->setObjectName("sqlServerIndexedViewKeys");
-    list->setMinimumHeight(74);
-    list->setMaximumHeight(105);
-    list->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    auto* model = new QStandardItemModel(list);
-    list->setModel(model);
-    auto* actions = new QVBoxLayout;
-    auto* up = new ui::Button("上移", "sqlServerIndexedViewMoveUp", ui::QuickActionIcon::Up);
-    auto* down = new ui::Button("下移", "sqlServerIndexedViewMoveDown", ui::QuickActionIcon::Down);
-    auto* remove = new ui::Button("移除", "sqlServerIndexedViewRemoveKey", ui::QuickActionIcon::Remove);
-    for (auto* action : {up, down, remove}) actions->addWidget(action);
+    list_ = new ui::ObjectList;
+    list_->setObjectName("sqlServerIndexedViewKeys");
+    list_->setMinimumHeight(90);
+    list_->setMaximumHeight(150);
+    list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    model_ = new QStandardItemModel(list_);
+    list_->setModel(model_);
+    auto *actions = new QVBoxLayout;
+    up_ = new ui::Button("上移", "sqlServerIndexedViewMoveUp", ui::QuickActionIcon::Up);
+    down_ = new ui::Button("下移", "sqlServerIndexedViewMoveDown", ui::QuickActionIcon::Down);
+    remove_ = new ui::Button("移除", "sqlServerIndexedViewRemoveKey", ui::QuickActionIcon::Remove);
+    for (auto *action : {up_, down_, remove_})
+        actions->addWidget(action);
     actions->addStretch();
-    keyLayout->addWidget(list, 1);
+    keyLayout->addWidget(list_, 1);
     keyLayout->addLayout(actions);
     form->addRow("索引键顺序", keyPanel);
-    auto* hint = appearance::message("使用当前数据库中带 Schema 的表名。SQL Server 会在写入源表时同步维护索引。");
-    layout->addWidget(hint);
-    auto* preview = appearance::sqlPreview(layout, profile->driver, "sqlServerIndexedViewPreview");
-    preview->setFormattingEnabled(false);
-    auto* feedback = appearance::message({});
-    feedback->setObjectName("sqlServerIndexedViewStatus");
-    layout->addWidget(feedback);
-    auto* buttons = new QDialogButtonBox(&dialog);
-    auto* cancel = buttons->addButton("取消", QDialogButtonBox::RejectRole);
-    auto* accept = buttons->addButton(title, QDialogButtonBox::AcceptRole);
-    accept->setObjectName("executeNamespaceCreate");
-    accept->setAutoDefault(false);
-    layout->addWidget(buttons);
 
-    CatalogNode node = scope;
-    node.kind = "view";
-    quesail::SqlServerIndexedViewState inspection;
-    quesail::SqlServerIndexedViewDraft draft;
-    QStringList keys;
-    QString inspectedSelect;
-    bool reading = false;
-    const auto readId = QUuid::createUuid().toString(QUuid::Id128);
-    const auto writeId = QUuid::createUuid().toString(QUuid::Id128);
-    const auto feedbackText = [&](const QString& text, bool error = false) {
-        feedback->setStyleSheet(error ? "QLabel { color: #a22b2b; }" : QString{});
-        feedback->setText(text);
-        feedback->setVisible(!text.isEmpty());
-    };
-    const auto refresh = [&] {
-        const bool busy = reading || dialog.saving;
-        const bool ready = !busy && !inspection.columns.isEmpty() &&
-            (existing ? inspection.schemaBound && inspection.indexes.isEmpty() : select->toPlainText() == inspectedSelect);
-        if (name) name->setEnabled(!busy);
-        if (select) select->setEnabled(!busy);
-        index->setEnabled(!busy);
-        analyze->setEnabled(!busy && (existing || !select->toPlainText().trimmed().isEmpty()));
-        columns->setEnabled(ready);
-        const int row = list->currentIndex().row();
-        up->setEnabled(ready && row > 0);
-        down->setEnabled(ready && row >= 0 && row + 1 < keys.size());
-        remove->setEnabled(ready && row >= 0);
-        add->setEnabled(ready && columns->currentIndex() >= 0 && !keys.contains(columns->currentText()) && keys.size() < 16);
-        cancel->setEnabled(!dialog.saving);
-        accept->setEnabled(false);
-        if (!ready) {
-            if (!busy) preview->setSourceSql({});
-            return;
-        }
-        if (name) node.name = node.object = name->text().trimmed();
-        draft = {select ? select->toPlainText() : QString{}, index->text().trimmed(), keys, inspection.identity};
-        try {
-            auto statements = quesail::sqlServerIndexedViewStatements(*profile, node, draft);
-            const auto indexSql = statements.takeLast();
-            QString sql = statements.takeFirst() + ";\n" + statements.takeFirst() + ";\nGO\n";
-            if (!statements.isEmpty()) sql += statements.first() + "\nGO\n";
-            preview->setSourceSql(sql + indexSql);
-            accept->setEnabled(true);
-        } catch (const std::exception& error) {
-            preview->setSourceSql({});
-            preview->setPlaceholderText(QString::fromUtf8(error.what()));
-        }
-    };
-    const auto renderKeys = [&](int selected) {
-        model->clear();
-        for (const auto& key : keys) model->appendRow(new QStandardItem(key));
-        list->setCurrentIndex(model->index(selected, 0));
-        refresh();
-    };
-    const auto read = [&] {
-        const auto query = select ? select->toPlainText() : QString{};
-        if (!service_.inspectIndexedView(*profile, scope, query, readId)) {
-            feedbackText("存在正在执行的操作，请稍后读取。", true);
-            return;
-        }
-        inspectedSelect = query;
-        reading = true;
-        refresh();
-        feedbackText("正在读取视图查询字段…");
-    };
-    connect(analyze, &QToolButton::clicked, &dialog, read);
-    if (select) connect(select, &QPlainTextEdit::textChanged, &dialog, [&] {
-        inspection = {};
-        keys.clear();
-        columns->clear();
-        renderKeys(-1);
-        feedbackText({});
-    });
-    if (name) connect(name, &QLineEdit::textChanged, &dialog, refresh);
-    connect(index, &QLineEdit::textChanged, &dialog, refresh);
-    connect(columns, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refresh);
-    connect(list->selectionModel(), &QItemSelectionModel::selectionChanged, &dialog, refresh);
-    connect(add, &QToolButton::clicked, &dialog, [&] {
-        keys << columns->currentText();
-        renderKeys(int(keys.size()) - 1);
-    });
-    connect(remove, &QToolButton::clicked, &dialog, [&] {
-        const int row = list->currentIndex().row();
-        if (row < 0 || row >= keys.size()) return;
-        keys.removeAt(row);
-        renderKeys(qMin(row, int(keys.size()) - 1));
-    });
-    const auto move = [&](int direction) {
-        const int row = list->currentIndex().row(), next = row + direction;
-        if (row < 0 || row >= keys.size() || next < 0 || next >= keys.size()) return;
-        keys.move(row, next);
-        renderKeys(next);
-    };
-    connect(up, &QToolButton::clicked, &dialog, [&] { move(-1); });
-    connect(down, &QToolButton::clicked, &dialog, [&] { move(1); });
-    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(&service_, &quesail::QueryService::indexedViewInspectionCompleted, &dialog,
-        [&](const QString& responseId, quesail::SqlServerIndexedViewState result) {
-            if (responseId != readId) return;
-            reading = false;
-            inspection = std::move(result);
-            for (auto it = keys.begin(); it != keys.end();) {
-                if (inspection.columns.contains(*it)) ++it;
-                else it = keys.erase(it);
-            }
-            columns->clear();
-            columns->addItems(inspection.columns);
-            if (!inspection.error.isEmpty()) feedbackText(inspection.error, true);
-            else if (existing && (!inspection.schemaBound || !inspection.indexes.isEmpty()))
-                feedbackText("请使用尚未建立索引的 SCHEMABINDING 视图。", true);
-            else feedbackText({});
-            renderKeys(0);
+    auto *hint = appearance::message("使用当前数据库中带 Schema 的表名。SQL Server 会在写入源表时同步维护索引。");
+    leftLayout->addWidget(hint);
+    leftLayout->addStretch();
+    scroll->setWidget(left);
+    split->addWidget(scroll);
+
+    auto *right = new QWidget;
+    auto *rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    preview_ = appearance::sqlPreview(rightLayout, profile_.driver, "sqlServerIndexedViewPreview");
+    preview_->setFormattingEnabled(false);
+    preview_->setMinimumWidth(300);
+    split->addWidget(right);
+    split->setSizes({460, 440});
+    layout->addWidget(split, 1);
+
+    feedback_ = appearance::message({});
+    feedback_->setObjectName("sqlServerIndexedViewStatus");
+    layout->addWidget(feedback_);
+
+    auto *footer = appearance::footerBar(layout);
+    close_ = new ui::PushButton("关闭");
+    close_->setObjectName("sqlServerIndexedViewClose");
+    accept_ = new ui::PushButton(title);
+    accept_->setObjectName("executeNamespaceCreate");
+    close_->setAutoDefault(false);
+    accept_->setAutoDefault(false);
+    footer->addStretch();
+    footer->addWidget(close_);
+    footer->addWidget(accept_);
+
+    connect(analyze_, &QToolButton::clicked, this, [this] { requestInspect(); });
+    if (select_) {
+        connect(select_, &QPlainTextEdit::textChanged, this, [this] {
+            inspection_ = {};
+            keys_.clear();
+            columns_->clear();
+            renderKeys(-1);
+            feedbackText({});
         });
-    connect(accept, &QPushButton::clicked, &dialog, [&] {
-        if (!accept->isEnabled()) return;
-        if (!service_.createIndexedView(*profile, node, draft, writeId)) {
-            feedbackText("存在正在执行的操作，请稍后保存。", true);
-            return;
-        }
-        dialog.saving = true;
-        refresh();
-        feedbackText("正在建立唯一聚集索引…");
+    }
+    if (name_)
+        connect(name_, &QLineEdit::textChanged, this, [this] { refresh(); });
+    connect(index_, &QLineEdit::textChanged, this, [this] { refresh(); });
+    connect(columns_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refresh(); });
+    connect(list_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { refresh(); });
+    connect(add_, &QToolButton::clicked, this, [this] {
+        keys_ << columns_->currentText();
+        renderKeys(int(keys_.size()) - 1);
     });
-    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
-        [&](const QString& responseId, const quesail::CatalogObjectChangeResult& result) {
-            if (responseId != writeId) return;
-            dialog.saving = false;
+    connect(remove_, &QToolButton::clicked, this, [this] {
+        const int row = list_->currentIndex().row();
+        if (row < 0 || row >= keys_.size())
+            return;
+        keys_.removeAt(row);
+        renderKeys(qMin(row, int(keys_.size()) - 1));
+    });
+    connect(up_, &QToolButton::clicked, this, [this] { moveKey(-1); });
+    connect(down_, &QToolButton::clicked, this, [this] { moveKey(1); });
+    connect(close_, &QPushButton::clicked, this, [this] { cancelOrClose(); });
+    connect(accept_, &QPushButton::clicked, this, [this] { requestExecute(); });
+
+    connect(&service_, &quesail::QueryService::indexedViewInspectionCompleted, this,
+        [this](const QString &responseId, quesail::SqlServerIndexedViewState result) {
+            if (responseId != readId_)
+                return;
+            reading_ = false;
+            inspection_ = std::move(result);
+            for (auto it = keys_.begin(); it != keys_.end();) {
+                if (inspection_.columns.contains(*it))
+                    ++it;
+                else
+                    it = keys_.erase(it);
+            }
+            columns_->clear();
+            columns_->addItems(inspection_.columns);
+            if (!inspection_.error.isEmpty())
+                feedbackText(inspection_.error, true);
+            else if (existing_ && (!inspection_.schemaBound || !inspection_.indexes.isEmpty()))
+                feedbackText("请使用尚未建立索引的 SCHEMABINDING 视图。", true);
+            else
+                feedbackText({});
+            renderKeys(0);
+            emit activityChanged();
+        });
+
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
+        [this](const QString &responseId, const quesail::CatalogObjectChangeResult &result) {
+            if (responseId != writeId_)
+                return;
+            saving_ = false;
             if (result.applied) {
-                dialog.accept();
+                saved_ = true;
+                updateTitle();
+                emit activityChanged();
+                emit applied(node_);
                 return;
             }
             refresh();
-            feedbackText(result.error, true);
+            feedbackText(result.cancelled ? QString("操作已停止。") : result.error, !result.cancelled);
+            emit activityChanged();
         });
+
     refresh();
-    if (existing) read();
-    if (dialog.exec() == QDialog::Accepted)
-        navigation_->refreshFolder(id, node, "views");
+}
+
+bool SqlServerIndexedViewPane::matchesTarget(const QString &id,
+                                             const quesail::CatalogNode &scope) const {
+    return profileId == id && existing_ &&
+           scope_.database == scope.database &&
+           scope_.schema == scope.schema &&
+           scope_.object == scope.object;
+}
+
+void SqlServerIndexedViewPane::focusInput() {
+    if (name_) {
+        name_->setFocus();
+        name_->selectAll();
+    } else if (index_) {
+        index_->setFocus();
+        index_->selectAll();
+    }
+}
+
+WorkspacePane::MetadataEditor SqlServerIndexedViewPane::metadataEditor() const {
+    if (!select_)
+        return {};
+    return {select_, scope_.schema, false, profile_.database};
+}
+
+void SqlServerIndexedViewPane::feedbackText(const QString &text, bool error) {
+    feedback_->setStyleSheet(error ? "QLabel { color: #a22b2b; }" : QString{});
+    feedback_->setText(text);
+    feedback_->setVisible(!text.isEmpty());
+}
+
+void SqlServerIndexedViewPane::refresh() {
+    const bool opBusy = reading_ || saving_;
+    const bool blocked = opBusy || serviceBusy_;
+    const bool ready = !opBusy && !inspection_.columns.isEmpty() &&
+                       (existing_ ? inspection_.schemaBound && inspection_.indexes.isEmpty()
+                                  : select_->toPlainText() == inspectedSelect_);
+    if (name_)
+        name_->setEnabled(!opBusy);
+    if (select_)
+        select_->setEnabled(!opBusy);
+    index_->setEnabled(!opBusy);
+    analyze_->setEnabled(!blocked && (existing_ || !select_->toPlainText().trimmed().isEmpty()));
+    columns_->setEnabled(ready && !opBusy);
+    const int row = list_->currentIndex().row();
+    up_->setEnabled(ready && !opBusy && row > 0);
+    down_->setEnabled(ready && !opBusy && row >= 0 && row + 1 < keys_.size());
+    remove_->setEnabled(ready && !opBusy && row >= 0);
+    add_->setEnabled(ready && !opBusy && columns_->currentIndex() >= 0 &&
+                     !keys_.contains(columns_->currentText()) && keys_.size() < 16);
+    close_->setText(opBusy ? "停止" : "关闭");
+    accept_->setEnabled(false);
+    if (!ready) {
+        if (!opBusy)
+            preview_->setSourceSql({});
+        updateTitle();
+        return;
+    }
+    if (name_)
+        node_.name = node_.object = name_->text().trimmed();
+    draft_ = {select_ ? select_->toPlainText() : QString{}, index_->text().trimmed(), keys_, inspection_.identity};
+    try {
+        auto statements = quesail::sqlServerIndexedViewStatements(profile_, node_, draft_);
+        const auto indexSql = statements.takeLast();
+        QString sql = statements.takeFirst() + ";\n" + statements.takeFirst() + ";\nGO\n";
+        if (!statements.isEmpty())
+            sql += statements.first() + "\nGO\n";
+        preview_->setSourceSql(sql + indexSql);
+        accept_->setEnabled(!blocked);
+    } catch (const std::exception &error) {
+        preview_->setSourceSql({});
+        preview_->setPlaceholderText(QString::fromUtf8(error.what()));
+    }
+    updateTitle();
+}
+
+void SqlServerIndexedViewPane::renderKeys(int selected) {
+    model_->clear();
+    for (const auto &key : keys_)
+        model_->appendRow(new QStandardItem(key));
+    list_->setCurrentIndex(model_->index(selected, 0));
+    refresh();
+}
+
+void SqlServerIndexedViewPane::moveKey(int direction) {
+    const int row = list_->currentIndex().row();
+    const int next = row + direction;
+    if (row < 0 || row >= keys_.size() || next < 0 || next >= keys_.size())
+        return;
+    keys_.move(row, next);
+    renderKeys(next);
+}
+
+void SqlServerIndexedViewPane::requestInspect() {
+    if (reading_ || saving_ || serviceBusy_)
+        return;
+    const auto target = authenticate_ ? authenticate_() : std::optional<quesail::ConnectionProfile>(profile_);
+    if (!target)
+        return;
+    const auto query = select_ ? select_->toPlainText() : QString{};
+    if (!service_.inspectIndexedView(*target, scope_, query, readId_)) {
+        feedbackText("存在正在执行的操作，请稍后读取。", true);
+        return;
+    }
+    inspectedSelect_ = query;
+    reading_ = true;
+    refresh();
+    feedbackText("正在读取视图查询字段…");
+    emit activityChanged();
+}
+
+void SqlServerIndexedViewPane::requestExecute() {
+    if (reading_ || saving_ || serviceBusy_ || !accept_->isEnabled())
+        return;
+    const auto target = authenticate_ ? authenticate_() : std::optional<quesail::ConnectionProfile>(profile_);
+    if (!target)
+        return;
+    if (!service_.createIndexedView(*target, node_, draft_, writeId_)) {
+        feedbackText("存在正在执行的操作，请稍后保存。", true);
+        return;
+    }
+    saving_ = true;
+    refresh();
+    feedbackText("正在建立唯一聚集索引…");
+    emit activityChanged();
+}
+
+void SqlServerIndexedViewPane::cancelOrClose() {
+    if (reading_ || saving_) {
+        service_.cancel();
+        feedbackText("正在停止，请等待数据库返回结果。");
+        return;
+    }
+    if (closeRequested)
+        closeRequested();
+}
+
+void SqlServerIndexedViewPane::setBusy(bool busy) {
+    serviceBusy_ = busy;
+    refresh();
+}
+
+bool SqlServerIndexedViewPane::canExecute() const {
+    return accept_->isEnabled();
+}
+
+bool SqlServerIndexedViewPane::hasDraftChanges() const {
+    if (saved_)
+        return false;
+    return !keys_.isEmpty() ||
+           (name_ && !name_->text().trimmed().isEmpty()) ||
+           (select_ && !select_->toPlainText().trimmed().isEmpty()) ||
+           index_->text() != initialIndexName_;
+}
+
+QString SqlServerIndexedViewPane::tabTitle() const {
+    QString base;
+    if (existing_) {
+        base = "唯一聚集索引 · " + scope_.object;
+    } else {
+        const auto viewName = name_ ? name_->text().trimmed() : QString{};
+        base = viewName.isEmpty() ? QString("新建索引视图") : QString("新建索引视图 · ") + viewName;
+    }
+    return hasDraftChanges() ? base + " *" : base;
+}
+
+void SqlServerIndexedViewPane::updateTitle() {
+    const auto current = tabTitle();
+    if (current != lastTitle_) {
+        lastTitle_ = current;
+        if (titleChanged)
+            titleChanged();
+    }
+}
+
+QJsonObject SqlServerIndexedViewPane::sessionState() const {
+    QJsonArray keyArray, columnArray;
+    for (const auto &k : keys_)
+        keyArray.append(k);
+    for (const auto &c : inspection_.columns)
+        columnArray.append(c);
+    QJsonObject state{
+        {"kind", "sqlServerIndexedView"},
+        {"profileId", profileId},
+        {"database", database},
+        {"existing", existing_},
+        {"scope", serializeCatalogNode(scope_)},
+        {"index", index_->text()},
+        {"initialIndexName", initialIndexName_},
+        {"keys", keyArray},
+        {"inspectedSelect", inspectedSelect_},
+        {"columns", columnArray},
+        {"objectId", inspection_.objectId},
+        {"identity", inspection_.identity},
+        {"schemaBound", inspection_.schemaBound},
+        {"indexed", inspection_.indexed}};
+    if (name_)
+        state["name"] = name_->text();
+    if (select_)
+        state["select"] = select_->toPlainText();
+    return state;
+}
+
+void SqlServerIndexedViewPane::restoreState(const QJsonObject &state) {
+    if (state.contains("initialIndexName"))
+        initialIndexName_ = state["initialIndexName"].toString();
+    {
+        const QSignalBlocker bIndex(index_);
+        if (state.contains("index"))
+            index_->setText(state["index"].toString());
+    }
+    if (name_) {
+        const QSignalBlocker bName(name_);
+        name_->setText(state["name"].toString());
+    }
+    if (select_) {
+        const QSignalBlocker bSelect(select_);
+        select_->setPlainText(state["select"].toString());
+    }
+    inspectedSelect_ = state["inspectedSelect"].toString();
+    inspection_ = {};
+    inspection_.objectId = state["objectId"].toString();
+    inspection_.identity = state["identity"].toString();
+    inspection_.schemaBound = state["schemaBound"].toBool();
+    inspection_.indexed = state["indexed"].toBool();
+    for (const auto &c : state["columns"].toArray())
+        inspection_.columns << c.toString();
+    {
+        const QSignalBlocker bCols(columns_);
+        columns_->clear();
+        columns_->addItems(inspection_.columns);
+    }
+    keys_.clear();
+    for (const auto &k : state["keys"].toArray())
+        keys_ << k.toString();
+    renderKeys(keys_.isEmpty() ? -1 : 0);
 }

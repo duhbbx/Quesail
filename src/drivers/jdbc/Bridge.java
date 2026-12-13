@@ -1,12 +1,20 @@
 package app.quesail.jdbc;
 
 import java.io.*;
+import java.lang.management.*;
 import java.math.BigDecimal;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -19,15 +27,17 @@ public final class Bridge {
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
-        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19;
+        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19,
+        MEMORY_INFO = 20, TRIGGER_GC = 21;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
     private static final Map<Integer, Session> sessions = new ConcurrentHashMap<>();
-    private static final Map<Integer, Request> requests = new ConcurrentHashMap<>();
     private static final AtomicInteger nextSession = new AtomicInteger(1);
-    private static final ExecutorService workers = pool(8, 32);
-    private static final ExecutorService cancellations = pool(2, 32);
+    private static final AtomicInteger activeClients = new AtomicInteger(0);
+    private static volatile long lastIdleAtMs = System.currentTimeMillis();
+    private static final ExecutorService workers = pool(8, 64);
+    private static final ExecutorService cancellations = pool(2, 64);
 
     private record DriverKey(Path jar, String name) {}
     private record LoadedDriver(Driver driver, URLClassLoader loader) {}
@@ -72,13 +82,48 @@ public final class Bridge {
         }
     }
 
+    private static final class ClientChannel {
+        final DataOutputStream out;
+        final boolean sharedMode;
+        final Set<Integer> ownedSessions = ConcurrentHashMap.newKeySet();
+        final Map<Integer, Request> clientRequests = new ConcurrentHashMap<>();
+        volatile boolean closed;
+
+        ClientChannel(DataOutputStream out, boolean sharedMode) {
+            this.out = out;
+            this.sharedMode = sharedMode;
+        }
+
+        synchronized void respond(int id, int status, Bytes response) throws IOException {
+            if (closed) throw new IOException("JDBC 客户端通道已关闭");
+            if (response.size() + 5 > MAX_FRAME) {
+                status = ERROR;
+                response = errorText("JDBC 返回内容超过大小上限");
+            }
+            out.writeInt(response.size() + 5);
+            out.writeInt(id);
+            out.writeByte(status);
+            response.writeTo(out);
+            out.flush();
+        }
+    }
+
+    private static synchronized List<String> loadedDriverNames() {
+        var names = new ArrayList<String>(drivers.size());
+        for (DriverKey key : drivers.keySet()) names.add(key.name());
+        Collections.sort(names);
+        return names;
+    }
+
     private static final class Request {
+        final ClientChannel client;
         final int id;
         final int session;
         volatile boolean cancelled;
         volatile Statement statement;
 
-        Request(int id, int session) {
+        Request(ClientChannel client, int id, int session) {
+            this.client = client;
             this.id = id;
             this.session = session;
         }
@@ -114,8 +159,25 @@ public final class Bridge {
     public static void main(String[] args) throws IOException {
         // A vendor driver writing to System.out must never corrupt protocol frames.
         System.setOut(System.err);
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(System.in))) {
-            while (true) {
+        if (args.length >= 2 && "--serve".equals(args[0])) {
+            long idleSeconds = 60;
+            if (args.length >= 3) {
+                try { idleSeconds = Math.max(5L, Long.parseLong(args[2])); } catch (NumberFormatException ignored) {}
+            }
+            runServer(Path.of(args[1]), idleSeconds);
+            return;
+        }
+        try {
+            serveClient(System.in, new ClientChannel(output, false));
+        } finally {
+            workers.shutdownNow();
+            cancellations.shutdownNow();
+        }
+    }
+
+    private static void serveClient(InputStream rawIn, ClientChannel client) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(rawIn))) {
+            while (!client.closed) {
                 int size;
                 try { size = in.readInt(); } catch (EOFException end) { break; }
                 if (size < 9 || size > MAX_FRAME) break;
@@ -126,23 +188,185 @@ public final class Bridge {
                     int operation = data.readUnsignedByte();
                     int session = data.readInt();
                     if (operation == CANCEL) {
-                        Request request = requests.get(id);
+                        Request request = client.clientRequests.get(id);
                         if (request != null && request.session == session) request.cancel();
                     } else {
-                        Request request = new Request(id, session);
-                        requests.put(id, request);
+                        Request request = new Request(client, id, session);
+                        client.clientRequests.put(id, request);
                         try {
                             workers.execute(() -> handle(request, operation, data));
                         } catch (RejectedExecutionException busy) {
-                            requests.remove(id);
-                            respond(id, ERROR, errorText("JDBC 操作队列已满"));
+                            client.clientRequests.remove(id);
+                            client.respond(id, ERROR, errorText("JDBC 操作队列已满"));
                         }
                     }
                 }
             }
+        } catch (IOException ignored) {
         } finally {
+            client.closed = true;
+            for (Request pending : client.clientRequests.values()) pending.cancel();
+            client.clientRequests.clear();
+            for (Integer sessionId : new ArrayList<>(client.ownedSessions)) {
+                client.ownedSessions.remove(sessionId);
+                Session session = sessions.remove(sessionId);
+                if (session != null) closeSessionQuietly(session);
+            }
+            lastIdleAtMs = System.currentTimeMillis();
+        }
+    }
+
+    private static void closeSessionQuietly(Session session) {
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(session.loader());
+            try (Connection connection = session.connection()) {
+                try {
+                    session.debug().close();
+                } finally {
+                    try {
+                        if (!connection.getAutoCommit()) connection.rollback();
+                    } catch (SQLException ignored) {}
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
+    }
+
+    private static void runServer(Path descriptorPath, long idleSeconds) throws IOException {
+        byte[] rawToken = new byte[32];
+        new SecureRandom().nextBytes(rawToken);
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : rawToken) hex.append(String.format("%02x", b));
+        String token = hex.toString();
+        byte[] tokenBytes = token.getBytes(StandardCharsets.UTF_8);
+
+        ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        int port = server.getLocalPort();
+        long pid = ProcessHandle.current().pid();
+        Path parent = descriptorPath.toAbsolutePath().getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Path temp = descriptorPath.resolveSibling(descriptorPath.getFileName() + ".tmp-" + pid);
+        String json = String.format(Locale.ROOT,
+            "{\"pid\":%d,\"port\":%d,\"token\":\"%s\",\"protocol\":1}\n", pid, port, token);
+        Files.writeString(temp, json, StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(temp, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {}
+        try {
+            Files.move(temp, descriptorPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException fallback) {
+            Files.move(temp, descriptorPath, StandardCopyOption.REPLACE_EXISTING);
+        }
+        lastIdleAtMs = System.currentTimeMillis();
+
+        Thread watchdog = new Thread(() -> {
+            while (!server.isClosed()) {
+                try { Thread.sleep(2000); } catch (InterruptedException e) { break; }
+                if (activeClients.get() == 0 && sessions.isEmpty() &&
+                    System.currentTimeMillis() - lastIdleAtMs >= idleSeconds * 1000L) {
+                    cleanupDescriptor(descriptorPath, token);
+                    try { server.close(); } catch (IOException ignored) {}
+                    break;
+                }
+            }
+        }, "quesail-jdbc-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+
+        try {
+            while (!server.isClosed()) {
+                Socket socket;
+                try { socket = server.accept(); } catch (IOException e) { break; }
+                Thread clientThread = new Thread(() -> handleSocketClient(socket, tokenBytes), "quesail-jdbc-client");
+                clientThread.setDaemon(true);
+                clientThread.start();
+            }
+        } finally {
+            cleanupDescriptor(descriptorPath, token);
             workers.shutdownNow();
             cancellations.shutdownNow();
+        }
+    }
+
+    private static void cleanupDescriptor(Path descriptorPath, String token) {
+        try {
+            if (Files.isRegularFile(descriptorPath)) {
+                String current = Files.readString(descriptorPath, StandardCharsets.UTF_8);
+                if (current.contains("\"token\":\"" + token + "\""))
+                    Files.deleteIfExists(descriptorPath);
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private static void handleSocketClient(Socket socket, byte[] expectedToken) {
+        try (socket) {
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(5000);
+            DataInputStream authIn = new DataInputStream(socket.getInputStream());
+            byte[] magic = authIn.readNBytes(4);
+            if (magic.length != 4 || magic[0] != 'Q' || magic[1] != 'S' || magic[2] != 'J' || magic[3] != '1')
+                return;
+            String provided = readText(authIn);
+            if (!MessageDigest.isEqual(provided.getBytes(StandardCharsets.UTF_8), expectedToken))
+                return;
+            socket.setSoTimeout(0);
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            out.write('O');
+            out.write('K');
+            out.flush();
+            activeClients.incrementAndGet();
+            lastIdleAtMs = System.currentTimeMillis();
+            try {
+                serveClient(authIn, new ClientChannel(out, true));
+            } finally {
+                activeClients.decrementAndGet();
+                lastIdleAtMs = System.currentTimeMillis();
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private static void writeMemoryInfo(Bytes response, boolean sharedMode) throws IOException {
+        response.data.writeLong(ProcessHandle.current().pid());
+        response.data.writeBoolean(sharedMode);
+        response.data.writeInt(activeClients.get());
+        response.data.writeInt(sessions.size());
+        List<String> loaded = loadedDriverNames();
+        response.data.writeInt(loaded.size());
+        for (String name : loaded) writeText(response.data, name);
+        RuntimeMXBean runtime = ManagementFactory.getRuntimeMXBean();
+        response.data.writeLong(runtime.getUptime());
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+        response.data.writeInt(threads.getThreadCount());
+        writeText(response.data, System.getProperty("java.version", ""));
+        MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+        MemoryUsage heap = memory.getHeapMemoryUsage();
+        response.data.writeLong(heap.getUsed());
+        response.data.writeLong(heap.getCommitted());
+        response.data.writeLong(heap.getMax());
+        MemoryUsage nonHeap = memory.getNonHeapMemoryUsage();
+        response.data.writeLong(nonHeap.getUsed());
+        response.data.writeLong(nonHeap.getCommitted());
+        response.data.writeLong(nonHeap.getMax());
+        List<MemoryPoolMXBean> pools = ManagementFactory.getMemoryPoolMXBeans();
+        response.data.writeInt(pools.size());
+        for (MemoryPoolMXBean pool : pools) {
+            writeText(response.data, pool.getName());
+            response.data.writeBoolean(pool.getType() == MemoryType.HEAP);
+            MemoryUsage usage = pool.getUsage();
+            response.data.writeLong(usage != null ? usage.getUsed() : 0L);
+            response.data.writeLong(usage != null ? usage.getCommitted() : 0L);
+            response.data.writeLong(usage != null ? usage.getMax() : -1L);
+        }
+        List<GarbageCollectorMXBean> gcs = ManagementFactory.getGarbageCollectorMXBeans();
+        response.data.writeInt(gcs.size());
+        for (GarbageCollectorMXBean gc : gcs) {
+            writeText(response.data, gc.getName());
+            response.data.writeLong(gc.getCollectionCount());
+            response.data.writeLong(gc.getCollectionTime());
         }
     }
 
@@ -152,8 +376,16 @@ public final class Bridge {
         try {
             request.checkCancelled();
             if (operation == OPEN) {
-                open(data, response);
+                int sessionId = open(data, response);
+                request.client.ownedSessions.add(sessionId);
+            } else if (operation == MEMORY_INFO) {
+                writeMemoryInfo(response, request.client.sharedMode);
+            } else if (operation == TRIGGER_GC) {
+                System.gc();
+                writeMemoryInfo(response, request.client.sharedMode);
             } else {
+                if (!request.client.ownedSessions.contains(request.session))
+                    throw new SQLException("JDBC 会话不存在或无权访问", "08003");
                 Session session = sessions.get(request.session);
                 if (session == null) throw new SQLException("JDBC 会话不存在", "08003");
                 synchronized (session) {
@@ -165,6 +397,7 @@ public final class Bridge {
                         thread.setContextClassLoader(session.loader());
                         switch (operation) {
                             case CLOSE -> {
+                                request.client.ownedSessions.remove(request.session);
                                 sessions.remove(request.session);
                                 try (connection) {
                                     try {
@@ -173,6 +406,7 @@ public final class Bridge {
                                         if (!connection.getAutoCommit()) connection.rollback();
                                     }
                                 }
+                                lastIdleAtMs = System.currentTimeMillis();
                             }
                             case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
                                 query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
@@ -222,12 +456,12 @@ public final class Bridge {
                 }
             }
         } finally {
-            requests.remove(request.id);
+            request.client.clientRequests.remove(request.id);
         }
         try {
-            respond(request.id, status, status == CANCELLED ? new Bytes() : response);
+            request.client.respond(request.id, status, status == CANCELLED ? new Bytes() : response);
         } catch (IOException lostParent) {
-            System.exit(1);
+            if (!request.client.sharedMode) System.exit(1);
         }
     }
 
@@ -288,7 +522,7 @@ public final class Bridge {
         }
     }
 
-    private static void open(DataInputStream in, Bytes response) throws Exception {
+    private static int open(DataInputStream in, Bytes response) throws Exception {
         Path jar = Path.of(readText(in)).toRealPath();
         String driverClass = readText(in), url = readText(in);
         Properties properties = new Properties();
@@ -348,6 +582,7 @@ public final class Bridge {
             writeText(response.data, version);
             writeText(response.data, cap(product, 128));
             sessions.put(id, new Session(connection, loaded.loader()));
+            return id;
         } catch (Exception | LinkageError error) {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) {}
             throw error;
@@ -1455,18 +1690,6 @@ public final class Bridge {
         Bytes response = new Bytes();
         writeText(response.data, cap(text, 4096));
         return response;
-    }
-
-    private static synchronized void respond(int id, int status, Bytes response) throws IOException {
-        if (response.size() + 5 > MAX_FRAME) {
-            status = ERROR;
-            response = errorText("JDBC 返回内容超过大小上限");
-        }
-        output.writeInt(response.size() + 5);
-        output.writeInt(id);
-        output.writeByte(status);
-        response.writeTo(output);
-        output.flush();
     }
 
     private static final class Bytes extends ByteArrayOutputStream {

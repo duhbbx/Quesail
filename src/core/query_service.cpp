@@ -20,6 +20,7 @@
 #include <QJsonObject>
 #include "quesail/db2_materialized_query.hpp"
 #include "quesail/database.hpp"
+#include "quesail/infra_connection.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -685,7 +686,7 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<Db2TableMoveState>();
     qRegisterMetaType<Db2TableMoveResult>();
     qRegisterMetaType<SqlServerIndexedViewState>();
-    qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
+    qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();qRegisterMetaType<CatalogDependencyResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     thread_.setObjectName("quesail-catalog-worker");
@@ -837,13 +838,18 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
         CatalogResult result;
         auto profile=original;
         try {
-            profile=catalogProfile(original,node);
-            if (token->load()) result.cancelled = true;
-            else {
-                auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
-                auto& db=isolated?*fresh:*worker_->session(profile).db;
-                result = loadCatalog(db, profile, node, token);
-                result.serverVersion=db.serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+            if (isNonDatabaseConnection(original.driver)) {
+                result = token->load() ? CatalogResult{.cancelled = true}
+                                       : loadInfraCatalog(original, node, token);
+            } else {
+                profile=catalogProfile(original,node);
+                if (token->load()) result.cancelled = true;
+                else {
+                    auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
+                    auto& db=isolated?*fresh:*worker_->session(profile).db;
+                    result = loadCatalog(db, profile, node, token);
+                    result.serverVersion=db.serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+                }
             }
         } catch (const std::exception& e) { result.error = QString::fromUtf8(e.what()); if(!isolated)worker_->sessions.erase(profile.id+QChar(0x1f)+profile.database); }
         if (token->load()) { result.cancelled = true; result.nodes.clear(); if(!isolated)worker_->sessions.erase(profile.id+QChar(0x1f)+profile.database); }
@@ -1038,6 +1044,35 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
     return true;
 }
 
+bool QueryService::objectDependencies(const ConnectionProfile& profile, const CatalogNode& node,
+                                     bool completeGraph, QString id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, completeGraph, id, token] {
+        const OperationTimer timing(TimedOperation::ReadSourceDefinition);
+        CatalogDependencyResult result;
+        try {
+            auto connection = profile.driver == DatabaseKind::Kylin
+                ? scopeKylinProject(profile, node.database) : profile;
+            if (isInterSystems(profile.driver)) {
+                connection = scopeDatabase(profile, node);
+                connection.advanced.initialSql.clear();
+            }
+            auto db = connectDatabase(connection);
+            result = readCatalogDependencies(*db, connection, node, completeGraph, token);
+        } catch (const std::exception& error) {
+            result.error = QString::fromUtf8(error.what());
+        }
+        result.cancelled = token->load();
+        QMetaObject::invokeMethod(this, [this, id, result = std::move(result)] {
+            busy_ = false;
+            emit objectDependenciesCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 bool QueryService::changeObject(const ConnectionProfile& profile, const CatalogNode& node,
                                 CatalogObjectChange change, QString id, const QString& newName) {
     if (busy()) return false;
@@ -1185,6 +1220,9 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
             else if (profile.driver == DatabaseKind::Ssh) {
                 const auto session = openSshSession(profile, token);
                 outcome.serverVersion = session->serverBanner();
+            } else if (isObjectStorage(profile.driver) || isCommProtocol(profile.driver) ||
+                       isInfraService(profile.driver)) {
+                outcome = testInfraConnection(profile, token);
             } else {
                 auto db=connectDatabase(profile);
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);

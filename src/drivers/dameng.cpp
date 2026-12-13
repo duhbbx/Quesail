@@ -38,6 +38,13 @@ std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
     spec.scriptDialect = sql::Dialect::Oracle;
     spec.connectTimeout = profile.advanced.connectTimeout;
     spec.readTimeout = profile.advanced.readTimeout;
+    if (!profile.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(profile.advanced.extraOptions)) {
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+        }
+    }
     return connectJdbc(spec);
 }
 

@@ -1725,8 +1725,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     const bool interSystemsView=isInterSystems(p.driver) && node.kind=="view";
     const bool replaceTdSqlView = p.driver == K::TdSql && node.kind == "view" && before.exists && !remove;
     QString stagedViewDrop;
-    if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
-    if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
+    if(node.kind=="trigger" && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
+    if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
         if (postgresJdbc) {
             connection.advanced.initialSql.clear();
@@ -2095,8 +2095,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 (postgresJdbc && fresh.node.detail!=before.node.detail))
                 fail("对象已被其他会话修改，请重新读取后核对");
         }
-        if(before.exists && !remove && (isRoutineObject(node.kind) || node.kind=="view")) {
-            if(p.driver==K::SQLServer) {
+        if(!remove && (isRoutineObject(node.kind) || node.kind=="view")) {
+            if(p.driver==K::SQLServer && before.creationContext.contains("ansiNulls")) {
                 checked(*db,QString("SET ANSI_NULLS ")+(before.creationContext["ansiNulls"].toBool()?"ON":"OFF"),cancel);
                 checked(*db,QString("SET QUOTED_IDENTIFIER ")+(before.creationContext["quotedIdentifier"].toBool()?"ON":"OFF"),cancel);
             }
@@ -2108,6 +2108,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if(mysql(p.driver) && !before.creationContext["collation_connection"].toString().isEmpty())
                 checked(*db,"SET SESSION collation_connection="+literal(before.creationContext["collation_connection"].toString(),p.driver),cancel);
         }
+        if(mysql(p.driver) && !remove && !before.sqlMode.isEmpty())
+            checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);
         QStringList priorOids;if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver) || original.driver==K::HighGo) ? original : p,node,cancel);
         if (postgresJdbc && !remove) {
             checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,p.driver),cancel);
@@ -2227,5 +2229,112 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if(ddlAttempted && !transaction && usesOracleSql(p.driver) && !remove && db)try{if(!db->healthy())db=connectDatabase(connection);const auto fresh=readSourceDefinition(*db,original,node,cancellation());if(!before.exists || fresh.sql!=before.sql || fresh.creationContext!=before.creationContext){out.partial=true;out.definition=fresh;out.warning=oracleCompilationNotice(*db,original,node,cancellation());}}catch(...){}
     }return out;
+}
+SourceDesignResult renameSourceObject(const ConnectionProfile& original,const CatalogNode& node,
+                                      const QString& newName,const Cancellation& cancel){
+    SourceDesignResult out;
+    try{
+        if(!supportsSourceDesign(original.driver,node) || !(isRoutineObject(node.kind) || node.kind=="trigger"))
+            fail("此对象不支持通过重建重命名");
+        if(original.readOnly || original.http.enabled)
+            fail("重命名对象需要可写的直连或 SSH 连接");
+        if(isSystemCatalogNode(original.driver,node))
+            fail("此菜单只操作用户对象");
+        auto p=original;if(isRoutineObject(node.kind))p.driver=routineSqlKind(p.driver);else if(node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL)p.driver=routineSqlKind(p.driver);
+        const bool mysqlFamily=mysql(p.driver);
+        const int maximum=mysqlFamily?64:128;
+        const auto name=newName.trimmed();
+        if(name!=newName || name.isEmpty() || name.compare(node.object,Qt::CaseInsensitive)==0 ||
+            name.size()>maximum || name.contains(QChar::Null) ||
+            std::any_of(name.cbegin(),name.cend(),[](QChar value){return value.unicode()<32 || value.unicode()==127;}))
+            fail(QString("请输入不同的有效名称，长度上限为 %1 个字符").arg(maximum));
+        auto connection=p;
+        if(!node.database.isEmpty()){
+            connection.database=node.database;
+            connection.advanced.initialSql.clear();
+        }
+        auto db=connectDatabase(connection);
+        const auto before=readSourceDefinition(*db,connection,node,cancel);
+        if(!before.exists || before.sql.trimmed().isEmpty())
+            fail("未能读取原对象定义，请刷新目录后重试");
+        if(before.node.kind!=node.kind || before.node.object.compare(node.object,Qt::CaseInsensitive)!=0 ||
+            (node.kind=="trigger" && !node.key.isEmpty() && before.node.key!=node.key))
+            fail("对象已变化，请刷新目录后重新选择");
+        auto after=before.node;
+        after.object=after.name=name;
+        const auto statement=rewriteSourceTarget(before.sql,connection,after);
+        QStringList grants;
+        if(mysqlFamily && isRoutineObject(node.kind)){
+            try{grants=mysqlGrants(*db,connection,node,cancel,connection.driver==K::GBase8a);}
+            catch(const std::exception& error){fail("无法完整读取例程授权，已取消重命名："+QString::fromUtf8(error.what()));}
+        }
+        db.reset();
+        SourceDefinition draft;
+        draft.node=after;
+        draft.sql=statement;
+        draft.sqlMode=before.sqlMode;
+        draft.creationContext=before.creationContext;
+        const auto created=applySourceChanges(connection,draft,after,statement,false,cancel);
+        if(!created.applied || !created.error.isEmpty() || created.cancelled){
+            out.error=created.error;out.cancelled=created.cancelled;
+            out.partial=created.partial;
+            if(created.partial)out.error+="\n请核对新对象 "+name+" 是否已部分创建。";
+            return out;
+        }
+        const auto cleanupCreated=[&]() -> bool {
+            const auto removed=applySourceChanges(connection,created.definition,after,{},true,cancel);
+            return removed.applied || removed.deleted;
+        };
+        if(!grants.isEmpty()){
+            const auto oldTarget=qualified(connection,node);
+            const auto newTarget=qualified(connection,after);
+            try{
+                auto grantDb=connectDatabase(connection);
+                for(auto grant:grants){
+                    grant.replace(oldTarget,newTarget);
+                    checked(*grantDb,grant,cancel);
+                }
+            }catch(const std::exception& error){
+                const auto rolledBack=cleanupCreated();
+                out.error="无法为新名称对象恢复原授权，已取消重命名："+QString::fromUtf8(error.what());
+                out.partial=!rolledBack;
+                if(!rolledBack)out.error+="\n新对象 "+name+" 仍然存在，请手动删除。";
+                return out;
+            }
+        }
+        // Creating a sibling trigger changes the original trigger's order
+        // context, so capture the current identity of the original before
+        // removing it. The SQL itself must stay unchanged.
+        SourceDefinition dropBaseline;
+        {
+            auto checkDb=connectDatabase(connection);
+            dropBaseline=readSourceDefinition(*checkDb,connection,before.node,cancel);
+            if(dropBaseline.sql!=before.sql){
+                const auto rolledBack=cleanupCreated();
+                out.error="原对象在重命名期间被其他会话修改，已取消删除原对象。";
+                if(rolledBack)out.error+="\n已删除新对象。";
+                else{out.error+="\n新对象 "+name+" 仍然存在，请手动核对。";out.partial=true;}
+                return out;
+            }
+        }
+        const auto removed=applySourceChanges(connection,dropBaseline,dropBaseline.node,{},true,cancel);
+        if(!removed.applied || !removed.error.isEmpty() || removed.cancelled){
+            const auto rolledBack=cleanupCreated();
+            out.error="已按新名称创建对象，但删除原对象失败："+
+                (removed.error.isEmpty()?QString("操作已停止"):removed.error);
+            if(rolledBack)out.error+="\n已删除新对象，原对象保持不变。";
+            else{out.error+="\n新对象 "+name+" 仍然存在，请手动删除。";out.partial=true;}
+            out.cancelled=removed.cancelled;
+            return out;
+        }
+        out.applied=true;
+        out.definition=created.definition;
+        out.warning=QString("已按新名称 %1 重建对象并删除原对象%2。").arg(name,
+            grants.isEmpty()?QString{}:QString("，例程授权已迁移"));
+    }catch(const std::exception& error){
+        out.error=QString::fromUtf8(error.what());
+        out.cancelled=cancel->load();
+    }
+    return out;
 }
 }

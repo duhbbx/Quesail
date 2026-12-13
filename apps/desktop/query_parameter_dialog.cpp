@@ -1,5 +1,6 @@
 #include "query_parameter_dialog.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
 
 #include <QDialogButtonBox>
 #include <QGridLayout>
@@ -29,33 +30,34 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
     Dialog dialog(owner);
     dialog.setObjectName("queryParameterDialog");
     dialog.setWindowTitle("绑定 SQL 参数");
-    dialog.resize(870, qMin(580, 177 + int(parameters.size()) * 42));
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* description = new QLabel("输入参数值后执行。勾选 NULL 可传入空值，文本框留空会传入空字符串。", &dialog);
-    description->setWordWrap(true);
-    layout->addWidget(description);
+    dialog.resize(870, qMin(600, 235 + int(parameters.size()) * 42));
+    auto* layout = databaseActionForm::layout(
+        dialog, "绑定 SQL 参数",
+        "输入参数值后执行。勾选 NULL 可传入空值，文本框留空会传入空字符串。",
+        "sliders-horizontal");
 
+    auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
     auto* scroll = new QScrollArea(&dialog);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->viewport()->setAutoFillBackground(false);
     auto* page = new QWidget(scroll);
     auto* grid = new QGridLayout(page);
-    grid->setContentsMargins(0, 2, 4, 2);
+    grid->setContentsMargins(2, 4, 4, 4);
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(8);
     grid->setColumnStretch(3, 1);
     const QStringList headings{"参数", "位置", "类型", "值", "NULL"};
     for (int column = 0; column < headings.size(); ++column) {
         auto* heading = new QLabel(headings[column], page);
-        auto font = heading->font();
-        font.setBold(true);
-        heading->setFont(font);
+        heading->setObjectName("databaseActionSection");
         grid->addWidget(heading, 0, column);
     }
     scroll->setWidget(page);
-    layout->addWidget(scroll, 1);
-    auto* error = new QLabel(&dialog);
+    panel->addWidget(scroll, 1);
+    auto* error = databaseActionForm::message({});
     error->setObjectName("queryParameterInputError");
-    error->setTextFormat(Qt::PlainText);
-    error->setWordWrap(true);
+    error->setStyleSheet("QLabel { color: #a22b2b; }");
     layout->addWidget(error);
 
     struct Input { Select* type; TextInput* value; CheckBox* isNull; };
@@ -79,6 +81,7 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
         type->setToolTip(parameter.evidence.isEmpty() ? "SQL 和本地元数据无法确定类型，请选择" : parameter.evidence);
         auto* value = new TextInput(page);
         value->setObjectName("queryParameterValue");
+        value->setProperty("databaseActionInput", true);
         value->setAccessibleName(parameter.name + " 值");
         value->setMaxLength(512 * 1024);
         value->setPlaceholderText(example(parameter.type));
@@ -109,6 +112,7 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
     auto* run = new PushButton("执行", buttons);
     run->setObjectName("confirmQueryParameterBindings");
+    run->setProperty("primary", true);
     run->setDefault(true);
     buttons->button(QDialogButtonBox::Cancel)->setText("取消");
     buttons->addButton(run, QDialogButtonBox::AcceptRole);

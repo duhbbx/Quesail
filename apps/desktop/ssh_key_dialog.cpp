@@ -1,5 +1,7 @@
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
+#include "database_action_form.hpp"
+#include "message_dialog.hpp"
 #include "quesail/ssh_session.hpp"
 #include <QClipboard>
 #include <QDir>
@@ -32,26 +34,21 @@ public:
         : Dialog(parent), current_(std::move(current)) {
         setWindowTitle("SSH 密钥管理");
         setObjectName("sshKeyManager");
-        resize(665, 450);
-        auto *layout = new QVBoxLayout(this);
+        resize(700, 490);
+        auto *layout = databaseActionForm::layout(*this, "SSH 密钥管理", "管理本机 OpenSSH 私钥、公钥指纹与钥匙串密码", "key-round");
+        auto *panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
         auto *search = new TextInput;
+        search->setProperty("databaseActionInput", true);
         search->setPlaceholderText("按文件名、路径或 SHA256 指纹查找");
         search->setAccessibleName("查找 SSH 密钥");
-        layout->addWidget(search);
+        panel->addWidget(search);
         keys_ = new QListWidget;
         keys_->setObjectName("sshLocalKeys");
         keys_->setAlternatingRowColors(true);
         keys_->setSpacing(3);
-        layout->addWidget(keys_, 1);
-        detail_ = new QLabel;
-        detail_->setTextFormat(Qt::PlainText);
-        detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        detail_->setWordWrap(true);
-        layout->addWidget(detail_);
-        feedback_ = new QLabel;
-        feedback_->setTextFormat(Qt::PlainText);
-        feedback_->setWordWrap(true);
-        layout->addWidget(feedback_);
+        panel->addWidget(keys_, 1);
+        detail_ = databaseActionForm::message({});
+        panel->addWidget(detail_);
         auto *tools = new QHBoxLayout;
         quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         generate_ = add(tools, "生成 Ed25519", "sshGenerateKey", Icon::Add, [this] { generate(); });
@@ -63,8 +60,10 @@ public:
             QApplication::clipboard()->setText(fingerprint(selected()));
         });
         tools->addStretch();
-        layout->addLayout(tools);
-        auto *footer = new QHBoxLayout;
+        panel->addLayout(tools);
+        feedback_ = databaseActionForm::message({});
+        layout->addWidget(feedback_);
+        auto *footer = databaseActionForm::footerBar(layout);
 #ifdef Q_OS_MACOS
         keychain_ = add(footer, "保存到钥匙串", "sshRememberKeyPassphrase", Icon::Key, [this] {
             bool accepted = false;
@@ -73,15 +72,15 @@ public:
             if (accepted && !phrase.isEmpty()) updateKeychain(std::move(phrase));
         });
         forget_ = add(footer, "清除钥匙串密码", "sshForgetKeyPassphrase", Icon::Remove, [this] {
-            if (QMessageBox::question(this, "清除私钥密码", "从钥匙串移除此密钥的已存密码？",
+            if (MessageDialog::question(this, "清除私钥密码", "从钥匙串移除此密钥的已存密码？",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) updateKeychain({});
         });
 #endif
         footer->addStretch();
         choose_ = add(footer, action.isEmpty() ? QStringLiteral("使用此密钥") : action,
                       "sshChooseKey", Icon::Check, [this] { if (!selected().isEmpty()) accept(); });
+        choose_->setProperty("primary", true);
         add(footer, "关闭", "sshCloseKeyManager", Icon::Close, [this] { reject(); });
-        layout->addLayout(footer);
         connect(search, &QLineEdit::textChanged, this, [this](const QString &query) {
             for (int row = 0; row < keys_->count(); ++row)
                 keys_->item(row)->setHidden(!keys_->item(row)->toolTip().contains(query, Qt::CaseInsensitive));
@@ -155,7 +154,7 @@ private:
             feedback_->setText("请安装 OpenSSH 客户端，或导入已有密钥。");
             return;
         }
-        if (QMessageBox::question(this, "生成 Ed25519 密钥",
+        if (MessageDialog::question(this, "生成 Ed25519 密钥",
                 "生成一对本机密钥，私钥存于 Quesail 的私有目录。此方式生成的私钥未设口令。继续？",
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         const auto root = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("ssh-keys");

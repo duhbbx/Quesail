@@ -99,10 +99,12 @@ class NavigationPane final : public QWidget {
     void showContextMenu(QTreeWidgetItem *, const QPoint &global);
     bool dialogOpen() const { return dialogOpen_; }
     void setDialogOpen(bool open);
+    int treeItemCount() const;
 
   signals:
     void selectionChanged();
     void sshRequested(const QString &id);
+    void infraNodeRequested(const QString &profileId, const quesail::CatalogNode &node);
     void snippetRequested(const QString &id);
     void queryLibraryRefreshRequested();
     void queryLibraryFileRequested(const QString& profile, const QString& database,
@@ -110,9 +112,12 @@ class NavigationPane final : public QWidget {
     void queryLibraryRequested(const QString &profile, const QString &database,
                                const QString &schema, const QString &group);
     void treeRebuilt();
+    void connectionLayoutSaved();
     void connectionRenamed(const QString &id, const QString &name);
     void objectsRequested(QTreeWidgetItem *item);
     void serverAccountsRequested(const QString& profileId);
+    void scheduledJobsRequested(const QString& profileId);
+    void eventRequested(const QString& profileId, const quesail::CatalogNode& node);
     void previewRequested(QTreeWidgetItem *item);
     void tableChildRequested(QTreeWidgetItem *item);
     void sourceRequested(QTreeWidgetItem *item);

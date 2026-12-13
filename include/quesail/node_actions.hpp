@@ -13,6 +13,9 @@
 #include "routine_design.hpp"
 #include "sequence_design.hpp"
 #include "object_management.hpp"
+#include "object_dependencies.hpp"
+#include "extended_objects.hpp"
+#include "mysql_event_design.hpp"
 #include "tablespaces.hpp"
 #include "http_documents.hpp"
 #include "vector_service.hpp"
@@ -29,7 +32,7 @@
 #include "table_design.hpp"
 #include <QUuid>
 namespace quesail {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery };
+enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, OpenScheduledJobs, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -57,6 +60,24 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tablespace") return {A::ObjectProperties, A::CopyName};
     }
     if (kind == "serverAccounts") return {A::ServerAccounts};
+    if (kind == "scheduledJobs") return {A::OpenScheduledJobs};
+    if (kind == "events" && supportsMysqlEvents(driver))
+        return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
+    if (kind == "event" && supportsMysqlEvents(driver))
+        return {A::EditSource, A::NewSource, A::DropSource, A::Separator,
+                A::Definition, A::ObjectProperties, A::Refresh, A::CopyName};
+    if (isExtendedObjectFolderKind(kind))
+        return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
+    if (isExtendedObjectKind(kind) && (kind != "tableGroup" || driver == DatabaseKind::PolarDbX)) {
+        QVector<A> actions;
+        if (kind == "foreignTable" || kind == "dynamicTable")
+            actions << A::Preview << A::NewQuery;
+        actions << A::NewSource << A::DropSource;
+        if (supportsExtendedObjectCascade(driver, kind)) actions << A::DropCascade;
+        if (supportsExtendedObjectToggle(driver, kind))
+            actions << A::Separator << A::EnableTrigger << A::DisableTrigger;
+        return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
+    }
     if (tablespaceFamily(driver) != TablespaceFamily::Unsupported) {
         if (kind == "tablespaces") {
             if (driver == DatabaseKind::OceanBase)
@@ -66,13 +87,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tablespace") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::CopyName};
     }
     if(supportsPackages(driver)) {
-        if(kind=="packages")return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="packages")return {A::NewSource,A::EditPackageSplit,A::Separator,A::Refresh,A::CopyName};
         if(isPackageObject(kind)) {
             QVector<A> actions{A::EditSource, A::EditPackageSplit};
             if(kind=="package")actions<<A::NewPackageBody<<A::NewSource;
             if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
             if(kind!="packageBody" || supportsPackageBodyDrop(driver))actions<<A::DropSource;
-            return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
+            return actions<<A::Separator<<A::GenerateSql<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
         }
     }
     if (supportsSequences(driver) && kind == "sequences")
@@ -82,17 +103,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsSequenceAlter(driver)) actions << A::EditSource;
         actions << A::NewSequence << A::NewSource << A::DropSource;
         if (supportsSequenceCascade(driver)) actions << A::DropCascade;
-        if (supportsSequenceRename(driver)) actions << A::RenameObject;
-        return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
+        if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
+        return actions << A::Separator << A::GenerateSql << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
     if (kind=="views" && supportsSourceDesign(driver,"view"))
         return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
     if (kind=="view" && supportsSourceDesign(driver,"view")) {
-        QVector<A> actions{A::Preview,A::NewQuery};
-        if(driver==DatabaseKind::SQLite || isMySqlFamily(driver) || driver==DatabaseKind::PostgreSQL ||
-           driver==DatabaseKind::PolarDbPostgres || driver==DatabaseKind::IvorySql || driver==DatabaseKind::TimescaleDb ||
-           usesOracleSql(driver) || driver==DatabaseKind::YashanDb || driver==DatabaseKind::SQLServer ||
-           usesTranswarpWarehouse(driver))actions<<A::GenerateSql;
+        QVector<A> actions{A::Preview,A::NewQuery,A::GenerateSql};
         actions<<A::EditSource<<A::NewSource<<A::DropSource;
         if(supportsObjectRename(driver,kind))actions<<A::RenameObject;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
@@ -110,11 +127,26 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection" && driver==DatabaseKind::Ssh) {
         QVector<A> actions{A::Connect};
         if (opened) actions << A::Disconnect;
-        return actions << A::Separator << A::EditConnection << A::DeleteConnection <<
-            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection;
+        return actions << A::Separator << A::ViewConnection << A::EditConnection << A::DeleteConnection <<
+            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection <<
+            A::Separator << A::Refresh;
     }
+    if (kind == "connection" && (isObjectStorage(driver) || isCommProtocol(driver) || isInfraService(driver))) {
+        QVector<A> actions{A::Connect, A::Separator, A::ViewConnection, A::EditConnection,
+                           A::DeleteConnection, A::DuplicateConnection, A::RenameConnection,
+                           A::ExportConnection, A::MoveConnection};
+        if (!isCommProtocol(driver))
+            actions << A::Separator << A::Refresh;
+        return actions;
+    }
+    if (kind == "k8s_namespace")
+        return {A::Preview, A::Separator, A::Refresh, A::CopyName};
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
+        return {A::Preview, A::CopyName};
     if(kind=="connection") {
-        QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
+        QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
@@ -172,17 +204,18 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="triggers")return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         if(kind=="trigger"){
             QVector<A> a{A::EditSource,A::NewSource,A::DropSource};
+            if(supportsObjectRename(driver,kind))a<<A::RenameObject;
             if(supportsTriggerState(driver))a<<A::Separator<<A::EnableTrigger<<A::DisableTrigger;
             if(usesPostgresTriggers(driver))a<<A::TriggerFunction;
             if(supportsObjectCompile(driver,kind))a<<A::CompileObject;
-            return a<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
+            return a<<A::Separator<<A::GenerateSql<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
         }
     }
     if (driver==DatabaseKind::GBase8a && kind=="trigger")
         return {A::Definition,A::Refresh,A::CopyName};
     if (driver==DatabaseKind::Informix || driver==DatabaseKind::GBase8s) {
         if (kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="trigger") return {A::EditSource,A::DropSource,A::Definition,A::Refresh,A::CopyName};
+        if (kind=="trigger") return {A::EditSource,A::DropSource,A::GenerateSql,A::Definition,A::Refresh,A::CopyName};
     }
     if(kind=="trigger" || kind=="triggers")return {A::Refresh,A::CopyName};
     const auto routineKind = kind=="functions" ? QString("function") :
@@ -196,7 +229,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
         if(supportsObjectRename(driver,kind))actions<<A::RenameObject;
-        return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
+        return actions<<A::Separator<<A::GenerateSql<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
     }
     if(isRoutineObject(kind) && supportsObjectProperties(driver,kind))
         return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -227,7 +260,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             actions << A::NewSource << A::DropSource;
             if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
         }
-        return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
+        return actions << A::Separator << A::GenerateSql << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
     if (isCqlFamily(driver) && kind == "schema")
         return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
@@ -865,6 +898,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="primaryKey")return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
     if(QStringList{"column","index","foreignKey","check","trigger"}.contains(kind)){
         QVector<A> a={A::EditTableChild,A::NewTableChild,A::DeleteTableChild};
+        if(kind=="trigger" && supportsObjectRename(driver,kind))a<<A::Separator<<A::RenameObject;
         if(kind=="trigger" && (driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::Oracle || driver==DatabaseKind::SQLServer))a<<A::Separator<<A::EnableTableChild<<A::DisableTableChild;
         if ((kind == "foreignKey" || kind == "check") &&
             (usesSchemaOnlyJdbc(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer))
@@ -892,7 +926,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         object.chop(1);
         if(supportsSourceDesign(driver,object))return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
     }
-    if(kind=="views" || kind=="columns" || kind=="indexes" || kind=="functions" || kind=="procedures" || kind=="parameters" || kind=="variables") return {A::Refresh,A::CopyName};
+    if(kind=="views" || kind=="columns" || kind=="indexes" || kind=="functions" || kind=="procedures" || kind=="parameters" || kind=="variables" || kind=="placementPolicies" || kind=="resourceGroups") return {A::Refresh,A::CopyName};
+    if(kind=="placementPolicy" || kind=="resourceGroup") return {A::Definition,A::Refresh,A::CopyName};
     if(kind=="note" || kind.isEmpty()) return {};
     return {A::CopyName};
 }
@@ -932,6 +967,8 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 
 inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
+    if (n.kind == "tableGroup" && n.object.isEmpty())
+        return {A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::GenerateTableData,A::Dictionary,A::TableModel,A::Separator,A::ManageTableGroup,A::RenameTableGroup,A::DeleteTableGroup,A::PasteTable,A::Refresh};
     if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
         const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
         if (n.kind=="functions" || n.kind=="procedures" || n.kind=="triggers")
@@ -1363,6 +1400,12 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         (driver==DatabaseKind::HighGo && n.database.compare("highgo",Qt::CaseInsensitive)==0)))
         actions.removeAll(NodeAction::DropNamespace);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
+    // Field renames use the table designer so the editable name cell can be
+    // focused with the rest of the column definition in view.
+    if (n.kind == "column" && actions.contains(NodeAction::EditTableChild) &&
+        !actions.contains(NodeAction::RenameObject)) {
+        actions.insert(actions.indexOf(NodeAction::EditTableChild) + 1, NodeAction::RenameObject);
+    }
     if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesPostgresJdbcBindings(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
@@ -1380,6 +1423,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         (supportsCatalogDdl(driver,n,CatalogDdl::Create) || supportsCatalogDdl(driver,n,CatalogDdl::Drop))) {
         const auto refresh=actions.indexOf(A::Refresh);
         actions.insert(refresh<0 ? actions.size() : refresh,A::GenerateSql);
+    }
+    if (supportsObjectDependencies(driver,n.kind) && supportsObjectProperties(driver,n.kind)) {
+        const auto at = actions.contains(A::ObjectProperties)
+            ? actions.indexOf(A::ObjectProperties) + 1
+            : actions.contains(A::Refresh) ? actions.indexOf(A::Refresh) : actions.size();
+        actions.insert(at, A::ViewDependents);
+        actions.insert(at, A::ViewDependencies);
     }
     return actions;
 }

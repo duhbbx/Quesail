@@ -7,6 +7,7 @@
 #include "task_center.hpp"
 #include "table_pane.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/er_svg_export.hpp"
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QClipboard>
@@ -841,8 +842,29 @@ void ErPane::exportDocuments() {
     if (busy()) return;
     bool ok = false;
     const auto type = QInputDialog::getItem(this,"导出 ER 图与文档","文件格式",
-                          {"PDF + Word + Markdown","PDF","Word","Markdown"},0,false,&ok);
+                          {"PDF + Word + Markdown","PDF","Word","Markdown",
+                           "矢量 SVG（标准 ER 图）","矢量 SVG（陈氏 ER 图）"},0,false,&ok);
     if (!ok) return;
+    if (type == "矢量 SVG（标准 ER 图）" || type == "矢量 SVG（陈氏 ER 图）") {
+        const auto filePath = QFileDialog::getSaveFileName(
+            this, "导出完整画布 SVG",
+            QDir(ui::exportDirectory(this)).filePath(
+                (project_.title.trimmed().isEmpty() ? QStringLiteral("er-model") : project_.title.trimmed()) + ".svg"),
+            "SVG 矢量图 (*.svg)");
+        if (filePath.isEmpty()) return;
+        quesail::er::ErSvgOptions svgOpts;
+        svgOpts.notation = (type == "矢量 SVG（陈氏 ER 图）")
+            ? quesail::er::ErSvgNotation::Chen
+            : quesail::er::ErSvgNotation::CrowFootTable;
+        svgOpts.darkTheme = (ui::currentThemeMode() == ui::ThemeMode::Dark);
+        try {
+            quesail::er::exportErProjectSvgFile(filePath, project_, svgOpts);
+            status_->setText("已导出 SVG 到 " + filePath);
+        } catch (const std::exception& e) {
+            showError("导出 SVG 失败", QString::fromUtf8(e.what()));
+        }
+        return;
+    }
     const int formats = type == "PDF" ? ui::er::Pdf : type == "Word" ? ui::er::Word :
         type == "Markdown" ? ui::er::Markdown : ui::er::Pdf|ui::er::Word|ui::er::Markdown;
     const auto destination = QFileDialog::getExistingDirectory(

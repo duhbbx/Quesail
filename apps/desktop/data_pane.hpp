@@ -95,6 +95,8 @@ public:
     QString tabTitle() const;
     QJsonObject viewSettings() const;
     quesail::QueryResult cachedRows() const { return model->exportResult(); }
+    qint64 cachedDataBytes() const;
+    int cachedRowCount() const { return model->rowCount(); }
     quesail::ui::ExportContext exportContext() const { return exportContext_; }
     void setBusy(bool) override;
     void updateWorkspaceActivity(Activity activity) override { setBusy(activity.exclusiveOperation); }

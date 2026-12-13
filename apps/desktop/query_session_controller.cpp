@@ -11,6 +11,7 @@
 #include "quesail/query_service.hpp"
 
 #include "message_dialog.hpp"
+#include <QDateTime>
 #include <QRunnable>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -149,8 +150,11 @@ void QuerySessionController::analyzeEditor(QueryPane &pane) {
 void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mode, int documentStart,
                                     quesail::TransactionAction action) {
     if (pane.editingResultRows()) {
-        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
-        return;
+        if (pane.hasResultEdits() || pane.committingResultEdits()) {
+            emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+            return;
+        }
+        pane.closeCleanResultEditor();
     }
     if (pane.executing || safetyReviews_.contains(&pane) || pane.property("bindingQueryParameters").toBool()) {
         emit statusChanged("此标签正在准备或执行查询");
@@ -257,8 +261,11 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         return;
     }
     if (pane.editingResultRows()) {
-        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
-        return;
+        if (pane.hasResultEdits() || pane.committingResultEdits()) {
+            emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+            return;
+        }
+        pane.closeCleanResultEditor();
     }
     if (pane.executing) {
         emit statusChanged("此标签正在执行，请等待完成或点击停止");
@@ -414,7 +421,7 @@ void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionP
     }
     QElapsedTimer submitted;
     submitted.start();
-    pending_.insert(pane.sessionId, {&pane, target.id, target.database, source, submitted, std::move(authorization)});
+    pending_.insert(pane.sessionId, {&pane, target.id, target.database, options.schema, sql, source, submitted, std::move(authorization)});
     if (!options.analyzeOnly)
         pane.sessionDatabase = target.database;
     pane.startExecution(options.analyzeOnly, options.transaction);
@@ -443,7 +450,8 @@ void QuerySessionController::checkLiveSafety() {
     auto target = *profile; // Only reuse available credentials; never prompt during typing.
     if (target.driver != quesail::DatabaseKind::SQLite && target.password.isEmpty() &&
         target.credentialSource != quesail::CredentialSource::Passwordless &&
-        !target.oracle.externalAuthentication) return;
+        !target.oracle.externalAuthentication &&
+        !quesail::sqlServerUsesExternalAuth(target)) return;
     const auto database = pane->database;
     const auto schema = pane->schema;
     if (!database.isEmpty() && !quesail::isFileDatabase(target.driver) && !quesail::usesOracleSql(target.driver))
@@ -566,6 +574,38 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         emit statusChanged(!result.error.isEmpty() ? QString("SQL 执行失败")
                            : outcome.explained && !result.cancelled ? "执行计划 · " + message
                                                                    : message);
+        if (outcome.transactionAction == quesail::TransactionAction::None &&
+            !request.sql.trimmed().isEmpty()) {
+            quesail::QueryHistoryEntry entry;
+            entry.executedAtUtcMs = QDateTime::currentMSecsSinceEpoch();
+            entry.profileId = outcome.profileId;
+            if (const auto *prof = profileFor(outcome.profileId)) {
+                entry.connectionName = prof->name;
+                entry.environment = prof->environment;
+                entry.driver = prof->driver;
+            }
+            entry.database = request.database;
+            entry.schema = request.schema;
+            entry.sql = quesail::sanitizeHistorySql(request.sql, &entry.truncated);
+            entry.durationMs = result.elapsedMs > 0 ? result.elapsedMs
+                                                    : (request.submitted.isValid() ? request.submitted.elapsed() : 0);
+            qint64 affected = 0, returned = 0;
+            for (const auto &part : outcome.results) {
+                affected += qMax<qint64>(part.affectedRows, 0);
+                returned += part.rows.size();
+            }
+            if (outcome.results.isEmpty()) {
+                affected = qMax<qint64>(result.affectedRows, 0);
+                returned = result.rows.size();
+            }
+            entry.affectedRows = affected;
+            entry.returnedRows = returned;
+            entry.status = result.cancelled ? quesail::QueryHistoryStatus::Cancelled
+                         : !result.error.isEmpty() ? quesail::QueryHistoryStatus::Failed
+                                                   : quesail::QueryHistoryStatus::Succeeded;
+            entry.errorSummary = result.error.left(1024);
+            emit queryExecuted(entry);
+        }
     }
     emit activityChanged();
     if (!inlineError && !request.authorization && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)

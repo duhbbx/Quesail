@@ -1,8 +1,10 @@
 #include "connection_controller.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "third_party_import_dialog.hpp"
 #include "quesail/connection_archive.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/third_party_import.hpp"
 
 #include <QEventLoop>
 #include <QFormLayout>
@@ -216,14 +218,86 @@ bool matchesSshHost(const QStringList &patterns, const QString &alias) {
     return matched;
 }
 
-WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, QStringList &issues) {
+QString expandOpenSshIncludes(const QByteArray &data, const QString &baseDir, QStringList &issues,
+                                int depth, int &filesUsed, qint64 &bytesUsed, QSet<QString> &visited) {
     static const QRegularExpression directive(R"(^\s*([a-zA-Z]+)\s*=?\s*(.*)$)");
     static const QRegularExpression token(R"cfg("([^"\r\n]*)"|([^\s#"]+)|(#.*))cfg");
+    constexpr int maxIncludeDepth = 4;
+    constexpr int maxIncludedFiles = 64;
+    constexpr qint64 maxTotalBytes = 2 * 1024 * 1024;
+    QStringList outLines;
+    const QString effectiveBase = baseDir.isEmpty() ? QDir::home().filePath(".ssh") : baseDir;
+    for (const auto &line : QString::fromUtf8(data).split('\n')) {
+        const auto match = directive.match(line);
+        if (match.hasMatch() && match.captured(1).compare("include", Qt::CaseInsensitive) == 0) {
+            if (depth >= maxIncludeDepth) {
+                issues << "OpenSSH Include 嵌套层级超过上限，已忽略深层引用。";
+                continue;
+            }
+            QStringList patterns;
+            auto words = token.globalMatch(match.captured(2));
+            while (words.hasNext()) {
+                const auto word = words.next();
+                if (!word.captured(3).isEmpty()) break;
+                patterns.append(word.capturedStart(1) >= 0 ? word.captured(1) : word.captured(2));
+            }
+            for (auto pattern : patterns) {
+                if (pattern.startsWith("~/")) pattern.replace(0, 1, QDir::homePath());
+                QFileInfo patInfo(pattern);
+                const QString fullPat = patInfo.isAbsolute() ? pattern : QDir(effectiveBase).filePath(pattern);
+                const QFileInfo resolved(fullPat);
+                QDir dir = resolved.dir();
+                const QString nameFilter = resolved.fileName();
+                QFileInfoList entries;
+                if (nameFilter.contains('*') || nameFilter.contains('?')) {
+                    if (dir.exists())
+                        entries = dir.entryInfoList({nameFilter}, QDir::Files | QDir::Readable, QDir::Name);
+                } else if (resolved.isFile() && resolved.isReadable()) {
+                    entries.append(resolved);
+                }
+                for (const auto &entry : entries) {
+                    const QString canonical = entry.canonicalFilePath();
+                    if (canonical.isEmpty() || visited.contains(canonical)) continue;
+                    if (filesUsed >= maxIncludedFiles) {
+                        issues << "OpenSSH Include 文件数量超过上限（64），部分配置未展开。";
+                        break;
+                    }
+                    QFile incFile(canonical);
+                    if (!incFile.open(QIODevice::ReadOnly)) {
+                        issues << QString("无法读取 OpenSSH Include 文件：%1").arg(entry.fileName());
+                        continue;
+                    }
+                    const qint64 sz = incFile.size();
+                    if (sz > 256 * 1024 || bytesUsed + sz > maxTotalBytes) {
+                        issues << QString("OpenSSH Include 文件过大，已跳过：%1").arg(entry.fileName());
+                        continue;
+                    }
+                    visited.insert(canonical);
+                    ++filesUsed;
+                    bytesUsed += sz;
+                    outLines << expandOpenSshIncludes(incFile.readAll(), entry.absolutePath(), issues,
+                                                      depth + 1, filesUsed, bytesUsed, visited);
+                }
+            }
+            continue;
+        }
+        outLines << line;
+    }
+    return outLines.join('\n');
+}
+
+WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, const QString &baseDir, QStringList &issues) {
+    static const QRegularExpression directive(R"(^\s*([a-zA-Z]+)\s*=?\s*(.*)$)");
+    static const QRegularExpression token(R"cfg("([^"\r\n]*)"|([^\s#"]+)|(#.*))cfg");
+    int filesUsed = 0;
+    qint64 bytesUsed = data.size();
+    QSet<QString> visited;
+    const QString expanded = expandOpenSshIncludes(data, baseDir, issues, 0, filesUsed, bytesUsed, visited);
     QVector<SshConfigSection> sections{{{"*"}, {}}};
     QStringList aliases;
     bool matchedSection = true;
     bool conditional = false;
-    for (const auto &line : QString::fromUtf8(data).split('\n')) {
+    for (const auto &line : expanded.split('\n')) {
         const auto match = directive.match(line);
         if (!match.hasMatch()) continue;
         const auto key = match.captured(1).toLower();
@@ -234,8 +308,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, QStringList &issue
             if (!word.captured(3).isEmpty()) break;
             values.append(word.capturedStart(1) >= 0 ? word.captured(1) : word.captured(2));
         }
-        if (key == "match" || key == "include") conditional = true;
-        if (key == "match") { matchedSection = false; continue; }
+        if (key == "match") { conditional = true; matchedSection = false; continue; }
         if (key == "host") {
             matchedSection = true;
             sections.append({values, {}});
@@ -251,7 +324,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, QStringList &issue
         if (matchedSection && !values.isEmpty() && !sections.last().options.contains(key))
             sections.last().options.insert(key, values.first());
     }
-    if (conditional) issues << "Include 与 Match 需要手工核对，导入预览仅使用此文件的 Host 配置。";
+    if (conditional) issues << "Match 条件段需要手工核对，导入预览仅使用常规 Host 配置。";
     WorkspaceProfiles result;
     QHash<QString, QString> routes;
     for (const auto &alias : aliases) {
@@ -354,6 +427,10 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, QStringList &issue
 }
 }
 
+quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const QString &baseDir, QStringList &issues) {
+    return readOpenSshProfiles(data, baseDir, issues);
+}
+
 void ConnectionController::importOpenSshConfig() {
     const auto path = QFileDialog::getOpenFileName(owner_, "导入 OpenSSH 配置", QDir::home().filePath(".ssh/config"));
     if (path.isEmpty()) return;
@@ -363,7 +440,7 @@ void ConnectionController::importOpenSshConfig() {
         return;
     }
     QStringList issues;
-    auto imported = readOpenSshProfiles(file.readAll(), issues);
+    auto imported = readOpenSshProfiles(file.readAll(), QFileInfo(path).absolutePath(), issues);
     if (imported.connections.isEmpty()) {
         quesail::ui::MessageDialog::information(owner_, "导入 SSH 配置", issues.isEmpty() ? "没有可导入的 Host 条目。" : issues.join('\n'));
         return;
@@ -429,5 +506,31 @@ void ConnectionController::importConnections() {
         emit statusChanged(QString("已导入 %1 个连接").arg(count));
     } catch (const std::exception& error) {
         quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
+    }
+}
+
+void ConnectionController::importThirdPartyConnections() {
+    const WorkspaceProfiles existing{profiles_, workspace_.groups()};
+    ThirdPartyImportDialog dialog(existing, owner_);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto plan = dialog.selectedPlan();
+    int selectedCount = 0;
+    for (const auto &item : plan.items)
+        if (item.selected)
+            ++selectedCount;
+    if (selectedCount == 0) {
+        emit statusChanged(QStringLiteral("未选择可导入的连接"));
+        return;
+    }
+    try {
+        auto updated = applyThirdPartyImport(existing, plan, dialog.conflictPolicy());
+        store_.saveWorkspace(updated);
+        profiles_ = std::move(updated.connections);
+        emit connectionsImported(std::move(updated.groups));
+        emit statusChanged(QStringLiteral("已从第三方客户端导入 %1 个连接").arg(selectedCount));
+    } catch (const std::exception &error) {
+        quesail::ui::MessageDialog::warning(owner_, QStringLiteral("导入第三方连接失败"),
+                                            QString::fromUtf8(error.what()));
     }
 }

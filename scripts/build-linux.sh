@@ -24,6 +24,14 @@ build_dir="${QUESAIL_BUILD_DIR:-$root/build-$target}"
 package_dir="${QUESAIL_PACKAGE_DIR:-$root/dist/$target}"
 mkdir -p "$package_dir"
 cmake -S "$root" -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release "$@"
+echo "Quesail native Linux driver capabilities:"
+grep -E "^(LIBSSH2_FOUND|PostgreSQL_FOUND|MYSQL_FOUND|QUESAIL_MYSQL_HAS_NONBLOCKING|QUESAIL_MYSQL_HAS_SSL_MODE|QUESAIL_MYSQL_HAS_SNI)" "$build_dir/CMakeCache.txt" || true
+if grep -qE "^MYSQL_FOUND:INTERNAL=$|^MYSQL_FOUND:INTERNAL=0$" "$build_dir/CMakeCache.txt" && ! grep -q "^MYSQL_FOUND:INTERNAL=1" "$build_dir/CMakeCache.txt"; then
+  echo "WARNING: Native MySQL/MariaDB client library not found; install libmysqlclient-dev or libmariadb-dev" >&2
+fi
+if grep -q "^LIBSSH2_FOUND:INTERNAL=$" "$build_dir/CMakeCache.txt" && ! grep -q "^QUESAIL_SSH2_LIB:FILEPATH=/" "$build_dir/CMakeCache.txt"; then
+  echo "WARNING: libssh2 not found; SSH tunnels and SSH test connections disabled (install libssh2-1-dev)" >&2
+fi
 cmake --build "$build_dir" --parallel "${QUESAIL_JOBS:-4}"
 QT_QPA_PLATFORM=offscreen "$build_dir/quesail" --version
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure

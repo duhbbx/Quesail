@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
@@ -304,8 +305,9 @@ void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profi
         return;
     }
     if (profile.driver == K::Dameng) {
-        const auto rows = db.executeBound("SELECT object_id FROM sys.all_objects WHERE owner=? AND object_name=? "
-            "AND object_type='MATERIALIZED VIEW'", {node.schema,node.object}, {2,4096,1024}, cancel);
+        const auto rows = db.executeBound("SELECT o.object_id FROM sys.all_objects o JOIN sys.vsysobjects s ON s.id=o.object_id "
+            "WHERE o.owner=? AND o.object_name=? AND o.object_type='VIEW' AND BITAND(s.info1,512)>0",
+            {node.schema,node.object}, {2,4096,1024}, cancel);
         if (rows.cancelled || cancel->load()) fail("已停止");
         if (!rows.error.isEmpty()) fail(rows.error);
         if (rows.rows.size() != 1 || rows.truncated || rows.cellTruncated ||
@@ -380,7 +382,7 @@ bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="forei
 enum class RenameMethod {
     Unsupported, Sequence, Db2, SqlServerView, SqliteView, SqlServerColumn, SqlServerIndex, Column,
     MySqlIndex, Index, Constraint, OracleTrigger, TableTrigger, OracleView,
-    QualifiedTable, QualifiedObject, AlterObject, IvorySqlRoutine
+    QualifiedTable, QualifiedObject, AlterObject, IvorySqlRoutine, SourceRecreate, SequenceRecreate
 };
 
 struct ObjectRename {
@@ -390,6 +392,7 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    const auto originalDriver = driver;
     if (driver==K::Materialize && (materializeSourceKind(kind) || kind=="index")) return {driver,M::AlterObject};
     if (driver==K::RisingWave && (isSourceRelation(kind) || kind=="streamSource" || kind=="streamSink"))
         return {driver,M::AlterObject};
@@ -406,7 +409,11 @@ ObjectRename objectRename(K driver, const QString& kind) {
         driver = viewSqlKind(driver);
     }
     if (kind == "view" && driver == K::SQLite) return {driver, M::SqliteView};
-    if (kind == "sequence") return {driver, supportsSequenceRename(driver) ? M::Sequence : M::Unsupported};
+    if (kind == "sequence") {
+        if (supportsSequenceRename(driver)) return {driver, M::Sequence};
+        if (originalDriver == K::OceanBase) return {originalDriver, M::SequenceRecreate};
+        return {driver, M::Unsupported};
+    }
     if (driver == K::Db2 && (kind == "table" || kind == "index")) return {driver, M::Db2};
     if (driver == K::SQLServer) {
         if (kind == "view") return {driver, M::SqlServerView};
@@ -434,10 +441,17 @@ ObjectRename objectRename(K driver, const QString& kind) {
     }
     if (kind == "trigger") {
         if (usesNativePostgres(driver)) return {driver, M::TableTrigger};
-        if (driver == K::Oracle) return {driver, M::OracleTrigger};
+        if (originalDriver == K::Oracle || originalDriver == K::OceanBaseOracle)
+            return {originalDriver, M::OracleTrigger};
     }
     if (constraint(kind) && (usesNativePostgres(driver) || driver == K::Oracle)) return {driver, M::Constraint};
     if (routine(kind) && usesNativePostgres(driver)) return {driver, M::AlterObject};
+    // MySQL-compatible servers have no RENAME for routines or triggers. Reuse
+    // the verified definition editor rebuild: create the new name first, read
+    // it back, migrate routine grants, then drop the original.
+    if (isMySqlFamily(originalDriver) && (routine(kind) || kind == "trigger") &&
+        supportsSourceDesign(originalDriver, kind))
+        return {originalDriver, M::SourceRecreate};
     return {driver, M::Unsupported};
 }
 
@@ -455,6 +469,12 @@ bool canRenameNode(const ObjectRename& strategy, const CatalogNode& node) {
     if (strategy.method == M::SqliteView) return canRenameSqliteView(node);
     if (strategy.method == M::SqlServerView)
         return QRegularExpression("^[1-9][0-9]{0,9}$").match(node.key).hasMatch();
+    if (strategy.method == M::SourceRecreate)
+        return (isRoutineObject(node.kind) || node.kind == "trigger") && !node.object.isEmpty() &&
+            !isSystemCatalogNode(strategy.dialect, node) && !isPackageMember(node);
+    if (strategy.method == M::SequenceRecreate)
+        return node.kind == "sequence" && !node.object.isEmpty() &&
+            !isSystemCatalogNode(strategy.dialect, node);
     if (strategy.dialect == K::ClickHouse) {
         if (isSystemCatalogNode(strategy.dialect, node) || QUuid(node.key).isNull()) return false;
         if (node.kind == "view") return !node.database.isEmpty() && (node.detail.isEmpty() || node.detail == "View");
@@ -614,6 +634,10 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
         const auto signature = routine(node.kind) ? sourceDropSql(profile, node).mid(6 + node.kind.size()) : table;
         return "ALTER " + keyword(node.kind) + " " + signature + " RENAME TO " + replacement;
     }
+    case M::SourceRecreate:
+        return "-- 读取原对象定义，按新名称创建并在核对后删除原对象";
+    case M::SequenceRecreate:
+        return "-- 读取原序列定义，按新名称创建并在核对后删除原序列";
     default:
         fail("此对象不支持重命名");
     }
@@ -872,6 +896,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
 }
 
 QString catalogObjectTypeName(const QString& kind) {
+    if (const auto ext = extendedObjectTypeName(kind); !ext.isEmpty()) return ext;
     if (kind == "tablespace" || kind == "tablespaces") return "表空间";
     static const QHash<QString, QString> names{
         {"tdRsma", "物化聚合"}, {"tdStream", "流"}, {"streamSource","流式来源"}, {"streamSink","流式输出"},
@@ -909,6 +934,8 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     if (driver == K::Db2 && kind == "materializedView") return true;
     if (kind == "tablespace")
         return tablespaceFamily(driver) != TablespaceFamily::Unsupported;
+    if (supportsExtendedObjectProperties(driver, kind))
+        return true;
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
     return ((driver==K::SQLite || driver==K::PrestoSql) && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
@@ -918,6 +945,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (supportsExtendedObjectCascade(driver, kind)) return true;
     if (isInterSystems(driver)) return kind=="table" || kind=="view" || (driver==K::Iris && kind=="schema");
     if (driver==K::Materialize) return kind=="database" || kind=="schema" || kind=="table" || kind=="streamSource" || isSourceRelation(kind);
     if (driver==K::RisingWave) return kind=="schema" || kind=="table" || kind=="function" || isSourceRelation(kind);
@@ -1079,6 +1107,12 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (isExtendedObjectKind(node.kind)) {
+        if (change == Change::Drop || change == Change::DropCascade)
+            return extendedObjectDropSql(original, node, change == Change::DropCascade);
+        if (change == Change::EnableTrigger || change == Change::DisableTrigger)
+            return extendedObjectToggleSql(original, node, change == Change::EnableTrigger);
+    }
     if (isGenericJdbc(original.driver) && supportsSourceDesign(original.driver,node) && change==Change::Drop) {
         if (original.readOnly || original.http.enabled) fail("此连接不允许删除对象。");
         return sourceDropSql(original,node);
@@ -1404,6 +1438,15 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                ((routine(node.kind) || node.kind == "trigger") && usesOracleSql(original.driver) ? " REUSE SETTINGS" : "");
     }
     const bool cascade = change == Change::DropCascade;
+    if (original.driver == K::OceanBase && node.kind == "table" && (change == Change::Drop || cascade)) {
+        const auto container = node.tableProperties.value("oceanbaseContainerView").toString();
+        if (!container.isEmpty())
+            fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。").arg(container));
+        const auto dependents = node.tableProperties.value("oceanbaseReferencingMViews").toStringList();
+        if (!dependents.isEmpty())
+            fail(QString("表被物化视图 %1 引用。OceanBase 不会阻止此删除，但物化视图会失效；"
+                         "请先删除或调整这些物化视图。").arg(dependents.join("、")));
+    }
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
     if (isInterSystems(kind) && node.kind=="view") {
@@ -1671,6 +1714,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     }
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (auto ext = readExtendedObjectDetails(db, original, node, cancel))
+        return *ext;
     if (original.driver==K::BigQuery && !isRoutineObject(node.kind)) {
         CatalogObjectDetails details;
         try {
@@ -2681,14 +2726,95 @@ CatalogObjectChangeResult revalidateDb2Object(Database& db, const ConnectionProf
     return result;
 }
 
+CatalogObjectChangeResult renameOceanBaseSequence(const ConnectionProfile& profile, const CatalogNode& node,
+                                                  const QString& newName, const Cancellation& cancel) {
+    CatalogObjectChangeResult result;
+    try {
+        if (profile.driver != K::OceanBase) fail("OceanBase MySQL 模式以外的序列请使用原生重命名");
+        if (profile.readOnly || profile.http.enabled) fail("重命名序列需要可写的直连或 SSH 连接");
+        if (node.kind != "sequence" || node.object.isEmpty() || isSystemCatalogNode(profile.driver,node))
+            fail("请选择 OceanBase 用户数据库中的序列");
+        auto target = scopeDatabase(profile, node);
+        target.advanced.initialSql.clear();
+        auto db = connectDatabase(target);
+        const auto before = readSequenceDefinition(*db, target, node, cancel);
+        if (!before.exists || before.sql.trimmed().isEmpty())
+            fail("未能读取原序列定义，请刷新目录后重试");
+        if (before.node.kind != "sequence" ||
+            before.node.object.compare(node.object, Qt::CaseInsensitive) != 0)
+            fail("序列已变化，请刷新目录后重新选择");
+        const auto name = newName.trimmed();
+        if (name != newName || name.isEmpty() || name.size() > 64 ||
+            name.compare(before.node.object, Qt::CaseInsensitive) == 0 || name.contains(QChar::Null))
+            fail("请输入不同的有效序列名称，长度上限为 64 个字符");
+        auto after = before.node;
+        after.object = after.name = name;
+        const auto statement = rewriteSequenceTarget(before.sql, target, after);
+        if (statement.trimmed().isEmpty()) fail("未能生成新序列的创建语句");
+        read(*db, statement, cancel, 1);
+        auto created = readSequenceDefinition(*db, target, after, cancel);
+        if (!created.exists || created.node.kind != "sequence")
+            fail("新序列创建后未能从目录确认，请手动核对名称");
+        try {
+            read(*db, sequenceDropSql(target, node, false), cancel, 1);
+        } catch (const std::exception& error) {
+            const auto message = QString::fromUtf8(error.what());
+            try {
+                read(*db, sequenceDropSql(target, after, false), cancellation(), 1);
+                result.error = "删除原序列失败：" + message + "\n已删除新序列，原序列保持不变。";
+            } catch (const std::exception& cleanup) {
+                result.error = "删除原序列失败：" + message + "\n删除新序列也失败：" +
+                    QString::fromUtf8(cleanup.what()) + "\n请核对 " + node.object + " 和 " + name + "。";
+                result.diagnostics = "两个序列可能同时存在，请手动清理。";
+            }
+            return result;
+        }
+        result.applied = true;
+        result.diagnostics = "已按新名称重建序列并删除原序列。当前值从原序列的缓存边界继续，"
+                             "引用原序列名的字段默认值或其他对象需要另行更新。";
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
                                               Change change, const Cancellation& cancel, const QString& newName) {
     const auto rename = change == Change::Rename ? objectRename(profile.driver, node.kind).method : RenameMethod::Unsupported;
     if (rename == RenameMethod::SqliteView) return renameSqliteView(profile, node, newName, cancel);
     if (rename == RenameMethod::SqlServerView) return renameSqlServerView(profile, node, newName, cancel);
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
+    if (rename == RenameMethod::SequenceRecreate) return renameOceanBaseSequence(profile, node, newName, cancel);
+    if (rename == RenameMethod::SourceRecreate) {
+        const auto renamed = renameSourceObject(profile, node, newName, cancel);
+        CatalogObjectChangeResult result;
+        result.applied = renamed.applied;
+        result.cancelled = renamed.cancelled;
+        result.error = renamed.error;
+        result.diagnostics = renamed.warning;
+        if (renamed.partial) result.diagnostics += (result.diagnostics.isEmpty() ? QString{} : "\n") +
+            "结果未完全确认，请刷新目录核对对象名称。";
+        return result;
+    }
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver == K::OceanBase && node.kind == "table" &&
+            (change == Change::Drop || change == Change::DropCascade)) {
+            const auto database = node.database.isEmpty() ? profile.database : node.database;
+            auto target = profile;
+            if (!database.isEmpty()) target.database = database;
+            target.advanced.initialSql.clear();
+            auto local = connectDatabase(target);
+            const auto containers = oceanBaseMaterializedContainers(*local, database, cancel, node.object);
+            if (containers.contains(node.object))
+                fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。")
+                         .arg(containers.value(node.object)));
+            const auto dependents = oceanBaseMaterializedDependents(*local, database, node.object, cancel);
+            if (!dependents.isEmpty())
+                fail(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。")
+                         .arg(dependents.join("、")));
+        }
         if (isGenericJdbc(profile.driver) && supportsSourceDesign(profile.driver,node) && change==Change::Drop) {
             catalogObjectChangeSql(profile,node,change);
             auto connection=profile;
@@ -3292,12 +3418,17 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         verifyRoutineIdentity(*db, profile, node, cancel);
         if (profile.driver == K::OceanBase && node.kind == "materializedView" &&
-            (change == Change::SetMaterializedViewParallel || change == Change::SetMaterializedViewNestedRefresh ||
-             change == Change::Rename)) {
+            (change == Change::SetMaterializedViewParallel || change == Change::SetMaterializedViewNestedRefresh)) {
             const auto version = compilerDistributedMySqlVersion(profile.driver,DatabaseVersion::Auto,
                                                DatabaseVersion::Unknown,db->serverVersion());
             if (!version || !version->couldMeet(4,4,2))
-                fail("修改 OceanBase MySQL 物化视图属性或名称需要 4.4.2 或更高版本。");
+                fail("修改 OceanBase MySQL 物化视图属性需要 4.4.2 或更高版本。");
+        }
+        if (profile.driver == K::OceanBase && node.kind == "materializedView" && change == Change::Rename) {
+            const auto version = compilerDistributedMySqlVersion(profile.driver,DatabaseVersion::Auto,
+                                               DatabaseVersion::Unknown,db->serverVersion());
+            if (!version || !version->couldMeet(4,3,5,3))
+                fail("OceanBase MySQL 物化视图重命名需要 4.3.5 BP3、4.4.0 或更高版本。");
         }
         if (polarView && !polarDbMySqlMaterializedViewsAvailable(*db,cancel))
             fail("当前 PolarDB MySQL 内核版本未提供物化视图。");
@@ -3334,6 +3465,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             (change == Change::Rename || change == Change::SetMaterializedViewNestedRefresh) &&
             QVersionNumber::fromString(db->serverVersion()) < QVersionNumber(4, 4, 2))
             fail("物化视图重命名和嵌套刷新策略需要 OceanBase 4.4.2 或更高版本。");
+        if (profile.driver == K::OceanBaseOracle && node.kind == "trigger" && change == Change::Rename &&
+            QVersionNumber::fromString(db->serverVersion()) < QVersionNumber(4, 2, 2))
+            fail("OceanBase Oracle 模式触发器重命名需要 4.2.2 或更高版本。");
         if (change == Change::Rename && usesOracleSql(profile.driver) &&
             (node.kind == "view" || node.kind == "sequence" || node.kind == "materializedView")) {
             const auto scope = read(*db, "SELECT SYS_CONTEXT('USERENV','SESSION_USER'),"
@@ -3526,6 +3660,17 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         }
         if (context.report) context.report({0,nodes.size(),TaskUnit::Items,"正在核对对象"});
         for (const auto& node : nodes) {
+            if (driver==K::OceanBase && node.kind=="table") {
+                const auto database = node.database.isEmpty() ? target.database : node.database;
+                const auto containers = oceanBaseMaterializedContainers(*db, database, context.cancel, node.object);
+                if (containers.contains(node.object))
+                    fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。")
+                             .arg(containers.value(node.object)));
+                const auto dependents = oceanBaseMaterializedDependents(*db, database, node.object, context.cancel);
+                if (!dependents.isEmpty())
+                    fail(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。")
+                             .arg(dependents.join("、")));
+            }
             if (driver==K::Access && !accessLocalTable(readAccessTable(*db,node,context.cancel,false).node))
                 fail("Access 已选对象不是本地表。");
             if (driver==K::ManticoreSearch && !manticoreLocalRt(readManticoreTable(*db,node,context.cancel,false).node))

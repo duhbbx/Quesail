@@ -6,6 +6,7 @@
 #include "quesail/database.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/driver_packages.hpp"
+#include "quesail/version.hpp"
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
@@ -401,7 +402,7 @@ class DriverManagerPane final : public WorkspacePane {
     }
 
     void readRelease() {
-        const QUrl url(QStringLiteral("https://api.github.com/repos/duhbbx/Quesail/releases/tags/v" QUESAIL_VERSION));
+        const QUrl url(QStringLiteral("https://api.github.com/repos/duhbbx/Quesail/releases/tags/v") + quesail::versionString());
         auto* reply = request(url);
         auto metadata = std::make_shared<QByteArray>();
         connect(reply, &QIODevice::readyRead, this, [reply, metadata] {

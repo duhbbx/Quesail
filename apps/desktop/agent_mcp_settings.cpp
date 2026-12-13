@@ -151,7 +151,7 @@ QJsonArray toolCatalog(const QString &workspace, int statementLimit) {
     return catalog;
 }
 
-enum class ToolSet { Metadata, Sql, Session, Redis, Mongo, Review, Desktop, Connections };
+enum class ToolSet { Metadata, Sql, Session, Redis, Mongo, Command, Ssh, Review, Desktop, Connections };
 
 struct ToolSetInfo {
     ToolSet id;
@@ -164,16 +164,20 @@ struct ToolSetInfo {
 };
 
 const ToolSetInfo toolSets[]{
-    {ToolSet::Metadata, "连接与对象", Icon::Tables, "发现已共享的连接，查看模式、表、字段、索引和约束。",
-     "仅结构即可浏览已授权的元数据。", AgentPermission::Schema},
-    {ToolSet::Sql, "SQL 查询", Icon::Query, "只读查询、数据抽样和结构化筛选。",
-     "需要只读或更高权限。直接发送 SELECT 还需符合该连接的受限查询设置。", AgentPermission::ReadOnly},
+    {ToolSet::Metadata, "连接与对象", Icon::Tables, "发现已共享的连接，浏览通用目录、模式、表、DDL、依赖关系与全局搜索。",
+     "仅结构即可浏览已授权的元数据，全文数据搜索需要只读。", AgentPermission::Schema},
+    {ToolSet::Sql, "SQL 查询", Icon::Query, "只读查询、执行计划、数据抽样、结构化筛选及直接 SQL 执行。",
+     "读取与计划需要只读；DML 需要数据读写；DDL、例程与全量 SQL 需要完全访问。", AgentPermission::DataWrite, true},
     {ToolSet::Session, "只读会话", Icon::Events, "在多次调用之间使用同一个只读快照。",
      "需要只读或更高权限。", AgentPermission::ReadOnly},
-    {ToolSet::Redis, "Redis", Icon::Key, "浏览键、读取值、写入精确键或清空已授权的逻辑库。",
-     "读键需要只读，精确键写入需要数据读写。非集群连接清空逻辑库需要完全访问。", AgentPermission::DataWrite, true},
-    {ToolSet::Mongo, "MongoDB", Icon::Database, "浏览集合、查找文档或按 ID 修改单条文档。",
-     "查询需要只读，单文档变更需要数据读写，创建、清空或删除集合需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Redis, "Redis", Icon::Key, "浏览键、读取值、查看服务器 INFO、写入结构化键或清空已授权的逻辑库。",
+     "读键与信息需要只读，精确键写入需要数据读写。清空逻辑库或实例需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Mongo, "MongoDB", Icon::Database, "浏览集合、查找/聚合文档、管理索引或按条件修改文档。",
+     "查询与聚合需要只读，文档变更需要数据读写，集合与索引管理需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Command, "通用服务与多模引擎", Icon::Network, "在搜索、向量、图、时序、消息队列与配置中心等连接执行原生只读或写入命令。",
+     "只读命令需要只读，常规写入需要数据读写，删库删索引及管理命令需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Ssh, "远程 SSH 与 SFTP", Icon::Terminal, "浏览远程主机目录、读写 SFTP 文件、巡检进程/服务状态及执行远程命令。",
+     "列目录需仅结构，读文件与巡检需只读，写文件/改权限需数据读写，删除路径与 Shell 执行需完全访问。", AgentPermission::DataWrite, true},
     {ToolSet::Review, "SQL 审核", Icon::Protection, "提交 SQL 变更，查询桌面的审核状态。",
      "提交需要数据读写或完全访问。旧版只读授权只允许在启用写入审核时提交单条受限 DML。", AgentPermission::DataWrite, true},
     {ToolSet::Desktop, "桌面联动", Icon::Open, "在 Quesail 中打开对象结构或 SQL 草稿。",
@@ -185,18 +189,24 @@ const ToolSetInfo toolSets[]{
 ToolSet toolGroup(const QString &name) {
     if (name.startsWith("quesail_redis_")) return ToolSet::Redis;
     if (name.startsWith("quesail_mongo_")) return ToolSet::Mongo;
+    if (name.startsWith("quesail_command_")) return ToolSet::Command;
+    if (name.startsWith("quesail_ssh_")) return ToolSet::Ssh;
     if (name.endsWith("_session")) return ToolSet::Session;
     if (name == "quesail_propose_sql" || name == "quesail_review_status") return ToolSet::Review;
     if (agentConnectionToolPermission(name) != AgentPermission::Disabled) return ToolSet::Connections;
     if (name == "quesail_open_object" || name == "quesail_open_sql_draft") return ToolSet::Desktop;
-    if (name == "quesail_query" || name == "quesail_sample" || name == "quesail_select") return ToolSet::Sql;
+    if (name == "quesail_query" || name == "quesail_sample" || name == "quesail_select" ||
+        name == "quesail_explain" || name == "quesail_execute")
+        return ToolSet::Sql;
     return ToolSet::Metadata;
 }
 
 int capabilityCategory(ToolSet group) {
     switch (group) {
     case ToolSet::Redis:
-    case ToolSet::Mongo: return 2;
+    case ToolSet::Mongo:
+    case ToolSet::Command: return 2;
+    case ToolSet::Ssh:
     case ToolSet::Desktop:
     case ToolSet::Connections: return 3;
     default: return 1;
@@ -211,22 +221,37 @@ bool driverScopedTool(const QString &tool) {
 bool supportsCapabilityTool(const ConnectionProfile &profile, const QString &tool) {
     if (!driverScopedTool(tool) || !agentSupportsSchema(profile))
         return false;
+    const bool ssh = agentIsSshDriver(profile.driver);
     const bool redis = isRedisFamily(profile.driver);
     const bool mongo = isMongoFamily(profile.driver);
+    const bool command = agentIsCommandDriver(profile.driver);
+    const bool sql = agentIsSqlDriver(profile.driver);
+    if (tool == "quesail_connections" || tool == "quesail_server_info")
+        return true;
+    if (tool.startsWith("quesail_ssh_"))
+        return ssh && (!isAgentSshWriteTool(tool) || agentSupportsDataWrite(profile));
+    if (ssh)
+        return false;
+    if (tool == "quesail_catalog" || tool == "quesail_search")
+        return true;
     if (tool.startsWith("quesail_redis_"))
         return redis && (tool != "quesail_redis_write" || agentSupportsDataWrite(profile));
     if (tool.startsWith("quesail_mongo_"))
         return mongo && (tool != "quesail_mongo_write" || agentSupportsDataWrite(profile));
-    if (tool == "quesail_connections")
-        return true;
+    if (tool.startsWith("quesail_command_"))
+        return command && (tool != "quesail_command_execute" || agentSupportsDataWrite(profile));
+    if (!sql)
+        return false;
     if (tool == "quesail_schemas")
         return agentSupportsSchemaCatalog(profile);
     if (tool == "quesail_propose_sql")
         return agentSupportsWriteReview(profile);
+    if (tool == "quesail_execute")
+        return agentSupportsDataWrite(profile);
     if (tool == "quesail_query" || tool == "quesail_sample" || tool == "quesail_select" ||
-        tool == "quesail_open_session")
-        return !redis && !mongo && agentSupportsQuery(profile);
-    return !redis && !mongo;
+        tool == "quesail_explain" || tool == "quesail_open_session")
+        return agentSupportsQuery(profile);
+    return true;
 }
 
 QString capabilityPermission(const QString &tool) {
@@ -235,22 +260,36 @@ QString capabilityPermission(const QString &tool) {
         return permissionLabel(management) + QStringLiteral("（全局）");
     if (tool == "quesail_propose_sql")
         return "数据读写或完全访问，提交后需审核";
+    if (tool == "quesail_execute")
+        return "数据读写（INSERT 及带有效筛选的 DML），完全访问（全部 DML / DDL / 例程）";
     if (tool == "quesail_redis_write")
-        return "数据读写，清空逻辑库需要完全访问";
+        return "数据读写，清空逻辑库或实例需要完全访问";
     if (tool == "quesail_mongo_write")
-        return "数据读写，管理集合需要完全访问";
+        return "数据读写，管理集合与索引需要完全访问";
+    if (tool == "quesail_command_execute")
+        return "数据读写，管理及高危销毁命令需要完全访问";
+    if (tool == "quesail_ssh_write_file")
+        return "数据读写或完全访问";
+    if (tool == "quesail_ssh_manage_path")
+        return "新建/重命名/改权限需数据读写，删除路径需完全访问";
+    if (tool == "quesail_ssh_exec")
+        return "完全访问";
     if (tool == "quesail_close_session")
         return "已打开的只读会话";
     if (tool == "quesail_review_status")
         return "现有审核记录";
     if (tool == "quesail_schemas")
-        return "仅结构，读取已授权数据库中可访问的用户模式";
+        return "仅结构，读取已授权数据库中的模式/命名空间";
+    if (tool == "quesail_search")
+        return "仅结构（搜索对象名/定义/注释），只读（搜索数据）";
     if (tool == "quesail_open_object" || tool == "quesail_open_sql_draft")
         return "桌面联动与目标连接授权";
     if (tool == "quesail_query")
         return "只读，服务端连接需开启受限 SELECT";
     if (toolGroup(tool) == ToolSet::Sql || toolGroup(tool) == ToolSet::Session ||
-        tool == "quesail_redis_scan" || tool == "quesail_redis_read" || tool == "quesail_mongo_find")
+        tool == "quesail_redis_scan" || tool == "quesail_redis_read" || tool == "quesail_redis_info" ||
+        tool == "quesail_mongo_find" || tool == "quesail_mongo_aggregate" ||
+        tool == "quesail_command_read" || tool == "quesail_ssh_read_file" || tool == "quesail_ssh_inspect")
         return "只读";
     return "仅结构";
 }
@@ -413,17 +452,33 @@ private:
 
 QString toolDescription(const QString &name, const QString &fallback) {
     static const QHash<QString, QString> descriptions{
-        {"quesail_connections", "列出已授权的连接"}, {"quesail_objects", "浏览表和视图"},
-        {"quesail_schemas", "查询系统目录中的模式名称和当前数据库"},
+        {"quesail_connections", "列出已授权的连接与能力"}, {"quesail_server_info", "查看连接版本、类型与能力"},
+        {"quesail_catalog", "浏览数据库或服务的通用目录树"}, {"quesail_objects", "浏览表和视图"},
+        {"quesail_schemas", "查询模式、命名空间或数据库列表"},
         {"quesail_context", "读取用于模型上下文的表结构"}, {"quesail_describe", "查看字段、注释和主键"},
         {"quesail_table_objects", "通过 Quesail 目录读取表的索引、触发器和约束"},
-        {"quesail_query", "执行受限只读查询"}, {"quesail_sample", "读取指定列的少量示例数据"},
-        {"quesail_select", "按条件筛选、排序或聚合"}, {"quesail_open_session", "建立固定的只读快照"},
+        {"quesail_ddl", "读取对象的 CREATE / DROP DDL 与属性"},
+        {"quesail_dependencies", "查看对象依赖与被依赖关系图"},
+        {"quesail_search", "跨对象名、定义、注释或数据搜索"},
+        {"quesail_query", "执行受限只读查询"}, {"quesail_explain", "查看 SQL 预估执行计划"},
+        {"quesail_sample", "读取指定列的少量示例数据"},
+        {"quesail_select", "按条件筛选、排序或聚合"}, {"quesail_execute", "执行 SQL 写入、DDL 或脚本"},
+        {"quesail_open_session", "建立固定的只读快照"},
         {"quesail_close_session", "释放只读快照"}, {"quesail_redis_scan", "分页查找 Redis 键"},
-        {"quesail_redis_read", "查看键值、类型和过期时间"}, {"quesail_mongo_collections", "列出授权库的集合"},
-        {"quesail_mongo_find", "筛选文档并读取指定字段"}, {"quesail_propose_sql", "提交 SQL 供桌面审核"},
-        {"quesail_redis_write", "按精确键写入或删除，完全访问可清理逻辑库"},
-        {"quesail_mongo_write", "按 _id 写入或删除，完全访问可管理集合"},
+        {"quesail_redis_read", "查看键值、类型和过期时间"}, {"quesail_redis_info", "查看 Redis INFO、拓扑、慢日志或键空间分析"},
+        {"quesail_mongo_collections", "列出授权库的集合"},
+        {"quesail_mongo_find", "筛选文档并读取指定字段"}, {"quesail_mongo_aggregate", "运行只读聚合、计数、索引与统计"},
+        {"quesail_propose_sql", "提交 SQL 供桌面审核"},
+        {"quesail_redis_write", "读写字符串/哈希/列表/集合/流，完全访问可清理库或实例"},
+        {"quesail_mongo_write", "批量增删改文档，完全访问可管理集合与索引"},
+        {"quesail_command_read", "在任意命令/服务连接执行只读指令"},
+        {"quesail_command_execute", "在任意命令/服务连接执行写入与管理指令"},
+        {"quesail_ssh_ls", "列出远程主机目录条目"},
+        {"quesail_ssh_read_file", "读取远程 SFTP 文件内容"},
+        {"quesail_ssh_inspect", "巡检远程系统、进程、Systemd、Docker 与磁盘网络"},
+        {"quesail_ssh_write_file", "通过 SFTP 写入远程文件"},
+        {"quesail_ssh_manage_path", "通过 SFTP 新建目录、改名、改权限或删除"},
+        {"quesail_ssh_exec", "在远程 SSH 主机执行命令"},
         {"quesail_add_connection", "添加本地连接配置"}, {"quesail_duplicate_connection", "复制本地连接配置"},
         {"quesail_delete_connection", "删除本地连接配置"},
         {"quesail_review_status", "查看审核状态"}, {"quesail_open_object", "在桌面打开对象结构"},
@@ -1142,8 +1197,8 @@ private:
         QVector<Card> entries;
         categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Outline, false), "全部工具集"));
         categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Database, false), "数据库"));
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Key, false), "文档与缓存"));
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Open, false), "桌面工作区"));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Key, false), "文档与服务"));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Open, false), "桌面与远程"));
         for (const auto &set : toolSets) {
             const auto tools = catalog.value(set.id);
             if (tools.isEmpty()) continue;

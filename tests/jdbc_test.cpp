@@ -1,6 +1,12 @@
 #include "quesail/bulk_tables.hpp"
 #include "quesail/query_parameters.hpp"
 #include "jdbc_bridge.hpp"
+#include "quesail/memory_diagnostics.hpp"
+#include <QDataStream>
+#include <QHostAddress>
+#include <QStandardPaths>
+#include <QTcpSocket>
+#include <QtEndian>
 #include "quesail/catalog.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/metadata_cache.hpp"
@@ -2366,6 +2372,115 @@ private slots:
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
+    }
+
+    void sharedJdbcBridgeDaemonSharesJvmAndReportsMemoryInfo() {
+        const QString base = QCoreApplication::applicationDirPath();
+        QString rootPath;
+        for (const QString &candidate : {base + "/../Resources/jdbc", base + "/jdbc", base + "/../jdbc"}) {
+            if (QFileInfo::exists(candidate + "/quesail-jdbc-bridge.jar")) {
+                rootPath = candidate;
+                break;
+            }
+        }
+        if (rootPath.isEmpty())
+            QSKIP("JDBC bridge jar unavailable in test build directory");
+        const QString bridgeJar = QFileInfo(rootPath + "/quesail-jdbc-bridge.jar").absoluteFilePath();
+#ifdef Q_OS_WIN
+        const QString bundledJava = rootPath + "/runtime/bin/java.exe";
+#else
+        const QString bundledJava = rootPath + "/runtime/bin/java";
+#endif
+        QString javaBin = javaRuntimeExecutable(javaRuntimePreference(), bundledJava);
+        if (javaBin.isEmpty())
+            javaBin = QStandardPaths::findExecutable("java");
+        if (javaBin.isEmpty())
+            QSKIP("No Java runtime executable available to launch shared Bridge daemon");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString prevShared = jdbcSharedDirectory();
+        setJdbcSharedDirectory(dir.path());
+        const auto restoreShared = qScopeGuard([&] { setJdbcSharedDirectory(prevShared); });
+
+        const QString descriptorPath = dir.filePath("jdbc-shared-test.json");
+        QProcess daemon;
+        daemon.setProgram(javaBin);
+        daemon.setArguments({"-Xmx128m", "-Djava.awt.headless=true", "-cp", bridgeJar,
+                             "app.quesail.jdbc.Bridge", "--serve", descriptorPath, "15"});
+        daemon.start();
+        QVERIFY2(daemon.waitForStarted(5000), qPrintable(daemon.errorString()));
+        const auto cleanupDaemon = qScopeGuard([&] {
+            if (daemon.state() != QProcess::NotRunning) {
+                daemon.kill();
+                daemon.waitForFinished(3000);
+            }
+        });
+
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(descriptorPath), 5000);
+        QFile file(descriptorPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto obj = QJsonDocument::fromJson(file.readAll()).object();
+        const int port = obj.value("port").toInt();
+        const qint64 daemonPid = obj.value("pid").toVariant().toLongLong();
+        const QString token = obj.value("token").toString();
+        QVERIFY(port > 0 && port <= 65535);
+        QVERIFY(daemonPid > 0);
+        QVERIFY(!token.isEmpty());
+
+        // Inspect via public API (connects to descriptor in jdbcSharedDirectory()).
+        const auto snapshots = inspectJdbcBridges();
+        QCOMPARE(snapshots.size(), 1);
+        const auto &snap = snapshots.front();
+        QVERIFY(snap.running);
+        QVERIFY(snap.sharedMode);
+        QCOMPARE(snap.pid, daemonPid);
+        QVERIFY(snap.heapUsedBytes > 0);
+        QVERIFY(snap.heapCommittedBytes >= snap.heapUsedBytes);
+        QVERIFY(snap.threadCount > 0);
+        QVERIFY(!snap.pools.isEmpty());
+        QVERIFY(triggerJdbcBridgeGc());
+
+        // Also open two concurrent TCP clients against the shared daemon and verify shared JVM PID.
+        auto queryClientPid = [&](quint8 op) -> qint64 {
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, quint16(port));
+            if (!sock.waitForConnected(2000)) return -1;
+            QByteArray hello("QSJ1", 4);
+            {
+                QDataStream auth(&hello, QIODevice::Append);
+                auth.setVersion(QDataStream::Qt_5_15);
+                auth << token;
+            }
+            if (sock.write(hello) != hello.size() || !sock.waitForBytesWritten(2000)) return -2;
+            while (sock.bytesAvailable() < 2 && sock.waitForReadyRead(2000)) {}
+            if (sock.read(2) != "OK") return -3;
+            QByteArray req;
+            {
+                QDataStream out(&req, QIODevice::WriteOnly);
+                out.setVersion(QDataStream::Qt_5_15);
+                out << quint32(9) << quint32(1) << op << qint32(0);
+            }
+            if (sock.write(req) != req.size() || !sock.waitForBytesWritten(2000)) return -4;
+            QByteArray reply;
+            while (reply.size() < 4 && sock.waitForReadyRead(3000))
+                reply += sock.readAll();
+            if (reply.size() < 4) return -5;
+            const quint32 sz = qFromBigEndian<quint32>(reply.constData());
+            while (reply.size() < 4 + qsizetype(sz) && sock.waitForReadyRead(3000))
+                reply += sock.readAll();
+            const QByteArray payload = reply.mid(8, sz - 4);
+            QDataStream in(payload);
+            in.setVersion(QDataStream::Qt_5_15);
+            quint8 status = 255;
+            qint64 pid = -6;
+            in >> status >> pid;
+            return (in.status() == QDataStream::Ok && status == 0) ? pid : -6;
+        };
+        auto fut1 = std::async(std::launch::async, [&] { return queryClientPid(20); });
+        auto fut2 = std::async(std::launch::async, [&] { return queryClientPid(21); });
+        QCOMPARE(fut1.get(), daemonPid);
+        QCOMPARE(fut2.get(), daemonPid);
     }
 };
 

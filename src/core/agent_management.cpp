@@ -78,8 +78,11 @@ QJsonObject agentReadQueryDefinition(QJsonObject tool, int statementLimit) {
 
 QJsonObject agentMcpQueryDefinition(QJsonObject tool, bool scoped) {
     const auto name = tool.value("name").toString();
-    if (name == "quesail_connections" || name == "quesail_schemas" ||
-        name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
+    static const QStringList sessionTools{
+        "quesail_objects", "quesail_context", "quesail_describe", "quesail_table_objects",
+        "quesail_query", "quesail_sample", "quesail_select"
+    };
+    if (!sessionTools.contains(name))
         return tool;
     auto schema = tool.value("inputSchema").toObject();
     auto properties = schema.value("properties").toObject();
@@ -119,17 +122,32 @@ QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope) 
                 const auto permission = agentDatabasePermission(policy, profile, database);
                 if (permission == AgentPermission::Disabled) continue;
                 const bool read = agentAllowsRead(permission);
-                if (isRedisFamily(profile.driver)) {
-                    if (!read || !name.startsWith("quesail_redis_")) continue;
-                } else if (isMongoFamily(profile.driver)) {
-                    if (!name.startsWith("quesail_mongo_") || (!read && name != "quesail_mongo_collections"))
+                if (agentIsSshDriver(profile.driver)) {
+                    if (name != "quesail_server_info" && name != "quesail_ssh_ls" &&
+                        (!read || (name != "quesail_ssh_read_file" && name != "quesail_ssh_inspect")))
                         continue;
+                } else if (isRedisFamily(profile.driver)) {
+                    const bool allowed = name == "quesail_server_info" || name == "quesail_catalog" ||
+                        (read && (name.startsWith("quesail_redis_") || name == "quesail_command_read"));
+                    if (!allowed) continue;
+                } else if (isMongoFamily(profile.driver)) {
+                    const bool allowed = name == "quesail_server_info" || name == "quesail_catalog" ||
+                        name == "quesail_mongo_collections" ||
+                        (read && (name.startsWith("quesail_mongo_") || name == "quesail_command_read"));
+                    if (!allowed) continue;
+                } else if (agentIsCommandDriver(profile.driver)) {
+                    const bool allowed = name == "quesail_server_info" || name == "quesail_catalog" ||
+                        name == "quesail_search" || (read && name == "quesail_command_read");
+                    if (!allowed) continue;
                 } else {
-                    if (!agentSupportsSchema(profile) || name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
+                    if (!agentSupportsSchema(profile) || name.startsWith("quesail_redis_") ||
+                        name.startsWith("quesail_mongo_") || name.startsWith("quesail_command_") ||
+                        name.startsWith("quesail_ssh_"))
                         continue;
                     if (name == "quesail_schemas" && !agentSupportsSchemaCatalog(profile))
                         continue;
-                    if ((name == "quesail_sample" || name == "quesail_select") && (!read || !agentSupportsQuery(profile)))
+                    if ((name == "quesail_sample" || name == "quesail_select" || name == "quesail_explain") &&
+                        (!read || !agentSupportsQuery(profile)))
                         continue;
                     if (name == "quesail_query" && (!read || (profile.driver != DatabaseKind::SQLite && !agentRemoteSqlAllowed(policy, profile))))
                         continue;

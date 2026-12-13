@@ -11,13 +11,32 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUrl>
+#include <chrono>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <thread>
 namespace quesail {
 namespace {
+struct BusyError final : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 void check(int code, sqlite3 *db) {
+  if (code == SQLITE_BUSY || code == SQLITE_LOCKED)
+    throw BusyError(sqlite3_errmsg(db));
   if (code != SQLITE_OK && code != SQLITE_DONE && code != SQLITE_ROW)
     throw std::runtime_error(sqlite3_errmsg(db));
+}
+template <typename Fn>
+auto retryBusy(Fn &&fn) {
+  for (int attempt = 0;; ++attempt) {
+    try {
+      return fn();
+    } catch (const BusyError &) {
+      if (attempt >= 8)
+        throw;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15 * (attempt + 1)));
+    }
+  }
 }
 struct Stmt {
   sqlite3 *db;
@@ -109,6 +128,8 @@ struct MetadataStore::Impl {
     auto code = sqlite3_exec(db, sql, nullptr, nullptr, &error);
     QString detail = QString::fromUtf8(error ? error : "");
     sqlite3_free(error);
+    if (code == SQLITE_BUSY || code == SQLITE_LOCKED)
+      throw BusyError(detail.toStdString());
     if (code != SQLITE_OK)
       throw std::runtime_error(detail.toStdString());
   }
@@ -133,13 +154,36 @@ MetadataStore::MetadataStore(const QString &path)
                             SQLITE_OPEN_NOMUTEX,
                         nullptr),
         d->db);
-  sqlite3_busy_timeout(d->db, 2000);
+  sqlite3_busy_timeout(d->db, 10000);
+  qint64 userVersion = 0;
   {
     Stmt version(d->db, "PRAGMA user_version");
     version.row();
-    if (version.number(0) > 1)
+    userVersion = version.number(0);
+    if (userVersion > 1)
       throw std::runtime_error(
           "newer metadata cache format; cache left unchanged");
+  }
+  QString journalMode;
+  {
+    Stmt journal(d->db, "PRAGMA journal_mode");
+    if (journal.row())
+      journalMode = journal.text(0).toLower();
+  }
+  bool hasSchema = false;
+  if (userVersion >= 1) {
+    Stmt schemaCheck(
+        d->db,
+        "SELECT COUNT(DISTINCT name) FROM sqlite_master WHERE type='table' AND name IN ("
+        "'scopes','objects','members','planner_stat_scopes','planner_stat_tables',"
+        "'routine_properties','routine_package_names','oracle_sql_macros',"
+        "'dameng_generated_columns','hsqldb_periods','oracle_synonym_targets',"
+        "'routine_result_columns','member_constraints','member_generation',"
+        "'derby_member_generation','invisible_members','table_proofs',"
+        "'row_security_disabled','sqlserver_scope_properties','opengauss_scope_properties',"
+        "'definition_scopes','object_definitions','search_comment_scopes',"
+        "'search_comments','search_member_comments','metadata_generations')");
+    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 26;
   }
   int pageSize = 4096;
   {
@@ -157,107 +201,132 @@ MetadataStore::MetadataStore(const QString &path)
       throw std::runtime_error("metadata cache exceeds disk budget");
   }
   const auto pragmas =
-      std::string("PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;PRAGMA "
+      std::string("PRAGMA foreign_keys=ON;PRAGMA "
                   "journal_size_limit=8388608;PRAGMA max_page_count=") +
       std::to_string(pageLimit) + ";";
   d->exec(pragmas.c_str());
-  d->exec("CREATE TABLE IF NOT EXISTS scopes(cache_key TEXT PRIMARY "
-          "KEY,profile_id TEXT NOT NULL,identity TEXT NOT NULL,database_name "
-          "TEXT,schema_name TEXT,driver TEXT,server_version TEXT,refreshed_ms "
-          "INTEGER,invalidated INTEGER,tables_complete "
-          "INTEGER,columns_complete INTEGER,routines_complete "
-          "INTEGER,case_sensitive INTEGER,search_path TEXT,last_used INTEGER);"
-          "CREATE INDEX IF NOT EXISTS scope_profile ON "
-          "scopes(profile_id,database_name);"
-          "CREATE TABLE IF NOT EXISTS objects(scope TEXT NOT NULL REFERENCES "
-          "scopes(cache_key) ON DELETE CASCADE,object_key TEXT NOT NULL,kind "
-          "TEXT,database_name TEXT,schema_name TEXT,name TEXT,type "
-          "TEXT,min_args INTEGER,max_args INTEGER,variadic INTEGER,PRIMARY "
-          "KEY(scope,object_key)) WITHOUT ROWID;"
-          "CREATE INDEX IF NOT EXISTS object_lookup ON "
-          "objects(scope,kind,schema_name,name);"
-          "CREATE TABLE IF NOT EXISTS members(scope TEXT NOT NULL,object_key "
-          "TEXT NOT NULL,ordinal INTEGER,name TEXT,type TEXT,mode "
-          "TEXT,is_input INTEGER,has_default INTEGER,variadic INTEGER,PRIMARY "
-          "KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key) "
-          "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT "
-          "ROWID;"
-          "CREATE TABLE IF NOT EXISTS planner_stat_scopes(scope TEXT PRIMARY "
-          "KEY REFERENCES scopes(cache_key) ON DELETE CASCADE,refreshed_ms "
-          "INTEGER,complete INTEGER,warning TEXT);"
-          "CREATE TABLE IF NOT EXISTS planner_stat_tables(scope TEXT NOT NULL "
-          "REFERENCES scopes(cache_key) ON DELETE CASCADE,database_name TEXT "
-          "NOT NULL,schema_name TEXT NOT NULL,name TEXT NOT NULL,payload TEXT "
-          "NOT NULL CHECK(length(payload)<=262144),PRIMARY "
-          "KEY(scope,database_name,schema_name,name)) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS routine_properties(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "routine_kind INTEGER NOT NULL,volatility INTEGER NOT NULL,PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS oracle_sql_macros(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "kind TEXT NOT NULL CHECK(kind IN('scalar','table')),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS dameng_generated_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "column_name TEXT NOT NULL CHECK(length(column_name) BETWEEN 1 AND 128),"
-          "kind TEXT NOT NULL CHECK(kind IN('identity','auto_increment')),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS hsqldb_periods(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "start_column TEXT NOT NULL CHECK(length(start_column)<=128),"
-          "end_column TEXT NOT NULL CHECK(length(end_column)<=128),"
-          "versioned INTEGER NOT NULL CHECK(versioned IN(0,1)),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
-          "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
-          "remote INTEGER NOT NULL CHECK(remote IN(0,1)),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS member_constraints(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
-          "not_null_known INTEGER NOT NULL CHECK(not_null_known IN(0,1)),PRIMARY KEY(scope,object_key,ordinal),"
-          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
-          "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
-          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS derby_member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
-          "kind INTEGER NOT NULL CHECK(kind IN(1,2,3)),PRIMARY KEY(scope,object_key,ordinal),"
-          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS invisible_members(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
-          "PRIMARY KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key,ordinal) "
-          "REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS table_proofs(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "no_descendants_known INTEGER NOT NULL CHECK(no_descendants_known IN(0,1)),"
-          "primary_key_json TEXT NOT NULL CHECK(length(primary_key_json)<=65536),"
-          "PRIMARY KEY(scope,object_key),FOREIGN KEY(scope,object_key) "
-          "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS row_security_disabled(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "PRIMARY KEY(scope,object_key),FOREIGN KEY(scope,object_key) "
-          "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS sqlserver_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
-          "ON DELETE CASCADE,compatibility_level INTEGER NOT NULL CHECK(compatibility_level BETWEEN 1 AND 255));"
-          "CREATE TABLE IF NOT EXISTS opengauss_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
-          "ON DELETE CASCADE,mode TEXT NOT NULL CHECK(mode IN('A','B','C','PG')));"
-          "CREATE TABLE IF NOT EXISTS definition_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
-          "ON DELETE CASCADE,complete INTEGER NOT NULL);"
-          "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "source TEXT NOT NULL CHECK(length(source)<=65536),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS search_comment_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
-          "ON DELETE CASCADE,complete INTEGER NOT NULL);"
-          "CREATE TABLE IF NOT EXISTS search_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key),"
-          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS search_member_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
-          "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key,ordinal),"
-          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS metadata_generations(profile_id TEXT PRIMARY KEY,generation INTEGER NOT NULL);"
-          "PRAGMA user_version=1;");
-  for (const auto &suffix : {QString{}, QString("-wal"), QString("-shm")})
-    QFile::setPermissions(path + suffix,
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  if (userVersion < 1 || journalMode != "wal" || !hasSchema) {
+    retryBusy([&] {
+      if (journalMode != "wal") {
+        d->exec("PRAGMA journal_mode=WAL;");
+        journalMode = QStringLiteral("wal");
+      }
+      if (userVersion < 1 || !hasSchema) {
+        d->exec("BEGIN IMMEDIATE");
+        try {
+          d->exec(
+              "CREATE TABLE IF NOT EXISTS scopes(cache_key TEXT PRIMARY "
+              "KEY,profile_id TEXT NOT NULL,identity TEXT NOT NULL,database_name "
+              "TEXT,schema_name TEXT,driver TEXT,server_version TEXT,refreshed_ms "
+              "INTEGER,invalidated INTEGER,tables_complete "
+              "INTEGER,columns_complete INTEGER,routines_complete "
+              "INTEGER,case_sensitive INTEGER,search_path TEXT,last_used INTEGER);"
+              "CREATE INDEX IF NOT EXISTS scope_profile ON "
+              "scopes(profile_id,database_name);"
+              "CREATE TABLE IF NOT EXISTS objects(scope TEXT NOT NULL REFERENCES "
+              "scopes(cache_key) ON DELETE CASCADE,object_key TEXT NOT NULL,kind "
+              "TEXT,database_name TEXT,schema_name TEXT,name TEXT,type "
+              "TEXT,min_args INTEGER,max_args INTEGER,variadic INTEGER,PRIMARY "
+              "KEY(scope,object_key)) WITHOUT ROWID;"
+              "CREATE INDEX IF NOT EXISTS object_lookup ON "
+              "objects(scope,kind,schema_name,name);"
+              "CREATE TABLE IF NOT EXISTS members(scope TEXT NOT NULL,object_key "
+              "TEXT NOT NULL,ordinal INTEGER,name TEXT,type TEXT,mode "
+              "TEXT,is_input INTEGER,has_default INTEGER,variadic INTEGER,PRIMARY "
+              "KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key) "
+              "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT "
+              "ROWID;"
+              "CREATE TABLE IF NOT EXISTS planner_stat_scopes(scope TEXT PRIMARY "
+              "KEY REFERENCES scopes(cache_key) ON DELETE CASCADE,refreshed_ms "
+              "INTEGER,complete INTEGER,warning TEXT);"
+              "CREATE TABLE IF NOT EXISTS planner_stat_tables(scope TEXT NOT NULL "
+              "REFERENCES scopes(cache_key) ON DELETE CASCADE,database_name TEXT "
+              "NOT NULL,schema_name TEXT NOT NULL,name TEXT NOT NULL,payload TEXT "
+              "NOT NULL CHECK(length(payload)<=262144),PRIMARY "
+              "KEY(scope,database_name,schema_name,name)) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS routine_properties(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "routine_kind INTEGER NOT NULL,volatility INTEGER NOT NULL,PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS oracle_sql_macros(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "kind TEXT NOT NULL CHECK(kind IN('scalar','table')),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS dameng_generated_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "column_name TEXT NOT NULL CHECK(length(column_name) BETWEEN 1 AND 128),"
+              "kind TEXT NOT NULL CHECK(kind IN('identity','auto_increment')),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS hsqldb_periods(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "start_column TEXT NOT NULL CHECK(length(start_column)<=128),"
+              "end_column TEXT NOT NULL CHECK(length(end_column)<=128),"
+              "versioned INTEGER NOT NULL CHECK(versioned IN(0,1)),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
+              "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
+              "remote INTEGER NOT NULL CHECK(remote IN(0,1)),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS member_constraints(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "not_null_known INTEGER NOT NULL CHECK(not_null_known IN(0,1)),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS derby_member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL CHECK(kind IN(1,2,3)),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS invisible_members(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "PRIMARY KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key,ordinal) "
+              "REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS table_proofs(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "no_descendants_known INTEGER NOT NULL CHECK(no_descendants_known IN(0,1)),"
+              "primary_key_json TEXT NOT NULL CHECK(length(primary_key_json)<=65536),"
+              "PRIMARY KEY(scope,object_key),FOREIGN KEY(scope,object_key) "
+              "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS row_security_disabled(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "PRIMARY KEY(scope,object_key),FOREIGN KEY(scope,object_key) "
+              "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS sqlserver_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+              "ON DELETE CASCADE,compatibility_level INTEGER NOT NULL CHECK(compatibility_level BETWEEN 1 AND 255));"
+              "CREATE TABLE IF NOT EXISTS opengauss_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+              "ON DELETE CASCADE,mode TEXT NOT NULL CHECK(mode IN('A','B','C','PG')));"
+              "CREATE TABLE IF NOT EXISTS definition_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+              "ON DELETE CASCADE,complete INTEGER NOT NULL);"
+              "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "source TEXT NOT NULL CHECK(length(source)<=65536),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS search_comment_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+              "ON DELETE CASCADE,complete INTEGER NOT NULL);"
+              "CREATE TABLE IF NOT EXISTS search_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS search_member_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS metadata_generations(profile_id TEXT PRIMARY KEY,generation INTEGER NOT NULL);"
+              "PRAGMA user_version=1;");
+          d->exec("COMMIT");
+          userVersion = 1;
+          hasSchema = true;
+        } catch (...) {
+          try {
+            if (!sqlite3_get_autocommit(d->db))
+              d->exec("ROLLBACK");
+          } catch (...) {
+          }
+          throw;
+        }
+      }
+      for (const auto &suffix : {QString{}, QString("-wal"), QString("-shm")})
+        if (QFileInfo::exists(path + suffix))
+          QFile::setPermissions(path + suffix,
+                                QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    });
+  }
 }
 MetadataStore::~MetadataStore() = default;
 MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalidation) {
@@ -562,30 +631,65 @@ QVector<CachedObjectName> MetadataStore::searchObjectNames(
     return {};
   // Read names directly from disk without loading definitions, statistics or types.
   // Older snapshots can still be displayed as navigation hints until invalidated.
+  const QString trimmed = term.trimmed();
+  const int lastDot = trimmed.lastIndexOf('.');
+  const bool qualified = lastDot >= 0;
+  const QString beforeDot = qualified ? trimmed.left(lastDot) : QString();
+  const QString afterDot = qualified ? trimmed.mid(lastDot + 1) : QString();
   Stmt matches(d->db, R"sql(
     WITH objects_in_profile AS (
       SELECT o.scope, o.object_key, o.database_name, o.schema_name, o.kind, o.name, o.type
       FROM scopes s JOIN objects o ON o.scope=s.cache_key
       WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0
+    ),
+    combined AS (
+      SELECT CASE kind WHEN 'database' THEN name ELSE database_name END AS database_name,
+             CASE kind WHEN 'schema' THEN name ELSE schema_name END AS schema_name,
+             kind, name, CASE WHEN kind IN ('index','trigger') THEN type ELSE '' END AS parent,
+             '' AS parent_kind,
+             CASE WHEN kind IN ('function','procedure') THEN object_key ELSE '' END AS fingerprint
+      FROM objects_in_profile
+      WHERE instr(lower(name),lower(?3))>0
+         OR (?4=1 AND (
+             instr(lower(CASE WHEN schema_name<>'' THEN schema_name || '.' || name ELSE name END),lower(?3))>0
+          OR instr(lower(CASE WHEN database_name<>'' AND schema_name<>'' THEN database_name || '.' || schema_name || '.' || name
+                              WHEN database_name<>'' THEN database_name || '.' || name
+                              ELSE name END),lower(?3))>0
+         ))
+      UNION
+      SELECT o.database_name, o.schema_name, 'column' AS kind, m.name AS name, o.name AS parent, o.kind AS parent_kind, '' AS fingerprint
+      FROM objects_in_profile o JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key
+      WHERE o.kind IN ('table','view','materializedView')
+        AND (instr(lower(m.name),lower(?3))>0
+          OR (?4=1
+              AND ?6<>''
+              AND ((?7='' AND (lower(o.name)=lower(?6)
+                            OR (o.schema_name<>'' AND lower(o.schema_name || '.' || o.name)=lower(?6))))
+                OR (?7<>'' AND instr(lower(m.name),lower(?7))>0
+                    AND (instr(lower(CASE WHEN o.schema_name<>'' THEN o.schema_name || '.' || o.name ELSE o.name END),lower(?6))>0
+                      OR instr(lower(CASE WHEN o.database_name<>'' AND o.schema_name<>'' THEN o.database_name || '.' || o.schema_name || '.' || o.name
+                                          WHEN o.database_name<>'' THEN o.database_name || '.' || o.name
+                                          ELSE o.name END),lower(?6))>0)))))
     )
-    SELECT CASE kind WHEN 'database' THEN name ELSE database_name END AS database_name,
-           CASE kind WHEN 'schema' THEN name ELSE schema_name END AS schema_name,
-           kind, name, CASE WHEN kind IN ('index','trigger') THEN type ELSE '' END AS parent,
-           '' AS parent_kind,
-           CASE WHEN kind IN ('function','procedure') THEN object_key ELSE '' END AS fingerprint
-    FROM objects_in_profile
-    WHERE instr(lower(name),lower(?3))>0
-    UNION
-    SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''
-    FROM objects_in_profile o JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key
-    WHERE o.kind IN ('table','view','materializedView') AND instr(lower(m.name),lower(?3))>0
-    ORDER BY name, database_name, schema_name, kind, parent, parent_kind, fingerprint
-    LIMIT ?4
+    SELECT database_name, schema_name, kind, name, parent, parent_kind, fingerprint
+    FROM combined
+    ORDER BY
+      CASE WHEN ?4=1 AND (
+          lower(CASE WHEN schema_name<>'' THEN schema_name || '.' || name ELSE name END)=lower(?3)
+       OR lower(CASE WHEN database_name<>'' AND schema_name<>'' THEN database_name || '.' || schema_name || '.' || name
+                     WHEN database_name<>'' THEN database_name || '.' || name ELSE name END)=lower(?3)
+       OR lower(CASE WHEN parent<>'' THEN parent || '.' || name ELSE '' END)=lower(?3)
+      ) THEN 0 ELSE 1 END,
+      name, database_name, schema_name, kind, parent, parent_kind, fingerprint
+    LIMIT ?5
   )sql");
   matches.bind(1, profileId);
   matches.bind(2, identity);
-  matches.bind(3, term);
-  matches.bind(4, qMin(limit, 201));
+  matches.bind(3, trimmed);
+  matches.bind(4, qualified ? 1 : 0);
+  matches.bind(5, qMin(limit, 201));
+  matches.bind(6, beforeDot);
+  matches.bind(7, afterDot);
   QVector<CachedObjectName> result;
   while (matches.row())
     result.push_back({matches.text(0), matches.text(1), matches.text(2),
@@ -598,13 +702,14 @@ qint64 MetadataStore::generation(const QString& profileId) {
   return query.row() ? query.number(0) : 0;
 }
 void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration) {
-  d->exec("BEGIN IMMEDIATE");
-  try {
-    if (expectedGeneration >= 0 && generation(s.profileId) != expectedGeneration)
-      throw std::runtime_error("metadata invalidated during collection");
-    Stmt remove(d->db, "DELETE FROM scopes WHERE cache_key=?");
-    remove.bind(1, s.key);
-    remove.done();
+  retryBusy([&] {
+    d->exec("BEGIN IMMEDIATE");
+    try {
+      if (expectedGeneration >= 0 && generation(s.profileId) != expectedGeneration)
+        throw std::runtime_error("metadata invalidated during collection");
+      Stmt remove(d->db, "DELETE FROM scopes WHERE cache_key=?");
+      remove.bind(1, s.key);
+      remove.done();
     Stmt scope(d->db,
                "INSERT INTO scopes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     scope.bind(1, s.key);
@@ -890,33 +995,57 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
     }
     d->exec("DELETE FROM scopes WHERE cache_key NOT IN(SELECT cache_key FROM "
             "scopes ORDER BY last_used DESC LIMIT 12);COMMIT;");
-  } catch (...) {
-    d->exec("ROLLBACK");
-    throw;
-  }
+    } catch (...) {
+      try {
+        if (!sqlite3_get_autocommit(d->db))
+          d->exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
+    }
+  });
 }
 void MetadataStore::invalidate(const QString &profile,
                                const QString &database) {
-  d->exec("BEGIN IMMEDIATE");
-  try {
-    Stmt generation(d->db, "INSERT INTO metadata_generations VALUES(?,1) "
-                           "ON CONFLICT(profile_id) DO UPDATE SET generation=generation+1");
-    generation.bind(1, profile);
-    generation.done();
-    Stmt s(d->db, "UPDATE scopes SET invalidated=1 WHERE profile_id=? AND (?='' OR database_name=?)");
-    s.bind(1, profile);
-    s.bind(2, database);
-    s.bind(3, database);
-    s.done();
-    d->exec("COMMIT");
-  } catch (...) {
-    d->exec("ROLLBACK");
-    throw;
-  }
+  retryBusy([&] {
+    d->exec("BEGIN IMMEDIATE");
+    try {
+      Stmt generation(d->db, "INSERT INTO metadata_generations VALUES(?,1) "
+                             "ON CONFLICT(profile_id) DO UPDATE SET generation=generation+1");
+      generation.bind(1, profile);
+      generation.done();
+      Stmt s(d->db, "UPDATE scopes SET invalidated=1 WHERE profile_id=? AND (?='' OR database_name=?)");
+      s.bind(1, profile);
+      s.bind(2, database);
+      s.bind(3, database);
+      s.done();
+      d->exec("COMMIT");
+    } catch (...) {
+      try {
+        if (!sqlite3_get_autocommit(d->db))
+          d->exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
+    }
+  });
 }
 void MetadataStore::removeProfile(const QString &profile) {
-  Stmt s(d->db, "DELETE FROM scopes WHERE profile_id=?");
-  s.bind(1, profile);
-  s.done();
+  retryBusy([&] {
+    d->exec("BEGIN IMMEDIATE");
+    try {
+      Stmt s(d->db, "DELETE FROM scopes WHERE profile_id=?");
+      s.bind(1, profile);
+      s.done();
+      d->exec("COMMIT");
+    } catch (...) {
+      try {
+        if (!sqlite3_get_autocommit(d->db))
+          d->exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
+    }
+  });
 }
 } // namespace quesail

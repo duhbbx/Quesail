@@ -4,6 +4,7 @@
 namespace quesail {
 class Database;
 bool isAgentDocumentTool(const QString &name);
+bool isAgentDocumentWriteTool(const QString &name);
 bool agentDocumentToolReadsData(const QString &name);
 QJsonArray agentDocumentTools();
 AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &name, const QJsonObject &arguments,

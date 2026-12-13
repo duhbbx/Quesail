@@ -31,9 +31,13 @@ struct ObjectNavigationSettings {
 struct ApplicationSettings {
     QString editorFontFamily; // Empty uses the default SQL font.
     QString exportDirectory;  // Empty follows the operating system download directory.
+    QString themeMode = QStringLiteral("light");
+    QString uiLanguage = QStringLiteral("zh_CN");
+    QString keymapPreset = QStringLiteral("default");
 
     bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
-         editorCompletion = true, automaticUpdateCheck = true;
+         editorCompletion = true, automaticUpdateCheck = true, recordQueryHistory = true,
+         piiMaskingEnabled = false, prodDefaultReadOnly = true;
     int completionMinPrefix = 1;
     int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
     int queryStatementLimit = quesail::sql::defaultQueryStatements;

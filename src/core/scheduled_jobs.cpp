@@ -401,7 +401,9 @@ ScheduledJobResult readJobs(Database &db, Kind kind, const ScheduledJob &selecte
 } // namespace
 
 bool supportsPgCron(DatabaseKind kind) {
-    return kind == Kind::PostgreSQL || kind == Kind::PolarDbPostgres || kind == Kind::YugabyteDb;
+    return kind == Kind::PostgreSQL || kind == Kind::CustomPostgres || kind == Kind::TimescaleDb ||
+           kind == Kind::PolarDbPostgres || kind == Kind::YugabyteDb || kind == Kind::IvorySql ||
+           kind == Kind::HighGo || kind == Kind::Cloudberry;
 }
 
 bool supportsScheduledJobs(DatabaseKind kind) {
@@ -424,6 +426,9 @@ QString scheduledJobsName(DatabaseKind kind) {
     if (kind == Kind::Kingbase) return "KingbaseES Scheduler";
     if (kind == Kind::Db2) return "Db2 Administrative Task Scheduler";
     if (kind == Kind::OceanBaseOracle) return "OceanBase Scheduler";
+    if (kind == Kind::OpenGauss || kind == Kind::MogDb || kind == Kind::GaussDb ||
+        kind == Kind::Vastbase || kind == Kind::GBase8c)
+        return "openGauss / GaussDB 作业";
     return {};
 }
 

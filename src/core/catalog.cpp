@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "ignite3_objects.hpp"
@@ -1081,6 +1082,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (const auto ext = extendedObjectDefinitionSql(p, n); !ext.isEmpty())
+    return ext;
   if (isInterSystems(p.driver) && n.kind=="schema")
     return "SELECT SCHEMA_NAME,SCHEMA_OWNER FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p);
   if (p.driver==DatabaseKind::Materialize && n.kind=="database")
@@ -1186,6 +1189,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE VIEW " + viewQualifiedName(p,n);
   if (p.driver == DatabaseKind::GoldenDb && n.kind == "materializedView")
     return "SELECT query FROM all_mviews WHERE owner=" + sqlLiteral(n.database,p) + " AND mview_name=" + sqlLiteral(n.object,p);
+  if (p.driver == DatabaseKind::TiDB) {
+    if (n.kind == "placementPolicy") return "SHOW CREATE PLACEMENT POLICY " + quoteIdentifier(n.object, p.driver);
+    if (n.kind == "resourceGroup") return "SHOW CREATE RESOURCE GROUP " + quoteIdentifier(n.object, p.driver);
+  }
   if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
@@ -1867,6 +1874,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
       const auto containers = p.driver==DatabaseKind::OceanBase
           ? oceanBaseMaterializedContainers(db, n.database, cancel) : QHash<QString, QString>{};
+      const auto dependents = p.driver==DatabaseKind::OceanBase
+          ? oceanBaseMaterializedDependents(db, n.database, cancel) : QHash<QString, QStringList>{};
       for (const auto& row : rows.rows) {
         if (materialized.contains(row.value(name).toString())) continue;
         auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
@@ -1875,6 +1884,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
         }
         if (containers.contains(table.name)) table.tableProperties["oceanbaseContainerView"] = containers.value(table.name);
+        if (dependents.contains(table.name))
+          table.tableProperties["oceanbaseReferencingMViews"] = dependents.value(table.name);
         out.nodes.push_back(std::move(table));
       }
     } else if (p.driver == DatabaseKind::PolarDbX &&
@@ -1975,7 +1986,23 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                     : literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE")) +
                 " ORDER BY routine_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "parameters") {
+    else if (n.kind == "placementPolicies" && p.driver == DatabaseKind::TiDB) {
+      try {
+        query("SELECT policy_name, CONCAT_WS(' · ', NULLIF(primary_region, ''), NULLIF(regions, ''), NULLIF(leader_constraints, ''), CASE WHEN followers > 0 THEN CONCAT('followers=', followers) END) "
+              "FROM information_schema.placement_policies ORDER BY policy_name",
+              "placementPolicy", false);
+      } catch (const std::exception&) {
+        // Older TiDB releases before placement rules omit information_schema.placement_policies.
+      }
+    } else if (n.kind == "resourceGroups" && p.driver == DatabaseKind::TiDB) {
+      try {
+        query("SELECT name, CONCAT_WS(' · ', CASE WHEN ru_per_sec IS NOT NULL THEN CONCAT('RU=', ru_per_sec) END, NULLIF(priority, ''), CASE WHEN burstable = 'YES' THEN 'BURSTABLE' END) "
+              "FROM information_schema.resource_groups ORDER BY name",
+              "resourceGroup", false);
+      } catch (const std::exception&) {
+        // Older TiDB releases before resource control omit information_schema.resource_groups.
+      }
+    } else if (n.kind == "parameters") {
       const auto type = n.tableProperties.value("routineType").toString();
       const bool maria = p.driver == DatabaseKind::MariaDB;
       const auto routineType = (p.driver != DatabaseKind::TiDB) && (type == "FUNCTION" || type == "PROCEDURE")
@@ -2128,8 +2155,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
     else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Dameng)
-      query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
-            " AND object_type='MATERIALIZED VIEW' ORDER BY object_name", "materializedView");
+      query("SELECT o.object_name,o.status,o.object_id FROM sys.all_objects o "
+            "JOIN sys.vsysobjects s ON s.id=o.object_id WHERE o.owner=" + sch +
+            " AND o.object_type='VIEW' AND BITAND(s.info1,512)>0 ORDER BY o.object_name",
+            "materializedView");
     else if (n.kind == "materializedViews" && (p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb))
       query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
             " AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL ORDER BY object_name",
@@ -2152,7 +2181,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
                 (p.driver == DatabaseKind::YashanDb ? " AND o.subobject_name IS NULL" : "") +
-                (n.kind != "tables" ? "" : p.driver == DatabaseKind::Dameng ?
+                (n.kind != "tables" ? (p.driver == DatabaseKind::Dameng ?
+                    " AND NOT EXISTS (SELECT 1 FROM sys.vsysobjects mv WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0)" : "") :
+                    p.driver == DatabaseKind::Dameng ?
                     " AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" :
                     p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb ?
                     " AND NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')" :
@@ -2247,6 +2278,8 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     return loadTablespaces(db,scoped,cancel);
   }
   if (n.kind == "tablespace") return {};
+  if (auto ext = loadExtendedObjectCatalog(db, p, n, cancel))
+    return *ext;
   CatalogResult result;
   if(usesTranswarpWarehouse(p.driver) && n.kind=="connection") {
     const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{1000,1024*1024,8192},cancel);
@@ -2348,6 +2381,10 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   if(supportsSequences(p.driver) && sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
     result.nodes<<child(n,"sequences","序列");
+  for (auto &folder : extendedObjectFolders(p, n))
+    if (std::none_of(result.nodes.cbegin(), result.nodes.cend(),
+                     [&](const auto &item) { return item.kind == folder.kind; }))
+      result.nodes << std::move(folder);
   return result;
 }
 

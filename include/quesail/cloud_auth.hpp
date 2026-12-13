@@ -1,0 +1,125 @@
+#pragma once
+
+#include "quesail/types.hpp"
+
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+namespace quesail {
+
+enum class CloudAuthProvider {
+    None,
+    AwsIamRds,
+    AwsSso,
+    AzureEntraId,
+    GcpAdcOAuth2,
+    KerberosGssapi,
+};
+
+enum class SecretManagerKind {
+    None,
+    HashiCorpVault,
+    OnePasswordCli,
+    BitwardenCli,
+};
+
+/// Non-secret connection metadata describing a cloud-native auth provider.
+struct CloudAuthSpec {
+    CloudAuthProvider provider = CloudAuthProvider::None;
+    QString profileName;
+    QString region;
+    QString endpointHost;
+    int endpointPort = 0;
+    QString dbUser;
+    QString tenantId;
+    QString resourceScope;
+
+    bool operator==(const CloudAuthSpec &other) const;
+    bool operator!=(const CloudAuthSpec &other) const { return !(*this == other); }
+};
+
+/// Ephemeral in-memory credential token returned at runtime. Scrubbed on destruction.
+struct CloudAuthToken {
+    QString username;
+    QString secretToken;
+    qint64 expiresAtEpochSec = 0;
+    QString providerSummary;
+    QString error;
+
+    CloudAuthToken() = default;
+    CloudAuthToken(const CloudAuthToken &) = default;
+    CloudAuthToken &operator=(const CloudAuthToken &) = default;
+    CloudAuthToken(CloudAuthToken &&other) noexcept;
+    CloudAuthToken &operator=(CloudAuthToken &&other) noexcept;
+    ~CloudAuthToken();
+
+    void scrub() noexcept;
+};
+
+/// Non-secret reference pointing to an external secret manager entry.
+struct SecretReference {
+    SecretManagerKind kind = SecretManagerKind::None;
+    QString referenceUri;
+    QString vaultAddress;
+    QString fieldName;
+
+    bool operator==(const SecretReference &other) const;
+    bool operator!=(const SecretReference &other) const { return !(*this == other); }
+};
+
+/// Ephemeral in-memory resolved secret value. Scrubbed on destruction.
+struct SecretResolutionResult {
+    bool ok = false;
+    QString value;
+    QString error;
+    QString sourceLabel;
+
+    SecretResolutionResult() = default;
+    SecretResolutionResult(const SecretResolutionResult &) = default;
+    SecretResolutionResult &operator=(const SecretResolutionResult &) = default;
+    SecretResolutionResult(SecretResolutionResult &&other) noexcept;
+    SecretResolutionResult &operator=(SecretResolutionResult &&other) noexcept;
+    ~SecretResolutionResult();
+
+    void scrub() noexcept;
+};
+
+QString cloudAuthProviderKey(CloudAuthProvider provider);
+CloudAuthProvider cloudAuthProviderFromKey(const QString &key);
+QString cloudAuthProviderLabel(CloudAuthProvider provider);
+
+QString secretManagerKindKey(SecretManagerKind kind);
+SecretManagerKind secretManagerKindFromKey(const QString &key);
+QString secretManagerKindLabel(SecretManagerKind kind);
+
+/// Serializes non-secret cloud auth metadata to JSON (never stores tokens or passwords).
+QJsonObject cloudAuthSpecToJson(const CloudAuthSpec &spec);
+CloudAuthSpec cloudAuthSpecFromJson(const QJsonObject &obj);
+
+/// Serializes external secret reference metadata to JSON (never stores secret values).
+QJsonObject secretReferenceToJson(const SecretReference &ref);
+SecretReference secretReferenceFromJson(const QJsonObject &obj);
+
+/// Parses `op://vault/item/field`, `vault://kv/data/path#field`, or `bw://item-id#field`.
+SecretReference parseSecretReferenceUri(const QString &uri);
+
+/// Safe discrete CLI argument list builders (never invokes a shell).
+QStringList buildAwsRdsTokenArgs(const CloudAuthSpec &spec);
+QStringList buildAzureTokenArgs(const CloudAuthSpec &spec);
+QStringList buildGcpAdcTokenArgs(const CloudAuthSpec &spec);
+QStringList buildOnePasswordArgs(const SecretReference &ref);
+QStringList buildBitwardenArgs(const SecretReference &ref);
+QStringList buildVaultArgs(const SecretReference &ref);
+
+/// Resolves a short-lived cloud auth token using safe QProcess argument lists.
+CloudAuthToken resolveCloudAuthToken(const CloudAuthSpec &spec,
+                                     const Cancellation &cancel = cancellation(),
+                                     int timeoutMs = 10000);
+
+/// Resolves an external secret value into ephemeral memory using safe QProcess argument lists.
+SecretResolutionResult resolveExternalSecret(const SecretReference &ref,
+                                             const Cancellation &cancel = cancellation(),
+                                             int timeoutMs = 10000);
+
+} // namespace quesail

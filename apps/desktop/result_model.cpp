@@ -1,5 +1,11 @@
 #include "result_model.hpp"
+#include <QApplication>
 #include <QColor>
+#include <QDate>
+#include <QDateTime>
+#include <QPalette>
+#include <QRegularExpression>
+#include <QTime>
 #include <algorithm>
 #include <cmath>
 
@@ -92,6 +98,50 @@ int compareValues(const QVariant& a, const QVariant& b, Qt::SortOrder direction)
     return direction == Qt::AscendingOrder ? (order < 0 ? -1 : order > 0 ? 1 : 0) :
         (order < 0 ? 1 : order > 0 ? -1 : 0);
 }
+
+std::optional<QString> formatUnixTimestamp(const QVariant& value, ResultModel::ColumnDisplayFormat format) {
+    if (format == ResultModel::ColumnDisplayFormat::Default || isNull(value))
+        return {};
+    bool ok = false;
+    qint64 raw = 0;
+    if (value.userType() == QMetaType::LongLong || value.userType() == QMetaType::Int ||
+        value.userType() == QMetaType::UInt || value.userType() == QMetaType::ULongLong) {
+        raw = value.toLongLong(&ok);
+    } else if (value.userType() == QMetaType::Double) {
+        const double d = value.toDouble(&ok);
+        if (ok && std::isfinite(d) && std::abs(d) < 9e15)
+            raw = static_cast<qint64>(d);
+        else
+            ok = false;
+    } else if (value.userType() == QMetaType::QString) {
+        raw = value.toString().trimmed().toLongLong(&ok);
+    }
+    if (!ok)
+        return {};
+    constexpr qint64 minSec = -62135596800LL;
+    constexpr qint64 maxSec = 253402300799LL;
+    if (format == ResultModel::ColumnDisplayFormat::UnixSeconds) {
+        if (raw < minSec || raw > maxSec)
+            return {};
+        return QDateTime::fromSecsSinceEpoch(raw).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    }
+    if (raw < minSec * 1000LL || raw > maxSec * 1000LL)
+        return {};
+    return QDateTime::fromMSecsSinceEpoch(raw).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
+
+bool looksLikeTemporalValue(const QVariant& value, const QString& columnType) {
+    const auto t = value.userType();
+    if (t == QMetaType::QDate || t == QMetaType::QTime || t == QMetaType::QDateTime)
+        return true;
+    if (t == QMetaType::QString) {
+        static const QRegularExpression isoDate(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}:\\d{2}.*)?$"));
+        if (isoDate.match(value.toString().trimmed()).hasMatch())
+            return true;
+    }
+    const auto upperType = columnType.toUpper();
+    return upperType.contains(QLatin1String("DATE")) || upperType.contains(QLatin1String("TIME"));
+}
 } // namespace
 
 QVariant ResultModel::data(const QModelIndex& index, int role) const {
@@ -100,17 +150,41 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     const auto value = result_.rows[row].value(index.column());
     if(role==Qt::UserRole)return value;
     const bool null = !value.isValid() || value.isNull();
+    const auto fmt = columnFormat(index.column());
+    const auto tsText = formatUnixTimestamp(value, fmt);
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
         if (null) return QString("NULL");
+        if (tsText) {
+            if (role == Qt::ToolTipRole)
+                return *tsText + QStringLiteral("\n原始值: ") + value.toString();
+            return *tsText;
+        }
         if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
         auto text = value.toString();
         const int max = role == Qt::ToolTipRole ? 1024 : 150;
         return text.size() > max ? text.left(max) + "…" : text;
     }
-    if (role == Qt::ForegroundRole && null) return QColor("#8291a1");
+    if (role == Qt::ForegroundRole) {
+        const bool dark = QApplication::instance() &&
+            QApplication::palette().color(QPalette::Window).lightness() < 128;
+        if (null) return QColor(dark ? "#8b9bb0" : "#8291a1");
+        if (!typeColorCoding_) return {};
+        if (tsText || looksLikeTemporalValue(value, result_.columnTypes.value(index.column())))
+            return QColor(dark ? "#7ee2a8" : "#1f6e43");
+        const auto type = value.userType();
+        if (type == QMetaType::Bool)
+            return QColor(dark ? "#c4b5fd" : "#6d28d9");
+        if (type == QMetaType::QByteArray)
+            return QColor(dark ? "#f5c26b" : "#8a5a18");
+        if (number(value))
+            return QColor(dark ? "#67c6e3" : "#0f5c7a");
+        return {};
+    }
     if (role == Qt::TextAlignmentRole) {
         const auto type = value.userType();
-        return int((type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+        const bool numeric = !tsText && (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
+                                         type == QMetaType::UInt || type == QMetaType::ULongLong);
+        return int((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     }
     return {};
 }
@@ -129,6 +203,46 @@ void ResultModel::setResult(quesail::QueryResult result) {
     sort_.clear();
     displayRows_.clear();
     endResetModel();
+}
+
+void ResultModel::setResultPreservingView(quesail::QueryResult result) {
+    if (result.columns != result_.columns) {
+        setResult(std::move(result));
+        return;
+    }
+    beginResetModel();
+    result_ = std::move(result);
+    whereFilter_.clear();
+    whereRows_.clear();
+    rebuildView();
+    endResetModel();
+}
+
+void ResultModel::setColumnFormat(int column, ColumnDisplayFormat format) {
+    if (column < 0 || column >= result_.columns.size())
+        return;
+    const QString name = result_.columns.at(column);
+    if (format == ColumnDisplayFormat::Default)
+        columnFormats_.remove(name);
+    else
+        columnFormats_.insert(name, format);
+    if (rowCount() > 0)
+        emit dataChanged(index(0, column), index(rowCount() - 1, column),
+                         {Qt::DisplayRole, Qt::ToolTipRole, Qt::ForegroundRole, Qt::TextAlignmentRole});
+}
+
+ResultModel::ColumnDisplayFormat ResultModel::columnFormat(int column) const {
+    if (column < 0 || column >= result_.columns.size())
+        return ColumnDisplayFormat::Default;
+    return columnFormats_.value(result_.columns.at(column), ColumnDisplayFormat::Default);
+}
+
+void ResultModel::setTypeColorCodingEnabled(bool enabled) {
+    if (typeColorCoding_ == enabled)
+        return;
+    typeColorCoding_ = enabled;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::ForegroundRole});
 }
 
 quesail::QueryResult ResultModel::displayedResult() const {

@@ -1,4 +1,5 @@
 #include "quesail/package_design.hpp"
+#include "quesail/catalog.hpp"
 #include "main_window.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
@@ -22,8 +23,20 @@
 namespace {
 using namespace quesail;
 struct TemplateChoice { const char* title; std::optional<StatementTemplate> type; };
-const TemplateChoice choices[] = {{"对象定义", {}}, {"SELECT", StatementTemplate::Select},
+const TemplateChoice choices[] = {{"CREATE", {}}, {"SELECT", StatementTemplate::Select},
     {"INSERT", StatementTemplate::Insert}, {"UPDATE", StatementTemplate::Update}, {"DELETE", StatementTemplate::Delete}};
+
+QString folderObjectKind(const QString& kind) {
+    if (kind == "tables") return "table";
+    if (kind == "views") return "view";
+    if (kind == "materializedViews") return "materializedView";
+    if (kind == "functions") return "function";
+    if (kind == "procedures") return "procedure";
+    if (kind == "triggers") return "trigger";
+    if (kind == "sequences") return "sequence";
+    if (kind == "packages") return "package";
+    return {};
+}
 
 bool matchesSource(const SourcePane& pane, const QString& profileId, const CatalogNode& node) {
     const auto& saved = pane.baseline.node;
@@ -89,9 +102,38 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     });
 }
 
+void MainWindow::appendFolderBatchSqlMenu(QMenu& menu, const QString& id, const quesail::CatalogNode& folder) {
+    const auto childKind = folderObjectKind(folder.kind);
+    if (childKind.isEmpty()) return;
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& entry) { return entry.id == id; });
+    if (profile == profiles_.cend()) return;
+    const auto driver = profile->driver;
+    const bool idle = !service_.busy();
+    auto* generate = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
+    generate->setObjectName("contextFolderGenerateBatchSql");
+    auto* exportMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Export, "批量导出 SQL");
+    exportMenu->setObjectName("contextFolderExportBatchSql");
+    for (const auto& choice : choices) {
+        if (!quesail::supportsObjectBatchSql(driver, childKind, choice.type)) continue;
+        const auto type = choice.type;
+        quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title, this,
+            [this, id, folder, childKind, type] { submitFolderBatchSql(id, folder, childKind, type, false); });
+        quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title, this,
+            [this, id, folder, childKind, type] { submitFolderBatchSql(id, folder, childKind, type, true); });
+    }
+    if (generate->isEmpty()) {
+        menu.removeAction(generate->menuAction());
+        menu.removeAction(exportMenu->menuAction());
+        return;
+    }
+    generate->setEnabled(idle);
+    exportMenu->setEnabled(idle);
+    menu.addSeparator();
+}
+
 void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::CatalogNode>& nodes,
                                       std::optional<quesail::StatementTemplate> statement, bool saveFile) {
-    if (nodes.size()<2 || service_.busy() || workspaceCloseFlow_) return;
+    if (nodes.isEmpty() || service_.busy() || workspaceCloseFlow_) return;
     if (nodes.size()>128) { showError("选中对象过多","单批最多处理 128 个对象"); return; }
     const auto& context=nodes.front();
     const auto profile=databaseToolProfile(id,context);
@@ -137,6 +179,68 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
                 else {
                     newQuery(QString::fromUtf8(result.payload.toByteArray()),id,context.database,
                              quesail::WorkspaceTabKind::Query,context.schema);
+                    status_->setText("已生成 SQL 草稿");
+                }
+            });
+    }
+}
+
+void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogNode& folder, const QString& childKind,
+                                      std::optional<quesail::StatementTemplate> statement, bool saveFile) {
+    if (service_.busy() || workspaceCloseFlow_) return;
+    const auto profile = databaseToolProfile(id, folder);
+    if (!profile || !quesail::supportsObjectBatchSql(profile->driver, childKind, statement)) return;
+    QString path;
+    const auto title = saveFile ? QString("批量导出 SQL") : QString("批量生成 SQL");
+    if (saveFile) {
+        path = quesail::ui::chooseExportFile(this, title, quesail::ui::exportContext(*profile, folder.database, folder.schema),
+                                             title, "SQL (*.sql)");
+        if (path.isEmpty()) return;
+    }
+    QString rejection;
+    const auto job = tasks_->submit({title, profile->name + " · " + folder.name, {}, path},
+        [profile = *profile, folder, childKind, statement, path](const quesail::TaskContext& task) {
+            if (task.cancel->load()) return quesail::TaskResult{.cancelled = true};
+            auto db = quesail::connectDatabase(profile);
+            const auto catalog = quesail::loadCatalog(*db, profile, folder, task.cancel);
+            if (catalog.cancelled || task.cancel->load()) return quesail::TaskResult{.cancelled = true};
+            if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
+            QVector<quesail::CatalogNode> targets;
+            for (const auto& entry : catalog.nodes)
+                if (entry.kind == childKind && !entry.object.isEmpty()) targets << entry;
+            if (targets.isEmpty()) throw std::runtime_error("当前目录下没有可生成 SQL 的对象");
+            if (targets.size() > 128) throw std::runtime_error("目录下对象过多，单批最多处理 128 个对象");
+            quesail::TaskResult result;
+            if (!path.isEmpty()) {
+                QSaveFile file(path);
+                if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
+                quesail::writeCatalogBatchSql(profile, targets, statement, file, task);
+                if (task.cancel->load()) { result.cancelled = true; return result; }
+                if (!file.commit()) throw std::runtime_error(file.errorString().toStdString());
+                result.artifacts << QFileInfo(path).absoluteFilePath();
+            } else {
+                QBuffer temporary;
+                temporary.open(QIODevice::WriteOnly);
+                quesail::writeCatalogBatchSql(profile, targets, statement, temporary, task, 4 * 1024 * 1024);
+                if (task.cancel->load()) { result.cancelled = true; return result; }
+                result.payload = temporary.data();
+            }
+            result.detail = QString("已处理 %1 个对象").arg(targets.size());
+            return result;
+        }, &rejection);
+    if (job.isEmpty()) { showError("无法启动批量 SQL 任务", rejection); return; }
+    status_->setText("已提交" + title + "任务");
+    if (!saveFile) {
+        auto* scope = new QObject(this);
+        connect(tasks_, &quesail::BackgroundTasks::finished, scope,
+            [this, scope, job, id, folder](const QString& done, const quesail::TaskResult& result) {
+                if (done != job) return;
+                scope->deleteLater();
+                if (result.cancelled) status_->setText("已取消生成 SQL");
+                else if (!result.error.isEmpty()) showError("批量生成 SQL 失败", result.error);
+                else {
+                    newQuery(QString::fromUtf8(result.payload.toByteArray()), id, folder.database,
+                             quesail::WorkspaceTabKind::Query, folder.schema);
                     status_->setText("已生成 SQL 草稿");
                 }
             });

@@ -66,9 +66,9 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
               navigation_->expandCatalog(item, true);
               item->setExpanded(true);
             } else if (action == "create" && node.kind == "sequences") {
-              sequenceDialog(pane->profileId,node,false);
+              openSequencePane(pane->profileId,node,false);
             } else if (action == "design" && node.kind == "sequence") {
-              sequenceDialog(pane->profileId,node,true);
+              openSequencePane(pane->profileId,node,true);
             } else if (action == "create") {
               if (node.kind == "tables" || node.kind == "tableGroup")
                 openTableDesigner(item, false);
@@ -187,7 +187,7 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
   QVector<quesail::ConnectionProfile> entries;
   for (const auto &entry : profiles_)
     if (entry.id == pane->profileId ||
-        (entry.driver != quesail::DatabaseKind::Ssh && !quesail::isCommandDatabase(entry.driver)))
+        (!quesail::isNonDatabaseConnection(entry.driver) && !quesail::isCommandDatabase(entry.driver)))
       entries << entry;
   pane->setNodes(nodes, loaded, truncated);
   const bool showCurrent = profile == profiles_.end() || showNamespaceChoice(

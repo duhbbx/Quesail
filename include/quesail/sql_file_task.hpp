@@ -22,7 +22,7 @@ struct SqlFileTask {
 };
 
 inline bool supportsSqlFileTasks(DatabaseKind kind) {
-    return kind != DatabaseKind::Unknown && kind != DatabaseKind::Ssh && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);
+    return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);
 }
 bool supportsSqlFileTransaction(const ConnectionProfile&);
 bool supportsSqlFileForeignKeys(const ConnectionProfile&);

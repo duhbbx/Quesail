@@ -1,4 +1,5 @@
 #include "quesail/driver_packages.hpp"
+#include "quesail/version.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -389,7 +390,7 @@ DriverDownload driverDownload(DriverPackage package) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
         const auto prefix = package == DriverPackage::Java ? "JRE" : "Driver-Redis";
-        return {QString("Quesail-%1-%2-%3.tar.gz").arg(QUESAIL_VERSION, prefix, platform), {},
+        return {QString("Quesail-%1-%2-%3.tar.gz").arg(quesail::versionString(), prefix, platform), {},
                 {}, package == DriverPackage::Java ? 180 * mib : 8 * mib, true};
     }
     }
@@ -398,7 +399,7 @@ DriverDownload driverDownload(DriverPackage package) {
 
 DriverDownload githubDriverAsset(DriverDownload download, const QByteArray& releaseJson) {
     const auto release = QJsonDocument::fromJson(releaseJson).object();
-    const auto tag = QStringLiteral("v" QUESAIL_VERSION);
+    const auto tag = QStringLiteral("v") + quesail::versionString();
     if (release["tag_name"].toString() != tag || release["draft"].toBool()) return {};
     const auto expectedUrl = QUrl(releaseRepository + tag + '/' + download.asset);
     static const QRegularExpression hashPattern("^sha256:[0-9a-f]{64}$");
