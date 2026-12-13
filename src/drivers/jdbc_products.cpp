@@ -79,6 +79,25 @@ void applyJdbcProxyOptions(JdbcConnectionSpec& spec, const ConnectionProfile& p)
     }
 }
 
+void applyCloudKerberosProperties(JdbcConnectionSpec& spec, const ConnectionProfile& p) {
+    if (p.cloudAuth.provider != CloudAuthProvider::KerberosGssapi)
+        return;
+    spec.isolatedProcess = true;
+    spec.properties.insert(QStringLiteral("cloudAuthProvider"), QStringLiteral("kerberos-gssapi"));
+    if (!p.cloudAuth.krb5ConfigPath.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("krb5ConfigPath"), p.cloudAuth.krb5ConfigPath.trimmed());
+    if (!p.cloudAuth.kerberosPrincipal.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosPrincipal"), p.cloudAuth.kerberosPrincipal.trimmed());
+    if (!p.cloudAuth.kerberosKeytabPath.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosKeytab"), p.cloudAuth.kerberosKeytabPath.trimmed());
+    if (!p.cloudAuth.kerberosServiceName.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosServiceName"), p.cloudAuth.kerberosServiceName.trimmed());
+    spec.properties.insert(QStringLiteral("useTicketCache"),
+        p.cloudAuth.kerberosUseTicketCache ? QStringLiteral("true") : QStringLiteral("false"));
+    if (p.password.isEmpty())
+        spec.properties.remove(QStringLiteral("password"));
+}
+
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
     if (isManualJdbc(p.driver)) {
         JdbcConnectionSpec spec;
@@ -101,6 +120,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
                 spec.properties.remove(QStringLiteral("password"));
         }
         applyJdbcProxyOptions(spec, p);
+        applyCloudKerberosProperties(spec, p);
         spec.scriptDialect = connectionScriptDialect(p);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
@@ -274,6 +294,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     }
     if (p.driver != DatabaseKind::Access)
         applyJdbcProxyOptions(spec, p);
+        applyCloudKerberosProperties(spec, p);
     return connectJdbc(spec);
 }
 

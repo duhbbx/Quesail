@@ -10,6 +10,7 @@ class QPlainTextEdit;
 
 namespace quesail::ui {
 class Button;
+class CheckBox;
 class FormButtons;
 class NumberInput;
 class Select;
@@ -54,6 +55,11 @@ private:
     quesail::ui::TextInput *dbUserEdit_ = nullptr;
     quesail::ui::TextInput *tenantIdEdit_ = nullptr;
     quesail::ui::TextInput *resourceScopeEdit_ = nullptr;
+    quesail::ui::TextInput *krb5ConfigEdit_ = nullptr;
+    quesail::ui::TextInput *kerberosPrincipalEdit_ = nullptr;
+    quesail::ui::TextInput *kerberosKeytabEdit_ = nullptr;
+    quesail::ui::TextInput *kerberosServiceEdit_ = nullptr;
+    quesail::ui::CheckBox *kerberosTicketCacheCheck_ = nullptr;
 
     quesail::ui::Select *secretKindSelect_ = nullptr;
     quesail::ui::TextInput *secretUriEdit_ = nullptr;

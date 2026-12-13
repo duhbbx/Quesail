@@ -82,3 +82,22 @@
 - **连接成功后的最小可用范围。** 每项至少交付产品识别、对象目录和一种有边界的读取。对应用实际接入路径测试错误认证、证书与主机名、无访问权限、分页、取消和误连到同协议其他产品。
 - **只读消息。** 自建测试队列先填入几条固定消息。浏览前后检查队列状态与既有订阅位点。发布、删除、确认、重入队、重放、改位点分别验收。
 - **控制包大小。** OpenSearch 等 HTTP 适配沿用应用网络层。Couchbase 与 NATS 记录各平台客户端依赖、压缩包与安装体积变化，根据构建和验收结果决定内置或分发为选配组件。
+
+## 第三批扩展候选架构审计
+
+### SurrealDB
+
+- **协议与传输路径**：首版复用应用 `HttpJsonTransport` 对接 `/sql` HTTP 端点，显式携带 `Surreal-NS`、`Surreal-DB` 与 `Accept: application/json` 请求头执行有界 SurrealQL 查询。后续按需扩展独立 WebSocket SurrealQL RPC 会话（`/rpc`），承载长连接会话上下文以及可取消、有缓冲上限的 `LIVE SELECT` 流式预览。只读模式通过语句分类拦截写操作与模式变更（`CREATE`、`UPDATE`、`UPSERT`、`DELETE`、`REMOVE`、`DEFINE`）。
+- **对象层级与目录映射**：按 `Root (Namespaces)` → `Namespace (NS)` → `Database (DB)` → `Table / View / Function / Analyzer / Param` 四级按需懒加载，分别使用 `INFO FOR ROOT`、`INFO FOR NS`、`INFO FOR DB` 与 `INFO FOR TABLE <name>` 获取目录元数据，不预先全库展开。
+- **认证与会话凭据**：区分 `Root`、`Namespace`、`Database` 与 Record Scope 登录作用域，支持通过 `/signin` 交换短生命周期 JWT 或由用户显式提供会话 Bearer Token。令牌仅保留在受控会话内存中并在释放时擦除，绝不落盘持久化。
+- **有界结果集与安全控制**：所有查询与集合预览受 `QueryLimits`（最大行数、单格字节上限、总缓存字节上限）约束；对未显式声明 `LIMIT` 的预览语句自动注入有界 `LIMIT` 与 `START` 分页并标记截断，避免嵌套文档或图关系遍历（`->` / `<-`）导致响应膨胀。
+
+### Alibaba Cloud MaxCompute (ODPS)
+
+- **接入路径与端点选型**：
+  - **REST API（Projects / Tables / Tasks / Instances）**：复用 HTTP 传输层负责项目与表目录浏览、异步作业提交、实例状态轮询与任务摘要获取。
+  - **Tunnel Service（Table Tunnel / Instance Tunnel）**：面向大表只读预览和受控分片读取，按需配置或探测对应地域的 Tunnel Endpoint，避免海量结果回流占用 SQL 交互通道。
+  - **ODPS JDBC 驱动（`com.aliyun.odps.jdbc.OdpsDriver`）**：通过隔离的 JDBC Bridge 进程提供标准 SQL 查询执行、参数绑定与远端实例取消能力。
+- **对象层级与目录映射**：兼容传统两层与三层命名空间模型，映射为 `Project` → `Schema`（启用 `odps.namespace.schema=true` 时显示独立 Schema，否则归入默认视图）→ `Table / Partition / View / Function / Resource`。分区表预览需提示或强制携带分区过滤及有界行数限制，防范全表扫描带来的高额按量计费风险。
+- **认证模型与凭据安全**：支持 **AccessKey ID / AccessKey Secret**（按 ODPS 请求签名规范计算实时签名）与 **STS 临时凭据（Security Token Service）** 及外部密钥管理桥接；AccessKey Secret 与 STS Token 仅在运行时会话内存中持有，不写入连接配置文件或日志文件。
+- **Instance 生命周期、Logview 与有界分页**：SQL 任务在后台工作线程异步提交并结合 `Cancellation` 进行有界轮询，取消时显式中止远端 Instance。Instance 列表按时间窗口与游标分页（`marker` / `maxitems`）拉取；Logview 与运行详情限制单次拉取字节数及 Fuxi 子任务明细条数；Instance Tunnel 读取严格按 `offset` + `count` 分页并受 `QueryLimits` 约束。

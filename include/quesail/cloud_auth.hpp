@@ -34,6 +34,11 @@ struct CloudAuthSpec {
     QString dbUser;
     QString tenantId;
     QString resourceScope;
+    QString krb5ConfigPath;
+    QString kerberosPrincipal;
+    QString kerberosKeytabPath;
+    QString kerberosServiceName;
+    bool kerberosUseTicketCache = true;
 
     bool operator==(const CloudAuthSpec &other) const;
     bool operator!=(const CloudAuthSpec &other) const { return !(*this == other); }
@@ -108,6 +113,8 @@ SecretReference parseSecretReferenceUri(const QString &uri);
 QStringList buildAwsRdsTokenArgs(const CloudAuthSpec &spec);
 QStringList buildAzureTokenArgs(const CloudAuthSpec &spec);
 QStringList buildGcpAdcTokenArgs(const CloudAuthSpec &spec);
+QStringList buildKerberosInitArgs(const CloudAuthSpec &spec);
+QStringList buildKerberosListArgs(const CloudAuthSpec &spec);
 QStringList buildOnePasswordArgs(const SecretReference &ref);
 QStringList buildBitwardenArgs(const SecretReference &ref);
 QStringList buildVaultArgs(const SecretReference &ref);

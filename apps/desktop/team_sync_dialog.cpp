@@ -11,6 +11,7 @@
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -19,7 +20,9 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableView>
+#include <QThread>
 #include <QVBoxLayout>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -429,6 +432,124 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     headerLayout->addWidget(hint, 1);
     rootLayout->addWidget(headerCard);
 
+    // Remote backend configuration card (credentials are ephemeral and never saved)
+    auto *remoteCard = new QFrame(this);
+    quesail::ui::styleCardPanel(remoteCard);
+    auto *remoteCardLayout = new QVBoxLayout(remoteCard);
+    remoteCardLayout->setContentsMargins(12, 8, 12, 8);
+    remoteCardLayout->setSpacing(8);
+
+    auto *backendRow = new QHBoxLayout();
+    backendRow->setSpacing(8);
+    backendSelect_ = new quesail::ui::Select(remoteCard);
+    backendSelect_->setObjectName(QStringLiteral("teamSyncBackendSelect"));
+    backendSelect_->addItem(QStringLiteral("本地文件"),
+                            static_cast<int>(quesail::TeamSyncBackend::LocalFile));
+    backendSelect_->addItem(QStringLiteral("WebDAV"),
+                            static_cast<int>(quesail::TeamSyncBackend::WebDav));
+    backendSelect_->addItem(QStringLiteral("S3 兼容对象存储"),
+                            static_cast<int>(quesail::TeamSyncBackend::S3Compatible));
+
+    auto *ephemeralHint = new QLabel(
+        QStringLiteral("远程凭据仅用于当前会话，关闭窗口后立即清除，绝不写入本地配置或团队配置包"),
+        remoteCard);
+    ephemeralHint->setObjectName(QStringLiteral("muted"));
+    ephemeralHint->setWordWrap(true);
+
+    remoteStatusLabel_ = new QLabel(remoteCard);
+    remoteStatusLabel_->setObjectName(QStringLiteral("muted"));
+    remoteStatusLabel_->setVisible(false);
+
+    cancelRemoteBtn_ = new quesail::ui::Button(QStringLiteral("取消同步"),
+                                               QStringLiteral("cancelTeamSyncRemote"),
+                                               remoteCard);
+    cancelRemoteBtn_->setVisible(false);
+
+    backendRow->addWidget(new QLabel(QStringLiteral("同步方式"), remoteCard));
+    backendRow->addWidget(backendSelect_);
+    backendRow->addWidget(ephemeralHint, 1);
+    backendRow->addWidget(remoteStatusLabel_);
+    backendRow->addWidget(cancelRemoteBtn_);
+    remoteCardLayout->addLayout(backendRow);
+
+    remoteFieldsWidget_ = new QWidget(remoteCard);
+    auto *remoteGrid = new QGridLayout(remoteFieldsWidget_);
+    remoteGrid->setContentsMargins(0, 0, 0, 0);
+    remoteGrid->setHorizontalSpacing(8);
+    remoteGrid->setVerticalSpacing(6);
+
+    endpointInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    endpointInput_->setObjectName(QStringLiteral("teamSyncEndpointInput"));
+    endpointInput_->setPlaceholderText(QStringLiteral("https://dav.example.com/quesail/team.json 或 https://s3.example.com"));
+
+    bucketLabel_ = new QLabel(QStringLiteral("Bucket"), remoteFieldsWidget_);
+    bucketInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    bucketInput_->setObjectName(QStringLiteral("teamSyncBucketInput"));
+    bucketInput_->setPlaceholderText(QStringLiteral("team-sync-bucket"));
+
+    objectKeyLabel_ = new QLabel(QStringLiteral("Object Key"), remoteFieldsWidget_);
+    objectKeyInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    objectKeyInput_->setObjectName(QStringLiteral("teamSyncObjectKeyInput"));
+    objectKeyInput_->setPlaceholderText(QStringLiteral("quesail/team-workspace.json"));
+
+    regionLabel_ = new QLabel(QStringLiteral("Region"), remoteFieldsWidget_);
+    regionInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    regionInput_->setObjectName(QStringLiteral("teamSyncRegionInput"));
+    regionInput_->setText(QStringLiteral("us-east-1"));
+
+    usernameLabel_ = new QLabel(QStringLiteral("用户名"), remoteFieldsWidget_);
+    usernameInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    usernameInput_->setObjectName(QStringLiteral("teamSyncUsernameInput"));
+    usernameInput_->setPlaceholderText(QStringLiteral("可选"));
+
+    secretPrimaryLabel_ = new QLabel(QStringLiteral("密码 / Token"), remoteFieldsWidget_);
+    secretPrimaryInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    secretPrimaryInput_->setObjectName(QStringLiteral("teamSyncSecretPrimaryInput"));
+    secretPrimaryInput_->setEchoMode(QLineEdit::Password);
+    secretPrimaryInput_->setPlaceholderText(QStringLiteral("仅当前会话使用"));
+
+    secretSecondaryLabel_ = new QLabel(QStringLiteral("Secret Key"), remoteFieldsWidget_);
+    secretSecondaryInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    secretSecondaryInput_->setObjectName(QStringLiteral("teamSyncSecretSecondaryInput"));
+    secretSecondaryInput_->setEchoMode(QLineEdit::Password);
+    secretSecondaryInput_->setPlaceholderText(QStringLiteral("仅当前会话使用"));
+
+    sessionTokenLabel_ = new QLabel(QStringLiteral("Session Token"), remoteFieldsWidget_);
+    sessionTokenInput_ = new quesail::ui::TextInput(remoteFieldsWidget_);
+    sessionTokenInput_->setObjectName(QStringLiteral("teamSyncSessionTokenInput"));
+    sessionTokenInput_->setEchoMode(QLineEdit::Password);
+    sessionTokenInput_->setPlaceholderText(QStringLiteral("可选，仅当前会话使用"));
+
+    verifyTlsCheck_ = new quesail::ui::CheckBox(QStringLiteral("校验 HTTPS 证书"), remoteFieldsWidget_);
+    verifyTlsCheck_->setObjectName(QStringLiteral("teamSyncVerifyTlsCheck"));
+    verifyTlsCheck_->setChecked(true);
+
+    remoteGrid->addWidget(new QLabel(QStringLiteral("Endpoint URL"), remoteFieldsWidget_), 0, 0);
+    remoteGrid->addWidget(endpointInput_, 0, 1, 1, 3);
+    remoteGrid->addWidget(bucketLabel_, 0, 4);
+    remoteGrid->addWidget(bucketInput_, 0, 5);
+    remoteGrid->addWidget(objectKeyLabel_, 0, 6);
+    remoteGrid->addWidget(objectKeyInput_, 0, 7);
+    remoteGrid->addWidget(regionLabel_, 0, 8);
+    remoteGrid->addWidget(regionInput_, 0, 9);
+
+    remoteGrid->addWidget(usernameLabel_, 1, 0);
+    remoteGrid->addWidget(usernameInput_, 1, 1);
+    remoteGrid->addWidget(secretPrimaryLabel_, 1, 2);
+    remoteGrid->addWidget(secretPrimaryInput_, 1, 3);
+    remoteGrid->addWidget(secretSecondaryLabel_, 1, 4);
+    remoteGrid->addWidget(secretSecondaryInput_, 1, 5);
+    remoteGrid->addWidget(sessionTokenLabel_, 1, 6);
+    remoteGrid->addWidget(sessionTokenInput_, 1, 7);
+    remoteGrid->addWidget(verifyTlsCheck_, 1, 8, 1, 2);
+    remoteGrid->setColumnStretch(1, 2);
+    remoteGrid->setColumnStretch(3, 2);
+    remoteGrid->setColumnStretch(5, 2);
+    remoteGrid->setColumnStretch(7, 2);
+
+    remoteCardLayout->addWidget(remoteFieldsWidget_);
+    rootLayout->addWidget(remoteCard);
+
     tabs_ = new QTabWidget(this);
 
     // Tab 1: Export team config
@@ -510,8 +631,12 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
                                            quesail::ui::QuickActionIcon::Copy, rightPreview);
     saveJsonBtn_ = new quesail::ui::PushButton(QStringLiteral("保存到文件"), rightPreview);
     saveJsonBtn_->setProperty("primary", true);
+    pushRemoteBtn_ = new quesail::ui::PushButton(QStringLiteral("推送到远程"), rightPreview);
+    pushRemoteBtn_->setObjectName(QStringLiteral("pushTeamBundleRemoteBtn"));
+    pushRemoteBtn_->setProperty("primary", true);
     previewBar->addWidget(copyJsonBtn_);
     previewBar->addWidget(saveJsonBtn_);
+    previewBar->addWidget(pushRemoteBtn_);
     rightPreviewLayout->addLayout(previewBar);
 
     exportJsonPreview_ = new QPlainTextEdit(rightPreview);
@@ -537,6 +662,9 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     importBar->setSpacing(8);
     openRemoteBtn_ = new quesail::ui::Button(QStringLiteral("选择团队配置文件"), QStringLiteral("openTeamBundleFile"),
                                              quesail::ui::QuickActionIcon::Open, importTab);
+    pullRemoteBtn_ = new quesail::ui::PushButton(QStringLiteral("从远程拉取"), importTab);
+    pullRemoteBtn_->setObjectName(QStringLiteral("pullTeamBundleRemoteBtn"));
+    pullRemoteBtn_->setProperty("primary", true);
     remoteFileLabel_ = new QLabel(QStringLiteral("尚未加载团队配置文件"), importTab);
     remoteFileLabel_->setObjectName(QStringLiteral("muted"));
 
@@ -551,6 +679,7 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     diffSummaryBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("等待加载"), QStringLiteral("default"), importTab);
 
     importBar->addWidget(openRemoteBtn_);
+    importBar->addWidget(pullRemoteBtn_);
     importBar->addWidget(remoteFileLabel_, 1);
     importBar->addWidget(new QLabel(QStringLiteral("冲突合并策略"), importTab));
     importBar->addWidget(strategySelect_);
@@ -618,18 +747,33 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     connect(deselectAllSnipsBtn_, &QToolButton::clicked, this, [this] { selectAllExportSnippets(false); });
     connect(copyJsonBtn_, &QToolButton::clicked, this, &TeamSyncDialog::copyExportJson);
     connect(saveJsonBtn_, &QPushButton::clicked, this, &TeamSyncDialog::saveExportJsonFile);
+    connect(pushRemoteBtn_, &QPushButton::clicked, this, &TeamSyncDialog::pushRemoteBundle);
 
+    connect(backendSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &TeamSyncDialog::updateBackendUi);
+    connect(cancelRemoteBtn_, &QToolButton::clicked, this, &TeamSyncDialog::cancelRemoteOperation);
     connect(openRemoteBtn_, &QToolButton::clicked, this, &TeamSyncDialog::openRemoteBundleFile);
+    connect(pullRemoteBtn_, &QPushButton::clicked, this, &TeamSyncDialog::pullRemoteBundle);
     connect(strategySelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &TeamSyncDialog::recomputeDiffAndMerge);
     connect(applyMergeBtn_, &QPushButton::clicked, this, &TeamSyncDialog::applyMergeAndAccept);
     connect(closeBtn, &QToolButton::clicked, this, &QDialog::reject);
+    connect(this, &QDialog::finished, this, [this](int) {
+        if (remoteCancel_)
+            remoteCancel_->store(true);
+        scrubRemoteSecrets();
+    });
 
     mergedBundle_ = buildFullLocalBundle();
     refreshExportPreview();
+    updateBackendUi();
 }
 
-TeamSyncDialog::~TeamSyncDialog() = default;
+TeamSyncDialog::~TeamSyncDialog() {
+    if (remoteCancel_)
+        remoteCancel_->store(true);
+    scrubRemoteSecrets();
+}
 
 quesail::TeamWorkspaceBundle TeamSyncDialog::mergedBundle() const {
     return mergedBundle_;
@@ -789,4 +933,226 @@ void TeamSyncDialog::applyMergeAndAccept() {
     }
     recomputeDiffAndMerge();
     accept();
+}
+
+quesail::TeamSyncBackend TeamSyncDialog::currentBackend() const {
+    return static_cast<quesail::TeamSyncBackend>(backendSelect_->currentData().toInt());
+}
+
+quesail::TeamSyncRemoteConfig TeamSyncDialog::buildRemoteConfig() const {
+    quesail::TeamSyncRemoteConfig cfg;
+    cfg.backend = currentBackend();
+    cfg.endpointUrl = endpointInput_->text().trimmed();
+    cfg.bucket = bucketInput_->text().trimmed();
+    cfg.objectKey = objectKeyInput_->text().trimmed();
+    cfg.region = regionInput_->text().trimmed();
+    if (cfg.region.isEmpty())
+        cfg.region = QStringLiteral("us-east-1");
+    cfg.username = usernameInput_->text().trimmed();
+    cfg.verifyTls = verifyTlsCheck_->isChecked();
+    return cfg;
+}
+
+quesail::TeamSyncCredentials TeamSyncDialog::buildRemoteCredentials() const {
+    quesail::TeamSyncCredentials creds;
+    creds.passwordOrAccessKey = secretPrimaryInput_->text();
+    creds.secretAccessKey = secretSecondaryInput_->text();
+    creds.sessionToken = sessionTokenInput_->text();
+    return creds;
+}
+
+void TeamSyncDialog::updateBackendUi() {
+    const auto backend = currentBackend();
+    const bool isLocal = (backend == quesail::TeamSyncBackend::LocalFile);
+    const bool isWebDav = (backend == quesail::TeamSyncBackend::WebDav);
+    const bool isS3 = (backend == quesail::TeamSyncBackend::S3Compatible);
+
+    remoteFieldsWidget_->setVisible(!isLocal);
+
+    bucketLabel_->setVisible(isS3);
+    bucketInput_->setVisible(isS3);
+    regionLabel_->setVisible(isS3);
+    regionInput_->setVisible(isS3);
+    secretSecondaryLabel_->setVisible(isS3);
+    secretSecondaryInput_->setVisible(isS3);
+    sessionTokenLabel_->setVisible(isS3);
+    sessionTokenInput_->setVisible(isS3);
+
+    usernameLabel_->setVisible(isWebDav);
+    usernameInput_->setVisible(isWebDav);
+
+    objectKeyLabel_->setText(isWebDav ? QStringLiteral("子路径 / Key") : QStringLiteral("Object Key"));
+    objectKeyInput_->setPlaceholderText(isWebDav ? QStringLiteral("可选，例如 team.json")
+                                                 : QStringLiteral("quesail/team-workspace.json"));
+    secretPrimaryLabel_->setText(isS3 ? QStringLiteral("Access Key") : QStringLiteral("密码 / Token"));
+
+    openRemoteBtn_->setVisible(isLocal);
+    pullRemoteBtn_->setVisible(!isLocal);
+    pushRemoteBtn_->setVisible(!isLocal);
+}
+
+void TeamSyncDialog::setRemoteBusy(bool busy, const QString &statusText) {
+    remoteInFlight_ = busy;
+    backendSelect_->setEnabled(!busy);
+    remoteFieldsWidget_->setEnabled(!busy);
+    openRemoteBtn_->setEnabled(!busy);
+    pullRemoteBtn_->setEnabled(!busy);
+    pushRemoteBtn_->setEnabled(!busy);
+    saveJsonBtn_->setEnabled(!busy);
+    applyMergeBtn_->setEnabled(!busy && hasRemoteBundle_);
+
+    cancelRemoteBtn_->setVisible(busy);
+    cancelRemoteBtn_->setEnabled(busy);
+    remoteStatusLabel_->setText(statusText);
+    remoteStatusLabel_->setVisible(busy && !statusText.isEmpty());
+}
+
+void TeamSyncDialog::scrubRemoteSecrets() noexcept {
+    auto scrubInput = [](quesail::ui::TextInput *input) {
+        if (!input)
+            return;
+        const int len = input->text().size();
+        if (len > 0)
+            input->setText(QString(len, QLatin1Char('\0')));
+        input->clear();
+    };
+    scrubInput(secretPrimaryInput_);
+    scrubInput(secretSecondaryInput_);
+    scrubInput(sessionTokenInput_);
+}
+
+void TeamSyncDialog::cancelRemoteOperation() {
+    if (!remoteInFlight_ || !remoteCancel_)
+        return;
+    remoteCancel_->store(true);
+    cancelRemoteBtn_->setEnabled(false);
+    remoteStatusLabel_->setText(QStringLiteral("正在取消远程同步"));
+}
+
+void TeamSyncDialog::pushRemoteBundle() {
+    if (remoteInFlight_)
+        return;
+
+    const auto cfg = buildRemoteConfig();
+    QString err;
+    if (!quesail::validateTeamSyncRemoteConfig(cfg, &err)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("远程配置无效"), err);
+        return;
+    }
+
+    const auto bundle = buildLocalExportBundle(true);
+    const QByteArray previewBytes = quesail::exportTeamBundleJson(bundle);
+    QString violation;
+    if (!quesail::verifyBundleContainsNoSecrets(previewBytes, &violation)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("安全校验未通过"), violation);
+        return;
+    }
+
+    auto creds = buildRemoteCredentials();
+    if (cfg.backend == quesail::TeamSyncBackend::S3Compatible &&
+        (creds.passwordOrAccessKey.trimmed().isEmpty() || creds.secretAccessKey.isEmpty())) {
+        creds.scrub();
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("缺少凭据"),
+                                            QStringLiteral("S3 兼容存储需要填写 Access Key 和 Secret Key。"));
+        return;
+    }
+
+    remoteCancel_ = quesail::cancellation();
+    setRemoteBusy(true, QStringLiteral("正在推送团队配置到远程"));
+
+    struct PushOutcome {
+        quesail::TeamSyncRemoteResult result;
+    };
+    auto outcome = std::make_shared<PushOutcome>();
+    auto cancel = remoteCancel_;
+
+    auto *thread = QThread::create([outcome, cfg, creds, bundle, cancel]() mutable {
+        outcome->result = quesail::pushTeamBundleRemote(cfg, creds, bundle, cancel);
+        creds.scrub();
+    });
+    creds.scrub();
+
+    connect(thread, &QThread::finished, this, [this, outcome, bundle]() {
+        setRemoteBusy(false);
+        const auto &res = outcome->result;
+        if (!res.ok) {
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("远程推送失败"), res.error);
+            return;
+        }
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("推送成功"),
+            QStringLiteral("已将 %1 个连接与 %2 个 SQL 片段（零凭据，HTTP %3）推送到远程。")
+                .arg(bundle.connections.size())
+                .arg(bundle.snippets.size())
+                .arg(res.httpStatus));
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void TeamSyncDialog::pullRemoteBundle() {
+    if (remoteInFlight_)
+        return;
+
+    const auto cfg = buildRemoteConfig();
+    QString err;
+    if (!quesail::validateTeamSyncRemoteConfig(cfg, &err)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("远程配置无效"), err);
+        return;
+    }
+
+    auto creds = buildRemoteCredentials();
+    if (cfg.backend == quesail::TeamSyncBackend::S3Compatible &&
+        (creds.passwordOrAccessKey.trimmed().isEmpty() || creds.secretAccessKey.isEmpty())) {
+        creds.scrub();
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("缺少凭据"),
+                                            QStringLiteral("S3 兼容存储需要填写 Access Key 和 Secret Key。"));
+        return;
+    }
+
+    remoteCancel_ = quesail::cancellation();
+    setRemoteBusy(true, QStringLiteral("正在从远程拉取团队配置"));
+
+    struct PullOutcome {
+        quesail::TeamSyncRemoteResult result;
+    };
+    auto outcome = std::make_shared<PullOutcome>();
+    auto cancel = remoteCancel_;
+
+    const QString sourceLabel =
+        cfg.backend == quesail::TeamSyncBackend::S3Compatible
+            ? QStringLiteral("S3: %1/%2").arg(cfg.bucket, cfg.objectKey)
+            : (cfg.objectKey.isEmpty()
+                   ? QStringLiteral("WebDAV: %1").arg(cfg.endpointUrl)
+                   : QStringLiteral("WebDAV: %1 (%2)").arg(cfg.endpointUrl, cfg.objectKey));
+
+    auto *thread = QThread::create([outcome, cfg, creds, cancel]() mutable {
+        outcome->result = quesail::pullTeamBundleRemote(cfg, creds, cancel);
+        creds.scrub();
+    });
+    creds.scrub();
+
+    connect(thread, &QThread::finished, this, [this, outcome, sourceLabel]() {
+        setRemoteBusy(false);
+        const auto &res = outcome->result;
+        if (!res.ok) {
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("远程拉取失败"), res.error);
+            return;
+        }
+
+        QString parseErr;
+        const quesail::TeamWorkspaceBundle parsed = quesail::importTeamBundleJson(res.payload, &parseErr);
+        if (!parseErr.isEmpty()) {
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("团队配置导入被拒绝"), parseErr);
+            return;
+        }
+
+        remoteBundle_ = parsed;
+        hasRemoteBundle_ = true;
+        remoteFileLabel_->setText(sourceLabel);
+        applyMergeBtn_->setEnabled(true);
+        recomputeDiffAndMerge();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }

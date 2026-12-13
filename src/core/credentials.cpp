@@ -55,9 +55,11 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
         if (spec.dbUser.trimmed().isEmpty())
             spec.dbUser = profile.user;
         auto token = resolveCloudAuthToken(spec);
-        if (!token.error.isEmpty() || token.secretToken.isEmpty())
+        const bool allowEmptySecret = spec.provider == CloudAuthProvider::KerberosGssapi;
+        if (!token.error.isEmpty() || (!allowEmptySecret && token.secretToken.isEmpty()))
             fail(QStringLiteral("云认证令牌获取失败：") + token.error);
-        profile.password = token.secretToken;
+        if (!token.secretToken.isEmpty())
+            profile.password = token.secretToken;
         if (profile.user.trimmed().isEmpty() && !token.username.trimmed().isEmpty())
             profile.user = token.username.trimmed();
         return profile;

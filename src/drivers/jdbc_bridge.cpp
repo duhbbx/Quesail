@@ -1,4 +1,5 @@
 #include "quesail/access.hpp"
+#include "quesail/cloud_auth.hpp"
 #include "jdbc_bridge.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
@@ -509,12 +510,124 @@ std::shared_ptr<Bridge> sharedBridge() {
 // H2's source compiler loads org.h2.api.Trigger through the system loader.
 // Keep each H2 version in its own helper JVM, with that jar on both the Java
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
+bool hasControlChars(const QString &value) {
+    for (const QChar ch : value) {
+        const ushort code = ch.unicode();
+        if (code < 0x20 || code == 0x7f)
+            return true;
+    }
+    return false;
+}
+
+JdbcConnectionSpec prepareKerberosJdbcSpec(const JdbcConnectionSpec &rawSpec) {
+    JdbcConnectionSpec spec = rawSpec;
+    auto takeProp = [&](const QString &key, bool *found = nullptr) -> QString {
+        const QString prefixed = QStringLiteral("__quesail.") + key;
+        if (spec.properties.contains(prefixed)) {
+            if (found) *found = true;
+            return spec.properties.take(prefixed).trimmed();
+        }
+        if (spec.properties.contains(key)) {
+            if (found) *found = true;
+            return spec.properties.value(key).trimmed();
+        }
+        if (found) *found = false;
+        return {};
+    };
+
+    const QString providerKey = spec.properties.take(QStringLiteral("cloudAuthProvider")).trimmed();
+    const bool providerKerberos =
+        cloudAuthProviderFromKey(providerKey) == CloudAuthProvider::KerberosGssapi;
+
+    bool hasUseTicketCache = false;
+
+    const QString serviceName = takeProp(QStringLiteral("kerberosServiceName"));
+    const QString principal = takeProp(QStringLiteral("kerberosPrincipal"));
+    const QString keytab = takeProp(QStringLiteral("kerberosKeytab"));
+    const QString krb5Conf = takeProp(QStringLiteral("krb5ConfigPath"));
+    const QString useCacheRaw = takeProp(QStringLiteral("useTicketCache"), &hasUseTicketCache);
+
+    const bool hasAnyKerberosProp = providerKerberos || !serviceName.isEmpty() || !principal.isEmpty() ||
+                                    !keytab.isEmpty() || !krb5Conf.isEmpty() || hasUseTicketCache;
+    if (!hasAnyKerberosProp)
+        return spec;
+
+    if (hasControlChars(serviceName) || hasControlChars(principal) ||
+        hasControlChars(keytab) || hasControlChars(krb5Conf)) {
+        fail(QStringLiteral("Kerberos JDBC 参数包含非法控制字符"));
+    }
+
+    const bool useTicketCache =
+        useCacheRaw.isEmpty() ||
+        (useCacheRaw.compare(QStringLiteral("false"), Qt::CaseInsensitive) != 0 &&
+         useCacheRaw != QLatin1String("0"));
+
+    CloudAuthSpec krbSpec;
+    krbSpec.provider = CloudAuthProvider::KerberosGssapi;
+    krbSpec.krb5ConfigPath = krb5Conf;
+    krbSpec.kerberosPrincipal = principal;
+    krbSpec.kerberosKeytabPath = keytab;
+    krbSpec.kerberosServiceName = serviceName;
+    krbSpec.kerberosUseTicketCache = useTicketCache;
+    krbSpec.dbUser = spec.properties.value(QStringLiteral("user")).trimmed();
+
+    if (!keytab.isEmpty()) {
+        const CloudAuthToken token = resolveCloudAuthToken(krbSpec);
+        if (!token.error.isEmpty())
+            fail(QStringLiteral("Kerberos / GSSAPI 认证失败：") + token.error);
+        if (spec.properties.value(QStringLiteral("user")).trimmed().isEmpty() &&
+            !token.username.trimmed().isEmpty()) {
+            spec.properties.insert(QStringLiteral("user"), token.username.trimmed());
+        }
+    }
+
+    spec.isolatedProcess = true;
+    const QString useSubjectCredsOpt = QStringLiteral("-Djavax.security.auth.useSubjectCredsOnly=false");
+    if (!spec.vmOptions.contains(useSubjectCredsOpt))
+        spec.vmOptions << useSubjectCredsOpt;
+
+    if (!krb5Conf.isEmpty()) {
+        const QString absKrb5 = QFileInfo(krb5Conf).absoluteFilePath();
+        const bool hasKrb5VmOpt = std::any_of(spec.vmOptions.cbegin(), spec.vmOptions.cend(), [](const QString &opt) {
+            return opt.startsWith(QLatin1String("-Djava.security.krb5.conf="));
+        });
+        if (!hasKrb5VmOpt)
+            spec.vmOptions << (QStringLiteral("-Djava.security.krb5.conf=") + absKrb5);
+        spec.properties.insert(QStringLiteral("krb5ConfigPath"), absKrb5);
+    }
+
+    if (!serviceName.isEmpty()) {
+        spec.properties.insert(QStringLiteral("kerberosServiceName"), serviceName);
+        if ((spec.driverClass == QLatin1String("org.postgresql.Driver") ||
+             spec.url.startsWith(QLatin1String("jdbc:postgresql:"), Qt::CaseInsensitive)) &&
+            !spec.properties.contains(QStringLiteral("kerberosServerName"))) {
+            spec.properties.insert(QStringLiteral("kerberosServerName"), serviceName);
+        }
+    }
+    if (!principal.isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosPrincipal"), principal);
+    if (!keytab.isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosKeytab"), keytab);
+    spec.properties.insert(QStringLiteral("useTicketCache"),
+                           useTicketCache ? QStringLiteral("true") : QStringLiteral("false"));
+
+    if (spec.properties.contains(QStringLiteral("password")) &&
+        spec.properties.value(QStringLiteral("password")).isEmpty()) {
+        spec.properties.remove(QStringLiteral("password"));
+    }
+
+    return spec;
+}
+
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     const bool isolated = spec.isolatedProcess || !spec.vmOptions.isEmpty();
     auto appendVmOptions = [&](auto& bundle) {
         for (const auto& opt : spec.vmOptions)
             if (!bundle.vmOptions.contains(opt))
                 bundle.vmOptions << opt;
+        const QString krb5Conf = spec.properties.value(QStringLiteral("krb5ConfigPath")).trimmed();
+        if (!krb5Conf.isEmpty())
+            bundle.environment.insert(QStringLiteral("KRB5_CONFIG"), krb5Conf);
     };
     if (!spec.javaExecutable.isEmpty()) {
         auto bundle = requiredJdbcBundle(spec.javaExecutable);
@@ -1259,6 +1372,6 @@ bool triggerJdbcBridgeGc() {
 bool bundledJdbcAvailable() { return !jdbcBundle().java.isEmpty(); }
 
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec& spec) {
-    return std::make_unique<JdbcDatabase>(spec);
+    return std::make_unique<JdbcDatabase>(prepareKerberosJdbcSpec(spec));
 }
 }
