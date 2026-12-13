@@ -1083,6 +1083,7 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   if (event->key() == Qt::Key_Escape) {
+    snippetTabStops_.clear();
     dismissCompletion();
     event->accept();
     return;
@@ -1096,6 +1097,8 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   if (event->key() == Qt::Key_Tab) {
+    if (advanceSnippetTabStop())
+      return;
     if (textCursor().hasSelection())
       indentLines();
     else
@@ -1597,6 +1600,34 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(int position)
   return fallback;
 }
 
+bool SqlEditor::insertSnippetWithPlaceholders(const QString &rawSnippet) {
+  const auto expansion = quesail::expandSnippetPlaceholders(rawSnippet);
+  snippetTabStops_.clear();
+  if (expansion.tabStops.isEmpty()) {
+    insertPlainText(expansion.text);
+    return false;
+  }
+  auto cursor = textCursor();
+  const int basePos = cursor.selectionStart();
+  cursor.insertText(expansion.text);
+  for (const auto &stop : expansion.tabStops) {
+    QTextCursor stopCursor(document());
+    stopCursor.setPosition(qBound(0, basePos + stop.start, document()->characterCount() - 1));
+    stopCursor.setPosition(qBound(0, basePos + stop.start + stop.length, document()->characterCount() - 1),
+                           QTextCursor::KeepAnchor);
+    snippetTabStops_.push_back(stopCursor);
+  }
+  return advanceSnippetTabStop();
+}
+
+bool SqlEditor::advanceSnippetTabStop() {
+  if (snippetTabStops_.isEmpty())
+    return false;
+  const QTextCursor next = snippetTabStops_.takeFirst();
+  setTextCursor(next);
+  return true;
+}
+
 bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const {
   if (const auto obj = metadataObjectAt(position)) {
     schemaOut = obj->schema.isEmpty() ? diagnosticSchema_ : obj->schema;
@@ -1607,9 +1638,11 @@ bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QStrin
     return false;
   const auto ident = quesail::findObjectIdentifierAtCursor(
       textSnapshot(), position, displayDialect(highlightDialect_));
-  if (!ident.valid || ident.schema.isEmpty() || ident.object.isEmpty())
+  if (!ident.valid || ident.object.isEmpty())
     return false;
-  schemaOut = ident.schema;
+  if (ident.schema.isEmpty() && diagnosticSchema_.isEmpty())
+    return false;
+  schemaOut = ident.schema.isEmpty() ? diagnosticSchema_ : ident.schema;
   objectOut = ident.object;
   return true;
 }

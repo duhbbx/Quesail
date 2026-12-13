@@ -32,6 +32,7 @@ public:
     void openKey(const QByteArray&);
     void openTools(RedisToolsPage);
     void disconnect();
+    void selectAllLoadedKeys();
     static void collapseSingleChildGroups(QTreeWidget *tree, QHash<QByteArray, QTreeWidgetItem *> *groups = nullptr);
 
 private:

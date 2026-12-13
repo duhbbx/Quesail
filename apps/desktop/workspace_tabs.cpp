@@ -237,6 +237,18 @@ QString WorkspaceTabs::formatTabTitleWithConnectionPrefix(const QString& title,
     return conn + QStringLiteral(" · ") + title;
 }
 
+QString WorkspaceTabs::formatConnectionPrefixLabel(const QString& connectionName,
+                                                   const QString& userName,
+                                                   bool includeUser) {
+    const QString conn = connectionName.trimmed();
+    const QString user = userName.trimmed();
+    if (!includeUser || conn.isEmpty() || user.isEmpty())
+        return conn;
+    if (conn.startsWith(user + QLatin1Char('@'), Qt::CaseInsensitive))
+        return conn;
+    return user + QLatin1Char('@') + conn;
+}
+
 QString WorkspaceTabs::effectiveTabTitle(const QWidget* pane, const QString& baseTitle) const {
     if (!settings_.showConnectionPrefix || !pane || !connectionNameResolver_)
         return baseTitle;

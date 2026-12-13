@@ -252,7 +252,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
             return profile.id == pane->profileId;
         });
-        return it == profiles_.cend() ? QString{} : it->name;
+        return it == profiles_.cend()
+            ? QString{}
+            : quesail::ui::WorkspaceTabs::formatConnectionPrefixLabel(
+                  it->name, it->user, preferences_.workspaceTabs.showUserInConnectionPrefix);
     });
     tabs_->applyPreferences(preferences_.workspaceTabs);
     connect(tabs_, &quesail::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
@@ -1856,6 +1859,10 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     });
     connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
         tableTaskDialog(pane->profileId, pane->tableNode(), task);
+    });
+    connect(pane, &DataPane::newTableQueryRequested, this, [this, pane](const QString &sql) {
+        newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query,
+                 pane->tableNode().schema, true, false);
     });
     connect(pane, &DataPane::foreignKeyJumpRequested, this,
             [this, pane](const quesail::FkJumpTarget &target, const QVariant &value) {

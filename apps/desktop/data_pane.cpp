@@ -1107,7 +1107,11 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     autoRefresh_ = new QTimer(this);
     autoRefresh_->setObjectName("tableDataRefreshTimer");
     connect(autoRefresh_, &QTimer::timeout, this, &DataPane::refreshAutomatically);
-    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);quesail::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);
+    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);quesail::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);
+    QToolButton* newTableQuery = nullptr;
+    if (!quesail::isMongoFamily(driver_) && !quesail::isCqlFamily(driver_) && !quesail::isGraphDatabase(driver_))
+        newTableQuery = button("新建查询", "dataNewTableQuery", Icon::Query);
+    stop=button("停止","stopData", Icon::Stop);
     tools->addStretch();
     using NodeAction = quesail::NodeAction;
     using TableAction = quesail::TableAction;
@@ -1254,6 +1258,15 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             service_.cancelOperation();
     });
     connect(cell, &QToolButton::clicked, this, &DataPane::showCell);
+    if (newTableQuery) {
+        connect(newTableQuery, &QToolButton::clicked, this, [this] {
+            const QString filter = !pending.filterExpression.trimmed().isEmpty()
+                ? pending.filterExpression
+                : page.request.filterExpression;
+            emit newTableQueryRequested(
+                quesail::buildTableSelectQuerySql(driver_, node, filter, 100));
+        });
+    }
     connect(exportButton, &QToolButton::clicked, this, &DataPane::exportData);
     connect(refresh,&QToolButton::clicked,this,&DataPane::requestRefresh);
     connect(apply,&QToolButton::clicked,this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});connect(filterValue,&QLineEdit::returnPressed,apply,&QToolButton::click);

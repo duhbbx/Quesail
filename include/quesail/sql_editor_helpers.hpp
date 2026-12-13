@@ -79,4 +79,18 @@ bool sqlContainsOracleHierarchicalClause(const QString &sql);
 /// Returns true when Oracle ROWNUM pagination wrapping should be bypassed in favor of native cursor limits.
 bool shouldBypassOracleRownumWrapper(DatabaseKind kind, const QString &sql);
 
+struct SnippetTabStop {
+    int index = 0;
+    int start = 0;  // UTF-16 offset in expanded text
+    int length = 0; // UTF-16 length of placeholder default text
+};
+
+struct SnippetExpansion {
+    QString text;
+    QVector<SnippetTabStop> tabStops; // Ordered: >0 ascending, 0 last
+};
+
+/// Expands `${N:default}`, `${N}`, and `$N` snippet placeholders and computes tab-stop ranges.
+SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet);
+
 } // namespace quesail

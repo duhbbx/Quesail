@@ -115,6 +115,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     workspaceTabs.keepEditedVisible = flag("workspacePreferEditedTabs", workspaceTabs.keepEditedVisible);
     workspaceTabs.hoverClose = flag("workspaceHoverTabClose", workspaceTabs.hoverClose);
     workspaceTabs.showConnectionPrefix = flag("workspaceTabConnectionPrefix", workspaceTabs.showConnectionPrefix);
+    workspaceTabs.showUserInConnectionPrefix = flag("workspaceTabUserInConnectionPrefix", workspaceTabs.showUserInConnectionPrefix);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
     s.resultsBeside = flag("resultsBeside", false);
@@ -246,6 +247,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"workspacePreferEditedTabs", s.workspaceTabs.keepEditedVisible},
                      {"workspaceHoverTabClose", s.workspaceTabs.hoverClose},
                      {"workspaceTabConnectionPrefix", s.workspaceTabs.showConnectionPrefix},
+                     {"workspaceTabUserInConnectionPrefix", s.workspaceTabs.showUserInConnectionPrefix},
                      {"navigationShowSystemObjects", s.objectNavigation.showSystemObjects},
                      {"navigationShowColumns", s.objectNavigation.showColumns},
                      {"navigationShowCounts", s.objectNavigation.showCounts},

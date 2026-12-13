@@ -60,6 +60,7 @@
 #include "quesail/types.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "../src/core/ai_protocol.hpp"
+#include "../src/drivers/http_json.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -125,6 +126,8 @@ private slots:
     void testSprintOBugFixesAndRegressions();
     void testSprintPFeatures();
     void testSprintPBugFixesAndRegressions();
+    void testSprintQFeatures();
+    void testSprintQBugFixesAndRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -3153,6 +3156,244 @@ void WorkbenchRegressionTest::testSprintPBugFixesAndRegressions() {
         gpProfile.driver = quesail::DatabaseKind::Cloudberry;
         quesail::applyQuerySchema(spyDb, gpProfile, QStringLiteral("analytics"), quesail::cancellation());
         QCOMPARE(spyDb.executedSql, QStringList({QStringLiteral("SET search_path TO \"analytics\"")}));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintQFeatures() {
+    // Q1 (#16188): Workspace tab user@connection prefix formatting
+    {
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatConnectionPrefixLabel(
+                     QStringLiteral("prod-db"), QStringLiteral("readonly"), true),
+                 QStringLiteral("readonly@prod-db"));
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatConnectionPrefixLabel(
+                     QStringLiteral("prod-db"), QStringLiteral("readonly"), false),
+                 QStringLiteral("prod-db"));
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatConnectionPrefixLabel(
+                     QStringLiteral("readonly@prod-db"), QStringLiteral("readonly"), true),
+                 QStringLiteral("readonly@prod-db"));
+        QCOMPARE(quesail::ui::WorkspaceTabs::formatConnectionPrefixLabel(
+                     QStringLiteral("prod-db"), QString(), true),
+                 QStringLiteral("prod-db"));
+    }
+
+    // Q2 (#7026): Stronger whole-row & header selection contrast + header highlightSections
+    {
+        QWidget dummyLight;
+        quesail::ui::applyTheme(&dummyLight, quesail::ui::ThemeMode::Light);
+        QVERIFY(dummyLight.styleSheet().contains(QStringLiteral("#8cbcff")));
+        QVERIFY(dummyLight.styleSheet().contains(QStringLiteral("QHeaderView::section:checked")));
+
+        QWidget dummyDark;
+        quesail::ui::applyTheme(&dummyDark, quesail::ui::ThemeMode::Dark);
+        QVERIFY(dummyDark.styleSheet().contains(QStringLiteral("QHeaderView::section:checked")));
+
+        quesail::ui::ObjectGrid grid;
+        ResultModel model;
+        grid.setModel(&model);
+        configureResultGrid(&grid);
+        QVERIFY(grid.verticalHeader()->highlightSections());
+        QVERIFY(grid.horizontalHeader()->highlightSections());
+    }
+
+    // Q3 (#2101): DataPane table SELECT query generation across dialects and filter expressions
+    {
+        quesail::CatalogNode tbl;
+        tbl.kind = QStringLiteral("table");
+        tbl.database = QStringLiteral("app_db");
+        tbl.schema = QStringLiteral("public");
+        tbl.name = tbl.object = QStringLiteral("users");
+
+        const QString pgSql = quesail::buildTableSelectQuerySql(quesail::DatabaseKind::PostgreSQL, tbl, {}, 100);
+        QVERIFY(pgSql.contains(QStringLiteral("SELECT * FROM")));
+        QVERIFY(pgSql.endsWith(QStringLiteral("LIMIT 100")));
+
+        const QString filteredSql = quesail::buildTableSelectQuerySql(
+            quesail::DatabaseKind::MySQL, tbl, QStringLiteral("active = 1"), 50);
+        QVERIFY(filteredSql.contains(QStringLiteral("WHERE (active = 1)")));
+        QVERIFY(filteredSql.endsWith(QStringLiteral("LIMIT 50")));
+
+        const QString mssqlSql = quesail::buildTableSelectQuerySql(
+            quesail::DatabaseKind::SQLServer, tbl, {}, 25);
+        QVERIFY(mssqlSql.startsWith(QStringLiteral("SELECT TOP (25) * FROM")));
+
+        const QString oraSql = quesail::buildTableSelectQuerySql(
+            quesail::DatabaseKind::Oracle, tbl, {}, 100);
+        QVERIFY(oraSql.endsWith(QStringLiteral("FETCH FIRST 100 ROWS ONLY")));
+    }
+
+    // Q4 (#9387): DDL format / raw toggle in Definition QueryPane without dirty state
+    {
+        quesail::ConnectionProfile pgProfile;
+        pgProfile.id = QStringLiteral("pg-ddl-test");
+        pgProfile.name = QStringLiteral("PG DDL");
+        pgProfile.driver = quesail::DatabaseKind::PostgreSQL;
+        QueryPane pane({pgProfile}, quesail::WorkspaceTabKind::Definition);
+        pane.setConnectionCapabilities(quesail::DatabaseKind::PostgreSQL, false);
+
+        auto *fmtBtn = pane.findChild<QToolButton *>(QStringLiteral("formatDefinitionDdl"));
+        QVERIFY(fmtBtn);
+        QVERIFY(!fmtBtn->isHidden());
+        QVERIFY(fmtBtn->isCheckable());
+
+        const QString rawDdl = QStringLiteral("CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(50));");
+        pane.editor->setPlainText(rawDdl);
+        pane.editor->document()->setModified(false);
+
+        fmtBtn->setChecked(true);
+        QVERIFY(!pane.editor->document()->isModified());
+        QVERIFY(pane.editor->toPlainText().contains(QLatin1Char('\n')));
+
+        fmtBtn->setChecked(false);
+        QCOMPARE(pane.editor->toPlainText(), rawDdl);
+        QVERIFY(!pane.editor->document()->isModified());
+    }
+
+    // Q5 (#4150): Snippet placeholder expansion and Tab-stop progression in SqlEditor
+    {
+        const QString snippet = QStringLiteral("SELECT ${2:col} FROM ${1:users} WHERE id = $0;");
+        const auto exp = quesail::expandSnippetPlaceholders(snippet);
+        QCOMPARE(exp.text, QStringLiteral("SELECT col FROM users WHERE id = ;"));
+        QCOMPARE(exp.tabStops.size(), 3);
+        QCOMPARE(exp.tabStops.at(0).index, 1);
+        QCOMPARE(exp.text.mid(exp.tabStops.at(0).start, exp.tabStops.at(0).length), QStringLiteral("users"));
+        QCOMPARE(exp.tabStops.at(1).index, 2);
+        QCOMPARE(exp.text.mid(exp.tabStops.at(1).start, exp.tabStops.at(1).length), QStringLiteral("col"));
+        QCOMPARE(exp.tabStops.at(2).index, 0);
+        QCOMPARE(exp.tabStops.at(2).length, 0);
+
+        SqlEditor editor;
+        QVERIFY(editor.insertSnippetWithPlaceholders(snippet));
+        QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("users"));
+        QVERIFY(editor.advanceSnippetTabStop());
+        QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("col"));
+        QVERIFY(editor.advanceSnippetTabStop());
+        QVERIFY(!editor.textCursor().hasSelection());
+        QCOMPARE(editor.textCursor().position(), exp.tabStops.at(2).start);
+        QVERIFY(!editor.advanceSnippetTabStop());
+    }
+
+    // Q6 (#6007): Redis browser selectAllLoadedKeys skips prefix folder headers
+    {
+        quesail::ConnectionProfile redisProfile;
+        redisProfile.id = QStringLiteral("redis-sel-test");
+        redisProfile.name = QStringLiteral("Redis");
+        redisProfile.driver = quesail::DatabaseKind::Redis;
+        quesail::QueryService service;
+        RedisBrowserPane pane(redisProfile, service, [&] { return redisProfile; }, {}, nullptr);
+
+        auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("redisKeyResults"));
+        QVERIFY(tree);
+        auto *folder = new QTreeWidgetItem(tree, {QStringLiteral("session:")});
+        folder->setData(0, Qt::UserRole + 1, QByteArray("session:"));
+        auto *key1 = new QTreeWidgetItem(folder, {QStringLiteral("1")});
+        key1->setData(0, Qt::UserRole, QByteArray("session:1"));
+        auto *key2 = new QTreeWidgetItem(folder, {QStringLiteral("2")});
+        key2->setData(0, Qt::UserRole, QByteArray("session:2"));
+
+        pane.selectAllLoadedKeys();
+        QVERIFY(!folder->isSelected());
+        QVERIFY(key1->isSelected());
+        QVERIFY(key2->isSelected());
+    }
+}
+
+void WorkbenchRegressionTest::testSprintQBugFixesAndRegressions() {
+    // Q7 (#16665): Strip Oracle / SQL*Plus directives while preserving line numbers & string/comment literals
+    {
+        const QString script = QStringLiteral(
+            "SET DEFINE OFF;\n"
+            "PROMPT 开始更新表结构\n"
+            "REM 忽略注释行\n"
+            "SELECT 'PROMPT inside literal' FROM dual;\n"
+            "/* PROMPT inside block comment */\n"
+            "SELECT 1 FROM dual;");
+        QStringList prompts;
+        const QString cleaned = quesail::stripOracleSqlPlusDirectives(script, &prompts);
+        QCOMPARE(cleaned.count(QLatin1Char('\n')), script.count(QLatin1Char('\n')));
+        QCOMPARE(prompts, QStringList({QStringLiteral("开始更新表结构")}));
+        QVERIFY(!cleaned.contains(QStringLiteral("SET DEFINE OFF")));
+        QVERIFY(!cleaned.contains(QStringLiteral("REM 忽略注释行")));
+        QVERIFY(cleaned.contains(QStringLiteral("'PROMPT inside literal'")));
+        QVERIFY(cleaned.contains(QStringLiteral("/* PROMPT inside block comment */")));
+    }
+
+    // Q8 (#16661): Oracle SDO_GEOMETRY / object column safe projection
+    {
+        QVERIFY(quesail::isOracleUnsupportedObjectColumnType(QStringLiteral("MDSYS.SDO_GEOMETRY")));
+        QVERIFY(quesail::isOracleUnsupportedObjectColumnType(QStringLiteral("SDO_GEOMETRY")));
+        QVERIFY(quesail::isOracleUnsupportedObjectColumnType(QStringLiteral("XMLTYPE")));
+        QVERIFY(quesail::isOracleUnsupportedObjectColumnType(QStringLiteral("ANYDATA")));
+        QVERIFY(!quesail::isOracleUnsupportedObjectColumnType(QStringLiteral("VARCHAR2(64)")));
+
+        quesail::TableColumn geomCol;
+        geomCol.name = QStringLiteral("SHAPE");
+        geomCol.type = QStringLiteral("MDSYS.SDO_GEOMETRY");
+        QCOMPARE(quesail::oracleSafeSelectColumnExpression(geomCol, quesail::DatabaseKind::Oracle),
+                 QStringLiteral("CASE WHEN \"SHAPE\" IS NULL THEN NULL ELSE '<MDSYS.SDO_GEOMETRY>' END AS \"SHAPE\""));
+
+        quesail::TableColumn textCol;
+        textCol.name = QStringLiteral("NAME");
+        textCol.type = QStringLiteral("VARCHAR2(64)");
+        QCOMPARE(quesail::oracleSafeSelectColumnExpression(textCol, quesail::DatabaseKind::Oracle),
+                 QStringLiteral("\"NAME\""));
+    }
+
+    // Q9 (#16745): MongoDB table view unions fields across heterogeneous documents
+    {
+        quesail::QueryResult raw;
+        raw.columns = {QStringLiteral("文档")};
+        raw.columnTypes = {QStringLiteral("Extended JSON")};
+        raw.rows = {
+            {QStringLiteral(R"({"_id":"1","a":"x"})")},
+            {QStringLiteral(R"({"_id":"2","b":42})")},
+            {QStringLiteral(R"({"_id":"3","a":"y","nested":{"k":1},"extra":true})")},
+        };
+        const quesail::QueryResult flat = quesail::flattenMongoResultTable(raw);
+        QCOMPARE(flat.columns, QStringList({QStringLiteral("_id"), QStringLiteral("a"),
+                                            QStringLiteral("b"), QStringLiteral("extra"), QStringLiteral("nested")}));
+        QCOMPARE(flat.rows.size(), 3);
+        QCOMPARE(flat.rows.at(0).at(0).toString(), QStringLiteral("1"));
+        QVERIFY(!flat.rows.at(0).at(2).isValid()); // sparse "b" missing in row 0
+        QCOMPARE(flat.rows.at(1).at(2).toInt(), 42);
+        QCOMPARE(flat.rows.at(2).at(3).toBool(), true);
+        QCOMPARE(flat.rows.at(2).at(4).toString(), QStringLiteral("{\"k\":1}"));
+    }
+
+    // Q10a (#16707): HttpJsonTransport preserves HTTPS SNI & Host header over proxy / SSH tunnel
+    {
+        quesail::ConnectionProfile nacos;
+        nacos.driver = quesail::DatabaseKind::Nacos;
+        nacos.tls = true;
+        nacos.host = QStringLiteral("nacos.example.com");
+        nacos.port = 443;
+        nacos.transportHost = QStringLiteral("127.0.0.1");
+        nacos.transportPort = 18443;
+        quesail::native::HttpJsonTransport transport(nacos);
+        QCOMPARE(transport.peerVerifyName(), QStringLiteral("nacos.example.com"));
+        QCOMPARE(transport.hostHeader(), QByteArray("nacos.example.com"));
+
+        nacos.port = 8443;
+        quesail::native::HttpJsonTransport customPortTransport(nacos);
+        QCOMPARE(customPortTransport.peerVerifyName(), QStringLiteral("nacos.example.com"));
+        QCOMPARE(customPortTransport.hostHeader(), QByteArray("nacos.example.com:8443"));
+    }
+
+    // Q10b (#16649): Dameng / Oracle unqualified Ctrl+Click resolution falls back to diagnosticSchema_
+    {
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::Dameng, {}, QStringLiteral("HR"));
+        editor.setPlainText(QStringLiteral("SELECT * FROM EMPLOYEES\nSELECT * FROM \"SYSDBA\".\"ORDERS\""));
+
+        QString schemaOut, objectOut;
+        const int empPos = editor.toPlainText().indexOf(QStringLiteral("EMPLOYEES")) + 2;
+        QVERIFY(editor.resolveNavigationTarget(empPos, schemaOut, objectOut));
+        QCOMPARE(schemaOut, QStringLiteral("HR"));
+        QCOMPARE(objectOut, QStringLiteral("EMPLOYEES"));
+
+        const int ordPos = editor.toPlainText().indexOf(QStringLiteral("ORDERS")) + 2;
+        QVERIFY(editor.resolveNavigationTarget(ordPos, schemaOut, objectOut));
+        QCOMPARE(schemaOut, QStringLiteral("SYSDBA"));
+        QCOMPARE(objectOut, QStringLiteral("ORDERS"));
     }
 }
 

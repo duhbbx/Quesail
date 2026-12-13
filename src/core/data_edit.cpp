@@ -2693,6 +2693,15 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const auto prestoDdl=prestoSqlWriteDefinition(*db,p,out.schema,cancel);
         const auto prestoDelete=!prestoDdl.isEmpty() && prestoAcidTable(prestoDdl);
         auto select=columns;if(versioned)select<<"xmin::text";
+        if (usesOracleSql(k) || k == K::YashanDb) {
+            for (int ci = 0; ci < out.schema.columns.size() && ci < select.size(); ++ci) {
+                if (isOracleUnsupportedObjectColumnType(out.schema.columns[ci].type)) {
+                    select[ci] = oracleSafeSelectColumnExpression(out.schema.columns[ci], k);
+                    if (out.schema.columns[ci].protectedReason.isEmpty())
+                        out.schema.columns[ci].protectedReason = QStringLiteral("Oracle 空间或对象列请通过 SQL 读写。");
+                }
+            }
+        }
         const bool interSystemsRowId=isInterSystems(k) && keys.isEmpty() &&
             out.schema.node.tableProperties.value("interSystemsWritable").toBool() &&
             !p.readOnly && cached.editRestriction.isEmpty() && !p.http.enabled;
@@ -3702,5 +3711,60 @@ QString clickHouseTypedFilterExpression(const QString& columnType,
             : QStringLiteral("toFloat32(%1)").arg(placeholderSql);
     }
     return QStringLiteral("CAST(%1, %2)").arg(placeholderSql, typePlaceholderSql);
+}
+
+QString buildTableSelectQuerySql(DatabaseKind driver, const CatalogNode &node,
+                                 const QString &filterExpression, int limit) {
+    ConnectionProfile profile;
+    profile.driver = driver;
+    profile.database = node.database;
+    const QString qualified = tableQualifiedName(profile, node);
+    const int capped = qBound(1, limit, 10000);
+    const QString trimmedFilter = filterExpression.trimmed();
+    const QString whereClause = trimmedFilter.isEmpty()
+        ? QString{}
+        : QStringLiteral(" WHERE (") + trimmedFilter + QLatin1Char(')');
+
+    if (driver == DatabaseKind::SQLServer) {
+        return QStringLiteral("SELECT TOP (%1) * FROM %2%3")
+            .arg(capped)
+            .arg(qualified, whereClause);
+    }
+    if (usesOracleSql(driver) || driver == DatabaseKind::YashanDb ||
+        driver == DatabaseKind::Dameng || driver == DatabaseKind::Db2 ||
+        driver == DatabaseKind::Derby || driver == DatabaseKind::Firebird) {
+        return QStringLiteral("SELECT * FROM %1%2 FETCH FIRST %3 ROWS ONLY")
+            .arg(qualified, whereClause)
+            .arg(capped);
+    }
+    return QStringLiteral("SELECT * FROM %1%2 LIMIT %3")
+        .arg(qualified, whereClause)
+        .arg(capped);
+}
+
+bool isOracleUnsupportedObjectColumnType(const QString &typeName) {
+    const QString upper = typeName.trimmed().section(QLatin1Char('('), 0, 0).trimmed().toUpper();
+    if (upper.isEmpty())
+        return false;
+    static const QSet<QString> objectTypes{
+        QStringLiteral("SDO_GEOMETRY"), QStringLiteral("MDSYS.SDO_GEOMETRY"),
+        QStringLiteral("SDO_TOPO_GEOMETRY"), QStringLiteral("MDSYS.SDO_TOPO_GEOMETRY"),
+        QStringLiteral("SDO_GEORASTER"), QStringLiteral("MDSYS.SDO_GEORASTER"),
+        QStringLiteral("ST_GEOMETRY"), QStringLiteral("SDE.ST_GEOMETRY"),
+        QStringLiteral("XMLTYPE"), QStringLiteral("SYS.XMLTYPE"),
+        QStringLiteral("ANYDATA"), QStringLiteral("SYS.ANYDATA")
+    };
+    return objectTypes.contains(upper);
+}
+
+QString oracleSafeSelectColumnExpression(const TableColumn &column, DatabaseKind kind) {
+    const QString quoted = quoteIdentifier(column.name, kind);
+    if ((usesOracleSql(kind) || kind == DatabaseKind::YashanDb) &&
+        isOracleUnsupportedObjectColumnType(column.type)) {
+        QString tag = column.type.trimmed().left(64);
+        tag.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("CASE WHEN %1 IS NULL THEN NULL ELSE '<%2>' END AS %1").arg(quoted, tag);
+    }
+    return quoted;
 }
 }

@@ -31,4 +31,5 @@ QString formatMongoResultJson(const QueryResult& result,
                               MongoJsonFormat format = MongoJsonFormat::RelaxedIndented,
                               int maxBytes = 4 * 1024 * 1024,
                               bool* truncated = nullptr);
+QueryResult flattenMongoResultTable(const QueryResult& result, int maxColumns = 256);
 }

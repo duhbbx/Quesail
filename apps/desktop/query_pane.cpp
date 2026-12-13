@@ -217,6 +217,49 @@ void QueryPane::connectControls() {
     }
     if (pinResultButton_)
         connect(pinResultButton_, &QToolButton::clicked, this, &QueryPane::pinCurrentResult);
+    if (formatDdlButton_) {
+        connect(formatDdlButton_, &QToolButton::toggled, this, [this](bool checked) {
+            if (kind != quesail::WorkspaceTabKind::Definition || togglingDefinitionDdl_)
+                return;
+            if (auto *returned = findChild<SqlReadOnlyView *>(QStringLiteral("returnedDefinitionSql"))) {
+                returned->setDisplayMode(checked ? SqlReadOnlyView::DdlDisplayMode::Formatted
+                                                 : SqlReadOnlyView::DdlDisplayMode::Raw);
+            }
+            const QString current = editor->toPlainText();
+            if (rawDefinitionDdl_.isEmpty() && !current.trimmed().isEmpty())
+                rawDefinitionDdl_ = current;
+            if (rawDefinitionDdl_.isEmpty())
+                return;
+            const QScopedValueRollback<bool> guard(togglingDefinitionDdl_, true);
+            QString nextText = rawDefinitionDdl_;
+            if (checked) {
+                const auto kindToUse = statementDriver_ != quesail::DatabaseKind::Unknown
+                    ? statementDriver_ : resultExportDriver;
+                const auto profile = quesail::compilerProfileFor(kindToUse);
+                const auto dialect = profile ? profile->dialect : quesail::sql::compiler::Dialect::PostgreSQL;
+                quesail::sql::compiler::FormatOptions options;
+                if (profile)
+                    options.language.extension = profile->extension;
+                const QByteArray bytes = rawDefinitionDdl_.toUtf8();
+                const auto formatted = quesail::sql::compiler::formatSql(
+                    dialect, bytes.toStdString(), quesail::sql::compiler::FormatStyle{}, options);
+                if (formatted.ok() && !formatted.sql.empty())
+                    nextText = QString::fromStdString(formatted.sql);
+            }
+            const QSignalBlocker blocker(editor);
+            editor->setPlainText(nextText);
+            editor->document()->setModified(false);
+        });
+        connect(editor, &QPlainTextEdit::textChanged, this, [this] {
+            if (kind == quesail::WorkspaceTabKind::Definition && !togglingDefinitionDdl_) {
+                rawDefinitionDdl_.clear();
+                if (formatDdlButton_->isChecked()) {
+                    const QScopedValueRollback<bool> guard(togglingDefinitionDdl_, true);
+                    formatDdlButton_->setChecked(false);
+                }
+            }
+        });
+    }
     if (mongoViewTable_ && mongoViewDocument_ && mongoViewJson_) {
         connect(mongoViewTable_, &QToolButton::clicked, this, [this] { applyMongoViewMode(QStringLiteral("table")); });
         connect(mongoViewDocument_, &QToolButton::clicked, this, [this] { applyMongoViewMode(QStringLiteral("document")); });
@@ -461,6 +504,15 @@ void QueryPane::applyMongoViewMode(const QString &mode) {
         mongoJsonPanel_->setVisible(jsonActive);
     if (resultTabs)
         resultTabs->setVisible(!jsonActive);
+    if (effective == QLatin1String("document") || effective == QLatin1String("table")) {
+        if (!rawMongoResult_.columns.isEmpty() && model) {
+            const quesail::QueryResult nextView = (effective == QLatin1String("table"))
+                ? quesail::flattenMongoResultTable(rawMongoResult_)
+                : rawMongoResult_;
+            unmaskedPrimaryResult_ = nextView;
+            model->setResult(nextView);
+        }
+    }
     if (table) {
         if (effective == QLatin1String("document")) {
             table->setWordWrap(true);
@@ -1466,10 +1518,14 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         if (count >= 32)
             break;
         if (count == 0) {
-            unmaskedPrimaryResult_ = result;
+            rawMongoResult_ = quesail::isMongoFamily(statementDriver_) ? result : quesail::QueryResult{};
+            quesail::QueryResult baseResult = result;
+            if (quesail::isMongoFamily(statementDriver_) && mongoViewTable_ && mongoViewTable_->isChecked())
+                baseResult = quesail::flattenMongoResultTable(rawMongoResult_);
+            unmaskedPrimaryResult_ = baseResult;
             const auto displayResult = (piiMaskToggle_ && piiMaskToggle_->isChecked() && piiMaskConfig_.enabled && query && !outcome.explained && !previewing_)
-                ? quesail::maskQueryResult(result, piiMaskConfig_)
-                : result;
+                ? quesail::maskQueryResult(baseResult, piiMaskConfig_)
+                : baseResult;
             if (previewing_ && !outcome.result.cancelled && outcome.result.error.isEmpty())
                 model->finishPreview(displayResult);
             else
@@ -1567,6 +1623,7 @@ qint64 QueryPane::cachedResultBytes() const {
 
 void QueryPane::discardCachedResults() {
     if (resultEditor_) return;
+    rawMongoResult_ = {};
     unmaskedPrimaryResult_ = {};
     customPrimaryResultTitle_.clear();
     model->setResult({});

@@ -38,9 +38,27 @@ HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
     origin_.setHost(host);
     origin_.setPort(profile.transportPort ? profile.transportPort : profile.port);
     if (!origin_.isValid() || origin_.host().isEmpty()) fail("服务端地址无效");
+
+    QString originalHost = profile.host.trimmed();
+    if (originalHost.startsWith('[') && originalHost.endsWith(']'))
+        originalHost = originalHost.mid(1, originalHost.size() - 2);
+    const bool tunneled = (!originalHost.isEmpty() && originalHost.compare(origin_.host(), Qt::CaseInsensitive) != 0) ||
+                          (profile.transportPort > 0 && profile.port > 0 && profile.transportPort != profile.port);
+    if (tunneled && !originalHost.isEmpty()) {
+        const int defaultPort = profile.tls ? 443 : 80;
+        const int logicalPort = profile.port > 0 ? profile.port : origin_.port();
+        const QString formattedHost = originalHost.contains(':') ? QLatin1Char('[') + originalHost + QLatin1Char(']') : originalHost;
+        virtualHostHeader_ = (logicalPort > 0 && logicalPort != defaultPort
+            ? QStringLiteral("%1:%2").arg(formattedHost).arg(logicalPort)
+            : formattedHost).toUtf8();
+    }
     if (profile.tls) {
-        peerName_ = profile.ssl.serverName.isEmpty() ? origin_.host() : profile.ssl.serverName;
-        if (profile.ssh.enabled && profile.ssl.serverName.isEmpty()) peerName_ = profile.host;
+        if (!profile.ssl.serverName.trimmed().isEmpty())
+            peerName_ = profile.ssl.serverName.trimmed();
+        else if (!originalHost.isEmpty())
+            peerName_ = originalHost;
+        else
+            peerName_ = origin_.host();
         if (peerName_.startsWith('[') && peerName_.endsWith(']')) peerName_ = peerName_.mid(1, peerName_.size() - 2);
         tls_ = QSslConfiguration::defaultConfiguration();
         tls_.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -113,7 +131,14 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader, "Quesail");
     request.setRawHeader("Accept", "application/json");
-    for (const auto &header : headers) request.setRawHeader(header.first, header.second);
+    bool hasHostHeader = false;
+    for (const auto &header : headers) {
+        if (header.first.compare("Host", Qt::CaseInsensitive) == 0)
+            hasHostHeader = true;
+        request.setRawHeader(header.first, header.second);
+    }
+    if (!virtualHostHeader_.isEmpty() && !hasHostHeader)
+        request.setRawHeader("Host", virtualHostHeader_);
     if (origin_.scheme() == "https") {
         request.setSslConfiguration(tls_);
         request.setPeerVerifyName(peerName_);

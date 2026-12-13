@@ -95,19 +95,30 @@ void QuerySnippetController::bindEditor(WorkspacePane &pane, SqlEditor &editor) 
             list->clear();
             for (const auto &s : library_.snippets) if (!s.archived && s.profileId == profile && s.database == database &&
                 (s.name.contains(filter->text(),Qt::CaseInsensitive) || s.description.contains(filter->text(),Qt::CaseInsensitive))) {
-                auto *item = new QListWidgetItem(s.name,list); item->setData(Qt::UserRole,s.name); item->setToolTip(s.description);
+                auto *item = new QListWidgetItem(s.name,list);
+                item->setData(Qt::UserRole,s.name);
+                item->setData(Qt::UserRole + 1, s.sql);
+                item->setToolTip(s.description);
             }
             if (list->count()) list->setCurrentRow(0);
         };
         connect(filter,&QLineEdit::textChanged,&dialog,[&]{fill();}); fill();
+        bool expandInline = false;
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         buttons->button(QDialogButtonBox::Ok)->setText("插入引用");
+        auto *insertExpanded = buttons->addButton(QStringLiteral("插入展开内容"), QDialogButtonBox::ActionRole);
+        insertExpanded->setObjectName(QStringLiteral("insertExpandedSnippet"));
         buttons->button(QDialogButtonBox::Cancel)->setText("取消"); layout->addWidget(buttons);
+        connect(insertExpanded,&QPushButton::clicked,&dialog,[&]{ expandInline = true; dialog.accept(); });
         connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(list,&QListWidget::itemDoubleClicked,&dialog,[&]{dialog.accept();});
-        if (dialog.exec() == QDialog::Accepted && target && list->currentItem())
-            target->insertPlainText("{{snippet: " + list->currentItem()->data(Qt::UserRole).toString() + "}}");
+        if (dialog.exec() == QDialog::Accepted && target && list->currentItem()) {
+            if (expandInline)
+                target->insertSnippetWithPlaceholders(list->currentItem()->data(Qt::UserRole + 1).toString());
+            else
+                target->insertPlainText("{{snippet: " + list->currentItem()->data(Qt::UserRole).toString() + "}}");
+        }
     });
 }
 QString QuerySnippetController::expand(const QString &profile, const QString &database, const QString &sql) const {

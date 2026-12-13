@@ -31,6 +31,7 @@ struct FailedSqlStatement {
 QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
                               const QString& startedAt = {},
                               const QString& finishedAt = {});
+QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptMessages = nullptr);
 
 inline bool supportsSqlFileTasks(DatabaseKind kind) {
     return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);

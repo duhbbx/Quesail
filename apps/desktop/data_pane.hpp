@@ -150,6 +150,7 @@ signals:
     void tablePropertiesRequested();
     void tableTaskRequested(quesail::TableAction);
     void foreignKeyJumpRequested(const quesail::FkJumpTarget &target, const QVariant &value);
+    void newTableQueryRequested(const QString &sql);
 
 private:
     enum class Operation { Idle, Load, Commit };

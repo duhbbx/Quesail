@@ -9,4 +9,5 @@ struct WorkspaceTabSettings {
     bool keepEditedVisible = true;
     bool hoverClose = true;
     bool showConnectionPrefix = false;
+    bool showUserInConnectionPrefix = false;
 };

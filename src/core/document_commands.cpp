@@ -287,4 +287,85 @@ QString formatMongoResultJson(const QueryResult &result,
     }
     return out;
 }
+
+QueryResult flattenMongoResultTable(const QueryResult &result, int maxColumns) {
+    if (result.columns.size() != 1 || result.columnTypes.value(0) != QLatin1String("Extended JSON") ||
+        result.rows.isEmpty())
+        return result;
+
+    QVector<QJsonObject> parsedRows;
+    parsedRows.reserve(result.rows.size());
+    bool anyObject = false;
+    bool hasId = false;
+    QStringList discoveredKeys;
+    QSet<QString> seenKeys;
+    const int columnCap = qBound(1, maxColumns, 1024);
+
+    for (const auto &row : result.rows) {
+        if (row.isEmpty()) {
+            parsedRows.push_back(QJsonObject{});
+            continue;
+        }
+        QJsonParseError err{};
+        const QJsonDocument doc = QJsonDocument::fromJson(row.first().toString().toUtf8(), &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+            return result;
+        }
+        anyObject = true;
+        const QJsonObject obj = doc.object();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.key() == QLatin1String("_id")) {
+                hasId = true;
+                continue;
+            }
+            if (!seenKeys.contains(it.key()) &&
+                discoveredKeys.size() + (hasId ? 1 : 0) < columnCap) {
+                seenKeys.insert(it.key());
+                discoveredKeys.append(it.key());
+            }
+        }
+        parsedRows.push_back(obj);
+    }
+
+    if (!anyObject)
+        return result;
+
+    QStringList fields;
+    if (hasId)
+        fields.append(QStringLiteral("_id"));
+    fields.append(discoveredKeys);
+    if (fields.isEmpty())
+        return result;
+
+    QueryResult flat;
+    flat.title = result.title;
+    flat.affectedRows = result.affectedRows;
+    flat.truncated = result.truncated;
+    flat.cellTruncated = result.cellTruncated;
+    flat.elapsedMs = result.elapsedMs;
+    flat.columns = fields;
+    flat.columnTypes = QStringList(fields.size(), QStringLiteral("BSON"));
+    flat.rows.reserve(parsedRows.size());
+
+    for (const QJsonObject &obj : parsedRows) {
+        QVector<QVariant> rowOut;
+        rowOut.reserve(fields.size());
+        for (const QString &key : fields) {
+            const auto it = obj.constFind(key);
+            if (it == obj.constEnd() || it.value().isNull() || it.value().isUndefined()) {
+                rowOut.append(QVariant{});
+            } else if (it.value().isObject()) {
+                rowOut.append(QString::fromUtf8(
+                    QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact)));
+            } else if (it.value().isArray()) {
+                rowOut.append(QString::fromUtf8(
+                    QJsonDocument(it.value().toArray()).toJson(QJsonDocument::Compact)));
+            } else {
+                rowOut.append(it.value().toVariant());
+            }
+        }
+        flat.rows.append(std::move(rowOut));
+    }
+    return flat;
+}
 }

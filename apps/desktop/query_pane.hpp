@@ -74,6 +74,9 @@ class QueryPane : public WorkspacePane {
     QLabel *resultFilteredRows_;
     QWidget *mongoViewSwitchBar_ = nullptr;
     QToolButton *mongoViewTable_ = nullptr, *mongoViewDocument_ = nullptr, *mongoViewJson_ = nullptr;
+    QToolButton *formatDdlButton_ = nullptr;
+    QString rawDefinitionDdl_;
+    bool togglingDefinitionDdl_ = false;
     QWidget *mongoJsonPanel_ = nullptr;
     QToolButton *mongoJsonCopyAll_ = nullptr, *mongoJsonFormatBtn_ = nullptr;
     QLabel *mongoJsonStatus_ = nullptr;
@@ -89,6 +92,7 @@ class QueryPane : public WorkspacePane {
     quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;
     quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
     quesail::QueryResult unmaskedPrimaryResult_;
+    quesail::QueryResult rawMongoResult_;
     bool applyingMask_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
@@ -293,6 +297,10 @@ public:
         limit=new quesail::ui::Select;limit->setObjectName("rowLimit");for(int n:{1000,5000,10000})limit->addItem(QString::number(n)+" 行",n);tools->addWidget(limit);
         cap->setVisible(query);
         limit->setVisible(query);
+        formatDdlButton_ = button("格式化 DDL", "formatDefinitionDdl", Icon::Format);
+        formatDdlButton_->setCheckable(true);
+        formatDdlButton_->setVisible(definition);
+        tools->addWidget(formatDdlButton_);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
         auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);layout->addWidget(transactionTools);
         scriptPolicy_ = new QLabel;

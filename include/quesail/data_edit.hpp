@@ -75,6 +75,10 @@ DataCommitResult writeAccessRows(Database&, const TableDefinition&, const QVecto
 QString manticoreDataPageSql(const TableDefinition&, const DataPageRequest&);
 DataCommitResult writeManticoreRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
 QString dataWhereExpression(DatabaseKind, const QString&, bool iotdbTable = true);
+QString buildTableSelectQuerySql(DatabaseKind driver, const CatalogNode &node,
+                                 const QString &filterExpression = {}, int limit = 100);
+bool isOracleUnsupportedObjectColumnType(const QString &typeName);
+QString oracleSafeSelectColumnExpression(const TableColumn &column, DatabaseKind kind);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {
 public:

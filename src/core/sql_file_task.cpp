@@ -88,6 +88,93 @@ QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
     return out;
 }
 
+QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptMessages) {
+    if (script.isEmpty())
+        return script;
+    const QStringList lines = script.split(QLatin1Char('\n'));
+    QStringList result;
+    result.reserve(lines.size());
+
+    bool inSingleQuote = false;
+    bool inBlockComment = false;
+
+    const auto isDirectiveLine = [&](const QString& line, QString* promptOut) -> bool {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty())
+            return false;
+        const QString upper = trimmed.toUpper();
+        const auto startsWord = [&](const QString& kw) {
+            if (!upper.startsWith(kw))
+                return false;
+            return upper.size() == kw.size() || upper.at(kw.size()).isSpace();
+        };
+        if (startsWord(QStringLiteral("PROMPT"))) {
+            if (promptOut)
+                *promptOut = trimmed.mid(6).trimmed();
+            return true;
+        }
+        if (startsWord(QStringLiteral("REM")) || startsWord(QStringLiteral("REMARK")) ||
+            startsWord(QStringLiteral("SPOOL")) || startsWord(QStringLiteral("WHENEVER"))) {
+            return true;
+        }
+        if (upper.startsWith(QStringLiteral("SET")) && upper.size() > 3 && upper.at(3).isSpace()) {
+            const QString rest = upper.mid(3).trimmed();
+            static const QStringList sqlPlusSetVars{
+                QStringLiteral("DEFINE"), QStringLiteral("FEEDBACK"), QStringLiteral("SERVEROUTPUT"),
+                QStringLiteral("SCAN"), QStringLiteral("ECHO"), QStringLiteral("VERIFY"),
+                QStringLiteral("TIMING"), QStringLiteral("PAGESIZE"), QStringLiteral("LINESIZE"),
+                QStringLiteral("HEADING"), QStringLiteral("TRIMOUT"), QStringLiteral("TRIMSPOOL"),
+                QStringLiteral("TERMOUT"), QStringLiteral("WRAP"), QStringLiteral("LONG"),
+                QStringLiteral("SQLBLANKLINES")
+            };
+            for (const auto& var : sqlPlusSetVars) {
+                if (rest.startsWith(var) && (rest.size() == var.size() || rest.at(var.size()).isSpace()))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    for (int li = 0; li < lines.size(); ++li) {
+        const QString& rawLine = lines.at(li);
+        QString promptMsg;
+        if (!inSingleQuote && !inBlockComment && isDirectiveLine(rawLine, &promptMsg)) {
+            if (promptMessages && !promptMsg.isEmpty())
+                promptMessages->append(promptMsg);
+            result.append(QString{});
+            continue;
+        }
+        result.append(rawLine);
+        const int n = rawLine.size();
+        for (int i = 0; i < n; ++i) {
+            const QChar ch = rawLine.at(i);
+            if (inBlockComment) {
+                if (ch == QLatin1Char('*') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('/')) {
+                    inBlockComment = false;
+                    ++i;
+                }
+            } else if (inSingleQuote) {
+                if (ch == QLatin1Char('\'')) {
+                    if (i + 1 < n && rawLine.at(i + 1) == QLatin1Char('\''))
+                        ++i;
+                    else
+                        inSingleQuote = false;
+                }
+            } else {
+                if (ch == QLatin1Char('\'')) {
+                    inSingleQuote = true;
+                } else if (ch == QLatin1Char('-') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('-')) {
+                    break;
+                } else if (ch == QLatin1Char('/') && i + 1 < n && rawLine.at(i + 1) == QLatin1Char('*')) {
+                    inBlockComment = true;
+                    ++i;
+                }
+            }
+        }
+    }
+    return result.join(QLatin1Char('\n'));
+}
+
 TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTask& request, const TaskContext& task) {
     const QDateTime startedAt = QDateTime::currentDateTime();
     QElapsedTimer totalTimer;
@@ -134,7 +221,12 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         try {
             report(completed, "读取 " + name);
             const auto document = readScriptDocument(path, maxSqlTaskFileBytes, request.encoding);
-            const auto bytes = (request.expandReferences ? request.expandReferences(document.text) : document.text).toUtf8();
+            QString scriptText = request.expandReferences ? request.expandReferences(document.text) : document.text;
+            if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng ||
+                profile.driver == DatabaseKind::YashanDb || usesGaussCatalog(profile.driver)) {
+                scriptText = stripOracleSqlPlusDirectives(scriptText);
+            }
+            const auto bytes = scriptText.toUtf8();
             const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
             auto statements = sql::splitStatements(source, dialect, fileLimits);
             if (profile.driver==DatabaseKind::BigQuery && bigQueryTransactionScript(QString::fromUtf8(bytes)))

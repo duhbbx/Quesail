@@ -1439,7 +1439,9 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QDialog QPlainTextEdit { background:%2; border:1px solid %6; border-radius:6px; padding:8px 10px; }
             QPlainTextEdit[sqlTextViewport="true"], QDialog QPlainTextEdit[sqlTextViewport="true"] { background:%3; border:0; padding:0; margin:0; }
             QTableView { background:%3; alternate-background-color:%4; color:%7; border:0; gridline-color:%6; selection-background-color:%13; selection-color:#ffffff; }
+            QTableView::item:selected:!active { background:%13; color:#ffffff; }
             QHeaderView::section { background:%4; color:%8; border:0; border-right:1px solid %6; border-bottom:1px solid %6; padding:4px 7px; }
+            QHeaderView::section:checked { background:%13; color:#ffffff; font-weight:600; }
             QSplitter::handle { background:%6; height:4px; width:1px; }
             QStatusBar { background:%3; border-top:1px solid %6; color:%8; }
             QStatusBar::item { border:0; }
@@ -1575,8 +1577,10 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
         QPlainTextEdit[sqlTextViewport="true"], QDialog QPlainTextEdit[sqlTextViewport="true"] {
             background:white; border:0; padding:0; margin:0;
         }
-        QTableView { background:white; alternate-background-color:#f8fafc; border:0; gridline-color:#e5ebf1; selection-background-color:#cfe2ff; selection-color:#102136; }
+        QTableView { background:white; alternate-background-color:#f8fafc; border:0; gridline-color:#e5ebf1; selection-background-color:#8cbcff; selection-color:#081c36; }
+        QTableView::item:selected:!active { background:#b3d4ff; color:#0b1f38; }
         QHeaderView::section { background:#edf2f7; color:#52677d; border:0; border-right:1px solid #dce4ec; border-bottom:1px solid #d5dfe9; padding:4px 7px; }
+        QHeaderView::section:checked { background:#9ec5fe; color:#081c36; font-weight:600; }
         QSplitter::handle { background:#dce4ed; height:4px; width:1px; }
         QStatusBar { background:#eaf0f6; border-top:1px solid #d5dfe9; }
         QStatusBar::item { border:0; }

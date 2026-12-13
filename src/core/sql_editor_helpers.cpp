@@ -1153,4 +1153,105 @@ bool shouldBypassOracleRownumWrapper(DatabaseKind kind, const QString &sql) {
     return usesOracleSql(kind) && sqlContainsOracleHierarchicalClause(sql);
 }
 
+SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet) {
+    SnippetExpansion out;
+    struct RawStop {
+        int index = 0;
+        int order = 0;
+        int start = 0;
+        int length = 0;
+    };
+    QVector<RawStop> rawStops;
+    int orderCounter = 0;
+    const int n = rawSnippet.size();
+    out.text.reserve(n);
+
+    for (int i = 0; i < n;) {
+        const QChar ch = rawSnippet.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < n && rawSnippet.at(i + 1) == QLatin1Char('$')) {
+            out.text.append(QLatin1Char('$'));
+            i += 2;
+            continue;
+        }
+        if (ch == QLatin1Char('$') && i + 1 < n) {
+            const QChar next = rawSnippet.at(i + 1);
+            if (next == QLatin1Char('{')) {
+                int p = i + 2;
+                int digitsEnd = p;
+                while (digitsEnd < n && rawSnippet.at(digitsEnd).isDigit())
+                    ++digitsEnd;
+                if (digitsEnd > p && digitsEnd < n &&
+                    (rawSnippet.at(digitsEnd) == QLatin1Char('}') || rawSnippet.at(digitsEnd) == QLatin1Char(':'))) {
+                    bool ok = false;
+                    const int idx = rawSnippet.mid(p, digitsEnd - p).toInt(&ok);
+                    if (ok) {
+                        QString defText;
+                        int closePos = digitsEnd;
+                        if (rawSnippet.at(digitsEnd) == QLatin1Char(':')) {
+                            int cur = digitsEnd + 1;
+                            int braceDepth = 1;
+                            while (cur < n && braceDepth > 0) {
+                                if (rawSnippet.at(cur) == QLatin1Char('\\') && cur + 1 < n) {
+                                    defText.append(rawSnippet.at(cur + 1));
+                                    cur += 2;
+                                    continue;
+                                }
+                                if (rawSnippet.at(cur) == QLatin1Char('{'))
+                                    ++braceDepth;
+                                else if (rawSnippet.at(cur) == QLatin1Char('}')) {
+                                    --braceDepth;
+                                    if (braceDepth == 0)
+                                        break;
+                                }
+                                defText.append(rawSnippet.at(cur));
+                                ++cur;
+                            }
+                            if (braceDepth == 0) {
+                                closePos = cur;
+                            } else {
+                                out.text.append(ch);
+                                ++i;
+                                continue;
+                            }
+                        }
+                        const int startPos = static_cast<int>(out.text.size());
+                        out.text.append(defText);
+                        rawStops.push_back({idx, orderCounter++, startPos, static_cast<int>(defText.size())});
+                        i = closePos + 1;
+                        continue;
+                    }
+                }
+            } else if (next.isDigit()) {
+                int digitsEnd = i + 1;
+                while (digitsEnd < n && rawSnippet.at(digitsEnd).isDigit())
+                    ++digitsEnd;
+                bool ok = false;
+                const int idx = rawSnippet.mid(i + 1, digitsEnd - (i + 1)).toInt(&ok);
+                if (ok) {
+                    const int startPos = out.text.size();
+                    rawStops.push_back({idx, orderCounter++, startPos, 0});
+                    i = digitsEnd;
+                    continue;
+                }
+            }
+        }
+        out.text.append(ch);
+        ++i;
+    }
+
+    std::sort(rawStops.begin(), rawStops.end(), [](const RawStop &a, const RawStop &b) {
+        const bool aZero = (a.index == 0);
+        const bool bZero = (b.index == 0);
+        if (aZero != bZero)
+            return !aZero;
+        if (a.index != b.index)
+            return a.index < b.index;
+        return a.order < b.order;
+    });
+    out.tabStops.reserve(rawStops.size());
+    for (const auto &rs : rawStops)
+        out.tabStops.push_back({rs.index, rs.start, rs.length});
+    return out;
+}
+
 } // namespace quesail

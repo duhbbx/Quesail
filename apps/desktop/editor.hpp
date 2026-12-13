@@ -144,6 +144,9 @@ public:
     void setDiffLineHighlights(QVector<QPair<int, QColor>> highlights);
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
+    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
+    bool insertSnippetWithPlaceholders(const QString &rawSnippet);
+    bool advanceSnippetTabStop();
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -215,7 +218,7 @@ private:
     bool handCursorActive_ = false;
     QString lastInsertPairHint_;
     std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
-    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
+    QVector<QTextCursor> snippetTabStops_;
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);

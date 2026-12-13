@@ -21,6 +21,7 @@ public:
     void applyPreferences(const WorkspaceTabSettings& settings);
     void setConnectionNameResolver(std::function<QString(const QWidget*)> resolver);
     static QString formatTabTitleWithConnectionPrefix(const QString& title, const QString& connectionName, bool enabled);
+    static QString formatConnectionPrefixLabel(const QString& connectionName, const QString& userName, bool includeUser);
     int insertWorkspace(QWidget* pane, const QIcon& icon, const QString& title);
     void setCurrentIndex(int index);
     void setCurrentWidget(QWidget* pane);

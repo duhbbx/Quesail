@@ -23,6 +23,7 @@
 #include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -301,10 +302,13 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     keyLayout->addLayout(toolbar);
     connect(grouping, &Button::clicked, this, &RedisBrowserPane::configureGrouping);
     connect(newKey_, &Button::clicked, this, &RedisBrowserPane::createKey);
-    connect(selectAll, &Button::clicked, this, [this] { tree_->selectAll(); });
+    connect(selectAll, &Button::clicked, this, &RedisBrowserPane::selectAllLoadedKeys);
 
     auto *keyTree = new RedisKeyTree(keyPanel);
     tree_ = keyTree;
+    auto *selectAllShortcut = new QShortcut(QKeySequence::SelectAll, tree_);
+    selectAllShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(selectAllShortcut, &QShortcut::activated, this, &RedisBrowserPane::selectAllLoadedKeys);
     keyTree->deleteRow = [this](QTreeWidgetItem *item) { deleteRow(item); };
     tree_->setObjectName("redisKeyResults");
     tree_->setHeaderLabels({"键", "类型", "TTL", QString{}, QString{}, QString{}});
@@ -1150,6 +1154,23 @@ void RedisBrowserPane::renderValue() {
 
 QVector<QByteArray> RedisBrowserPane::selectedKeys() const {
     return keysInRows(tree_->selectedItems());
+}
+
+void RedisBrowserPane::selectAllLoadedKeys() {
+    if (!tree_)
+        return;
+    const QSignalBlocker blocker(tree_->selectionModel());
+    tree_->clearSelection();
+    int count = 0;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        QTreeWidgetItem *item = *it;
+        if (item->data(0, keyRole).isValid()) {
+            item->setSelected(true);
+            ++count;
+        }
+    }
+    if (status_ && count > 0)
+        status_->setText(QStringLiteral("已选中 %1 个已加载键").arg(count));
 }
 
 void RedisBrowserPane::deleteRow(QTreeWidgetItem *item) {

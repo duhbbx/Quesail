@@ -25,11 +25,14 @@ public:
                          const Consume &consume = {});
     QNetworkRequest webSocketRequest(const QByteArray &target, const HttpHeaders &) const;
     QNetworkProxy proxy() const;
+    QString peerVerifyName() const { return peerName_; }
+    QByteArray hostHeader() const { return virtualHostHeader_; }
     static QByteArray basicAuth(const QString &user, const QString &password);
 private:
     QNetworkAccessManager network_;
     QUrl origin_;
     QSslConfiguration tls_;
     QString peerName_;
+    QByteArray virtualHostHeader_;
 };
 }
