@@ -44,6 +44,14 @@
 #include <utility>
 
 namespace quesail {
+void populateTableSubObjects(const ConnectionProfile &source,
+                             const ConnectionProfile &target,
+                             MigrationObjectPlan &tableObj,
+                             const QStringList &srcQualifiers,
+                             const QString &targetSchema,
+                             bool caseSensitive,
+                             const TableDefinition *sourceDefOpt);
+
 namespace {
 
 using K = DatabaseKind;
@@ -3702,6 +3710,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 r.status = QStringLiteral("cancelled");
             else if (report.paused)
                 r.status = QStringLiteral("paused");
+            else if (abortedFatal)
+                r.status = QStringLiteral("skipped");
             else
                 r.status = QStringLiteral("pending");
         }
@@ -4203,14 +4213,6 @@ static QString foldDamengDdlIdentifiers(const QString &ddl, const QString &schem
     result.append(bytes.constData() + start, bytes.size() - start);
     return QString::fromUtf8(result);
 }
-
-void populateTableSubObjects(const ConnectionProfile &source,
-                             const ConnectionProfile &target,
-                             MigrationObjectPlan &tableObj,
-                             const QStringList &srcQualifiers,
-                             const QString &targetSchema,
-                             bool caseSensitive,
-                             const TableDefinition *sourceDefOpt);
 
 void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                                         const ConnectionProfile &target,

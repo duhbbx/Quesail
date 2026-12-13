@@ -557,57 +557,67 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         }
         auto table = readJdbcTable(db, target, cancel);
         if (p.driver == K::Dameng && node.kind == "table") {
-            const auto dmCols = db.executeBound(
-                "SELECT column_name, data_type, char_used, char_length, data_length "
-                "FROM SYS.ALL_TAB_COLUMNS WHERE owner=? AND table_name=?",
-                {target.schema, target.object}, {2048, 2 * 1024 * 1024, 8192}, cancel);
-            if (!dmCols.cancelled && dmCols.error.isEmpty()) {
-                struct DamengColMeta { QString charUsed; int charLen = 0, byteLen = 0; };
-                QHash<QString, DamengColMeta> byCol;
-                for (const auto &row : dmCols.rows) {
-                    byCol.insert(row.value(0).toString(),
-                        {row.value(2).toString(), row.value(3).toInt(), row.value(4).toInt()});
-                }
-                for (auto &column : table.columns) {
-                    const auto found = byCol.constFind(column.name);
-                    if (found != byCol.cend()) {
-                        column.type = normalizeDamengCharacterType(
-                            column.type, found->charUsed, found->charLen, found->byteLen,
-                            QStringLiteral("auto"));
+            try {
+                const auto dmCols = db.executeBound(
+                    "SELECT column_name, data_type, char_used, char_length, data_length "
+                    "FROM SYS.ALL_TAB_COLUMNS WHERE owner=? AND table_name=?",
+                    {target.schema, target.object}, {2048, 2 * 1024 * 1024, 8192}, cancel);
+                if (!dmCols.cancelled && dmCols.error.isEmpty()) {
+                    struct DamengColMeta { QString charUsed; int charLen = 0, byteLen = 0; };
+                    QHash<QString, DamengColMeta> byCol;
+                    for (const auto &row : dmCols.rows) {
+                        byCol.insert(row.value(0).toString(),
+                            {row.value(2).toString(), row.value(3).toInt(), row.value(4).toInt()});
+                    }
+                    for (auto &column : table.columns) {
+                        const auto found = byCol.constFind(column.name);
+                        if (found != byCol.cend()) {
+                            column.type = normalizeDamengCharacterType(
+                                column.type, found->charUsed, found->charLen, found->byteLen,
+                                QStringLiteral("auto"));
+                        }
                     }
                 }
+            } catch (const std::exception &) {
+                if (cancel && cancel->load())
+                    throw;
             }
-            const auto dmComments = db.executeBound(
-                "SELECT column_name, comments "
-                "FROM SYS.ALL_COL_COMMENTS WHERE owner=? AND table_name=?",
-                {target.schema, target.object}, {2048, 2 * 1024 * 1024, 16384}, cancel);
-            if (dmComments.cancelled || cancel->load())
-                fail("操作已停止");
-            if (dmComments.error.isEmpty()) {
-                QHash<QString, QString> commentByCol;
-                QHash<QString, QString> commentByUpperCol;
-                for (const auto &row : dmComments.rows) {
-                    const QString colName = row.value(0).toString();
-                    const QString comment = row.value(1).toString();
-                    if (!colName.isEmpty() && !comment.isEmpty()) {
-                        commentByCol.insert(colName, comment);
-                        const QString upper = colName.toUpper();
-                        if (!commentByUpperCol.contains(upper))
-                            commentByUpperCol.insert(upper, comment);
+            try {
+                const auto dmComments = db.executeBound(
+                    "SELECT column_name, comments "
+                    "FROM SYS.ALL_COL_COMMENTS WHERE owner=? AND table_name=?",
+                    {target.schema, target.object}, {2048, 2 * 1024 * 1024, 16384}, cancel);
+                if (dmComments.cancelled || cancel->load())
+                    fail("操作已停止");
+                if (dmComments.error.isEmpty()) {
+                    QHash<QString, QString> commentByCol;
+                    QHash<QString, QString> commentByUpperCol;
+                    for (const auto &row : dmComments.rows) {
+                        const QString colName = row.value(0).toString();
+                        const QString comment = row.value(1).toString();
+                        if (!colName.isEmpty() && !comment.isEmpty()) {
+                            commentByCol.insert(colName, comment);
+                            const QString upper = colName.toUpper();
+                            if (!commentByUpperCol.contains(upper))
+                                commentByUpperCol.insert(upper, comment);
+                        }
+                    }
+                    for (auto &column : table.columns) {
+                        if (!column.comment.isEmpty())
+                            continue;
+                        const auto exact = commentByCol.constFind(column.name);
+                        if (exact != commentByCol.cend()) {
+                            column.comment = exact.value();
+                        } else {
+                            const auto folded = commentByUpperCol.constFind(column.name.toUpper());
+                            if (folded != commentByUpperCol.cend())
+                                column.comment = folded.value();
+                        }
                     }
                 }
-                for (auto &column : table.columns) {
-                    if (!column.comment.isEmpty())
-                        continue;
-                    const auto exact = commentByCol.constFind(column.name);
-                    if (exact != commentByCol.cend()) {
-                        column.comment = exact.value();
-                    } else {
-                        const auto folded = commentByUpperCol.constFind(column.name.toUpper());
-                        if (folded != commentByUpperCol.cend())
-                            column.comment = folded.value();
-                    }
-                }
+            } catch (const std::exception &) {
+                if (cancel && cancel->load())
+                    throw;
             }
         }
         if (p.driver == K::YashanDb && node.kind == "table") {

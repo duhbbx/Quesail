@@ -826,17 +826,22 @@ void QueryPane::setMinimalIdentifierQuoting(bool minimal) {
     setProperty("quesailMinimalQuoting", minimal);
     if (table)
         table->setProperty("quesailMinimalQuoting", minimal);
-    for (auto *grid : findChildren<quesail::ui::ObjectGrid *>())
-        grid->setProperty("quesailMinimalQuoting", minimal);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv))
+            grid->setProperty("quesailMinimalQuoting", minimal);
+    }
 }
 
 void QueryPane::setShowColumnComments(bool show) {
     showColumnComments_ = show;
     if (model)
         model->setShowColumnComments(show);
-    for (auto *grid : findChildren<quesail::ui::ObjectGrid *>())
-        if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
-            rm->setShowColumnComments(show);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
+            if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+                rm->setShowColumnComments(show);
+        }
+    }
 }
 
 void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {

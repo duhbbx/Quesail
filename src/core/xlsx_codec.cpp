@@ -878,9 +878,9 @@ QByteArray buildSheetXml(const XlsxSheetData &sheet,
 
     QByteArray xml;
     const qsizetype estBytes = qBound<qsizetype>(
-        4096,
-        (sheet.rows.size() + 1) * qMax(1, maxCols) * 32 + 512,
-        64 * 1024 * 1024);
+        qsizetype(4096),
+        qsizetype((sheet.rows.size() + 1) * qMax(1, maxCols) * 32 + 512),
+        qsizetype(64 * 1024 * 1024));
     xml.reserve(estBytes);
     xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"

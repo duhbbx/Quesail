@@ -834,10 +834,10 @@ int effectiveCatalogObjectLimit(const ConnectionProfile &profile, const CatalogN
   constexpr int maxLimit = 50000;
   bool ok = false;
   const int nodeLimit = parent.tableProperties.value(QStringLiteral("catalogObjectLimit")).toInt(&ok);
-  if (ok && nodeLimit >= minLimit && nodeLimit <= maxLimit)
-    return nodeLimit;
-  if (profile.advanced.catalogObjectLimit >= minLimit && profile.advanced.catalogObjectLimit <= maxLimit)
-    return profile.advanced.catalogObjectLimit;
+  if (ok && nodeLimit > 0)
+    return std::clamp(nodeLimit, minLimit, maxLimit);
+  if (profile.advanced.catalogObjectLimit > 0)
+    return std::clamp(profile.advanced.catalogObjectLimit, minLimit, maxLimit);
   return std::clamp(fallbackLimit, minLimit, maxLimit);
 }
 

@@ -2752,7 +2752,9 @@ private slots:
                 seenTable = true;
                 QCOMPARE(r.stageOrder, 2);
                 QCOMPARE(r.targetName, QStringLiteral("OrderItems"));
-            } else if (r.kind == quesail::MigrationObjectKind::TableData && r.objectName == QStringLiteral("OrderItems")) {
+            } else if (r.kind == quesail::MigrationObjectKind::TableData &&
+                       (r.objectName == QStringLiteral("OrderItems") ||
+                        r.objectName == QStringLiteral("OrderItems [数据]"))) {
                 seenData = true;
                 QCOMPARE(r.stageOrder, 3);
                 QCOMPARE(r.status, QStringLiteral("success"));

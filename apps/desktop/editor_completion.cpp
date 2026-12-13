@@ -338,7 +338,7 @@ void CompletionTask::run() {
           }
           QVector<EditorCompletionItem> merged;
           merged.reserve(std::min(int(options.maxItems),
-                                  result.items.size() + columnItems.size()));
+                                  int(result.items.size() + columnItems.size())));
           for (int i = 0; i < insertPos && merged.size() < int(options.maxItems); ++i)
             merged.push_back(std::move(result.items[i]));
           for (auto &colItem : columnItems) {

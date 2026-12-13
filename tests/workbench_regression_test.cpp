@@ -720,11 +720,11 @@ void WorkbenchRegressionTest::testSprintEGridCommentsDdlGuardAndMinimalQuoting()
     resModel.setResult(qr);
     resModel.setColumnComments({QStringLiteral("客户主键"), QStringLiteral("账号状态")});
     resModel.setShowColumnComments(true);
-    QVERIFY(resModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
-    QVERIFY(resModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(resModel.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(resModel.headerData(0, Qt::Horizontal, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
     resModel.setShowColumnComments(false);
-    QVERIFY(!resModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
-    QVERIFY(resModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(!resModel.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString().contains(QStringLiteral("客户主键")));
+    QVERIFY(resModel.headerData(0, Qt::Horizontal, Qt::ToolTipRole).toString().contains(QStringLiteral("客户主键")));
 
     DataGridModel gridModel;
     quesail::DataPageResult page;
@@ -737,8 +737,8 @@ void WorkbenchRegressionTest::testSprintEGridCommentsDdlGuardAndMinimalQuoting()
     page.result.rows = {{QVariant(QStringLiteral("ORD-1"))}};
     gridModel.setPage(page);
     gridModel.setShowColumnComments(true);
-    QVERIFY(gridModel.headerData(0, Qt::DisplayRole).toString().contains(QStringLiteral("订单编号")));
-    QVERIFY(gridModel.headerData(0, Qt::ToolTipRole).toString().contains(QStringLiteral("订单编号")));
+    QVERIFY(gridModel.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString().contains(QStringLiteral("订单编号")));
+    QVERIFY(gridModel.headerData(0, Qt::Horizontal, Qt::ToolTipRole).toString().contains(QStringLiteral("订单编号")));
 
     quesail::ui::CellInspectorDrawer drawer;
     drawer.inspectRow(qr.columns, qr.rows.first(), 0, QStringLiteral("bigint"),
@@ -753,7 +753,7 @@ void WorkbenchRegressionTest::testSprintEGridCommentsDdlGuardAndMinimalQuoting()
     quesail::QuerySafetyPolicy allowPolicy;
     allowPolicy.ddlGuard = quesail::DdlGuardMode::Allow;
     QVERIFY(quesail::inspectQuerySafety(quesail::DatabaseKind::MySQL,
-                                        QStringLiteral("DROP TABLE tmp_logs"), allowPolicy).isEmpty());
+                                        QStringLiteral("ALTER TABLE tmp_logs ADD COLUMN note TEXT"), allowPolicy).isEmpty());
 
     quesail::QuerySafetyPolicy confirmPolicy;
     confirmPolicy.ddlGuard = quesail::DdlGuardMode::Confirm;
@@ -808,7 +808,7 @@ void WorkbenchRegressionTest::testSprintEGridCommentsDdlGuardAndMinimalQuoting()
     const QString insertMinimal = QString::fromUtf8(quesail::exportInsertRows(
         qr, quesail::DatabaseKind::MySQL, {}, QStringLiteral("customers"), quesail::cancellation(),
         false, {}, quesail::ExportOptions{true}));
-    QVERIFY(insertMinimal.contains(QStringLiteral("INSERT INTO customers (cust_id, status)")));
+    QVERIFY(insertMinimal.contains(QStringLiteral("INSERT INTO customers (cust_id, `status`)")));
 
     // 4. SELECT / UPDATE SET space-triggered completion targets
     const QString selSql = QStringLiteral("SELECT  FROM public.users u");

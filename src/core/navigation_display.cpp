@@ -97,6 +97,30 @@ QVector<QPoint> mergeHighlightPositions(const QVector<int> &positions) {
     return ranges;
 }
 
+QVector<QPoint> allLiteralSubstringRanges(const QVector<QChar> &cFold, const QVector<QChar> &qFold) {
+    QVector<QPoint> ranges;
+    const int n = cFold.size();
+    const int m = qFold.size();
+    if (m <= 0 || m > n)
+        return ranges;
+    for (int i = 0; i <= n - m;) {
+        bool matched = true;
+        for (int j = 0; j < m; ++j) {
+            if (cFold[i + j] != qFold[j]) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) {
+            ranges.push_back(QPoint(i, m));
+            i += m;
+        } else {
+            ++i;
+        }
+    }
+    return ranges;
+}
+
 } // namespace
 
 FuzzyMatchResult fuzzyMatchObjectName(const QString &query, const QString &candidate) {
@@ -161,7 +185,10 @@ FuzzyMatchResult fuzzyMatchObjectName(const QString &query, const QString &candi
     }
     if (isPrefix) {
         const int score = std::max(70000, 80000 + prefixCaseHits * 2 - std::min(n - m, 5000));
-        return {true, score, {QPoint(0, m)}};
+        QVector<QPoint> ranges = allLiteralSubstringRanges(cFold, qFold);
+        if (ranges.isEmpty())
+            ranges.push_back(QPoint(0, m));
+        return {true, score, std::move(ranges)};
     }
 
     // Tier 3: Word-boundary / '_' / CamelCase acronym match
@@ -254,7 +281,10 @@ FuzzyMatchResult fuzzyMatchObjectName(const QString &query, const QString &candi
     }
     if (bestSubStart >= 0) {
         const int score = std::clamp(40000 + bestSubScore - std::min(n - m, 2000), 30000, 49999);
-        return {true, score, {QPoint(bestSubStart, m)}};
+        QVector<QPoint> ranges = allLiteralSubstringRanges(cFold, qFold);
+        if (ranges.isEmpty())
+            ranges.push_back(QPoint(bestSubStart, m));
+        return {true, score, std::move(ranges)};
     }
 
     // Tier 5: Ordered subsequence match

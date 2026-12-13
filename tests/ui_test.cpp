@@ -15818,7 +15818,7 @@ a
         QStringList labels;
         for (int i = 0; i < tabs->count(); ++i)
             labels << tabs->tabText(i);
-        QCOMPARE(labels, QStringList({"常规","高级","SSL","SSH","备注"}));
+        QCOMPARE(labels, QStringList({"常规","高级","SSL","SSH","代理","备注"}));
         tabs->setCurrentIndex(labels.indexOf("SSL"));
         auto* tls = dialog.findChild<QCheckBox*>("connectionTls");
         auto* store = dialog.findChild<QLineEdit*>("connection_damengKeystoreDirectory");

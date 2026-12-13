@@ -364,11 +364,11 @@ constexpr qint64 kMaxRemoteBundleBytes = 8LL * 1024LL * 1024LL;
 void scrubQString(QString &value) noexcept {
     try {
         if (!value.isEmpty()) {
-            QChar *data = value.data();
-            volatile QChar *vdata = data;
+            static_assert(sizeof(QChar) == sizeof(char16_t), "Unexpected QChar size");
+            volatile auto *vdata = reinterpret_cast<volatile char16_t *>(value.data());
             const int len = value.size();
             for (int i = 0; i < len; ++i)
-                vdata[i] = QChar(0);
+                vdata[i] = 0;
         }
     } catch (...) {
     }
@@ -1054,6 +1054,8 @@ void TeamSyncCredentials::scrub() noexcept {
 }
 
 bool validateTeamSyncRemoteConfig(const TeamSyncRemoteConfig &cfg, QString *error) {
+    if (error)
+        error->clear();
     if (cfg.backend == TeamSyncBackend::LocalFile)
         return setError(error, QStringLiteral("当前为本地文件同步模式，无需远程存储配置"));
 
@@ -1094,6 +1096,8 @@ bool validateTeamSyncRemoteConfig(const TeamSyncRemoteConfig &cfg, QString *erro
 QNetworkRequest buildWebDavSyncRequest(const TeamSyncRemoteConfig &cfg,
                                        const TeamSyncCredentials &creds,
                                        QString *error) {
+    if (error)
+        error->clear();
     if (cfg.backend != TeamSyncBackend::WebDav) {
         setError(error, QStringLiteral("请求构建后端与 WebDAV 不匹配"));
         return {};
@@ -1139,6 +1143,8 @@ QNetworkRequest buildS3SyncRequest(const TeamSyncRemoteConfig &cfg,
                                    const QByteArray &payloadHashHex,
                                    const QDateTime &utcNow,
                                    QString *error) {
+    if (error)
+        error->clear();
     if (cfg.backend != TeamSyncBackend::S3Compatible) {
         setError(error, QStringLiteral("请求构建后端与 S3 兼容存储不匹配"));
         return {};
