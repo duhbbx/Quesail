@@ -448,12 +448,14 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             rowVals.append(grid->model()->index(cur.row(), c).data(Qt::UserRole));
         }
         QString colTypeHint;
+        QStringList colComments;
         if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
             const auto &types = rm->result().columnTypes;
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
+            colComments = rm->columnComments();
         }
-        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint);
+        inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
     }
 }
 
@@ -819,8 +821,35 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
     emit resultEditActivityChanged();
 }
 
+void QueryPane::setMinimalIdentifierQuoting(bool minimal) {
+    minimalQuoting_ = minimal;
+    setProperty("quesailMinimalQuoting", minimal);
+    if (table)
+        table->setProperty("quesailMinimalQuoting", minimal);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv))
+            grid->setProperty("quesailMinimalQuoting", minimal);
+    }
+}
+
+void QueryPane::setShowColumnComments(bool show) {
+    showColumnComments_ = show;
+    if (model)
+        model->setShowColumnComments(show);
+    for (auto *tv : findChildren<QTableView *>()) {
+        if (auto *grid = dynamic_cast<quesail::ui::ObjectGrid *>(tv)) {
+            if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
+                rm->setShowColumnComments(show);
+        }
+    }
+}
+
 void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
+    if (grid)
+        grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto* source = static_cast<ResultModel*>(grid->model());
+    if (source)
+        source->setShowColumnComments(showColumnComments_);
     quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
         if (resultEditor_ && grid == table) {
             resultEditor_->appendCellActions(menu, index);
@@ -1082,6 +1111,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     operations->setObjectName("queryResultFilterOperator");
     operations->addItem("包含文本", int(Op::Contains));
     operations->addItem("文本等于", int(Op::Equals));
+    operations->addItem("文本不等于", int(Op::NotEquals));
     operations->addItem("以文本开头", int(Op::StartsWith));
     operations->addItem("为 NULL", int(Op::IsNull));
     operations->addItem("非 NULL", int(Op::IsNotNull));
@@ -1122,7 +1152,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         }
         const auto op = Op(operations->currentData().toInt());
         value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
-        apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
+        apply->setEnabled(!value->isEnabled() || op == Op::Equals || op == Op::NotEquals || !value->text().isEmpty());
     };
     connect(operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     connect(value, &QLineEdit::textChanged, &dialog, update);
@@ -1385,8 +1415,10 @@ void QueryPane::pinCurrentResult() {
     auto *pinnedGrid = new quesail::ui::ObjectGrid;
     pinnedGrid->setObjectName("pinnedResultTable");
     pinnedGrid->setProperty("quesailDialect", int(resultExportDriver));
+    pinnedGrid->setProperty("quesailMinimalQuoting", minimalQuoting_);
     auto *pinnedModel = new ResultModel(pinnedGrid);
     pinnedModel->setProperty("isPinnedSnapshot", true);
+    pinnedModel->setShowColumnComments(showColumnComments_);
     pinnedModel->setResult(std::move(snapshot));
     pinnedGrid->setModel(pinnedModel);
     quesail::ui::configureResultGrid(pinnedGrid, [this, pinnedGrid](QMenu &menu, const QModelIndex &) {
@@ -1587,6 +1619,7 @@ void QueryPane::finishScriptLoad() {
     editor->setReadOnly(false);
     editor->setPlaceholderText({});
     emit documentChanged();
+    emit scriptLoaded();
     updateScriptPolicy();
     updateWorkspaceActivity(activity_);
     emit statusRequested("已打开 SQL 文件，尚未执行");

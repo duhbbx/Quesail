@@ -1,15 +1,30 @@
 #include "quesail/team_sync.hpp"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMessageAuthenticationCode>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSet>
+#ifndef QT_NO_SSL
+#include <QSslConfiguration>
+#include <QSslSocket>
+#endif
+#include <QTimer>
+#include <QUrl>
+#include <QUrlQuery>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <tuple>
 
 namespace quesail {
@@ -46,6 +61,7 @@ bool isForbiddenSecretKey(const QString &key) {
         QStringLiteral("credentials"),
         QStringLiteral("keystorepassword"),
         QStringLiteral("proxypassword"),
+        QStringLiteral("connectionproxypassword"),
         QStringLiteral("sentinelpassword"),
     };
     return kForbidden.contains(normalizeKeyToken(key));
@@ -343,6 +359,265 @@ void sortBundleDeterministically(TeamWorkspaceBundle &bundle) {
     bundle.maskedColumnPatterns.sort(Qt::CaseSensitive);
 }
 
+constexpr qint64 kMaxRemoteBundleBytes = 8LL * 1024LL * 1024LL;
+
+void scrubQString(QString &value) noexcept {
+    try {
+        if (!value.isEmpty()) {
+            static_assert(sizeof(QChar) == sizeof(char16_t), "Unexpected QChar size");
+            volatile auto *vdata = reinterpret_cast<volatile char16_t *>(value.data());
+            const int len = value.size();
+            for (int i = 0; i < len; ++i)
+                vdata[i] = 0;
+        }
+    } catch (...) {
+    }
+    value.clear();
+}
+
+bool setError(QString *error, const QString &message) {
+    if (error)
+        *error = message;
+    return false;
+}
+
+bool isLoopbackHost(const QString &host) {
+    const QString lower = host.trimmed().toLower();
+    return lower == QLatin1String("localhost") ||
+           lower == QLatin1String("127.0.0.1") ||
+           lower == QLatin1String("::1") ||
+           lower == QLatin1String("[::1]");
+}
+
+bool hasForbiddenPathSegment(const QString &pathOrKey) {
+    if (pathOrKey.contains(QLatin1Char('\r')) ||
+        pathOrKey.contains(QLatin1Char('\n')) ||
+        pathOrKey.contains(QLatin1Char('\0')) ||
+        pathOrKey.contains(QLatin1Char('\\')))
+        return true;
+    const QStringList parts = pathOrKey.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        if (part == QLatin1String(".."))
+            return true;
+    }
+    return false;
+}
+
+bool parseAndValidateRemoteUrl(const QString &endpointUrl, QUrl &outUrl, QString *error) {
+    const QString trimmed = endpointUrl.trimmed();
+    if (trimmed.isEmpty())
+        return setError(error, QStringLiteral("请填写远程同步 Endpoint URL"));
+
+    const QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.scheme().isEmpty() || url.host().trimmed().isEmpty())
+        return setError(error, QStringLiteral("远程同步 Endpoint URL 格式无效"));
+
+    if (!url.userName().isEmpty() || !url.password().isEmpty())
+        return setError(error, QStringLiteral("请勿在 URL 中嵌入用户名或密码，请使用凭据输入框"));
+
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("https")) {
+        outUrl = url;
+        return true;
+    }
+    if (scheme == QLatin1String("http")) {
+        if (!isLoopbackHost(url.host()))
+            return setError(error, QStringLiteral("非本地回环地址必须使用 HTTPS 协议"));
+        outUrl = url;
+        return true;
+    }
+    return setError(error, QStringLiteral("远程同步仅支持 HTTPS 协议（本地回环地址允许 HTTP）"));
+}
+
+QByteArray awsUriEncode(const QString &text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const QByteArray utf8 = text.toUtf8();
+    QByteArray out;
+    out.reserve(utf8.size());
+    for (int i = 0; i < utf8.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(utf8.at(i));
+        const bool unreserved =
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        if (unreserved) {
+            out.append(static_cast<char>(c));
+        } else {
+            out.append('%');
+            out.append(kHex[(c >> 4) & 0x0F]);
+            out.append(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+QByteArray formatHostHeader(const QUrl &url) {
+    QString host = url.host().toLower();
+    if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+        host = QLatin1Char('[') + host + QLatin1Char(']');
+    const int port = url.port();
+    const QString scheme = url.scheme().toLower();
+    if (port > 0 &&
+        !((scheme == QLatin1String("https") && port == 443) ||
+          (scheme == QLatin1String("http") && port == 80))) {
+        return host.toUtf8() + ':' + QByteArray::number(port);
+    }
+    return host.toUtf8();
+}
+
+void applyTlsOption(QNetworkRequest &request, const QUrl &url, bool verifyTls) {
+#ifndef QT_NO_SSL
+    if (!verifyTls && url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0) {
+        QSslConfiguration ssl = request.sslConfiguration();
+        ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+        request.setSslConfiguration(ssl);
+    }
+#else
+    Q_UNUSED(request);
+    Q_UNUSED(url);
+    Q_UNUSED(verifyTls);
+#endif
+}
+
+TeamSyncRemoteResult executeRemoteHttp(const QNetworkRequest &request,
+                                       const QByteArray &method,
+                                       const QByteArray &body,
+                                       bool verifyTls,
+                                       const Cancellation &cancel,
+                                       int timeoutMs) {
+    TeamSyncRemoteResult result;
+    if (cancel && cancel->load()) {
+        result.error = QStringLiteral("远程同步操作已取消");
+        return result;
+    }
+    if (!QCoreApplication::instance()) {
+        result.error = QStringLiteral("缺少 Qt 事件循环上下文，无法执行远程网络同步");
+        return result;
+    }
+
+    QNetworkAccessManager manager;
+    std::unique_ptr<QNetworkReply> reply;
+    const bool isPut = (method == "PUT");
+    const bool isGet = (method == "GET");
+    if (isPut) {
+        reply.reset(manager.put(request, body));
+    } else if (isGet) {
+        reply.reset(manager.get(request));
+    } else {
+        result.error = QStringLiteral("不支持的 HTTP 方法：%1").arg(QString::fromLatin1(method));
+        return result;
+    }
+    if (!reply) {
+        result.error = QStringLiteral("创建远程同步网络请求失败");
+        return result;
+    }
+
+#ifndef QT_NO_SSL
+    if (!verifyTls) {
+        QObject::connect(reply.get(), &QNetworkReply::sslErrors, reply.get(),
+                         [replyPtr = reply.get()](const QList<QSslError> &) { replyPtr->ignoreSslErrors(); });
+    }
+#else
+    Q_UNUSED(verifyTls);
+#endif
+
+    QEventLoop loop;
+    QTimer timeoutTimer;
+    timeoutTimer.setSingleShot(true);
+    QTimer cancelTimer;
+    cancelTimer.setInterval(50);
+
+    bool timedOut = false;
+    bool cancelled = false;
+    bool sizeExceeded = false;
+    QByteArray responsePayload;
+
+    auto drainReply = [&]() {
+        if (!reply || sizeExceeded)
+            return;
+        const QVariant lenAttr = reply->header(QNetworkRequest::ContentLengthHeader);
+        if (lenAttr.isValid() && lenAttr.toLongLong() > kMaxRemoteBundleBytes) {
+            sizeExceeded = true;
+            reply->abort();
+            return;
+        }
+        while (reply->bytesAvailable() > 0) {
+            const qint64 remaining = kMaxRemoteBundleBytes - responsePayload.size();
+            if (remaining <= 0) {
+                sizeExceeded = true;
+                reply->abort();
+                break;
+            }
+            const QByteArray chunk = reply->read(qMin<qint64>(reply->bytesAvailable(), remaining + 1));
+            responsePayload.append(chunk);
+            if (responsePayload.size() > kMaxRemoteBundleBytes) {
+                sizeExceeded = true;
+                responsePayload.truncate(static_cast<int>(kMaxRemoteBundleBytes));
+                reply->abort();
+                break;
+            }
+        }
+    };
+
+    QObject::connect(reply.get(), &QNetworkReply::readyRead, &loop, drainReply);
+    QObject::connect(reply.get(), &QNetworkReply::finished, &loop, [&]() {
+        drainReply();
+        loop.quit();
+    });
+    QObject::connect(&timeoutTimer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        reply->abort();
+        loop.quit();
+    });
+    QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&]() {
+        if (cancel && cancel->load()) {
+            cancelled = true;
+            reply->abort();
+            loop.quit();
+        }
+    });
+
+    const int boundedTimeout = std::clamp(timeoutMs, 100, 300000);
+    if (!reply->isFinished()) {
+        timeoutTimer.start(boundedTimeout);
+        if (cancel)
+            cancelTimer.start();
+        loop.exec();
+    }
+    timeoutTimer.stop();
+    cancelTimer.stop();
+    drainReply();
+
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QNetworkReply::NetworkError netErr = reply->error();
+    const QString netErrString = reply->errorString();
+    reply.reset();
+
+    result.httpStatus = httpStatus;
+    if (cancelled || (cancel && cancel->load())) {
+        result.error = QStringLiteral("远程同步操作已取消");
+        return result;
+    }
+    if (timedOut) {
+        result.error = QStringLiteral("远程同步请求超时（%1 ms）").arg(boundedTimeout);
+        return result;
+    }
+    if (sizeExceeded) {
+        result.error = QStringLiteral("远程配置响应超过 8 MiB 上限");
+        return result;
+    }
+    if (httpStatus >= 200 && httpStatus <= 299 && netErr == QNetworkReply::NoError) {
+        result.ok = true;
+        result.payload = std::move(responsePayload);
+        return result;
+    }
+    if (httpStatus > 0) {
+        result.error = QStringLiteral("远程同步失败（HTTP %1）：%2").arg(httpStatus).arg(netErrString);
+    } else {
+        result.error = QStringLiteral("远程同步网络错误：%1").arg(netErrString);
+    }
+    return result;
+}
+
 } // namespace
 
 bool TeamConnectionSpec::operator==(const TeamConnectionSpec &other) const {
@@ -400,6 +675,8 @@ ConnectionProfile toLocalConnectionProfile(const TeamConnectionSpec &spec) {
     profile.readOnly = spec.readOnly;
     profile.credentialSource = CredentialSource::Prompt;
     profile.savePassword = false;
+    profile.proxy.savePassword = false;
+    profile.proxy.password.clear();
     profile.secretsLoaded = false;
     profile.password.clear();
 
@@ -764,6 +1041,343 @@ TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
 
     sortBundleDeterministically(merged);
     return merged;
+}
+
+TeamSyncCredentials::~TeamSyncCredentials() {
+    scrub();
+}
+
+void TeamSyncCredentials::scrub() noexcept {
+    scrubQString(passwordOrAccessKey);
+    scrubQString(secretAccessKey);
+    scrubQString(sessionToken);
+}
+
+bool validateTeamSyncRemoteConfig(const TeamSyncRemoteConfig &cfg, QString *error) {
+    if (error)
+        error->clear();
+    if (cfg.backend == TeamSyncBackend::LocalFile)
+        return setError(error, QStringLiteral("当前为本地文件同步模式，无需远程存储配置"));
+
+    QUrl url;
+    if (!parseAndValidateRemoteUrl(cfg.endpointUrl, url, error))
+        return false;
+
+    const QString objectKey = cfg.objectKey.trimmed();
+    if (hasForbiddenPathSegment(objectKey))
+        return setError(error, QStringLiteral("Object Key 包含非法路径片段或控制字符"));
+
+    if (cfg.backend == TeamSyncBackend::WebDav) {
+        if (url.path().trimmed().isEmpty() && objectKey.isEmpty())
+            return setError(error, QStringLiteral("WebDAV 需要指定目标文件路径或 Object Key"));
+        return true;
+    }
+
+    if (cfg.backend == TeamSyncBackend::S3Compatible) {
+        const QString bucket = cfg.bucket.trimmed();
+        if (bucket.isEmpty())
+            return setError(error, QStringLiteral("S3 兼容存储必须填写 Bucket 名称"));
+        if (bucket.contains(QLatin1Char('/')) || bucket.contains(QLatin1Char('\\')) ||
+            bucket.contains(QLatin1Char('?')) || bucket.contains(QLatin1Char('#')) ||
+            bucket.contains(QLatin1Char(' ')) || bucket == QLatin1String("..") ||
+            bucket == QLatin1String(".")) {
+            return setError(error, QStringLiteral("Bucket 名称包含非法字符"));
+        }
+        if (objectKey.isEmpty())
+            return setError(error, QStringLiteral("S3 兼容存储必须填写 Object Key"));
+        if (cfg.region.trimmed().isEmpty())
+            return setError(error, QStringLiteral("S3 兼容存储必须填写 Region"));
+        return true;
+    }
+
+    return setError(error, QStringLiteral("未知的团队同步后端类型"));
+}
+
+QNetworkRequest buildWebDavSyncRequest(const TeamSyncRemoteConfig &cfg,
+                                       const TeamSyncCredentials &creds,
+                                       QString *error) {
+    if (error)
+        error->clear();
+    if (cfg.backend != TeamSyncBackend::WebDav) {
+        setError(error, QStringLiteral("请求构建后端与 WebDAV 不匹配"));
+        return {};
+    }
+
+    QUrl url;
+    if (!parseAndValidateRemoteUrl(cfg.endpointUrl, url, error))
+        return {};
+
+    const QString objectKey = cfg.objectKey.trimmed();
+    if (hasForbiddenPathSegment(objectKey)) {
+        setError(error, QStringLiteral("Object Key 包含非法路径片段或控制字符"));
+        return {};
+    }
+
+    if (!objectKey.isEmpty()) {
+        QStringList segments = url.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        segments.append(objectKey.split(QLatin1Char('/'), Qt::SkipEmptyParts));
+        url.setPath(QLatin1Char('/') + segments.join(QLatin1Char('/')));
+    } else if (url.path().isEmpty()) {
+        url.setPath(QStringLiteral("/"));
+    }
+
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Quesail"));
+    request.setRawHeader("Accept", "application/json");
+
+    const QString user = cfg.username.trimmed();
+    if (!user.isEmpty() || !creds.passwordOrAccessKey.isEmpty()) {
+        const QByteArray raw = user.toUtf8() + ':' + creds.passwordOrAccessKey.toUtf8();
+        request.setRawHeader("Authorization", "Basic " + raw.toBase64());
+    }
+
+    applyTlsOption(request, url, cfg.verifyTls);
+    return request;
+}
+
+QNetworkRequest buildS3SyncRequest(const TeamSyncRemoteConfig &cfg,
+                                   const TeamSyncCredentials &creds,
+                                   const QByteArray &method,
+                                   const QByteArray &payloadHashHex,
+                                   const QDateTime &utcNow,
+                                   QString *error) {
+    if (error)
+        error->clear();
+    if (cfg.backend != TeamSyncBackend::S3Compatible) {
+        setError(error, QStringLiteral("请求构建后端与 S3 兼容存储不匹配"));
+        return {};
+    }
+
+    QUrl endpoint;
+    if (!parseAndValidateRemoteUrl(cfg.endpointUrl, endpoint, error))
+        return {};
+
+    const QByteArray upperMethod = method.trimmed().toUpper();
+    if (upperMethod.isEmpty()) {
+        setError(error, QStringLiteral("HTTP 方法不能为空"));
+        return {};
+    }
+
+    const QString accessKey = creds.passwordOrAccessKey.trimmed();
+    if (accessKey.isEmpty() || creds.secretAccessKey.isEmpty()) {
+        setError(error, QStringLiteral("S3 兼容存储需要填写 Access Key 和 Secret Key"));
+        return {};
+    }
+
+    const QString bucket = cfg.bucket.trimmed();
+    if (!bucket.isEmpty() &&
+        (bucket.contains(QLatin1Char('/')) || bucket.contains(QLatin1Char('\\')) ||
+         bucket.contains(QLatin1Char('?')) || bucket.contains(QLatin1Char('#')))) {
+        setError(error, QStringLiteral("Bucket 名称包含非法字符"));
+        return {};
+    }
+
+    const QString objectKey = cfg.objectKey.trimmed();
+    if (objectKey.isEmpty()) {
+        setError(error, QStringLiteral("S3 兼容存储必须填写 Object Key"));
+        return {};
+    }
+    if (hasForbiddenPathSegment(objectKey)) {
+        setError(error, QStringLiteral("Object Key 包含非法路径片段或控制字符"));
+        return {};
+    }
+
+    QString region = cfg.region.trimmed();
+    if (region.isEmpty())
+        region = QStringLiteral("us-east-1");
+
+    QStringList rawSegments = endpoint.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (!bucket.isEmpty())
+        rawSegments.append(bucket);
+    rawSegments.append(objectKey.split(QLatin1Char('/'), Qt::SkipEmptyParts));
+
+    QByteArray canonicalUri("/");
+    for (int i = 0; i < rawSegments.size(); ++i) {
+        if (i > 0)
+            canonicalUri.append('/');
+        canonicalUri.append(awsUriEncode(rawSegments.at(i)));
+    }
+
+    QByteArray canonicalQuery;
+    if (endpoint.hasQuery()) {
+        const QUrlQuery query(endpoint);
+        QList<QPair<QByteArray, QByteArray>> pairs;
+        const auto items = query.queryItems(QUrl::FullyDecoded);
+        pairs.reserve(items.size());
+        for (const auto &item : items)
+            pairs.append({awsUriEncode(item.first), awsUriEncode(item.second)});
+        std::sort(pairs.begin(), pairs.end(), [](const auto &a, const auto &b) {
+            if (a.first != b.first)
+                return a.first < b.first;
+            return a.second < b.second;
+        });
+        for (int i = 0; i < pairs.size(); ++i) {
+            if (i > 0)
+                canonicalQuery.append('&');
+            canonicalQuery.append(pairs.at(i).first);
+            canonicalQuery.append('=');
+            canonicalQuery.append(pairs.at(i).second);
+        }
+    }
+
+    QUrl targetUrl = endpoint;
+    targetUrl.setPath(QString::fromLatin1(canonicalUri), QUrl::StrictMode);
+
+    const QDateTime ts = utcNow.isValid() ? utcNow.toUTC() : QDateTime::currentDateTimeUtc();
+    const QByteArray amzDate = ts.toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'")).toLatin1();
+    const QByteArray dateStamp = ts.toString(QStringLiteral("yyyyMMdd")).toLatin1();
+
+    QByteArray payloadSha = payloadHashHex.trimmed().toLower();
+    if (payloadSha.isEmpty())
+        payloadSha = QByteArrayLiteral("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    const QByteArray hostHeader = formatHostHeader(endpoint);
+    QByteArray canonicalHeaders;
+    canonicalHeaders.append("host:" + hostHeader + '\n');
+    canonicalHeaders.append("x-amz-content-sha256:" + payloadSha + '\n');
+    canonicalHeaders.append("x-amz-date:" + amzDate + '\n');
+    QByteArray signedHeaders("host;x-amz-content-sha256;x-amz-date");
+
+    const QByteArray token = creds.sessionToken.trimmed().toUtf8();
+    if (!token.isEmpty()) {
+        canonicalHeaders.append("x-amz-security-token:" + token + '\n');
+        signedHeaders.append(";x-amz-security-token");
+    }
+
+    const QByteArray canonicalRequest =
+        upperMethod + '\n' +
+        canonicalUri + '\n' +
+        canonicalQuery + '\n' +
+        canonicalHeaders + '\n' +
+        signedHeaders + '\n' +
+        payloadSha;
+
+    const QByteArray regionUtf8 = region.toUtf8();
+    const QByteArray credentialScope = dateStamp + "/" + regionUtf8 + "/s3/aws4_request";
+    const QByteArray canonicalRequestHash =
+        QCryptographicHash::hash(canonicalRequest, QCryptographicHash::Sha256).toHex();
+
+    const QByteArray stringToSign =
+        "AWS4-HMAC-SHA256\n" +
+        amzDate + '\n' +
+        credentialScope + '\n' +
+        canonicalRequestHash;
+
+    const QByteArray kSecret = "AWS4" + creds.secretAccessKey.toUtf8();
+    const QByteArray kDate = QMessageAuthenticationCode::hash(dateStamp, kSecret, QCryptographicHash::Sha256);
+    const QByteArray kRegion = QMessageAuthenticationCode::hash(regionUtf8, kDate, QCryptographicHash::Sha256);
+    const QByteArray kService = QMessageAuthenticationCode::hash("s3", kRegion, QCryptographicHash::Sha256);
+    const QByteArray kSigning = QMessageAuthenticationCode::hash("aws4_request", kService, QCryptographicHash::Sha256);
+    const QByteArray signature = QMessageAuthenticationCode::hash(stringToSign, kSigning, QCryptographicHash::Sha256).toHex();
+
+    const QByteArray authHeader =
+        "AWS4-HMAC-SHA256 Credential=" + accessKey.toUtf8() + "/" + credentialScope +
+        ", SignedHeaders=" + signedHeaders +
+        ", Signature=" + signature;
+
+    QNetworkRequest request(targetUrl);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Quesail"));
+    if (upperMethod == "PUT" || upperMethod == "POST")
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    request.setRawHeader("Host", hostHeader);
+    request.setRawHeader("x-amz-content-sha256", payloadSha);
+    request.setRawHeader("x-amz-date", amzDate);
+    if (!token.isEmpty())
+        request.setRawHeader("x-amz-security-token", token);
+    request.setRawHeader("Authorization", authHeader);
+
+    applyTlsOption(request, targetUrl, cfg.verifyTls);
+    return request;
+}
+
+TeamSyncRemoteResult pushTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
+                                          const TeamSyncCredentials &creds,
+                                          const TeamWorkspaceBundle &bundle,
+                                          const Cancellation &cancel,
+                                          int timeoutMs) {
+    TeamSyncRemoteResult result;
+    if (cancel && cancel->load()) {
+        result.error = QStringLiteral("远程推送操作已取消");
+        return result;
+    }
+
+    QString err;
+    if (!validateTeamSyncRemoteConfig(cfg, &err)) {
+        result.error = err;
+        return result;
+    }
+
+    const QByteArray jsonBytes = exportTeamBundleJson(bundle);
+    if (jsonBytes.size() > kMaxRemoteBundleBytes) {
+        result.error = QStringLiteral("团队配置包超过 8 MiB 远程上传上限");
+        return result;
+    }
+
+    QString violation;
+    if (!verifyBundleContainsNoSecrets(jsonBytes, &violation)) {
+        result.error = violation;
+        return result;
+    }
+
+    QNetworkRequest request;
+    if (cfg.backend == TeamSyncBackend::WebDav) {
+        request = buildWebDavSyncRequest(cfg, creds, &err);
+    } else if (cfg.backend == TeamSyncBackend::S3Compatible) {
+        const QByteArray payloadHash =
+            QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256).toHex();
+        request = buildS3SyncRequest(cfg, creds, QByteArrayLiteral("PUT"),
+                                     payloadHash, QDateTime::currentDateTimeUtc(), &err);
+    } else {
+        err = QStringLiteral("不支持的远程同步后端");
+    }
+
+    if (!err.isEmpty()) {
+        result.error = err;
+        return result;
+    }
+
+    return executeRemoteHttp(request, QByteArrayLiteral("PUT"), jsonBytes,
+                             cfg.verifyTls, cancel, timeoutMs);
+}
+
+TeamSyncRemoteResult pullTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
+                                          const TeamSyncCredentials &creds,
+                                          const Cancellation &cancel,
+                                          int timeoutMs) {
+    TeamSyncRemoteResult result;
+    if (cancel && cancel->load()) {
+        result.error = QStringLiteral("远程拉取操作已取消");
+        return result;
+    }
+
+    QString err;
+    if (!validateTeamSyncRemoteConfig(cfg, &err)) {
+        result.error = err;
+        return result;
+    }
+
+    QNetworkRequest request;
+    if (cfg.backend == TeamSyncBackend::WebDav) {
+        request = buildWebDavSyncRequest(cfg, creds, &err);
+    } else if (cfg.backend == TeamSyncBackend::S3Compatible) {
+        static const QByteArray kEmptySha256 =
+            QByteArrayLiteral("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        request = buildS3SyncRequest(cfg, creds, QByteArrayLiteral("GET"),
+                                     kEmptySha256, QDateTime::currentDateTimeUtc(), &err);
+    } else {
+        err = QStringLiteral("不支持的远程同步后端");
+    }
+
+    if (!err.isEmpty()) {
+        result.error = err;
+        return result;
+    }
+
+    return executeRemoteHttp(request, QByteArrayLiteral("GET"), QByteArray(),
+                             cfg.verifyTls, cancel, timeoutMs);
 }
 
 } // namespace quesail

@@ -36,6 +36,7 @@ struct TableDefinition {
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
     QString cloudberryDistribution;
+    QString damengVarcharUnit = QStringLiteral("auto");
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };
@@ -82,5 +83,10 @@ QStringList tableChangeSql(const ConnectionProfile&,const TableDefinition& befor
 // Uses a separate connection so DDL cannot commit/roll back a query tab's transaction.
 TableDesignResult applyTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&,const Cancellation&);
 QString tableQualifiedName(const ConnectionProfile&,const CatalogNode&);
+QString normalizeDamengCharacterType(const QString &rawType, const QString &charUsed,
+                                     int charLength, int byteLength,
+                                     const QString &preferredUnit = QStringLiteral("auto"));
+QString applyDamengVarcharUnitPreference(const QString &columnType, const QString &preferredUnit);
+bool isValidOracleRowId(const QString &rowId);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

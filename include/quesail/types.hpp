@@ -1,5 +1,7 @@
 #pragma once
 #include <QMap>
+#include "cancellation.hpp"
+#include "cloud_auth.hpp"
 #include "estimated_plan.hpp"
 #include "database_types.hpp"
 #include "connection_options.hpp"
@@ -61,12 +63,15 @@ struct ConnectionProfile {
     SshConnectionOptions ssh;
     QVector<SshConnectionOptions> sshJumps; // Resolved runtime credentials in jump order.
     HttpConnectionOptions http;
+    ConnectionProxyOptions proxy;
     OracleConnectionOptions oracle;
     RedisConnectionOptions redis;
     ObjectStorageConnectionOptions objectStorage;
     CommConnectionOptions comm;
     KubernetesConnectionOptions kubernetes;
     LdapConnectionOptions ldap;
+    CloudAuthSpec cloudAuth;
+    SecretReference secretReference;
     int interSystemsAtelierPort = 0;
     bool interSystemsAtelierTls = true;
     QString jdbcDriverJar, jdbcDriverClass, jdbcConnectionUrl, cacheJava, bigQueryLocation, bigQueryMaxBilled;
@@ -90,7 +95,7 @@ struct ConnectionProfile {
     bool readOnly = false;
     bool tls = true;
     bool operator==(const ConnectionProfile& p)const {
-        return std::tie(environment,advanced,ssl,ssh,http,oracle,redis,objectStorage,comm,kubernetes,ldap,interSystemsAtelierPort,interSystemsAtelierTls,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,sparkJdbcSchema,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls,firebirdSnapshotReads)==std::tie(p.environment,p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.redis,p.objectStorage,p.comm,p.kubernetes,p.ldap,p.interSystemsAtelierPort,p.interSystemsAtelierTls,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.sparkJdbcSchema,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls,p.firebirdSnapshotReads);
+        return std::tie(environment,advanced,ssl,ssh,http,proxy,oracle,redis,objectStorage,comm,kubernetes,ldap,cloudAuth,secretReference,interSystemsAtelierPort,interSystemsAtelierTls,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,sparkJdbcSchema,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls,firebirdSnapshotReads)==std::tie(p.environment,p.advanced,p.ssl,p.ssh,p.http,p.proxy,p.oracle,p.redis,p.objectStorage,p.comm,p.kubernetes,p.ldap,p.cloudAuth,p.secretReference,p.interSystemsAtelierPort,p.interSystemsAtelierTls,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.sparkJdbcSchema,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls,p.firebirdSnapshotReads);
     }
     bool operator!=(const ConnectionProfile& p)const{return !(*this==p);}
 };
@@ -224,8 +229,6 @@ struct QueryOutcome {
     int attemptedStatements=0; // Original statements actually handed to a driver.
     bool scriptCommitted = false, scriptRolledBack = false;
 };
-using Cancellation = std::shared_ptr<std::atomic_bool>;
-inline Cancellation cancellation() { return std::make_shared<std::atomic_bool>(false); }
 }
 Q_DECLARE_METATYPE(quesail::QueryResult)
 Q_DECLARE_METATYPE(quesail::QueryOutcome)

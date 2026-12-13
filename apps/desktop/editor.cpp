@@ -3,6 +3,7 @@
 #include "editor_completion_popup.hpp"
 #include "components.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql_editor_helpers.hpp"
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "quesail/operation_timing.hpp"
@@ -12,6 +13,7 @@
 #include <QHelpEvent>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
@@ -562,8 +564,9 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
+  viewport()->setMouseTracking(true);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this,
-          &SqlEditor::updateEditorSelections);
+          &SqlEditor::scheduleEditorSelections);
   diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
@@ -1021,6 +1024,25 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  const int navPosition = event->reason() == QContextMenuEvent::Mouse
+      ? cursorForPosition(event->pos()).position()
+      : textCursor().position();
+  QString navSchema, navObject;
+  if (!largeDocument_ && resolveNavigationTarget(navPosition, navSchema, navObject)) {
+    menu.addSeparator();
+    auto *browseData = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Tables, "浏览表数据", this,
+        [this, navSchema, navObject] {
+          emit objectNavigationRequested(navSchema, navObject, false);
+        });
+    browseData->setObjectName("editorBrowseTableData");
+    auto *inspectStructure = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::EditTable, "查看表结构", this,
+        [this, navSchema, navObject] {
+          emit objectNavigationRequested(navSchema, navObject, true);
+        });
+    inspectStructure->setObjectName("editorInspectTableStructure");
+  }
   if (!isReadOnly() && !largeDocument_) {
     menu.addSeparator();
     auto *complete = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Outline, "补全 SQL",
@@ -1132,6 +1154,7 @@ void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
   highlighter_->setCommandMode(quesail::isCommandDatabase(kind) ? kind : quesail::DatabaseKind::Unknown);
   if (contextChanged) compilerMetadata_.reset();
   diagnosticDatabase_ = database;
+  diagnosticSchema_ = schema;
   serverVersions_ = versions;
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
   completionController_->setContext(kind, database, schema, calciteExtensions, versions);
@@ -1169,7 +1192,8 @@ void SqlEditor::scheduleEditorSelections() {
   if (selectionUpdatePending_)
     return;
   selectionUpdatePending_ = true;
-  QTimer::singleShot(0, this, [this] {
+  const int delayMs = (largeDocument_ || document()->characterCount() > 65536) ? 40 : 0;
+  QTimer::singleShot(delayMs, this, [this] {
     selectionUpdatePending_ = false;
     updateEditorSelections();
   });
@@ -1211,7 +1235,79 @@ void SqlEditor::updateEditorSelections() {
     selections << mark;
   }
   if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor("#fff0a8"));selections<<execution;}}
+  QString insertHint;
+  if (!largeDocument_ && document()->characterCount() <= 65536) {
+    const auto match = quesail::findInsertColumnValuePair(
+        textSnapshot(), textCursor().position(), displayDialect(highlightDialect_));
+    if (match.valid) {
+      const QColor pairBg("#e8f3ff");
+      const int docLen = document()->characterCount();
+      auto addPairHighlight = [&](int start, int length) {
+        if (length <= 0 || start < 0 || start + length >= docLen)
+          return;
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = QTextCursor(document());
+        sel.cursor.setPosition(start);
+        sel.cursor.setPosition(start + length, QTextCursor::KeepAnchor);
+        sel.format.setBackground(pairBg);
+        selections << sel;
+      };
+      addPairHighlight(match.colStart, match.colLength);
+      addPairHighlight(match.valStart, match.valLength);
+      insertHint = QString("INSERT 第 %1/%2 列：%3")
+          .arg(match.columnIndex + 1).arg(match.columnCount).arg(match.columnName);
+    }
+  }
   setExtraSelections(selections);
+  if (lastInsertPairHint_ != insertHint) {
+    lastInsertPairHint_ = insertHint;
+    emit insertPairHintChanged(insertHint);
+  }
+}
+
+std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(int position) const {
+  if (largeDocument_ || !compilerMetadata_ || document()->characterCount() > 65536)
+    return std::nullopt;
+  const auto ident = quesail::findObjectIdentifierAtCursor(
+      textSnapshot(), position, displayDialect(highlightDialect_));
+  if (!ident.valid || ident.object.isEmpty())
+    return std::nullopt;
+  std::optional<quesail::MetadataObject> fallback;
+  for (const auto &obj : compilerMetadata_->objects) {
+    if (obj.kind != QLatin1String("table") && obj.kind != QLatin1String("view") &&
+        obj.kind != QLatin1String("materializedView"))
+      continue;
+    if (obj.name.compare(ident.object, Qt::CaseInsensitive) != 0)
+      continue;
+    if (!ident.schema.isEmpty()) {
+      if (obj.schema.compare(ident.schema, Qt::CaseInsensitive) == 0)
+        return obj;
+      continue;
+    }
+    if (!diagnosticSchema_.isEmpty() &&
+        obj.schema.compare(diagnosticSchema_, Qt::CaseInsensitive) == 0)
+      return obj;
+    if (!fallback)
+      fallback = obj;
+  }
+  return fallback;
+}
+
+bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const {
+  if (const auto obj = metadataObjectAt(position)) {
+    schemaOut = obj->schema.isEmpty() ? diagnosticSchema_ : obj->schema;
+    objectOut = obj->name;
+    return !objectOut.isEmpty();
+  }
+  if (largeDocument_ || document()->characterCount() > 65536)
+    return false;
+  const auto ident = quesail::findObjectIdentifierAtCursor(
+      textSnapshot(), position, displayDialect(highlightDialect_));
+  if (!ident.valid || ident.schema.isEmpty() || ident.object.isEmpty())
+    return false;
+  schemaOut = ident.schema;
+  objectOut = ident.object;
+  return true;
 }
 QString SqlEditor::diagnosticAtPosition(int position) const {
   QStringList messages;
@@ -1230,7 +1326,36 @@ QString SqlEditor::diagnosticAtPosition(int position) const {
   return messages.join("\n\n");
 }
 bool SqlEditor::viewportEvent(QEvent *event) {
-  if (event->type() == QEvent::ToolTip && !diagnostics_.isEmpty()) {
+  if (event->type() == QEvent::MouseMove) {
+    const auto *mouse = static_cast<QMouseEvent *>(event);
+    bool wantHand = false;
+    if (mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
+      auto cursor = cursorForPosition(mouse->pos());
+      QString s, o;
+      wantHand = resolveNavigationTarget(cursor.position(), s, o);
+    }
+    if (handCursorActive_ != wantHand) {
+      handCursorActive_ = wantHand;
+      viewport()->setCursor(wantHand ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    }
+  }
+  if (event->type() == QEvent::MouseButtonPress) {
+    const auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::LeftButton &&
+        mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
+      const auto cursor = cursorForPosition(mouse->pos());
+      QString navSchema, navObject;
+      if (resolveNavigationTarget(cursor.position(), navSchema, navObject)) {
+        diagnosticCard_->hide();
+        QToolTip::hideText();
+        emit objectNavigationRequested(navSchema, navObject,
+                                       mouse->modifiers().testFlag(Qt::ShiftModifier));
+        event->accept();
+        return true;
+      }
+    }
+  }
+  if (event->type() == QEvent::ToolTip && (!diagnostics_.isEmpty() || hoverDdlPreviewEnabled_)) {
     const auto *help = static_cast<QHelpEvent *>(event);
     auto cursor = cursorForPosition(help->pos());
     const auto rect = cursorRect(cursor);
@@ -1241,11 +1366,10 @@ bool SqlEditor::viewportEvent(QEvent *event) {
     QTextCursor end(block);
     end.movePosition(QTextCursor::EndOfBlock);
     const auto endRect = cursorRect(end);
-    const auto text = help->pos().y() >= rect.top() &&
+    const bool inLineBounds = help->pos().y() >= rect.top() &&
                               help->pos().y() <= rect.bottom() &&
-                              help->pos().x() <= endRect.right() + 2
-                          ? diagnosticAtPosition(pos)
-                          : QString{};
+                              help->pos().x() <= endRect.right() + 2;
+    const auto text = inLineBounds ? diagnosticAtPosition(pos) : QString{};
     QToolTip::hideText();
     if (!text.isEmpty() && !completionList_->isVisible()) {
       QStringList messages;bool error=false,metadata=false,safety=false,warning=false;
@@ -1260,14 +1384,43 @@ bool SqlEditor::viewportEvent(QEvent *event) {
                       : warning ? " · 依据当前脚本" : " · 此语法可能尚未覆盖");
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()));
+    } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
+      if (const auto obj = metadataObjectAt(pos)) {
+        QStringList lines;
+        const int previewLimit = qMin<int>(obj->columns.size(), 10);
+        for (int i = 0; i < previewLimit; ++i) {
+          const auto &col = obj->columns[i];
+          lines << (col.type.isEmpty() ? col.name : col.name + QStringLiteral("  ") + col.type);
+        }
+        if (obj->columns.size() > previewLimit)
+          lines << QString("… 另有 %1 个字段").arg(obj->columns.size() - previewLimit);
+        if (!obj->comments.trimmed().isEmpty())
+          lines << obj->comments.trimmed().left(120);
+        if (lines.isEmpty() && !obj->definition.trimmed().isEmpty())
+          lines << obj->definition.trimmed().left(240);
+        const QString heading = (obj->schema.isEmpty() ? obj->name : obj->schema + QLatin1Char('.') + obj->name) +
+            QString(" (%1)").arg(obj->kind == QLatin1String("view") ? QStringLiteral("视图")
+                : obj->kind == QLatin1String("materializedView") ? QStringLiteral("物化视图")
+                : QStringLiteral("表"));
+        diagnosticCard_->present(heading, lines.isEmpty() ? QStringLiteral("暂无缓存字段详情") : lines.join('\n'),
+                                 QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"), false,
+                                 QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
+      } else {
+        diagnosticCard_->hide();
+      }
     } else diagnosticCard_->hide();
     event->accept();
     return true;
   }
   if (event->type()==QEvent::Leave || event->type()==QEvent::Wheel || event->type()==QEvent::MouseButtonPress) {
     QToolTip::hideText();
-    if (event->type() == QEvent::Leave) diagnosticCard_->leaveEditor();
-    else {
+    if (event->type() == QEvent::Leave) {
+      diagnosticCard_->leaveEditor();
+      if (handCursorActive_) {
+        handCursorActive_ = false;
+        viewport()->setCursor(Qt::IBeamCursor);
+      }
+    } else {
       diagnosticCard_->hide();
       dismissCompletion();
     }

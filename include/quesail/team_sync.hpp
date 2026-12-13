@@ -1,9 +1,12 @@
 #pragma once
 
+#include "cancellation.hpp"
 #include "types.hpp"
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QMetaType>
+#include <QNetworkRequest>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -80,6 +83,62 @@ TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
                                      const TeamWorkspaceBundle &remote,
                                      TeamMergeStrategy strategy);
 
+enum class TeamSyncBackend { LocalFile, WebDav, S3Compatible };
+
+struct TeamSyncRemoteConfig {
+    TeamSyncBackend backend = TeamSyncBackend::WebDav;
+    QString endpointUrl;
+    QString bucket;
+    QString objectKey;
+    QString region = QStringLiteral("us-east-1");
+    QString username;
+    bool verifyTls = true;
+};
+
+struct TeamSyncCredentials {
+    QString passwordOrAccessKey;
+    QString secretAccessKey;
+    QString sessionToken;
+    TeamSyncCredentials() = default;
+    TeamSyncCredentials(const TeamSyncCredentials &) = default;
+    TeamSyncCredentials &operator=(const TeamSyncCredentials &) = default;
+    TeamSyncCredentials(TeamSyncCredentials &&) noexcept = default;
+    TeamSyncCredentials &operator=(TeamSyncCredentials &&) noexcept = default;
+    ~TeamSyncCredentials();
+    void scrub() noexcept;
+};
+
+struct TeamSyncRemoteResult {
+    bool ok = false;
+    int httpStatus = 0;
+    QByteArray payload;
+    QString error;
+};
+
+bool validateTeamSyncRemoteConfig(const TeamSyncRemoteConfig &cfg, QString *error = nullptr);
+
+QNetworkRequest buildWebDavSyncRequest(const TeamSyncRemoteConfig &cfg,
+                                       const TeamSyncCredentials &creds,
+                                       QString *error = nullptr);
+
+QNetworkRequest buildS3SyncRequest(const TeamSyncRemoteConfig &cfg,
+                                   const TeamSyncCredentials &creds,
+                                   const QByteArray &method,
+                                   const QByteArray &payloadHashHex,
+                                   const QDateTime &utcNow,
+                                   QString *error = nullptr);
+
+TeamSyncRemoteResult pushTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
+                                          const TeamSyncCredentials &creds,
+                                          const TeamWorkspaceBundle &bundle,
+                                          const Cancellation &cancel = cancellation(),
+                                          int timeoutMs = 15000);
+
+TeamSyncRemoteResult pullTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
+                                          const TeamSyncCredentials &creds,
+                                          const Cancellation &cancel = cancellation(),
+                                          int timeoutMs = 15000);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::TeamConnectionSpec)
@@ -88,3 +147,6 @@ Q_DECLARE_METATYPE(quesail::TeamWorkspaceBundle)
 Q_DECLARE_METATYPE(quesail::TeamMergeStrategy)
 Q_DECLARE_METATYPE(quesail::TeamDiffKind)
 Q_DECLARE_METATYPE(quesail::TeamDiffItem)
+Q_DECLARE_METATYPE(quesail::TeamSyncBackend)
+Q_DECLARE_METATYPE(quesail::TeamSyncRemoteConfig)
+Q_DECLARE_METATYPE(quesail::TeamSyncRemoteResult)

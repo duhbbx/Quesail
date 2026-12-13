@@ -9,9 +9,11 @@ class QLabel;
 class QPlainTextEdit;
 class QTabWidget;
 class QTableView;
+class QWidget;
 
 namespace quesail::ui {
 class Button;
+class CheckBox;
 class PushButton;
 class Select;
 class TextInput;
@@ -41,6 +43,17 @@ private:
     void saveExportJsonFile();
 
     void openRemoteBundleFile();
+    void pushRemoteBundle();
+    void pullRemoteBundle();
+    void cancelRemoteOperation();
+    void updateBackendUi();
+    void setRemoteBusy(bool busy, const QString &statusText = {});
+    void scrubRemoteSecrets() noexcept;
+
+    quesail::TeamSyncBackend currentBackend() const;
+    quesail::TeamSyncRemoteConfig buildRemoteConfig() const;
+    quesail::TeamSyncCredentials buildRemoteCredentials() const;
+
     void recomputeDiffAndMerge();
     void applyMergeAndAccept();
 
@@ -52,11 +65,35 @@ private:
     QVector<quesail::TeamSnippetSpec> localSnippets_;
 
     bool hasRemoteBundle_ = false;
+    bool remoteInFlight_ = false;
+    quesail::Cancellation remoteCancel_;
     quesail::TeamWorkspaceBundle remoteBundle_;
     quesail::TeamWorkspaceBundle mergedBundle_;
     QVector<quesail::TeamDiffItem> diffs_;
 
     QTabWidget *tabs_ = nullptr;
+
+    // Remote backend configuration (session-only credentials)
+    quesail::ui::Select *backendSelect_ = nullptr;
+    QLabel *remoteStatusLabel_ = nullptr;
+    quesail::ui::Button *cancelRemoteBtn_ = nullptr;
+    QWidget *remoteFieldsWidget_ = nullptr;
+    quesail::ui::TextInput *endpointInput_ = nullptr;
+    QLabel *bucketLabel_ = nullptr;
+    quesail::ui::TextInput *bucketInput_ = nullptr;
+    QLabel *objectKeyLabel_ = nullptr;
+    quesail::ui::TextInput *objectKeyInput_ = nullptr;
+    QLabel *regionLabel_ = nullptr;
+    quesail::ui::TextInput *regionInput_ = nullptr;
+    QLabel *usernameLabel_ = nullptr;
+    quesail::ui::TextInput *usernameInput_ = nullptr;
+    QLabel *secretPrimaryLabel_ = nullptr;
+    quesail::ui::TextInput *secretPrimaryInput_ = nullptr;
+    QLabel *secretSecondaryLabel_ = nullptr;
+    quesail::ui::TextInput *secretSecondaryInput_ = nullptr;
+    QLabel *sessionTokenLabel_ = nullptr;
+    quesail::ui::TextInput *sessionTokenInput_ = nullptr;
+    quesail::ui::CheckBox *verifyTlsCheck_ = nullptr;
 
     // Export tab
     quesail::ui::TextInput *workspaceNameInput_ = nullptr;
@@ -72,9 +109,11 @@ private:
     QPlainTextEdit *exportJsonPreview_ = nullptr;
     quesail::ui::Button *copyJsonBtn_ = nullptr;
     quesail::ui::PushButton *saveJsonBtn_ = nullptr;
+    quesail::ui::PushButton *pushRemoteBtn_ = nullptr;
 
     // Import & merge tab
     quesail::ui::Button *openRemoteBtn_ = nullptr;
+    quesail::ui::PushButton *pullRemoteBtn_ = nullptr;
     QLabel *remoteFileLabel_ = nullptr;
     quesail::ui::Select *strategySelect_ = nullptr;
     QLabel *diffSummaryBadge_ = nullptr;

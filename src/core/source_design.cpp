@@ -499,6 +499,176 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
     return statements;
 }
 }
+bool supportsOracleCompileErrors(DatabaseKind kind) {
+    return usesOracleSql(kind) || kind == DatabaseKind::Dameng;
+}
+SourceObjectKind sourceObjectKind(const QString &kind) {
+    if (kind == QLatin1String("view"))
+        return SourceObjectKind::View;
+    if (kind == QLatin1String("materializedView"))
+        return SourceObjectKind::MaterializedView;
+    if (kind == QLatin1String("procedure"))
+        return SourceObjectKind::Procedure;
+    if (kind == QLatin1String("function"))
+        return SourceObjectKind::Function;
+    if (kind == QLatin1String("trigger"))
+        return SourceObjectKind::Trigger;
+    if (kind == QLatin1String("package") || kind == QLatin1String("packageSpec"))
+        return SourceObjectKind::Package;
+    if (kind == QLatin1String("packageBody"))
+        return SourceObjectKind::PackageBody;
+    if (kind == QLatin1String("sequence"))
+        return SourceObjectKind::Sequence;
+    return SourceObjectKind::Unknown;
+}
+QString oracleErrorObjectType(SourceObjectKind kind) {
+    switch (kind) {
+    case SourceObjectKind::Procedure:
+        return QStringLiteral("PROCEDURE");
+    case SourceObjectKind::Function:
+        return QStringLiteral("FUNCTION");
+    case SourceObjectKind::Trigger:
+        return QStringLiteral("TRIGGER");
+    case SourceObjectKind::Package:
+        return QStringLiteral("PACKAGE");
+    case SourceObjectKind::PackageBody:
+        return QStringLiteral("PACKAGE BODY");
+    case SourceObjectKind::View:
+        return QStringLiteral("VIEW");
+    case SourceObjectKind::MaterializedView:
+        return QStringLiteral("MATERIALIZED VIEW");
+    case SourceObjectKind::Sequence:
+    case SourceObjectKind::Unknown:
+        return {};
+    }
+    return {};
+}
+QList<SourceCompileError> readOracleCompileErrors(Database &db, DatabaseKind kind,
+                                                  const QString &schema, const QString &name,
+                                                  const QString &objectType) {
+    const QString trimmedName = name.trimmed();
+    const QString normalizedType = objectType.trimmed().toUpper();
+    if (!supportsOracleCompileErrors(kind) || trimmedName.isEmpty() || normalizedType.isEmpty())
+        return {};
+
+    const auto sqlLit = [](QString value) {
+        value.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + value + QLatin1Char('\'');
+    };
+
+    const QString trimmedSchema = schema.trimmed();
+    const QString allErrorsSql = !trimmedSchema.isEmpty()
+        ? QStringLiteral(
+              "SELECT * FROM ("
+              "SELECT name, type, line, position, attribute, text "
+              "FROM all_errors "
+              "WHERE owner = %1 AND name = %2 AND type = %3 "
+              "ORDER BY sequence, line, position"
+              ") WHERE ROWNUM <= 100")
+              .arg(sqlLit(trimmedSchema), sqlLit(trimmedName), sqlLit(normalizedType))
+        : QString{};
+
+    const QString userErrorsSql = QStringLiteral(
+        "SELECT * FROM ("
+        "SELECT name, type, line, position, attribute, text "
+        "FROM user_errors "
+        "WHERE name = %1 AND type = %2 "
+        "ORDER BY sequence, line, position"
+        ") WHERE ROWNUM <= 100")
+        .arg(sqlLit(trimmedName), sqlLit(normalizedType));
+
+    const auto cancel = cancellation();
+    constexpr QueryLimits limits{100, 1024 * 1024, 65536};
+
+    const auto tryQuery = [&](const QString &sql, bool &ok) -> QueryResult {
+        ok = false;
+        if (sql.isEmpty())
+            return {};
+        try {
+            const auto res = db.execute(sql, limits, cancel);
+            if (!res.cancelled && res.error.isEmpty()) {
+                ok = true;
+                return res;
+            }
+        } catch (...) {
+        }
+        return {};
+    };
+
+    bool ok = false;
+    QueryResult res;
+    if (!allErrorsSql.isEmpty())
+        res = tryQuery(allErrorsSql, ok);
+    if (!ok)
+        res = tryQuery(userErrorsSql, ok);
+    if (!ok || res.rows.isEmpty())
+        return {};
+
+    const auto columnIdx = [&](const char *colName, int fallbackPos) -> int {
+        if (res.columns.isEmpty())
+            return fallbackPos;
+        for (int i = 0; i < res.columns.size(); ++i) {
+            if (res.columns.at(i).compare(QLatin1String(colName), Qt::CaseInsensitive) == 0)
+                return i;
+        }
+        return -1;
+    };
+
+    const int nameCol = columnIdx("name", 0);
+    const int typeCol = columnIdx("type", 1);
+    const int lineCol = columnIdx("line", 2);
+    const int posCol = columnIdx("position", 3);
+    const int attrCol = columnIdx("attribute", 4);
+    const int textCol = columnIdx("text", 5);
+
+    QList<SourceCompileError> errors;
+    errors.reserve(res.rows.size());
+    for (const auto &row : res.rows) {
+        SourceCompileError err;
+        err.objectName = nameCol >= 0 ? row.value(nameCol).toString() : trimmedName;
+        if (err.objectName.isEmpty())
+            err.objectName = trimmedName;
+        err.objectType = typeCol >= 0 ? row.value(typeCol).toString() : normalizedType;
+        if (err.objectType.isEmpty())
+            err.objectType = normalizedType;
+        err.line = lineCol >= 0 ? row.value(lineCol).toInt() : 0;
+        err.position = posCol >= 0 ? row.value(posCol).toInt() : 0;
+        err.attribute = attrCol >= 0 ? row.value(attrCol).toString().trimmed() : QString{};
+        err.text = textCol >= 0 ? row.value(textCol).toString().trimmed() : QString{};
+        if (!err.text.isEmpty() || err.line > 0 || err.position > 0)
+            errors.append(std::move(err));
+    }
+    return errors;
+}
+QString formatCompileErrors(const QList<SourceCompileError> &errors) {
+    if (errors.isEmpty())
+        return {};
+    QStringList lines;
+    lines.reserve(errors.size());
+    for (const auto &err : errors) {
+        const QString text = err.text.trimmed();
+        const QString attr = err.attribute.trimmed().toUpper();
+        const bool showAttr = !attr.isEmpty() && attr != QLatin1String("ERROR");
+        if (err.line > 0 || err.position > 0) {
+            if (showAttr) {
+                lines << QStringLiteral("%1:%2 [%3] %4")
+                             .arg(err.line)
+                             .arg(err.position)
+                             .arg(attr, text);
+            } else {
+                lines << QStringLiteral("%1:%2 %3")
+                             .arg(err.line)
+                             .arg(err.position)
+                             .arg(text);
+            }
+        } else if (showAttr) {
+            lines << QStringLiteral("[%1] %2").arg(attr, text);
+        } else if (!text.isEmpty()) {
+            lines << text;
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
+}
 bool supportsSourceDesign(K kind,const QString& object){
     if (kind==K::Materialize) return materializeSourceKind(object);
     if (kind==K::RisingWave) return isSourceRelation(object) || object=="function" || object=="streamSource" || object=="streamSink";
@@ -2196,8 +2366,34 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(transaction){commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}out.applied=true;out.deleted=remove;out.definition.node=actualNode;out.definition.exists=!remove;
         if(!remove && p.driver==K::Impala && actualNode.kind=="function")
             actualNode=impalaFunctionIdentity(actualNode,statement);
-        if(!remove){try{out.definition=readSourceDefinition(*db,original,actualNode,cancel);if(usesOracleSql(p.driver))out.warning=oracleCompilationNotice(*db,original,node,cancel);}catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.sql=statement;}}
+        if(!remove){
+            try{out.definition=readSourceDefinition(*db,original,actualNode,cancel);}
+            catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.sql=statement;}
+            if(supportsOracleCompileErrors(original.driver) && db && db->healthy()){
+                const QString schemaScope=node.schema.isEmpty()?actualNode.schema:node.schema;
+                out.compileErrors=readOracleCompileErrors(
+                    *db,original.driver,schemaScope,node.object,
+                    oracleErrorObjectType(sourceObjectKind(node.kind)));
+                if(!out.compileErrors.isEmpty()){
+                    out.warning=formatCompileErrors(out.compileErrors);
+                }else if(original.driver==K::Dameng && out.refreshError.isEmpty()){
+                    try{out.warning=oracleCompilationNotice(*db,original,node,cancel);}catch(const std::exception&){}
+                }
+            }else if(out.refreshError.isEmpty() && usesOracleSql(p.driver)){
+                try{out.warning=oracleCompilationNotice(*db,original,node,cancel);}catch(const std::exception&){}
+            }
+        }
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();if(transaction && db){try{if (hasGaussDatabaseNode(original.driver)) gaussTransaction(*db,TransactionAction::Rollback,cancellation());else {auto rollback=db->transaction(TransactionAction::Rollback,cancellation());if(rollback.cancelled || !rollback.error.isEmpty())fail("回滚失败");}out.rolledBack=!commitAttempted;out.partial=commitAttempted;}catch(...){db.reset();out.rolledBack=!commitAttempted;out.partial=commitAttempted;}}
+        if(ddlAttempted && !remove && !out.cancelled && supportsOracleCompileErrors(original.driver) && db && db->healthy()){
+            out.compileErrors=readOracleCompileErrors(
+                *db,original.driver,node.schema,node.object,
+                oracleErrorObjectType(sourceObjectKind(node.kind)));
+            if(!out.compileErrors.isEmpty()){
+                const QString formatted=formatCompileErrors(out.compileErrors);
+                if(!out.error.contains(formatted))
+                    out.warning=out.warning.isEmpty()?formatted:(out.warning+"\n"+formatted);
+            }
+        }
         if(dropped && !transaction && !out.rolledBack && before.exists && !remove && mysql(p.driver)){try{if(!db || !db->healthy())db=connectDatabase(connection);checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancellation());if(created)checked(*db,sourceDropSql(p,node),cancellation());if(node.kind=="trigger")restoreMysqlTriggerContext(*db,before,cancellation());checked(*db,node.kind=="trigger"?mysqlTriggerRecreateSql(before.sql,p,before.creationContext):before.sql,cancellation());for(auto grant:grants)checked(*db,grant,cancellation());out.restored=true;}catch(const std::exception& restore){out.warning="恢复原对象失败："+QString::fromUtf8(restore.what());out.partial=true;}}
         else if (dropped && replaceExternalFunction) {
             try {
@@ -2227,7 +2423,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext || fresh.sqlMode!=before.sqlMode){out.partial=true;out.definition=fresh;out.warning="服务器定义已变化，请重新读取并核对草稿。";}
             }catch(...){out.partial=true;out.warning="未能重新确认服务器视图定义，原定义草稿已保留，请重新读取核对。";}
         }
-        if(ddlAttempted && !transaction && usesOracleSql(p.driver) && !remove && db)try{if(!db->healthy())db=connectDatabase(connection);const auto fresh=readSourceDefinition(*db,original,node,cancellation());if(!before.exists || fresh.sql!=before.sql || fresh.creationContext!=before.creationContext){out.partial=true;out.definition=fresh;out.warning=oracleCompilationNotice(*db,original,node,cancellation());}}catch(...){}
+        if(ddlAttempted && !transaction && usesOracleSql(p.driver) && !remove && db)try{if(!db->healthy())db=connectDatabase(connection);const auto fresh=readSourceDefinition(*db,original,node,cancellation());if(!before.exists || fresh.sql!=before.sql || fresh.creationContext!=before.creationContext){out.partial=true;out.definition=fresh;if(supportsOracleCompileErrors(original.driver)){if(out.compileErrors.isEmpty()){out.compileErrors=readOracleCompileErrors(*db,original.driver,node.schema,node.object,oracleErrorObjectType(sourceObjectKind(node.kind)));}if(!out.compileErrors.isEmpty())out.warning=formatCompileErrors(out.compileErrors);}else{out.warning=oracleCompilationNotice(*db,original,node,cancellation());}}}catch(...){}
     }return out;
 }
 SourceDesignResult renameSourceObject(const ConnectionProfile& original,const CatalogNode& node,

@@ -44,16 +44,23 @@ void scrubSensitiveBytes(QByteArray &bytes) noexcept {
 bool hasUnsafeControlChars(const QString &value) {
     for (const QChar ch : value) {
         const ushort code = ch.unicode();
-        if (code == 0 || ch == QLatin1Char('\r') || ch == QLatin1Char('\n'))
+        if (code < 0x20 || code == 0x7f)
             return true;
     }
     return false;
 }
 
+QString sanitizeSpecField(const QString &value) {
+    const QString trimmed = value.trimmed();
+    return hasUnsafeControlChars(trimmed) ? QString{} : trimmed;
+}
+
 bool specHasUnsafeControlChars(const CloudAuthSpec &spec) {
     return hasUnsafeControlChars(spec.profileName) || hasUnsafeControlChars(spec.region) ||
            hasUnsafeControlChars(spec.endpointHost) || hasUnsafeControlChars(spec.dbUser) ||
-           hasUnsafeControlChars(spec.tenantId) || hasUnsafeControlChars(spec.resourceScope);
+           hasUnsafeControlChars(spec.tenantId) || hasUnsafeControlChars(spec.resourceScope) ||
+           hasUnsafeControlChars(spec.krb5ConfigPath) || hasUnsafeControlChars(spec.kerberosPrincipal) ||
+           hasUnsafeControlChars(spec.kerberosKeytabPath) || hasUnsafeControlChars(spec.kerberosServiceName);
 }
 
 bool refHasUnsafeControlChars(const SecretReference &ref) {
@@ -229,9 +236,13 @@ QString extractVaultField(const QJsonObject &root, const QString &fieldName) {
 } // namespace
 
 bool CloudAuthSpec::operator==(const CloudAuthSpec &other) const {
-    return std::tie(provider, profileName, region, endpointHost, endpointPort, dbUser, tenantId, resourceScope) ==
+    return std::tie(provider, profileName, region, endpointHost, endpointPort, dbUser, tenantId, resourceScope,
+                    krb5ConfigPath, kerberosPrincipal, kerberosKeytabPath, kerberosServiceName,
+                    kerberosUseTicketCache) ==
            std::tie(other.provider, other.profileName, other.region, other.endpointHost, other.endpointPort,
-                    other.dbUser, other.tenantId, other.resourceScope);
+                    other.dbUser, other.tenantId, other.resourceScope,
+                    other.krb5ConfigPath, other.kerberosPrincipal, other.kerberosKeytabPath,
+                    other.kerberosServiceName, other.kerberosUseTicketCache);
 }
 
 CloudAuthToken::CloudAuthToken(CloudAuthToken &&other) noexcept
@@ -376,26 +387,36 @@ QString secretManagerKindLabel(SecretManagerKind kind) {
 QJsonObject cloudAuthSpecToJson(const CloudAuthSpec &spec) {
     QJsonObject obj;
     obj.insert(QStringLiteral("provider"), cloudAuthProviderKey(spec.provider));
-    obj.insert(QStringLiteral("profileName"), spec.profileName.trimmed());
-    obj.insert(QStringLiteral("region"), spec.region.trimmed());
-    obj.insert(QStringLiteral("endpointHost"), spec.endpointHost.trimmed());
+    obj.insert(QStringLiteral("profileName"), sanitizeSpecField(spec.profileName));
+    obj.insert(QStringLiteral("region"), sanitizeSpecField(spec.region));
+    obj.insert(QStringLiteral("endpointHost"), sanitizeSpecField(spec.endpointHost));
     obj.insert(QStringLiteral("endpointPort"), spec.endpointPort);
-    obj.insert(QStringLiteral("dbUser"), spec.dbUser.trimmed());
-    obj.insert(QStringLiteral("tenantId"), spec.tenantId.trimmed());
-    obj.insert(QStringLiteral("resourceScope"), spec.resourceScope.trimmed());
+    obj.insert(QStringLiteral("dbUser"), sanitizeSpecField(spec.dbUser));
+    obj.insert(QStringLiteral("tenantId"), sanitizeSpecField(spec.tenantId));
+    obj.insert(QStringLiteral("resourceScope"), sanitizeSpecField(spec.resourceScope));
+    obj.insert(QStringLiteral("krb5ConfigPath"), sanitizeSpecField(spec.krb5ConfigPath));
+    obj.insert(QStringLiteral("kerberosPrincipal"), sanitizeSpecField(spec.kerberosPrincipal));
+    obj.insert(QStringLiteral("kerberosKeytabPath"), sanitizeSpecField(spec.kerberosKeytabPath));
+    obj.insert(QStringLiteral("kerberosServiceName"), sanitizeSpecField(spec.kerberosServiceName));
+    obj.insert(QStringLiteral("kerberosUseTicketCache"), spec.kerberosUseTicketCache);
     return obj;
 }
 
 CloudAuthSpec cloudAuthSpecFromJson(const QJsonObject &obj) {
     CloudAuthSpec spec;
     spec.provider = cloudAuthProviderFromKey(obj.value(QStringLiteral("provider")).toString());
-    spec.profileName = obj.value(QStringLiteral("profileName")).toString().trimmed();
-    spec.region = obj.value(QStringLiteral("region")).toString().trimmed();
-    spec.endpointHost = obj.value(QStringLiteral("endpointHost")).toString().trimmed();
+    spec.profileName = sanitizeSpecField(obj.value(QStringLiteral("profileName")).toString());
+    spec.region = sanitizeSpecField(obj.value(QStringLiteral("region")).toString());
+    spec.endpointHost = sanitizeSpecField(obj.value(QStringLiteral("endpointHost")).toString());
     spec.endpointPort = obj.value(QStringLiteral("endpointPort")).toInt(0);
-    spec.dbUser = obj.value(QStringLiteral("dbUser")).toString().trimmed();
-    spec.tenantId = obj.value(QStringLiteral("tenantId")).toString().trimmed();
-    spec.resourceScope = obj.value(QStringLiteral("resourceScope")).toString().trimmed();
+    spec.dbUser = sanitizeSpecField(obj.value(QStringLiteral("dbUser")).toString());
+    spec.tenantId = sanitizeSpecField(obj.value(QStringLiteral("tenantId")).toString());
+    spec.resourceScope = sanitizeSpecField(obj.value(QStringLiteral("resourceScope")).toString());
+    spec.krb5ConfigPath = sanitizeSpecField(obj.value(QStringLiteral("krb5ConfigPath")).toString());
+    spec.kerberosPrincipal = sanitizeSpecField(obj.value(QStringLiteral("kerberosPrincipal")).toString());
+    spec.kerberosKeytabPath = sanitizeSpecField(obj.value(QStringLiteral("kerberosKeytabPath")).toString());
+    spec.kerberosServiceName = sanitizeSpecField(obj.value(QStringLiteral("kerberosServiceName")).toString());
+    spec.kerberosUseTicketCache = obj.value(QStringLiteral("kerberosUseTicketCache")).toBool(true);
     return spec;
 }
 
@@ -493,6 +514,23 @@ QStringList buildGcpAdcTokenArgs(const CloudAuthSpec &spec) {
     if (!spec.profileName.trimmed().isEmpty())
         args << QStringLiteral("--impersonate-service-account") << spec.profileName.trimmed();
     return args;
+}
+
+QStringList buildKerberosInitArgs(const CloudAuthSpec &spec) {
+    if (specHasUnsafeControlChars(spec))
+        return {};
+    const QString keytab = spec.kerberosKeytabPath.trimmed();
+    const QString principal = spec.kerberosPrincipal.trimmed();
+    if (keytab.isEmpty() || principal.isEmpty() ||
+        keytab.startsWith(QLatin1Char('-')) || principal.startsWith(QLatin1Char('-')))
+        return {};
+    return {QStringLiteral("-kt"), keytab, principal};
+}
+
+QStringList buildKerberosListArgs(const CloudAuthSpec &spec) {
+    if (specHasUnsafeControlChars(spec))
+        return {};
+    return {QStringLiteral("-s")};
 }
 
 QStringList buildOnePasswordArgs(const SecretReference &ref) {
@@ -726,20 +764,62 @@ CloudAuthToken resolveCloudAuthToken(const CloudAuthSpec &spec, const Cancellati
     }
 
     case CloudAuthProvider::KerberosGssapi: {
-        if (spec.profileName.trimmed().isEmpty() && spec.endpointHost.trimmed().isEmpty()) {
-            token.error = QStringLiteral("Kerberos / GSSAPI 认证需要填写主体名称 (Profile/Principal) 或目标主机地址。");
+        const QString keytab = spec.kerberosKeytabPath.trimmed();
+        const QString principal = spec.kerberosPrincipal.trimmed();
+        const QString krb5Conf = spec.krb5ConfigPath.trimmed();
+        if (!spec.kerberosUseTicketCache && keytab.isEmpty()) {
+            token.error = QStringLiteral("已禁用 Kerberos 票据缓存且未配置 Keytab 文件路径。");
             return token;
         }
-        const QStringList args{QStringLiteral("-s")};
-        ProcessCapture cap = runSafeCli(QStringLiteral("klist"), args, env, cancel, timeoutMs);
+        if (!keytab.isEmpty() && principal.isEmpty()) {
+            token.error = QStringLiteral("Kerberos Keytab 认证需要填写主体名称 (kerberosPrincipal)。");
+            return token;
+        }
+
+        QProcessEnvironment krbEnv = env;
+        if (!krb5Conf.isEmpty())
+            krbEnv.insert(QStringLiteral("KRB5_CONFIG"), krb5Conf);
+
+        if (!keytab.isEmpty() && !principal.isEmpty()) {
+            const QStringList initArgs = buildKerberosInitArgs(spec);
+            if (initArgs.isEmpty()) {
+                token.error = QStringLiteral("Kerberos Keytab 参数无效，无法构建 kinit 命令。");
+                return token;
+            }
+            ProcessCapture cap = runSafeCli(QStringLiteral("kinit"), initArgs, krbEnv, cancel, timeoutMs);
+            if (!cap.ok) {
+                token.error = cap.error;
+                return token;
+            }
+            scrubSensitiveBytes(cap.stdoutBytes);
+            token.username = !spec.dbUser.trimmed().isEmpty() ? spec.dbUser.trimmed() : principal;
+            token.expiresAtEpochSec = nowSec + 3600;
+            token.providerSummary = QStringLiteral("Kerberos / GSSAPI Keytab 票据已就绪");
+            return token;
+        }
+
+        if (principal.isEmpty() && spec.profileName.trimmed().isEmpty() &&
+            spec.endpointHost.trimmed().isEmpty() && spec.dbUser.trimmed().isEmpty()) {
+            token.error = QStringLiteral("Kerberos / GSSAPI 认证需要填写主体名称 (Principal/Profile) 或目标主机地址。");
+            return token;
+        }
+
+        const QStringList listArgs = buildKerberosListArgs(spec);
+        if (listArgs.isEmpty()) {
+            token.error = QStringLiteral("Kerberos 参数无效，无法构建 klist 命令。");
+            return token;
+        }
+        ProcessCapture cap = runSafeCli(QStringLiteral("klist"), listArgs, krbEnv, cancel, timeoutMs);
         if (!cap.ok) {
             token.error = cap.error;
             return token;
         }
         scrubSensitiveBytes(cap.stdoutBytes);
-        token.username = !spec.dbUser.trimmed().isEmpty() ? spec.dbUser.trimmed() : spec.profileName.trimmed();
+        token.username = !spec.dbUser.trimmed().isEmpty()
+                             ? spec.dbUser.trimmed()
+                             : (!principal.isEmpty() ? principal : spec.profileName.trimmed());
         token.expiresAtEpochSec = nowSec + 3600;
-        token.providerSummary = QStringLiteral("Kerberos / GSSAPI 票据已就绪");
+        token.providerSummary = QStringLiteral("Kerberos / GSSAPI 票据缓存已就绪");
         return token;
     }
     }

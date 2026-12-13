@@ -215,16 +215,20 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     if (!accepted)
       return {};
   }
+  quesail::ExportOptions exportOpts;
+  exportOpts.minimalIdentifierQuoting = parent &&
+      (parent->property("quesailMinimalQuoting").toBool() ||
+       (parent->window() && parent->window()->property("quesailMinimalQuoting").toBool()));
   if (auto* tasks = backgroundTasksFor(parent)) {
     QString rejection;
     const auto output = QFileInfo(path).absoluteFilePath();
     const auto id = tasks->submit({purpose, output, {}, output},
-        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert,database](const TaskContext& task) {
-          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert,database);
+        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert, database, exportOpts](const TaskContext& task) {
+          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert, database, exportOpts);
         }, &rejection);
     if (id.isEmpty()) throw std::runtime_error(rejection.toStdString());
   } else {
-    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert,database);
+    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert, database, exportOpts);
   }
   return path;
 }

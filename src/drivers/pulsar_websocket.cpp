@@ -51,7 +51,7 @@ QueryResult pulsarExchange(HttpJsonTransport& transport, const HttpHeaders& head
     request.setUrl(url);
 
     QWebSocket socket;
-    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.setProxy(transport.proxy());
     socket.setSslConfiguration(request.sslConfiguration());
     socket.setMaxAllowedIncomingFrameSize(4*1024*1024);
     socket.setMaxAllowedIncomingMessageSize(4*1024*1024);

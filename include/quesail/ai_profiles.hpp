@@ -17,6 +17,7 @@ struct AiProfile {
     bool sendApiKey = true;
     int discoveredContextTokens = 0;
     QString providerPreset;
+    std::optional<double> temperature;
 };
 
 enum class AiDraftTarget { NewQuery, MatchingEditor };

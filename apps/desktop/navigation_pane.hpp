@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/query_snippets.hpp"
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QPersistentModelIndex>
@@ -46,6 +47,8 @@ class NavigationPane final : public QWidget {
                    QWidget *parent = nullptr);
 
     void setObjectNavigationSettings(const ObjectNavigationSettings &);
+    void setCatalogObjectLimit(int limit);
+    int catalogObjectLimit() const { return catalogObjectLimit_; }
     QTreeWidgetItem *currentItem() const;
     QTreeWidgetItem *connectionItem(const QString &id) const;
     QTreeWidgetItem *catalogItem(const QString &id,
@@ -72,6 +75,8 @@ class NavigationPane final : public QWidget {
                                             const quesail::CatalogNode &,
                                             const QString &newName = {});
     void removeTableSettings(const QString &, const QVector<quesail::CatalogNode> &);
+    bool isFavoriteTable(const QString &id, const quesail::CatalogNode &node) const;
+    void toggleFavoriteTable(const QString &id, const quesail::CatalogNode &node);
     void rebuild();
     void setSnippetLibrary(quesail::QuerySnippetLibrary);
     void refreshQueryLibraryTree();
@@ -175,6 +180,8 @@ class NavigationPane final : public QWidget {
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
+    int catalogObjectLimit_ = 1000;
+    QHash<QString, int> folderCatalogLimits_;
     QList<std::pair<QString, quesail::CatalogResult>> deferredResults_;
 
     quesail::QuerySnippetLibrary snippets_;
@@ -224,4 +231,6 @@ class NavigationPane final : public QWidget {
                            const QVector<quesail::CatalogNode> &,
                            bool truncated = false);
     QString databaseKey(QTreeWidgetItem *) const;
+    int effectiveCatalogLimit(const QString &profileId,
+                              const quesail::CatalogNode &node) const;
 };

@@ -48,6 +48,56 @@ QString serverEndpoint(const ConnectionProfile& p) {
 }
 }
 
+void applyJdbcProxyOptions(JdbcConnectionSpec& spec, const ConnectionProfile& p) {
+    if (p.proxy.type == ConnectionProxyType::None)
+        return;
+    validateConnectionProxy(p);
+    spec.isolatedProcess = true;
+    const QString host = p.proxy.host.trimmed();
+    const QString port = QString::number(p.proxy.port);
+    if (p.proxy.type == ConnectionProxyType::Http) {
+        spec.vmOptions << ("-Dhttp.proxyHost=" + host)
+                       << ("-Dhttp.proxyPort=" + port)
+                       << ("-Dhttps.proxyHost=" + host)
+                       << ("-Dhttps.proxyPort=" + port);
+        if (p.driver == DatabaseKind::Snowflake) {
+            spec.properties.insert(QStringLiteral("useProxy"), QStringLiteral("true"));
+            spec.properties.insert(QStringLiteral("proxyHost"), host);
+            spec.properties.insert(QStringLiteral("proxyPort"), port);
+            if (!p.proxy.user.isEmpty())
+                spec.properties.insert(QStringLiteral("proxyUser"), p.proxy.user);
+            if (!p.proxy.password.isEmpty())
+                spec.properties.insert(QStringLiteral("proxyPassword"), p.proxy.password);
+        }
+    } else if (p.proxy.type == ConnectionProxyType::Socks5) {
+        spec.vmOptions << ("-DsocksProxyHost=" + host)
+                       << ("-DsocksProxyPort=" + port);
+    }
+    if (!p.proxy.user.isEmpty() || !p.proxy.password.isEmpty()) {
+        spec.properties.insert(QStringLiteral("__quesail.proxyUser"), p.proxy.user);
+        spec.properties.insert(QStringLiteral("__quesail.proxyPassword"), p.proxy.password);
+    }
+}
+
+void applyCloudKerberosProperties(JdbcConnectionSpec& spec, const ConnectionProfile& p) {
+    if (p.cloudAuth.provider != CloudAuthProvider::KerberosGssapi)
+        return;
+    spec.isolatedProcess = true;
+    spec.properties.insert(QStringLiteral("cloudAuthProvider"), QStringLiteral("kerberos-gssapi"));
+    if (!p.cloudAuth.krb5ConfigPath.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("krb5ConfigPath"), p.cloudAuth.krb5ConfigPath.trimmed());
+    if (!p.cloudAuth.kerberosPrincipal.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosPrincipal"), p.cloudAuth.kerberosPrincipal.trimmed());
+    if (!p.cloudAuth.kerberosKeytabPath.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosKeytab"), p.cloudAuth.kerberosKeytabPath.trimmed());
+    if (!p.cloudAuth.kerberosServiceName.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("kerberosServiceName"), p.cloudAuth.kerberosServiceName.trimmed());
+    spec.properties.insert(QStringLiteral("useTicketCache"),
+        p.cloudAuth.kerberosUseTicketCache ? QStringLiteral("true") : QStringLiteral("false"));
+    if (p.password.isEmpty())
+        spec.properties.remove(QStringLiteral("password"));
+}
+
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
     if (isManualJdbc(p.driver)) {
         JdbcConnectionSpec spec;
@@ -63,6 +113,14 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         }
         if(p.driver==DatabaseKind::Derby && spec.url.startsWith("jdbc:derby://",Qt::CaseInsensitive) && !spec.url.contains("retrieveMessageText=",Qt::CaseInsensitive))
             spec.properties["retrieveMessageText"]="false";
+        if (p.driver == DatabaseKind::Snowflake) {
+            for (const auto& prop : buildSnowflakeJdbcAuthProperties(p))
+                spec.properties.insert(prop.first, prop.second);
+            if (snowflakeUsesExternalAuth(p))
+                spec.properties.remove(QStringLiteral("password"));
+        }
+        applyJdbcProxyOptions(spec, p);
+        applyCloudKerberosProperties(spec, p);
         spec.scriptDialect = connectionScriptDialect(p);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
@@ -234,6 +292,9 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
                 entry.first.compare("password", Qt::CaseInsensitive) != 0)
                 spec.properties.insert(entry.first, entry.second);
     }
+    if (p.driver != DatabaseKind::Access)
+        applyJdbcProxyOptions(spec, p);
+        applyCloudKerberosProperties(spec, p);
     return connectJdbc(spec);
 }
 

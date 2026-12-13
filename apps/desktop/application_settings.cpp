@@ -92,6 +92,18 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     navigation.showCounts = flag("navigationShowCounts", navigation.showCounts);
     navigation.showComments = flag("navigationShowComments", navigation.showComments);
     navigation.prefetchCounts = flag("navigationPrefetchCounts", navigation.prefetchCounts);
+    navigation.showTableRowCounts = flag("navigationShowTableRowCounts", navigation.showTableRowCounts);
+    navigation.catalogObjectLimit = number("navigationCatalogObjectLimit", navigation.catalogObjectLimit, 100, 50000);
+    navigation.hiddenTablePrefixes = root.value("navigationHiddenTablePrefixes").toString();
+    s.defaultTablePkSortDescending = flag("defaultTablePkSortDescending", false);
+    s.hoverDdlPreview = flag("hoverDdlPreview", true);
+    s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
+    s.showGridColumnComments = flag("showGridColumnComments", true);
+    const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
+    if (damengUnit == QLatin1String("CHAR") || damengUnit == QLatin1String("BYTE"))
+        s.damengVarcharUnit = damengUnit;
+    else
+        s.damengVarcharUnit = QStringLiteral("auto");
     s.restoreWorkspace = flag("restoreWorkspace", true);
     auto &workspaceTabs = s.workspaceTabs;
     using Insertion = WorkspaceTabSettings::Insertion;
@@ -142,6 +154,9 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     safety.rowThreshold = number("sqlSafetyRowThreshold", safety.rowThreshold, 1, 10000);
     safety.percentThreshold = number("sqlSafetyPercentThreshold", safety.percentThreshold, 50, 100);
     safety.timeoutMs = number("sqlSafetyTimeoutMs", safety.timeoutMs, 250, 10000);
+    safety.ddlGuard = quesail::DdlGuardMode(number("sqlSafetyDdlGuard", int(safety.ddlGuard),
+                                                   int(quesail::DdlGuardMode::Allow),
+                                                   int(quesail::DdlGuardMode::Block)));
     if (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 && s.queryRowLimit != 10000)
         throw std::runtime_error("查询行数设置无效");
     s.optimizerAssumedRows = number("optimizerAssumedRows", 10000, 0, 1000000000);
@@ -206,8 +221,9 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
         throw std::runtime_error("成本权重不能全部为零");
     const auto &safety = s.querySafety;
     if (safety.rowThreshold < 1 || safety.rowThreshold > 10000 || safety.percentThreshold < 50 ||
-        safety.percentThreshold > 100 || safety.timeoutMs < 250 || safety.timeoutMs > 10000)
-        throw std::runtime_error("SQL 安全预查设置超出范围");
+        safety.percentThreshold > 100 || safety.timeoutMs < 250 || safety.timeoutMs > 10000 ||
+        s.objectNavigation.catalogObjectLimit < 100 || s.objectNavigation.catalogObjectLimit > 50000)
+        throw std::runtime_error("SQL 安全预查或导航树上限设置超出范围");
     QJsonObject root{{"optimizerAssumedRows", s.optimizerAssumedRows},
                      {"optimizerMemoryMiB", s.optimizerMemoryMiB},
                      {"optimizerTimeMs", s.optimizerTimeMs},
@@ -233,6 +249,14 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"navigationShowCounts", s.objectNavigation.showCounts},
                      {"navigationShowComments", s.objectNavigation.showComments},
                      {"navigationPrefetchCounts", s.objectNavigation.prefetchCounts},
+                     {"navigationShowTableRowCounts", s.objectNavigation.showTableRowCounts},
+                     {"navigationCatalogObjectLimit", s.objectNavigation.catalogObjectLimit},
+                     {"navigationHiddenTablePrefixes", s.objectNavigation.hiddenTablePrefixes.trimmed()},
+                     {"defaultTablePkSortDescending", s.defaultTablePkSortDescending},
+                     {"hoverDdlPreview", s.hoverDdlPreview},
+                     {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
+                     {"showGridColumnComments", s.showGridColumnComments},
+                     {"damengVarcharUnit", s.damengVarcharUnit},
                      {"sshDefaults", quesail::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},
@@ -270,6 +294,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sqlSafetyRowThreshold", safety.rowThreshold},
                      {"sqlSafetyPercentThreshold", safety.percentThreshold},
                      {"sqlSafetyTimeoutMs", safety.timeoutMs},
+                     {"sqlSafetyDdlGuard", int(safety.ddlGuard)},
                      {"formatting", QString::fromStdString(format)}};
     auto bytes = QJsonDocument(root).toJson();
     if (path.endsWith(".sqlite")) {

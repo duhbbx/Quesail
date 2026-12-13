@@ -1,11 +1,15 @@
 #include "navigation_pane.hpp"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <memory>
+#include <sqlite3.h>
 #include "components.hpp"
 #include "hover_details.hpp"
 #include "database_job.hpp"
 #include "search_highlights.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/navigation_display.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/operation_timing.hpp"
@@ -33,6 +37,7 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <tuple>
 
@@ -102,6 +107,41 @@ QString catalogCountText(int count, bool truncated) {
     return text;
 }
 
+constexpr int kMinCatalogObjectLimit = 100;
+constexpr int kMaxCatalogObjectLimit = 50000;
+
+QString folderLimitKey(const QString &profileId, const quesail::CatalogNode &node) {
+    return profileId + QChar(0x1f) + node.kind + QChar(0x1f) +
+           node.database + QChar(0x1f) + node.schema + QChar(0x1f) +
+           node.object + QChar(0x1f) + node.key;
+}
+
+int nextCatalogObjectLimit(int current) {
+    constexpr std::array<int, 4> kSteps{1000, 5000, 20000, 50000};
+    for (int step : kSteps) {
+        if (current < step)
+            return step;
+    }
+    return kMaxCatalogObjectLimit;
+}
+
+QString truncationTooltipNotice(int limit) {
+    return QStringLiteral("当前读取上限：%1，列表已截断，可能不完整（右键可提高上限并重新加载）").arg(limit);
+}
+
+QString withTruncationTooltip(QString base, bool truncated, int limit) {
+    const QString marker = QStringLiteral("当前读取上限：");
+    const int newlineIdx = base.indexOf(QLatin1Char('\n') + marker);
+    if (newlineIdx >= 0)
+        base.truncate(newlineIdx);
+    else if (base.startsWith(marker))
+        base.clear();
+    if (!truncated)
+        return base;
+    const QString notice = truncationTooltipNotice(limit);
+    return base.isEmpty() ? notice : base + QLatin1Char('\n') + notice;
+}
+
 void setNavigationAnnotations(QTreeWidgetItem *item, const QString &count, const QString &comment) {
     if (item->data(0, NavigationCountRole).toString() != count)
         item->setData(0, NavigationCountRole, count);
@@ -124,7 +164,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("folder", {"tablespaces"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
+        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
         add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
@@ -971,6 +1011,40 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         if (selected.size() > 1 && !id.isEmpty()) emit populateBatchContextMenu(&menu, id, selected);
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
+    if (item && selected.size() <= 1 && item->data(0, CatalogTruncatedRole).toBool()) {
+        auto *targetItem = item;
+        const auto itemNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if ((itemNode.kind == "tableGroup" || itemNode.kind == "favoriteTables") && item->parent())
+            targetItem = item->parent();
+        const auto id = targetItem->data(0, ProfileRole).toString();
+        const auto targetNode = targetItem->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (!id.isEmpty() && targetNode.expandable) {
+            const int currentLimit = effectiveCatalogLimit(id, targetNode);
+            const bool canIncrease = currentLimit < kMaxCatalogObjectLimit;
+            if (!menu.isEmpty())
+                menu.addSeparator();
+            auto *raiseAction = menu.addAction(
+                QStringLiteral("提高上限并重新加载"), this,
+                [this, index = QPersistentModelIndex(tree_->indexFromItem(targetItem)), id, targetNode, currentLimit] {
+                    if (!index.isValid() || currentLimit >= kMaxCatalogObjectLimit)
+                        return;
+                    const int nextLimit = nextCatalogObjectLimit(currentLimit);
+                    folderCatalogLimits_.insert(folderLimitKey(id, targetNode), nextLimit);
+                    if (auto *resolved = itemFor(index)) {
+                        resolved->setExpanded(true);
+                        expandCatalog(resolved, true);
+                    }
+                });
+            raiseAction->setObjectName(QStringLiteral("contextRaiseCatalogLimitAndReload"));
+            raiseAction->setToolTip(
+                canIncrease
+                    ? QStringLiteral("将当前目录上限从 %1 提高至 %2 并重新加载")
+                          .arg(currentLimit)
+                          .arg(nextCatalogObjectLimit(currentLimit))
+                    : QStringLiteral("当前目录已达到最大读取上限 %1").arg(kMaxCatalogObjectLimit));
+            raiseAction->setEnabled(canIncrease && !service_.busy() && !dialogOpen_);
+        }
+    }
     if (!menu.isEmpty())
         menu.execAt(global, tree_, true);
 }
@@ -1748,7 +1822,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     }
     if (node.kind == "queryLibrary" || node.kind == "querySnippet")
         return;
-    if (node.kind == "tableGroup") {
+    if (node.kind == "tableGroup" || node.kind == "favoriteTables") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
         return;
@@ -1777,6 +1851,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
         }
         return;
     }
+    node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
     if (service_.catalog(*it, node, item->data(0, RequestRole).toString(),
                          isolated)) {
         catalogRequest_ = item->data(0, RequestRole).toString();
@@ -2023,6 +2098,7 @@ void NavigationPane::refreshNextItem() {
             else if (connection.driver == quesail::DatabaseKind::SQLServer)
                 connection.database = "master";
         }
+        node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
         if (service_.catalog(connection, node, request, true)) {
             refreshRequest_ = request;
             catalogRequest_ = request;
@@ -2074,12 +2150,15 @@ void NavigationPane::prefetchNextCounts() {
 
         QVector<QPersistentModelIndex> targets;
         QVector<quesail::CatalogNode> folders;
-        for (int i = 0; i < parent->childCount(); ++i) {
+        constexpr int maxPrefetchBatch = 16;
+        for (int i = 0; i < parent->childCount() && folders.size() < maxPrefetchBatch; ++i) {
             auto *child = parent->child(i);
-            const auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
+            auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
             if (child->isHidden() || child->isExpanded() || child->data(0, LoadedRole).toBool() ||
+                !child->data(0, PrefetchedCountRole).isNull() ||
                 !isCountableCatalogFolder(node.kind))
                 continue;
+            node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
             folders << node;
             targets << indexFor(child);
         }
@@ -2157,7 +2236,11 @@ void NavigationPane::renderTableFolder(
         folder->data(0, CatalogRole).value<quesail::CatalogNode>();
     const auto settings = tableSettings_.value(databaseKey(folder)).toObject();
     const auto members = settings["members"].toObject();
+    QSet<QString> favoriteNames;
+    for (const auto &fav : settings["favorites"].toArray())
+        favoriteNames.insert(fav.toString());
     QVector<quesail::CatalogNode> top;
+    QVector<quesail::CatalogNode> favoriteNodes;
     QHash<QString, QVector<quesail::CatalogNode>> groups;
     for (auto value : settings["groups"].toArray()) {
         auto group = node;
@@ -2168,23 +2251,74 @@ void NavigationPane::renderTableFolder(
         top << group;
     }
     for (const auto &table : nodes) {
+        if (favoriteNames.contains(table.object))
+            favoriteNodes << table;
         auto group = groups.find(members[table.object].toString());
         if (group == groups.end())
             top << table;
         else
             group.value() << table;
     }
+    if (!favoriteNodes.isEmpty()) {
+        auto favFolder = node;
+        favFolder.kind = "favoriteTables";
+        favFolder.name = "收藏";
+        favFolder.object.clear();
+        top.prepend(favFolder);
+    }
     reconcileCatalogChildren(folder, top, truncated);
     for (int i = 0; i < folder->childCount(); ++i) {
         auto *item = folder->child(i);
         const auto group =
             item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (group.kind == "favoriteTables") {
+            item->setData(0, LoadedRole, true);
+            item->setData(0, CatalogTruncatedRole, truncated);
+            reconcileCatalogChildren(item, favoriteNodes, truncated);
+            continue;
+        }
         if (group.kind != "tableGroup" || !groups.contains(group.name))
             continue;
         item->setData(0, LoadedRole, true);
         item->setData(0, CatalogTruncatedRole, truncated);
         reconcileCatalogChildren(item, groups.value(group.name), truncated);
     }
+}
+
+bool NavigationPane::isFavoriteTable(const QString &id, const quesail::CatalogNode &node) const {
+    if (node.kind != "table" || node.object.isEmpty())
+        return false;
+    const auto settings = tableSettings_.value(tableSettingsKey(id, node)).toObject();
+    for (const auto &fav : settings["favorites"].toArray())
+        if (fav.toString() == node.object)
+            return true;
+    return false;
+}
+
+void NavigationPane::toggleFavoriteTable(const QString &id, const quesail::CatalogNode &node) {
+    if (service_.busy() || dialogOpen_ || node.kind != "table" || node.object.isEmpty())
+        return;
+    const auto key = tableSettingsKey(id, node);
+    auto settings = tableSettings_.value(key).toObject();
+    auto favorites = settings["favorites"].toArray();
+    bool removed = false;
+    for (qsizetype i = 0; i < favorites.size(); ++i) {
+        if (favorites.at(i).toString() == node.object) {
+            favorites.removeAt(i);
+            removed = true;
+            break;
+        }
+    }
+    if (!removed)
+        favorites.append(node.object);
+    settings["favorites"] = favorites;
+    auto updated = tableSettings_;
+    updated[key] = settings;
+    if (!saveTableSettings_(updated))
+        return;
+    tableSettings_ = std::move(updated);
+    regroupTables(id, node);
+    emit statusChanged(removed ? QString("已取消收藏 %1").arg(node.object) : QString("已收藏表 %1").arg(node.object));
 }
 void NavigationPane::manageTableGroup(const QString &id,
                                       const quesail::CatalogNode &node,
@@ -2271,6 +2405,17 @@ void NavigationPane::updateTableSettingsForObjectChange(
             entries[newName] = previous;
         settings[field] = entries;
     }
+    auto favorites = settings["favorites"].toArray();
+    for (qsizetype i = 0; i < favorites.size(); ++i) {
+        if (favorites.at(i).toString() == node.object) {
+            if (newName.isEmpty())
+                favorites.removeAt(i);
+            else
+                favorites.replace(i, newName);
+            break;
+        }
+    }
+    settings["favorites"] = favorites;
     tableSettings_[key] = settings;
     saveTableSettings_(tableSettings_);
 }
@@ -2289,6 +2434,12 @@ void NavigationPane::removeTableSettings(const QString& id, const QVector<quesai
                 settings[field]=entries;
             }
         }
+        auto favorites = settings["favorites"].toArray();
+        for (qsizetype i = favorites.size() - 1; i >= 0; --i) {
+            if (favorites.at(i).toString() == node.object)
+                favorites.removeAt(i);
+        }
+        settings["favorites"] = favorites;
         updated[key]=settings;
     }
     if (updated!=tableSettings_ && saveTableSettings_(updated)) tableSettings_=std::move(updated);
@@ -2386,6 +2537,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             item->setFont(0, font);
             item->setToolTip(0, "已打开");
             item->setData(0, MutedIconRole, false);
+        } else if (loadedNode.kind != "connection") {
+            item->setToolTip(0, loadedNode.detail);
         }
         const auto profileId = item->data(0, ProfileRole).toString();
         if (loadedNode.kind == "tables")
@@ -2464,12 +2617,39 @@ bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
     return false;
 }
 
+void NavigationPane::setCatalogObjectLimit(int limit) {
+    const int clamped = std::clamp(limit, kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
+    if (catalogObjectLimit_ == clamped)
+        return;
+    catalogObjectLimit_ = clamped;
+    updateTreePresentation();
+}
+
+int NavigationPane::effectiveCatalogLimit(const QString &profileId,
+                                          const quesail::CatalogNode &node) const {
+    const auto it = folderCatalogLimits_.constFind(folderLimitKey(profileId, node));
+    if (it != folderCatalogLimits_.cend())
+        return std::clamp(it.value(), kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == profileId; });
+    if (profile != profiles_.cend() &&
+        profile->advanced.catalogObjectLimit >= kMinCatalogObjectLimit &&
+        profile->advanced.catalogObjectLimit <= kMaxCatalogObjectLimit) {
+        return profile->advanced.catalogObjectLimit;
+    }
+    return catalogObjectLimit_;
+}
+
 void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings &settings) {
     const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
                                    settings.showColumns != objectNavigation_.showColumns;
+    const bool limitChanged = settings.catalogObjectLimit != objectNavigation_.catalogObjectLimit;
     const bool recount = visibilityChanged || settings.showCounts != objectNavigation_.showCounts ||
-                         settings.prefetchCounts != objectNavigation_.prefetchCounts;
+                         settings.prefetchCounts != objectNavigation_.prefetchCounts ||
+                         settings.showTableRowCounts != objectNavigation_.showTableRowCounts;
     objectNavigation_ = settings;
+    if (limitChanged)
+        catalogObjectLimit_ = std::clamp(settings.catalogObjectLimit, kMinCatalogObjectLimit, kMaxCatalogObjectLimit);
     if (recount) {
         countParents_.clear();
         invalidatePrefetchedCounts();
@@ -2492,6 +2672,8 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
 
 void NavigationPane::updateTreePresentation() {
     const QSignalBlocker block(tree_);
+    const QStringList hiddenPrefixes =
+        quesail::parseHiddenTablePrefixes(objectNavigation_.hiddenTablePrefixes);
     QHash<QString, quesail::DatabaseKind> drivers;
     if (!objectNavigation_.showSystemObjects)
         for (const auto &profile : profiles_)
@@ -2512,6 +2694,25 @@ void NavigationPane::updateTreePresentation() {
             item->setHidden(!visible);
             if (!visible)
                 return;
+            if (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") {
+                const QString display = quesail::formatTableDisplayName(node.name, hiddenPrefixes);
+                if (item->text(0) != display)
+                    item->setText(0, display);
+                if (display != node.name && item->toolTip(0).isEmpty())
+                    item->setToolTip(0, node.name);
+            }
+            if (data.isValid()) {
+                const bool truncated = item->data(0, CatalogTruncatedRole).toBool();
+                auto *limitTarget = item;
+                if ((node.kind == "tableGroup" || node.kind == "favoriteTables") && item->parent())
+                    limitTarget = item->parent();
+                const int limit = effectiveCatalogLimit(
+                    limitTarget->data(0, ProfileRole).toString(),
+                    limitTarget->data(0, CatalogRole).value<quesail::CatalogNode>());
+                const QString updatedTip = withTruncationTooltip(item->toolTip(0), truncated, limit);
+                if (item->toolTip(0) != updatedTip)
+                    item->setToolTip(0, updatedTip);
+            }
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
                 (connectionGroup || (node.kind != "connection" && item->data(0, LoadedRole).toBool()));
@@ -2526,7 +2727,9 @@ void NavigationPane::updateTreePresentation() {
                 if (!childData.isValid())
                     continue;
                 const auto entry = childData.value<quesail::CatalogNode>();
-                if (node.kind == "tables" && entry.kind == "tableGroup") {
+                if (entry.kind == "favoriteTables") {
+                    continue;
+                } else if (node.kind == "tables" && entry.kind == "tableGroup") {
                     if (!allowed(child, entry))
                         continue;
                     for (int j = 0; j < child->childCount(); ++j) {
@@ -2549,7 +2752,10 @@ void NavigationPane::updateTreePresentation() {
             }
             if (showChildCount)
                 countText = catalogCountText(count, item->data(0, CatalogTruncatedRole).toBool());
-            else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
+            else if (objectNavigation_.showCounts && objectNavigation_.showTableRowCounts && node.kind == "table") {
+                if (const auto rows = quesail::extractTableRowCount(node.tableProperties))
+                    countText = quesail::formatCompactRowCount(*rows);
+            } else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
                 countText = item->data(0, PrefetchedCountRole).toString();
             QString comment;
             if (objectNavigation_.showComments && data.isValid()) {
@@ -2790,31 +2996,222 @@ void NavigationPane::searchCachedObjects() {
         connections.push_back({profile.id, quesail::metadataIdentity(profile), profile.driver});
 
     constexpr int displayLimit = 200;
-    using Matches = QVector<QPair<QString, QVector<quesail::CachedObjectName>>>;
+    struct ScoredCachedMatch {
+        quesail::CachedObjectName match;
+        int score = 0;
+        QVector<QPoint> ranges;
+    };
+    using Matches = QVector<QPair<QString, QVector<ScoredCachedMatch>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
     runDatabaseJob(this, [path = metadataPath_, term, settings = objectNavigation_,
                           connections = std::move(connections)] {
         quesail::MetadataStore store(path);
-        Matches result;
-        int remaining = displayLimit + 1;
-        for (const auto &connection : connections) {
-            QVector<quesail::CachedObjectName> visible;
-            for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1)) {
-                if (!settings.showColumns && match.kind == "column")
-                    continue;
-                if (!settings.showSystemObjects &&
-                    quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
-                        match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
-                    continue;
-                visible.push_back(std::move(match));
-                if (--remaining == 0)
-                    break;
+        const int lastDot = term.lastIndexOf(QLatin1Char('.'));
+        const bool qualified = lastDot >= 0;
+        const QString beforeDot = qualified ? term.left(lastDot).trimmed() : QString();
+        const QString afterDot = qualified ? term.mid(lastDot + 1).trimmed() : QString();
+        const QString matchTerm = (qualified && !afterDot.isEmpty()) ? afterDot : term;
+
+        const auto isVisible = [&](const Connection &connection, const quesail::CachedObjectName &match) {
+            if (!settings.showColumns && match.kind == QLatin1String("column"))
+                return false;
+            if (!settings.showSystemObjects &&
+                quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
+                    match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
+                return false;
+            return true;
+        };
+
+        const auto matchesQualifier = [&](const quesail::CachedObjectName &match) {
+            if (!qualified || beforeDot.isEmpty())
+                return true;
+            auto matchPart = [&](const QString &value) {
+                if (value.isEmpty())
+                    return false;
+                return value.contains(beforeDot, Qt::CaseInsensitive) ||
+                       quesail::fuzzyMatchObjectName(beforeDot, value).matched;
+            };
+            if (matchPart(match.schema) || matchPart(match.database) || matchPart(match.parent))
+                return true;
+            if (!match.database.isEmpty() && !match.schema.isEmpty() &&
+                matchPart(match.database + QLatin1Char('.') + match.schema))
+                return true;
+            if (!match.schema.isEmpty() && !match.parent.isEmpty() &&
+                matchPart(match.schema + QLatin1Char('.') + match.parent))
+                return true;
+            if (!match.database.isEmpty() && !match.schema.isEmpty() && !match.parent.isEmpty() &&
+                matchPart(match.database + QLatin1Char('.') + match.schema + QLatin1Char('.') + match.parent))
+                return true;
+            return false;
+        };
+
+        const auto dedupKey = [](const quesail::CachedObjectName &match) {
+            const QChar sep(0x1f);
+            return match.database + sep + match.schema + sep + match.kind + sep +
+                   match.name + sep + match.parent + sep + match.parentKind + sep + match.fingerprint;
+        };
+
+        const auto buildSubsequenceLikePattern = [](const QString &needle) {
+            QString pattern(1, QLatin1Char('%'));
+            int asciiCount = 0;
+            for (const QChar ch : needle) {
+                if (ch.unicode() < 128) {
+                    if (ch == QLatin1Char('\\') || ch == QLatin1Char('%') || ch == QLatin1Char('_'))
+                        pattern.append(QLatin1Char('\\'));
+                    pattern.append(ch);
+                    pattern.append(QLatin1Char('%'));
+                    if (++asciiCount >= 16)
+                        break;
+                }
             }
-            if (!visible.isEmpty())
-                result.push_back({connection.id, std::move(visible)});
-            if (remaining == 0)
-                break;
+            return pattern;
+        };
+
+        sqlite3 *rawDb = nullptr;
+        const QByteArray encodedPath = QFile::encodeName(path);
+        const int openRc = sqlite3_open_v2(encodedPath.constData(), &rawDb,
+                                           SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> readDb(
+            openRc == SQLITE_OK ? rawDb : nullptr, &sqlite3_close);
+        if (openRc != SQLITE_OK && rawDb)
+            sqlite3_close(rawDb);
+        if (readDb)
+            sqlite3_busy_timeout(readDb.get(), 2000);
+
+        struct StmtGuard {
+            sqlite3_stmt *stmt = nullptr;
+            ~StmtGuard() {
+                if (stmt)
+                    sqlite3_finalize(stmt);
+            }
+        };
+
+        const auto readText = [](sqlite3_stmt *stmt, int col) {
+            const auto *raw = reinterpret_cast<const char *>(sqlite3_column_text(stmt, col));
+            const int bytes = sqlite3_column_bytes(stmt, col);
+            return (raw && bytes > 0 && bytes <= 65536) ? QString::fromUtf8(raw, bytes) : QString();
+        };
+
+        const auto bindText = [](sqlite3_stmt *stmt, int idx, const QString &value) {
+            const QByteArray utf8 = value.toUtf8();
+            sqlite3_bind_text(stmt, idx, utf8.constData(), utf8.size(), SQLITE_TRANSIENT);
+        };
+
+        struct RankedMatch {
+            int connectionIndex = 0;
+            quesail::CachedObjectName match;
+            int score = 0;
+            QVector<QPoint> ranges;
+        };
+        QVector<RankedMatch> ranked;
+
+        const QString likePattern = buildSubsequenceLikePattern(matchTerm);
+        const bool runFuzzySql = readDb && !(qualified && afterDot.isEmpty());
+
+        for (int ci = 0; ci < connections.size(); ++ci) {
+            const auto &connection = connections[ci];
+            QSet<QString> seen;
+
+            auto consider = [&](quesail::CachedObjectName match, bool fromStore) {
+                if (!isVisible(connection, match))
+                    return;
+                const QString key = dedupKey(match);
+                if (seen.contains(key))
+                    return;
+                seen.insert(key);
+
+                if (qualified && afterDot.isEmpty()) {
+                    ranked.push_back({ci, std::move(match), 1, {}});
+                    return;
+                }
+                auto fuzzy = quesail::fuzzyMatchObjectName(matchTerm, match.name);
+                if (!fuzzy.matched) {
+                    if (qualified && fromStore)
+                        ranked.push_back({ci, std::move(match), 1, {}});
+                    return;
+                }
+                if (qualified && !fromStore && !matchesQualifier(match))
+                    return;
+                ranked.push_back({ci, std::move(match), fuzzy.score, std::move(fuzzy.ranges)});
+            };
+
+            for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1))
+                consider(std::move(match), true);
+
+            if (runFuzzySql) {
+                auto runQuery = [&](const char *sql) {
+                    StmtGuard query;
+                    if (sqlite3_prepare_v2(readDb.get(), sql, -1, &query.stmt, nullptr) != SQLITE_OK)
+                        return;
+                    bindText(query.stmt, 1, connection.id);
+                    bindText(query.stmt, 2, connection.identity);
+                    bindText(query.stmt, 3, likePattern);
+                    while (sqlite3_step(query.stmt) == SQLITE_ROW) {
+                        quesail::CachedObjectName item{
+                            readText(query.stmt, 0), readText(query.stmt, 1),
+                            readText(query.stmt, 2), readText(query.stmt, 3),
+                            readText(query.stmt, 4), readText(query.stmt, 5),
+                            readText(query.stmt, 6)
+                        };
+                        consider(std::move(item), false);
+                    }
+                };
+                runQuery(
+                    "SELECT CASE o.kind WHEN 'database' THEN o.name ELSE o.database_name END,"
+                    " CASE o.kind WHEN 'schema' THEN o.name ELSE o.schema_name END,"
+                    " o.kind, o.name,"
+                    " CASE WHEN o.kind IN ('index','trigger') THEN o.type ELSE '' END,"
+                    " '',"
+                    " CASE WHEN o.kind IN ('function','procedure') THEN o.object_key ELSE '' END"
+                    " FROM scopes s JOIN objects o ON o.scope=s.cache_key"
+                    " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                    " AND o.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                if (settings.showColumns) {
+                    runQuery(
+                        "SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''"
+                        " FROM scopes s"
+                        " JOIN objects o ON o.scope=s.cache_key"
+                        " JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key"
+                        " WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0"
+                        " AND o.kind IN ('table','view','materializedView')"
+                        " AND m.name LIKE ?3 ESCAPE '\\' LIMIT 4000");
+                }
+            }
+        }
+
+        std::sort(ranked.begin(), ranked.end(), [](const RankedMatch &a, const RankedMatch &b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            if (a.connectionIndex != b.connectionIndex)
+                return a.connectionIndex < b.connectionIndex;
+            const int nameCmp = a.match.name.compare(b.match.name, Qt::CaseInsensitive);
+            if (nameCmp != 0)
+                return nameCmp < 0;
+            if (a.match.name != b.match.name)
+                return a.match.name < b.match.name;
+            return std::tie(a.match.database, a.match.schema, a.match.kind,
+                            a.match.parent, a.match.parentKind, a.match.fingerprint) <
+                   std::tie(b.match.database, b.match.schema, b.match.kind,
+                            b.match.parent, b.match.parentKind, b.match.fingerprint);
+        });
+
+        if (ranked.size() > displayLimit + 1)
+            ranked.resize(displayLimit + 1);
+
+        QHash<int, int> groupSlot;
+        Matches result;
+        for (auto &item : ranked) {
+            auto it = groupSlot.constFind(item.connectionIndex);
+            int slot = -1;
+            if (it == groupSlot.cend()) {
+                slot = result.size();
+                groupSlot.insert(item.connectionIndex, slot);
+                result.push_back({connections[item.connectionIndex].id, {}});
+            } else {
+                slot = *it;
+            }
+            result[slot].second.push_back({std::move(item.match), item.score, std::move(item.ranges)});
         }
         return result;
     }, [this, revision, term](std::optional<Matches> result, const QString &) {
@@ -2828,6 +3225,10 @@ void NavigationPane::searchCachedObjects() {
             cachedResultsTitle_->setText("无法读取本地元数据缓存");
             return;
         }
+
+        const int lastDot = term.lastIndexOf(QLatin1Char('.'));
+        const QString afterDot = lastDot >= 0 ? term.mid(lastDot + 1).trimmed() : QString();
+        const QString matchTerm = (lastDot >= 0 && !afterDot.isEmpty()) ? afterDot : term;
 
         const auto root = cachedTree_->invisibleRootItem();
         int count = 0;
@@ -2862,7 +3263,8 @@ void NavigationPane::searchCachedObjects() {
             branch->setData(0, DatabaseArtworkRole, true);
             branch->setData(0, ProfileRole, entry.first);
             branch->setData(0, CatalogRole, connection->data(0, CatalogRole));
-            for (const auto &match : entry.second) {
+            for (const auto &scored : entry.second) {
+                const auto &match = scored.match;
                 if (count == displayLimit) {
                     more = true;
                     break;
@@ -2889,12 +3291,13 @@ void NavigationPane::searchCachedObjects() {
                     cursor = child;
                 }
                 const auto name = cursor->text(0);
+                const QVector<QPoint> ranges = (name == match.name)
+                    ? scored.ranges
+                    : quesail::fuzzyMatchObjectName(matchTerm, name).ranges;
                 QVariantList highlights;
-                auto offset = name.indexOf(term, 0, Qt::CaseInsensitive);
-                while (offset >= 0) {
-                    highlights << QPoint(int(offset), int(term.size()));
-                    offset = name.indexOf(term, offset + term.size(), Qt::CaseInsensitive);
-                }
+                highlights.reserve(ranges.size());
+                for (const QPoint &range : ranges)
+                    highlights << range;
                 if (!highlights.isEmpty())
                     cursor->setData(0, quesail::ui::searchHighlightRole, highlights);
                 auto font = cursor->font(0);

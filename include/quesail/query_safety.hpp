@@ -5,14 +5,17 @@
 
 namespace quesail {
 
+enum class DdlGuardMode { Allow, Confirm, Block };
+
 struct QuerySafetyPolicy {
     bool enabled = true, confirm = true, warnings = true;
     bool previewBeforeRun = true, previewWhileEditing = false;
     bool confirmUnmeasured = false;
     int rowThreshold = 1000, percentThreshold = 90, timeoutMs = 2500;
+    DdlGuardMode ddlGuard = DdlGuardMode::Allow;
 };
 
-enum class QueryRisk { None, NoFilter, AlwaysTrue, Destructive, Unverified };
+enum class QueryRisk { None, NoFilter, AlwaysTrue, Destructive, Unverified, DdlRestricted };
 enum class ImpactStatus { NotRequested, Pending, Unavailable, Measured };
 
 struct QueryImpact {

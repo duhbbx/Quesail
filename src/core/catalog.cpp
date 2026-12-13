@@ -220,8 +220,10 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
     return out;
   }
   QSet<QString> materialized;
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 2000);
+  const qint64 maxBytes = objectLimit > 2000 ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
   if (p.driver==DatabaseKind::PrestoSql && parent.kind=="materializedViews") {
-    const auto views=readPrestoSqlMaterializedViews(db,parent,{2000,8*1024*1024,8192},cancel);
+    const auto views=readPrestoSqlMaterializedViews(db,parent,{objectLimit,maxBytes,8192},cancel);
     out.error=views.error;
     out.cancelled=views.cancelled;
     out.truncated=views.truncated || views.cellTruncated;
@@ -231,7 +233,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
     return out;
   }
   if (p.driver==DatabaseKind::Trino && (parent.kind == "tables" || parent.kind == "materializedViews")) {
-    const auto views = readTrinoMaterializedViews(db, parent.database, parent.schema, {2000, 8 * 1024 * 1024, 8192}, cancel);
+    const auto views = readTrinoMaterializedViews(db, parent.database, parent.schema, {objectLimit, maxBytes, 8192}, cancel);
     if (parent.kind == "materializedViews") {
       out.cancelled = views.cancelled;
       out.error = views.error;
@@ -286,7 +288,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   } else {
     return out;
   }
-  const auto result = db.execute(sql,{2000,8*1024*1024,8192},cancel);
+  const auto result = db.execute(sql,{objectLimit,maxBytes,8192},cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -298,7 +300,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   return out;
 }
 
-CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+CatalogResult loadNeo4jCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "database") {
@@ -326,7 +328,8 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   } else {
     return out;
   }
-  const auto rows = db.execute(statement,{2000,4*1024*1024,8192},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 2000);
+  const auto rows = db.execute(statement,{objectLimit,objectLimit>2000?16*1024*1024:4*1024*1024,8192},cancel);
   out.error = rows.error;
   out.cancelled = rows.cancelled;
   out.truncated = rows.truncated || rows.cellTruncated;
@@ -348,7 +351,8 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   return out;
 }
 
-CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const CatalogNode &parent, const Cancellation &cancel) {
+CatalogResult loadCassandraCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent, const Cancellation &cancel) {
+  const DatabaseKind driver = p.driver;
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "schema") {
@@ -382,7 +386,8 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
   } else {
     return out;
   }
-  const auto rows = db.executeBound(query,params,{3000,8*1024*1024,8192},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 3000);
+  const auto rows = db.executeBound(query,params,{objectLimit,objectLimit>3000?16*1024*1024:8*1024*1024,8192},cancel);
   out.error = rows.error;
   out.cancelled = rows.cancelled;
   out.truncated = rows.truncated || rows.cellTruncated;
@@ -394,7 +399,7 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
         return row.value(0).toString().endsWith("_index");
       })) {
     const auto indexes = db.executeBound("SELECT index_name FROM system_schema.indexes WHERE keyspace_name=?",
-                                         {parent.schema}, {3000, 1024*1024, 8192}, cancel);
+                                         {parent.schema}, {objectLimit, objectLimit>3000?16*1024*1024:1024*1024, 8192}, cancel);
     if (indexes.cancelled || cancel->load()) { out.cancelled = true; return out; }
     indexViewsComplete = indexes.error.isEmpty() && !indexes.truncated && !indexes.cellTruncated;
     for (const auto& index : indexes.rows) indexViews.insert(index.value(0).toString() + "_index");
@@ -422,7 +427,7 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
     if (kind == "table" && driver == DatabaseKind::ScyllaDb && node.object.endsWith("_scylla_cdc_log")) {
       auto folder = node;
       folder.kind = "columns";
-      const auto fields = loadCassandraCatalog(db, driver, folder, cancel);
+      const auto fields = loadCassandraCatalog(db, p, folder, cancel);
       if (fields.cancelled || cancel->load()) { out.cancelled = true; return out; }
       if (fields.truncated || !fields.error.isEmpty() || fields.nodes.isEmpty() ||
           isScyllaCdcLog(driver, node.object, fields.nodes)) {
@@ -453,7 +458,8 @@ CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const Cata
     return out;
   }
 
-  constexpr QueryLimits limits{2000,8*1024*1024,8192};
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 2000);
+  const QueryLimits limits{objectLimit,objectLimit>2000?16*1024*1024:8*1024*1024,8192};
   const auto name = analyticalObjectName(parent,p.driver);
   QueryResult rows;
   if (parent.kind == "connection")
@@ -519,7 +525,7 @@ CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const Cata
   return out;
 }
 
-CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+CatalogResult loadIgniteCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled=true; return out; }
   if (parent.kind=="schema") {
@@ -568,7 +574,8 @@ CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Can
   } else {
     return out;
   }
-  const auto result=db.executeBound(statement,parameters,{2000,8*1024*1024,8192},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 2000);
+  const auto result=db.executeBound(statement,parameters,{objectLimit,objectLimit>2000?16*1024*1024:8*1024*1024,8192},cancel);
   out.error=result.error;
   out.cancelled=result.cancelled;
   out.truncated=result.truncated||result.cellTruncated;
@@ -607,7 +614,8 @@ CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile
     return out;
   }
   if (parent.kind != "zooNode") return out;
-  const auto result = db.execute(zooCommand("children",parent.object),{1000,4*1024*1024,4096},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(profile, parent);
+  const auto result = db.execute(zooCommand("children",parent.object),{objectLimit,objectLimit>1000?16*1024*1024:4*1024*1024,4096},cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -633,7 +641,7 @@ QString rocketMqCommand(const CatalogNode &node) {
   return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
 }
 
-CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+CatalogResult loadRocketMqCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent, const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "connection") {
@@ -650,7 +658,8 @@ CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const
   const bool topics = parent.kind == "rocketTopics";
   const bool offsets = parent.kind == "rocketOffsets";
   if (!topics && !offsets && parent.kind != "rocketGroups") return out;
-  const auto result = db.execute(rocketMqCommand(parent),{2000,4*1024*1024,4096},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 2000);
+  const auto result = db.execute(rocketMqCommand(parent),{objectLimit,objectLimit>2000?16*1024*1024:4*1024*1024,4096},cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -692,7 +701,7 @@ QString kafkaCommand(const CatalogNode &node) {
   return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
 }
 
-CatalogResult loadKafkaCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+CatalogResult loadKafkaCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent, const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "connection") {
@@ -704,7 +713,8 @@ CatalogResult loadKafkaCatalog(Database &db, const CatalogNode &parent, const Ca
   const bool topics = parent.kind == "kafkaTopics";
   const bool partitions = parent.kind == "kafkaTopic";
   if (!topics && !partitions && parent.kind != "kafkaGroups") return out;
-  const auto result = db.execute(kafkaCommand(parent),{1000,4*1024*1024,4096},cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent);
+  const auto result = db.execute(kafkaCommand(parent),{objectLimit,objectLimit>1000?16*1024*1024:4*1024*1024,4096},cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -744,7 +754,8 @@ CatalogResult loadEtcdCatalog(Database &db, const ConnectionProfile &profile, co
     return out;
   }
   if (parent.kind != "etcdKeys" && parent.kind != "etcdDirectory") return out;
-  const auto result = db.execute(etcdCommand(parent, true), {1000, 4 * 1024 * 1024, 4096}, cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(profile, parent);
+  const auto result = db.execute(etcdCommand(parent, true), {objectLimit, objectLimit > 1000 ? 16 * 1024 * 1024 : 4 * 1024 * 1024, 4096}, cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -782,7 +793,7 @@ QString rabbitMqCommand(const CatalogNode &node) {
   return QString::fromUtf8(QJsonDocument(query).toJson(QJsonDocument::Compact));
 }
 
-CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+CatalogResult loadRabbitMqCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent, const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "connection") {
@@ -799,7 +810,8 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
   }
   const bool vhosts = parent.kind == "rabbitVhosts", queues = parent.kind == "rabbitQueues";
   if (!vhosts && !queues && parent.kind != "rabbitExchanges") return out;
-  const auto result = db.execute(rabbitMqCommand(parent), {5000, 8 * 1024 * 1024, 4096}, cancel);
+  const int objectLimit = effectiveCatalogObjectLimit(p, parent, 5000);
+  const auto result = db.execute(rabbitMqCommand(parent), {objectLimit, objectLimit > 5000 ? 16 * 1024 * 1024 : 8 * 1024 * 1024, 4096}, cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
@@ -816,6 +828,85 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
   return out;
 }
 } // namespace
+int effectiveCatalogObjectLimit(const ConnectionProfile &profile, const CatalogNode &parent,
+                                int fallbackLimit) {
+  constexpr int minLimit = 100;
+  constexpr int maxLimit = 50000;
+  bool ok = false;
+  const int nodeLimit = parent.tableProperties.value(QStringLiteral("catalogObjectLimit")).toInt(&ok);
+  if (ok && nodeLimit > 0)
+    return std::clamp(nodeLimit, minLimit, maxLimit);
+  if (profile.advanced.catalogObjectLimit > 0)
+    return std::clamp(profile.advanced.catalogObjectLimit, minLimit, maxLimit);
+  return std::clamp(fallbackLimit, minLimit, maxLimit);
+}
+
+bool identifierNeedsQuoting(const QString &name, quesail::DatabaseKind driver) {
+  if (name.isEmpty())
+    return true;
+  const QChar first = name.at(0);
+  const bool firstOk = (first >= QLatin1Char('A') && first <= QLatin1Char('Z')) ||
+                       (first >= QLatin1Char('a') && first <= QLatin1Char('z')) ||
+                       first == QLatin1Char('_');
+  if (!firstOk)
+    return true;
+  for (int i = 1; i < name.size(); ++i) {
+    const QChar ch = name.at(i);
+    const bool charOk = (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) ||
+                        (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
+                        (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+                        ch == QLatin1Char('_');
+    if (!charOk)
+      return true;
+  }
+
+  static const QSet<QString> reservedKeywords{
+      QStringLiteral("SELECT"), QStringLiteral("FROM"), QStringLiteral("WHERE"),
+      QStringLiteral("GROUP"), QStringLiteral("ORDER"), QStringLiteral("TABLE"),
+      QStringLiteral("INDEX"), QStringLiteral("USER"), QStringLiteral("KEY"),
+      QStringLiteral("VALUE"), QStringLiteral("NUMBER"), QStringLiteral("DATE"),
+      QStringLiteral("TIMESTAMP"), QStringLiteral("LEVEL"), QStringLiteral("MODE"),
+      QStringLiteral("COMMENT"), QStringLiteral("STATUS"), QStringLiteral("TYPE"),
+      QStringLiteral("DEFAULT"), QStringLiteral("CHECK"), QStringLiteral("PRIMARY"),
+      QStringLiteral("FOREIGN"), QStringLiteral("REFERENCES"), QStringLiteral("VIEW"),
+      QStringLiteral("TRIGGER"), QStringLiteral("FUNCTION"), QStringLiteral("PROCEDURE"),
+      QStringLiteral("SEQUENCE"), QStringLiteral("SCHEMA"), QStringLiteral("DATABASE"),
+      QStringLiteral("DESC"), QStringLiteral("ASC"), QStringLiteral("LIMIT"),
+      QStringLiteral("OFFSET"), QStringLiteral("JOIN"), QStringLiteral("UNION"),
+      QStringLiteral("ALL"), QStringLiteral("AND"), QStringLiteral("OR"),
+      QStringLiteral("NOT"), QStringLiteral("NULL"), QStringLiteral("TRUE"),
+      QStringLiteral("FALSE"), QStringLiteral("IN"), QStringLiteral("IS"),
+      QStringLiteral("AS"), QStringLiteral("BY"), QStringLiteral("ON"),
+      QStringLiteral("SET"), QStringLiteral("INTO"), QStringLiteral("VALUES"),
+      QStringLiteral("INSERT"), QStringLiteral("UPDATE"), QStringLiteral("DELETE"),
+      QStringLiteral("CREATE"), QStringLiteral("ALTER"), QStringLiteral("DROP"),
+      QStringLiteral("TRUNCATE"), QStringLiteral("ROWNUM"), QStringLiteral("ROWID"),
+      QStringLiteral("SYSDATE"), QStringLiteral("CURRENT"), QStringLiteral("CASE"),
+      QStringLiteral("WHEN"), QStringLiteral("THEN"), QStringLiteral("ELSE"),
+      QStringLiteral("END"), QStringLiteral("LIKE"), QStringLiteral("BETWEEN"),
+      QStringLiteral("EXISTS"), QStringLiteral("HAVING"), QStringLiteral("DISTINCT"),
+      QStringLiteral("WITH")
+  };
+  if (reservedKeywords.contains(name.toUpper()))
+    return true;
+
+  if (driver == DatabaseKind::Oracle || driver == DatabaseKind::OceanBaseOracle ||
+      driver == DatabaseKind::Dameng || driver == DatabaseKind::YashanDb ||
+      driver == DatabaseKind::Db2 || driver == DatabaseKind::Snowflake ||
+      driver == DatabaseKind::Firebird) {
+    return name != name.toUpper();
+  }
+
+  if (usesPostgresCompatibleSql(driver) || isDistributedPostgres(driver) ||
+      driver == DatabaseKind::DuckDb || driver == DatabaseKind::Redshift ||
+      driver == DatabaseKind::Hologres || driver == DatabaseKind::SpannerPostgres ||
+      isStreamingSql(driver)) {
+    return name != name.toLower();
+  }
+
+  return false;
+}
+
 QString quoteIdentifier(QString name, quesail::DatabaseKind driver) {
   if (driver==DatabaseKind::BigQuery) return bigQueryIdentifier(std::move(name));
   if (driver == DatabaseKind::IvorySql || driver == DatabaseKind::HighGo) {
@@ -834,6 +925,12 @@ QString quoteIdentifier(QString name, quesail::DatabaseKind driver) {
   auto q = (driver==DatabaseKind::GBase8a || quesail::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || quesail::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
+}
+
+QString quoteIdentifier(QString name, quesail::DatabaseKind driver, IdentifierQuoting mode) {
+  if (mode == IdentifierQuoting::Minimal && !identifierNeedsQuoting(name, driver))
+    return name;
+  return quoteIdentifier(std::move(name), driver);
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Dremio) return dremioObjectName(node);
@@ -1423,9 +1520,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       std::optional<TableDefinition> &definition) {
   if (p.driver==DatabaseKind::ManticoreSearch) return loadManticoreCatalog(db,n,cancel);
   if(p.driver!=DatabaseKind::GBase8a && !usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
+  const int objectLimit = effectiveCatalogObjectLimit(p, n);
+  const qint64 scaledBytes4M = objectLimit > 1000 ? 16 * 1024 * 1024 : 4 * 1024 * 1024;
+  const qint64 scaledBytes8M = objectLimit > 1000 ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
+  const qint64 scaledBytes1M = objectLimit > 1000 ? 16 * 1024 * 1024 : 1024 * 1024;
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);
-    const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+    const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{objectLimit,scaledBytes4M,32768},cancel);
     out.error=rows.error;out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
     if(!out.error.isEmpty() || out.cancelled || rows.cellTruncated || rows.rows.isEmpty())return out;
     QStringList ids;for(const auto& row:rows.rows){const auto id=row[1].toString();if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(id).hasMatch())throw std::runtime_error("例程 OID 无效");ids<<id;}
@@ -1448,7 +1549,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     const auto rows=db.executeBound("SELECT p.proname,p.oid::text,"+names.object("get_function_identity_arguments")+
       "(p.oid) FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace "
       "WHERE s.nspname=? AND p.prokind=?"+packageFilter+" ORDER BY p.proname,p.oid",
-      {n.schema,procedure?"p":"f"},{1000,4*1024*1024,32768},cancel);
+      {n.schema,procedure?"p":"f"},{objectLimit,scaledBytes4M,32768},cancel);
     CatalogResult result;
     result.error=rows.error; result.cancelled=rows.cancelled; result.truncated=rows.truncated||rows.cellTruncated;
     for (const auto& row:rows.rows) {
@@ -1483,7 +1584,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
       literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
-      (usesGaussCatalog(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+      (usesGaussCatalog(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{objectLimit,scaledBytes4M,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;
@@ -1498,7 +1599,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         "CASE COALESCE(p.proargmodes[p.i],'i') WHEN 'o' THEN 'OUT' WHEN 'b' THEN 'INOUT' WHEN 'v' THEN 'VARIADIC' WHEN 't' THEN 'OUT' ELSE 'IN' END || ' ' || "
         "format_type("+argumentType+",NULL) "
         "FROM (SELECT p.*,generate_series(1,COALESCE(array_length(p.proallargtypes,1),p.pronargs)) i FROM pg_proc p WHERE p.oid="+n.key+") p"+
-        (dolt?QString(" JOIN pg_type t ON t.oid=COALESCE(p.proallargtypes[p.i],p.proargtypes[p.i])"):QString{})+" ORDER BY p.i",{1000,4*1024*1024,32768},cancel);
+        (dolt?QString(" JOIN pg_type t ON t.oid=COALESCE(p.proallargtypes[p.i],p.proargtypes[p.i])"):QString{})+" ORDER BY p.i",{objectLimit,scaledBytes4M,32768},cancel);
     CatalogResult out;out.error=r.error;out.cancelled=r.cancelled;out.truncated=r.truncated||r.cellTruncated;
     for(const auto& row:r.rows)out.nodes<<child(n,"parameter",row.value(0).toString(),false,row.value(1).toString());
     return out;
@@ -1514,9 +1615,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   if(n.kind=="triggers" && p.driver==DatabaseKind::Teradata) return loadTeradataSources(db,n,cancel);
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
-  if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
+  if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, p, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
-  if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RisingWave) return loadRisingWaveCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Materialize) return loadMaterializeCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::QuestDb) return loadQuestDbCatalog(db, p, n, cancel);
@@ -1546,10 +1647,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     return result;
   }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
-  if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
-  if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
-  if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
+  if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Kylin) return loadKylinCatalog(db,p,n,cancel);
   if (usesTranswarpWarehouse(p.driver)) return loadTranswarpCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
@@ -1564,7 +1665,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   if (p.driver==DatabaseKind::Impala) return loadImpalaCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
-  if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Dremio) return loadDremioCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
@@ -1575,6 +1676,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (n.kind == "connection") return db.nativeCatalog(n, cancel);
     else if (n.kind == "redisKeys") {
       QueryLimits limits;
+      limits.maxRows = objectLimit;
       limits.maxCellBytes = 1024;
       const auto keys = db.redisKeys(limits, cancel);
       out.error = keys.error;
@@ -1610,7 +1712,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   };
   auto query = [&](QString sql, QString kind, bool expandable = true) {
     QueryLimits limits;
-    limits.maxRows = 1000;
+    limits.maxRows = objectLimit;
     auto r = db.execute(sql, limits, cancel);
     out.truncated |= r.truncated;
     out.cancelled |= r.cancelled;
@@ -1651,7 +1753,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       return out;
     }
     if (n.kind == "timescaleChunks") {
-      const auto chunks = db.execute(previewSql(p,n), {5000,8*1024*1024,8192}, cancel);
+      const int chunkLimit = effectiveCatalogObjectLimit(p, n, 5000);
+      const auto chunks = db.execute(previewSql(p,n), {chunkLimit,chunkLimit>5000?16*1024*1024:8*1024*1024,8192}, cancel);
       out.error=chunks.error;
       out.truncated=chunks.truncated || chunks.cellTruncated;
       out.cancelled=chunks.cancelled;
@@ -1757,7 +1860,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
         (n.object.isEmpty()?QString{}:" AND EVENT_OBJECT_TABLE="+obj)+
         " ORDER BY EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,TRIGGER_NAME",
-        {1000,4*1024*1024,32768},cancel);
+        {objectLimit,scaledBytes4M,32768},cancel);
     if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());
     out.truncated=result.truncated || result.cellTruncated;out.cancelled=result.cancelled;
     for(const auto& row:result.rows){auto trigger=child(n,"trigger",row[0].toString(),false,
@@ -1799,7 +1902,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (n.kind == "views") {
       const auto definitions = db.execute(
           "SELECT name,sql,rowid FROM main.sqlite_schema WHERE type='view' "
-          "AND name NOT LIKE 'sqlite_%' ORDER BY name", {1000,16*1024*1024,256*1024},cancel);
+          "AND name NOT LIKE 'sqlite_%' ORDER BY name", {objectLimit,16*1024*1024,256*1024},cancel);
       if (!definitions.error.isEmpty()) throw std::runtime_error(definitions.error.toStdString());
       out.cancelled = definitions.cancelled || cancel->load();
       out.truncated = definitions.truncated || definitions.cellTruncated;
@@ -1850,7 +1953,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                   database + " AND BINARY mv.mview_name=BINARY information_schema.tables.table_name)";
       // Compatible servers differ in which statistics columns they expose.
       const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
-          " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
+          " AND table_type = 'BASE TABLE' ORDER BY table_name", {objectLimit, scaledBytes8M, 4096}, cancel);
       out.truncated = rows.truncated || rows.cellTruncated;
       out.cancelled = rows.cancelled;
       if (!rows.error.isEmpty()) throw std::runtime_error(rows.error.toStdString());
@@ -1926,7 +2029,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           names = db.executeBound(
               "SELECT TABLE_NAME,REFRESH_STRATEGY,ID FROM mysql.view_materialized_info "
               "WHERE BINARY TABLE_SCHEMA=? AND IS_DROPPED=0 ORDER BY TABLE_NAME",
-              {n.database}, {1000,1024 * 1024,1024}, cancel);
+              {n.database}, {objectLimit,scaledBytes1M,1024}, cancel);
         } catch (const std::exception& error) {
           names.error = QString::fromUtf8(error.what());
         }
@@ -1947,7 +2050,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         }
       }
       const auto views = db.execute("SELECT table_name FROM information_schema.views" + filter + " ORDER BY table_name",
-                                    {1000,1024 * 1024,1024},cancel);
+                                    {objectLimit,scaledBytes1M,1024},cancel);
       if (!views.error.isEmpty()) throw std::runtime_error(views.error.toStdString());
       out.truncated = views.truncated || views.cellTruncated;
       const bool materialized = n.kind == "materializedViews";
@@ -2281,8 +2384,9 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if (auto ext = loadExtendedObjectCatalog(db, p, n, cancel))
     return *ext;
   CatalogResult result;
+  const int objectLimit = effectiveCatalogObjectLimit(p, n);
   if(usesTranswarpWarehouse(p.driver) && n.kind=="connection") {
-    const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{1000,1024*1024,8192},cancel);
+    const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{objectLimit,objectLimit>1000?16*1024*1024:1024*1024,8192},cancel);
     result.error=databases.error;result.cancelled=databases.cancelled;result.truncated=databases.truncated||databases.cellTruncated;
     for(const auto &row:databases.rows){auto namespaceNode=child(n,"schema",row.value(0).toString());namespaceNode.schema=namespaceNode.database=namespaceNode.name;result.nodes<<namespaceNode;}
   } else result=loadBaseCatalog(db,p,n,cancel,definition);
@@ -2370,7 +2474,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;
-    const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{1000,1024*1024,8192},cancel);
+    const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{objectLimit,objectLimit>1000?16*1024*1024:1024*1024,8192},cancel);
     result.error=rows.error;result.cancelled=rows.cancelled;result.truncated=rows.truncated||rows.cellTruncated;
     if(!rows.error.isEmpty())return result;
     for(const auto& row:rows.rows){

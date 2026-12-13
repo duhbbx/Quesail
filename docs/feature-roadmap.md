@@ -22,15 +22,15 @@
 
 ---
 
-## 二、与开源项目 DBX (`t8y2/dbx`) 的横向功能对比
+## 二、与主流轻量级跨平台数据库工作台的横向功能对比
 
-[DBX (`t8y2/dbx`)](https://github.com/t8y2/dbx) 是架构非常鲜明的开源轻量级跨平台数据库工作台（Rust + Tauri 2 + Vue 3 / CodeMirror 6，核心安装包约 15–25 MB，提供桌面端、Docker 自托管 Web 端、独立 CLI / MCP 与 `.dbxp` 签名插件商店 `t8y2/dbx-store`）。而 Quesail 是纯原生 C++20 + Qt Widgets 架构（零 WebView/Electron），拥有独立的 66+ 方言 C++20 SQL 编译器/优化器与深度 RDBMS 对象管理及例程调试能力。
+主流轻量级开源跨平台数据库工作台通常基于 Web 技术栈或跨平台桌面容器构建（核心安装包约 15–25 MB，提供桌面端、Docker 自托管 Web 端、独立 CLI / MCP 与签名插件目录）。而 Quesail 是纯原生 C++20 + Qt Widgets 架构（零 WebView/Electron），拥有独立的 66+ 方言 C++20 SQL 编译器/优化器与深度 RDBMS 对象管理及例程调试能力。
 
-将 Quesail `0.59.37` 与 DBX 横向对齐，可以清晰区分**必须追平项**、**已持平项（避免误判重复建设）**与 **Quesail 现有领先优势**：
+将 Quesail `0.59.37` 与主流工作台基准横向对齐，可以清晰区分**必须追平项**、**已持平项（避免误判重复建设）**与 **Quesail 现有领先优势**：
 
-### 1. DBX 已具备但 Quesail 尚缺失 / 待追平的功能（16 个功能域，对应 17 项路线图条目）
+### 1. 行业基准已具备但 Quesail 尚缺失 / 待追平的功能（16 个功能域，对应 17 项路线图条目）
 
-| 能力域 | DBX 现况 | Quesail `0.59.37` 现状 | 对应路线图编号 |
+| 能力域 | 行业基准现况 | Quesail `0.59.37` 现状 | 对应路线图编号 |
 | --- | --- | --- | --- |
 | 结构与数据比对 | 内置 Schema Diff 与 Data Diff 同步比对 | 仅支持“ER 模型 ↔ 数据库”比对（`er::compare`），缺少库/Schema 直接比对与表数据级比对 | **P0-1**、**P0-2** |
 | 跨库数据迁移 | 支持库间结构与数据迁移及批量导入导出 | 仅支持同构单表复制与单库导出，缺少异构跨库迁移向导 | **P0-3** |
@@ -45,23 +45,23 @@
 | SQL 编辑器代码折叠 | 基于 CodeMirror 6 提供语句/块级代码折叠 | `editor.cpp` 缺少基于 AST 的语句/CTE/`BEGIN...END` 代码折叠 | **P1-8** |
 | 包管理器分发与极简核心包 | Homebrew Cask / Scoop / Flatpak / npm 一键安装，核心包 ~15–25 MB | 提供 GitHub Releases 安装包，尚未进入 Homebrew/Scoop/Winget/npm 分发，核心包体积偏大 | **P1-9（新增）** |
 | 应用内自动更新 | 支持桌面端更新拉取与升级流程 | `application_help.cpp` 仅检查版本并跳转发布页，缺应用内下载校验安装回滚 | **P2-3** |
-| Docker 自托管 Web 工作台 | 官方镜像 `t8y2/dbx` 一键起 Web 服务供内网/浏览器团队使用 | 仅提供原生桌面客户端与本地 CLI，缺少自托管浏览器工作台形态 | **P2-6（新增）** |
+| Docker 自托管 Web 工作台 | 官方容器镜像一键起 Web 服务供内网/浏览器团队使用 | 仅提供原生桌面客户端与本地 CLI，缺少自托管浏览器工作台形态 | **P2-6（新增）** |
 | K8s 与 LDAP 基础设施工作区 | 通过官方扩展支持 Kubernetes 资源浏览与 LDAP 目录查看 | 已有 S3 对象存储、SSH 服务器运维与通信工具，缺少 K8s 与 LDAP 专属面板 | **P2-7（新增）** |
-| 插件 SDK 与签名扩展市场 | `.dbxp` 打包格式、Rust/Go/TS SDK、`@dbx-app/plugin-cli` 与 Ed25519 签名目录 `t8y2/dbx-store` | 规划中（见 `workbench-roadmap.md` P3），尚未落地进程外 IPC ABI 与扩展目录 | **P3-1** |
+| 插件 SDK 与签名扩展市场 | 独立打包格式、Rust/Go/TS SDK、脚手架 CLI 与 Ed25519 签名插件目录 | 规划中（见 `workbench-roadmap.md` P3），尚未落地进程外 IPC ABI 与扩展目录 | **P3-1** |
 
 ### 2. 双方已持平的功能（核查确认，不列入缺失清单）
 
-| 能力 | DBX 现况 | Quesail `0.59.37` 已落地实现 |
+| 能力 | 行业基准现况 | Quesail `0.59.37` 已落地实现 |
 | --- | --- | --- |
 | 多库与中间件覆盖 | 100+ 驱动与消息/注册中间件 | 已覆盖 102+ 入口 / 111 条目录配置（`product-roadmap.md`） |
-| AI SQL 助手与 MCP Server | 内置 AI 面板 + `@dbx-app/mcp-server`（分级策略） | 内置 AI 侧栏（流式响应、SQL 审阅卡片、受控执行）+ `quesail-cli mcp` / `serve` 与细粒度授权 |
-| 命令行工具（CLI） | `dbx-cli` 终端查询与连接操作 | `quesail-cli`（`agent_cli.cpp`：`query`/`explain`/`execute`/`select`/`ask`/`doctor`/`open`）与独立 `quesail-sql` |
+| AI SQL 助手与 MCP Server | 内置 AI 面板 + 分级策略 MCP 服务 | 内置 AI 侧栏（流式响应、SQL 审阅卡片、受控执行）+ `quesail-cli mcp` / `serve` 与细粒度授权 |
+| 命令行工具（CLI） | 终端查询与连接操作 CLI | `quesail-cli`（`agent_cli.cpp`：`query`/`explain`/`execute`/`select`/`ask`/`doctor`/`open`）与独立 `quesail-sql` |
 | 网格内联编辑与颜色标记/撤销 | 绿增/黄改/红删高亮 + 单格/单行撤销后批量保存 | `data_pane.cpp` 已实现同等绿（`#e7f4ec`）/黄（`#fff2ce`）/红（`#fbe8e6`）变更标记、还原单元格与撤销删除 |
 | SSH 隧道与 SFTP | 内置多认证 SSH 隧道与文件管理 | 完整多跳 SSH 隧道、交互终端分屏与双栏 SFTP（`ssh-roadmap.md` P0–P1） |
 | S3 对象存储浏览 | 通过插件提供 S3 浏览 | 已原生内置 OSS/S3/MinIO/七牛云工作区（`object_storage_pane.cpp`） |
 | 危险操作保护与凭据存储 | 系统钥匙串存储 + 危险 SQL 二次确认 | OS 钥匙串加密 + `query_safety.hpp` 实时行影响预估与高危确认 |
 
-### 3. Quesail 当前领先 DBX 的核心壁垒
+### 3. Quesail 当前领先行业基准的核心壁垒
 
 - **纯原生零 WebView 性能与工程可观测性**：C++20 + Qt Widgets 原生渲染（含 Win7 兼容构建、多实例共享 JRE 守护进程），内置**内存监控与 CPU 火焰图**（`memory_monitor_dialog.cpp`）。
 - **独立 C++20 多方言 SQL 编译器与优化器**：覆盖 66+ 方言/兼容模式的本地 AST/IR、跨方言转换、本地执行计划估算与基于实库元数据注释的模糊补全，无需连库即可做深度语义诊断。
@@ -76,39 +76,39 @@
 ### 评估维度
 
 1. **使用频次与痛点强度**：日常研发、DBA 排障、上下线发版中是否高频卡点。
-2. **竞品缺口与迁入门槛**：是否影响 Navicat / DBeaver / DataGrip / DBX 用户迁移到 Quesail。
+2. **竞品缺口与迁入门槛**：是否影响 Navicat / DBeaver / DataGrip 等竞品用户迁移到 Quesail。
 3. **架构复用杠杆**：能否直接复用 Quesail 现有的 C++ 多方言 SQL 编译器、异步任务中心和有界结果模型形成降维优势。
 4. **工程约束一致性**：严守工作线程隔离、有界内存/行数、不落盘明文密码、无占位符假按钮等核心架构原则。
 
 ### 25 项高价值缺失功能总览
 
-| 编号 | 功能名称 | 优先级 | 对标 DBX | 核查到的代码基线与核心缺口 | 核心用户价值 | 可复用的现有模块 |
+| 编号 | 功能名称 | 优先级 | 行业对标 | 核查到的代码基线与核心缺口 | 核心用户价值 | 可复用的现有模块 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **P0-1** | 数据库结构比对与同步 | **P0** | DBX 已有（追平） | `er_pane.cpp` / `er_model.hpp` 仅支持“ER 模型 ↔ 数据库”比对，缺少直接“连接/Schema ↔ 连接/Schema”比对同步工作区 | 研发/测试/生产发版前结构差异审计与一键生成变更 SQL | `er::compare`、SQL 方言 DDL 生成器、`query_safety` |
-| **P0-2** | 表数据比对与同步 | **P0** | DBX 已有（追平） | 完全缺失；仅能人工导出对照 | 核对上下游/主从/测试与线上数据差异并生成安全同步脚本 | `DataPageRequest`、有界分页流式读取、`result_export` |
-| **P0-3** | 跨库数据传输与异构迁移向导 | **P0** | DBX 已有（追平并增强） | `table_actions.hpp` 仅支持同构单表 `CopyStructure`/`CopyData` 与单库 dump | MySQL ↔ PG ↔ Oracle ↔ 达梦 ↔ SQL Server ↔ DuckDB 等整库/多表批量迁库 | C++20 多方言类型映射与 SQL 转换器、后台任务中心 |
-| **P0-4** | 本地 SQL 执行历史与全局操作审计 | **P0** | DBX 已有（追平） | 仅有手动“查询库”与 AI/MCP 审计（`agent_management.hpp`），缺少自动记录的本地执行历史 | 找回误关标签或数天前跑过的 SQL，记录耗时与影响行数，排障回溯 | `LocalStore`（SQLite）、`query_service`、敏感信息脱敏规则 |
-| **P0-5** | Excel (`.xlsx`) 导入导出、完整导出矩阵与多格式 Copy-As | **P0** | DBX 已有 XLSX（追平并扩展） | `result_export.hpp` 仅有 `Csv, Json, Sql`；`TableAction` 仅有 `ImportCsv`；`result_grid.cpp` 仅支持 TSV 复制 | 非技术/业务交付刚需的 `.xlsx` 读写，以及开发常用的 Markdown / JSON / `IN (...)` 复制 | `result_export.cpp`、`table_actions.cpp`、流式有界导出框架 |
-| **P0-6** | 数据库级实时监控、活动会话与锁排障面板 | **P0** | 超越 DBX（差异化） | `server_ops_pane.hpp` 偏 OS/SSH 运维，Redis 有监控/慢日志，RDBMS 缺少实时会话、锁等待树与 QPS 面板 | 生产卡死/慢查询/锁表时直接定位阻塞源头、查看执行中 SQL 并安全 Kill 会话 | `server_tools`、`query_service` 异步采集、`dependency_graph_view` |
-| **P1-1** | 深色模式、多主题体系与界面国际化 | **P1** | DBX 已有（追平） | `components.hpp` 硬编码浅色样式（`#f8fafc`），全应用硬编码简体中文，无 `QTranslator`/`.ts` 体系 | 长时间开发护眼刚需与海外用户/英文团队使用门槛消除 | `components.hpp` 集中式主题、`editor` 语法高亮配色 |
-| **P1-2** | 第三方客户端连接一键导入（Navicat / DBeaver / DataGrip / TablePlus） | **P1** | DBX 已有（追平） | `connection_transfer.cpp` 仅支持 Quesail 加密归档与 OpenSSH 配置导入 | 降低存量用户从主流工具一键迁移几十上百个连接的配置成本 | `connection_transfer.cpp`、`secret_store`、连接预览弹窗 |
-| **P1-3** | 生产安全防线深化：连接环境色标、只读保护与敏感数据脱敏 | **P1** | DBX 部分具备（追平并增强） | `SshConnectionOptions` 有 `SshEnvironment`，但 DB `ConnectionProfile` 缺少环境色标、默认只读保护与结果脱敏 | 防止误连生产库执行破坏性操作，截屏/导出时自动保护手机号、身份证、密钥等 PII | `types.hpp`、`query_safety.hpp`、`result_model` |
-| **P1-4** | 可视化查询构建器、交互式 BI 图表与 ER 补强 | **P1** | DBX 有 Chen 图与 SVG（追平并超越） | `table_report_dialog.cpp` 仅支持单表前 20 组静态横向柱状图；ER 画布缺少 Chen 氏图与完整 SVG 导出 | 拖拉拽拼装 SQL、结果集转交互式图表与多卡片看板、完整 ER 矢量导出 | `er_canvas` 图形连线能力、`result_model`、AI 助手 |
-| **P1-5** | 数据网格与结果集高频效率增强（Power Grid） | **P1** | 超越 DBX（差异化） | `result_grid.cpp` 缺少行转列（Transpose）、外键一键跳转、状态栏数值汇总、多格式单元格渲染与右键快捷筛选 | 宽表查看、跨表顺藤摸瓜排障、无须重跑 `SUM/AVG` 即时看选中统计与富媒体预览 | `result_grid.cpp`、`data_pane.cpp`、表元数据外键关系 |
-| **P1-6** | 本地大数据文件分析工作区（DuckDB 直查） | **P1** | DBX 已有（追平） | 已内置 DuckDB 1.5.4，但缺少拖拽即用的 `Parquet / CSV / JSON / Arrow` 只读工作区及 S3 对象直查 | 把 Quesail 变成轻量本地数仓工具，直接用 SQL 分析百兆级本地文件或 S3 日志 | DuckDB 驱动、`object_storage_pane.cpp`、有界结果模型 |
-| **P1-7** | 字段级数据血缘图与执行计划对比 | **P1** | DBX 有列血缘（追平并扩展） | 优化器已有列来源分析能力，但缺少可视化血缘图与两次 `EXPLAIN` 的并排 Diff 视图 | 改表/改字段前评估下游视图与报表影响；SQL 调优前后量化对比耗时与扫描行变化 | SQL 优化器列来源接口、`estimated_plan_view`、`dependency_graph_view` |
-| **P1-8** | SQL 编辑器进阶能力（含代码折叠）与联邦查询工作区 | **P1** | DBX 有代码折叠（追平并超越） | `federated_query.hpp` / `federate.cpp` 仅存在于核心库与 CLI，桌面端无入口；编辑器缺少代码折叠、Git 集成、多光标与键位自定义 | 跨库 `JOIN` 桌面直用；长 SQL 折叠、工程化版本管理与极致编码手感 | `federated_query`、`editor.cpp`、SQL AST 大纲与作用域 |
-| **P1-9** | 主流包管理器一键分发、独立 CLI/MCP 发布与核心包体积治理 | **P1** | DBX 已有（追平） | 缺少 Homebrew Cask / Scoop / Winget / Flatpak / npm 分发通道；完整捆绑体积显著大于轻量竞品 | 开发者一行命令安装更新；可选按需下发驱动与 JRE 降低首次下载与磁盘占用 | `scripts/` 多平台打包、`driver_packages`、`quesail-cli` |
-| **P2-1** | 现代云原生认证与企业密钥库集成 | **P2** | 超越 DBX（差异化） | 缺少 AWS IAM/SSO、Azure Entra ID、GCP OAuth2/ADC 真实云端闭环，以及 1Password / HashiCorp Vault 动态取密 | 打通企业生产与公有云托管库（RDS / BigQuery / Spanner / Snowflake）准入门槛 | `credentials.hpp`、`secret_store.hpp`、连接驱动参数层 |
-| **P2-2** | 客户端自动化批处理编排与无头 CLI 流水线 | **P2** | 超越 DBX（差异化） | 仅有 `quick_backup.cpp` 中的简单备份调度，缺少通用任务流编排与 headless 批处理执行器 | 定时自动执行备份、结构比对巡检、数据同步、字典导出与报表投递 | `task_center`、独立 CLI 工具框架、`database_tools` |
-| **P2-3** | 应用内签名自动更新与全平台交付闭环 | **P2** | DBX 已有（追平） | `application_help.cpp` 仅检查版本并跳转发布页，缺少应用内下载校验安装回滚及信创系统验证闭环 | 降低桌面端升级摩擦，确保 macOS / Windows / Linux / UOS / Kylin / 鸿蒙生产级稳定分发 | `application_help.cpp`、多平台打包脚本 |
-| **P2-4** | 长尾引擎深度补全与真实实例验收闭环 | **P2** | 超越 DBX（差异化） | `table-design-progress.md` 中 OLAP 原生表设计、部分表网格写入及部分仅夹具验证的驱动待闭环 | 消除“能连但设计/编辑受限”的体验断层，夯实企业级可靠性口碑 | `table_design.cpp`、`data_pane.cpp`、实机测试矩阵 |
-| **P2-5** | 团队工作区与 Git 驱动的非敏感配置同步 | **P2** | 超越 DBX（差异化） | 仅支持单机导入/导出加密连接包，缺少多人共享拓扑、片段、模型与脱敏规则的同步机制 | 团队统一连接目录、环境标记与公共 SQL 片段，同时严守凭据绝不出本机的安全底线 | `connection_archive`、连接分组与查询片段模型 |
-| **P2-6** | Docker 自托管 Web 工作台模式（Self-Hosted Browser Mode） | **P2** | DBX 已有（追平） | 当前仅提供原生桌面 GUI 与 CLI，尚无容器化服务端 + 浏览器远程访问形态 | 满足堡垒机、内网隔离环境、受限终端与零客户端安装的团队共享使用场景 | `quesail_core`、`query_service`、会话隔离层 |
-| **P2-7** | Kubernetes 资源浏览与 LDAP 目录管理工作区 | **P2** | DBX 已有插件（追平） | 已有 S3 对象存储、SSH 运维与通信工具，缺少 K8s 集群资源与 LDAP 目录工作区 | 统一运维人员在同一工作台内查看 Pod/ConfigMap/日志与企业目录账号树 | `server_ops_pane`、`navigation_pane`、只读凭证层 |
-| **P3-1** | 独立进程插件 SDK 与安全扩展市场 | **P3** | DBX 已有（追平） | 尚未建立进程外插件 ABI/IPC、脚手架 CLI 与签名目录体系（参考 DBX `.dbxp` + `dbx-store`） | 开放自定义数据源、单元格渲染器、导入导出器与团队内部工具扩展生态 | `driver_packages`、独立进程 Bridge 通信经验 |
-| **P3-2** | AI 工作台纵深演进（大库 Schema RAG、慢 SQL 闭环诊断、NL-to-BI） | **P3** | 超越 DBX（差异化） | AI 助手已能执行审阅 SQL，但面对千表大库缺乏语义检索，且未串联执行计划与历史执行上下文 | 从“问答写 SQL”升级为“大库精准检索 + 慢 SQL 自动压测对比优化 + 对话出图” | `ai_assistant`、`metadata_cache`、SQL 优化器与诊断 |
-| **P3-3** | SSH 与消息队列 P2 深度排障 | **P3** | 超越 DBX（差异化） | 缺少 Zmodem、动态命令补全、服务器直传（`ssh-roadmap.md` P2），以及 MQ 死信/重放/Protobuf 解码/安全重置位点 | 补齐重度运维与分布式消息中间件线上故障应急闭环 | `ssh_pane`、`kafka/rocketmq/rabbitmq/pulsar` 驱动 |
+| **P0-1** | 数据库结构比对与同步 | **P0** | 行业已有（追平） | `er_pane.cpp` / `er_model.hpp` 仅支持“ER 模型 ↔ 数据库”比对，缺少直接“连接/Schema ↔ 连接/Schema”比对同步工作区 | 研发/测试/生产发版前结构差异审计与一键生成变更 SQL | `er::compare`、SQL 方言 DDL 生成器、`query_safety` |
+| **P0-2** | 表数据比对与同步 | **P0** | 行业已有（追平） | 完全缺失；仅能人工导出对照 | 核对上下游/主从/测试与线上数据差异并生成安全同步脚本 | `DataPageRequest`、有界分页流式读取、`result_export` |
+| **P0-3** | 跨库数据传输与异构迁移向导 | **P0** | 行业已有（追平并增强） | `table_actions.hpp` 仅支持同构单表 `CopyStructure`/`CopyData` 与单库 dump | MySQL ↔ PG ↔ Oracle ↔ 达梦 ↔ SQL Server ↔ DuckDB 等整库/多表批量迁库 | C++20 多方言类型映射与 SQL 转换器、后台任务中心 |
+| **P0-4** | 本地 SQL 执行历史与全局操作审计 | **P0** | 行业已有（追平） | 仅有手动“查询库”与 AI/MCP 审计（`agent_management.hpp`），缺少自动记录的本地执行历史 | 找回误关标签或数天前跑过的 SQL，记录耗时与影响行数，排障回溯 | `LocalStore`（SQLite）、`query_service`、敏感信息脱敏规则 |
+| **P0-5** | Excel (`.xlsx`) 导入导出、完整导出矩阵与多格式 Copy-As | **P0** | 行业已有 XLSX（追平并扩展） | `result_export.hpp` 仅有 `Csv, Json, Sql`；`TableAction` 仅有 `ImportCsv`；`result_grid.cpp` 仅支持 TSV 复制 | 非技术/业务交付刚需的 `.xlsx` 读写，以及开发常用的 Markdown / JSON / `IN (...)` 复制 | `result_export.cpp`、`table_actions.cpp`、流式有界导出框架 |
+| **P0-6** | 数据库级实时监控、活动会话与锁排障面板 | **P0** | 行业领先（差异化） | `server_ops_pane.hpp` 偏 OS/SSH 运维，Redis 有监控/慢日志，RDBMS 缺少实时会话、锁等待树与 QPS 面板 | 生产卡死/慢查询/锁表时直接定位阻塞源头、查看执行中 SQL 并安全 Kill 会话 | `server_tools`、`query_service` 异步采集、`dependency_graph_view` |
+| **P1-1** | 深色模式、多主题体系与界面国际化 | **P1** | 行业已有（追平） | `components.hpp` 硬编码浅色样式（`#f8fafc`），全应用硬编码简体中文，无 `QTranslator`/`.ts` 体系 | 长时间开发护眼刚需与海外用户/英文团队使用门槛消除 | `components.hpp` 集中式主题、`editor` 语法高亮配色 |
+| **P1-2** | 第三方客户端连接一键导入（Navicat / DBeaver / DataGrip / TablePlus） | **P1** | 行业已有（追平） | `connection_transfer.cpp` 仅支持 Quesail 加密归档与 OpenSSH 配置导入 | 降低存量用户从主流工具一键迁移几十上百个连接的配置成本 | `connection_transfer.cpp`、`secret_store`、连接预览弹窗 |
+| **P1-3** | 生产安全防线深化：连接环境色标、只读保护与敏感数据脱敏 | **P1** | 行业部分具备（追平并增强） | `SshConnectionOptions` 有 `SshEnvironment`，但 DB `ConnectionProfile` 缺少环境色标、默认只读保护与结果脱敏 | 防止误连生产库执行破坏性操作，截屏/导出时自动保护手机号、身份证、密钥等 PII | `types.hpp`、`query_safety.hpp`、`result_model` |
+| **P1-4** | 可视化查询构建器、交互式 BI 图表与 ER 补强 | **P1** | 行业有 Chen 图与 SVG（追平并超越） | `table_report_dialog.cpp` 仅支持单表前 20 组静态横向柱状图；ER 画布缺少 Chen 氏图与完整 SVG 导出 | 拖拉拽拼装 SQL、结果集转交互式图表与多卡片看板、完整 ER 矢量导出 | `er_canvas` 图形连线能力、`result_model`、AI 助手 |
+| **P1-5** | 数据网格与结果集高频效率增强（Power Grid） | **P1** | 行业领先（差异化） | `result_grid.cpp` 缺少行转列（Transpose）、外键一键跳转、状态栏数值汇总、多格式单元格渲染与右键快捷筛选 | 宽表查看、跨表顺藤摸瓜排障、无须重跑 `SUM/AVG` 即时看选中统计与富媒体预览 | `result_grid.cpp`、`data_pane.cpp`、表元数据外键关系 |
+| **P1-6** | 本地大数据文件分析工作区（DuckDB 直查） | **P1** | 行业已有（追平） | 已内置 DuckDB 1.5.4，但缺少拖拽即用的 `Parquet / CSV / JSON / Arrow` 只读工作区及 S3 对象直查 | 把 Quesail 变成轻量本地数仓工具，直接用 SQL 分析百兆级本地文件或 S3 日志 | DuckDB 驱动、`object_storage_pane.cpp`、有界结果模型 |
+| **P1-7** | 字段级数据血缘图与执行计划对比 | **P1** | 行业有列血缘（追平并扩展） | 优化器已有列来源分析能力，但缺少可视化血缘图与两次 `EXPLAIN` 的并排 Diff 视图 | 改表/改字段前评估下游视图与报表影响；SQL 调优前后量化对比耗时与扫描行变化 | SQL 优化器列来源接口、`estimated_plan_view`、`dependency_graph_view` |
+| **P1-8** | SQL 编辑器进阶能力（含代码折叠）与联邦查询工作区 | **P1** | 行业有代码折叠（追平并超越） | `federated_query.hpp` / `federate.cpp` 仅存在于核心库与 CLI，桌面端无入口；编辑器缺少代码折叠、Git 集成、多光标与键位自定义 | 跨库 `JOIN` 桌面直用；长 SQL 折叠、工程化版本管理与极致编码手感 | `federated_query`、`editor.cpp`、SQL AST 大纲与作用域 |
+| **P1-9** | 主流包管理器一键分发、独立 CLI/MCP 发布与核心包体积治理 | **P1** | 行业已有（追平） | 缺少 Homebrew Cask / Scoop / Winget / Flatpak / npm 分发通道；完整捆绑体积显著大于轻量竞品 | 开发者一行命令安装更新；可选按需下发驱动与 JRE 降低首次下载与磁盘占用 | `scripts/` 多平台打包、`driver_packages`、`quesail-cli` |
+| **P2-1** | 现代云原生认证与企业密钥库集成 | **P2** | 行业领先（差异化） | 缺少 AWS IAM/SSO、Azure Entra ID、GCP OAuth2/ADC 真实云端闭环，以及 1Password / HashiCorp Vault 动态取密 | 打通企业生产与公有云托管库（RDS / BigQuery / Spanner / Snowflake）准入门槛 | `credentials.hpp`、`secret_store.hpp`、连接驱动参数层 |
+| **P2-2** | 客户端自动化批处理编排与无头 CLI 流水线 | **P2** | 行业领先（差异化） | 仅有 `quick_backup.cpp` 中的简单备份调度，缺少通用任务流编排与 headless 批处理执行器 | 定时自动执行备份、结构比对巡检、数据同步、字典导出与报表投递 | `task_center`、独立 CLI 工具框架、`database_tools` |
+| **P2-3** | 应用内签名自动更新与全平台交付闭环 | **P2** | 行业已有（追平） | `application_help.cpp` 仅检查版本并跳转发布页，缺少应用内下载校验安装回滚及信创系统验证闭环 | 降低桌面端升级摩擦，确保 macOS / Windows / Linux / UOS / Kylin / 鸿蒙生产级稳定分发 | `application_help.cpp`、多平台打包脚本 |
+| **P2-4** | 长尾引擎深度补全与真实实例验收闭环 | **P2** | 行业领先（差异化） | `table-design-progress.md` 中 OLAP 原生表设计、部分表网格写入及部分仅夹具验证的驱动待闭环 | 消除“能连但设计/编辑受限”的体验断层，夯实企业级可靠性口碑 | `table_design.cpp`、`data_pane.cpp`、实机测试矩阵 |
+| **P2-5** | 团队工作区与 Git 驱动的非敏感配置同步 | **P2** | 行业领先（差异化） | 仅支持单机导入/导出加密连接包，缺少多人共享拓扑、片段、模型与脱敏规则的同步机制 | 团队统一连接目录、环境标记与公共 SQL 片段，同时严守凭据绝不出本机的安全底线 | `connection_archive`、连接分组与查询片段模型 |
+| **P2-6** | Docker 自托管 Web 工作台模式（Self-Hosted Browser Mode） | **P2** | 行业已有（追平） | 当前仅提供原生桌面 GUI 与 CLI，尚无容器化服务端 + 浏览器远程访问形态 | 满足堡垒机、内网隔离环境、受限终端与零客户端安装的团队共享使用场景 | `quesail_core`、`query_service`、会话隔离层 |
+| **P2-7** | Kubernetes 资源浏览与 LDAP 目录管理工作区 | **P2** | 行业已有插件（追平） | 已有 S3 对象存储、SSH 运维与通信工具，缺少 K8s 集群资源与 LDAP 目录工作区 | 统一运维人员在同一工作台内查看 Pod/ConfigMap/日志与企业目录账号树 | `server_ops_pane`、`navigation_pane`、只读凭证层 |
+| **P3-1** | 独立进程插件 SDK 与安全扩展市场 | **P3** | 行业已有（追平） | 尚未建立进程外插件 ABI/IPC、脚手架 CLI 与签名目录体系（参考独立打包 + 签名目录模式） | 开放自定义数据源、单元格渲染器、导入导出器与团队内部工具扩展生态 | `driver_packages`、独立进程 Bridge 通信经验 |
+| **P3-2** | AI 工作台纵深演进（大库 Schema RAG、慢 SQL 闭环诊断、NL-to-BI） | **P3** | 行业领先（差异化） | AI 助手已能执行审阅 SQL，但面对千表大库缺乏语义检索，且未串联执行计划与历史执行上下文 | 从“问答写 SQL”升级为“大库精准检索 + 慢 SQL 自动压测对比优化 + 对话出图” | `ai_assistant`、`metadata_cache`、SQL 优化器与诊断 |
+| **P3-3** | SSH 与消息队列 P2 深度排障 | **P3** | 行业领先（差异化） | 缺少 Zmodem、动态命令补全、服务器直传（`ssh-roadmap.md` P2），以及 MQ 死信/重放/Protobuf 解码/安全重置位点 | 补齐重度运维与分布式消息中间件线上故障应急闭环 | `ssh_pane`、`kafka/rocketmq/rabbitmq/pulsar` 驱动 |
 
 ---
 
@@ -196,12 +196,12 @@
   - **规则化敏感数据脱敏（PII Masking）**：支持按列名正则或内置规则（手机号、身份证、邮箱、银行卡、密码哈希等）在结果网格展示、复制、导出和发送给 AI 上下文时自动打码。
 
 ### P1-4 可视化查询构建器、交互式 BI 图表与 ER 建模补强
-- **当前缺口**：`apps/desktop/table_report_dialog.cpp`（`TableAction::BuildBI`）当前仅为单表前 20 组静态横向柱状图；对标 DBX，`er_pane.cpp` 的 ER 建模尚缺 **Chen 氏实体-属性-联系（Entity-Attribute-Relationship）图表示法**以及**完整 ER 画布的矢量 SVG 导出**。
+- **当前缺口**：`apps/desktop/table_report_dialog.cpp`（`TableAction::BuildBI`）当前仅为单表前 20 组静态横向柱状图；对标主流工具，`er_pane.cpp` 的 ER 建模尚缺 **Chen 氏实体-属性-联系（Entity-Attribute-Relationship）图表示法**以及**完整 ER 画布的矢量 SVG 导出**。
 - **核心能力**：
   - **结果集即时图表**：在任意查询结果与表数据页增加“图表”视图，支持柱状图、折线图、面积图、饼图、散点图与基础透视汇总，交互式配置 X/Y 轴、分组维度与聚合函数，支持导出高分辨率 SVG/PNG。
   - **多卡片 BI 仪表盘工作区**：将多个保存的查询图表组合为可持久化、可定时/一键手动刷新的轻量本地 BI 看板。
   - **可视化查询构建器（Visual Query Builder）**：拖拽表节点到画布，自动基于外键或手动连线生成 `JOIN`，勾选输出字段、聚合、过滤条件与排序，实时双向同步生成标准 SQL 文本。
-  - **ER 建模补强（对标 DBX）**：在现有表结构视图之外增加 **Chen 氏（Entity-Attribute-Relationship）表示法**切换，并为整张分组 ER 画布提供矢量 **SVG 导出**（补齐当前仅支持 PNG/Markdown/Word/PDF 的短板）。
+  - **ER 建模补强**：在现有表结构视图之外增加 **Chen 氏（Entity-Attribute-Relationship）表示法**切换，并为整张分组 ER 画布提供矢量 **SVG 导出**（补齐当前仅支持 PNG/Markdown/Word/PDF 的短板）。
 
 ### P1-5 数据网格与结果集高频效率增强（Power Grid）
 - **当前缺口**：`result_grid.cpp` 与 `data_pane.cpp` 基础浏览和内联编辑完善，但缺少资深开发者高频依赖的网格级分析与跳转效率工具。
@@ -225,14 +225,14 @@
   - **执行计划并排对比（Explain Plan Diff）**：保存某条 SQL 优化前的执行计划快照，加索引或改写 SQL 后再次执行计划，提供并排树形/节点耗时与扫描行数 Diff，直观标出变快或退化的算子节点。
 
 ### P1-8 SQL 编辑器进阶能力（含代码折叠）与联邦查询工作区
-- **当前缺口**：`include/quesail/federated_query.hpp` 与 `apps/tools/federate.cpp` 已实现跨库联邦查询执行引擎，但桌面 GUI 尚未暴露入口；编辑器在工程化与重度编辑体验上仍有提升空间（对标 DBX 缺失语句/块级代码折叠）。
+- **当前缺口**：`include/quesail/federated_query.hpp` 与 `apps/tools/federate.cpp` 已实现跨库联邦查询执行引擎，但桌面 GUI 尚未暴露入口；编辑器在工程化与重度编辑体验上仍有提升空间（尚缺失语句/块级代码折叠）。
 - **核心能力**：
   - **联邦查询工作区（Federated Query UI）**：允许在查询标签页绑定多个不同数据库连接作为数据源别名（如 `mysql_orders` 与 `pg_users`），直接编写跨源 `SELECT ... JOIN` 并在后台只读投影聚合返回结果。
   - **Git 脚本工作区集成**：针对本地 SQL 工程目录或迁移脚本目录，提供轻量状态标识、Diff 预览、提交历史查看与分支切换提示。
   - **重度编辑效率补齐**：基于 SQL AST 的**代码折叠**（语句块 / CTE / `BEGIN...END` / 子查询）、自定义快捷键映射表（支持导出/预设）、多光标列编辑（Multi-cursor）、编辑器行书签与可选 Vim 模式。
 
 ### P1-9 主流包管理器一键分发、独立 CLI/MCP 发布与核心包体积治理
-- **当前缺口**：对标 DBX（约 15–25 MB 核心安装包，支持 `brew install --cask`、`scoop install`、Flatpak 与 `npm i -g @dbx-app/cli` / `@dbx-app/mcp-server`），Quesail 目前主要依赖 GitHub Releases 安装包，且默认携带较重运行时组件，开发者安装更新和极简部署成本偏高。
+- **当前缺口**：对标主流轻量级竞品（约 15–25 MB 核心安装包，支持 `brew install --cask`、`scoop install`、Flatpak 与 npm 全局安装），Quesail 目前主要依赖 GitHub Releases 安装包，且默认携带较重运行时组件，开发者安装更新和极简部署成本偏高。
 - **核心能力**：
   - **主流包管理器接入**：上架 **Homebrew Cask / Formula**（macOS/Linux）、**Scoop / Winget**（Windows）、**Flatpak / AUR**（Linux），以及提供轻量包装的独立 **`quesail-cli` / MCP Server** 便捷安装通道。
   - **核心包瘦身与运行时按需拉取**：在构建与发布矩阵中剥离非必需的离线大型运行时，让基础安装保持极简体积；JDBC 驱动、可选 Java 运行时及大型厂商 SDK 通过 `驱动与运行时` 目录按需校验下载与存储迁移。
@@ -277,14 +277,14 @@
   - **安全底线**：成员认证凭据（密码、私钥、Token）永远只保存在各成员本地安全存储中，同步仓库内明文凭据出现次数严格为 0。
 
 ### P2-6 Docker 自托管 Web 工作台模式（Self-Hosted Browser Mode）
-- **当前缺口**：DBX 提供官方 Docker 镜像（`t8y2/dbx:latest`，映射端口即可通过浏览器访问完整工作台），适合内网堡垒机、受限终端与零客户端安装团队；Quesail 当前仅提供原生桌面客户端与 CLI。
+- **当前缺口**：主流自托管竞品提供官方 Docker 镜像（映射端口即可通过浏览器访问完整工作台），适合内网堡垒机、受限终端与零客户端安装团队；Quesail 当前仅提供原生桌面客户端与 CLI。
 - **核心能力**：
   - 复用 `quesail_core`、`query_service` 与现有异步任务模型，提供可选的容器化 Web 服务形态（内置访问口令/OIDC 鉴权、TLS 终止与每用户隔离会话）。
   - 浏览器端保留核心对象浏览、SQL 编辑与有界结果网格，不依赖在客户机安装本地客户端即可接入内网数据库。
 - **验收标准**：单容器启动验证鉴权、错误密码拦截、断线取消、会话隔离与明文凭据零暴露。
 
 ### P2-7 Kubernetes 资源浏览与 LDAP 目录管理工作区
-- **当前缺口**：Quesail 已在 `0.59.36` 交付 S3 对象存储、SSH 服务器/集群运维（Systemd/Docker/Nginx/FRP）与通信调试工具，但对标 DBX 的基础设施插件矩阵，尚缺 **Kubernetes** 与 **LDAP** 专属工作区。
+- **当前缺口**：Quesail 已在 `0.59.36` 交付 S3 对象存储、SSH 服务器/集群运维（Systemd/Docker/Nginx/FRP）与通信调试工具，但对标基础设施扩展矩阵，尚缺 **Kubernetes** 与 **LDAP** 专属工作区。
 - **核心能力**：
   - **Kubernetes 只读/受控资源工作区**：读取标准 `kubeconfig`（支持切换 Context 与 Namespace），浏览 Workload（Pod / Deployment / StatefulSet / Job）、Service/Ingress、ConfigMap/Secret（默认掩码脱敏），支持有界实时 Pod 日志查看与筛选。
   - **LDAP 目录浏览与检索**：支持 `ldap://` / `ldaps://` / StartTLS 连接，展示 DN 树形结构、属性键值、Schema 对象类与过滤条件查询（只读优先，修改属性需二次确认）。
@@ -297,7 +297,7 @@
 
 ### P3-1 独立进程插件 SDK 与安全扩展市场
 - **核心能力**：
-  - 遵循 `docs/workbench-roadmap.md` P3 架构设计并参考 DBX `.dbxp` + `t8y2/dbx-store` 生态工程实践：采用独立子进程 + 版本化 IPC（复用 JDBC Bridge / Worker 进程隔离经验），插件崩溃绝不拖垮主窗口。
+  - 遵循 `docs/workbench-roadmap.md` P3 架构设计并参考行业独立打包 + 签名目录生态工程实践：采用独立子进程 + 版本化 IPC（复用 JDBC Bridge / Worker 进程隔离经验），插件崩溃绝不拖垮主窗口。
   - 开放四类核心扩展点：自定义数据源驱动、自定义单元格渲染/解码器、自定义导入导出格式、自定义工具面板与 AI Tool。
   - 配套提供插件脚手架 CLI（支持 C++/Go/TypeScript Sidecar SDK）、签名包清单（Ed25519 校验 + Host API 版本匹配）、显式权限声明（文件/网络/剪贴板沙箱）与可吊销的扩展目录仓库。
 
@@ -330,9 +330,9 @@ flowchart LR
 
 ### 各阶段落地策略建议
 1. **M1（立竿见影的日常口碑突破）**：优先交付 **P0-4（执行历史）**、**P0-5（`.xlsx` 与 Copy-As）** 与 **P0-1（库间结构比对）**——三者工程边界清晰，可直接复用现有 `LocalStore`、`er::compare` 与异步导出通道，短期内即可大幅减少用户切出 Quesail 的次数。
-2. **M2（发版/运维与用户迁入攻坚）**：交付 **P0-2（数据比对）**、**P0-3（跨库迁移）**、**P0-6（RDBMS 实时会话与锁监控）**，同步配合 **P1-1（深色模式 + 中英双语）**、**P1-2（Navicat/DBeaver 导入）**、**P1-3（生产红绿灯与脱敏）** 与 **P1-9（Homebrew/Scoop 包分发与瘦身）**，彻底消除用户从 DBX / Navicat / DBeaver 迁入的体验摩擦。
+2. **M2（发版/运维与用户迁入攻坚）**：交付 **P0-2（数据比对）**、**P0-3（跨库迁移）**、**P0-6（RDBMS 实时会话与锁监控）**，同步配合 **P1-1（深色模式 + 中英双语）**、**P1-2（Navicat/DBeaver 导入）**、**P1-3（生产红绿灯与脱敏）** 与 **P1-9（Homebrew/Scoop 包分发与瘦身）**，彻底消除用户从 Navicat / DBeaver / DataGrip 等客户端迁入的体验摩擦。
 3. **M3（建立差异化护城河）**：全面激活 Quesail 独有的底层技术资产——将 C++ 优化器的列血缘、DuckDB 本地引擎和跨库联邦查询引擎转化为 **P1-4 ~ P1-8** 的高直观桌面生产力。
-4. **M4（企业规模化、自托管与生态扩张）**：推进 **P2** 阶段云原生认证、自动化流水线、应用内自动更新、团队同步、Docker 自托管 Web 模式及 K8s/LDAP 工作区，并在安全沙箱验证通过后以 **P3** 插件 SDK（对标 `.dbxp` 生态）收官。
+4. **M4（企业规模化、自托管与生态扩张）**：推进 **P2** 阶段云原生认证、自动化流水线、应用内自动更新、团队同步、Docker 自托管 Web 模式及 K8s/LDAP 工作区，并在安全沙箱验证通过后以 **P3** 插件 SDK（独立签名扩展包生态）收官。
 
 ---
 
