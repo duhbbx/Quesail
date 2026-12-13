@@ -149,7 +149,7 @@
 
 ## 当前覆盖
 
-前端和兼容 profile 以 [注册表](../pro/sql/compiler/frontends/registry.cpp) 为准。每组列出已有代表用例，其他回归可在 [语法用例目录](../pro/tests/sql/syntax) 和 [编译器专项测试](../pro/tests/sql/compiler_test.cpp) 中查找。
+前端和兼容 profile 以 [注册表](../src/sql/compiler/frontends/registry.cpp) 为准。每组列出已有代表用例，其他回归可在 [语法用例目录](../tests/sql/syntax) 和 [编译器专项测试](../tests/sql/compiler_test.cpp) 中查找。
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
@@ -292,7 +292,7 @@
 2. 涉及 AST、IR、补全或格式化时，补对应的 C++ 回归。需要验证同方言生成时，检查重新解析后的类型、作用域和关键属性；跨方言转换则记录等价条件与拒绝条件。
 3. 跑下面的回归，再更新表中用例数和「下次从这里开始」。有真库结果时记录数据库版本及验证范围；只有本地测试时，实库验收仍保留为待做。
 
-当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../pro/tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
+当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
 
 ```sh
 cmake -S . -B build/compiler -DQUESAIL_COMPILER_ONLY=ON -DQUESAIL_BUILD_TESTS=ON

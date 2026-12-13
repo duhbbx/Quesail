@@ -50,7 +50,6 @@ class ApplicationHelp final : public QObject {
 public:
     ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dataDirectory, const StartupTiming *startupTiming);
     void checkForUpdates(bool manual);
-    void showLicenseDialog(const QString &preloadedLicenseFile = {});
 
 private:
     void showAbout();

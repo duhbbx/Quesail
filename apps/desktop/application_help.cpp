@@ -1,10 +1,8 @@
 #include "application_help.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
-#include "license_dialog.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/operation_timing.hpp"
-#include "quesail/pro_runtime.hpp"
 #include "quesail/version.hpp"
 #include "startup_timing.hpp"
 
@@ -353,10 +351,6 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     })->setObjectName("menuOperationLog");
     menu->addSeparator();
     using Icon = quesail::ui::QuickActionIcon;
-    auto *licenseAct = quesail::ui::addIconAction(*menu, Icon::Key, "许可证与商业版激活", this,
-                                                  [this] { showLicenseDialog(); });
-    licenseAct->setObjectName("menuLicenseActivation");
-    licenseAct->setMenuRole(QAction::NoRole);
     auto *about = quesail::ui::addIconAction(*menu, Icon::Help, "关于 Quesail", this, &ApplicationHelp::showAbout);
     about->setObjectName("menuAboutQuesail");
     about->setMenuRole(QAction::NoRole);
@@ -367,22 +361,6 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
     });
     copy->setObjectName("menuCopySystemInfo");
     copy->setMenuRole(QAction::NoRole);
-}
-
-void ApplicationHelp::showLicenseDialog(const QString &preloadedLicenseFile) {
-    const QString licDir = quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_);
-    LicenseDialog dialog(owner_, licDir);
-    connect(&dialog, &LicenseDialog::licenseStatusChanged, this, [this](bool active, const QString &plan) {
-        if (auto *status = owner_ ? owner_->findChild<QStatusBar *>() : nullptr) {
-            status->showMessage(
-                active ? QStringLiteral("商业版授权已激活（%1）").arg(plan.toUpper())
-                       : QStringLiteral("当前设备已恢复为社区版授权"),
-                4000);
-        }
-    });
-    if (!preloadedLicenseFile.trimmed().isEmpty())
-        dialog.loadLicenseFile(preloadedLicenseFile);
-    dialog.exec();
 }
 
 void ApplicationHelp::showAbout() {
@@ -455,31 +433,6 @@ void ApplicationHelp::showAbout() {
         value->setWordWrap(true);
         fields->addWidget(label, row, 0);
         fields->addWidget(value, row++, 1);
-    }
-    {
-        auto *divider = new QFrame;
-        divider->setObjectName("aboutSystemDivider");
-        divider->setFixedHeight(1);
-        fields->addWidget(divider, row++, 0, 1, 2);
-
-        const auto lic = quesail::ProRuntime::instance().licenseStatus(
-            quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_));
-        const QString licSummary = lic.active
-            ? QStringLiteral("商业版 (%1) · %2")
-                  .arg(lic.plan.toUpper(),
-                       lic.customer.isEmpty() ? QStringLiteral("商业用户") : lic.customer)
-            : QStringLiteral("社区版（免费额度）");
-        auto *licLabel = new QLabel(QStringLiteral("授权版本"));
-        licLabel->setProperty("aboutFieldLabel", true);
-        licLabel->setMinimumHeight(34);
-        auto *licValue = new QLabel(licSummary);
-        licValue->setObjectName(QStringLiteral("aboutLicenseEdition"));
-        licValue->setProperty("aboutFieldValue", true);
-        licValue->setTextFormat(Qt::PlainText);
-        licValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        licValue->setWordWrap(true);
-        fields->addWidget(licLabel, row, 0);
-        fields->addWidget(licValue, row++, 1);
     }
     layout->addWidget(panel, 1);
 

@@ -8,6 +8,7 @@
 #include "table_pane.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/er_svg_export.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QClipboard>
@@ -327,6 +328,7 @@ void ErPane::start(const QString& label,Work work,Done done) {
         },Qt::QueuedConnection);
     });
     connect(thread,&QThread::finished,thread,&QObject::deleteLater);
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
 }
 

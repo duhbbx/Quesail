@@ -1,4 +1,5 @@
 #pragma once
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThread>
 #include <memory>
 #include <optional>
@@ -16,5 +17,6 @@ void runDatabaseJob(QObject* owner, Work work, Done done) {
         done(std::move(result->value), result->error);
     });
     QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
 }

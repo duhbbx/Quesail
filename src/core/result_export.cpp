@@ -747,7 +747,9 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             for (int column = 0; column < row.size(); ++column) {
                 const auto& value = row[column];
                 if (format == ResultExportFormat::Csv)
-                    fields << (!value.isValid() || value.isNull() ? QString{} : csv(text(value)));
+                    fields << (!value.isValid() || value.isNull()
+                                   ? (options.csvNullText.isEmpty() ? QString{} : csv(options.csvNullText))
+                                   : csv(text(value)));
                 else if (kind==DatabaseKind::ManticoreSearch) {
                     TableColumn field;
                     field.name=result.columns[column];

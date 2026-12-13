@@ -9,10 +9,14 @@
 class QFrame;
 class QLineEdit;
 class QResizeEvent;
+class QTabBar;
 class QToolButton;
 class QTreeWidget;
+class QWheelEvent;
 
 namespace quesail::ui {
+
+bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event);
 
 class WorkspaceTabs final : public QTabWidget {
     Q_OBJECT

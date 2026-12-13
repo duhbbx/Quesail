@@ -83,7 +83,6 @@ class MainWindow final : public QMainWindow {
     QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();
     void scheduleUpdateCheck();
-    void openLicenseActivationDialog(const QString &preloadedLicenseFile = {});
     bool restoredSession() const { return restoredSession_; }
   signals:
     void queryFinished();

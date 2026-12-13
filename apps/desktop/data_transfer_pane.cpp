@@ -6,9 +6,9 @@
 #include "migration_report_dashboard.hpp"
 #include "migration_report_pdf.hpp"
 #include "quesail/ai_profiles.hpp"
-#include "quesail/pro_runtime.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/table_design.hpp"
 
 namespace {
@@ -77,6 +77,13 @@ QString truncateBounded(const QString &text, int maxChars) {
     if (text.size() <= maxChars)
         return text;
     return text.left(maxChars) + QStringLiteral("…");
+}
+
+void startSizedWorkerThread(QThread *thread) {
+    if (!thread)
+        return;
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
+    thread->start();
 }
 
 QString objectIconKeyForKind(quesail::MigrationObjectKind kind) {
@@ -5064,7 +5071,7 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
             collectPortraitAndStrategy(false);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
@@ -5139,7 +5146,7 @@ void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::refreshTargetInspection() {
@@ -5200,7 +5207,7 @@ void DataTransferPane::refreshTargetInspection() {
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::promptCustomTargetSchema() {
@@ -5487,7 +5494,7 @@ void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::collectTargetPortraitAsync() {
@@ -5556,7 +5563,7 @@ void DataTransferPane::collectTargetPortraitAsync() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::onIndexOverheadChanged() {
@@ -5668,7 +5675,7 @@ void DataTransferPane::runPreChecksAsync() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::forceOverrideSelectedPreCheck() {
@@ -5840,16 +5847,12 @@ void DataTransferPane::exportAssessmentPdf() {
     const QString html = quesail::renderAssessmentReportHtml(
         currentPortrait_, currentStrategy_, currentPreChecks_, srcName, dstName);
     QString err;
-    bool watermarked = false;
-    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("数据库迁移评估报告"),
-                                            &err, 50, &watermarked)) {
+    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("数据库迁移评估报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出评估报告失败"), err);
         return;
     }
-    const QString msg = watermarked
-                            ? QStringLiteral("评估报告已导出至：\n%1\n（页数超过免费版 50 页限制，已自动添加水印；激活商业版可移除水印）").arg(path)
-                            : QStringLiteral("评估报告已导出至：\n%1").arg(path);
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"), msg);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"),
+                                            QStringLiteral("评估报告已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::exportAssessmentDocx() {
@@ -5871,16 +5874,12 @@ void DataTransferPane::exportAssessmentDocx() {
     const QString html = quesail::renderAssessmentReportHtml(
         currentPortrait_, currentStrategy_, currentPreChecks_, srcName, dstName);
     QString err;
-    bool watermarked = false;
-    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("数据库迁移评估报告"),
-                                             &err, 50, &watermarked)) {
+    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("数据库迁移评估报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出评估 Word 报告失败"), err);
         return;
     }
-    const QString msg = watermarked
-                            ? QStringLiteral("评估 Word 报告已导出至：\n%1\n（页数超过免费版 50 页限制，已自动添加水印；激活商业版可移除水印）").arg(path)
-                            : QStringLiteral("评估 Word 报告已导出至：\n%1").arg(path);
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"), msg);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"),
+                                            QStringLiteral("评估 Word 报告已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::refreshCheckpointSelector() {
@@ -6214,7 +6213,7 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
             setCurrentPageIndex(PageSqlPreviewAi);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::onSelectedObjectChanged() {
@@ -6279,11 +6278,6 @@ void DataTransferPane::updatePage2SummaryBadges() {
     const int selected = objectModel_->selectedCount();
     const qint64 bytes = objectModel_->selectedBytes();
     const qint64 rows = objectModel_->selectedRows();
-    int selectedTables = 0;
-    for (const auto &obj : currentPlan_.objects) {
-        if (obj.selected && obj.kind == quesail::MigrationObjectKind::Table)
-            ++selectedTables;
-    }
     applyBadgeStyle(page2SelectedBadge_,
                     QStringLiteral("已选 %1 / %2 个对象 (%3 行)")
                         .arg(selected)
@@ -6291,21 +6285,9 @@ void DataTransferPane::updatePage2SummaryBadges() {
                         .arg(rows),
                     selected > 0 ? QStringLiteral("dev") : QStringLiteral("neutral"));
 
-    const auto licStatus = quesail::ProRuntime::instance().licenseStatus(
-        quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_));
-    const bool overTableCap = !licStatus.migrationUnlimited && selectedTables > licStatus.migrationMaxTables;
-    const bool overBytesCap = !licStatus.migrationUnlimited && bytes > licStatus.migrationMaxBytes;
-    if (overTableCap || overBytesCap) {
-        applyBadgeStyle(page2SizeBadge_,
-                        QStringLiteral("预计 %1 / %2 张表 · 超出免费额度 (100表 / 500MB)，需商业版")
-                            .arg(quesail::formatMigrationBytes(bytes))
-                            .arg(selectedTables),
-                        QStringLiteral("warning"));
-    } else {
-        applyBadgeStyle(page2SizeBadge_,
-                        QStringLiteral("预计数据量：%1").arg(quesail::formatMigrationBytes(bytes)),
-                        QStringLiteral("neutral"));
-    }
+    applyBadgeStyle(page2SizeBadge_,
+                    QStringLiteral("预计数据量：%1").arg(quesail::formatMigrationBytes(bytes)),
+                    QStringLiteral("neutral"));
     if (currentStrategy_.estimatedMaxSeconds > 0) {
         applyBadgeStyle(page2EstimateBadge_,
                         QStringLiteral("预估耗时：%1 ~ %2 秒")
@@ -7079,7 +7061,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
         finishAiSuggestion(targetObjectKey, *out, iterativeAutoRetry, remainingAutoRounds);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::finishAiSuggestion(const QString &objectKey,
@@ -7298,7 +7280,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 // ============================================================================
@@ -7549,7 +7531,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::applyProgressUpdateToUi(const quesail::MigrationProgressUpdate &u) {
@@ -7762,7 +7744,7 @@ void DataTransferPane::remigrateSelectedTable() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::pauseMigration() {
@@ -7903,7 +7885,7 @@ void DataTransferPane::triggerWebhookNotificationIfNeeded(const quesail::Migrati
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 // ============================================================================
@@ -8319,7 +8301,7 @@ void DataTransferPane::triggerAiFixForPendingError() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::retrySinglePendingError() {
@@ -8403,7 +8385,7 @@ void DataTransferPane::retrySinglePendingError() {
         updateTaskStatusBadge();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::batchRetryPendingErrors() {
@@ -8492,7 +8474,7 @@ void DataTransferPane::batchRetryPendingErrors() {
         updateTaskStatusBadge();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 quesail::FailedObjectExportContext DataTransferPane::buildFailedExportContext() const {
@@ -8673,7 +8655,7 @@ void DataTransferPane::runVerificationAsync() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    startSizedWorkerThread(thread);
 }
 
 void DataTransferPane::populateVerificationTables(const quesail::PostMigrationVerification &ver) {
@@ -9178,16 +9160,12 @@ void DataTransferPane::exportMigrationPdfReport() {
 
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
-    bool watermarked = false;
-    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"),
-                                            &err, 100, &watermarked)) {
+    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), err);
         return;
     }
-    const QString msg = watermarked
-                            ? QStringLiteral("迁移报告已导出至：\n%1\n（超出免费版 100 页限制，已自动添加水印）").arg(path)
-                            : QStringLiteral("迁移报告已导出至：\n%1").arg(path);
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), msg);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
+                                            QStringLiteral("迁移报告已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::exportMigrationDocxReport() {
@@ -9203,16 +9181,12 @@ void DataTransferPane::exportMigrationDocxReport() {
 
     const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
-    bool watermarked = false;
-    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("跨库迁移任务报告"),
-                                             &err, 100, &watermarked)) {
+    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出 Word 报告失败"), err);
         return;
     }
-    const QString msg = watermarked
-                            ? QStringLiteral("迁移 Word 报告已导出至：\n%1\n（超出免费版 100 页限制，已自动添加水印）").arg(path)
-                            : QStringLiteral("迁移 Word 报告已导出至：\n%1").arg(path);
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), msg);
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
+                                            QStringLiteral("迁移 Word 报告已导出至：\n%1").arg(path));
 }
 
 void DataTransferPane::exportMigrationCsvReport() {

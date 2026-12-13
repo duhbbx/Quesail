@@ -34,8 +34,6 @@
 #include "import_wizard_dialog.hpp"
 #include "data_transfer_pane.hpp"
 #include "db_monitor_pane.hpp"
-#include "license_dialog.hpp"
-#include "quesail/pro_runtime.hpp"
 #include "file_analytics_pane.hpp"
 #include "lineage_plan_pane.hpp"
 #include "federated_query_pane.hpp"
@@ -2555,23 +2553,6 @@ void MainWindow::openPiiMaskingDialog() {
 }
 
 void MainWindow::openTeamSyncDialog() {
-    const QString licStorageDir = quesail::ProRuntime::defaultLicenseStorageDir(dataDirectory_);
-    QString collabErr;
-    const QuesailProStatus collabSt =
-        quesail::ProRuntime::instance().checkCollaborationAccess(&collabErr, licStorageDir);
-    if (collabSt != QS_PRO_OK) {
-        quesail::ui::MessageDialog::warning(
-            this,
-            QStringLiteral("需要商业版授权"),
-            collabErr.isEmpty()
-                ? QStringLiteral("团队工作区同步与协作功能需要商业版授权（collab 权限），即将打开激活窗口。")
-                : collabErr);
-        LicenseDialog dlg(this, licStorageDir);
-        dlg.exec();
-        if (quesail::ProRuntime::instance().checkCollaborationAccess(&collabErr, licStorageDir) != QS_PRO_OK)
-            return;
-    }
-
     QVector<quesail::TeamSnippetSpec> snippets;
     const auto &lib = snippets_->library();
     snippets.reserve(lib.snippets.size());
@@ -4121,10 +4102,6 @@ void MainWindow::setupMenus() {
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
     addIconAction(*help, Icon::Refresh, "应用内更新检查", this, [this] { openInAppUpdater(); })
         ->setObjectName("menuInAppUpdater");
-}
-void MainWindow::openLicenseActivationDialog(const QString &preloadedLicenseFile) {
-    if (applicationHelp_)
-        applicationHelp_->showLicenseDialog(preloadedLicenseFile);
 }
 
 void MainWindow::scheduleUpdateCheck() {

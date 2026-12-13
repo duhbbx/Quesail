@@ -88,7 +88,7 @@ def main():
     executed={row['id']:row for row in execution['cases']}
     candidates=[row for row in map(json.loads,args.input.read_text().splitlines())
                 if row.get('path')=='tests/sql/syntax/postgresql/window-roundtrip.sqltest' and row.get('native_ast_equal') is False]
-    command=[args.python,'-I','-B',str(Path('pro/scripts/sql-grammar/postgresql-native/probe.py').resolve())]
+    command=[args.python,'-I','-B',str(Path('scripts/sql-grammar/postgresql-native/probe.py').resolve())]
     identity=json.loads(subprocess.run(command+['--version'],text=True,capture_output=True,check=True,timeout=10).stdout)
     entries=[]
     for row in candidates:

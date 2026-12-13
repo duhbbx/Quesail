@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
@@ -900,6 +901,7 @@ void SchemaComparePane::startCompare() {
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
 }
 
@@ -1122,6 +1124,7 @@ void SchemaComparePane::executeSyncSql() {
             QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”刷新结构差异。").arg(out->appliedStatements));
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
 }
 

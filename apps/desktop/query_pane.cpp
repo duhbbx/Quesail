@@ -5,6 +5,7 @@
 #include "quesail/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
+#include "workspace_tabs.hpp"
 #include "editor_sql_tools.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/result_filter.hpp"
@@ -24,6 +25,7 @@
 #include <QRunnable>
 #include <QThreadPool>
 #include <QThread>
+#include <QWheelEvent>
 #include <atomic>
 #include <utility>
 
@@ -126,9 +128,26 @@ QThreadPool &scriptReadPool() {
     return *pool;
 }
 
+class TabWheelScrollFilter final : public QObject {
+public:
+    using QObject::QObject;
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event && event->type() == QEvent::Wheel) {
+            if (auto *bar = qobject_cast<QTabBar *>(watched);
+                bar && quesail::ui::handleTabBarWheelEvent(bar, static_cast<QWheelEvent *>(event)))
+                return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 } // namespace
 
 void QueryPane::connectControls() {
+    resultTabs->tabBar()->setExpanding(false);
+    resultTabs->tabBar()->setUsesScrollButtons(true);
+    resultTabs->tabBar()->installEventFilter(new TabWheelScrollFilter(resultTabs->tabBar()));
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
     connect(resultTabs->tabBar(), &QTabBar::tabBarDoubleClicked, this,

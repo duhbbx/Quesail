@@ -6,6 +6,7 @@
 #include "quesail/database.hpp"
 #include "quesail/federated_query.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 
 #include <QElapsedTimer>
@@ -819,5 +820,6 @@ void FederatedQueryPane::runFederatedQuery() {
                 .arg(outcome->result.elapsedMs));
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
 }

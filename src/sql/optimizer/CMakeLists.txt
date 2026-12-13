@@ -1,6 +1,5 @@
 add_library(quesail_sql_optimizer STATIC optimizer.cpp logical.cpp memo.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp)
 target_include_directories(quesail_sql_optimizer PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/../include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_frontend)
@@ -11,13 +10,13 @@ else()
  target_compile_options(quesail_sql_optimizer PRIVATE -Wall -Wextra -Wpedantic "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2>")
 endif()
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
- add_executable(quesail-sql-optimizer-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/sql/optimizer_test.cpp")
+ add_executable(quesail-sql-optimizer-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/optimizer_test.cpp")
  target_link_libraries(quesail-sql-optimizer-tests PRIVATE quesail_sql_optimizer)
  set_target_properties(quesail-sql-optimizer-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-optimizer COMMAND quesail-sql-optimizer-tests)
  set_tests_properties(quesail-sql-optimizer PROPERTIES TIMEOUT 30)
 
- add_executable(quesail-sql-interpreter-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/sql/interpreter_test.cpp")
+ add_executable(quesail-sql-interpreter-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/interpreter_test.cpp")
  target_link_libraries(quesail-sql-interpreter-tests PRIVATE quesail_sql_optimizer)
  set_target_properties(quesail-sql-interpreter-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-interpreter COMMAND quesail-sql-interpreter-tests)
@@ -25,7 +24,7 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
 endif()
 
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
- add_executable(quesail-sql-rel-metadata-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/sql/rel_metadata_test.cpp")
+ add_executable(quesail-sql-rel-metadata-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rel_metadata_test.cpp")
  target_link_libraries(quesail-sql-rel-metadata-tests PRIVATE quesail_sql_optimizer)
  set_target_properties(quesail-sql-rel-metadata-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-rel-metadata COMMAND quesail-sql-rel-metadata-tests)

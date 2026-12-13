@@ -58,7 +58,7 @@ def batches(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--python',default=sys.executable)
-    parser.add_argument('--probe',type=Path,default=Path('pro/scripts/sql-grammar/postgresql-native/probe.py'))
+    parser.add_argument('--probe',type=Path,default=Path('scripts/sql-grammar/postgresql-native/probe.py'))
     parser.add_argument('--input',type=Path,default=Path('.cache/sql-grammar-20261127/candidates.jsonl'))
     parser.add_argument('--local-report',type=Path)
     parser.add_argument('--fixtures',action='store_true')

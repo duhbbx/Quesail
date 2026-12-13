@@ -9,12 +9,12 @@
 #include "quesail/migration_assessment.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/package_design.hpp"
-#include "quesail/pro_runtime.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/trigger_design.hpp"
 
@@ -2533,54 +2533,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             ++prog.completedOther;
     };
 
-    std::atomic<quint64> liveMeterId{0};
-    struct MigrationMeterGuard {
-        std::atomic<quint64> &idRef;
-        ~MigrationMeterGuard() {
-            const quint64 id = idRef.exchange(0);
-            if (id != 0)
-                ProRuntime::instance().endMigrationMeter(id);
-        }
-    } liveMeterGuard{liveMeterId};
-
-    {
-        qint64 estimatedBytes = 0;
-        for (int slot : stage2TableSlots)
-            estimatedBytes += qMax<qint64>(0, plan.objects[slotConfigs[slot].planIndex].sizeBytes);
-        const QString licenseStorageDir = options.checkpointDir.trimmed().isEmpty()
-                                              ? QString{}
-                                              : QDir(options.checkpointDir).filePath(QStringLiteral("../license"));
-        QString limitErr;
-        const QuesailProStatus limitStatus = ProRuntime::instance().checkMigrationPlanLimits(
-            stage2TableSlots.size(), estimatedBytes, &limitErr, licenseStorageDir);
-        if (limitStatus != QS_PRO_OK && limitStatus != QS_PRO_ERR_NOT_LOADED) {
-            const QString errCodeStr = (limitStatus == QS_PRO_ERR_LICENSE_TABLE_LIMIT)
-                                           ? QStringLiteral("QS_PRO_ERR_LICENSE_TABLE_LIMIT")
-                                           : QStringLiteral("QS_PRO_ERR_LICENSE_DATA_LIMIT");
-            MigrationErrorRecord err;
-            err.stepId = QStringLiteral("S3");
-            err.objectKey = QStringLiteral("task:license");
-            err.objectName = report.targetName;
-            err.phase = MigrationPhase::SchemaCreate;
-            err.errorCode = errCodeStr;
-            err.category = MigrationErrorCategory::Permission;
-            err.rawMessage = limitErr;
-            err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-            err.suggestedAction = QStringLiteral("请在「帮助 → 许可证与商业版激活」中激活商业版，或缩减迁移范围至 100 表 / 500 MB 以内。");
-            report.errors.push_back(std::move(err));
-            report.errorCategoryCounts[MigrationErrorCategory::Permission] += 1;
-            {
-                QMutexLocker lock(&stateMutex);
-                emitProgressLocked({}, limitErr);
-            }
-            report.elapsedMs = totalTimer.elapsed();
-            return report;
-        }
-        quint64 startedId = 0;
-        if (ProRuntime::instance().beginMigrationMeter(stage2TableSlots.size(), &startedId, &limitErr, licenseStorageDir) == QS_PRO_OK)
-            liveMeterId.store(startedId);
-    }
-
     QElapsedTimer schemaStageTimer;
     schemaStageTimer.start();
     qint64 stage3ElapsedMs = 0;
@@ -3480,8 +3432,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             offset += batchCount;
 
                         qint64 targetThrottleMs = 0;
-                        bool meterExceeded = false;
-                        QString meterExceededMsg;
                         {
                             QMutexLocker lock(&stateMutex);
                             if (checkpoint) {
@@ -3494,38 +3444,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             tblRes.migratedRows = tblCp.migratedRows;
                             throttledRows += batchCount;
                             throttledBytes += batchBytes;
-                            const quint64 mId = liveMeterId.load();
-                            if (mId != 0) {
-                                const QString licDir = options.checkpointDir.trimmed().isEmpty()
-                                                           ? QString{}
-                                                           : QDir(options.checkpointDir).filePath(QStringLiteral("../license"));
-                                QString mErr;
-                                const QuesailProStatus mSt = ProRuntime::instance().recordMigrationBytes(
-                                    mId, batchBytes, &mErr, licDir);
-                                if (mSt == QS_PRO_ERR_LICENSE_DATA_LIMIT) {
-                                    meterExceeded = true;
-                                    meterExceededMsg = mErr;
-                                    workerAbort.store(true);
-                                    MigrationErrorRecord err;
-                                    err.stepId = QStringLiteral("S5");
-                                    err.objectKey = objRes.objectKey;
-                                    err.schema = obj.schema;
-                                    err.objectName = objRes.objectName;
-                                    err.kind = MigrationObjectKind::TableData;
-                                    err.phase = MigrationPhase::DataInsert;
-                                    err.errorCode = QStringLiteral("QS_PRO_ERR_LICENSE_DATA_LIMIT");
-                                    err.category = MigrationErrorCategory::Permission;
-                                    err.rawMessage = mErr;
-                                    err.occurredAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                                    err.suggestedAction = QStringLiteral("免费版单次迁移上限为 500 MB，请激活商业版后继续。");
-                                    report.errors.push_back(std::move(err));
-                                    report.errorCategoryCounts[MigrationErrorCategory::Permission] += 1;
-                                }
-                            }
                             emitObjectStatusLocked(objRes,
-                                                   meterExceeded
-                                                       ? meterExceededMsg
-                                                       : QStringLiteral("表 %1 已迁移 %2 行").arg(obj.name).arg(tblCp.migratedRows));
+                                                   QStringLiteral("表 %1 已迁移 %2 行").arg(obj.name).arg(tblCp.migratedRows));
 
                             if (options.maxRowsPerSecond > 0 || options.maxBytesPerSecond > 0) {
                                 const qint64 reqRowsMs = (options.maxRowsPerSecond > 0)
@@ -3563,13 +3483,6 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                 }
                                 break;
                             }
-                        }
-
-                        if (meterExceeded) {
-                            tableFailed = true;
-                            objRes.status = QStringLiteral("failed");
-                            objRes.errorSummary = meterExceededMsg;
-                            break;
                         }
 
                         if (batchCount < boundedBatch)
@@ -3692,6 +3605,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                 workerAbort.store(true);
                         }
                     });
+                    t->setStackSize(sql::compiler::workerStackBytes);
                     threads.push_back(t);
                     t->start();
                 }

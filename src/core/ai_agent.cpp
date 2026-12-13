@@ -1,6 +1,7 @@
 #include "quesail/ai_agent.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QElapsedTimer>
 
 #include <QCryptographicHash>
@@ -543,6 +544,7 @@ void AiAgent::receive(const QJsonObject &message) {
         }
         sendNext();
     });
+    worker_->setStackSize(sql::compiler::workerStackBytes);
     worker_->start();
 }
 }

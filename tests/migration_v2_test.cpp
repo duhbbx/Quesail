@@ -1,5 +1,6 @@
 #include "quesail/migration_assessment.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/migration_engine.hpp"
 #include "quesail/migration_ir.hpp"
 #include "quesail/migration_task.hpp"
@@ -40,6 +41,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QToolButton>
 #include <QWidget>
 #include <QtTest>
@@ -1022,6 +1024,20 @@ private slots:
             QFile f(migPdfPath);
             QVERIFY(f.open(QIODevice::ReadOnly));
             QVERIFY(f.read(5) == QByteArray("%PDF-"));
+        }
+
+        const QString migDocxPath = dir.filePath(QStringLiteral("migration_report.docx"));
+        QVERIFY2(quesail::ui::exportHtmlReportToDocx(migHtml, migDocxPath, QStringLiteral("Migration Report"), &err),
+                 qPrintable(err));
+        {
+            QFile f(migDocxPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QVERIFY(bytes.size() > 500);
+            QVERIFY(bytes.startsWith(QByteArray("PK\x03\x04", 4)));
+            QVERIFY(bytes.contains("word/document.xml"));
+            QVERIFY(!bytes.contains("header1.xml"));
+            QVERIFY(!bytes.contains("PowerPlusWaterMarkObject"));
         }
 
         const QString csvPath = dir.filePath(QStringLiteral("migration_report.csv"));
@@ -3548,6 +3564,35 @@ private slots:
         QVERIFY(subTabs != nullptr && subTabs->count() == 4);
         QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferOpenSummaryReportBtn")) != nullptr);
         QVERIFY(pane.findChild<MigrationReportDashboard *>(QStringLiteral("transferReportDashboard")) != nullptr);
+    }
+
+    void nestedViewConversionOnSizedWorkerThread() {
+        const QString nestedViewDdl = QStringLiteral(
+            "CREATE VIEW [sales].[v_customer_orders] AS\n"
+            "SELECT c.customer_id, c.customer_name,\n"
+            "  COALESCE(SUM(CASE WHEN o.status = 'PAID' THEN COALESCE(o.total_amount, 0) ELSE 0 END), 0) AS paid_total,\n"
+            "  COALESCE(COUNT(o.order_id), 0) AS order_cnt\n"
+            "FROM [sales].[customers] c\n"
+            "LEFT JOIN [sales].[orders] o ON o.customer_id = c.customer_id\n"
+            "GROUP BY c.customer_id, c.customer_name;");
+
+        QString converted;
+        QStringList notes;
+        quesail::DdlConversionStatus status = quesail::DdlConversionStatus::AutoSuccess;
+
+        QThread *worker = QThread::create([&]() {
+            converted = quesail::convertObjectDdl(
+                nestedViewDdl, quesail::MigrationObjectKind::View,
+                quesail::DatabaseKind::SQLServer, quesail::DatabaseKind::Dameng, notes, status);
+        });
+        QVERIFY(worker != nullptr);
+        worker->setStackSize(quesail::sql::compiler::workerStackBytes);
+        worker->start();
+        QVERIFY(worker->wait(30000));
+        delete worker;
+
+        QVERIFY2(!converted.trimmed().isEmpty(), qPrintable(notes.join(QLatin1Char('\n'))));
+        QVERIFY2(converted.contains(QStringLiteral("CREATE"), Qt::CaseInsensitive), qPrintable(converted));
     }
 
     void aiSuggestionIsolatedPerPreviewObject() {

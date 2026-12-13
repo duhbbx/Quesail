@@ -45,7 +45,7 @@ SQL
 
 ```sh
 cmake --build build --target quesail-sql-syntax-tests quesail-sql-tests quesail-sql-completion-tests quesail-tests quesail-workbench-regression-tests
-build/quesail_pro_build/sql/compiler/quesail-sql-syntax-tests pro/tests/sql/syntax/postgresql/grouping-context.sqltest
+build/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax/postgresql/grouping-context.sqltest
 ctest --test-dir build -R '^quesail-(sql-(syntax|foundation|completion)|workbench-regression|core)$' --output-on-failure
 ```
 

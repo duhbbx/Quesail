@@ -1,5 +1,5 @@
 #include "quesail/sql/optimizer/rel_metadata.hpp"
-#include "../../sql/optimizer/optimizer_internal.hpp"
+#include "../../src/sql/optimizer/optimizer_internal.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>

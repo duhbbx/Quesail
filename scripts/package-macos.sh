@@ -80,13 +80,6 @@ if [[ -f "$obclient" ]]; then
   install_name_tool -id "@loader_path/libquesail-obclient.dylib" "$obclient"
   other_binaries+=("-executable=$obclient")
 fi
-for pro_name in libquesail_doc_export.dylib libquesail_sql_engine.dylib libquesail_migration_pro.dylib; do
-  pro_lib="$stage_dir/Contents/Frameworks/$pro_name"
-  if [[ -f "$pro_lib" ]]; then
-    install_name_tool -id "@loader_path/$pro_name" "$pro_lib"
-    other_binaries+=("-executable=$pro_lib")
-  fi
-done
 macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_binaries[@]}"} \
   "-executable=$stage_dir/Contents/PlugIns/platforms/libqcocoa.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/styles/libqmacstyle.dylib" \

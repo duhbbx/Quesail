@@ -13,6 +13,7 @@ struct ExportOptions {
     bool minimalIdentifierQuoting = false;
     XlsxHeaderMode xlsxHeaderMode = XlsxHeaderMode::NameOnly;
     QStringList columnComments;
+    QString csvNullText;
 };
 DatabaseKind cachedSqlDialect(DatabaseKind connectionKind, const QueryResult&);
 QByteArray exportResult(const QueryResult&, ResultExportFormat, DatabaseKind,

@@ -7,6 +7,8 @@
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
+#include <QToolButton>
+#include <QWheelEvent>
 #include <algorithm>
 #include <optional>
 
@@ -142,10 +144,49 @@ protected:
         QTabBar::mouseReleaseEvent(event);
     }
 
+    void wheelEvent(QWheelEvent* event) override {
+        if (!handleTabBarWheelEvent(this, event))
+            QTabBar::wheelEvent(event);
+    }
+
 private:
     QFrame* dropMarker_;
     std::optional<QPoint> dragOrigin_;
 };
+
+bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event) {
+    if (!bar || !event || bar->count() <= 1)
+        return false;
+    const QPoint pixel = event->pixelDelta();
+    const QPoint angle = event->angleDelta();
+    const int delta = !pixel.isNull()
+        ? (qAbs(pixel.x()) >= qAbs(pixel.y()) ? pixel.x() : pixel.y())
+        : (!angle.isNull() ? (qAbs(angle.x()) >= qAbs(angle.y()) ? angle.x() : angle.y()) : 0);
+    if (delta == 0)
+        return false;
+
+    QToolButton* leftButton = nullptr;
+    QToolButton* rightButton = nullptr;
+    for (auto* button : bar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (button->arrowType() == Qt::LeftArrow)
+            leftButton = button;
+        else if (button->arrowType() == Qt::RightArrow)
+            rightButton = button;
+    }
+    const bool overflowed =
+        (leftButton && leftButton->isVisible()) || (rightButton && rightButton->isVisible());
+    if (!overflowed)
+        return false;
+
+    auto* target = delta > 0 ? leftButton : rightButton;
+    const int steps = !pixel.isNull() ? 1 : qBound(1, qAbs(delta) / 120, 6);
+    if (target && target->isEnabled()) {
+        for (int i = 0; i < steps && target->isEnabled(); ++i)
+            target->click();
+    }
+    event->accept();
+    return true;
+}
 
 bool matchesTab(const QString& title, const QString& context, const QString& needle) {
     if (needle.isEmpty() || title.contains(needle, Qt::CaseInsensitive) ||

@@ -219,6 +219,13 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   exportOpts.minimalIdentifierQuoting = parent &&
       (parent->property("quesailMinimalQuoting").toBool() ||
        (parent->window() && parent->window()->property("quesailMinimalQuoting").toBool()));
+  if (format == ResultExportFormat::Csv && parent) {
+    const QVariant csvNullProp = parent->property("quesailCsvNullText").isValid()
+        ? parent->property("quesailCsvNullText")
+        : (parent->window() ? parent->window()->property("quesailCsvNullText") : QVariant{});
+    if (csvNullProp.isValid())
+      exportOpts.csvNullText = csvNullProp.toString();
+  }
   if (format == ResultExportFormat::Xlsx) {
     if (tableDefinition) {
       QHash<QString, QString> commentMap;
