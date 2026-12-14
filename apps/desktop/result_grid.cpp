@@ -1,7 +1,9 @@
 #include "result_grid.hpp"
+#include "quesail/i18n.hpp"
 #include "cell_inspector_drawer.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
+#include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
@@ -462,14 +464,15 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
     if(!index.isValid())return;
     const auto value=index.data(Qt::UserRole);const auto name=grid->model()->headerData(index.column(),Qt::Horizontal,Qt::UserRole).toString();
     Dialog dialog(grid);dialog.setObjectName("resultCellDialog");
-    const auto title = name + QString(" · 第 %1 行").arg(index.row()+1);
+    const auto title = name + quesail::trText(QString(" · 第 %1 行")).arg(index.row()+1);
     dialog.setWindowTitle(title);dialog.resize(760,540);
     const bool binary=value.userType()==QMetaType::QByteArray,isNull=!value.isValid() || value.isNull();
-    const auto summary = isNull?QString("NULL"):binary?QString("二进制 · %1 字节").arg(value.toByteArray().size()):QString("文本 · %1 字符").arg(value.toString().size());
+    const auto summary = isNull?QString("NULL"):binary?quesail::trText(QString("二进制 · %1 字节")).arg(value.toByteArray().size()):quesail::trText(QString("文本 · %1 字符")).arg(value.toString().size());
     auto* layout = databaseActionForm::layout(dialog, title, summary, "database");
     auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
     auto* tabs=new QTabWidget;panel->addWidget(tabs,1);
-    auto add=[&](QString tabTitle,QString text,QString object){auto* editor=new QPlainTextEdit;editor->setObjectName(object);editor->setReadOnly(true);editor->setLineWrapMode(QPlainTextEdit::NoWrap);editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));editor->setStyleSheet("QPlainTextEdit { background:#fcfdff; border:1px solid #d5e0ec; border-radius:6px; padding:8px 10px; }");editor->setPlainText(text);tabs->addTab(editor,tabTitle);};
+    const auto spec = quesail::activeThemeSpec();
+    auto add=[&](QString tabTitle,QString text,QString object){auto* editor=new QPlainTextEdit;editor->setObjectName(object);editor->setReadOnly(true);editor->setLineWrapMode(QPlainTextEdit::NoWrap);editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));editor->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:8px 10px; selection-background-color:%4; selection-color:%5; }").arg(spec.editor.background, spec.editor.foreground, spec.colors.border, spec.editor.selectionBg, spec.editor.selectionFg));editor->setPlainText(text);tabs->addTab(editor,tabTitle);};
     add(binary?"十六进制":"文本",binary?QString::fromLatin1(value.toByteArray().toHex(' ')):valueText(value),"resultCellText");
     if(!isNull && !binary){QJsonParseError error;const auto json=QJsonDocument::fromJson(value.toString().toUtf8(),&error);if(error.error==QJsonParseError::NoError && !json.isNull())add("JSON",QString::fromUtf8(json.toJson(QJsonDocument::Indented)),"resultCellJson");}
     auto* footer = databaseActionForm::footerBar(layout);
@@ -645,7 +648,7 @@ public:
             return QStringLiteral("类型");
         if (section == 2)
             return QStringLiteral("注释");
-        return QStringLiteral("行 %1").arg(section - 2);
+        return quesail::trText(QStringLiteral("行 %1")).arg(section - 2);
     }
 
     QVariant data(const QModelIndex& idx, int role) const override {
@@ -1011,17 +1014,17 @@ void showColumnValueFrequencyDialog(QTableView* grid, int column,
     if (columnName.isEmpty())
         columnName = model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
     if (columnName.isEmpty())
-        columnName = QStringLiteral("第 %1 列").arg(column + 1);
+        columnName = quesail::trText(QStringLiteral("第 %1 列")).arg(column + 1);
 
     Dialog dialog(grid);
     dialog.setObjectName(QStringLiteral("columnValueFrequencyDialog"));
-    dialog.setWindowTitle(QStringLiteral("列值分布与排序 - %1").arg(columnName));
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("列值分布与排序 - %1")).arg(columnName));
     dialog.resize(620, 440);
 
     auto* layout = new QVBoxLayout(&dialog);
     auto* summary = new QLabel(&dialog);
     summary->setObjectName(QStringLiteral("columnFrequencySummary"));
-    summary->setText(QStringLiteral("共统计 %1 行 · 不同值 %2 个%3（点击表头“值”或“数量”可切换排序）")
+    summary->setText(quesail::trText(QStringLiteral("共统计 %1 行 · 不同值 %2 个%3（点击表头“值”或“数量”可切换排序）"))
                          .arg(freq.totalRows)
                          .arg(freq.distinctCount)
                          .arg(freq.truncated ? QStringLiteral("（已按上限截断）") : QString{}));
@@ -1166,7 +1169,7 @@ QString formatRecordFormSummaryValue(const RecordFormField& field, int maxChars)
     text.replace(QLatin1Char('\n'), QLatin1Char(' '));
     if (text.size() <= cap)
         return text;
-    return text.left(cap) + QStringLiteral("…（共 %1 字符）").arg(text.size());
+    return text.left(cap) + quesail::trText(QStringLiteral("…（共 %1 字符）")).arg(text.size());
 }
 
 QVector<RecordFormField> extractRecordFormFields(const QAbstractItemModel* model, int row) {
@@ -1311,7 +1314,7 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     const auto loadRow = [&](int targetRow) {
         currentRow = qBound(0, targetRow, model->rowCount() - 1);
         activeFields = extractRecordFormFields(model, currentRow);
-        rowPos->setText(QStringLiteral("第 %1 / %2 行").arg(currentRow + 1).arg(model->rowCount()));
+        rowPos->setText(quesail::trText(QStringLiteral("第 %1 / %2 行")).arg(currentRow + 1).arg(model->rowCount()));
         prevBtn->setEnabled(currentRow > 0);
         nextBtn->setEnabled(currentRow + 1 < model->rowCount());
 

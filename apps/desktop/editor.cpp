@@ -1,4 +1,5 @@
 #include "quesail/sql_editor_helpers.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "application_settings.hpp"
@@ -213,14 +214,15 @@ template <typename Apply>
 bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                        bool inComment, Apply apply) {
     int start = 0;
+    const auto ed = quesail::activeThemeSpec().editor;
     if (inComment) {
       auto end = text.indexOf("*/");
       if (end < 0) {
-        apply(0, text.size(), QColor("#8997a3"));
+        apply(0, text.size(), QColor(ed.comment));
         return true;
       }
       start = end + 2;
-      apply(0, start, QColor("#8997a3"));
+      apply(0, start, QColor(ed.comment));
     }
     const auto bytes = text.mid(start).toUtf8();
     const auto tokens =
@@ -376,8 +378,8 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       return cur - 1;
     };
 
-    const QColor schemaColor("#7c3aed");
-    const QColor aliasColor("#b45309");
+    const QColor schemaColor(ed.identifierSchema);
+    const QColor aliasColor(ed.identifierAlias);
     std::vector<QColor> colors(parsed.size());
     bool inFromClause = false;
     for (int s = 0; s < static_cast<int>(sigIndices.size()); ++s) {
@@ -451,20 +453,20 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       QColor color = colors[i];
       if (!color.isValid()) {
         if (tok.kind == quesail::sql::TokenKind::Symbol && tok.symbolSpelling == QLatin1String("@"))
-          color = QColor("#9b5823");
+          color = QColor(ed.quotedIdentifier);
         else if (tok.kind == quesail::sql::TokenKind::Comment)
-          color = QColor("#8997a3");
+          color = QColor(ed.comment);
         else if (tok.kind == quesail::sql::TokenKind::String)
-          color = QColor("#247867");
+          color = QColor(ed.stringLiteral);
         else if (tok.kind == quesail::sql::TokenKind::Number)
-          color = QColor("#a76932");
+          color = QColor(ed.number);
         else if (tok.kind == quesail::sql::TokenKind::Word) {
           if (tok.prevAt)
-            color = QColor("#9b5823");
+            color = QColor(ed.quotedIdentifier);
           else if (tok.isKeyword)
-            color = QColor("#315bb0");
+            color = QColor(ed.keyword);
           else if (tok.isDataType)
-            color = QColor("#0e7490");
+            color = QColor(ed.functionName);
         }
       }
       if (color.isValid() && tok.length > 0)
@@ -523,6 +525,7 @@ protected:
     auto dialect = dialect_;
     int prefix = 0;
     bool continuedComment = previousBlockState() == 1;
+    const auto ed = quesail::activeThemeSpec().editor;
     if (log_) {
       const auto *info = dynamic_cast<const SqlLogBlock *>(currentBlockUserData());
       if (!info) {
@@ -530,7 +533,7 @@ protected:
         return;
       }
       if (info->queryFailure) {
-        const QColor red("#bd303d");
+        const QColor red(ed.errorText);
         const auto heading = QStringLiteral("执行失败：");
         const auto serverPrefix = QStringLiteral("ERROR:");
         const auto text = QStringView(line);
@@ -553,7 +556,7 @@ protected:
       kind = info->kind;
       dialect = displayDialect(displayDialect(kind));
       prefix = info->prefixLength;
-      if (prefix) setFormat(0, prefix, QColor("#536f89"));
+      if (prefix) setFormat(0, prefix, QColor(ed.prefixColumn));
       continuedComment &= !info->first;
     }
     const auto text = prefix ? line.mid(prefix) : line;
@@ -564,8 +567,10 @@ protected:
       auto matches = parts.globalMatch(text);
       while (matches.hasNext()) {
         const auto part = matches.next();
-        const auto color = part.capturedStart(1)>=0 ? "#8997a3" : part.capturedStart(2)>=0 ? "#247867" :
-                           part.capturedStart(3)>=0 ? "#9b5823" : "#315bb0";
+        const auto color = part.capturedStart(1) >= 0 ? ed.comment
+                           : part.capturedStart(2) >= 0 ? ed.stringLiteral
+                           : part.capturedStart(3) >= 0 ? ed.quotedIdentifier
+                                                        : ed.keyword;
         setFormat(prefix+part.capturedStart(),part.capturedLength(),QColor(color));
       }
       setCurrentBlockState(0);
@@ -586,24 +591,25 @@ protected:
       static const QRegularExpression punctuation(R"re([\{\}\[\]:,])re");
       for (auto it = punctuation.globalMatch(text); it.hasNext();) {
         const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#5b6b7c"));
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.operatorSymbol));
       }
       static const QRegularExpression numbers(R"re(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)re");
       for (auto it = numbers.globalMatch(text); it.hasNext();) {
         const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#9c4a1a"));
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.variableName));
       }
       static const QRegularExpression literals(R"re(\b(?:true|false|null)\b)re");
       for (auto it = literals.globalMatch(text); it.hasNext();) {
         const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor("#7c3aed"));
+        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.identifierSchema));
       }
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);
       while (matches.hasNext()) {
         const auto match = matches.next();
         const bool key = text.mid(match.capturedEnd()).trimmed().startsWith(':');
-        setFormat(prefix + match.capturedStart(), match.capturedLength(), QColor(key ? "#315bb0" : "#247867"));
+        setFormat(prefix + match.capturedStart(), match.capturedLength(),
+                  QColor(key ? ed.keyword : ed.stringLiteral));
       }
       setCurrentBlockState(0);
       return;
@@ -614,8 +620,8 @@ protected:
       int end = first;
       while (end < text.size() && !text.at(end).isSpace()) ++end;
       if (first < end) {
-        if (text.at(first) == '#') setFormat(prefix + first, text.size() - first, QColor("#8997a3"));
-        else setFormat(prefix + first, end - first, QColor("#315bb0"));
+        if (text.at(first) == '#') setFormat(prefix + first, text.size() - first, QColor(ed.comment));
+        else setFormat(prefix + first, end - first, QColor(ed.keyword));
       }
       setCurrentBlockState(0);
       return;
@@ -708,6 +714,12 @@ SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)
       autoFormatOnSource_(displayMode_ == DdlDisplayMode::Formatted) {
   setSqlTextStyle(this);
   setReadOnly(true);
+}
+
+void SqlReadOnlyView::refreshTheme() {
+  if (highlighter_ && highlighter_->document())
+    highlighter_->rehighlight();
+  refreshGutterTheme();
 }
 void SqlReadOnlyView::setDialect(quesail::sql::compiler::Dialect dialect) {
   setFoldDialect(dialect, displayDialect(dialect), quesail::sql::compiler::SqlExtension::None);
@@ -950,6 +962,7 @@ void SqlEditor::resizeEvent(QResizeEvent *event) {
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
+  const auto ed = quesail::activeThemeSpec().editor;
   bool problem = false, note = false, safety = false;
   for (const auto &mark : diagnostics_)
     if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
@@ -959,7 +972,7 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
     }
   const auto center = top + fontMetrics().height() / 2.0;
   if (problem || note) {
-    const QColor color(problem ? "#d00020" : "#b57516");
+    const QColor color(problem ? ed.gutterErrorMarker : ed.gutterWarningMarker);
     painter.setPen(color);
     painter.setBrush(color);
     if (safety && !problem) {
@@ -972,20 +985,20 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
   if (debugGutter_) {
     const auto marker = debugBreakpoints_.constFind(block.blockNumber() + 1);
     if (marker != debugBreakpoints_.cend()) {
-      painter.setPen(QPen(QColor("#cc344b"), 1.8));
-      painter.setBrush(marker.value().first ? QBrush(QColor("#cc344b")) : QBrush(Qt::NoBrush));
+      painter.setPen(QPen(QColor(ed.gutterBreakpoint), 1.8));
+      painter.setBrush(marker.value().first ? QBrush(QColor(ed.gutterBreakpoint)) : QBrush(Qt::NoBrush));
       painter.drawEllipse(QPointF(17, center), 5, 5);
     }
     if (block.blockNumber() + 1 == debugLine_) {
-      painter.setBrush(QColor("#d39200"));
+      painter.setBrush(QColor(ed.gutterBookmark));
       painter.setPen(Qt::NoPen);
       const QPointF arrow[]{{25, double(top + 3)}, {31, center},
                            {25, double(top + fontMetrics().height() - 3)}};
       painter.drawPolygon(arrow, 3);
     }
-    return QColor("#9aa8b6");
+    return QColor(ed.gutterMarker);
   }
-  return QColor(problem ? "#d00020" : note ? "#a56309" : "#9aa8b6");
+  return QColor(problem ? ed.gutterErrorMarker : note ? ed.warningUnderline : ed.gutterMarker);
 }
 
 void SqlEditor::markerClicked(const QTextBlock &block, Qt::KeyboardModifiers modifiers) {
@@ -1005,9 +1018,10 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
   SqlTextView::paintEvent(event);
+  const auto ed = quesail::activeThemeSpec().editor;
   if(debugLine_>0 && !debugError_.isEmpty()){
     auto block=document()->findBlockByNumber(debugLine_-1);
-    if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor("#fff0f2"));hint.setPen(QColor("#b33142"));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
+    if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor(ed.errorBg));hint.setPen(QColor(ed.errorText));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
   }
   if (diagnostics_.isEmpty())
     return;
@@ -1028,7 +1042,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         continue;
       const bool severe = mark.error || mark.metadata;
       const bool thinWave = severe || mark.warning;
-      QPen underline(QColor(severe ? "#d00020" : "#a56309"),
+      QPen underline(QColor(severe ? ed.errorUnderline : ed.warningUnderline),
                      thinWave ? 1.3 : 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
       if (!severe)
         underline.setDashPattern({2.0, 0.8});
@@ -1582,7 +1596,7 @@ void SqlEditor::refreshDiagnostics() {
     else *duplicate = mark;
   }
   const auto status = templates ? QString("查询片段与模板参数将在执行前展开并检查") : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
-      diagnosticStatus_ + QString(" · %1 处影响范围较大").arg(liveSafetyMarks_.size());
+      diagnosticStatus_ + quesail::trText(QString(" · %1 处影响范围较大")).arg(liveSafetyMarks_.size());
   if (diagnosticCard_->isVisible()) {
     QToolTip::hideText();
     diagnosticCard_->hide();
@@ -1610,6 +1624,15 @@ void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
   diffLineHighlights_ = std::move(highlights);
   updateEditorSelections();
 }
+
+void SqlEditor::refreshTheme() {
+  highlightInvalidated_ = true;
+  highlightedBlocks_.clear();
+  if (!largeDocument_ && highlighter_ && highlighter_->document())
+    highlighter_->rehighlight();
+  updateEditorSelections();
+  refreshGutterTheme();
+}
 // Only scan a small document when the caret actually touches a block
 // keyword. Quoted text, transaction openers and comments are filtered by
 // the same token matcher as the fold gutter.
@@ -1636,7 +1659,7 @@ static void highlightSqlBlockPair(const QString &source, QTextCursor caret, ques
       mark.cursor = caret;
       mark.cursor.setPosition(start);
       mark.cursor.setPosition(start + int(token.end - token.begin), QTextCursor::KeepAnchor);
-      mark.format.setBackground(QColor("#d6eaff"));
+      mark.format.setBackground(QColor(quesail::activeThemeSpec().editor.diffHighlightBg));
       selections << mark;
     }
     break;
@@ -1644,9 +1667,10 @@ static void highlightSqlBlockPair(const QString &source, QTextCursor caret, ques
 }
 
 void SqlEditor::updateEditorSelections() {
+  const auto ed = quesail::activeThemeSpec().editor;
   QList<QTextEdit::ExtraSelection> selections;
   QTextEdit::ExtraSelection line;
-  line.format.setBackground(QColor("#f3f7fc"));
+  line.format.setBackground(QColor(ed.currentLineBg));
   line.format.setProperty(QTextFormat::FullWidthSelection, true);
   line.cursor = textCursor();
   line.cursor.clearSelection();
@@ -1677,12 +1701,12 @@ void SqlEditor::updateEditorSelections() {
     if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning) {
       mark.format.setUnderlineStyle(diagnostic.safety ? QTextCharFormat::WaveUnderline
                                                       : QTextCharFormat::DotLine);
-      mark.format.setUnderlineColor(QColor("#a56309"));
+      mark.format.setUnderlineColor(QColor(ed.warningUnderline));
     }
-    mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata?"#fff0f2":"#fff4d6"));
+    mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata ? ed.errorBg : ed.warningBg));
     selections << mark;
   }
-  if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor("#fff0a8"));selections<<execution;}}
+  if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor(ed.debugLineBg));selections<<execution;}}
   QString insertHint;
   if (!largeDocument_ && document()->characterCount() <= 65536) {
     if (insertKeywordScanDirty_) {
@@ -1700,7 +1724,7 @@ void SqlEditor::updateEditorSelections() {
       const auto match = quesail::findInsertColumnValuePair(
           textSnapshot(), textCursor().position(), displayDialect(highlightDialect_));
       if (match.valid) {
-        const QColor pairBg("#e8f3ff");
+        const QColor pairBg(ed.pairBg);
         const int docLen = document()->characterCount();
         auto addPairHighlight = [&](int start, int length) {
           if (length <= 0 || start < 0 || start + length >= docLen)
@@ -1714,7 +1738,7 @@ void SqlEditor::updateEditorSelections() {
         };
         addPairHighlight(match.colStart, match.colLength);
         addPairHighlight(match.valStart, match.valLength);
-        insertHint = QString("INSERT 第 %1/%2 列：%3")
+        insertHint = quesail::trText(QString("INSERT 第 %1/%2 列：%3"))
             .arg(match.columnIndex + 1).arg(match.columnCount).arg(match.columnName);
       }
     }
@@ -1918,7 +1942,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
         if(messages.size()==3)break;
       }
       const auto title=metadata?QString("对象与元数据检查"):error?QString("SQL 语法与语义错误"):safety?QString("写入风险"):warning?QString("SQL 警告"):QString("SQL 检查说明");
-      const auto footer=QString("第 %1 行 · 第 %2 列%3").arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
+      const auto footer=quesail::trText(QString("第 %1 行 · 第 %2 列%3")).arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
         .arg(metadata ? " · 依据本地目录快照" : error || safety ? " · 执行前检查"
                       : warning ? " · 依据当前脚本" : " · 此语法可能尚未覆盖");
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
@@ -1932,7 +1956,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
           lines << (col.type.isEmpty() ? col.name : col.name + QStringLiteral("  ") + col.type);
         }
         if (obj->columns.size() > previewLimit)
-          lines << QString("… 另有 %1 个字段").arg(obj->columns.size() - previewLimit);
+          lines << quesail::trText(QString("… 另有 %1 个字段")).arg(obj->columns.size() - previewLimit);
         if (!obj->comments.trimmed().isEmpty())
           lines << obj->comments.trimmed().left(120);
         if (lines.isEmpty() && !obj->definition.trimmed().isEmpty())

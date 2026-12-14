@@ -27,8 +27,9 @@ public:
         const int center = row.center().y();
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
+        const auto &c = quesail::activeThemeSpec().colors;
         if (isSeparator(index)) {
-            painter->setPen(QColor("#dce5ef"));
+            painter->setPen(QColor(c.borderSubtle));
             painter->drawLine(row.left() + 8, center, row.right() - 8, center);
             painter->restore();
             return;
@@ -43,7 +44,7 @@ public:
         const bool highlighted = enabled && (item.state & (QStyle::State_MouseOver | QStyle::State_Selected));
         if (current || highlighted) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(current ? "#deedfc" : "#edf3f8"));
+            painter->setBrush(QColor(current ? c.accentSoft : c.bgHover));
             painter->drawRoundedRect(row, 5, 5);
         }
 
@@ -56,7 +57,7 @@ public:
         }
         if (current) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
-        painter->setPen(QColor(!enabled ? "#8796a7" : current ? "#194b80" : "#253548"));
+        painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.accentText : c.textPrimary));
         const QRect label(left, row.top(), qMax(0, row.right() - trailingSpace - left + 1), row.height());
         const auto text = QFontMetrics(item.font).elidedText(item.text, Qt::ElideRight, label.width());
         painter->drawText(QStyle::visualRect(item.direction, row, label),
@@ -64,7 +65,7 @@ public:
         if (current) {
             const QRect mark(row.right() - 22, center - 7, 14, 14);
             const auto position = QStyle::visualRect(item.direction, row, mark).center();
-            painter->setPen(QPen(QColor(enabled ? "#245f96" : "#8796a7"), 1.6, Qt::SolidLine,
+            painter->setPen(QPen(QColor(enabled ? c.accentText : c.textDisabled), 1.6, Qt::SolidLine,
                                  Qt::RoundCap, Qt::RoundJoin));
             const QPointF checkmark[] = {position + QPoint(-4, 0), position + QPoint(-1, 3),
                                          position + QPoint(5, -3)};
@@ -114,6 +115,8 @@ void Select::showPopup() {
     auto* popup = choices->window();
     if (popup != window() && choices->objectName() != "selectPopupList") {
         choices->setObjectName("selectPopupList");
+        if (choices->viewport())
+            choices->viewport()->setAutoFillBackground(false);
         styleSelectRows(this, choices);
         popup->setObjectName("selectPopup");
         preparePopupWindow(*popup);
@@ -124,6 +127,10 @@ void Select::showPopup() {
     }
     QComboBox::showPopup();
     if (popup == window() || !popup->isVisible()) return;
+    popup->setWindowOpacity(1.0);
+    popup->update();
+    if (choices->viewport())
+        choices->viewport()->update();
 
     const auto* display = QGuiApplication::screenAt(mapToGlobal(rect().center()));
     if (!display) display = screen();
@@ -148,6 +155,8 @@ void Select::showPopup() {
 bool Select::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::Show && watched->objectName() == "selectFilterPopup")
         static_cast<QWidget*>(watched)->setFont(font());
+    if (event->type() == QEvent::Show && watched->objectName() == "selectPopup")
+        static_cast<QWidget*>(watched)->setWindowOpacity(1.0);
     if (event->type() == QEvent::Paint && watched->objectName() == "selectPopup") {
         paintPopupSurface(*static_cast<QWidget*>(watched));
         return true;

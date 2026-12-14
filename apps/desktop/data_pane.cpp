@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/risingwave.hpp"
 #include "quesail/tdengine.hpp"
@@ -590,7 +591,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     tools->addWidget(close_);
     strip->complete({insert_, remove_, commit_, discard_, stop_, close_});
     layout->addWidget(strip);
-    status_ = new QLabel(QString("直接编辑当前结果。新增记录写入 %1，提交时会核对原记录。")
+    status_ = new QLabel(quesail::trText(QString("直接编辑当前结果。新增记录写入 %1，提交时会核对原记录。"))
                              .arg(snapshot.table.node.object));
     status_->setObjectName("queryResultEditStatus");
     status_->setTextFormat(Qt::PlainText);
@@ -752,7 +753,7 @@ void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitR
         stale_ = true;
         status_->setText(result.error + "\n提交结果需要核对。请退出编辑并重新运行查询。");
     } else if (result.error.isEmpty() && !result.cancelled) {
-        emit closed(QString("已提交：新增 %1、修改 %2、删除 %3。重新运行查询可查看最新结果。")
+        emit closed(quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3。重新运行查询可查看最新结果。"))
                         .arg(result.inserted).arg(result.updated).arg(result.deleted), true);
         return;
     } else if (result.cancelled) {
@@ -1312,7 +1313,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     auto* intervalGroup = new QActionGroup(intervals);
     intervalGroup->setExclusive(true);
     for (int seconds : {0, 5, 15, 30, 60}) {
-        auto* action = intervals->addAction(seconds ? QString("每 %1 秒刷新").arg(seconds) : QString("关闭自动刷新"));
+        auto* action = intervals->addAction(seconds ? quesail::trText(QString("每 %1 秒刷新")).arg(seconds) : QString("关闭自动刷新"));
         action->setData(seconds);
         action->setCheckable(true);
         intervalGroup->addAction(action);
@@ -1426,7 +1427,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     controls->addWidget(apply);
     advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
-    viewSqlButton_ = new quesail::ui::Button("查看 SQL", "dataViewSql", Icon::Sql);
+    viewSqlButton_ = new quesail::ui::Button("查看 SQL", "dataViewSql", Icon::Query);
     viewSqlButton_->setToolTip("查看当前表格浏览、筛选与排序对应的 SELECT 查询语句");
     controls->addWidget(viewSqlButton_);
     if (quesail::isCqlFamily(driver_)) {
@@ -1474,11 +1475,12 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
-    auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);quesail::ui::compactToolbarRow(nav,3,3);
+    transaction=new QLabel("修改暂存在当前页，点击提交后统一写入事务；失败时整批回滚。");transaction->setObjectName("dataTransactionStatus");transaction->setWordWrap(true);transaction->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);layout->addWidget(transaction);
+    auto* footer=new QWidget;footer->setObjectName("dataFooter");auto* nav=new QHBoxLayout(footer);quesail::ui::compactToolbarRow(nav,3,3,6);
     first=new quesail::ui::Button("首页","firstDataPage", quesail::ui::QuickActionIcon::First);previous=new quesail::ui::Button("上一页","previousDataPage", quesail::ui::QuickActionIcon::Previous);next=new quesail::ui::Button("下一页","nextDataPage", quesail::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
     pageSize=new quesail::ui::Select;pageSize->setObjectName("dataPageSize");
     const auto pageSizes = quesail::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
-    for (int size : pageSizes) pageSize->addItem(QString::number(size) + " 行 / 页", size);
+    for (int size : pageSizes) pageSize->addItem(quesail::trText(QStringLiteral("%1 行 / 页")).arg(size), size);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
     pageProgressLabel_ = new QLabel(QStringLiteral("第 1 页"));
     pageProgressLabel_->setObjectName(QStringLiteral("dataPageProgress"));
@@ -1491,7 +1493,6 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     if (resultTools) nav->insertWidget(nav->count() - 1, resultTools);
     connect(columns_, &QToolButton::clicked, this, [this] { quesail::ui::editResultColumns(*grid); });
     connect(columnJump_, &QToolButton::clicked, this, [this] { quesail::ui::jumpToResultColumn(*grid); });
-    transaction=new QLabel("修改暂存在当前页，点击提交后统一写入事务；失败时整批回滚。");transaction->setObjectName("dataTransactionStatus");transaction->setMargin(8);transaction->setWordWrap(true);layout->addWidget(transaction);
     connect(model,&DataGridModel::pendingChanged,this,[this]{updateActions();emit tabTitleChanged(tabTitle());});
     connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current, const QModelIndex&){
         if (current.isValid() && current.row() < model->rows.size() && current.column() < model->schema.columns.size()) {
@@ -1639,7 +1640,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                     finishCellEditing();
                     const int pasted = model->pasteRowsAsNew(parsedRows, false);
                     if (pasted > 0)
-                        summary->setText(QStringLiteral("已粘贴 %1 条新行（待提交）").arg(pasted));
+                        summary->setText(quesail::trText(QStringLiteral("已粘贴 %1 条新行（待提交）")).arg(pasted));
                 });
             pasteRowsAct->setObjectName(QStringLiteral("pasteRowsAsNew"));
             pasteRowsAct->setEnabled(!busy_ && model->canAddRow() && !parsedRows.isEmpty());
@@ -1669,7 +1670,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                 if (fkTargets.size() == 1) {
                     const auto target = fkTargets.first();
                     quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link,
-                        QString("跳转到关联表 %1 (%2)").arg(target.targetTable, target.targetColumn),
+                        quesail::trText(QString("跳转到关联表 %1 (%2)")).arg(target.targetTable, target.targetColumn),
                         this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
                 } else if (fkTargets.size() > 1) {
                     auto* fkMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Link, "跳转到关联表");
@@ -1820,9 +1821,9 @@ void DataPane::updateActions() {
         model->rows[selected.first()].state == quesail::DataRowState::Inserted;
     remove->setEnabled(!selected.isEmpty());
     if (quesail::isCqlFamily(driver_))
-        remove->setToolTip(QString("可删除同一分区内最多 %1 条记录。").arg(quesail::maxCqlDeleteRows));
+        remove->setToolTip(quesail::trText(QString("可删除同一分区内最多 %1 条记录。")).arg(quesail::maxCqlDeleteRows));
     remove->setText(removeDraft ? QString("移除新增草稿") : undoDelete ? QString("撤销删除")
-        : selected.size() > 1 ? QString("删除 %1 行").arg(selected.size()) : QString("删除所选行"));
+        : selected.size() > 1 ? quesail::trText(QString("删除 %1 行")).arg(selected.size()) : QString("删除所选行"));
     commit->setEnabled((writable || insertable || updatable) && dirty && !service_.busy());
     discard->setEnabled(!busy_ && dirty);
     refresh->setEnabled(!busy_);
@@ -1868,12 +1869,12 @@ void DataPane::updateActions() {
     if (loaded)
         transaction->setText(blocked ? "提交结果待核对，请重新加载确认后再编辑"
                            : (driver_==quesail::DatabaseKind::QuestDb || quesail::isTrinoFamily(driver_)) && dirty
-                               ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
+                               ? quesail::trText(QString("%1 行待提交，记录尚未写入。")).arg(model->pendingCount())
                            : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
-                               ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())
+                               ? quesail::trText(QString("%1 行待提交。服务器会核对主键和原始记录。")).arg(model->pendingCount())
                            : (driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) ? page.readOnlyReason
                            : !page.editable ? page.readOnlyReason
-                           : dirty ? QString("%1 行待提交；修改尚未写入数据库").arg(model->pendingCount())
+                           : dirty ? quesail::trText(QString("%1 行待提交；修改尚未写入数据库")).arg(model->pendingCount())
                                    : "修改暂存在当前页，提交时使用独立事务；失败整批回滚。");
 }
 
@@ -1913,7 +1914,7 @@ void DataPane::setAutoRefreshInterval(int seconds) {
             autoRefreshProfile_ = targetProfile();
         if (autoRefreshProfile_) {
             autoRefresh_->start(seconds * 1000);
-            autoRefreshButton_->setText(QString("每 %1 秒刷新").arg(seconds));
+            autoRefreshButton_->setText(quesail::trText(QString("每 %1 秒刷新")).arg(seconds));
             return;
         }
     }
@@ -2077,7 +2078,7 @@ QString DataPane::applyCommitResult(const quesail::DataCommitResult &result) {
     blocked = true;
     updateActions();
     prepareFirstPage();
-    return QString("已提交：新增 %1、修改 %2、删除 %3")
+    return quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3"))
         .arg(result.inserted).arg(result.updated).arg(result.deleted);
 }
 
@@ -2313,47 +2314,35 @@ QString DataPane::buildPreviewSelectSql() const {
         const QString colExpr = quesail::quoteIdentifier(page.schema.columns.at(req.filterColumn).name, driver_);
         const QString rawVal = req.filterValue.toString();
         switch (req.filter) {
-        case quesail::DataFilter::Equals:
+        case quesail::DataFilter::Equal:
             filterExpr = colExpr + QStringLiteral(" = ") + escapeLiteral(rawVal);
             break;
-        case quesail::DataFilter::NotEquals:
+        case quesail::DataFilter::NotEqual:
             filterExpr = colExpr + QStringLiteral(" <> ") + escapeLiteral(rawVal);
             break;
         case quesail::DataFilter::Contains:
             filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal + QLatin1Char('%'));
             break;
-        case quesail::DataFilter::NotContains:
-            filterExpr = colExpr + QStringLiteral(" NOT LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal + QLatin1Char('%'));
-            break;
         case quesail::DataFilter::StartsWith:
             filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(rawVal + QLatin1Char('%'));
-            break;
-        case quesail::DataFilter::EndsWith:
-            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal);
             break;
         case quesail::DataFilter::Greater:
             filterExpr = colExpr + QStringLiteral(" > ") + escapeLiteral(rawVal);
             break;
-        case quesail::DataFilter::GreaterOrEqual:
+        case quesail::DataFilter::AtLeast:
             filterExpr = colExpr + QStringLiteral(" >= ") + escapeLiteral(rawVal);
             break;
         case quesail::DataFilter::Less:
             filterExpr = colExpr + QStringLiteral(" < ") + escapeLiteral(rawVal);
             break;
-        case quesail::DataFilter::LessOrEqual:
+        case quesail::DataFilter::AtMost:
             filterExpr = colExpr + QStringLiteral(" <= ") + escapeLiteral(rawVal);
             break;
-        case quesail::DataFilter::Null:
+        case quesail::DataFilter::IsNull:
             filterExpr = colExpr + QStringLiteral(" IS NULL");
             break;
-        case quesail::DataFilter::NotNull:
+        case quesail::DataFilter::IsNotNull:
             filterExpr = colExpr + QStringLiteral(" IS NOT NULL");
-            break;
-        case quesail::DataFilter::Empty:
-            filterExpr = colExpr + QStringLiteral(" = ''");
-            break;
-        case quesail::DataFilter::NotEmpty:
-            filterExpr = colExpr + QStringLiteral(" <> ''");
             break;
         default:
             break;
@@ -2365,8 +2354,9 @@ QString DataPane::buildPreviewSelectSql() const {
 
     QStringList orderTerms;
     for (const auto& term : req.order) {
-        if (term.column >= 0 && term.column < page.schema.columns.size()) {
-            orderTerms.append(quesail::quoteIdentifier(page.schema.columns.at(term.column).name, driver_) +
+        const QString col = term.column.trimmed();
+        if (!col.isEmpty()) {
+            orderTerms.append(quesail::quoteIdentifier(col, driver_) +
                               (term.descending ? QStringLiteral(" DESC") : QStringLiteral(" ASC")));
         }
     }
@@ -2502,7 +2492,7 @@ void DataPane::rebuildFilterOperatorItems() {
     filterOp->setCurrentIndex(idx >= 0 ? idx : 0);
     filterOp->setToolTip(defaultLabel.isEmpty()
         ? QStringLiteral("右键可设置默认筛选条件")
-        : QStringLiteral("当前默认筛选条件：%1（右键可修改）").arg(defaultLabel));
+        : quesail::trText(QStringLiteral("当前默认筛选条件：%1（右键可修改）")).arg(defaultLabel));
 }
 
 void DataPane::linkColumnToFilterBar(int column, const QVariant &initialValue) {
@@ -2712,7 +2702,7 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
                    : qint64(history_.size()) * sz + result.result.rows.size());
         pageProgressLabel_->setText(formatPageProgressLabel(pageNum, sz, knownTotal));
     }
-    summary->setText(QString("第 %1–%2 行%3")
+    summary->setText(quesail::trText(QString("第 %1–%2 行%3"))
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)
         .arg(result.request.offset + result.result.rows.size())
         .arg(result.hasMore ? "，还有更多" : ""));
@@ -2817,7 +2807,7 @@ QString DataPane::formatPageProgressLabel(int pageNumber, int pageSize, qint64 k
     const int current = qMax(1, pageNumber);
     if (knownTotalRows >= 0 && pageSize > 0) {
         const qint64 totalPages = qMax<qint64>(1, (knownTotalRows + pageSize - 1) / pageSize);
-        return QStringLiteral("第 %1 / %2 页").arg(current).arg(totalPages);
+        return quesail::trText(QStringLiteral("第 %1 / %2 页")).arg(current).arg(totalPages);
     }
-    return QStringLiteral("第 %1 页").arg(current);
+    return quesail::trText(QStringLiteral("第 %1 页")).arg(current);
 }

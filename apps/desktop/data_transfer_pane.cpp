@@ -1,4 +1,5 @@
 #include "data_transfer_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
@@ -409,7 +410,7 @@ QString formatDurationMs(qint64 elapsedMs) {
     const qint64 totalSecs = elapsedMs / 1000;
     const qint64 mins = totalSecs / 60;
     const qint64 rem = totalSecs % 60;
-    return QStringLiteral("%1 分 %2 秒").arg(mins).arg(rem);
+    return quesail::trText(QStringLiteral("%1 分 %2 秒")).arg(mins).arg(rem);
 }
 
 QString extractStepIdFromCurrentStep(const QString &currentStep) {
@@ -513,14 +514,14 @@ public:
             for (const auto &t : tables) {
                 if (rows_.size() >= kMaxPortraitRows)
                     break;
-                QString metric = QStringLiteral("%1 行 · %2")
+                QString metric = quesail::trText(QStringLiteral("%1 行 · %2"))
                                      .arg(t.rowCount)
                                      .arg(quesail::formatMigrationBytes(t.sizeBytes));
                 QStringList attrs;
                 if (!t.hasPrimaryKey)
                     attrs << QStringLiteral("无主键");
                 if (t.hasLob)
-                    attrs << QStringLiteral("大字段(%1)").arg(t.lobColumns.join(QStringLiteral(", ")));
+                    attrs << quesail::trText(QStringLiteral("大字段(%1)")).arg(t.lobColumns.join(QStringLiteral(", ")));
                 if (t.isPartitioned)
                     attrs << QStringLiteral("分区表");
                 if (t.hasTrigger)
@@ -561,7 +562,7 @@ public:
                                  cycle.tables.join(QStringLiteral(" -> ")),
                                  QStringLiteral("外键环"),
                                  QStringLiteral("foreignKey"),
-                                 QStringLiteral("%1 张表形成环路").arg(cycle.tables.size()),
+                                 quesail::trText(QStringLiteral("%1 张表形成环路")).arg(cycle.tables.size()),
                                  cycle.detail.isEmpty()
                                      ? QStringLiteral("建议启用拆分表结构并延后补全外键")
                                      : cycle.detail,
@@ -1102,21 +1103,21 @@ public:
             case 6: {
                 if (entry.isDataRow) {
                     QStringList parts;
-                    parts << QStringLiteral("%1 行 · %2")
+                    parts << quesail::trText(QStringLiteral("%1 行 · %2"))
                                  .arg(obj.rowCount)
                                  .arg(quesail::formatMigrationBytes(obj.sizeBytes));
                     if (!obj.whereFilter.trimmed().isEmpty())
                         parts << QStringLiteral("WHERE 过滤");
                     if (obj.splitChunkCount > 1 && !obj.splitColumn.trimmed().isEmpty())
-                        parts << QStringLiteral("%1 分片").arg(obj.splitChunkCount);
+                        parts << quesail::trText(QStringLiteral("%1 分片")).arg(obj.splitChunkCount);
                     return parts.join(QStringLiteral(" · "));
                 }
                 if (sub)
-                    return QStringLiteral("所属表：%1").arg(obj.name);
+                    return quesail::trText(QStringLiteral("所属表：%1")).arg(obj.name);
                 if (obj.kind == quesail::MigrationObjectKind::Table)
                     return obj.hasPrimaryKey ? QStringLiteral("含主键（基础结构与主键）") : QStringLiteral("无主键表");
                 if (!obj.dependsOn.isEmpty())
-                    return QStringLiteral("依赖 %1 项").arg(obj.dependsOn.size());
+                    return quesail::trText(QStringLiteral("依赖 %1 项")).arg(obj.dependsOn.size());
                 return QStringLiteral("-");
             }
             case 7:
@@ -1145,10 +1146,10 @@ public:
                               .arg(stageText, obj.schema, srcName, tgtName,
                                    quesail::migrationObjectKindLabel(effKind));
             if (!sub && !entry.isDataRow && !obj.dependsOn.isEmpty())
-                tip += QStringLiteral("\n依赖：%1").arg(obj.dependsOn.join(QStringLiteral(", ")));
+                tip += quesail::trText(QStringLiteral("\n依赖：%1")).arg(obj.dependsOn.join(QStringLiteral(", ")));
             const QStringList &notes = sub ? sub->conversionNotes : obj.conversionNotes;
             if (!notes.isEmpty())
-                tip += QStringLiteral("\n说明：%1").arg(notes.join(QStringLiteral("；")));
+                tip += quesail::trText(QStringLiteral("\n说明：%1")).arg(notes.join(QStringLiteral("；")));
             return truncateBounded(tip, kMaxTooltipChars);
         }
         return {};
@@ -1575,7 +1576,7 @@ public:
             }
         }
         if (role == Qt::ToolTipRole) {
-            return truncateBounded(QStringLiteral("原片段：\n%1\n\n目标片段：\n%2\n\n原因：%3")
+            return truncateBounded(quesail::trText(QStringLiteral("原片段：\n%1\n\n目标片段：\n%2\n\n原因：%3"))
                                        .arg(ch.sourceSnippet, ch.targetSnippet, ch.reason),
                                    kMaxTooltipChars);
         }
@@ -1742,7 +1743,7 @@ public:
             return err->resolvedManually ? QColor(p.success) : QColor(p.danger);
         }
         if (role == Qt::ToolTipRole) {
-            return truncateBounded(QStringLiteral("%1.%2 [%3 / %4]\n%5\n建议：%6")
+            return truncateBounded(quesail::trText(QStringLiteral("%1.%2 [%3 / %4]\n%5\n建议：%6"))
                                        .arg(err->schema, err->objectName,
                                             quesail::migrationPhaseLabel(err->phase),
                                             quesail::migrationErrorCategoryLabel(err->category),
@@ -2253,7 +2254,7 @@ public:
                 return quesail::migrationObjectKindLabel(item.kind);
             case 5:
                 return (item.status == QLatin1String("skipped") && !item.incompatibilityCategory.trimmed().isEmpty())
-                           ? QStringLiteral("已跳过 · %1").arg(item.incompatibilityCategory.trimmed())
+                           ? quesail::trText(QStringLiteral("已跳过 · %1")).arg(item.incompatibilityCategory.trimmed())
                            : resultStatusLabel(item.status);
             case 6:
                 return (item.kind == quesail::MigrationObjectKind::Table ||
@@ -2497,7 +2498,7 @@ public:
                 }
                 const int pct = qBound(0, static_cast<int>((done * 100LL) / totalObjs), 100);
                 if (failed > 0)
-                    return QStringLiteral("%1% (%2/%3 · %4 失败)").arg(pct).arg(done).arg(totalObjs).arg(failed);
+                    return quesail::trText(QStringLiteral("%1% (%2/%3 · %4 失败)")).arg(pct).arg(done).arg(totalObjs).arg(failed);
                 return QStringLiteral("%1% (%2/%3)").arg(pct).arg(done).arg(totalObjs);
             }
             case 4: {
@@ -2506,10 +2507,10 @@ public:
                     for (const int cnt : task->sourcePortrait.objectCounts)
                         assessedObjs += cnt;
                     if (assessedObjs > 0) {
-                        return QStringLiteral("已评估 %1 对象 · 0 行").arg(assessedObjs);
+                        return quesail::trText(QStringLiteral("已评估 %1 对象 · 0 行")).arg(assessedObjs);
                     }
                 }
-                return QStringLiteral("%1 个对象 · %2 行")
+                return quesail::trText(QStringLiteral("%1 个对象 · %2 行"))
                     .arg(task->report.objects.size())
                     .arg(task->report.totalMigratedRows);
             }
@@ -2544,7 +2545,7 @@ public:
             }
         }
         if (role == Qt::ToolTipRole) {
-            return QStringLiteral("任务名称：%1\n任务 ID：%2\n流向：%3 → %4\n状态：%5")
+            return quesail::trText(QStringLiteral("任务名称：%1\n任务 ID：%2\n流向：%3 → %4\n状态：%5"))
                 .arg(title, task->taskId, srcLabel, dstLabel,
                      quesail::migrationTaskStatusLabel(task->status));
         }
@@ -2891,7 +2892,7 @@ void DataTransferPane::buildTaskListView() {
         auto *openAct = menu.addAction(QStringLiteral("打开任务详情"));
         auto *editAct = menu.addAction(QStringLiteral("修改任务"));
         auto *delAct = menu.addAction(
-            selIds.size() > 1 ? QStringLiteral("删除所选任务 (%1)").arg(selIds.size())
+            selIds.size() > 1 ? quesail::trText(QStringLiteral("删除所选任务 (%1)")).arg(selIds.size())
                               : QStringLiteral("删除任务"));
         QAction *chosen = menu.exec(taskListTableView_->viewport()->mapToGlobal(pos));
         if (chosen == openAct)
@@ -3444,7 +3445,7 @@ void DataTransferPane::buildPageConnectAssess() {
             QSignalBlocker b(targetSchemaSelect_);
             targetSchemaSelect_->addItem(
                 quesail::ui::objectIcon(QStringLiteral("schema")),
-                QStringLiteral("%1 (待新建 · 将自动创建)").arg(schema),
+                quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(schema),
                 schema);
         }
         updateActionStates();
@@ -5073,14 +5074,14 @@ void DataTransferPane::onConnectionChanged(Side side) {
                 if (!srcSchema.isEmpty() && targetSchemaSelect_->findData(srcSchema) < 0) {
                     targetSchemaSelect_->addItem(
                         quesail::ui::objectIcon(QStringLiteral("schema")),
-                        QStringLiteral("%1 (待新建 · 将自动创建)").arg(srcSchema),
+                        quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(srcSchema),
                         srcSchema);
                 }
             }
             if (!customTargetSchema_.isEmpty() && !discoveredTargetSchemas_.contains(customTargetSchema_, Qt::CaseInsensitive) &&
                 targetSchemaSelect_->findData(customTargetSchema_) < 0) {
                 targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")),
-                                             QStringLiteral("%1 (待新建 · 将自动创建)").arg(customTargetSchema_),
+                                             quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(customTargetSchema_),
                                              customTargetSchema_);
                 targetSchemaSelect_->setCurrentIndex(targetSchemaSelect_->count() - 1);
             }
@@ -5163,14 +5164,14 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
             sourceSchemaSelect_->clear();
             for (const auto &s : sourceSchemaSummaries_) {
                 discoveredSourceSchemas_ << s.name;
-                const QString label = QStringLiteral("%1 (%2 对象 · %3)")
+                const QString label = quesail::trText(QStringLiteral("%1 (%2 对象 · %3)"))
                                           .arg(s.name)
                                           .arg(s.objectCount)
                                           .arg(quesail::formatMigrationBytes(s.estimatedBytes));
                 sourceSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), label, s.name);
                 sourceSchemaSelect_->setItemData(
                     sourceSchemaSelect_->count() - 1,
-                    QStringLiteral("%1 个对象 · 约 %2")
+                    quesail::trText(QStringLiteral("%1 个对象 · 约 %2"))
                         .arg(s.objectCount)
                         .arg(quesail::formatMigrationBytes(s.estimatedBytes)),
                     Qt::ToolTipRole);
@@ -5204,7 +5205,7 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
                         return;
                     targetSchemaSelect_->addItem(
                         quesail::ui::objectIcon(QStringLiteral("schema")),
-                        QStringLiteral("%1 (待新建 · 将自动创建)").arg(cand),
+                        quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(cand),
                         cand);
                 };
                 for (const QString &srcSchema : selectedSourceSchemas())
@@ -5282,7 +5283,7 @@ void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
                     return;
                 targetSchemaSelect_->addItem(
                     quesail::ui::objectIcon(QStringLiteral("schema")),
-                    QStringLiteral("%1 (待新建 · 将自动创建)").arg(cand),
+                    quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(cand),
                     cand);
             };
             for (const QString &srcSchema : selectedSourceSchemas())
@@ -5352,7 +5353,7 @@ void DataTransferPane::refreshTargetInspection() {
                                           ? QStringLiteral("prod")
                                           : QStringLiteral("success");
             applyBadgeStyle(targetStatusBadge_,
-                            QStringLiteral("已存在 · %1 对象").arg(out->existingObjectCount),
+                            quesail::trText(QStringLiteral("已存在 · %1 对象")).arg(out->existingObjectCount),
                             badgeKind);
         } else {
             applyBadgeStyle(targetStatusBadge_, QStringLiteral("将自动创建"), QStringLiteral("warning"));
@@ -5407,7 +5408,7 @@ void DataTransferPane::promptCustomTargetSchema() {
         int idx = targetSchemaSelect_->findData(name);
         if (idx < 0) {
             const bool exists = discoveredTargetSchemas_.contains(name, Qt::CaseInsensitive);
-            const QString label = exists ? name : QStringLiteral("%1 (待新建 · 将自动创建)").arg(name);
+            const QString label = exists ? name : quesail::trText(QStringLiteral("%1 (待新建 · 将自动创建)")).arg(name);
             targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), label, name);
             idx = targetSchemaSelect_->count() - 1;
         }
@@ -5483,7 +5484,7 @@ void DataTransferPane::rebuildMultiSchemaMenu() {
 }
 
 void DataTransferPane::syncMultiSchemaButtonLabel() {
-    multiSchemaButton_->setText(QStringLiteral("多 Schema (%1)").arg(checkedSourceSchemas_.size()));
+    multiSchemaButton_->setText(quesail::trText(QStringLiteral("多 Schema (%1)")).arg(checkedSourceSchemas_.size()));
 }
 
 QStringList DataTransferPane::selectedSourceSchemas() const {
@@ -5620,13 +5621,13 @@ void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
         currentTask_.status = quesail::MigrationTaskStatus::Pending;
         appendTaskLog(QStringLiteral("S1"), QStringLiteral("INFO"),
                       selectedSourceSchemas().join(QStringLiteral(",")),
-                      QStringLiteral("采集源库画像完成（%1 对象，%2）")
+                      quesail::trText(QStringLiteral("采集源库画像完成（%1 对象，%2）"))
                           .arg(currentStrategy_.totalObjects)
                           .arg(quesail::formatMigrationBytes(currentPortrait_.totalEstimatedBytes)));
         if (out->hasTargetPortrait) {
             appendTaskLog(QStringLiteral("S2"), QStringLiteral("INFO"),
                           selectedTargetSchema(),
-                          QStringLiteral("采集目标库画像完成（空间状态：%1）")
+                          quesail::trText(QStringLiteral("采集目标库画像完成（空间状态：%1）"))
                               .arg(currentTargetPortrait_.spaceStatus));
         }
 
@@ -5706,7 +5707,7 @@ void DataTransferPane::collectTargetPortraitAsync() {
         currentTargetPortrait_ = std::move(out->targetPortrait);
         currentTask_.status = quesail::MigrationTaskStatus::Pending;
         appendTaskLog(QStringLiteral("S2"), QStringLiteral("INFO"), targetSchema,
-                      QStringLiteral("目标库画像完成（空间状态：%1）").arg(currentTargetPortrait_.spaceStatus));
+                      quesail::trText(QStringLiteral("目标库画像完成（空间状态：%1）")).arg(currentTargetPortrait_.spaceStatus));
         refreshTargetPortraitView();
         syncCurrentTaskSnapshot();
         persistCurrentTask();
@@ -5814,7 +5815,7 @@ void DataTransferPane::runPreChecksAsync() {
         }
         currentTask_.status = quesail::MigrationTaskStatus::Pending;
         appendTaskLog(QStringLiteral("S3"), QStringLiteral("INFO"), dstSchema,
-                      QStringLiteral("迁移前检查完成（共 %1 项）").arg(currentPreChecks_.size()));
+                      quesail::trText(QStringLiteral("迁移前检查完成（共 %1 项）")).arg(currentPreChecks_.size()));
         preCheckModel_->refresh();
         if (preCheckTab_)
             assessTabs_->setCurrentWidget(preCheckTab_);
@@ -5860,13 +5861,13 @@ void DataTransferPane::refreshPortraitView() {
                                        .trimmed();
         applyBadgeStyle(portraitEngineBadge_, QStringLiteral("引擎：") + engineText, QStringLiteral("dev"));
         applyBadgeStyle(portraitCharsetBadge_,
-                        QStringLiteral("字符集：%1").arg(currentPortrait_.charset.isEmpty() ? QStringLiteral("-") : currentPortrait_.charset),
+                        quesail::trText(QStringLiteral("字符集：%1")).arg(currentPortrait_.charset.isEmpty() ? QStringLiteral("-") : currentPortrait_.charset),
                         QStringLiteral("neutral"));
         applyBadgeStyle(portraitInstanceBadge_,
-                        QStringLiteral("实例：%1").arg(currentPortrait_.instanceName.isEmpty() ? QStringLiteral("-") : currentPortrait_.instanceName),
+                        quesail::trText(QStringLiteral("实例：%1")).arg(currentPortrait_.instanceName.isEmpty() ? QStringLiteral("-") : currentPortrait_.instanceName),
                         QStringLiteral("neutral"));
         applyBadgeStyle(portraitSizeBadge_,
-                        QStringLiteral("%1 对象 · %2")
+                        quesail::trText(QStringLiteral("%1 对象 · %2"))
                             .arg(currentStrategy_.totalObjects)
                             .arg(quesail::formatMigrationBytes(currentPortrait_.totalEstimatedBytes)),
                         currentPortrait_.compatibilityRisks.isEmpty() ? QStringLiteral("success") : QStringLiteral("warning"));
@@ -5890,7 +5891,7 @@ void DataTransferPane::refreshPortraitView() {
     }
     if (currentStrategy_.totalObjects > 0) {
         lines << QStringLiteral("【规模与耗时评估】");
-        lines << QStringLiteral("  • 总对象数：%1 | 估算总数据量：%2 | 预计耗时：%3 ~ %4 秒")
+        lines << quesail::trText(QStringLiteral("  • 总对象数：%1 | 估算总数据量：%2 | 预计耗时：%3 ~ %4 秒"))
                      .arg(currentStrategy_.totalObjects)
                      .arg(quesail::formatMigrationBytes(currentStrategy_.totalEstimatedBytes))
                      .arg(currentStrategy_.estimatedMinSeconds)
@@ -5898,7 +5899,7 @@ void DataTransferPane::refreshPortraitView() {
     }
     if (!currentStrategy_.incompatibleObjects.isEmpty()) {
         lines << QString{};
-        lines << QStringLiteral("【兼容性风险摘要 (%1 项)】").arg(currentStrategy_.incompatibleObjects.size());
+        lines << quesail::trText(QStringLiteral("【兼容性风险摘要 (%1 项)】")).arg(currentStrategy_.incompatibleObjects.size());
         for (const auto &r : currentStrategy_.incompatibleObjects) {
             lines << QStringLiteral("  • [%1] %2.%3 (%4): %5")
                          .arg(r.recommendedHandling, r.schema, r.objectName, r.riskCategory, r.detail);
@@ -5927,14 +5928,14 @@ void DataTransferPane::refreshTargetPortraitView() {
         spaceKind = QStringLiteral("warning");
     else if (spaceStatus == QStringLiteral("不足"))
         spaceKind = QStringLiteral("danger");
-    applyBadgeStyle(targetSpaceBadge_, QStringLiteral("空间状态：%1").arg(spaceStatus), spaceKind);
+    applyBadgeStyle(targetSpaceBadge_, quesail::trText(QStringLiteral("空间状态：%1")).arg(spaceStatus), spaceKind);
 
     const QString srcCharset = currentPortrait_.charset.isEmpty() ? QStringLiteral("-") : currentPortrait_.charset;
     const QString dstCharset = currentTargetPortrait_.charset.isEmpty() ? QStringLiteral("-") : currentTargetPortrait_.charset;
     const QString srcCollation = currentPortrait_.collation.isEmpty() ? QStringLiteral("-") : currentPortrait_.collation;
     const QString dstCollation = currentTargetPortrait_.collation.isEmpty() ? QStringLiteral("-") : currentTargetPortrait_.collation;
 
-    QString charsetCompare = QStringLiteral("源库 %1 / 目标库 %2").arg(srcCharset, dstCharset);
+    QString charsetCompare = quesail::trText(QStringLiteral("源库 %1 / 目标库 %2")).arg(srcCharset, dstCharset);
     if (!currentPortrait_.charset.isEmpty() && !currentTargetPortrait_.charset.isEmpty() &&
         currentPortrait_.charset.compare(currentTargetPortrait_.charset, Qt::CaseInsensitive) != 0) {
         charsetCompare += QStringLiteral(" (存在字符集差异，建议开启字段长度扩容)");
@@ -5949,28 +5950,28 @@ void DataTransferPane::refreshTargetPortraitView() {
 
     QStringList lines;
     lines << QStringLiteral("【目标端基本信息】");
-    lines << QStringLiteral("  • 目标引擎：%1").arg(quesail::databaseKindName(currentTargetPortrait_.databaseKind));
-    lines << QStringLiteral("  • 目标 Schema：%1 (%2)")
+    lines << quesail::trText(QStringLiteral("  • 目标引擎：%1")).arg(quesail::databaseKindName(currentTargetPortrait_.databaseKind));
+    lines << quesail::trText(QStringLiteral("  • 目标 Schema：%1 (%2)"))
                  .arg(currentTargetPortrait_.schemaName.isEmpty() ? QStringLiteral("默认") : currentTargetPortrait_.schemaName,
                       currentTargetPortrait_.exists
-                          ? QStringLiteral("已存在 · %1 个现有对象").arg(currentTargetPortrait_.existingObjectCount)
+                          ? quesail::trText(QStringLiteral("已存在 · %1 个现有对象")).arg(currentTargetPortrait_.existingObjectCount)
                           : QStringLiteral("不存在 · 将自动创建"));
     if (!currentTargetPortrait_.existingObjects.isEmpty()) {
-        lines << QStringLiteral("  • 已有对象示例：%1")
+        lines << quesail::trText(QStringLiteral("  • 已有对象示例：%1"))
                      .arg(QStringList(currentTargetPortrait_.existingObjects.mid(0, 12)).join(QStringLiteral(", ")));
     }
     lines << QString{};
     lines << QStringLiteral("【字符集与排序规则对比】");
-    lines << QStringLiteral("  • 字符集对比：%1").arg(charsetCompare);
-    lines << QStringLiteral("  • 排序规则对比：源库 %1 / 目标库 %2").arg(srcCollation, dstCollation);
+    lines << quesail::trText(QStringLiteral("  • 字符集对比：%1")).arg(charsetCompare);
+    lines << quesail::trText(QStringLiteral("  • 排序规则对比：源库 %1 / 目标库 %2")).arg(srcCollation, dstCollation);
     lines << QString{};
     lines << QStringLiteral("【容量与空间评估】");
-    lines << QStringLiteral("  • 源库估算大小：%1").arg(quesail::formatMigrationBytes(currentTargetPortrait_.sourceEstimatedBytes));
-    lines << QStringLiteral("  • 索引膨胀系数：%1x").arg(QString::number(currentTargetPortrait_.indexOverheadFactor, 'f', 2));
-    lines << QStringLiteral("  • 预计所需空间：%1").arg(quesail::formatMigrationBytes(currentTargetPortrait_.estimatedRequiredBytes));
-    lines << QStringLiteral("  • 目标可用空间：%1").arg(availStr);
-    lines << QStringLiteral("  • 表空间容量：%1").arg(tsCapStr);
-    lines << QStringLiteral("  • 空间状态：%1").arg(spaceStatus);
+    lines << quesail::trText(QStringLiteral("  • 源库估算大小：%1")).arg(quesail::formatMigrationBytes(currentTargetPortrait_.sourceEstimatedBytes));
+    lines << quesail::trText(QStringLiteral("  • 索引膨胀系数：%1x")).arg(QString::number(currentTargetPortrait_.indexOverheadFactor, 'f', 2));
+    lines << quesail::trText(QStringLiteral("  • 预计所需空间：%1")).arg(quesail::formatMigrationBytes(currentTargetPortrait_.estimatedRequiredBytes));
+    lines << quesail::trText(QStringLiteral("  • 目标可用空间：%1")).arg(availStr);
+    lines << quesail::trText(QStringLiteral("  • 表空间容量：%1")).arg(tsCapStr);
+    lines << quesail::trText(QStringLiteral("  • 空间状态：%1")).arg(spaceStatus);
     if (!currentTargetPortrait_.detail.trimmed().isEmpty()) {
         lines << QString{};
         lines << QStringLiteral("【诊断详情】");
@@ -6004,7 +6005,7 @@ void DataTransferPane::exportAssessmentPdf() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"),
-                                            QStringLiteral("评估报告已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("评估报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportAssessmentDocx() {
@@ -6031,7 +6032,7 @@ void DataTransferPane::exportAssessmentDocx() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出评估报告成功"),
-                                            QStringLiteral("评估 Word 报告已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("评估 Word 报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::refreshCheckpointSelector() {
@@ -6085,7 +6086,7 @@ void DataTransferPane::deleteSelectedCheckpoint() {
         return;
     const auto ans = quesail::ui::MessageDialog::question(
         this, QStringLiteral("删除迁移断点"),
-        QStringLiteral("确定删除断点「%1」吗？此操作不可撤销。").arg(taskId),
+        quesail::trText(QStringLiteral("确定删除断点「%1」吗？此操作不可撤销。")).arg(taskId),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (ans != QMessageBox::Yes)
         return;
@@ -6127,7 +6128,7 @@ void DataTransferPane::rebuildObjectTree() {
         }
     }
 
-    auto *rootItem = new QTreeWidgetItem(objectTree_, {QStringLiteral("全部对象 (%1)").arg(grandTotal)});
+    auto *rootItem = new QTreeWidgetItem(objectTree_, {quesail::trText(QStringLiteral("全部对象 (%1)")).arg(grandTotal)});
     rootItem->setIcon(0, quesail::ui::objectIcon(QStringLiteral("database")));
     rootItem->setData(0, Qt::UserRole, QString{});
     rootItem->setData(0, Qt::UserRole + 1, QString{});
@@ -6353,7 +6354,7 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
             copilotPanel_->setMemory(currentMemory_);
             if (l4Res.objectsUpdated > 0) {
                 copilotPanel_->appendActivityLine(
-                    QStringLiteral("新任务规划自动命中 L4 跨任务方言知识库，已在零重试前预优化 %1 个对象 DDL（应用 %2 条规则）")
+                    quesail::trText(QStringLiteral("新任务规划自动命中 L4 跨任务方言知识库，已在零重试前预优化 %1 个对象 DDL（应用 %2 条规则）"))
                         .arg(l4Res.objectsUpdated)
                         .arg(l4Res.rulesAppliedCount));
             }
@@ -6449,18 +6450,18 @@ void DataTransferPane::updatePage2SummaryBadges() {
     const qint64 bytes = objectModel_->selectedBytes();
     const qint64 rows = objectModel_->selectedRows();
     applyBadgeStyle(page2SelectedBadge_,
-                    QStringLiteral("已选 %1 / %2 个对象 (%3 行)")
+                    quesail::trText(QStringLiteral("已选 %1 / %2 个对象 (%3 行)"))
                         .arg(selected)
                         .arg(currentPlan_.objects.size())
                         .arg(rows),
                     selected > 0 ? QStringLiteral("dev") : QStringLiteral("neutral"));
 
     applyBadgeStyle(page2SizeBadge_,
-                    QStringLiteral("预计数据量：%1").arg(quesail::formatMigrationBytes(bytes)),
+                    quesail::trText(QStringLiteral("预计数据量：%1")).arg(quesail::formatMigrationBytes(bytes)),
                     QStringLiteral("neutral"));
     if (currentStrategy_.estimatedMaxSeconds > 0) {
         applyBadgeStyle(page2EstimateBadge_,
-                        QStringLiteral("预估耗时：%1 ~ %2 秒")
+                        quesail::trText(QStringLiteral("预估耗时：%1 ~ %2 秒"))
                             .arg(currentStrategy_.estimatedMinSeconds)
                             .arg(currentStrategy_.estimatedMaxSeconds),
                         QStringLiteral("neutral"));
@@ -6590,16 +6591,16 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
                                      ? QStringLiteral("将跳过")
                                      : QStringLiteral("可降级，默认跳过"),
                                  category)
-                     << QStringLiteral("对象：%1").arg(sub->name)
-                     << QStringLiteral("类型：%1").arg(typeText)
-                     << QStringLiteral("原因：%1").arg(reasonText);
+                     << quesail::trText(QStringLiteral("对象：%1")).arg(sub->name)
+                     << quesail::trText(QStringLiteral("类型：%1")).arg(typeText)
+                     << quesail::trText(QStringLiteral("原因：%1")).arg(reasonText);
                 if (!sub->migrationImpact.trimmed().isEmpty())
-                    card << QStringLiteral("影响：%1").arg(sub->migrationImpact.trimmed());
+                    card << quesail::trText(QStringLiteral("影响：%1")).arg(sub->migrationImpact.trimmed());
                 if (!sub->migrationRecommendation.trimmed().isEmpty())
-                    card << QStringLiteral("建议：%1").arg(sub->migrationRecommendation.trimmed());
+                    card << quesail::trText(QStringLiteral("建议：%1")).arg(sub->migrationRecommendation.trimmed());
                 if (sub->conversionStatus == quesail::DdlConversionStatus::Degradable &&
                     !sub->degradedDdl.trimmed().isEmpty()) {
-                    card << QStringLiteral("可选降级方案：\n%1").arg(sub->degradedDdl.trimmed());
+                    card << quesail::trText(QStringLiteral("可选降级方案：\n%1")).arg(sub->degradedDdl.trimmed());
                 }
                 const auto summary = quesail::semanticAuditSummary(sub->semanticAudit);
                 if (!summary.isEmpty())
@@ -6613,7 +6614,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
                 previewNotesView_->hide();
             } else {
                 previewNotesView_->setMaximumHeight(76);
-                previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
+                previewNotesView_->setPlainText(quesail::trText(QStringLiteral("转换说明 / 告警原因：\n%1"))
                                                     .arg(sub->conversionNotes.join(QStringLiteral("\n"))));
                 previewNotesView_->show();
             }
@@ -6641,7 +6642,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
                                                           : QStringLiteral("%1.%2").arg(parentTable->schema, parentTable->name))
                                                    : QString{};
             splitDdlEditor_->setPlainText(truncateBounded(
-                QStringLiteral("-- 阶段 4：外键约束与二级索引 (S6)\n-- 所属表：%1 · 对象：%2 (%3)\n%4")
+                quesail::trText(QStringLiteral("-- 阶段 4：外键约束与二级索引 (S6)\n-- 所属表：%1 · 对象：%2 (%3)\n%4"))
                     .arg(parentName, sub->name, quesail::migrationObjectKindLabel(sub->kind), dstDdl),
                 kMaxDdlPreviewChars));
         }
@@ -6657,15 +6658,15 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     if (auto *dataTable = findTablePlanForDataKey(currentPlan_, activePreviewObjectKey_)) {
         QStringList dataNotes;
         if (!dataTable->whereFilter.trimmed().isEmpty())
-            dataNotes << QStringLiteral("WHERE 过滤：%1").arg(dataTable->whereFilter.trimmed());
+            dataNotes << quesail::trText(QStringLiteral("WHERE 过滤：%1")).arg(dataTable->whereFilter.trimmed());
         if (!dataTable->splitColumn.trimmed().isEmpty())
-            dataNotes << QStringLiteral("分片列：%1（%2 段）").arg(dataTable->splitColumn.trimmed()).arg(dataTable->splitChunkCount);
+            dataNotes << quesail::trText(QStringLiteral("分片列：%1（%2 段）")).arg(dataTable->splitColumn.trimmed()).arg(dataTable->splitChunkCount);
         if (previewNotesView_) {
             if (dataNotes.isEmpty()) {
                 previewNotesView_->clear();
                 previewNotesView_->hide();
             } else {
-                previewNotesView_->setPlainText(QStringLiteral("数据迁移配置说明：\n%1").arg(dataNotes.join(QStringLiteral("\n"))));
+                previewNotesView_->setPlainText(quesail::trText(QStringLiteral("数据迁移配置说明：\n%1")).arg(dataNotes.join(QStringLiteral("\n"))));
                 previewNotesView_->show();
             }
         }
@@ -6685,7 +6686,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
 
         if (splitDdlEditor_) {
             splitDdlEditor_->setPlainText(truncateBounded(
-                QStringLiteral("-- 阶段 3：表数据批量迁移 (S5)\n-- 抽取 SQL：\n%1\n\n-- 写入 SQL：\n%2")
+                quesail::trText(QStringLiteral("-- 阶段 3：表数据批量迁移 (S5)\n-- 抽取 SQL：\n%1\n\n-- 写入 SQL：\n%2"))
                     .arg(srcSql, dstSql),
                 kMaxDdlPreviewChars));
         }
@@ -6724,7 +6725,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
             previewNotesView_->clear();
             previewNotesView_->hide();
         } else {
-            previewNotesView_->setPlainText(QStringLiteral("转换说明 / 告警原因：\n%1")
+            previewNotesView_->setPlainText(quesail::trText(QStringLiteral("转换说明 / 告警原因：\n%1"))
                                                 .arg(previewNotes.join(QStringLiteral("\n"))));
             previewNotesView_->show();
         }
@@ -6743,11 +6744,11 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     if (splitDdlEditor_) {
         if (obj->kind == quesail::MigrationObjectKind::Table) {
             QStringList sections;
-            sections << QStringLiteral("-- S4-a 基础表结构\n%1")
+            sections << quesail::trText(QStringLiteral("-- S4-a 基础表结构\n%1"))
                             .arg(obj->splitDdl.baseTableSql.trimmed().isEmpty()
                                      ? QStringLiteral("-- (无)")
                                      : obj->splitDdl.baseTableSql.trimmed());
-            sections << QStringLiteral("-- S4-b 主键\n%1")
+            sections << quesail::trText(QStringLiteral("-- S4-b 主键\n%1"))
                             .arg(obj->splitDdl.primaryKeySql.trimmed().isEmpty()
                                      ? QStringLiteral("-- (内联主键或无主键)")
                                      : obj->splitDdl.primaryKeySql.trimmed());
@@ -6760,11 +6761,11 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
                 s6Parts << QStringLiteral("-- CHECK / UNIQUE 约束\n") + obj->splitDdl.constraintSqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
             if (!obj->splitDdl.foreignKeySqls.isEmpty())
                 s6Parts << QStringLiteral("-- 外键约束\n") + obj->splitDdl.foreignKeySqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
-            sections << QStringLiteral("-- S6 索引 / 约束 / 外键\n%1")
+            sections << quesail::trText(QStringLiteral("-- S6 索引 / 约束 / 外键\n%1"))
                             .arg(s6Parts.isEmpty() ? QStringLiteral("-- (无)") : s6Parts.join(QStringLiteral("\n\n")));
             splitDdlEditor_->setPlainText(truncateBounded(sections.join(QStringLiteral("\n\n")), kMaxDdlPreviewChars));
         } else {
-            splitDdlEditor_->setPlainText(QStringLiteral("-- 仅表对象支持 S4/S6 拆分 DDL\n%1").arg(dstDdl));
+            splitDdlEditor_->setPlainText(quesail::trText(QStringLiteral("-- 仅表对象支持 S4/S6 拆分 DDL\n%1")).arg(dstDdl));
         }
     }
 
@@ -6990,7 +6991,7 @@ void DataTransferPane::exportAllObjectsSql() {
                     else if (sub.kind == quesail::MigrationObjectKind::Constraint)
                         subRank = 2;
                     stage4Entries.push_back(
-                        {subRank, QStringLiteral("-- [阶段 4] %1.%2 · %3 (%4)\n%5")
+                        {subRank, quesail::trText(QStringLiteral("-- [阶段 4] %1.%2 · %3 (%4)\n%5"))
                                       .arg(obj.schema, obj.name, sub.name,
                                            quesail::migrationObjectKindLabel(sub.kind),
                                            sub.activeTargetDdl().trimmed())});
@@ -7013,7 +7014,7 @@ void DataTransferPane::exportAllObjectsSql() {
                 if (!obj.splitDdl.primaryKeySql.trimmed().isEmpty())
                     ddl += QStringLiteral(";\n") + obj.splitDdl.primaryKeySql.trimmed();
             }
-            appendStmt(QStringLiteral("-- [阶段 %1] %2.%3 (%4)")
+            appendStmt(quesail::trText(QStringLiteral("-- [阶段 %1] %2.%3 (%4)"))
                            .arg(s)
                            .arg(obj.schema, obj.name, quesail::migrationObjectKindLabel(obj.kind)),
                        ddl);
@@ -7041,7 +7042,7 @@ void DataTransferPane::exportAllObjectsSql() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出 SQL 成功"),
-                                            QStringLiteral("SQL 脚本已保存至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("SQL 脚本已保存至：\n%1")).arg(path));
 }
 
 void DataTransferPane::clearAiSuggestions() {
@@ -7095,9 +7096,9 @@ void DataTransferPane::syncAiPanelForActiveObject() {
         const QString confKind = (conf == QStringLiteral("高"))
                                      ? QStringLiteral("success")
                                      : (conf == QStringLiteral("低") ? QStringLiteral("danger") : QStringLiteral("warning"));
-        applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：%1").arg(conf), confKind);
+        applyBadgeStyle(aiConfidenceBadge_, quesail::trText(QStringLiteral("置信度：%1")).arg(conf), confKind);
         if (suggestion.risks.isEmpty()) {
-            aiRisksLabel_->setText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」")
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」"))
                                        .arg(suggestion.changes.size()));
         } else {
             aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
@@ -7176,7 +7177,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
         activeAiCompletion_ = new quesail::AiCompletion(this);
         setTaskBusy(true);
         aiRisksLabel_->setText(iterativeAutoRetry
-                                   ? QStringLiteral("正在调用远程 AI 结合共享记忆修复编译错误（剩余自动修复轮次：%1）")
+                                   ? quesail::trText(QStringLiteral("正在调用远程 AI 结合共享记忆修复编译错误（剩余自动修复轮次：%1）"))
                                          .arg(remainingAutoRounds)
                                    : QStringLiteral("正在调用远程 AI 模型结合任务共享记忆生成方言转换建议"));
 
@@ -7225,13 +7226,13 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
                 parsed.risks.prepend(QStringLiteral("远程模型输出未能解析为结构化 JSON，已回退至本地规则转换"));
             }
             if (!referencedMemIds.isEmpty()) {
-                parsed.risks.prepend(QStringLiteral("已参考 %1 条任务共享记忆 (%2)")
+                parsed.risks.prepend(quesail::trText(QStringLiteral("已参考 %1 条任务共享记忆 (%2)"))
                                          .arg(referencedMemIds.size())
                                          .arg(referencedMemIds.mid(0, 3).join(QStringLiteral(", "))));
             }
             if (suggestedRule && copilotPanel_) {
                 copilotPanel_->appendActivityLine(
-                    QStringLiteral("AI 为 %1 提炼候选改写规律：%2 -> %3")
+                    quesail::trText(QStringLiteral("AI 为 %1 提炼候选改写规律：%2 -> %3"))
                         .arg(ctx.objectName, suggestedRule->sourcePattern.left(48), suggestedRule->targetPattern.left(48)));
             }
             finishAiSuggestion(targetObjectKey, parsed, iterativeAutoRetry, remainingAutoRounds);
@@ -7247,7 +7248,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
             setTaskBusy(false);
 
             quesail::AiConversionSuggestion fallback = quesail::runRuleBasedRoutineConversion(ctx);
-            fallback.risks.prepend(QStringLiteral("远程 AI 调用失败（%1），已回退至本地规则转换").arg(errMsg));
+            fallback.risks.prepend(quesail::trText(QStringLiteral("远程 AI 调用失败（%1），已回退至本地规则转换")).arg(errMsg));
             finishAiSuggestion(targetObjectKey, fallback, iterativeAutoRetry, remainingAutoRounds);
         });
 
@@ -7259,7 +7260,7 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     aiRisksLabel_->setText(iterativeAutoRetry
-                               ? QStringLiteral("正在通过离线规则引擎自动修复编译错误（剩余轮次：%1）")
+                               ? quesail::trText(QStringLiteral("正在通过离线规则引擎自动修复编译错误（剩余轮次：%1）"))
                                      .arg(remainingAutoRounds)
                                : QStringLiteral("未配置远程 AI 模型，正在运行离线规则转换引擎"));
 
@@ -7298,10 +7299,10 @@ void DataTransferPane::finishAiSuggestion(const QString &objectKey,
         const QString confKind = (conf == QStringLiteral("高"))
                                      ? QStringLiteral("success")
                                      : (conf == QStringLiteral("低") ? QStringLiteral("danger") : QStringLiteral("warning"));
-        applyBadgeStyle(aiConfidenceBadge_, QStringLiteral("置信度：%1").arg(conf), confKind);
+        applyBadgeStyle(aiConfidenceBadge_, quesail::trText(QStringLiteral("置信度：%1")).arg(conf), confKind);
 
         if (suggestion.risks.isEmpty()) {
-            aiRisksLabel_->setText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」")
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」"))
                                        .arg(suggestion.changes.size()));
         } else {
             aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
@@ -7413,7 +7414,7 @@ void DataTransferPane::exportAiSuggestionSql() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出成功"),
-                                            QStringLiteral("AI 转换 SQL 已保存至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("AI 转换 SQL 已保存至：\n%1")).arg(path));
 }
 
 void DataTransferPane::testExecuteTargetObjectDdl() {
@@ -7467,11 +7468,11 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         saveCurrentTaskMemory();
         syncCopilotSummary();
         if (copilotPanel_)
-            copilotPanel_->appendActivityLine(QStringLiteral("安全护栏拦截 %1：%2").arg(targetName, guardReason));
+            copilotPanel_->appendActivityLine(quesail::trText(QStringLiteral("安全护栏拦截 %1：%2")).arg(targetName, guardReason));
 
         if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() &&
             remainingAutoRounds > 0 && !guard.duplicateAttempt) {
-            aiRisksLabel_->setText(QStringLiteral("本地预检拦截：%1 · 正在自动修正").arg(guardReason));
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("本地预检拦截：%1 · 正在自动修正")).arg(guardReason));
             requestAiSuggestion(true, guardReason, ddl, remainingAutoRounds - 1);
             return;
         }
@@ -7516,7 +7517,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
             syncCopilotSummary();
             if (copilotPanel_) {
                 copilotPanel_->appendActivityLine(
-                    QStringLiteral("目标库测试通过 %1（已写入任务共享记忆）").arg(targetName));
+                    quesail::trText(QStringLiteral("目标库测试通过 %1（已写入任务共享记忆）")).arg(targetName));
             }
             if (targetObjectKey == activePreviewObjectKey_) {
                 applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试通过"), QStringLiteral("success"));
@@ -7534,14 +7535,14 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         failAtt.errorMessage = out->errorMessage;
         failAtt.triedSqlPreview = ddl;
         failAtt.outcome = QStringLiteral("failed");
-        failAtt.rejectedHypothesis = QStringLiteral("目标库报错：%1").arg(out->errorMessage.left(120));
+        failAtt.rejectedHypothesis = quesail::trText(QStringLiteral("目标库报错：%1")).arg(out->errorMessage.left(120));
         quesail::recordMigrationAttempt(currentMemory_, targetObjectKey, std::move(failAtt));
         saveCurrentTaskMemory();
         syncCopilotSummary();
 
         if (targetObjectKey == activePreviewObjectKey_ && aiAutoRetryCheck_->isChecked() && remainingAutoRounds > 0) {
             aiRisksLabel_->setText(
-                QStringLiteral("目标库编译报错：%1 · 正在触发 AI 自动修复（剩余 %2 轮）")
+                quesail::trText(QStringLiteral("目标库编译报错：%1 · 正在触发 AI 自动修复（剩余 %2 轮）"))
                     .arg(truncateBounded(out->errorMessage, 180))
                     .arg(remainingAutoRounds));
             requestAiSuggestion(true, out->errorMessage, ddl, remainingAutoRounds - 1);
@@ -7550,7 +7551,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
 
         if (targetObjectKey == activePreviewObjectKey_) {
             applyBadgeStyle(previewStatusBadge_, QStringLiteral("目标库测试失败"), QStringLiteral("danger"));
-            aiRisksLabel_->setText(QStringLiteral("编译失败：%1").arg(out->errorMessage));
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("编译失败：%1")).arg(out->errorMessage));
         }
         quesail::ui::MessageDialog::warning(this, QStringLiteral("目标库测试失败"), out->errorMessage);
         updateActionStates();
@@ -7607,7 +7608,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         }
         const QString dstName = (dstProfile->name.isEmpty() ? dstProfile->database : dstProfile->name) +
                                 (snapshot.targetSchema.isEmpty() ? QString() : QStringLiteral(" · ") + snapshot.targetSchema);
-        const QString confirmMsg = QStringLiteral("即将执行跨库迁移至「%1」。\n对象策略：%2\n数据策略：%3\n标识命名策略：%4\n确认开始迁移吗？")
+        const QString confirmMsg = quesail::trText(QStringLiteral("即将执行跨库迁移至「%1」。\n对象策略：%2\n数据策略：%3\n标识命名策略：%4\n确认开始迁移吗？"))
                                        .arg(dstName,
                                             objectConflictLabel(snapshot.objectConflict),
                                             dataConflictLabel(snapshot.dataConflict),
@@ -7723,7 +7724,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         execBottomTabs_->setCurrentIndex(0);
     }
     appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), snapshot.taskId,
-                  QStringLiteral("准备开始迁移任务 %1（线程数 %2）").arg(snapshot.taskId).arg(opts.workerThreads));
+                  quesail::trText(QStringLiteral("准备开始迁移任务 %1（线程数 %2）")).arg(snapshot.taskId).arg(opts.workerThreads));
 
     currentTask_.status = quesail::MigrationTaskStatus::Running;
     syncCurrentTaskSnapshot();
@@ -7791,11 +7792,11 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
                             return;
                         guarded->appendTaskLog(
                             QStringLiteral("S4"), QStringLiteral("INFO"), guarded->currentTask_.taskId,
-                            QStringLiteral("检测到 %1 个高风险对象，已启动后台并行 AI 等价转换（与表结构/数据迁移并发执行）...")
+                            quesail::trText(QStringLiteral("检测到 %1 个高风险对象，已启动后台并行 AI 等价转换（与表结构/数据迁移并发执行）..."))
                                 .arg(manualPending));
                         if (guarded->copilotPanel_) {
                             guarded->copilotPanel_->appendActivityLine(
-                                QStringLiteral("S4 并行 AI 预转换：已与迁移任务同步启动，处理 %1 个高风险对象").arg(manualPending));
+                                quesail::trText(QStringLiteral("S4 并行 AI 预转换：已与迁移任务同步启动，处理 %1 个高风险对象")).arg(manualPending));
                         }
                     },
                     Qt::QueuedConnection);
@@ -7978,7 +7979,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
 
         if (preConvPtr->totalManualFound > 0) {
             appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), currentTask_.taskId,
-                          QStringLiteral("AI 前置预转换统计：共 %1 项高风险对象，已转警告放行 %2 项，候选草稿 %3 项")
+                          quesail::trText(QStringLiteral("AI 前置预转换统计：共 %1 项高风险对象，已转警告放行 %2 项，候选草稿 %3 项"))
                               .arg(preConvPtr->totalManualFound)
                               .arg(preConvPtr->preConvertedCount)
                               .arg(preConvPtr->draftOnlyCount));
@@ -7989,7 +7990,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
                       currentTask_.taskId,
                       reportPtr->paused
                           ? QStringLiteral("迁移任务已暂停并保存断点")
-                          : QStringLiteral("迁移任务结束：共迁移 %1 行，错误 %2 项")
+                          : quesail::trText(QStringLiteral("迁移任务结束：共迁移 %1 行，错误 %2 项"))
                                 .arg(reportPtr->totalMigratedRows)
                                 .arg(reportPtr->errors.size()));
 
@@ -8053,20 +8054,20 @@ void DataTransferPane::applyProgressUpdateToUi(const quesail::MigrationProgressU
     applyBar(otherProgressBar_, u.completedOther, u.totalOther);
 
     currentStepLabel_->setText(
-        QStringLiteral("当前步骤：%1").arg(u.currentStep.isEmpty() ? QStringLiteral("执行中") : u.currentStep));
-    kpiActiveThreadsLabel_->setText(QStringLiteral("活跃线程：%1").arg(u.activeThreads));
+        quesail::trText(QStringLiteral("当前步骤：%1")).arg(u.currentStep.isEmpty() ? QStringLiteral("执行中") : u.currentStep));
+    kpiActiveThreadsLabel_->setText(quesail::trText(QStringLiteral("活跃线程：%1")).arg(u.activeThreads));
     const QString etaText = (u.estimatedRemainingSeconds >= 0)
                                 ? formatDurationMs(u.estimatedRemainingSeconds * 1000)
                                 : QStringLiteral("计算中");
     kpiElapsedEtaLabel_->setText(
-        QStringLiteral("已耗时：%1 / 预计剩余：%2").arg(formatDurationMs(u.elapsedMs), etaText));
+        quesail::trText(QStringLiteral("已耗时：%1 / 预计剩余：%2")).arg(formatDurationMs(u.elapsedMs), etaText));
 
     kpiRowsLabel_->setText(
-        QStringLiteral("已迁移：%1 / %2 行").arg(u.migratedRows).arg(u.estimatedTotalRows));
+        quesail::trText(QStringLiteral("已迁移：%1 / %2 行")).arg(u.migratedRows).arg(u.estimatedTotalRows));
     kpiCurrentObjLabel_->setText(
-        QStringLiteral("当前对象：%1").arg(u.currentObject.isEmpty() ? QStringLiteral("处理中") : u.currentObject));
+        quesail::trText(QStringLiteral("当前对象：%1")).arg(u.currentObject.isEmpty() ? QStringLiteral("处理中") : u.currentObject));
     kpiSpeedLabel_->setText(
-        QStringLiteral("实时吞吐：%1 行/秒 · %2 MB/秒")
+        quesail::trText(QStringLiteral("实时吞吐：%1 行/秒 · %2 MB/秒"))
             .arg(QString::number(u.rowsPerSecond, 'f', 0))
             .arg(QString::number(u.mbPerSecond, 'f', 2)));
 
@@ -8078,7 +8079,7 @@ void DataTransferPane::applyProgressUpdateToUi(const quesail::MigrationProgressU
     }
 
     if (u.errorCount > 0) {
-        liveErrorJumpButton_->setText(QStringLiteral("查看待修复队列 (%1)").arg(u.errorCount));
+        liveErrorJumpButton_->setText(quesail::trText(QStringLiteral("查看待修复队列 (%1)")).arg(u.errorCount));
         liveErrorJumpButton_->show();
     }
     if (!u.logLine.trimmed().isEmpty()) {
@@ -8332,7 +8333,7 @@ void DataTransferPane::updateLiveProgressTabTitle(int totalHint) {
     const int done = liveObjectModel_->completedCount();
     if (total > 0) {
         execBottomTabs_->setTabText(
-            0, QStringLiteral("全部对象处理进度 (%1/%2)").arg(qMin(done, total)).arg(total));
+            0, quesail::trText(QStringLiteral("全部对象处理进度 (%1/%2)")).arg(qMin(done, total)).arg(total));
     } else {
         execBottomTabs_->setTabText(0, QStringLiteral("全部对象处理进度"));
     }
@@ -8373,7 +8374,7 @@ void DataTransferPane::triggerWebhookNotificationIfNeeded(const quesail::Migrati
         webhookThread_.clear();
         if (*okOut) {
             appendTaskLog(QStringLiteral("S8"), QStringLiteral("INFO"), eventName,
-                          QStringLiteral("Webhook 通知发送成功（事件：%1）").arg(eventName));
+                          quesail::trText(QStringLiteral("Webhook 通知发送成功（事件：%1）")).arg(eventName));
         } else {
             appendTaskLog(QStringLiteral("S8"), QStringLiteral("WARN"), eventName,
                           errOut->isEmpty() ? QStringLiteral("Webhook 通知发送失败") : *errOut);
@@ -8408,21 +8409,21 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
     }
     failCount = qMax(failCount, unresolvedErrors);
 
-    applyBadgeStyle(sumSuccessBadge_, QStringLiteral("成功 %1").arg(okCount), QStringLiteral("success"));
-    applyBadgeStyle(sumFailedBadge_, QStringLiteral("失败 %1").arg(failCount),
+    applyBadgeStyle(sumSuccessBadge_, quesail::trText(QStringLiteral("成功 %1")).arg(okCount), QStringLiteral("success"));
+    applyBadgeStyle(sumFailedBadge_, quesail::trText(QStringLiteral("失败 %1")).arg(failCount),
                     failCount > 0 ? QStringLiteral("danger") : QStringLiteral("neutral"));
-    applyBadgeStyle(sumWarningBadge_, QStringLiteral("警告 %1").arg(warnCount),
+    applyBadgeStyle(sumWarningBadge_, quesail::trText(QStringLiteral("警告 %1")).arg(warnCount),
                     warnCount > 0 ? QStringLiteral("warning") : QStringLiteral("neutral"));
-    applyBadgeStyle(sumSkippedBadge_, QStringLiteral("跳过 %1").arg(skipCount), QStringLiteral("neutral"));
-    applyBadgeStyle(sumRowsBadge_, QStringLiteral("已迁移 %1 行").arg(lastReport_.totalMigratedRows),
+    applyBadgeStyle(sumSkippedBadge_, quesail::trText(QStringLiteral("跳过 %1")).arg(skipCount), QStringLiteral("neutral"));
+    applyBadgeStyle(sumRowsBadge_, quesail::trText(QStringLiteral("已迁移 %1 行")).arg(lastReport_.totalMigratedRows),
                     QStringLiteral("dev"));
-    applyBadgeStyle(sumElapsedBadge_, QStringLiteral("耗时 %1").arg(formatDurationMs(lastReport_.elapsedMs)),
+    applyBadgeStyle(sumElapsedBadge_, quesail::trText(QStringLiteral("耗时 %1")).arg(formatDurationMs(lastReport_.elapsedMs)),
                     QStringLiteral("neutral"));
     if (sumStorageBadge_) {
         const QString spaceText = lastReport_.targetTotalBytes > 0
                                       ? quesail::formatMigrationBytes(lastReport_.targetTotalBytes)
                                       : QStringLiteral("-");
-        applyBadgeStyle(sumStorageBadge_, QStringLiteral("目标空间 %1").arg(spaceText), QStringLiteral("neutral"));
+        applyBadgeStyle(sumStorageBadge_, quesail::trText(QStringLiteral("目标空间 %1")).arg(spaceText), QStringLiteral("neutral"));
     }
 
     rebuildSummaryStrips(lastReport_);
@@ -8446,14 +8447,14 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
     syncCopilotSummary();
 
     if (resultSubTabs_) {
-        resultSubTabs_->setTabText(0, QStringLiteral("全部对象处理情况 (%1)").arg(lastReport_.objects.size()));
-        resultSubTabs_->setTabText(1, QStringLiteral("待处理错误队列 (%1)").arg(unresolvedErrors));
+        resultSubTabs_->setTabText(0, quesail::trText(QStringLiteral("全部对象处理情况 (%1)")).arg(lastReport_.objects.size()));
+        resultSubTabs_->setTabText(1, quesail::trText(QStringLiteral("待处理错误队列 (%1)")).arg(unresolvedErrors));
         if (resultSubTabs_->count() > 3) {
             if (lastReport_.objects.isEmpty() && lastReport_.errors.isEmpty() && lastReport_.elapsedMs == 0) {
                 resultSubTabs_->setTabText(3, QStringLiteral("迁移分析报告"));
             } else {
                 const auto analysis = quesail::analyzeMigrationReport(lastReport_);
-                resultSubTabs_->setTabText(3, QStringLiteral("迁移分析报告 (%1分 · %2)")
+                resultSubTabs_->setTabText(3, quesail::trText(QStringLiteral("迁移分析报告 (%1分 · %2)"))
                                                   .arg(analysis.healthScore)
                                                   .arg(analysis.healthGrade));
             }
@@ -8614,17 +8615,17 @@ void DataTransferPane::onPendingErrorSelected() {
     }
 
     QStringList errHeaderLines;
-    errHeaderLines << QStringLiteral("源库：%1 → 目标库：%2 | 对象类型：%3")
+    errHeaderLines << quesail::trText(QStringLiteral("源库：%1 → 目标库：%2 | 对象类型：%3"))
                           .arg(srcVerDesc, dstVerDesc, quesail::migrationObjectKindLabel(err->kind));
     if (!convReason.isEmpty())
-        errHeaderLines << QStringLiteral("DDL 转换状态：%1").arg(convReason);
+        errHeaderLines << quesail::trText(QStringLiteral("DDL 转换状态：%1")).arg(convReason);
     errHeaderLines << QStringLiteral("[%1 · %2%3] %4")
                           .arg(quesail::migrationPhaseLabel(err->phase),
                                quesail::migrationErrorCategoryLabel(err->category),
                                err->errorCode.isEmpty() ? QString{} : QStringLiteral(" · ") + err->errorCode,
                                err->rawMessage);
     if (!err->suggestedAction.trimmed().isEmpty())
-        errHeaderLines << QStringLiteral("建议：%1").arg(err->suggestedAction);
+        errHeaderLines << quesail::trText(QStringLiteral("建议：%1")).arg(err->suggestedAction);
     pendingRawErrorView_->setPlainText(errHeaderLines.join(QLatin1Char('\n')));
 
     QString sourceDdl;
@@ -8639,7 +8640,7 @@ void DataTransferPane::onPendingErrorSelected() {
         const QString pFull = parentObj->schema.isEmpty()
                                   ? parentObj->name
                                   : QStringLiteral("%1.%2").arg(parentObj->schema, parentObj->name);
-        sourceDdl = QStringLiteral("-- 源对象无独立 DDL 语句，以下为所属父对象 (%1 %2) 的源库 DDL：\n%3")
+        sourceDdl = quesail::trText(QStringLiteral("-- 源对象无独立 DDL 语句，以下为所属父对象 (%1 %2) 的源库 DDL：\n%3"))
                         .arg(quesail::migrationObjectKindLabel(parentObj->kind),
                              pFull,
                              parentObj->sourceDdl.trimmed().isEmpty()
@@ -8759,7 +8760,7 @@ void DataTransferPane::triggerAiFixForPendingError() {
             pendingFixDdlEditor_->setPlainText(patched);
             if (copilotPanel_) {
                 copilotPanel_->appendActivityLine(
-                    QStringLiteral("为 %1 直接套用 L2 已验证规则[%2]（0 次远程调用）")
+                    quesail::trText(QStringLiteral("为 %1 直接套用 L2 已验证规则[%2]（0 次远程调用）"))
                         .arg(err->objectName, l2Rule->ruleId));
             }
             updateActionStates();
@@ -9064,7 +9065,7 @@ void DataTransferPane::writeFailedDiagnosticSqlFile(const QSet<QString> &keys,
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出成功"),
-                                            QStringLiteral("失败对象诊断与 SQL 已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("失败对象诊断与 SQL 已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportFailedPendingSql() {
@@ -9086,7 +9087,7 @@ void DataTransferPane::exportSingleFailedPendingSql() {
         .replace(QLatin1Char(':'), QLatin1Char('_'));
     writeFailedDiagnosticSqlFile({err->objectKey},
                                  QStringLiteral("导出当前失败对象 SQL"),
-                                 QStringLiteral("失败对象_%1").arg(cleanName));
+                                 quesail::trText(QStringLiteral("失败对象_%1")).arg(cleanName));
 }
 
 void DataTransferPane::exportSingleReportObjectError() {
@@ -9104,7 +9105,7 @@ void DataTransferPane::exportSingleReportObjectError() {
         .replace(QLatin1Char(':'), QLatin1Char('_'));
     writeFailedDiagnosticSqlFile({obj->objectKey},
                                  QStringLiteral("导出当前失败对象 SQL"),
-                                 QStringLiteral("失败对象_%1").arg(cleanName));
+                                 quesail::trText(QStringLiteral("失败对象_%1")).arg(cleanName));
 }
 
 void DataTransferPane::markSelectedPendingResolved() {
@@ -9259,7 +9260,7 @@ void DataTransferPane::exportSampleDiffReportFile(bool onlySelected) {
         filterIdx = idx.row();
         QString cleanTable = diffs[filterIdx].tableName.isEmpty() ? QStringLiteral("table") : diffs[filterIdx].tableName;
         cleanTable.replace(QLatin1Char('/'), QLatin1Char('_')).replace(QLatin1Char(':'), QLatin1Char('_'));
-        defaultBase = QStringLiteral("抽样数据差异_%1").arg(cleanTable);
+        defaultBase = quesail::trText(QStringLiteral("抽样数据差异_%1")).arg(cleanTable);
         dialogTitle = QStringLiteral("导出当前表差异");
     }
 
@@ -9287,7 +9288,7 @@ void DataTransferPane::exportSampleDiffReportFile(bool onlySelected) {
         return;
     }
     quesail::ui::MessageDialog::information(
-        this, QStringLiteral("导出成功"), QStringLiteral("抽样差异详情、字段类型与核对 SQL 已导出至：\n%1").arg(path));
+        this, QStringLiteral("导出成功"), quesail::trText(QStringLiteral("抽样差异详情、字段类型与核对 SQL 已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::jumpToPendingFixForObject(const QString &schema, const QString &name) {
@@ -9381,32 +9382,32 @@ void DataTransferPane::onReportObjectSelected() {
             const QString tgtName = obj->targetName.isEmpty() ? obj->objectName : obj->targetName;
             QStringList detailLines;
             if (obj->status == QLatin1String("skipped") && !obj->incompatibilityCategory.trimmed().isEmpty()) {
-                detailLines << QStringLiteral("🟡 已跳过 · %1").arg(obj->incompatibilityCategory.trimmed())
-                            << QStringLiteral("对象：%1").arg(obj->objectName)
-                            << QStringLiteral("类型：%1").arg(obj->storageTypeLabel.trimmed().isEmpty()
+                detailLines << quesail::trText(QStringLiteral("🟡 已跳过 · %1")).arg(obj->incompatibilityCategory.trimmed())
+                            << quesail::trText(QStringLiteral("对象：%1")).arg(obj->objectName)
+                            << quesail::trText(QStringLiteral("类型：%1")).arg(obj->storageTypeLabel.trimmed().isEmpty()
                                                                  ? quesail::migrationObjectKindLabel(obj->kind)
                                                                  : obj->storageTypeLabel.trimmed())
-                            << QStringLiteral("原因：%1").arg(!obj->incompatibilityReason.trimmed().isEmpty()
+                            << quesail::trText(QStringLiteral("原因：%1")).arg(!obj->incompatibilityReason.trimmed().isEmpty()
                                                                  ? obj->incompatibilityReason.trimmed()
                                                                  : obj->errorSummary.trimmed());
                 if (!obj->migrationImpact.trimmed().isEmpty())
-                    detailLines << QStringLiteral("影响：%1").arg(obj->migrationImpact.trimmed());
+                    detailLines << quesail::trText(QStringLiteral("影响：%1")).arg(obj->migrationImpact.trimmed());
                 if (!obj->migrationRecommendation.trimmed().isEmpty())
-                    detailLines << QStringLiteral("建议：%1").arg(obj->migrationRecommendation.trimmed());
+                    detailLines << quesail::trText(QStringLiteral("建议：%1")).arg(obj->migrationRecommendation.trimmed());
             } else {
-                detailLines << QStringLiteral("[%1 · %2] %3 → %4 · 状态：%5")
+                detailLines << quesail::trText(QStringLiteral("[%1 · %2] %3 → %4 · 状态：%5"))
                                    .arg(stageLabel,
                                         quesail::migrationObjectKindLabel(obj->kind),
                                         srcName,
                                         tgtName,
                                         resultStatusLabel(obj->status));
                 if (!obj->errorSummary.trimmed().isEmpty())
-                    detailLines << QStringLiteral("原因/说明：%1").arg(obj->errorSummary.trimmed());
+                    detailLines << quesail::trText(QStringLiteral("原因/说明：%1")).arg(obj->errorSummary.trimmed());
                 const QStringList notes = sub ? sub->conversionNotes : (planObj ? planObj->conversionNotes : QStringList{});
                 if (!notes.isEmpty()) {
                     const QString joinedNotes = notes.join(QStringLiteral("；"));
                     if (!obj->errorSummary.contains(joinedNotes))
-                        detailLines << QStringLiteral("转换说明：%1").arg(joinedNotes);
+                        detailLines << quesail::trText(QStringLiteral("转换说明：%1")).arg(joinedNotes);
                 }
             }
             const auto audit = quesail::semanticAuditSummary(obj->semanticAudit);
@@ -9423,9 +9424,9 @@ void DataTransferPane::onReportObjectSelected() {
                                               : (planObj ? planObj->activeTargetDdl().trimmed()
                                                          : (dataTable ? dataTable->previewInsertSql.trimmed() : QString{})));
             if (!srcDdl.isEmpty())
-                detailLines << QStringLiteral("--- 源库 DDL ---\n%1").arg(truncateBounded(srcDdl, 2000));
+                detailLines << quesail::trText(QStringLiteral("--- 源库 DDL ---\n%1")).arg(truncateBounded(srcDdl, 2000));
             if (!dstDdl.isEmpty())
-                detailLines << QStringLiteral("--- 目标库 DDL ---\n%1").arg(truncateBounded(dstDdl, 2000));
+                detailLines << quesail::trText(QStringLiteral("--- 目标库 DDL ---\n%1")).arg(truncateBounded(dstDdl, 2000));
             reportObjectDetailView_->setPlainText(detailLines.join(QLatin1Char('\n')));
         }
     }
@@ -9532,7 +9533,7 @@ QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
                                 repErr->rawMessage.trimmed());
         }
         if (!repErr->suggestedAction.trimmed().isEmpty())
-            reasons << QStringLiteral("建议：%1").arg(repErr->suggestedAction.trimmed());
+            reasons << quesail::trText(QStringLiteral("建议：%1")).arg(repErr->suggestedAction.trimmed());
         if (dstDdl.trimmed().isEmpty())
             dstDdl = repErr->failedSql;
     }
@@ -9556,23 +9557,23 @@ QString DataTransferPane::buildDiagnosticCopyBundle(const QString &objectKey,
 
     QStringList out;
     out << QStringLiteral("=== Quesail 跨库迁移诊断信息 ===");
-    out << QStringLiteral("源库：%1 → 目标库：%2").arg(srcVerDesc, dstVerDesc);
-    out << QStringLiteral("对象：%1 → %2").arg(fullSrcName, tgtName);
-    out << QStringLiteral("阶段：%1 | 类型：%2 | 状态：%3")
+    out << quesail::trText(QStringLiteral("源库：%1 → 目标库：%2")).arg(srcVerDesc, dstVerDesc);
+    out << quesail::trText(QStringLiteral("对象：%1 → %2")).arg(fullSrcName, tgtName);
+    out << quesail::trText(QStringLiteral("阶段：%1 | 类型：%2 | 状态：%3"))
                .arg(stageLabel, quesail::migrationObjectKindLabel(kind), statusText);
     if (parentObj && (srcDdl.trimmed().isEmpty() || subParent || dataTable)) {
         const QString pFull = parentObj->schema.isEmpty()
                                   ? parentObj->name
                                   : QStringLiteral("%1.%2").arg(parentObj->schema, parentObj->name);
-        out << QStringLiteral("所属父对象：%1 %2").arg(quesail::migrationObjectKindLabel(parentObj->kind), pFull);
+        out << quesail::trText(QStringLiteral("所属父对象：%1 %2")).arg(quesail::migrationObjectKindLabel(parentObj->kind), pFull);
     }
-    out << QStringLiteral("原因：\n%1").arg(reasonText);
+    out << quesail::trText(QStringLiteral("原因：\n%1")).arg(reasonText);
     out << QString();
     out << QStringLiteral("--- 源库 DDL ---");
     if (!srcDdl.trimmed().isEmpty()) {
         out << srcDdl.trimmed();
     } else if (parentObj) {
-        out << QStringLiteral("-- (源对象无独立 DDL 语句，以下为所属父对象 %1 DDL)").arg(parentObj->name);
+        out << quesail::trText(QStringLiteral("-- (源对象无独立 DDL 语句，以下为所属父对象 %1 DDL)")).arg(parentObj->name);
         out << (parentObj->sourceDdl.trimmed().isEmpty() ? QStringLiteral("-- (父对象未采集到源库 DDL)") : parentObj->sourceDdl.trimmed());
     } else {
         out << QStringLiteral("-- (无源库 DDL)");
@@ -9634,7 +9635,7 @@ void DataTransferPane::resolveSelectedReportWarning() {
             if (!obj.errorSummary.contains(QStringLiteral("已人工确认"))) {
                 obj.errorSummary = obj.errorSummary.trimmed().isEmpty()
                                        ? QStringLiteral("已人工确认告警")
-                                       : QStringLiteral("%1（已人工确认）").arg(obj.errorSummary.trimmed());
+                                       : quesail::trText(QStringLiteral("%1（已人工确认）")).arg(obj.errorSummary.trimmed());
             }
             changed = true;
             break;
@@ -9676,7 +9677,7 @@ void DataTransferPane::exportMigrationHtmlReport() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            QStringLiteral("迁移分析 HTML 报告已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("迁移分析 HTML 报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationPdfReport() {
@@ -9698,7 +9699,7 @@ void DataTransferPane::exportMigrationPdfReport() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            QStringLiteral("迁移报告已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("迁移报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationDocxReport() {
@@ -9720,7 +9721,7 @@ void DataTransferPane::exportMigrationDocxReport() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            QStringLiteral("迁移 Word 报告已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("迁移 Word 报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationCsvReport() {
@@ -9740,7 +9741,7 @@ void DataTransferPane::exportMigrationCsvReport() {
         return;
     }
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出 CSV 成功"),
-                                            QStringLiteral("迁移明细已导出至：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("迁移明细已导出至：\n%1")).arg(path));
 }
 
 // ============================================================================
@@ -9784,7 +9785,7 @@ void DataTransferPane::updateActionStates() {
     if (deleteTaskListButton_) {
         deleteTaskListButton_->setEnabled(!locked && selectedCount > 0);
         deleteTaskListButton_->setText(selectedCount > 1
-                                           ? QStringLiteral("删除所选 (%1)").arg(selectedCount)
+                                           ? quesail::trText(QStringLiteral("删除所选 (%1)")).arg(selectedCount)
                                            : QStringLiteral("删除任务"));
     }
     if (refreshTaskListButton_)
@@ -10338,7 +10339,7 @@ void DataTransferPane::runAiAssessmentAnalysisAsync() {
             for (const QString &cmd : advicePtr->preCheckFixCommands)
                 blocks << cmd;
         }
-        blocks << QStringLiteral("\n[建议迁移策略补丁] %1").arg(advicePtr->strategyPatch.rationale);
+        blocks << quesail::trText(QStringLiteral("\n[建议迁移策略补丁] %1")).arg(advicePtr->strategyPatch.rationale);
         const QString formatted = blocks.join(QLatin1Char('\n'));
 
         if (strategyText_) {
@@ -10347,7 +10348,7 @@ void DataTransferPane::runAiAssessmentAnalysisAsync() {
         }
         if (copilotPanel_) {
             copilotPanel_->setMemory(currentMemory_);
-            copilotPanel_->appendActivityLine(QStringLiteral("AI 评估解读完成：%1").arg(advicePtr->riskSummary));
+            copilotPanel_->appendActivityLine(quesail::trText(QStringLiteral("AI 评估解读完成：%1")).arg(advicePtr->riskSummary));
         }
         updateActionStates();
     });
@@ -10400,7 +10401,7 @@ void DataTransferPane::applyLastAiStrategyPatch() {
     if (copilotPanel_) {
         copilotPanel_->setMemory(currentMemory_);
         copilotPanel_->appendActivityLine(
-            QStringLiteral("已一键应用 AI 推荐策略并写入 L1 记忆（长度倍率 %1x，线程数 %2，批次 %3）")
+            quesail::trText(QStringLiteral("已一键应用 AI 推荐策略并写入 L1 记忆（长度倍率 %1x，线程数 %2，批次 %3）"))
                 .arg(lenPol.charLengthMultiplier, 0, 'f', 1)
                 .arg(opts.workerThreads)
                 .arg(opts.batchSize));
@@ -10458,9 +10459,9 @@ void DataTransferPane::runAiVerificationAttributionAsync() {
                              .arg(a.tableName, a.columnName, a.pkCondition,
                                   a.isFalsePositive ? QStringLiteral("假阳性") : QStringLiteral("真实差异"),
                                   a.classification);
-                lines << QStringLiteral("   说明：%1").arg(a.explanation);
-                lines << QStringLiteral("   源库核对 SQL：%1").arg(a.sourceLookupSql);
-                lines << QStringLiteral("   目标核对 SQL：%1").arg(a.targetLookupSql);
+                lines << quesail::trText(QStringLiteral("   说明：%1")).arg(a.explanation);
+                lines << quesail::trText(QStringLiteral("   源库核对 SQL：%1")).arg(a.sourceLookupSql);
+                lines << quesail::trText(QStringLiteral("   目标核对 SQL：%1")).arg(a.targetLookupSql);
             }
         }
         if (!outPtr->postMigrationActions.isEmpty()) {
@@ -10474,7 +10475,7 @@ void DataTransferPane::runAiVerificationAttributionAsync() {
             verifySubTabs_->setCurrentIndex(3);
         if (copilotPanel_) {
             copilotPanel_->setMemory(currentMemory_);
-            copilotPanel_->appendActivityLine(QStringLiteral("S7 差异归因完成：%1").arg(outPtr->summary));
+            copilotPanel_->appendActivityLine(quesail::trText(QStringLiteral("S7 差异归因完成：%1")).arg(outPtr->summary));
         }
         updateActionStates();
     });
@@ -10578,7 +10579,7 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
     if (copilotPanel_) {
         copilotPanel_->appendActivityLine(
             automaticAfterMigration
-                ? QStringLiteral("检测到 %1 项待处理错误，已触发 L2 受控自动修复").arg(unresolved.size())
+                ? quesail::trText(QStringLiteral("检测到 %1 项待处理错误，已触发 L2 受控自动修复")).arg(unresolved.size())
                 : QStringLiteral("正在执行 AI 批量错误聚类与受控自动修复"));
     }
 
@@ -10717,8 +10718,8 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
             currentTask_.status = quesail::MigrationTaskStatus::Completed;
 
         appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), currentTask_.taskId,
-                      QStringLiteral("多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项"
-                                     "（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项")
+                      quesail::trText(QStringLiteral("多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项"
+                                     "（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项"))
                           .arg(maSummaryPtr->wavesExecuted)
                           .arg(maSummaryPtr->peakParallelWorkers)
                           .arg(healSum.autoHealedCount)
@@ -10829,7 +10830,7 @@ void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
 
         if (!outPtr->rounds.isEmpty()) {
             const auto &lastRound = outPtr->rounds.last();
-            sug.risks.prepend(QStringLiteral("[对抗精修 %1 轮 · Critic 评分 %2/100] %3")
+            sug.risks.prepend(quesail::trText(QStringLiteral("[对抗精修 %1 轮 · Critic 评分 %2/100] %3"))
                                   .arg(outPtr->roundsExecuted)
                                   .arg(lastRound.criticReview.semanticScore)
                                   .arg(lastRound.criticReview.summary));
@@ -10839,7 +10840,7 @@ void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
         if (copilotPanel_) {
             copilotPanel_->setMemory(currentMemory_);
             copilotPanel_->appendActivityLine(
-                QStringLiteral("AI 对抗精修 %1 完成（%2 轮 · %3 · ReAct 工具 %4 步）")
+                quesail::trText(QStringLiteral("AI 对抗精修 %1 完成（%2 轮 · %3 · ReAct 工具 %4 步）"))
                     .arg(objKey)
                     .arg(outPtr->roundsExecuted)
                     .arg(outPtr->approved ? QStringLiteral("Critic 审查通过") : QStringLiteral("建议人工复核"))
@@ -10890,7 +10891,7 @@ void DataTransferPane::runAiPreConvertManualObjectsAsync() {
     }
     if (copilotPanel_) {
         copilotPanel_->appendActivityLine(
-            QStringLiteral("正在对 %1 个高风险对象执行 AI 等价预转换（含 Converter + Critic 预检）").arg(manualCount));
+            quesail::trText(QStringLiteral("正在对 %1 个高风险对象执行 AI 等价预转换（含 Converter + Critic 预检）")).arg(manualCount));
     }
 
     quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
@@ -10954,7 +10955,7 @@ void DataTransferPane::runAiPreConvertManualObjectsAsync() {
         if (copilotPanel_) {
             copilotPanel_->setMemory(currentMemory_);
             copilotPanel_->appendActivityLine(
-                QStringLiteral("AI 预转换完成：已转警告放行 %1 项，保留草稿待微调 %2 项（调用模型 %3 次）")
+                quesail::trText(QStringLiteral("AI 预转换完成：已转警告放行 %1 项，保留草稿待微调 %2 项（调用模型 %3 次）"))
                     .arg(outPtr->preConvertedCount)
                     .arg(outPtr->draftOnlyCount)
                     .arg(outPtr->llmCallsMade));
@@ -11066,7 +11067,7 @@ QString DataTransferPane::createTaskWithTitle(const QString &title,
     }
     if (!quesail::isMigrationTaskTitleAvailable(taskDirectory(), cleanTitle)) {
         if (errorOut)
-            *errorOut = QStringLiteral("任务名称「%1」已存在，请使用其他名称").arg(cleanTitle);
+            *errorOut = quesail::trText(QStringLiteral("任务名称「%1」已存在，请使用其他名称")).arg(cleanTitle);
         return {};
     }
     savedTasks_ = quesail::listMigrationTasks(taskDirectory());
@@ -11110,7 +11111,7 @@ bool DataTransferPane::renameTaskTitle(const QString &taskId, const QString &new
     }
     if (!quesail::isMigrationTaskTitleAvailable(taskDirectory(), cleanTitle, cleanId)) {
         if (errorOut)
-            *errorOut = QStringLiteral("任务名称「%1」已存在，请使用其他名称").arg(cleanTitle);
+            *errorOut = quesail::trText(QStringLiteral("任务名称「%1」已存在，请使用其他名称")).arg(cleanTitle);
         return false;
     }
     quesail::MigrationTaskRecord rec;
@@ -11172,7 +11173,7 @@ int DataTransferPane::deleteTasksByIds(const QStringList &taskIds, QString *erro
     }
 
     if (!failedIds.isEmpty() && errorOut)
-        *errorOut = QStringLiteral("部分任务删除失败：%1").arg(failedIds.join(QStringLiteral(", ")));
+        *errorOut = quesail::trText(QStringLiteral("部分任务删除失败：%1")).arg(failedIds.join(QStringLiteral(", ")));
 
     if (taskListModel_)
         taskListModel_->clearChecked();
@@ -11248,7 +11249,7 @@ void DataTransferPane::promptCreateTaskDialog() {
             return;
         }
         if (!quesail::isMigrationTaskTitleAvailable(taskDirectory(), title)) {
-            errLbl->setText(QStringLiteral("任务名称「%1」已存在，请更换其他名称").arg(title));
+            errLbl->setText(quesail::trText(QStringLiteral("任务名称「%1」已存在，请更换其他名称")).arg(title));
             errLbl->show();
             return;
         }
@@ -11308,7 +11309,7 @@ void DataTransferPane::promptEditSelectedTaskDialog() {
             return;
         }
         if (!quesail::isMigrationTaskTitleAvailable(taskDirectory(), title, rec.taskId)) {
-            errLbl->setText(QStringLiteral("任务名称「%1」已存在，请使用其他名称").arg(title));
+            errLbl->setText(quesail::trText(QStringLiteral("任务名称「%1」已存在，请使用其他名称")).arg(title));
             errLbl->show();
             return;
         }
@@ -11338,7 +11339,7 @@ void DataTransferPane::deleteSelectedTaskFromList() {
                                       !rec.title.trimmed().isEmpty()
                                   ? rec.title.trimmed()
                                   : taskIds.first();
-        confirmMsg = QStringLiteral("确定删除迁移任务「%1」吗？该任务的持久化配置与结果报告将被移除。").arg(label);
+        confirmMsg = quesail::trText(QStringLiteral("确定删除迁移任务「%1」吗？该任务的持久化配置与结果报告将被移除。")).arg(label);
     } else {
         QStringList previewTitles;
         for (int i = 0; i < qMin(5, static_cast<int>(taskIds.size())); ++i) {
@@ -11350,8 +11351,8 @@ void DataTransferPane::deleteSelectedTaskFromList() {
             previewTitles.append(QStringLiteral("· %1").arg(label));
         }
         if (taskIds.size() > 5)
-            previewTitles.append(QStringLiteral("等共 %1 个迁移任务").arg(taskIds.size()));
-        confirmMsg = QStringLiteral("确定批量删除以下 %1 个迁移任务吗？相关持久化配置、断点与结果报告将被移除：\n%2")
+            previewTitles.append(quesail::trText(QStringLiteral("等共 %1 个迁移任务")).arg(taskIds.size()));
+        confirmMsg = quesail::trText(QStringLiteral("确定批量删除以下 %1 个迁移任务吗？相关持久化配置、断点与结果报告将被移除：\n%2"))
                          .arg(taskIds.size())
                          .arg(previewTitles.join(QLatin1Char('\n')));
     }
@@ -11410,7 +11411,7 @@ void DataTransferPane::promptRenameCurrentTask() {
             return;
         }
         if (!quesail::isMigrationTaskTitleAvailable(taskDirectory(), title, currentTask_.taskId)) {
-            errLbl->setText(QStringLiteral("任务名称「%1」已存在，请使用其他名称").arg(title));
+            errLbl->setText(quesail::trText(QStringLiteral("任务名称「%1」已存在，请使用其他名称")).arg(title));
             errLbl->show();
             return;
         }
@@ -11643,7 +11644,7 @@ void DataTransferPane::archiveCurrentTask() {
     const auto ans = quesail::ui::MessageDialog::question(
         this,
         QStringLiteral("归档迁移任务"),
-        QStringLiteral("归档后任务将锁定为只读状态（仅支持查看画像、校验结果、日志与导出报告）。确定归档任务「%1」吗？")
+        quesail::trText(QStringLiteral("归档后任务将锁定为只读状态（仅支持查看画像、校验结果、日志与导出报告）。确定归档任务「%1」吗？"))
             .arg(currentTask_.taskId),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);

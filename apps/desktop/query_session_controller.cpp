@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -25,7 +26,7 @@ const auto localResultSessionPrefix = QStringLiteral("local-result:");
 quesail::ImpactQueryTrace previewMessages(QPointer<QueryPane> pane, bool live) {
     return [pane, live](int index, quesail::ImpactQueryKind kind, const QString& sql) {
         if (!pane) return;
-        pane->messages->appendSql(QString("%1 · 第 %2 条 · %3")
+        pane->messages->appendSql(quesail::trText(QString("%1 · 第 %2 条 · %3"))
             .arg(live ? "编辑时预查" : "执行前预查").arg(index + 1)
             .arg(kind == quesail::ImpactQueryKind::MatchingRows ? "匹配行数" : "目标总行数"), sql);
     };
@@ -549,7 +550,7 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         QString detail;
         if (failed)
             detail = outcome.failedStatement >= 0 ?
-                QStringLiteral("第 %1 条 SQL · %2").arg(outcome.failedStatement + 1).arg(result.error) : result.error;
+                quesail::trText(QStringLiteral("第 %1 条 SQL · %2")).arg(outcome.failedStatement + 1).arg(result.error) : result.error;
         QJsonObject receipt{{"attemptedStatements", outcome.attemptedStatements},
                             {"executedStatements", outcome.executedStatements},
                             {"executionUnknown", result.executionUnknown},

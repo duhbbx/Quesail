@@ -24,6 +24,7 @@ struct ServerPrincipal {
     PrincipalKind kind = PrincipalKind::User;
     QString status;
     bool fixed = false;
+    bool current = false;
 };
 struct ServerAccountCatalog {
     QVector<ServerPrincipal> principals;

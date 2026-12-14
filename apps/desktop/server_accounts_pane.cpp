@@ -1,7 +1,10 @@
 #include "quesail/informix.hpp"
+#include "quesail/i18n.hpp"
 #include "../../src/core/jdbc_catalog.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
+#include <QApplication>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -44,8 +47,32 @@ QThreadPool *accountPool() {
 QLabel *label(const QString &text, const char *name = nullptr) {
     auto *value=new QLabel(text);
     value->setTextFormat(Qt::PlainText);
+    value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     if (name) value->setObjectName(QString::fromLatin1(name));
     return value;
+}
+QWidget *createBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent) {
+    auto *row = new QWidget(parent);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 2, 0, 2);
+    rowLayout->setSpacing(6);
+    outLabel = label({}, "muted");
+    outLabel->setObjectName(QString::fromLatin1(labelName));
+    outLabel->setWordWrap(true);
+    rowLayout->addWidget(outLabel, 1);
+    auto *copy = new Button("复制", copyName, QuickActionIcon::Copy);
+    QObject::connect(copy, &QToolButton::clicked, row, [outLabel] {
+        if (auto *clipboard = QApplication::clipboard())
+            clipboard->setText(outLabel->text());
+    });
+    rowLayout->addWidget(copy, 0, Qt::AlignTop);
+    row->setVisible(false);
+    return row;
+}
+void setBannerText(QWidget *row, QLabel *lbl, const QString &text) {
+    const QString trimmed = text.trimmed();
+    lbl->setText(trimmed);
+    if (row) row->setVisible(!trimmed.isEmpty());
 }
 QPlainTextEdit *display(const char *name) {
     auto *edit=new QPlainTextEdit;
@@ -97,7 +124,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     if (genericJdbc_) previewProfile_.driver=DatabaseKind::PostgreSQL;
     setObjectName("serverAccountsWorkspace");
     auto *layout=new QVBoxLayout(this);
-    layout->setContentsMargins(12,10,12,10);
+    layout->setContentsMargins(12,10,12,8);
     auto *heading=new QHBoxLayout;
     compactToolbarRow(heading, 0, 0, 0);
     heading->addWidget(label("用户与权限","workspaceTitle"));
@@ -152,6 +179,9 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     heading->addWidget(newRole_);
     heading->addWidget(external_);
 
+    statusRow_ = createBannerRow(status_, "serverAccountsStatus", "serverAccountsCopyStatus", this);
+    layout->addWidget(statusRow_);
+
     auto *workspace=new QSplitter(Qt::Horizontal);
     workspace->setChildrenCollapsible(false);
     layout->addWidget(workspace,1);
@@ -170,7 +200,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filters->addWidget(type_);
     leftLayout->addLayout(filters);
     model_=new QStandardItemModel(this);
-    model_->setHorizontalHeaderLabels({"账号","类型"});
+    model_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("账号")),
+                                       quesail::trText(QStringLiteral("类型"))});
     view_=new QTreeView;
     view_->setObjectName("serverAccountsList");
     view_->setModel(model_);
@@ -208,24 +239,25 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     lifecycle->complete({rename_,password_,enable_,disable_,drop_});
     rightLayout->addWidget(lifecycle);
 
-    auto *sections=new QSplitter(Qt::Vertical);
-    sections->setChildrenCollapsible(false);
     auto *existing=new QWidget;
     auto *existingLayout=new QVBoxLayout(existing);
     existingLayout->setContentsMargins(0,0,0,0);
     existingLayout->addWidget(label(engine_==E::Ignite3 || engine_==E::Ignite2 ? "认证信息" : "角色与权限"));
     permissions_=display("serverAccountPermissions");
     existingLayout->addWidget(permissions_,1);
-    detailStatus_=label({},"muted");
-    detailStatus_->setWordWrap(true);
-    existingLayout->addWidget(detailStatus_);
-    sections->addWidget(existing);
+    detailStatusRow_ = createBannerRow(detailStatus_, "serverAccountDetailStatus", "serverAccountCopyDetailStatus", existing);
+    existingLayout->addWidget(detailStatusRow_);
+    rightLayout->addWidget(existing,1);
 
     editor_=new QWidget;
+    editor_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *editorLayout=new QVBoxLayout(editor_);
-    editorLayout->setContentsMargins(0,5,0,0);
+    editorLayout->setContentsMargins(0,6,0,0);
+    editorLayout->setSpacing(6);
     editorLayout->addWidget(label("权限变更"));
     auto *target=new QHBoxLayout;
+    target->setContentsMargins(0,0,0,0);
+    target->setSpacing(6);
     scope_=field("serverAccountScope");
     privilege_=field("serverAccountPrivilege");
     schema_=field("serverAccountSchema","选择或输入架构 / 数据库");
@@ -236,36 +268,37 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     qualifier_->setPlaceholderText(engine_==E::Mongo ? "角色所在数据库（选填）" : "角色 Host（选填）");
     for (auto *control : std::array<QWidget *,6>{scope_,privilege_,schema_,object_,role_,qualifier_})
         target->addWidget(control,control==scope_ ? 0 : 1);
-    editorLayout->addLayout(target);
-    option_=new CheckBox("允许转授");
-    auto *tools=new QHBoxLayout;
-    compactToolbarRow(tools, 0, 0, 0);
-    tools->addWidget(option_);
-    tools->addStretch();
     deny_=new Button("拒绝","serverAccountDeny",QuickActionIcon::Disable);
     revoke_=new Button("撤权","serverAccountRevoke",QuickActionIcon::Remove);
     grant_=new Button("授权","serverAccountGrant",QuickActionIcon::Protection);
-    tools->addWidget(deny_);
-    tools->addWidget(revoke_);
-    tools->addWidget(grant_);
-    editorLayout->addLayout(tools);
-    sections->addWidget(editor_);
+    for (auto *actionBtn : {deny_,revoke_,grant_})
+        target->addWidget(actionBtn, 0);
+    editorLayout->addLayout(target);
+    option_=new CheckBox("允许转授");
+    editorLayout->addWidget(option_);
+    rightLayout->addWidget(editor_);
     editor_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
-    sections->setStretchFactor(0,1);
-    rightLayout->addWidget(sections,1);
     workspace->addWidget(right);
     workspace->setSizes({310,780});
-    status_=label("点击刷新，读取服务器账号目录。","muted");
-    status_->setObjectName("serverAccountsStatus");
-    status_->setWordWrap(true);
-    layout->addWidget(status_);
+    bindThemeRefresh(this, [this] {
+        const auto &c = quesail::activeThemeSpec().colors;
+        for (int row = 0; row < model_->rowCount(); ++row) {
+            if (auto *nameItem = model_->item(row, 0); nameItem && nameItem->data(Qt::UserRole + 11).toBool())
+                nameItem->setForeground(QColor(c.accentText));
+            if (auto *kindItem = model_->item(row, 1); kindItem && kindItem->data(Qt::UserRole + 10).toBool())
+                kindItem->setForeground(QColor(c.accentText));
+        }
+        view_->setPalette(quesail::ui::buildThemePalette(quesail::activeThemeSpec()));
+        if (view_->viewport())
+            view_->viewport()->update();
+    });
 
     if (managementPort_) {
         const auto invalidate=[this] {
             catalog_={};
             loaded_=false;
             rebuild();
-            status_->setText("点击刷新，读取此端口的 Ignite 3 账号。");
+            setBannerText(statusRow_, status_, {});
         };
         connect(managementPort_,qOverload<int>(&QSpinBox::valueChanged),this,invalidate);
         connect(managementTls_,&QCheckBox::toggled,this,invalidate);
@@ -371,13 +404,13 @@ void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
     schema_->clear();
     object_->clear();
     role_->clear();
-    newUser_->setText(instance ? "新建登录" : "新建用户");
-    type_->setItemText(1,instance ? "登录" : "用户");
+    newUser_->setText(quesail::trText(instance ? QStringLiteral("新建登录") : QStringLiteral("新建用户")));
+    type_->setItemText(1, quesail::trText(instance ? QStringLiteral("登录") : QStringLiteral("用户")));
     description_->setText(previewProfile_.driver==DatabaseKind::DocumentDb
-        ? QString("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。")
+        ? quesail::trText(QStringLiteral("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。"))
         : accountEngineDescription(engine_));
     connectionLabel_->setText(previewProfile_.name+"  /  SQL Server");
-    status_->setText("点击刷新，读取服务器账号目录。");
+    setBannerText(statusRow_, status_, {});
     rebuild();
     if (load) refresh();
 }
@@ -386,13 +419,13 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
     if (busy_) return;
     const auto profile=authenticate_();
     if (!profile) {
-        status_->setText("连接未授权。");
+        setBannerText(statusRow_, status_, quesail::trText(QStringLiteral("连接未授权。")));
         return;
     }
     auto target=*profile;
     const bool generic=genericJdbc_ && isGenericJdbc(target.driver);
     if ((genericJdbc_ && !generic) || (!generic && target.driver!=previewProfile_.driver)) {
-        status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
+        setBannerText(statusRow_, status_, quesail::trText(QStringLiteral("连接类型已变更，请重新打开用户与权限工作台。")));
         return;
     }
     if (managementPort_) {
@@ -407,7 +440,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
     writable_=!target.readOnly && !target.http.enabled;
     cancel_=cancellation();
     busy_=true;
-    status_->setText("正在与服务器通信…");
+    setBannerText(statusRow_, status_, {});
     updateActions();
     accountPool()->start(QRunnable::create(
         [guard=QPointer<ServerAccountsPane>(this), app=QCoreApplication::instance(),
@@ -443,7 +476,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
                     guard->writable_=!readOnly;
                     guard->database=activeCatalog;
                 }
-                guard->status_->setText(result.error.isEmpty() ? result.notice : result.error);
+                setBannerText(guard->statusRow_, guard->status_, result.error.isEmpty() ? result.notice : result.error);
                 if (result.error.isEmpty() && done) done(result);
                 guard->updateActions();
             },Qt::QueuedConnection);
@@ -475,7 +508,7 @@ void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &p
     loaded_=true;
     rebuild(preferred);
     if (!busy_)
-        status_->setText(catalog_.notice.isEmpty() ? QString("已读取 %1 个账号和角色。").arg(catalog_.principals.size()) : catalog_.notice);
+        setBannerText(statusRow_, status_, catalog_.notice);
 }
 
 const ServerAccountsPane::Principal *ServerAccountsPane::selected() const {
@@ -497,11 +530,25 @@ void ServerAccountsPane::rebuild(const QString &preferred) {
         const auto name=principalLabel(p);
         if (!name.contains(filter_->text(),Qt::CaseInsensitive)) continue;
         if (type_->currentIndex()!=0 && (type_->currentIndex()==2)!=(p.kind==P::Role)) continue;
-        auto *item=new QStandardItem(quickActionIcon(p.kind==P::Role ? QuickActionIcon::Protection : QuickActionIcon::Users,false),name);
+        const auto displayName = p.current
+            ? name + QStringLiteral(" (") + quesail::trText(QStringLiteral("当前")) + QStringLiteral(")")
+            : name;
+        auto *item=new QStandardItem(quickActionIcon(p.kind==P::Role ? QuickActionIcon::Protection : QuickActionIcon::Users,false),displayName);
         item->setData(i,Qt::UserRole);
-        auto *kindItem=new QStandardItem(p.kind==P::Role ? "角色" :
-            realm_==AccountRealm::Instance ? "登录" : "用户");
-        if (p.kind==P::Role) kindItem->setForeground(QColor("#365f91"));
+        if (p.current) {
+            auto f = item->font();
+            f.setWeight(QFont::DemiBold);
+            item->setFont(f);
+            item->setData(true, Qt::UserRole + 11);
+            item->setForeground(QColor(quesail::activeThemeSpec().colors.accentText));
+            item->setToolTip(quesail::trText(QStringLiteral("当前连接使用的账号")));
+        }
+        auto *kindItem=new QStandardItem(quesail::trText(p.kind==P::Role ? QStringLiteral("角色") :
+            realm_==AccountRealm::Instance ? QStringLiteral("登录") : QStringLiteral("用户")));
+        if (p.kind==P::Role) {
+            kindItem->setData(true, Qt::UserRole + 10);
+            kindItem->setForeground(QColor(quesail::activeThemeSpec().colors.accentText));
+        }
         model_->appendRow({item,kindItem});
         if (principalKey(p)==current) select=model_->rowCount()-1;
     }
@@ -516,15 +563,24 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     if (key==displayedKey_ && !key.isEmpty()) return;
     displayedKey_.clear();
     permissions_->clear();
-    detailStatus_->clear();
-    summary_->setText(p ? principalLabel(*p)+(p->status.isEmpty() ? "" : "  ·  "+p->status) : "选择一个用户或角色");
+    setBannerText(detailStatusRow_, detailStatus_, {});
+    if (p) {
+        QString header = principalLabel(*p);
+        if (p->current)
+            header += QStringLiteral("  ·  ") + quesail::trText(QStringLiteral("当前账号"));
+        if (!p->status.isEmpty())
+            header += QStringLiteral("  ·  ") + p->status;
+        summary_->setText(header);
+    } else {
+        summary_->setText(quesail::trText(QStringLiteral("选择一个用户或角色")));
+    }
     const auto previous=scope_->currentData();
     {
         QSignalBlocker blocked(scope_);
         scope_->clear();
         if (p)
             for (const auto choice:accountScopes(engine_,p->kind))
-                scope_->addItem(accountScopeLabel(engine_,choice),int(choice));
+                scope_->addItem(quesail::trText(accountScopeLabel(engine_,choice)),int(choice));
         const auto index=scope_->findData(previous);
         if (index>=0) scope_->setCurrentIndex(index);
     }
@@ -558,9 +614,11 @@ void ServerAccountsPane::selectPrincipal(bool read) {
         displayedKey_=key;
         const auto &details=*out.details;
         permissions_->setPlainText(details.permissions.join("\n"));
-        detailStatus_->setText(details.permissions.isEmpty() && details.notice.isEmpty() ?
-                               "该账号在当前可见范围内没有直接授权。" : details.notice);
-        status_->setText(catalog_.notice);
+        setBannerText(detailStatusRow_, detailStatus_,
+                      details.permissions.isEmpty() && details.notice.isEmpty()
+                          ? quesail::trText(QStringLiteral("该账号在当前可见范围内没有直接授权。"))
+                          : details.notice);
+        setBannerText(statusRow_, status_, catalog_.notice);
     });
 }
 
@@ -589,12 +647,12 @@ void ServerAccountsPane::updateActions() {
         pair.first->setVisible(available);
         pair.first->setEnabled(canWrite && available);
     }
-    password_->setText(engine_==E::Weaviate ? "轮换 API 密钥" : title(A::Password));
+    password_->setText(quesail::trText(engine_==E::Weaviate ? QStringLiteral("轮换 API 密钥") : title(A::Password)));
     editor_->setEnabled(p && !busy_);
     const bool canGrant=canWrite && p && !p->fixed && scope_->count()>0;
     for (auto *button:{grant_,revoke_,deny_}) button->setEnabled(canGrant);
     if (!writable_ && loaded_ && !busy_ && status_->text().isEmpty())
-        status_->setText("当前连接为只读，或使用 HTTP 隧道。");
+        setBannerText(statusRow_, status_, quesail::trText(QStringLiteral("当前连接为只读，或使用 HTTP 隧道。")));
 }
 
 void ServerAccountsPane::updateScope() {
@@ -604,16 +662,16 @@ void ServerAccountsPane::updateScope() {
     const auto *p=selected();
     role_->setVisible(membership);
     if (engine_==E::Impala && role_->lineEdit())
-        role_->lineEdit()->setPlaceholderText("输入外部组名称");
+        role_->lineEdit()->setPlaceholderText(quesail::trText(QStringLiteral("输入外部组名称")));
     qualifier_->setVisible(membership && (engine_==E::Mongo || engine_==E::MySql));
     schema_->setVisible(accountScopeUsesSchema(engine_,choice));
     object_->setVisible(redis || accountScopeUsesObject(choice));
     privilege_->setVisible(!membership && !redis);
-    object_->lineEdit()->setPlaceholderText(choice==S::RedisCommand ? "命令或 @命令类别" :
-        choice==S::RedisKeys || choice==S::RedisChannels ? "模式，例如 app:*" :
-        choice==S::EtcdKey ? "输入完整键，例如 /app/config" :
-        choice==S::EtcdPrefix ? "输入前缀，例如 /app/" :
-        choice==S::NacosResource ? "例如 public:DEFAULT_GROUP:config/app.yaml" : "选择或输入对象");
+    object_->lineEdit()->setPlaceholderText(quesail::trText(choice==S::RedisCommand ? QStringLiteral("命令或 @命令类别") :
+        choice==S::RedisKeys || choice==S::RedisChannels ? QStringLiteral("模式，例如 app:*") :
+        choice==S::EtcdKey ? QStringLiteral("输入完整键，例如 /app/config") :
+        choice==S::EtcdPrefix ? QStringLiteral("输入前缀，例如 /app/") :
+        choice==S::NacosResource ? QStringLiteral("例如 public:DEFAULT_GROUP:config/app.yaml") : QStringLiteral("选择或输入对象")));
     {
         QSignalBlocker blocker(privilege_);
         privilege_->clear();
@@ -622,11 +680,11 @@ void ServerAccountsPane::updateScope() {
     const bool delegation=accountDelegationAvailable(engine_,choice) &&
         !(p && p->kind==P::Role && ((engine_==E::Oracle && choice!=S::Membership && choice!=S::Server) ||
             (engine_==E::Teradata && choice!=S::Membership)));
-    option_->setText(grantLabel(engine_,choice));
+    option_->setText(quesail::trText(grantLabel(engine_,choice)));
     option_->setVisible(delegation);
     if (!delegation) option_->setChecked(false);
     deny_->setVisible((engine_==E::SqlServer || engine_==E::SqlServerInstance) && !membership);
-    revoke_->setText(redis && choice!=S::RedisCommand ? "重置全部模式" : "撤权");
+    revoke_->setText(quesail::trText(redis && choice!=S::RedisCommand ? QStringLiteral("重置全部模式") : QStringLiteral("撤权")));
 }
 
 void ServerAccountsPane::scopeChanged() {
@@ -905,7 +963,7 @@ void ServerAccountsPane::confirm(Change change) {
     try {
         command=previewServerAccountChange(previewProfile_,change);
     } catch (const std::exception &error) {
-        status_->setText(QString::fromUtf8(error.what()));
+        setBannerText(statusRow_, status_, QString::fromUtf8(error.what()));
         return;
     }
     Dialog dialog(this);

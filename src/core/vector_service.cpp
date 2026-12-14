@@ -1,4 +1,5 @@
 #include "vector_service_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -340,7 +341,7 @@ QString buildMilvusFilterExpression(const QVector<MilvusFilterCondition>& condit
             bool ok = false;
             s.toDouble(&ok);
             if (!ok) {
-                if (error) *error = QStringLiteral("数值条件值无效：%1").arg(s.left(32));
+                if (error) *error = quesail::trText(QStringLiteral("数值条件值无效：%1")).arg(s.left(32));
                 *okOut = false;
                 return {};
             }
@@ -361,7 +362,7 @@ QString buildMilvusFilterExpression(const QVector<MilvusFilterCondition>& condit
     for (const auto& cond : conditions) {
         const QString field = cond.field.trimmed();
         if (!fieldRe.match(field).hasMatch()) {
-            if (error) *error = QStringLiteral("Milvus 过滤字段名无效：%1").arg(field.left(32));
+            if (error) *error = quesail::trText(QStringLiteral("Milvus 过滤字段名无效：%1")).arg(field.left(32));
             return {};
         }
         const QString op = cond.op.trimmed().toLower();
@@ -392,7 +393,7 @@ QString buildMilvusFilterExpression(const QVector<MilvusFilterCondition>& condit
                 return {};
             clauses << QStringLiteral("%1 %2 %3").arg(field, op, formatted);
         } else {
-            if (error) *error = QStringLiteral("不支持的 Milvus 过滤操作符：%1").arg(cond.op.left(24));
+            if (error) *error = quesail::trText(QStringLiteral("不支持的 Milvus 过滤操作符：%1")).arg(cond.op.left(24));
             return {};
         }
     }

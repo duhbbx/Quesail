@@ -21,6 +21,7 @@ public:
     ~SqlTextView() override;
     int gutterWidth() const;
     void setPlainText(const QString &);
+    void refreshGutterTheme();
 
 protected:
     void changeEvent(QEvent *) override;

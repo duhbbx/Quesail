@@ -1,4 +1,5 @@
 #include "quesail/infra_connection.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/comm_tools.hpp"
 #include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/object_storage.hpp"
@@ -130,8 +131,8 @@ ProcessRunResult runBoundedProcess(const QString &program, const QStringList &ar
     proc.start(program, args, QIODevice::ReadOnly);
     if (!proc.waitForStarted(2500)) {
         out.error = proc.error() == QProcess::FailedToStart
-            ? QStringLiteral("未找到系统命令 %1，请确认已安装并在 PATH 中").arg(program)
-            : QStringLiteral("启动 %1 失败：%2").arg(program, proc.errorString());
+            ? quesail::trText(QStringLiteral("未找到系统命令 %1，请确认已安装并在 PATH 中")).arg(program)
+            : quesail::trText(QStringLiteral("启动 %1 失败：%2")).arg(program, proc.errorString());
         return out;
     }
 
@@ -147,7 +148,7 @@ ProcessRunResult runBoundedProcess(const QString &program, const QStringList &ar
         if (elapsed.elapsed() >= timeoutMs) {
             proc.kill();
             proc.waitForFinished(1000);
-            out.error = QStringLiteral("%1 执行超时（%2 秒）").arg(program).arg(timeoutMs / 1000);
+            out.error = quesail::trText(QStringLiteral("%1 执行超时（%2 秒）")).arg(program).arg(timeoutMs / 1000);
             return out;
         }
         proc.waitForFinished(80);
@@ -159,7 +160,7 @@ ProcessRunResult runBoundedProcess(const QString &program, const QStringList &ar
     if (out.exitCode != 0) {
         const QString errText = QString::fromUtf8(out.stderrData).trimmed();
         out.error = errText.isEmpty()
-            ? QStringLiteral("%1 返回错误退出码 %2").arg(program).arg(out.exitCode)
+            ? quesail::trText(QStringLiteral("%1 返回错误退出码 %2")).arg(program).arg(out.exitCode)
             : errText;
     }
     return out;
@@ -244,17 +245,17 @@ QueryOutcome testTcpEndpoint(const QString &host, int port, bool serverBindMode,
         QHostAddress bindAddr = QHostAddress::AnyIPv4;
         const QString h = host.trimmed();
         if (!h.isEmpty() && !bindAddr.setAddress(h)) {
-            outcome.result.error = QStringLiteral("无效监听地址：%1").arg(h);
+            outcome.result.error = quesail::trText(QStringLiteral("无效监听地址：%1")).arg(h);
             return outcome;
         }
         if (!server.listen(bindAddr, quint16(port))) {
-            outcome.result.error = QStringLiteral("无法绑定端口 %1:%2：%3")
+            outcome.result.error = quesail::trText(QStringLiteral("无法绑定端口 %1:%2：%3"))
                 .arg(h.isEmpty() ? QStringLiteral("0.0.0.0") : h)
                 .arg(port)
                 .arg(server.errorString());
             return outcome;
         }
-        outcome.serverVersion = QStringLiteral("%1 · 本地监听端口 %2:%3 可用")
+        outcome.serverVersion = quesail::trText(QStringLiteral("%1 · 本地监听端口 %2:%3 可用"))
             .arg(label, server.serverAddress().toString())
             .arg(server.serverPort());
         server.close();
@@ -277,7 +278,7 @@ QueryOutcome testTcpEndpoint(const QString &host, int port, bool serverBindMode,
     }
     if (sock.state() != QAbstractSocket::ConnectedState) {
         outcome.result.error = sock.errorString().isEmpty()
-            ? QStringLiteral("连接 %1:%2 超时").arg(host).arg(port)
+            ? quesail::trText(QStringLiteral("连接 %1:%2 超时")).arg(host).arg(port)
             : sock.errorString();
         return outcome;
     }
@@ -326,8 +327,8 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
             .arg(databaseKindName(profile.driver))
             .arg(res.statusCode)
             .arg(res.serverHeader.isEmpty() ? QString{} : QStringLiteral(" (%1)").arg(res.serverHeader))
-            .arg(bucket.isEmpty() ? QStringLiteral(" · %1 个存储桶").arg(buckets)
-                                  : QStringLiteral(" · 存储桶 %1").arg(bucket));
+            .arg(bucket.isEmpty() ? quesail::trText(QStringLiteral(" · %1 个存储桶")).arg(buckets)
+                                  : quesail::trText(QStringLiteral(" · 存储桶 %1")).arg(bucket));
         return outcome;
     }
 
@@ -353,11 +354,11 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
         SerialPortHandle handle;
         QString err;
         if (!handle.open(cfg, &err)) {
-            outcome.result.error = err.isEmpty() ? QStringLiteral("无法打开串口设备 %1").arg(cfg.devicePath) : err;
+            outcome.result.error = err.isEmpty() ? quesail::trText(QStringLiteral("无法打开串口设备 %1")).arg(cfg.devicePath) : err;
             return outcome;
         }
         handle.close();
-        outcome.serverVersion = QStringLiteral("串口 %1 · %2 %3%4%5")
+        outcome.serverVersion = quesail::trText(QStringLiteral("串口 %1 · %2 %3%4%5"))
             .arg(cfg.devicePath)
             .arg(cfg.baudRate)
             .arg(cfg.dataBits)
@@ -444,7 +445,7 @@ CatalogResult loadInfraCatalog(const ConnectionProfile &profile, const CatalogNo
             addChild(QStringLiteral("ssh_forwards"), QStringLiteral("端口转发"), QStringLiteral("forwards"),
                      profile.ssh.portForwards.isEmpty()
                          ? QString{}
-                         : QStringLiteral("%1 条规则").arg(profile.ssh.portForwards.size()));
+                         : quesail::trText(QStringLiteral("%1 条规则")).arg(profile.ssh.portForwards.size()));
             addChild(QStringLiteral("ssh_monitor"), QStringLiteral("系统监控与进程"), QStringLiteral("monitor"));
             addChild(QStringLiteral("ssh_systemd"), QStringLiteral("Systemd 服务"), QStringLiteral("systemd"));
             addChild(QStringLiteral("ssh_nginx"), QStringLiteral("Nginx 配置"), QStringLiteral("nginx"));
@@ -578,7 +579,7 @@ CatalogResult loadInfraCatalog(const ConnectionProfile &profile, const CatalogNo
                 child.name = comma > 0 ? entry.dn.left(comma) : entry.dn;
                 child.key = entry.dn;
                 child.database = baseDn;
-                child.detail = QStringLiteral("%1 属性").arg(entry.attributes.size());
+                child.detail = quesail::trText(QStringLiteral("%1 属性")).arg(entry.attributes.size());
                 child.expandable = false;
                 result.nodes.append(child);
             }

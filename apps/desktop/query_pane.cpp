@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
 #include "data_pane.hpp"
@@ -613,7 +614,7 @@ void QueryPane::refreshMongoJsonView() {
     bool truncated = false;
     const QString formatted = quesail::formatMongoResultJson(displayed, mongoJsonFormat_, 4 * 1024 * 1024, &truncated);
     mongoJsonView_->setPlainText(formatted);
-    mongoJsonStatus_->setText(QStringLiteral("当前页共 %1 条文档%2")
+    mongoJsonStatus_->setText(quesail::trText(QStringLiteral("当前页共 %1 条文档%2"))
         .arg(displayed.rows.size())
         .arg(truncated ? QStringLiteral("（超出 4 MiB 上限已截断）") : QString{}));
     if (mongoJsonCopyAll_)
@@ -645,7 +646,7 @@ void QueryPane::updateEnvironmentBadge(quesail::ConnectionEnvironment env) {
         QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
             .arg(bg, fg, border));
-    envBadge_->setToolTip(QStringLiteral("当前连接环境：%1").arg(quesail::connectionEnvironmentLabel(env)));
+    envBadge_->setToolTip(quesail::trText(QStringLiteral("当前连接环境：%1")).arg(quesail::connectionEnvironmentLabel(env)));
     envBadge_->show();
 }
 
@@ -808,7 +809,12 @@ void QueryPane::updateSqlActions() {
             sqlOnly->setVisible(!searchNoSql);
         }
         if (checkStatus_) checkStatus_->setVisible(!searchNoSql);
-        format->setText(jsonFormatSupported ? "格式化 JSON" : "格式化 SQL");
+        const QString formatKey = jsonFormatSupported ? QStringLiteral("格式化 JSON") : QStringLiteral("格式化 SQL");
+        const QString formatLabel = quesail::trText(formatKey);
+        format->setProperty("_qI18nKey", formatKey);
+        format->setProperty("_qI18nOut", formatLabel);
+        format->setProperty("_qI18nTouched", true);
+        format->setText(formatLabel);
     }
     const bool command = quesail::isCommandDatabase(statementDriver_);
     const bool cql = quesail::isCqlFamily(statementDriver_);
@@ -918,9 +924,9 @@ QString QueryPane::resultSummary(const quesail::QueryResult &result) {
     if (!result.error.isEmpty())
         return "执行失败：" + result.error;
     if (result.columns.isEmpty())
-        return QString("执行成功 · 影响 %1 行 · %2 ms")
+        return quesail::trText(QString("执行成功 · 影响 %1 行 · %2 ms"))
             .arg(result.affectedRows).arg(result.elapsedMs);
-    return QString("%1 行 · %2 ms%3%4")
+    return quesail::trText(QString("%1 行 · %2 ms%3%4"))
         .arg(result.rows.size()).arg(result.elapsedMs)
         .arg(result.truncated ? " · 已到缓存上限" : "")
         .arg(result.cellTruncated ? " · 部分单元格已截断" : "");
@@ -1002,7 +1008,7 @@ void QueryPane::updateResultColumnActions() {
     const auto* filterSource = data ? data : (resultEditor_ && grid == table ? model : nullptr);
     resultFilteredRows_->setVisible(filterSource && filterSource->hasFilter() && !previewing_);
     if (filterSource && filterSource->hasFilter())
-        resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(filterSource->rowCount()).arg(filterSource->result().rows.size()));
+        resultFilteredRows_->setText(quesail::trText(QString("匹配 %1 / %2 行")).arg(filterSource->rowCount()).arg(filterSource->result().rows.size()));
     resultColumns_->setEnabled(grid != nullptr);
     resultColumnJump_->setEnabled(grid != nullptr);
     if (pinResultButton_)
@@ -1338,7 +1344,7 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
     using Icon = quesail::ui::QuickActionIcon;
     quesail::ui::ContextMenu menu(&grid);
     const auto name = source->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
-    menu.addSection(QString("第 %1 列  %2").arg(column + 1).arg(name));
+    menu.addSection(quesail::trText(QString("第 %1 列  %2")).arg(column + 1).arg(name));
     const auto sort = [&](const QString& text, Icon icon, Qt::SortOrder direction, bool append) {
         return quesail::ui::addIconAction(menu, icon, text, &grid, [this, source, column, direction, append] {
             if (source && !executing && !previewing_)
@@ -1400,7 +1406,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     columns->setObjectName("queryResultFilterColumn");
     for (int i = 0; i < source->columnCount(); ++i) {
         const auto label = source->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
-        columns->addItem(QString("%1  ·  第 %2 列").arg(label).arg(i + 1), i);
+        columns->addItem(quesail::trText(QString("%1  ·  第 %2 列")).arg(label).arg(i + 1), i);
     }
     form->addRow("字段", columns);
     auto* operations = new quesail::ui::Select(&dialog);
@@ -1499,7 +1505,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
                     }
                     const auto count = rows.size();
                     source->setWhereFilter(expression, rows);
-                    emit pane->statusRequested(QString("匹配 %1 行").arg(count));
+                    emit pane->statusRequested(quesail::trText(QString("匹配 %1 行")).arg(count));
                 }, Qt::QueuedConnection);
         });
         return;
@@ -1518,7 +1524,7 @@ void QueryPane::materializeResultPage() {
     } else if (active == generatedSqlPage_ && std::exchange(generatedPending_, false)) {
         QString text;
         for (const auto &statement : analysisOutcome_.analysis.statements) {
-            text += QString("-- 第 %1 条 · %2 · 同方言规范输出\n").arg(statement.index + 1).arg(statement.kind);
+            text += quesail::trText(QString("-- 第 %1 条 · %2 · 同方言规范输出\n")).arg(statement.index + 1).arg(statement.kind);
             text += statement.generatedSql.isEmpty()
                 ? "-- 未生成：" + QString(statement.generationDetail.isEmpty()
                     ? statement.detail : statement.generationDetail).replace('\n', ' ')
@@ -1599,22 +1605,22 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                 model->setResult(displayResult);
             if (query) {
                 const QString primaryTitle = outcome.explained
-                    ? QStringLiteral("执行计划")
+                    ? quesail::trText(QStringLiteral("执行计划"))
                     : (!customPrimaryResultTitle_.isEmpty()
                            ? customPrimaryResultTitle_
-                           : (!result.title.isEmpty() ? result.title : QStringLiteral("结果 1")));
+                           : (!result.title.isEmpty() ? result.title : quesail::trText(QStringLiteral("结果 %1")).arg(1)));
                 resultTabs->setTabText(resultTabs->indexOf(table), primaryTitle);
             }
         } else {
             auto *grid = new quesail::ui::ObjectGrid;
             grid->setObjectName("resultTable");
             pendingResultGrids_.insert(grid, result);
-            const QString tabTitle = !result.title.isEmpty() ? result.title : QString("结果 %1").arg(count + 1);
+            const QString tabTitle = !result.title.isEmpty() ? result.title : quesail::trText(QString("结果 %1")).arg(count + 1);
             resultTabs->insertTab(resultTabs->indexOf(messages), grid, tabTitle);
         }
         if (quesail::isGraphDatabase(statementDriver_)) {
             if (auto *graph = neo4jGraphView(result,resultTabs))
-                resultTabs->insertTab(resultTabs->indexOf(messages),graph,"图结果");
+                resultTabs->insertTab(resultTabs->indexOf(messages),graph,quesail::trText(QStringLiteral("图结果")));
         }
         ++count;
     }
@@ -1674,7 +1680,7 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
     } else {
         model->appendPreview(batch);
     }
-    summary->setText(QString("正在接收… 已显示 %1 行").arg(model->rowCount()));
+    summary->setText(quesail::trText(QString("正在接收… 已显示 %1 行")).arg(model->rowCount()));
 }
 
 qint64 QueryPane::cachedResultBytes() const {
@@ -1722,7 +1728,7 @@ void QueryPane::pinCurrentResult() {
     if (snapshot.columns.isEmpty()) return;
     constexpr int maxPinnedTabs = 8;
     if (pinnedResultTabs_.size() >= maxPinnedTabs) {
-        summary->setText(QString("最多同时固定 %1 个结果快照，请先关闭不需要的固定结果页。").arg(maxPinnedTabs));
+        summary->setText(quesail::trText(QString("最多同时固定 %1 个结果快照，请先关闭不需要的固定结果页。")).arg(maxPinnedTabs));
         return;
     }
     auto *pinnedGrid = new quesail::ui::ObjectGrid;
@@ -1872,7 +1878,7 @@ void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &p
         return;
     if (!progress.completed) {
         if (progress.totalStatements > 1) {
-            summary->setText(QStringLiteral("正在执行第 %1 / %2 条 SQL")
+            summary->setText(quesail::trText(QStringLiteral("正在执行第 %1 / %2 条 SQL"))
                 .arg(progress.statementIndex).arg(progress.totalStatements));
         }
         return;
@@ -1881,11 +1887,11 @@ void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &p
     const QString statusLabel = progress.cancelled ? QStringLiteral("已取消")
         : progress.succeeded ? QStringLiteral("成功") : QStringLiteral("失败");
     if (progress.totalStatements > 1) {
-        summary->setText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）")
+        summary->setText(quesail::trText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）"))
             .arg(progress.statementIndex).arg(progress.totalStatements).arg(progress.elapsedMs));
     }
     if (kind == quesail::WorkspaceTabKind::Query && messages && progress.totalStatements > 1) {
-        messages->appendPlainText(QStringLiteral("#%1/%2 [%3] %4 ms · 影响/返回 %5 · %6")
+        messages->appendPlainText(quesail::trText(QStringLiteral("#%1/%2 [%3] %4 ms · 影响/返回 %5 · %6"))
             .arg(progress.statementIndex)
             .arg(progress.totalStatements)
             .arg(statusLabel)
@@ -1945,9 +1951,9 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         redisSessionDatabase->hide();
         editor->setRedisKeys({});
     } else if (const auto db = outcome.result.redisSelectedDatabase) {
-        if (redisSessionDatabase->text() != QString("会话 db%1").arg(*db))
+        if (redisSessionDatabase->text() != quesail::trText(QString("会话 db%1")).arg(*db))
             editor->setRedisKeys({});
-        redisSessionDatabase->setText(QString("会话 db%1").arg(*db));
+        redisSessionDatabase->setText(quesail::trText(QString("会话 db%1")).arg(*db));
         redisSessionDatabase->show();
     }
     sessionContextChanged |= outcome.sessionContextChanged;
@@ -1986,7 +1992,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     const bool query = kind == quesail::WorkspaceTabKind::Query;
     if (query) {
         for (const auto& statement : outcome.statementTrace)
-            messages->appendSql(QString("执行 SQL · 第 %1 条").arg(statement.index + 1),
+            messages->appendSql(quesail::trText(QString("执行 SQL · 第 %1 条")).arg(statement.index + 1),
                                 statement.sql, source, statement.begin, statement.end);
         if (outcome.explained) {
             for (const auto& command : outcome.estimatedPlan.request.commands)
@@ -2022,7 +2028,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         autoCommit->setChecked(false);
     }
     if (query && outcome.executedStatements > 1)
-        messages->appendPlainText(QString("已执行 %1 条语句 · %2 个结果")
+        messages->appendPlainText(quesail::trText(QString("已执行 %1 条语句 · %2 个结果"))
             .arg(outcome.executedStatements).arg(outcome.results.size()));
     if (query && outcome.sessionClosed)
         messages->appendPlainText("此查询会话已关闭；未提交事务已终止。提交时断线的结果请重新查询确认。");
@@ -2089,6 +2095,22 @@ void QueryPane::restoreLargeScript(const QJsonObject &state, const QString &draf
 void QueryPane::showEvent(QShowEvent *event) {
     WorkspacePane::showEvent(event);
     startReadingScript();
+}
+
+void QueryPane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        if (limit) {
+            const QString rowSuffix = quesail::trText(QStringLiteral(" 行"));
+            for (int i = 0; i < limit->count(); ++i) {
+                const int n = limit->itemData(i).toInt();
+                if (n > 0)
+                    limit->setItemText(i, QString::number(n) + rowSuffix);
+            }
+        }
+        if (transactionStatus)
+            updateTransaction(stop && stop->isEnabled());
+    }
 }
 
 void QueryPane::startReadingScript() {

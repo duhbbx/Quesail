@@ -19,6 +19,7 @@ struct MySqlAccount {
     QString plugin, passwordChanged;
     MySqlAccountState locked = MySqlAccountState::Unknown;
     MySqlAccountState passwordExpired = MySqlAccountState::Unknown;
+    bool current = false;
 };
 
 struct MySqlAccountCatalog {

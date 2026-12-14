@@ -1,4 +1,5 @@
 #include "ssh_forward_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 #include "quesail/ssh_tunnel.hpp"
@@ -88,7 +89,7 @@ private:
         root->setSpacing(8);
 
         auto *header = new QHBoxLayout;
-        titleLabel_ = new QLabel(QStringLiteral("%1 · SSH 端口转发 (%2@%3:%4)")
+        titleLabel_ = new QLabel(quesail::trText(QStringLiteral("%1 · SSH 端口转发 (%2@%3:%4)"))
                                      .arg(profile_.name, profile_.ssh.user, profile_.ssh.host)
                                      .arg(profile_.ssh.port),
                                  owner_);
@@ -194,7 +195,7 @@ private:
             } else if (const auto it = active_.find(rule.id); it != active_.end() && it->second) {
                 if (it->second->active()) {
                     status = QStringLiteral("运行中");
-                    detail = QStringLiteral("端口 %1 · %2").arg(it->second->localPort()).arg(it->second->statusText());
+                    detail = quesail::trText(QStringLiteral("端口 %1 · %2")).arg(it->second->localPort()).arg(it->second->statusText());
                 } else {
                     status = QStringLiteral("已停止");
                     if (!it->second->errorText().isEmpty()) detail = it->second->errorText();
@@ -207,7 +208,7 @@ private:
             item->setData(0, Qt::UserRole, rule.id);
             if (rule.id == current) tree_->setCurrentItem(item);
         }
-        statusLabel_->setText(QStringLiteral("规则 %1 · 活跃 %2").arg(ruleCount()).arg(activeCount()));
+        statusLabel_->setText(quesail::trText(QStringLiteral("规则 %1 · 活跃 %2")).arg(ruleCount()).arg(activeCount()));
         updateButtons();
     }
 

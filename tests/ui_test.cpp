@@ -10877,9 +10877,9 @@ a
         QCOMPARE(filtered->model()->index(0, 0).data().toString(), QString("utf8mb4_unicode_ci"));
         const auto filteredImage = filtered->grab().toImage();
         QCOMPARE(filteredImage.pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(filteredImage.pixelColor(filteredImage.width() / 2, 0), QColor(quesail::ui::popupBorder));
+        QCOMPARE(filteredImage.pixelColor(filteredImage.width() / 2, 0), QColor(quesail::ui::popupBorderColor()));
         QCOMPARE(filteredImage.pixelColor(filteredImage.width() / 2, filteredImage.height() - 4),
-                 QColor(quesail::ui::popupFill));
+                 QColor(quesail::ui::popupFillColor()));
         QTest::mouseClick(filtered->viewport(), Qt::LeftButton, Qt::NoModifier,
                           filtered->visualRect(filtered->model()->index(0, 0)).center());
         QCOMPARE(select.currentText(), QString("utf8mb4_unicode_ci"));
@@ -10916,8 +10916,8 @@ a
         QCOMPARE(list->frameShape(), QFrame::NoFrame);
         const auto surface = popup->grab().toImage();
         QCOMPARE(surface.pixelColor(0, 0).alpha(), 0);
-        QCOMPARE(surface.pixelColor(surface.width() / 2, 0), QColor(quesail::ui::popupBorder));
-        QCOMPARE(surface.pixelColor(surface.width() / 2, surface.height() - 4), QColor(quesail::ui::popupFill));
+        QCOMPARE(surface.pixelColor(surface.width() / 2, 0), QColor(quesail::ui::popupBorderColor()));
+        QCOMPARE(surface.pixelColor(surface.width() / 2, surface.height() - 4), QColor(quesail::ui::popupFillColor()));
         const int cachedHeight = list->viewport()->height();
         const QString longName = "customer_billing_archive_for_reporting_2026";
         {

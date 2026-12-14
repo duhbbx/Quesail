@@ -1,4 +1,5 @@
 #include "quesail/tdengine.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 
@@ -573,7 +574,7 @@ DataCommitResult writeTdengineRows(Database& db, const ConnectionProfile& profil
         out.error = QString::fromUtf8(error.what());
         if (out.inserted || out.updated || out.deleted) {
             out.commitUnknown = true;
-            out.error += QString("。已确认新增 %1 行，修改 %2 行，删除 %3 行。服务器逐条提交。")
+            out.error += quesail::trText(QString("。已确认新增 %1 行，修改 %2 行，删除 %3 行。服务器逐条提交。"))
                          .arg(out.inserted).arg(out.updated).arg(out.deleted);
         }
     }
@@ -809,7 +810,7 @@ SourceDefinition readTdengineSource(Database& db, const CatalogNode& node, const
         complete(result);
         if (result.rows.size()!=1) fail("TDengine 未返回选定的 UDF");
         const auto& row=result.rows.front();
-        source.sql=QString("-- TDengine UDF %1\n-- 输出类型 %2 · 写入字节 %3\n")
+        source.sql=quesail::trText(QString("-- TDengine UDF %1\n-- 输出类型 %2 · 写入字节 %3\n"))
             .arg(node.object,row.value(1).toString(),row.value(2).toString()) + tdengineSourceTemplate(node);
         source.creationContext["tdengineFunctionSnapshot"]=QString("%1:%2:%3")
             .arg(row.value(1).toString(),row.value(2).toString(),row.value(4).toString());

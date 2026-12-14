@@ -20,3 +20,41 @@
 - 弹层只保留一层连续的圆角外边框。容器绘制外边框和不透明底色，内部列表移除额外外框，搜索框可保留自身的焦点边框。
 - 应用自行绘制的顶层弹层使用无边框窗口，四角与弹层轮廓一致，仅轮廓外透明。若系统阴影带出矩形描边，关闭该窗口的系统阴影。
 - 修改弹层后，在内容密集的背景上检查四角、边框和正文遮挡，并验证过滤前后的样式一致。
+
+## 国际化规范（i18n）
+
+1. **以简体中文 (`zh_CN`) 为源键**：新增控件标签、菜单、对话框提示与核心层错误消息均保持简洁简体中文，不追加 `…` 或 `...`。
+2. **静态控件与动态拼接规则**：
+   - 静态 `QLabel`、`QAbstractButton`、`QGroupBox`、`QAction`/`QMenu`、`QComboBox` 条目、`QTabWidget` 页签（不含用户工作区标签）、`QTableWidget`/`QTreeWidget` 表头与输入框 `placeholderText` 由全局 `UiAutoTranslator` 自动接管或通过 `quesail::trText(...)` 翻译。
+   - **禁止**在只读数据展示标签上被误译用户数据；若某个 `QLabel` 展示库名、表名、SQL 内容或动态数据且可能包含中文，设置 `label->setProperty("i18nSkip", true)`。
+   - **所有**包含中文的 `.arg(...)` 动态格式化字符串必须先包裹 `quesail::trText(...)`：
+     - 正确：`quesail::trText(QStringLiteral("已导出 %1 行到 %2")).arg(rows).arg(path)`
+     - 错误：`QStringLiteral("已导出 %1 行到 %2").arg(rows).arg(path)`
+     - 错误：`QStringLiteral("共 ") + QString::number(n) + QStringLiteral(" 条")`（禁止片段拼接，必须使用完整带 `%1` 的整句模板）
+3. **模块边界**：禁止向 `src/sql/` 引入 Qt `i18n.hpp`，保持 SQL 编译器与前端纯 C++ 独立。
+4. **同步语言包**：增删或修改中文文案后运行 `python3 scripts/extract-i18n.py` 更新 8 语种 × 13 模块 JSON 包（完整说明见 `docs/i18n-guide.md`）。
+
+## 主题与配色规范（Theme）
+
+1. **禁止新增硬编码颜色**：在 `apps/desktop/` 下新增或修改界面时，禁止出现硬编码 `#RGB` / `#RRGGBB` / `#AARRGGBB`、`rgb(...)` / `rgba(...)`、`QColor(r, g, b)` 或局部带颜色的 `setStyleSheet(...)`。
+2. **统一从语义 Token 取色**：
+   - 标准控件样式统一复用 `apps/desktop/components.hpp`，通过 `objectName` 或动态属性挂载，不在业务面板内手写色值。
+   - 自定义绘制（`paintEvent`）、富文本/HTML、图标/高亮或编辑器扩展统一读取 `quesail::activeThemeSpec().colors` 与 `quesail::activeThemeSpec().editor`。
+   - **禁止**仅按 `isDark ? 暗色字面量 : 亮色字面量` 二元分支，否则会破坏 `light-yellow`（浅黄护眼）、`light-green`（浅绿护眼）以及外部自定义主题。
+3. **支持实时切换与例外豁免**：
+   - 依赖缓存画刷或编辑器格式的自绘控件，应在主题切换刷新路径（或 `refreshTheme()` / `QEvent::PaletteChange`）重读 `activeThemeSpec()`。
+   - 极少数固定语义色（如数据库环境色标识或品牌图标源文件）若确需保留字面量，必须在同行标注 `// theme-allow: <原因>`（详见 `docs/theme-guide.md`）。
+
+## 提交前自动检查
+
+开发完成后，在提交前运行：
+
+```bash
+bash scripts/check-ui-standards.sh
+```
+
+如需在本地 `git commit` 时自动拦截违规改动，可启用仓库内置 Hook：
+
+```bash
+git config core.hooksPath .githooks
+```

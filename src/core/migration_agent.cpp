@@ -1,4 +1,5 @@
 #include "quesail/migration_agent.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -390,7 +391,7 @@ bool isErrorEligibleForGuardedAutoHeal(const MigrationErrorRecord &err,
     }
 
     if (reasonOut)
-        *reasonOut = QStringLiteral("错误类别 %1 未列入 L2 自动修复白名单").arg(migrationErrorCategoryLabel(err.category));
+        *reasonOut = quesail::trText(QStringLiteral("错误类别 %1 未列入 L2 自动修复白名单")).arg(migrationErrorCategoryLabel(err.category));
     return false;
 }
 
@@ -461,7 +462,7 @@ MigrationSafetyGuardResult validateMigrationAiCandidate(const QString &candidate
     static const QRegularExpression forbiddenGlobalRe(
         QStringLiteral("\\b(DROP\\s+DATABASE|DROP\\s+SCHEMA|DROP\\s+USER|ALTER\\s+SYSTEM|SHUTDOWN)\\b"));
     if (const auto m = forbiddenGlobalRe.match(upperClean); m.hasMatch()) {
-        res.blockedReasons << QStringLiteral("安全护栏拦截高危全局语句：%1").arg(m.captured(1));
+        res.blockedReasons << quesail::trText(QStringLiteral("安全护栏拦截高危全局语句：%1")).arg(m.captured(1));
         return res;
     }
 
@@ -474,7 +475,7 @@ MigrationSafetyGuardResult validateMigrationAiCandidate(const QString &candidate
         const QString touchedTable = lastQualifiedIdentifierPart(matchIt.next().captured(1));
         if (!cleanExpected.isEmpty() && !touchedTable.isEmpty() &&
             touchedTable.compare(cleanExpected, Qt::CaseInsensitive) != 0) {
-            res.blockedReasons << QStringLiteral("安全护栏禁止操作非当前对象之外的其他表：%1").arg(touchedTable);
+            res.blockedReasons << quesail::trText(QStringLiteral("安全护栏禁止操作非当前对象之外的其他表：%1")).arg(touchedTable);
             return res;
         }
     }
@@ -518,10 +519,10 @@ MigrationSafetyGuardResult validateMigrationAiCandidate(const QString &candidate
             res.syntaxChecked = true;
             for (const auto &diag : diagnostics) {
                 if (isCompilerBlockingSyntaxCode(diag.code)) {
-                    res.blockedReasons << QStringLiteral("本地目标方言编译器预检语法错误：%1")
+                    res.blockedReasons << quesail::trText(QStringLiteral("本地目标方言编译器预检语法错误：%1"))
                                               .arg(QString::fromStdString(diag.message));
                 } else if (diag.code == sql::compiler::DiagnosticCode::UnsupportedSyntax) {
-                    res.warnings << QStringLiteral("方言兼容提示：%1")
+                    res.warnings << quesail::trText(QStringLiteral("方言兼容提示：%1"))
                                         .arg(QString::fromStdString(diag.message));
                 }
             }
@@ -580,7 +581,7 @@ void classifyLlmFailure(bool hasInvoker,
         const QString snippet = rawResponse.simplified().left(160);
         detailOut = snippet.isEmpty()
                         ? QStringLiteral("AI 响应为空，未能解析为结构化 JSON/SQL")
-                        : QStringLiteral("AI 响应未能解析为结构化 JSON/SQL（摘要：%1）").arg(snippet);
+                        : quesail::trText(QStringLiteral("AI 响应未能解析为结构化 JSON/SQL（摘要：%1）")).arg(snippet);
         return;
     }
     if (!hasExecSql) {
@@ -755,10 +756,10 @@ bool buildArchitecturalDegradedRewriteFallback(DatabaseKind sourceKind,
             ddl << QStringLiteral("    IF %1 IS NULL OR DBMS_LOB.GETLENGTH(%1) = 0 THEN").arg(tvpParam);
             ddl << QStringLiteral("        RAISE_APPLICATION_ERROR(-20002, '明细 JSON 不能为空');");
             ddl << QStringLiteral("    END IF;");
-            ddl << QStringLiteral("    -- DM8 8.1+ 可直接使用 JSON_TABLE(%1, '$[*]' COLUMNS (...)) 展开批量写入明细表").arg(tvpParam);
+            ddl << quesail::trText(QStringLiteral("    -- DM8 8.1+ 可直接使用 JSON_TABLE(%1, '$[*]' COLUMNS (...)) 展开批量写入明细表")).arg(tvpParam);
         }
         if (hasScopeIdentity && !firstOutParam.isEmpty()) {
-            ddl << QStringLiteral("    -- 原 SCOPE_IDENTITY() 在目标库需改为 INSERT INTO ... VALUES (...) RETURNING <pk_col> INTO %1;").arg(firstOutParam);
+            ddl << quesail::trText(QStringLiteral("    -- 原 SCOPE_IDENTITY() 在目标库需改为 INSERT INTO ... VALUES (...) RETURNING <pk_col> INTO %1;")).arg(firstOutParam);
             ddl << QStringLiteral("    %1 := NULL;").arg(firstOutParam);
         }
         ddl << QStringLiteral("    COMMIT;");
@@ -853,7 +854,7 @@ bool buildArchitecturalDegradedRewriteFallback(DatabaseKind sourceKind,
             const QString auditSchema = auditTblRaw.contains(QLatin1Char('.')) ? auditTblRaw.section(QLatin1Char('.'), 0, 0)
                                                                                : subjectSchema;
             const QString qualAudit = formatTargetObjectQualName(targetKind, auditSchema, auditTblRaw);
-            ddl << QStringLiteral("    -- [架构降级参考] 请按 %1 实际列名补充 :NEW / :OLD 字段映射至 JSON 审计载荷").arg(qualSubject);
+            ddl << quesail::trText(QStringLiteral("    -- [架构降级参考] 请按 %1 实际列名补充 :NEW / :OLD 字段映射至 JSON 审计载荷")).arg(qualSubject);
             ddl << QStringLiteral("    INSERT INTO %1 (%2) VALUES (%3);")
                        .arg(qualAudit, quotedCols.join(QStringLiteral(", ")), valExprs.join(QStringLiteral(", ")));
         }
@@ -966,14 +967,14 @@ QJsonArray buildMigrationAgentFixMessages(const MigrationTaskMemory &memory,
         if (targetSchemaHint.isEmpty() && !memory.l1Facts.schemaMappings.isEmpty())
             targetSchemaHint = memory.l1Facts.schemaMappings.constBegin().value().trimmed();
         const QString casePolicyHint = identifierCasePolicyKey(memory.l1Facts.identifierCasePolicy);
-        const QString extraSystem = QStringLiteral(
+        const QString extraSystem = quesail::trText(QStringLiteral(
             "\n\n补充任务约定（MigrationAgent）：\n"
             "- 目标 Schema 为「%1」，所有对象引用（FROM/JOIN/INTO/UPDATE/PROCEDURE/TRIGGER/TYPE）必须使用目标 Schema，严禁保留源 Schema。\n"
             "- 标识符大小写策略为「%2」：达梦/Oracle/PG 下若保留大小写或存在小写/混合大小写/保留字（如 \"audit\"），必须对 schema、表名、视图名和列名加英文双引号（例如 \"%1\".\"v_customer_orders\"），禁止裸写未加引号的小写标识符导致引擎自动折叠报错。\n"
             "- 达梦/Oracle 通过 API 执行时，语句末尾严禁输出独立的 '/' 分隔行；若包含辅助 CREATE TYPE 等多条语句，请直接以 ';' 正常分隔。\n"
             "- 如需提炼可复用改写规律，可在 JSON 中可选增加 \"reusable_rule\": "
             "{\"source_pattern\": \"...\", \"target_pattern\": \"...\", \"regex\": false, \"rationale\": \"...\"}。\n"
-            "- 严禁重复使用下述任务共享记忆中的 [L3] 已失败方案。\n%3\n")
+            "- 严禁重复使用下述任务共享记忆中的 [L3] 已失败方案。\n%3\n"))
                                         .arg(targetSchemaHint.isEmpty() ? QStringLiteral("(同目标连接默认 Schema)") : targetSchemaHint,
                                              casePolicyHint,
                                              degradedHint) +
@@ -1016,7 +1017,7 @@ bool parseMigrationAgentFixResponse(const QString &rawText,
                 if (!item.isEmpty()) {
                     const QString prefixed = item.startsWith(QStringLiteral("[架构降级差异]"))
                                                  ? item
-                                                 : QStringLiteral("[架构降级差异] %1").arg(item);
+                                                 : quesail::trText(QStringLiteral("[架构降级差异] %1")).arg(item);
                     tradeoffs << item;
                     if (!suggestionOut.risks.contains(prefixed))
                         suggestionOut.risks.append(prefixed);
@@ -1109,7 +1110,7 @@ MigrationAiFixProposal proposeMigrationObjectFix(MigrationTaskMemory &memory,
                     proposal.suggestion.confidence = QStringLiteral("高");
                     proposal.suggestion.changes.push_back({
                         ruleOpt->sourcePattern, ruleOpt->targetPattern,
-                        QStringLiteral("命中已验证 L2 记忆规则[%1]：%2").arg(ruleOpt->ruleId, ruleOpt->rationale),
+                        quesail::trText(QStringLiteral("命中已验证 L2 记忆规则[%1]：%2")).arg(ruleOpt->ruleId, ruleOpt->rationale),
                         true});
                     proposal.autoExecuteEligible = (memory.autonomyMode == MigrationAiAutonomyMode::GuardedAutoHeal);
                     return proposal;
@@ -1171,7 +1172,7 @@ MigrationAiFixProposal proposeMigrationObjectFix(MigrationTaskMemory &memory,
             proposal.semanticTradeoffs = std::move(archTradeoffs);
             if (!proposal.failureDetail.isEmpty()) {
                 proposal.suggestion.risks.prepend(
-                    QStringLiteral("AI 模型状态：%1（已生成架构降级参考改写）").arg(proposal.failureDetail));
+                    quesail::trText(QStringLiteral("AI 模型状态：%1（已生成架构降级参考改写）")).arg(proposal.failureDetail));
             }
         } else {
             AiConversionContext ctx;
@@ -1188,7 +1189,7 @@ MigrationAiFixProposal proposeMigrationObjectFix(MigrationTaskMemory &memory,
                 ctx.previousCompileError = errorOpt->rawMessage;
             proposal.suggestion = runRuleBasedRoutineConversion(ctx);
             if (!proposal.failureDetail.isEmpty())
-                proposal.suggestion.risks.prepend(QStringLiteral("AI 介入根因：%1").arg(proposal.failureDetail));
+                proposal.suggestion.risks.prepend(quesail::trText(QStringLiteral("AI 介入根因：%1")).arg(proposal.failureDetail));
         }
     }
 
@@ -1258,7 +1259,7 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
             for (const QString &k : c.memberObjectKeys)
                 summary.failedObjectKeys.append(k);
             emitEvent(c.representativeObjectKey, c.signature, QStringLiteral("skipped_mode"),
-                      QStringLiteral("当前任务处于 %1 模式，跳过自动执行，保留 %2 个对象由用户确认")
+                      quesail::trText(QStringLiteral("当前任务处于 %1 模式，跳过自动执行，保留 %2 个对象由用户确认"))
                           .arg(migrationAiAutonomyModeLabel(memory.autonomyMode))
                           .arg(c.memberObjectKeys.size()));
         }
@@ -1310,11 +1311,11 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
             if (prop.usedL2Rule) {
                 summary.ruleHits += 1;
                 emitEvent(repKey, cluster.signature, QStringLiteral("rule_hit"),
-                          QStringLiteral("第 %1 轮命中已验证 L2 规则并生成修复候选 DDL").arg(round));
+                          quesail::trText(QStringLiteral("第 %1 轮命中已验证 L2 规则并生成修复候选 DDL")).arg(round));
             } else if (prop.usedRemoteLlm) {
                 summary.llmCallsMade += 1;
                 emitEvent(repKey, cluster.signature, QStringLiteral("llm_called"),
-                          QStringLiteral("第 %1 轮已调用 AI 为代表对象生成修复方案（同簇 %2 个对象共享）")
+                          quesail::trText(QStringLiteral("第 %1 轮已调用 AI 为代表对象生成修复方案（同簇 %2 个对象共享）"))
                               .arg(round)
                               .arg(cluster.memberObjectKeys.size()));
             }
@@ -1362,7 +1363,7 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
                 }
                 persistBestEffort();
                 emitEvent(repKey, cluster.signature, QStringLiteral("healed"),
-                          QStringLiteral("代表对象第 %1 轮受控自动修复成功并写入 L2 经验").arg(round));
+                          quesail::trText(QStringLiteral("代表对象第 %1 轮受控自动修复成功并写入 L2 经验")).arg(round));
                 break;
             }
 
@@ -1377,7 +1378,7 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
             failedAttempt.triedSqlHash = computeMigrationSqlHash(prop.suggestion.convertedCode);
             failedAttempt.outcome = QStringLiteral("failed");
             failedAttempt.rejectedHypothesis =
-                QStringLiteral("尝试执行报错：%1").arg(execRes.errorMessage.left(120));
+                quesail::trText(QStringLiteral("尝试执行报错：%1")).arg(execRes.errorMessage.left(120));
             recordMigrationAttempt(memory, repKey, std::move(failedAttempt));
             persistBestEffort();
 
@@ -1385,7 +1386,7 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
             repErr.errorCode = execRes.errorCode;
             repErr.failedSql = prop.suggestion.convertedCode;
             emitEvent(repKey, cluster.signature, QStringLiteral("failed"),
-                      QStringLiteral("第 %1 轮目标库执行失败：%2").arg(round).arg(execRes.errorMessage));
+                      quesail::trText(QStringLiteral("第 %1 轮目标库执行失败：%2")).arg(round).arg(execRes.errorMessage));
         }
 
         // Apply verified L2 rule across sibling members of the same error cluster with 0 extra LLM calls!
@@ -1442,7 +1443,7 @@ MigrationAutoHealSummary runMigrationGuardedAutoHeal(MigrationTaskMemory &memory
                 recordVerifiedRewriteRule(memory, *ruleOpt, memberKey);
                 persistBestEffort();
                 emitEvent(memberKey, cluster.signature, QStringLiteral("batch_healed"),
-                          QStringLiteral("沿用 L2 已验证规则[%1]批量自愈成功（0 额外模型调用）").arg(ruleOpt->ruleId));
+                          quesail::trText(QStringLiteral("沿用 L2 已验证规则[%1]批量自愈成功（0 额外模型调用）")).arg(ruleOpt->ruleId));
             } else {
                 MigrationAttemptEntry mf;
                 mf.phase = mErr.phase;
@@ -1489,7 +1490,7 @@ QString answerMigrationTaskQuestion(MigrationTaskMemory &memory,
 
     QString reportDigest;
     if (reportOpt) {
-        reportDigest = QStringLiteral("\n[最近一次执行统计] 已迁移行数=%1, 错误数=%2, 耗时=%3 ms")
+        reportDigest = quesail::trText(QStringLiteral("\n[最近一次执行统计] 已迁移行数=%1, 错误数=%2, 耗时=%3 ms"))
                            .arg(reportOpt->totalMigratedRows)
                            .arg(reportOpt->errors.size())
                            .arg(reportOpt->elapsedMs);
@@ -1518,12 +1519,12 @@ QString answerMigrationTaskQuestion(MigrationTaskMemory &memory,
         answer = answer.trimmed();
     } else {
         QStringList fallbackLines;
-        fallbackLines << QStringLiteral("（当前未配置或暂不可用远程 AI 模型%1，已依据任务持久化记忆汇总如下）")
+        fallbackLines << quesail::trText(QStringLiteral("（当前未配置或暂不可用远程 AI 模型%1，已依据任务持久化记忆汇总如下）"))
                              .arg(err.isEmpty() ? QString{} : QStringLiteral("：") + err);
-        fallbackLines << QStringLiteral("- 模式：%1（自动修复上限 %2 轮）")
+        fallbackLines << quesail::trText(QStringLiteral("- 模式：%1（自动修复上限 %2 轮）"))
                              .arg(migrationAiAutonomyModeLabel(memory.autonomyMode))
                              .arg(memory.maxAutoRetryRounds);
-        fallbackLines << QStringLiteral("- L1 决策数：%1 条 | L2 已验证改写规则：%2 条 | L3 记录对象：%3 个")
+        fallbackLines << quesail::trText(QStringLiteral("- L1 决策数：%1 条 | L2 已验证改写规则：%2 条 | L3 记录对象：%3 个"))
                              .arg(memory.l1Facts.confirmedDecisions.size())
                              .arg(memory.l2VerifiedRules.size())
                              .arg(memory.l3Attempts.size());
@@ -1531,7 +1532,7 @@ QString answerMigrationTaskQuestion(MigrationTaskMemory &memory,
             const auto &attempts = memory.l3Attempts.value(activeObjectKey);
             if (!attempts.isEmpty()) {
                 const auto &last = attempts.last();
-                fallbackLines << QStringLiteral("- 当前对象 `%1` 最近一次尝试（第 %2 次）：状态=%3，信息=%4")
+                fallbackLines << quesail::trText(QStringLiteral("- 当前对象 `%1` 最近一次尝试（第 %2 次）：状态=%3，信息=%4"))
                                      .arg(activeObjectKey)
                                      .arg(last.attempt)
                                      .arg(last.outcome, last.errorMessage.left(140));
@@ -1586,7 +1587,7 @@ MigrationLlmInvoker makeBlockingRemoteAiInvoker(const AiModelRequest &request, i
         timer.stop();
 
         if (timedOut) {
-            errorOut = QStringLiteral("远程 AI 请求超时（%1 ms）").arg(qMax(3000, timeoutMs));
+            errorOut = quesail::trText(QStringLiteral("远程 AI 请求超时（%1 ms）")).arg(qMax(3000, timeoutMs));
             return false;
         }
         return ok;
@@ -1716,7 +1717,7 @@ QString suggestPreCheckFixCommand(const PreCheckItem &item,
     }
     if (combined.contains(QStringLiteral("schema")) || combined.contains(QStringLiteral("不存在"))) {
         if (!targetPortrait.schemaName.trimmed().isEmpty()) {
-            return QStringLiteral("CREATE SCHEMA \"%1\"; -- 或开启「自动创建目标 Schema」")
+            return quesail::trText(QStringLiteral("CREATE SCHEMA \"%1\"; -- 或开启「自动创建目标 Schema」"))
                 .arg(targetPortrait.schemaName.trimmed());
         }
     }
@@ -1731,7 +1732,7 @@ QString suggestPreCheckFixCommand(const PreCheckItem &item,
     if (combined.contains(QStringLiteral("循环")) || combined.contains(QStringLiteral("circular"))) {
         return QStringLiteral("开启「拆分表结构并延后补全索引/外键（S4/S6）」，由迁移引擎自动在 S6 统一补全外键。");
     }
-    return QStringLiteral("[%1] 请根据检查详情人工核查并处理：%2").arg(item.title, item.summary);
+    return quesail::trText(QStringLiteral("[%1] 请根据检查详情人工核查并处理：%2")).arg(item.title, item.summary);
 }
 
 } // namespace
@@ -1762,17 +1763,17 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
         const double recMult = gbkToUtf ? 2.0 : 1.5;
         advice.strategyPatch.charLengthMultiplier = recMult;
         advice.strategyPatch.promoteOverLimitToText = true;
-        advice.highRiskHighlights << QStringLiteral("字符集长度风险：源库 (%1) → 目标库 (%2)，建议将字符串字段长度倍增至 %3x 并自动升级超长列为 TEXT/CLOB")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("字符集长度风险：源库 (%1) → 目标库 (%2)，建议将字符串字段长度倍增至 %3x 并自动升级超长列为 TEXT/CLOB"))
                                          .arg(srcCharset.isEmpty() ? QStringLiteral("未知") : srcCharset,
                                               dstCharset.isEmpty() ? QStringLiteral("默认") : dstCharset)
                                          .arg(recMult, 0, 'f', 1);
-        rationales << QStringLiteral("字符长度扩倍至 %1x 并启用超长 TEXT/CLOB 提升").arg(recMult, 0, 'f', 1);
+        rationales << quesail::trText(QStringLiteral("字符长度扩倍至 %1x 并启用超长 TEXT/CLOB 提升")).arg(recMult, 0, 'f', 1);
 
         MigrationMemoryDecision dec;
         dec.id = QStringLiteral("dec_length_expansion");
         dec.scope = QStringLiteral("global:column_length");
         dec.decision = QStringLiteral("multiplier_%1x_and_promote_text").arg(recMult, 0, 'f', 1);
-        dec.rationale = QStringLiteral("源库(%1)向目标库(%2)迁移存在多字节/编码宽度差异风险")
+        dec.rationale = quesail::trText(QStringLiteral("源库(%1)向目标库(%2)迁移存在多字节/编码宽度差异风险"))
                             .arg(srcCharset.isEmpty() ? QStringLiteral("auto") : srcCharset,
                                  dstCharset.isEmpty() ? QStringLiteral("auto") : dstCharset);
         advice.suggestedDecisions.push_back(std::move(dec));
@@ -1781,7 +1782,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
     if (!sourcePortrait.circularFkTables.isEmpty()) {
         if (!options.splitTableConstraints)
             advice.strategyPatch.splitTableConstraints = true;
-        advice.highRiskHighlights << QStringLiteral("发现 %1 组外键循环依赖，必须启用 S4/S6 结构拆分并在 S6 统一补全外键。")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("发现 %1 组外键循环依赖，必须启用 S4/S6 结构拆分并在 S6 统一补全外键。"))
                                          .arg(sourcePortrait.circularFkTables.size());
         rationales << QStringLiteral("开启 S4/S6 结构拆分规避循环外键");
 
@@ -1789,14 +1790,14 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
         dec.id = QStringLiteral("dec_split_circular_fk");
         dec.scope = QStringLiteral("global:fk_cycle");
         dec.decision = QStringLiteral("split_s4_s6_constraints");
-        dec.rationale = QStringLiteral("检测到 %1 组表间外键循环引用").arg(sourcePortrait.circularFkTables.size());
+        dec.rationale = quesail::trText(QStringLiteral("检测到 %1 组表间外键循环引用")).arg(sourcePortrait.circularFkTables.size());
         advice.suggestedDecisions.push_back(std::move(dec));
     }
 
     if (!sourcePortrait.triggeredTables.isEmpty()) {
         if (!options.disableTriggersDuringDataLoad)
             advice.strategyPatch.disableTriggersDuringDataLoad = true;
-        advice.highRiskHighlights << QStringLiteral("存在 %1 张含触发器表，建议 S5 数据灌入期间临时禁用触发器，防止级联副作用或重复写入。")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("存在 %1 张含触发器表，建议 S5 数据灌入期间临时禁用触发器，防止级联副作用或重复写入。"))
                                          .arg(sourcePortrait.triggeredTables.size());
         rationales << QStringLiteral("S5 数据写入前禁用触发器");
 
@@ -1804,16 +1805,16 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
         dec.id = QStringLiteral("dec_disable_triggers_load");
         dec.scope = QStringLiteral("global:trigger");
         dec.decision = QStringLiteral("disable_triggers_during_s5");
-        dec.rationale = QStringLiteral("源库含 %1 张带触发器的表").arg(sourcePortrait.triggeredTables.size());
+        dec.rationale = quesail::trText(QStringLiteral("源库含 %1 张带触发器的表")).arg(sourcePortrait.triggeredTables.size());
         advice.suggestedDecisions.push_back(std::move(dec));
     }
 
     if (!sourcePortrait.noPrimaryKeyTables.isEmpty()) {
-        advice.highRiskHighlights << QStringLiteral("检测到 %1 张无主键表：不支持基于主键的细粒度断点续迁，中断后需整表重迁。")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("检测到 %1 张无主键表：不支持基于主键的细粒度断点续迁，中断后需整表重迁。"))
                                          .arg(sourcePortrait.noPrimaryKeyTables.size());
     }
     if (!sourcePortrait.lobTables.isEmpty()) {
-        advice.highRiskHighlights << QStringLiteral("检测到 %1 张包含 LOB/CLOB/BLOB 大字段表，建议适当控制批次大小以防单批内存飙升。")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("检测到 %1 张包含 LOB/CLOB/BLOB 大字段表，建议适当控制批次大小以防单批内存飙升。"))
                                          .arg(sourcePortrait.lobTables.size());
         if (options.batchSize > 2000) {
             advice.strategyPatch.batchSize = 2000;
@@ -1837,7 +1838,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
             continue;
         if (item.severity == PreCheckSeverity::Blocker) {
             ++blockerCount;
-            advice.highRiskHighlights << QStringLiteral("[阻塞项] %1：%2").arg(item.title, item.summary);
+            advice.highRiskHighlights << quesail::trText(QStringLiteral("[阻塞项] %1：%2")).arg(item.title, item.summary);
         } else {
             ++warningCount;
         }
@@ -1847,7 +1848,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
     }
 
     if (targetPortrait.spaceStatus == QLatin1String("不足")) {
-        advice.highRiskHighlights << QStringLiteral("目标实例可用空间不足（预估需 %1，当前可用 %2），必须先扩容目标表空间。")
+        advice.highRiskHighlights << quesail::trText(QStringLiteral("目标实例可用空间不足（预估需 %1，当前可用 %2），必须先扩容目标表空间。"))
                                          .arg(formatMigrationBytes(targetPortrait.estimatedRequiredBytes),
                                               formatMigrationBytes(targetPortrait.availableBytes));
     }
@@ -1856,7 +1857,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
                                          ? QStringLiteral("当前迁移参数已基本符合源/目标库画像，仅需关注常规校验告警")
                                          : rationales.join(QStringLiteral("；"));
 
-    advice.riskSummary = QStringLiteral("源库 (%1, %2 表, 约 %3 行, %4) → 目标库 (%5): 发现 %6 项高风险/告警提示、%7 个未跳过阻塞项。")
+    advice.riskSummary = quesail::trText(QStringLiteral("源库 (%1, %2 表, 约 %3 行, %4) → 目标库 (%5): 发现 %6 项高风险/告警提示、%7 个未跳过阻塞项。"))
                              .arg(databaseKindName(sourcePortrait.databaseKind))
                              .arg(sourcePortrait.objectCounts.value(MigrationObjectKind::Table))
                              .arg(sourcePortrait.totalEstimatedRows)
@@ -1942,7 +1943,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
         nowUtcIso(),
         QStringLiteral("S1-S3"),
         {},
-        QStringLiteral("[AI 评估解读] %1").arg(advice.riskSummary)
+        quesail::trText(QStringLiteral("[AI 评估解读] %1")).arg(advice.riskSummary)
     });
     persistMemoryBestEffort(memory, taskDir);
     return advice;
@@ -2013,7 +2014,7 @@ void applyMigrationStrategyPatch(ColumnLengthPolicy &lengthPolicy,
         nowUtcIso(),
         QStringLiteral("S1-S3"),
         {},
-        QStringLiteral("已应用 AI 策略补丁并写入 L1 记忆：%1").arg(patchDec.decision)
+        quesail::trText(QStringLiteral("已应用 AI 策略补丁并写入 L1 记忆：%1")).arg(patchDec.decision)
     });
     persistMemoryBestEffort(memory, taskDir);
 }
@@ -2068,7 +2069,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
             } else if (detail.reason == QLatin1String("target_query_error")) {
                 attr.classification = QStringLiteral("query_error");
                 attr.isFalsePositive = false;
-                attr.explanation = QStringLiteral("目标库按主键核对查询失败：%1").arg(detail.targetValue);
+                attr.explanation = quesail::trText(QStringLiteral("目标库按主键核对查询失败：%1")).arg(detail.targetValue);
                 ++out.realMismatchCount;
             } else {
                 QString normSrcDt, normDstDt;
@@ -2078,7 +2079,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
                     normSrcDt == normDstDt) {
                     attr.classification = QStringLiteral("precision_trailing_zero");
                     attr.isFalsePositive = true;
-                    attr.explanation = QStringLiteral("时间小数精度末尾零格式差异（%1 vs %2），业务时间瞬间完全一致，判定为假阳性（False Positive）。")
+                    attr.explanation = quesail::trText(QStringLiteral("时间小数精度末尾零格式差异（%1 vs %2），业务时间瞬间完全一致，判定为假阳性（False Positive）。"))
                                            .arg(detail.sourceValue, detail.targetValue);
                     ++out.falsePositiveCount;
                 } else if (normalizeNumericForComparison(detail.sourceValue, normSrcNum) &&
@@ -2086,7 +2087,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
                            normSrcNum == normDstNum) {
                     attr.classification = QStringLiteral("precision_trailing_zero");
                     attr.isFalsePositive = true;
-                    attr.explanation = QStringLiteral("数值小数位末尾零显示差异（%1 vs %2），数值相等，判定为假阳性。").arg(detail.sourceValue, detail.targetValue);
+                    attr.explanation = quesail::trText(QStringLiteral("数值小数位末尾零显示差异（%1 vs %2），数值相等，判定为假阳性。")).arg(detail.sourceValue, detail.targetValue);
                     ++out.falsePositiveCount;
                 } else if (detail.sourceValue.trimmed() == detail.targetValue.trimmed() &&
                            (!detail.sourceValue.isEmpty() || !detail.targetValue.isEmpty())) {
@@ -2108,7 +2109,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
                 } else {
                     attr.classification = QStringLiteral("real_data_mismatch");
                     attr.isFalsePositive = false;
-                    attr.explanation = QStringLiteral("字段值存在实质性不一致（源=%1，目标=%2），请使用核对 SQL 进一步排查。")
+                    attr.explanation = quesail::trText(QStringLiteral("字段值存在实质性不一致（源=%1，目标=%2），请使用核对 SQL 进一步排查。"))
                                            .arg(detail.sourceValue, detail.targetValue);
                     ++out.realMismatchCount;
                 }
@@ -2123,7 +2124,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
             ++rowMismatchTables;
     }
     if (rowMismatchTables > 0) {
-        out.postMigrationActions << QStringLiteral("共 %1 张表源/目标总行数不一致，建议进入待处理队列执行单表重迁或增量核对。")
+        out.postMigrationActions << quesail::trText(QStringLiteral("共 %1 张表源/目标总行数不一致，建议进入待处理队列执行单表重迁或增量核对。"))
                                         .arg(rowMismatchTables);
     }
 
@@ -2133,7 +2134,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
             ++invalidRoutines;
     }
     if (invalidRoutines > 0) {
-        out.postMigrationActions << QStringLiteral("存在 %1 个目标库无效例程（视图/函数/存储过程/触发器），建议在队列中使用 AI 改写并重新编译。")
+        out.postMigrationActions << quesail::trText(QStringLiteral("存在 %1 个目标库无效例程（视图/函数/存储过程/触发器），建议在队列中使用 AI 改写并重新编译。"))
                                         .arg(invalidRoutines);
     }
 
@@ -2143,11 +2144,11 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
             ++missingFks;
     }
     if (missingFks > 0) {
-        out.postMigrationActions << QStringLiteral("有 %1 个外键约束尚未在目标库生效，请在数据清理完成后补齐 S6 外键。")
+        out.postMigrationActions << quesail::trText(QStringLiteral("有 %1 个外键约束尚未在目标库生效，请在数据清理完成后补齐 S6 外键。"))
                                         .arg(missingFks);
     }
 
-    out.summary = QStringLiteral("抽样对比共归因 %1 项：其中格式/精度假阳性 %2 项（可忽略），真实数据/缺失行差异 %3 项；行数异常表 %4 张，无效例程 %5 个，缺失外键 %6 个。")
+    out.summary = quesail::trText(QStringLiteral("抽样对比共归因 %1 项：其中格式/精度假阳性 %2 项（可忽略），真实数据/缺失行差异 %3 项；行数异常表 %4 张，无效例程 %5 个，缺失外键 %6 个。"))
                       .arg(out.attributions.size())
                       .arg(out.falsePositiveCount)
                       .arg(out.realMismatchCount)
@@ -2213,7 +2214,7 @@ MigrationVerificationAiAnalysis analyzeMigrationVerificationDiffsWithAi(Migratio
         nowUtcIso(),
         QStringLiteral("S7"),
         {},
-        QStringLiteral("[AI 差异归因] %1").arg(out.summary)
+        quesail::trText(QStringLiteral("[AI 差异归因] %1")).arg(out.summary)
     });
     persistMemoryBestEffort(memory, taskDir);
     return out;
@@ -2228,10 +2229,10 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
     const QString srcName = databaseKindName(report.sourceDriver);
     const QString dstName = databaseKindName(report.targetDriver);
 
-    summary.healthConclusion = QStringLiteral(
+    summary.healthConclusion = quesail::trText(QStringLiteral(
                                    "本次 %1 → %2 迁移任务（ID: %3）综合健康评分 %4 / 100（%5）："
                                    "共处理 %6 个条目，其中结构对象创建成功 %7 / %8 个，累计迁移数据 %9 行（失败 %10 行），"
-                                   "已沉淀 L1 决策 %11 条与 L2 已验证改写规则 %12 条。")
+                                   "已沉淀 L1 决策 %11 条与 L2 已验证改写规则 %12 条。"))
                                    .arg(srcName, dstName, report.taskId)
                                    .arg(analysis.healthScore)
                                    .arg(analysis.healthGrade)
@@ -2263,14 +2264,14 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
     }
 
     if (analysis.unresolvedErrorCount > 0) {
-        summary.residualRisks << QStringLiteral("仍有 %1 项未解决错误，请在待处理错误队列完成改写或手动标记修复后再切换流量。")
+        summary.residualRisks << quesail::trText(QStringLiteral("仍有 %1 项未解决错误，请在待处理错误队列完成改写或手动标记修复后再切换流量。"))
                                      .arg(analysis.unresolvedErrorCount);
     }
     if (hasSkippedColumnStore) {
-        summary.residualRisks << QStringLiteral("目标库对 %1 缺少等价列存储物理索引能力，已按规则跳过并保留父表与数据；仅影响分析型查询性能，不影响数据完整性。")
+        summary.residualRisks << quesail::trText(QStringLiteral("目标库对 %1 缺少等价列存储物理索引能力，已按规则跳过并保留父表与数据；仅影响分析型查询性能，不影响数据完整性。"))
                                      .arg(skippedStorageObjects.join(QStringLiteral("、")));
-        summary.postMigrationIndexAdvice << QStringLiteral(
-            "针对已跳过的列存储索引（%1），切勿在目标库盲目补建全字段 B 树索引；建议上线后依据真实高频分析 SQL 的过滤与排序列设计定向复合 B 树索引。")
+        summary.postMigrationIndexAdvice << quesail::trText(QStringLiteral(
+            "针对已跳过的列存储索引（%1），切勿在目标库盲目补建全字段 B 树索引；建议上线后依据真实高频分析 SQL 的过滤与排序列设计定向复合 B 树索引。"))
                                                 .arg(skippedStorageObjects.join(QStringLiteral("、")));
     }
     if (analysis.postConstraintsElapsedMs == 0 && analysis.dataTableCount > 0) {
@@ -2283,7 +2284,7 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
             ++rowMismatchCount;
     }
     if (rowMismatchCount > 0) {
-        summary.residualRisks << QStringLiteral("S7 校验发现 %1 张表行数不一致，请核实是否为增量写入或 S5 部分失败。").arg(rowMismatchCount);
+        summary.residualRisks << quesail::trText(QStringLiteral("S7 校验发现 %1 张表行数不一致，请核实是否为增量写入或 S5 部分失败。")).arg(rowMismatchCount);
     }
 
     int invalidRoutines = 0;
@@ -2292,7 +2293,7 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
             ++invalidRoutines;
     }
     if (invalidRoutines > 0) {
-        summary.residualRisks << QStringLiteral("目标库存在 %1 个未通过编译检查的函数/存储过程/视图/触发器。").arg(invalidRoutines);
+        summary.residualRisks << quesail::trText(QStringLiteral("目标库存在 %1 个未通过编译检查的函数/存储过程/视图/触发器。")).arg(invalidRoutines);
     }
 
     if (summary.residualRisks.isEmpty())
@@ -2353,7 +2354,7 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
         nowUtcIso(),
         QStringLiteral("S8"),
         {},
-        QStringLiteral("[AI 报告总结] %1").arg(summary.healthConclusion)
+        quesail::trText(QStringLiteral("[AI 报告总结] %1")).arg(summary.healthConclusion)
     });
     persistMemoryBestEffort(memory, taskDir);
     return summary;
@@ -2550,7 +2551,7 @@ L4PlanApplicationResult applyKnowledgeBaseToMigrationPlan(MigrationTaskPlan &pla
                     currentSplit = splitCand;
             }
             hitRuleIds << kbRule.kbRuleId;
-            hitNotes << QStringLiteral("命中 L4 方言知识库规则[%1]：%2")
+            hitNotes << quesail::trText(QStringLiteral("命中 L4 方言知识库规则[%1]：%2"))
                             .arg(kbRule.kbRuleId,
                                  kbRule.rationale.trimmed().isEmpty() ? kbRule.targetPattern : kbRule.rationale);
         }
@@ -2595,7 +2596,7 @@ L4PlanApplicationResult applyKnowledgeBaseToMigrationPlan(MigrationTaskPlan &pla
             nowUtcIso(),
             QStringLiteral("S4"),
             {},
-            QStringLiteral("[L4 先验应用] 新任务自动挂载 %1 条 L4 规则，已在零重试前预优化 %2 个对象 DDL（应用 %3 次规则）。")
+            quesail::trText(QStringLiteral("[L4 先验应用] 新任务自动挂载 %1 条 L4 规则，已在零重试前预优化 %2 个对象 DDL（应用 %3 次规则）。"))
                 .arg(result.mountedRuleCount)
                 .arg(result.objectsUpdated)
                 .arg(result.rulesAppliedCount)
@@ -2664,7 +2665,7 @@ MigrationToolLlmInvoker makeBlockingRemoteToolAiInvoker(const AiModelRequest &re
         timer.stop();
 
         if (timedOut) {
-            errorOut = QStringLiteral("远程 Tool-Calling AI 请求超时（%1 ms）").arg(qMax(3000, timeoutMs));
+            errorOut = quesail::trText(QStringLiteral("远程 Tool-Calling AI 请求超时（%1 ms）")).arg(qMax(3000, timeoutMs));
             return false;
         }
         assistantMsgOut = capturedReply;
@@ -3093,7 +3094,7 @@ MigrationReActResult runMigrationReActLoop(const QJsonArray &initialMessages,
             res.finalAssistantText = content;
             res.completed = !content.trimmed().isEmpty();
             if (!res.completed)
-                res.error = QStringLiteral("已达到 ReAct 工具调用上限（%1 步）").arg(cappedSteps);
+                res.error = quesail::trText(QStringLiteral("已达到 ReAct 工具调用上限（%1 步）")).arg(cappedSteps);
             return res;
         }
 
@@ -3341,7 +3342,7 @@ MigrationCriticReview reviewMigrationCandidateAsCritic(const QString &sourceDdl,
         review.blockerIssues.push_back({
             QStringLiteral("blocker"),
             QStringLiteral("syntax"),
-            QStringLiteral("目标库真实编译/执行失败：[%1] %2")
+            quesail::trText(QStringLiteral("目标库真实编译/执行失败：[%1] %2"))
                 .arg(targetExecOpt->errorCode, targetExecOpt->errorMessage),
             QStringLiteral("依据目标库精确错误修正 SQL/PL-SQL 语法或对象引用")
         });
@@ -3436,8 +3437,8 @@ MigrationCriticReview reviewMigrationCandidateAsCritic(const QString &sourceDdl,
             QJsonObject{
                 {QStringLiteral("role"), QStringLiteral("user")},
                 {QStringLiteral("content"),
-                 QStringLiteral("源方言：%1 | 目标方言：%2 | 对象类型：%3 | 目标名：%4\n\n"
-                                "[源 DDL]\n%5\n\n[候选目标 DDL]\n%6%7")
+                 quesail::trText(QStringLiteral("源方言：%1 | 目标方言：%2 | 对象类型：%3 | 目标名：%4\n\n"
+                                "[源 DDL]\n%5\n\n[候选目标 DDL]\n%6%7"))
                      .arg(databaseKindName(sourceKind),
                           databaseKindName(targetKind),
                           migrationObjectKindLabel(objectKind),
@@ -3491,10 +3492,10 @@ MigrationCriticReview reviewMigrationCandidateAsCritic(const QString &sourceDdl,
     review.approved = review.blockerIssues.isEmpty();
     if (review.summary.trimmed().isEmpty()) {
         review.summary = review.approved
-                             ? QStringLiteral("Critic 审查通过（评分 %1/100，警告 %2 项）")
+                             ? quesail::trText(QStringLiteral("Critic 审查通过（评分 %1/100，警告 %2 项）"))
                                    .arg(review.semanticScore)
                                    .arg(review.warningIssues.size())
-                             : QStringLiteral("Critic 发现 %1 项阻塞缺陷（评分 %2/100），需回退 Converter 修正")
+                             : quesail::trText(QStringLiteral("Critic 发现 %1 项阻塞缺陷（评分 %2/100），需回退 Converter 修正"))
                                    .arg(review.blockerIssues.size())
                                    .arg(review.semanticScore);
     }
@@ -3573,7 +3574,7 @@ AdversarialRefinementResult runAdversarialPackageOrRoutineMigration(MigrationTas
                 QJsonObject sys = msgs.at(0).toObject();
                 sys.insert(QStringLiteral("content"),
                            sys.value(QStringLiteral("content")).toString() +
-                               QStringLiteral("\n\n[PL/SQL 包拆解符号表（%1）]\n%2")
+                               quesail::trText(QStringLiteral("\n\n[PL/SQL 包拆解符号表（%1）]\n%2"))
                                    .arg(out.packageOutline.packageName, out.packageOutline.sharedSymbolSummary));
                 msgs.replace(0, sys);
             }
@@ -3603,7 +3604,7 @@ AdversarialRefinementResult runAdversarialPackageOrRoutineMigration(MigrationTas
                     QJsonObject sys = msgs.at(0).toObject();
                     sys.insert(QStringLiteral("content"),
                                sys.value(QStringLiteral("content")).toString() +
-                                   QStringLiteral("\n\n[PL/SQL 包拆解符号表（%1，含 %2 个子程序）]\n%3")
+                                   quesail::trText(QStringLiteral("\n\n[PL/SQL 包拆解符号表（%1，含 %2 个子程序）]\n%3"))
                                        .arg(out.packageOutline.packageName)
                                        .arg(out.packageOutline.subprograms.size())
                                        .arg(out.packageOutline.sharedSymbolSummary));
@@ -3720,7 +3721,7 @@ AdversarialRefinementResult runAdversarialPackageOrRoutineMigration(MigrationTas
             fb << QStringLiteral("[%1] %2 -> %3").arg(b.category, b.message, b.requiredFix);
         }
         if (execOpt && !execOpt->ok) {
-            fb << QStringLiteral("[目标库编译错误] %1").arg(execOpt->errorMessage);
+            fb << quesail::trText(QStringLiteral("[目标库编译错误] %1")).arg(execOpt->errorMessage);
             rollingError.failedSql = candidateDdl;
             rollingError.rawMessage = execOpt->errorMessage;
             rollingError.errorCode = execOpt->errorCode;
@@ -3913,7 +3914,7 @@ QVector<MultiAgentWavePlan> planDependencyAwareErrorWaves(const QVector<Migratio
         int currentMinStage = stageOf[ready.first()];
         MultiAgentWavePlan wave;
         wave.waveIndex = static_cast<int>(waves.size());
-        wave.stageLabel = QStringLiteral("Wave %1 (阶段权重 %2)").arg(wave.waveIndex + 1).arg(currentMinStage);
+        wave.stageLabel = quesail::trText(QStringLiteral("Wave %1 (阶段权重 %2)")).arg(wave.waveIndex + 1).arg(currentMinStage);
         for (int idx : ready) {
             if (stageOf[idx] != currentMinStage && indegree[idx] == 0)
                 continue;
@@ -3977,7 +3978,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                 for (const QString &k : c.memberObjectKeys)
                     summary.healSummary.failedObjectKeys.append(k);
                 emitEvent(c.representativeObjectKey, c.signature, QStringLiteral("skipped_mode"),
-                          QStringLiteral("当前任务处于 %1 模式，跳过多 Agent 自动执行，保留 %2 个对象由用户确认")
+                          quesail::trText(QStringLiteral("当前任务处于 %1 模式，跳过多 Agent 自动执行，保留 %2 个对象由用户确认"))
                               .arg(migrationAiAutonomyModeLabel(memory.autonomyMode))
                               .arg(c.memberObjectKeys.size()));
             }
@@ -4065,7 +4066,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
         att.triedSqlHash = computeMigrationSqlHash(ddl);
         att.outcome = outcome;
         if (!execRes.ok)
-            att.rejectedHypothesis = QStringLiteral("尝试执行报错：%1").arg(execRes.errorMessage.left(120));
+            att.rejectedHypothesis = quesail::trText(QStringLiteral("尝试执行报错：%1")).arg(execRes.errorMessage.left(120));
         recordMigrationAttempt(memory, objKey, std::move(att));
         persistUnderMemoryLock();
     };
@@ -4194,7 +4195,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                 continue;
 
             if (!c.autoHealEligible) {
-                const QString skipHint = QStringLiteral("未进入 AI 自愈队列：%1").arg(c.ineligibleReason);
+                const QString skipHint = quesail::trText(QStringLiteral("未进入 AI 自愈队列：%1")).arg(c.ineligibleReason);
                 for (const QString &k : c.memberObjectKeys)
                     recordManualFailure(k, skipHint);
                 emitEvent(c.representativeObjectKey, c.signature, QStringLiteral("skipped_ineligible"),
@@ -4281,7 +4282,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                             summary.healSummary.ruleHits += 1;
                         }
                         emitEvent(repKey, cluster.signature, QStringLiteral("rule_hit"),
-                                  QStringLiteral("并行 Worker 命中 L2 规则[%1]").arg(ruleOpt->ruleId));
+                                  quesail::trText(QStringLiteral("并行 Worker 命中 L2 规则[%1]")).arg(ruleOpt->ruleId));
                         SingleObjectExecutionResult execRes;
                         {
                             QMutexLocker elk(&execMutex);
@@ -4302,7 +4303,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                                 summary.healSummary.healedObjectKeys.append(repKey);
                                 summary.bestCandidateDdls.insert(repKey, candidate);
                                 summary.aiStatusByObjectKey.insert(
-                                    repKey, QStringLiteral("命中 L2 规则[%1]自动修复并编译通过").arg(ruleOpt->ruleId));
+                                    repKey, quesail::trText(QStringLiteral("命中 L2 规则[%1]自动修复并编译通过")).arg(ruleOpt->ruleId));
                             }
                             emitEvent(repKey, cluster.signature, QStringLiteral("healed"),
                                       QStringLiteral("L2 规则自愈成功并更新共享记忆"));
@@ -4388,11 +4389,11 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                         summary.healSummary.healedObjectKeys.append(repKey);
                         summary.bestCandidateDdls.insert(repKey, advRes.finalDdl);
                         summary.aiStatusByObjectKey.insert(
-                            repKey, QStringLiteral("Converter + Critic 对抗精修 %1 轮后目标库编译通过")
+                            repKey, quesail::trText(QStringLiteral("Converter + Critic 对抗精修 %1 轮后目标库编译通过"))
                                         .arg(advRes.roundsExecuted));
                     }
                     emitEvent(repKey, cluster.signature, QStringLiteral("healed"),
-                              QStringLiteral("Converter + Critic 对抗精修 %1 轮后目标库编译通过")
+                              quesail::trText(QStringLiteral("Converter + Critic 对抗精修 %1 轮后目标库编译通过"))
                                   .arg(advRes.roundsExecuted));
                 } else {
                     QString fallbackDraft = advRes.finalDdl.trimmed();
@@ -4421,12 +4422,12 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                     repLastFailureHint =
                         !fallbackDraft.isEmpty()
                             ? (advRes.degradedRewrite
-                                   ? QStringLiteral("已生成架构降级参考改写（需人工确认调用与语义差异）%1")
+                                   ? quesail::trText(QStringLiteral("已生成架构降级参考改写（需人工确认调用与语义差异）%1"))
                                          .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("：") + roundReason)
-                                   : QStringLiteral("AI 对抗精修已尝试 %1 轮并生成候选脚本（待微调）%2")
+                                   : quesail::trText(QStringLiteral("AI 对抗精修已尝试 %1 轮并生成候选脚本（待微调）%2"))
                                          .arg(advRes.roundsExecuted)
                                          .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("：") + roundReason))
-                            : QStringLiteral("AI 对抗精修 %1 轮后未生成可执行 SQL%2")
+                            : quesail::trText(QStringLiteral("AI 对抗精修 %1 轮后未生成可执行 SQL%2"))
                                   .arg(advRes.roundsExecuted)
                                   .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("（根因：") + roundReason + QLatin1Char(')'));
                     {
@@ -4434,7 +4435,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                         persistUnderMemoryLock();
                     }
                     emitEvent(repKey, cluster.signature, QStringLiteral("failed"),
-                              QStringLiteral("Converter + Critic %1 轮后仍需人工确认%2")
+                              quesail::trText(QStringLiteral("Converter + Critic %1 轮后仍需人工确认%2"))
                                   .arg(advRes.roundsExecuted)
                                   .arg(advRes.stoppedByOscillation ? QStringLiteral("（触发防震荡早停）") : QString{}));
                 }
@@ -4517,11 +4518,11 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                         }
                         const QString rootCauseSuffix = prop.failureDetail.isEmpty()
                                                             ? prop.guard.blockedReasons.join(QStringLiteral("；"))
-                                                            : QStringLiteral("%1（AI 根因：[%2] %3）")
+                                                            : quesail::trText(QStringLiteral("%1（AI 根因：[%2] %3）"))
                                                                   .arg(prop.guard.blockedReasons.join(QStringLiteral("；")),
                                                                        prop.failureCategory,
                                                                        prop.failureDetail);
-                        repLastFailureHint = QStringLiteral("AI 第 %1 轮未通过预检：%2")
+                        repLastFailureHint = quesail::trText(QStringLiteral("AI 第 %1 轮未通过预检：%2"))
                                                  .arg(round)
                                                  .arg(rootCauseSuffix);
                         emitEvent(repKey, cluster.signature, QStringLiteral("guard_blocked"), rootCauseSuffix);
@@ -4560,14 +4561,14 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                             summary.healSummary.healedObjectKeys.append(repKey);
                             summary.bestCandidateDdls.insert(repKey, prop.suggestion.convertedCode);
                             summary.aiStatusByObjectKey.insert(
-                                repKey, QStringLiteral("AI 第 %1 轮自动修复并编译通过").arg(round));
+                                repKey, quesail::trText(QStringLiteral("AI 第 %1 轮自动修复并编译通过")).arg(round));
                         }
                         emitEvent(repKey, cluster.signature, QStringLiteral("healed"),
-                                  QStringLiteral("并行 Worker 第 %1 轮自愈成功并沉淀 L2 经验").arg(round));
+                                  quesail::trText(QStringLiteral("并行 Worker 第 %1 轮自愈成功并沉淀 L2 经验")).arg(round));
                         break;
                     }
 
-                    repLastFailureHint = QStringLiteral("AI 已介入尝试 %1 轮并生成候选脚本（目标库执行失败）：%2")
+                    repLastFailureHint = quesail::trText(QStringLiteral("AI 已介入尝试 %1 轮并生成候选脚本（目标库执行失败）：%2"))
                                              .arg(round)
                                              .arg(execRes.errorMessage);
                     recordL3AttemptUnderLock(repKey, repErr, prop.suggestion.convertedCode, execRes, QStringLiteral("failed"));
@@ -4579,7 +4580,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                     repErr.errorCode = execRes.errorCode;
                     repErr.failedSql = prop.suggestion.convertedCode;
                     emitEvent(repKey, cluster.signature, QStringLiteral("failed"),
-                              QStringLiteral("第 %1 轮目标库执行失败：%2").arg(round).arg(execRes.errorMessage));
+                              quesail::trText(QStringLiteral("第 %1 轮目标库执行失败：%2")).arg(round).arg(execRes.errorMessage));
                 }
                 if (!repHealed && !repLastFailureHint.isEmpty()) {
                     QMutexLocker slk(&summaryMutex);
@@ -4657,17 +4658,17 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                         summary.healSummary.healedObjectKeys.append(memberKey);
                         summary.bestCandidateDdls.insert(memberKey, rewritten);
                         summary.aiStatusByObjectKey.insert(
-                            memberKey, QStringLiteral("沿用 L2 规则[%1]批量自动修复并编译通过").arg(ruleOpt->ruleId));
+                            memberKey, quesail::trText(QStringLiteral("沿用 L2 规则[%1]批量自动修复并编译通过")).arg(ruleOpt->ruleId));
                     }
                     emitEvent(memberKey, cluster.signature, QStringLiteral("batch_healed"),
-                              QStringLiteral("沿用 L2 规则[%1]批量自愈成功（0 额外模型调用）").arg(ruleOpt->ruleId));
+                              quesail::trText(QStringLiteral("沿用 L2 规则[%1]批量自愈成功（0 额外模型调用）")).arg(ruleOpt->ruleId));
                 } else {
                     {
                         QMutexLocker slk(&summaryMutex);
                         summary.bestCandidateDdls.insert(memberKey, rewritten);
                     }
                     recordL3AttemptUnderLock(memberKey, mErr, rewritten, mExec, QStringLiteral("failed"));
-                    recordManualFailure(memberKey, QStringLiteral("沿用 L2 规则重试仍失败（待微调）：%1").arg(mExec.errorMessage));
+                    recordManualFailure(memberKey, quesail::trText(QStringLiteral("沿用 L2 规则重试仍失败（待微调）：%1")).arg(mExec.errorMessage));
                 }
             }
         };
@@ -4918,7 +4919,7 @@ MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &
                                              failCategory.isEmpty() ? QStringLiteral("ai_empty") : failCategory,
                                              failDetail)
                                        : QStringLiteral("AI 仅返回注释或未生成可执行目标 SQL");
-            const QString skipStatus = QStringLiteral("AI 预转换未生成可执行 SQL：%1").arg(reason);
+            const QString skipStatus = quesail::trText(QStringLiteral("AI 预转换未生成可执行 SQL：%1")).arg(reason);
             MigrationObjectPlan updatedSnap;
             {
                 QMutexLocker mlk(&memoryMutex);
@@ -4957,14 +4958,14 @@ MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &
                 for (const QString &rk : risks) {
                     const QString cleanRisk = rk.startsWith(QStringLiteral("["))
                                                   ? rk.trimmed()
-                                                  : QStringLiteral("[AI 提示] %1").arg(rk.trimmed());
+                                                  : quesail::trText(QStringLiteral("[AI 提示] %1")).arg(rk.trimmed());
                     if (!rk.trimmed().isEmpty() && !targetObj.conversionNotes.contains(cleanRisk))
                         targetObj.conversionNotes.append(cleanRisk);
                 }
                 for (const QString &tr : semanticTradeoffs) {
                     const QString cleanTr = tr.startsWith(QStringLiteral("[架构降级差异]"))
                                                 ? tr.trimmed()
-                                                : QStringLiteral("[架构降级差异] %1").arg(tr.trimmed());
+                                                : quesail::trText(QStringLiteral("[架构降级差异] %1")).arg(tr.trimmed());
                     if (!tr.trimmed().isEmpty() && !targetObj.conversionNotes.contains(cleanTr))
                         targetObj.conversionNotes.append(cleanTr);
                 }
@@ -4992,12 +4993,12 @@ MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &
         } else {
             const QString guardMsg = guard.blockedReasons.join(QStringLiteral("；"));
             const QString aiReasonSuffix = !failDetail.isEmpty()
-                                               ? QStringLiteral("（AI 根因 %1: %2）")
+                                               ? quesail::trText(QStringLiteral("（AI 根因 %1: %2）"))
                                                      .arg(failCategory.isEmpty() ? QStringLiteral("unknown") : failCategory,
                                                           failDetail)
                                                : QString{};
             const QString draftStatus =
-                QStringLiteral("AI 已生成候选脚本（待微调）%1：%2").arg(aiReasonSuffix, guardMsg);
+                quesail::trText(QStringLiteral("AI 已生成候选脚本（待微调）%1：%2")).arg(aiReasonSuffix, guardMsg);
             MigrationObjectPlan updatedSnap;
             {
                 QMutexLocker mlk(&memoryMutex);
@@ -5005,7 +5006,7 @@ MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &
                 targetObj.convertedDdl = candidate;
                 targetObj.aiPreConverted = true;
                 const QString draftNote =
-                    QStringLiteral("AI 已生成候选脚本（本地预检未通过，待微调）%1：%2").arg(aiReasonSuffix, guardMsg);
+                    quesail::trText(QStringLiteral("AI 已生成候选脚本（本地预检未通过，待微调）%1：%2")).arg(aiReasonSuffix, guardMsg);
                 if (!targetObj.conversionNotes.contains(draftNote))
                     targetObj.conversionNotes.prepend(draftNote);
                 MigrationAttemptEntry att;
@@ -5029,7 +5030,7 @@ MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &
                 summary.aiStatusByObjectKey.insert(objKey, draftStatus);
             }
             emitEvent(objKey, QStringLiteral("preconvert_draft"),
-                      QStringLiteral("AI 已生成候选脚本但本地预检未通过：%1").arg(guardMsg));
+                      quesail::trText(QStringLiteral("AI 已生成候选脚本但本地预检未通过：%1")).arg(guardMsg));
             notifyCompleted(updatedSnap, draftStatus);
         }
     };

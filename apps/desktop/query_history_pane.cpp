@@ -1,4 +1,5 @@
 #include "query_history_pane.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -120,7 +121,7 @@ QString rowsSummary(const quesail::QueryHistoryEntry &entry) {
     if (entry.returnedRows > 0)
         return QString::number(entry.returnedRows);
     if (entry.affectedRows > 0)
-        return QStringLiteral("%1 (影响)").arg(entry.affectedRows);
+        return quesail::trText(QStringLiteral("%1 (影响)")).arg(entry.affectedRows);
     return QStringLiteral("0");
 }
 
@@ -281,6 +282,7 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     // Top toolbar
     auto *toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("queryViewToolbar"));
+    toolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *toolbarLayout = new QHBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(10, 6, 10, 6);
     toolbarLayout->setSpacing(8);
@@ -627,14 +629,14 @@ void QueryHistoryPane::updateSummaryLabel(const QString &error) {
     if (!summaryLabel_)
         return;
     if (!error.isEmpty()) {
-        summaryLabel_->setText(QStringLiteral("读取失败: %1").arg(error));
+        summaryLabel_->setText(quesail::trText(QStringLiteral("读取失败: %1")).arg(error));
         return;
     }
     const int count = model_->rowCount();
     if (count >= 500)
         summaryLabel_->setText(QStringLiteral("显示最近 500 条"));
     else
-        summaryLabel_->setText(QStringLiteral("共 %1 条").arg(count));
+        summaryLabel_->setText(quesail::trText(QStringLiteral("共 %1 条")).arg(count));
 }
 
 const quesail::QueryHistoryEntry *QueryHistoryPane::selectedEntry() const {
@@ -682,7 +684,7 @@ void QueryHistoryPane::updateInspector() {
 
     databaseValue_->setText(databaseDisplayName(*entry));
     durationValue_->setText(QStringLiteral("%1 ms").arg(entry->durationMs));
-    rowsValue_->setText(QStringLiteral("返回 %1 行 / 影响 %2 行").arg(entry->returnedRows).arg(entry->affectedRows));
+    rowsValue_->setText(quesail::trText(QStringLiteral("返回 %1 行 / 影响 %2 行")).arg(entry->returnedRows).arg(entry->affectedRows));
 
     sqlView_->setPlainText(entry->sql);
     openInQueryBtn_->setEnabled(!entry->sql.isEmpty());
@@ -698,7 +700,7 @@ void QueryHistoryPane::clearHistory() {
     const QString profileLabel = connectionSelect_ ? connectionSelect_->currentText() : QString();
     const QString prompt = profileId.isEmpty()
                                ? QStringLiteral("确认清空全部本地 SQL 执行历史？此操作不可撤销。")
-                               : QStringLiteral("确认清空连接“%1”的所有 SQL 执行历史？此操作不可撤销。")
+                               : quesail::trText(QStringLiteral("确认清空连接“%1”的所有 SQL 执行历史？此操作不可撤销。"))
                                      .arg(profileLabel);
 
     if (quesail::ui::MessageDialog::question(this, QStringLiteral("清空执行历史"), prompt,

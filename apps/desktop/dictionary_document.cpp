@@ -1,4 +1,5 @@
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/i18n.hpp"
 #include "dictionary_document.hpp"
 #include <QBuffer>
 #include <QDateTime>
@@ -187,7 +188,7 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
         ";text-align:left}tr:nth-child(odd){background-color:" + stripe + "}h2,h3,a{color:" + accent +
         "}h2,h3{break-after:avoid}.cover{page-break-after:always;padding-top:28px}.contents{page-break-after:always}"
         "</style></head><body>";
-    const auto count = QString("%1 · %2 个对象").arg(dictionary.scope).arg(dictionary.tables.size());
+    const auto count = quesail::trText(QString("%1 · %2 个对象")).arg(dictionary.scope).arg(dictionary.tables.size());
     if (section == DictionaryPreviewSection::Cover || (all && layout.cover)) {
         if (!layout.cover) html += "<p>已隐藏封面</p>";
         else {

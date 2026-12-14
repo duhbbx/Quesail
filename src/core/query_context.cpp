@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "dremio.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/query_context.hpp"
@@ -139,9 +140,9 @@ SessionContextDrift detectSessionContextDrift(const SessionContextState &expecte
 
     QStringList parts;
     if (drift.databaseChanged)
-        parts << QStringLiteral("当前库已从 %1 变更为 %2").arg(expDb, actDb);
+        parts << quesail::trText(QStringLiteral("当前库已从 %1 变更为 %2")).arg(expDb, actDb);
     if (drift.schemaChanged)
-        parts << QStringLiteral("当前 Schema 已从 %1 变更为 %2").arg(expSchema, actSchema);
+        parts << quesail::trText(QStringLiteral("当前 Schema 已从 %1 变更为 %2")).arg(expSchema, actSchema);
     drift.summary = parts.join(QStringLiteral("；"));
     return drift;
 }
@@ -187,7 +188,7 @@ QString expandSqlMacroTemplate(const QString &templateSql,
 
         if (val.isEmpty()) {
             if (error)
-                *error = QStringLiteral("宏模板缺少必需上下文参数：%1。").arg(label);
+                *error = quesail::trText(QStringLiteral("宏模板缺少必需上下文参数：%1。")).arg(label);
             return {};
         }
         out.append(val);

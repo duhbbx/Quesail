@@ -1,4 +1,5 @@
 #include "quesail/scheduled_jobs.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "scheduled_jobs_vendor.hpp"
 
@@ -104,11 +105,11 @@ void requireJobFields(Kind kind, const ScheduledJob &job, bool creating) {
     if (creating || kind == Kind::SQLServer) {
         const int limit = kind == Kind::SQLServer ? 128 : kind == Kind::Oracle ? 128 : 63;
         if (job.name.trimmed().isEmpty() || job.name.size() > limit)
-            fail(QString("请输入任务名称，最多 %1 个字符。").arg(limit));
+            fail(quesail::trText(QString("请输入任务名称，最多 %1 个字符。")).arg(limit));
     }
     const int maxBody = kind == Kind::Oracle ? 4000 : 256 * 1024;
     if (job.body.trimmed().isEmpty() || job.body.toUtf8().size() > maxBody)
-        fail(QString("请输入任务内容，最多 %1 字节。").arg(maxBody));
+        fail(quesail::trText(QString("请输入任务内容，最多 %1 字节。")).arg(maxBody));
     for (const auto &text : {job.name, job.database, job.body, job.schedule, job.startAt, job.endAt, job.comment})
         if (text.contains(QChar::Null))
             fail("任务字段包含无效字符。");

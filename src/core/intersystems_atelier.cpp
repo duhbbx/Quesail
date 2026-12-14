@@ -1,4 +1,5 @@
 #include "intersystems_atelier.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ssh_tunnel.hpp"
 
 #include <QHostAddress>
@@ -54,7 +55,7 @@ QJsonObject replyObject(const native::HttpResponse& reply, const Cancellation& c
         }
         fail(messages.isEmpty()?QString("Atelier 返回服务器错误。"):messages.join('\n'));
     }
-    if (reply.status!=200) fail(QString("Atelier 请求失败（HTTP %1）。").arg(reply.status));
+    if (reply.status!=200) fail(quesail::trText(QString("Atelier 请求失败（HTTP %1）。")).arg(reply.status));
     if (parseError.error!=QJsonParseError::NoError || !status.value("errors").isArray())
         fail("Atelier 响应格式无效。");
     return value.value("result").toObject();

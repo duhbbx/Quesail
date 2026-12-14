@@ -1,4 +1,5 @@
 #include "redis_browser_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "redis_tools_dialog.hpp"
 #include "redis_value_formats.hpp"
 #include "message_dialog.hpp"
@@ -143,10 +144,10 @@ QString keyLabel(const QByteArray &key) {
 QString ttlLabel(qint64 milliseconds) {
     if (milliseconds < 0) return QStringLiteral("永不过期");
     const auto seconds = milliseconds / 1000;
-    if (seconds >= 86400) return QString("%1 天 %2 小时").arg(seconds / 86400).arg(seconds / 3600 % 24);
-    if (seconds >= 3600) return QString("%1 小时 %2 分钟").arg(seconds / 3600).arg(seconds / 60 % 60);
-    if (seconds >= 60) return QString("%1 分 %2 秒").arg(seconds / 60).arg(seconds % 60);
-    return seconds ? QString("%1 秒").arg(seconds) : QString("%1 毫秒").arg(milliseconds);
+    if (seconds >= 86400) return quesail::trText(QString("%1 天 %2 小时")).arg(seconds / 86400).arg(seconds / 3600 % 24);
+    if (seconds >= 3600) return quesail::trText(QString("%1 小时 %2 分钟")).arg(seconds / 3600).arg(seconds / 60 % 60);
+    if (seconds >= 60) return quesail::trText(QString("%1 分 %2 秒")).arg(seconds / 60).arg(seconds % 60);
+    return seconds ? quesail::trText(QString("%1 秒")).arg(seconds) : quesail::trText(QString("%1 毫秒")).arg(milliseconds);
 }
 
 QByteArray literalPattern(const QByteArray &text) {
@@ -355,7 +356,7 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     auto *intervalGroup = new QActionGroup(intervals);
     intervalGroup->setExclusive(true);
     for (int seconds : {0, 5, 15, 60}) {
-        auto *action = intervals->addAction(seconds ? QString("每 %1 秒刷新").arg(seconds) : QStringLiteral("关闭自动刷新"));
+        auto *action = intervals->addAction(seconds ? quesail::trText(QString("每 %1 秒刷新")).arg(seconds) : QStringLiteral("关闭自动刷新"));
         action->setCheckable(true);
         intervalGroup->addAction(action);
         action->setChecked(seconds == 0);
@@ -721,9 +722,9 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
                 addKey(key);
             }
             workspaceTools_->setKeys(keys_.mid(0, 500));
-            tree_->headerItem()->setText(0, QString("键 (%1)").arg(keys_.size()));
-            const auto progress = totalKeys_ ? QString("已加载 %1 / %2 个键").arg(keys_.size()).arg(*totalKeys_)
-                                             : QString("已加载 %1 个键").arg(keys_.size());
+            tree_->headerItem()->setText(0, quesail::trText(QString("键 (%1)")).arg(keys_.size()));
+            const auto progress = totalKeys_ ? quesail::trText(QString("已加载 %1 / %2 个键")).arg(keys_.size()).arg(*totalKeys_)
+                                             : quesail::trText(QString("已加载 %1 个键")).arg(keys_.size());
             status_->setText(progress +
                 (limited_ ? QStringLiteral(" · 已达浏览上限，请缩小匹配范围") :
                  cursor_ == "0" ? QStringLiteral(" · 扫描完成") : QStringLiteral(" · 可以继续扫描")) +
@@ -897,9 +898,9 @@ void RedisBrowserPane::finishPrefixPage(const quesail::QueryResult &result) {
         clearDetails();
     }
     rebuildTree();
-    tree_->headerItem()->setText(0, QString("键 (%1)").arg(keys_.size()));
+    tree_->headerItem()->setText(0, quesail::trText(QString("键 (%1)")).arg(keys_.size()));
     workspaceTools_->setKeys(keys_.mid(0, 500));
-    status_->setText(QString("%1 已刷新 · %2 个键").arg(keyLabel(prefix)).arg(count));
+    status_->setText(quesail::trText(QString("%1 已刷新 · %2 个键")).arg(keyLabel(prefix)).arg(count));
     if (refreshSelected && selected_) readKey(valuePage_);
 }
 
@@ -996,7 +997,7 @@ QTreeWidgetItem* RedisBrowserPane::addKey(const QByteArray &key) {
             const auto count = group->data(0, Qt::UserRole + 2).toInt() + 1;
             group->setData(0, Qt::UserRole + 2, count);
             group->setText(1, QString::number(count));
-            group->setToolTip(1, QString("%1 个已加载键").arg(count));
+            group->setToolTip(1, quesail::trText(QString("%1 个已加载键")).arg(count));
             parent = group;
             position = end;
         }
@@ -1119,8 +1120,8 @@ void RedisBrowserPane::showDetails(quesail::QueryResult result) {
                                 result.redisType == "set" || result.redisType == "list";
     memberTools_->setVisible(inspectMembers);
     memberEntry_->setVisible(result.redisType == "zset" && !readOnly_);
-    memberCount_->setText(QString("本页 %1 项").arg(result.rows.size()) +
-                          (result.redisValueLength ? QString(" / 总计 %1 项").arg(*result.redisValueLength) : QString{}));
+    memberCount_->setText(quesail::trText(QString("本页 %1 项")).arg(result.rows.size()) +
+                          (result.redisValueLength ? quesail::trText(QString(" / 总计 %1 项")).arg(*result.redisValueLength) : QString{}));
     valueTools_->setVisible(result.redisType == "string");
     model_->setResult(std::move(result));
     renderValue();
@@ -1170,7 +1171,7 @@ void RedisBrowserPane::selectAllLoadedKeys() {
         }
     }
     if (status_ && count > 0)
-        status_->setText(QStringLiteral("已选中 %1 个已加载键").arg(count));
+        status_->setText(quesail::trText(QStringLiteral("已选中 %1 个已加载键")).arg(count));
 }
 
 void RedisBrowserPane::deleteRow(QTreeWidgetItem *item) {
@@ -1178,13 +1179,13 @@ void RedisBrowserPane::deleteRow(QTreeWidgetItem *item) {
     auto keys = keysInRows({item});
     if (keys.isEmpty()) return;
     if (keys.size() > mutationKeyLimit) {
-        status_->setText(QString("一次最多预览 %1 个键，请缩小匹配范围。").arg(mutationKeyLimit));
+        status_->setText(quesail::trText(QString("一次最多预览 %1 个键，请缩小匹配范围。")).arg(mutationKeyLimit));
         return;
     }
     const auto prefix = item->data(0, prefixRole);
     const auto scope = prefix.isValid()
-        ? QString("前缀 %1 下已加载的 %2 个键").arg(keyLabel(prefix.toByteArray())).arg(keys.size())
-        : QString("键 %1").arg(keyLabel(keys.first()));
+        ? quesail::trText(QString("前缀 %1 下已加载的 %2 个键")).arg(keyLabel(prefix.toByteArray())).arg(keys.size())
+        : quesail::trText(QString("键 %1")).arg(keyLabel(keys.first()));
     previewChange(quesail::RedisOperation::Remove, std::move(keys), scope);
 }
 
@@ -1212,9 +1213,9 @@ void RedisBrowserPane::finishRowRemoval(quesail::QueryResult result) {
         clearDetails();
     }
     rebuildTree();
-    tree_->headerItem()->setText(0, QString("键 (%1)").arg(keys_.size()));
+    tree_->headerItem()->setText(0, quesail::trText(QString("键 (%1)")).arg(keys_.size()));
     workspaceTools_->setKeys(keys_.mid(0, 500));
-    status_->setText(QString("已删除 %1 个 Redis 键").arg(result.affectedRows));
+    status_->setText(quesail::trText(QString("已删除 %1 个 Redis 键")).arg(result.affectedRows));
 }
 
 void RedisBrowserPane::configureGrouping() {
@@ -1334,7 +1335,7 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
     if (!readOnly_ && member && removable) {
         menu.addAction("删除成员", this, [this, member] {
             if (quesail::ui::MessageDialog::question(this, "删除 Redis 成员",
-                    QString("删除成员 %1？").arg(keyLabel(*member)), QMessageBox::Yes | QMessageBox::Cancel,
+                    quesail::trText(QString("删除成员 %1？")).arg(keyLabel(*member)), QMessageBox::Yes | QMessageBox::Cancel,
                     QMessageBox::Cancel) == QMessageBox::Yes)
                 submitMember(true, *member);
         });
@@ -1432,12 +1433,12 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
                           : change_.operation == Op::Expire ? "修改 Redis TTL" : "确认删除 Redis 键");
     dialog.resize(645, 430);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *header = plainLabel(QString("%1 · db%2 · %3 个键已预览").arg(targetTitle_).arg(database)
+    auto *header = plainLabel(quesail::trText(QString("%1 · db%2 · %3 个键已预览")).arg(targetTitle_).arg(database)
                                                                   .arg(result.redisSnapshots.size()));
     header->setWordWrap(true);
     layout->addWidget(header);
     if (!rowScope.isEmpty()) {
-        auto *scope = plainLabel(QString("删除范围为%1。").arg(rowScope));
+        auto *scope = plainLabel(quesail::trText(QString("删除范围为%1。")).arg(rowScope));
         scope->setWordWrap(true);
         layout->addWidget(scope);
     }
@@ -1518,7 +1519,7 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
 
 void RedisBrowserPane::showChangeResult(quesail::QueryResult result) {
     const auto applied = result.affectedRows;
-    status_->setText(result.error.isEmpty() ? QString("已应用 %1 个 Redis 变更").arg(applied) : result.error);
+    status_->setText(result.error.isEmpty() ? quesail::trText(QString("已应用 %1 个 Redis 变更")).arg(applied) : result.error);
     quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle("Redis 变更结果");
     dialog.resize(650, 390);

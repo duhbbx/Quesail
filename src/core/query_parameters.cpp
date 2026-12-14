@@ -1,4 +1,5 @@
 #include "quesail/query_parameters.hpp"
+#include "quesail/i18n.hpp"
 #include "../sql/postgres_parameter.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -449,7 +450,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             auto marker = std::move(*candidate);
             if (kind == DatabaseKind::PostgreSQL &&
                 sql::detail::postgresParameterHasJunk(original, marker.end, versions.postgresMajor))
-                fail(QString("第 %1 条语句的参数 %2 后紧跟标识符，请用空格分隔。")
+                fail(quesail::trText(QString("第 %1 条语句的参数 %2 后紧跟标识符，请用空格分隔。"))
                          .arg(index + 1).arg(marker.spelling));
             previous = marker.end;
             if (++markerCount > maxOccurrences) fail("SQL 参数引用过多，请分批运行");
@@ -472,7 +473,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
                  digit(marker.spelling[1].toLatin1())))));
             if (h2Markers(kind)) {
                 if (h2Indexed && *h2Indexed != indexed)
-                    fail(QString("第 %1 条 H2 语句不能混用编号参数与匿名参数").arg(index + 1));
+                    fail(quesail::trText(QString("第 %1 条 H2 语句不能混用编号参数与匿名参数")).arg(index + 1));
                 h2Indexed = indexed;
             }
             const auto key = usesOracleSql(kind) || kind == DatabaseKind::Dameng ?
@@ -483,7 +484,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
                 slot = marker.spelling.mid(1).toInt(&ok);
                 if (!ok || slot < 1 || slot > (h2Markers(kind) ? 100000 : 65535) ||
                     (pg && marker.spelling[1] == '0'))
-                    fail(QString("第 %1 条语句的参数编号无效（%2）").arg(index + 1).arg(marker.spelling));
+                    fail(quesail::trText(QString("第 %1 条语句的参数编号无效（%2）")).arg(index + 1).arg(marker.spelling));
                 if (sqlite) lastSlot = qMax(slot, lastSlot);
             } else if (sqlite) {
                 if (bare) slot = ++lastSlot;

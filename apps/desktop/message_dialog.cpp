@@ -1,6 +1,8 @@
 #include "message_dialog.hpp"
 
 #include "components.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QDialogButtonBox>
 #include <QGuiApplication>
 #include <QPlainTextEdit>
@@ -9,6 +11,33 @@
 
 namespace quesail::ui {
 namespace {
+
+class TranslatedButtonBox final : public QDialogButtonBox {
+public:
+    using QDialogButtonBox::QDialogButtonBox;
+
+protected:
+    bool event(QEvent* ev) override {
+        if (ev->type() == QEvent::LanguageChange)
+            return true;
+        const bool handled = QDialogButtonBox::event(ev);
+        if (ev->type() == QEvent::Polish || ev->type() == QEvent::StyleChange || ev->type() == QEvent::Show) {
+            for (QAbstractButton* button : buttons()) {
+                if (!button)
+                    continue;
+                const QString key = button->property("_qI18nKey").toString();
+                if (!key.isEmpty()) {
+                    const QString tr = quesail::trText(key);
+                    button->setProperty("_qI18nOut", tr);
+                    button->setProperty("_qI18nTouched", true);
+                    if (button->text() != tr)
+                        button->setText(tr);
+                }
+            }
+        }
+        return handled;
+    }
+};
 
 QString buttonLabel(QMessageBox::StandardButton button) {
     switch (button) {
@@ -24,6 +53,7 @@ QString buttonLabel(QMessageBox::StandardButton button) {
 }
 
 QPixmap messageIcon(QMessageBox::Icon icon) {
+    const auto c = quesail::activeThemeSpec().colors;
     const bool alert = icon == QMessageBox::Question || icon == QMessageBox::Warning ||
                        icon == QMessageBox::Critical;
     QPixmap tile(76, 76);
@@ -32,10 +62,10 @@ QPixmap messageIcon(QMessageBox::Icon icon) {
     QPainter painter(&tile);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(alert ? "#fff2d9" : "#e6f1fb"));
+    painter.setBrush(QColor(alert ? c.badgeTestBg : c.accentSoft));
     painter.drawRoundedRect(QRectF(0, 0, 38, 38), 9, 9);
     if (alert) {
-        painter.setPen(QPen(QColor("#a36014"), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(QColor(c.warning), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
         QPainterPath outline;
         outline.moveTo(17, 10.5);
@@ -49,7 +79,7 @@ QPixmap messageIcon(QMessageBox::Icon icon) {
         painter.drawLine(QPointF(19, 15.5), QPointF(19, 20.5));
         painter.drawPoint(QPointF(19, 24));
     } else {
-        quickActionIcon(QuickActionIcon::Info, false, QColor("#245f96"))
+        quickActionIcon(QuickActionIcon::Info, false, QColor(c.accent))
             .paint(&painter, QRect(8, 8, 22, 22));
     }
     return tile;
@@ -69,29 +99,35 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
                              QMessageBox::StandardButtons buttons, QWidget* parent)
     : QDialog(parent), text_(new QLabel(text)), informative_(new QLabel),
       body_(new QScrollArea(this)), details_(new QPlainTextEdit(this)),
-      reveal_(new PushButton("显示详情")), buttons_(new QDialogButtonBox(this)) {
+      reveal_(new PushButton("显示详情")), buttons_(new TranslatedButtonBox(this)) {
     setObjectName("messageDialog");
     setWindowTitle(title);
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    setStyleSheet(R"(
-        QDialog#messageDialog { color:#20384f; background:#ffffff; }
-        QWidget#messageHeader, QWidget#messageBody { background:#ffffff; }
-        QDialog#messageDialog QLabel { background:transparent; color:#314b62; border:0; }
-        QLabel#messageTitle { font-size:17px; font-weight:600; color:#20384f; }
+    const auto spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+    setStyleSheet(QStringLiteral(R"(
+        QDialog#messageDialog { color:%1; background:%2; }
+        QWidget#messageHeader, QWidget#messageBody { background:%2; }
+        QDialog#messageDialog QLabel { background:transparent; color:%1; border:0; }
+        QLabel#messageTitle { font-size:17px; font-weight:600; color:%1; }
         QLabel#messageDescription, QLabel#messageInformative { font-size:13px; }
-        QLabel#messageInformative { color:#536b81; }
-        QScrollArea#messageScroll { background:#ffffff; border:0; }
-        QWidget#messageFooter { background:#f2f6fa; border-top:1px solid #d9e4ef; }
-        QDialog#messageDialog QPushButton { background:#ffffff; border:1px solid #c7d6e5; border-radius:6px;
-                      min-height:20px; min-width:60px; padding:5px 12px; color:#23435f; }
-        QDialog#messageDialog QPushButton:hover { background:#e8f1f9; border-color:#abc4dc; }
-        QDialog#messageDialog QPushButton:pressed { background:#dceaf7; }
-        QDialog#messageDialog QPushButton[messagePrimary=true] { background:#245f96; border-color:#245f96; color:#ffffff; }
-        QDialog#messageDialog QPushButton[messagePrimary=true]:hover { background:#1c4e7e; border-color:#1c4e7e; }
-        QDialog#messageDialog QPushButton[messageDiscard=true] { color:#9a4529; }
-        QDialog#messageDialog QPushButton:focus { border:2px solid #6e9dca; padding:4px 11px; }
-        QDialog#messageDialog QPlainTextEdit { background:#f5f8fb; border:1px solid #d9e4ef; border-radius:6px; }
-    )");
+        QLabel#messageInformative { color:%3; }
+        QScrollArea#messageScroll { background:%2; border:0; }
+        QWidget#messageFooter { background:%4; border-top:1px solid %5; }
+        QDialog#messageDialog QPushButton { background:%2; border:1px solid %6; border-radius:6px;
+                      min-height:20px; min-width:60px; padding:5px 12px; color:%1; }
+        QDialog#messageDialog QPushButton:hover { background:%7; border-color:%8; }
+        QDialog#messageDialog QPushButton:pressed { background:%9; }
+        QDialog#messageDialog QPushButton[messagePrimary=true] { background:%10; border-color:%10; color:white; }
+        QDialog#messageDialog QPushButton[messagePrimary=true]:hover { background:%11; border-color:%11; }
+        QDialog#messageDialog QPushButton[messageDiscard=true] { color:%12; }
+        QDialog#messageDialog QPushButton:focus { border:2px solid %8; padding:4px 11px; }
+        QDialog#messageDialog QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
+    )")
+                      .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
+                           c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,
+                           c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg));
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -155,7 +191,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     connect(reveal_, &QPushButton::clicked, this, [this, detailArea] {
         const bool expanded = detailArea->isHidden();
         detailArea->setVisible(expanded);
-        reveal_->setText(expanded ? "收起详情" : "显示详情");
+        reveal_->setText(quesail::trText(expanded ? QStringLiteral("收起详情") : QStringLiteral("显示详情")));
     });
     actions->addWidget(reveal_);
     actions->addStretch();
@@ -166,7 +202,13 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     for (auto* candidate : buttons_->buttons()) {
         const auto standard = static_cast<QMessageBox::StandardButton>(buttons_->standardButton(candidate));
         const auto label = buttonLabel(standard);
-        if (!label.isEmpty()) candidate->setText(label);
+        if (!label.isEmpty()) {
+            const QString translated = quesail::trText(label);
+            candidate->setProperty("_qI18nKey", label);
+            candidate->setProperty("_qI18nOut", translated);
+            candidate->setProperty("_qI18nTouched", true);
+            candidate->setText(translated);
+        }
         if (standard == QMessageBox::Discard) candidate->setProperty("messageDiscard", true);
     }
     connect(buttons_, &QDialogButtonBox::clicked, this, [this](QAbstractButton* clicked) {
@@ -200,7 +242,13 @@ QPushButton* MessageDialog::addButton(const QString& text, QMessageBox::ButtonRo
 QPushButton* MessageDialog::addButton(QMessageBox::StandardButton standard) {
     auto* push = buttons_->addButton(static_cast<QDialogButtonBox::StandardButton>(standard));
     const auto label = buttonLabel(standard);
-    if (push && !label.isEmpty()) push->setText(label);
+    if (push && !label.isEmpty()) {
+        const QString translated = quesail::trText(label);
+        push->setProperty("_qI18nKey", label);
+        push->setProperty("_qI18nOut", translated);
+        push->setProperty("_qI18nTouched", true);
+        push->setText(translated);
+    }
     return push;
 }
 

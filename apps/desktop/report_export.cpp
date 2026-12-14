@@ -1,4 +1,5 @@
 #include <QUrl>
+#include "quesail/i18n.hpp"
 #include "report_export.hpp"
 #include "pdf_outline.hpp"
 #include "er_canvas.hpp"
@@ -754,7 +755,7 @@ void exportDatabaseDictionary(const DatabaseDictionary& dictionary, const Dictio
                               const QString& path, ReportDocumentFormat format, const Cancellation& cancel) {
     auto layout = settings;
     const auto title = dictionaryTitle(dictionary, layout);
-    const auto scope = QString("%1  ·  %2 个对象").arg(dictionary.scope).arg(dictionary.tables.size());
+    const auto scope = quesail::trText(QString("%1  ·  %2 个对象")).arg(dictionary.scope).arg(dictionary.tables.size());
     const auto accent = dictionaryColors(layout.theme).accent;
     layout.headerText = layout.headerText.isEmpty() ? title : dictionaryText(layout.headerText,dictionary);
     layout.footerText = dictionaryText(layout.footerText,dictionary);
@@ -932,7 +933,7 @@ QString exportReport(const m::Project& project,const QString& destination,int fo
     const auto timestamp = QDateTime::currentDateTime();
     const auto stem = exportStem(context,"ER文档",timestamp);
     const auto imageName = [&](int number) {
-        const auto purpose = QString("ER图-分组%1").arg(number,4,10,QChar('0'));
+        const auto purpose = quesail::trText(QString("ER图-分组%1")).arg(number,4,10,QChar('0'));
         return exportStem(context,purpose,timestamp) + ".png";
     };
     QFile markdown(working.filePath(stem + ".md"));
@@ -956,7 +957,7 @@ QString exportReport(const m::Project& project,const QString& destination,int fo
     };
     const auto describe = [&](const QString& line) { md("- " + safeMarkdown(line) + "\n"); };
     md("# " + safeMarkdown(project.title) + "\n\n");
-    const auto scope = QString("%1  ·  %2 个对象  ·  %3 个分组  ·  %4 条关系").arg(databaseKindName(project.driver))
+    const auto scope = quesail::trText(QString("%1  ·  %2 个对象  ·  %3 个分组  ·  %4 条关系")).arg(databaseKindName(project.driver))
                        .arg(graph.active.size()).arg(scene.groups.size()).arg(graph.edges.size());
     describe(scope);
     if (word) {
@@ -1046,7 +1047,7 @@ QString exportReport(const m::Project& project,const QString& destination,int fo
     for (int copy = 2; true; ++copy) {
         if (output.rename(stage.path(),output.filePath(folder))) break;
         if (!output.exists(folder)) fail("无法发布导出文件夹");
-        folder = exportStem(context,QString("ER文档-%1").arg(copy),timestamp);
+        folder = exportStem(context,quesail::trText(QString("ER文档-%1")).arg(copy),timestamp);
     }
     stage.setAutoRemove(false);
     return output.filePath(folder);

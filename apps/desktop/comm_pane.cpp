@@ -1,4 +1,5 @@
 #include "comm_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QCheckBox>
@@ -283,7 +284,7 @@ void CommPane::toggleTcp() {
         tcpClient_ = new QTcpSocket(this);
         connect(tcpClient_, &QTcpSocket::connected, this, [this, host, port] {
             tcpToggleBtn_->setText("断开");
-            tcpStatus_->setText(QString("已连接 %1:%2").arg(host).arg(port));
+            tcpStatus_->setText(quesail::trText(QString("已连接 %1:%2")).arg(host).arg(port));
         });
         connect(tcpClient_, &QTcpSocket::readyRead, this, [this] {
             if (!tcpClient_) return;
@@ -296,7 +297,7 @@ void CommPane::toggleTcp() {
         connect(tcpClient_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
             if (tcpClient_) tcpStatus_->setText("TCP 错误：" + tcpClient_->errorString());
         });
-        tcpStatus_->setText(QString("正在连接 %1:%2…").arg(host).arg(port));
+        tcpStatus_->setText(quesail::trText(QString("正在连接 %1:%2…")).arg(host).arg(port));
         tcpToggleBtn_->setText("停止");
         tcpClient_->connectToHost(host, port);
     } else {
@@ -309,14 +310,14 @@ void CommPane::toggleTcp() {
             return;
         }
         tcpToggleBtn_->setText("停止监听");
-        tcpStatus_->setText(QString("正在监听 %1:%2").arg(addr.toString()).arg(port));
+        tcpStatus_->setText(quesail::trText(QString("正在监听 %1:%2")).arg(addr.toString()).arg(port));
         connect(tcpServer_, &QTcpServer::newConnection, this, [this] {
             while (tcpServer_ && tcpServer_->hasPendingConnections()) {
                 auto *peer = tcpServer_->nextPendingConnection();
                 const QString label = QString("%1:%2").arg(peer->peerAddress().toString()).arg(peer->peerPort());
                 tcpServerPeers_.append(peer);
                 tcpPeerCombo_->addItem(label, qint64(reinterpret_cast<quintptr>(peer)));
-                tcpLog_->appendPlainText(QString("[%1] 客户端已接入：%2").arg(QTime::currentTime().toString("HH:mm:ss"), label));
+                tcpLog_->appendPlainText(quesail::trText(QString("[%1] 客户端已接入：%2")).arg(QTime::currentTime().toString("HH:mm:ss"), label));
                 connect(peer, &QTcpSocket::readyRead, this, [this, peer, label] {
                     appendTrafficLog(tcpLog_, "RX(" + label + ")", peer->readAll(), tcpHexCheck_->isChecked());
                 });
@@ -431,7 +432,7 @@ void CommPane::toggleTelnet() {
     telnetSocket_ = new QTcpSocket(this);
     connect(telnetSocket_, &QTcpSocket::connected, this, [this, host, port] {
         telnetToggleBtn_->setText("断开");
-        telnetStatus_->setText(QString("已连接 Telnet %1:%2").arg(host).arg(port));
+        telnetStatus_->setText(quesail::trText(QString("已连接 Telnet %1:%2")).arg(host).arg(port));
     });
     connect(telnetSocket_, &QTcpSocket::readyRead, this, [this] {
         if (!telnetSocket_) return;
@@ -454,7 +455,7 @@ void CommPane::toggleTelnet() {
         if (telnetSocket_) telnetStatus_->setText("Telnet 错误：" + telnetSocket_->errorString());
     });
     telnetToggleBtn_->setText("停止");
-    telnetStatus_->setText(QString("正在连接 %1:%2…").arg(host).arg(port));
+    telnetStatus_->setText(quesail::trText(QString("正在连接 %1:%2…")).arg(host).arg(port));
     telnetSocket_->connectToHost(host, port);
 }
 
@@ -552,7 +553,7 @@ void CommPane::refreshSerialList() {
     if (!prev.isEmpty())
         serialPortCombo_->setEditText(prev);
     serialStatus_->setText(ports.isEmpty() ? QStringLiteral("未发现串口设备（可手动输入设备路径）")
-                                           : QString("已发现 %1 个串口设备").arg(ports.size()));
+                                           : quesail::trText(QString("已发现 %1 个串口设备")).arg(ports.size()));
 }
 
 void CommPane::stopSerialWorker() {

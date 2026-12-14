@@ -1,4 +1,5 @@
 #include "lineage_plan_pane.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -1085,7 +1086,7 @@ void LineagePlanPane::runLineageAnalysis() {
     edgeTable_->resizeColumnsToContents();
 
     lineageSummaryLabel_->setText(
-        QStringLiteral("%1 个字段节点 · %2 条血缘边")
+        quesail::trText(QStringLiteral("%1 个字段节点 · %2 条血缘边"))
             .arg(graph.nodes.size())
             .arg(graph.edges.size()));
 
@@ -1123,7 +1124,7 @@ void LineagePlanPane::loadPlanJsonFile(bool isBefore) {
         QString errorText;
         QByteArray content;
         if (!file.open(QIODevice::ReadOnly)) {
-            errorText = QStringLiteral("无法打开文件：%1").arg(file.errorString());
+            errorText = quesail::trText(QStringLiteral("无法打开文件：%1")).arg(file.errorString());
         } else if (file.size() > kMaxLoadedFileBytes) {
             errorText = QStringLiteral("文件超过 4 MiB 上限，未加载。");
         } else {
@@ -1160,13 +1161,13 @@ void LineagePlanPane::runPlanDiff() {
     if (!beforePlan.complete && beforePlan.nodes.isEmpty()) {
         diffModel_->clear();
         updateDiffBadges({});
-        diffSummaryLabel_->setText(QStringLiteral("Before 计划无效：%1").arg(beforePlan.warning));
+        diffSummaryLabel_->setText(quesail::trText(QStringLiteral("Before 计划无效：%1")).arg(beforePlan.warning));
         return;
     }
     if (!afterPlan.complete && afterPlan.nodes.isEmpty()) {
         diffModel_->clear();
         updateDiffBadges({});
-        diffSummaryLabel_->setText(QStringLiteral("After 计划无效：%1").arg(afterPlan.warning));
+        diffSummaryLabel_->setText(quesail::trText(QStringLiteral("After 计划无效：%1")).arg(afterPlan.warning));
         return;
     }
 
@@ -1177,8 +1178,8 @@ void LineagePlanPane::runPlanDiff() {
 }
 
 void LineagePlanPane::updateDiffBadges(const quesail::PlanDiffResult &diff) {
-    improvedBadge_->setText(QStringLiteral("改善 %1").arg(diff.improvedCount));
-    regressedBadge_->setText(QStringLiteral("退化 %1").arg(diff.regressedCount));
-    addedBadge_->setText(QStringLiteral("新增 %1").arg(diff.addedCount));
-    removedBadge_->setText(QStringLiteral("移除 %1").arg(diff.removedCount));
+    improvedBadge_->setText(quesail::trText(QStringLiteral("改善 %1")).arg(diff.improvedCount));
+    regressedBadge_->setText(quesail::trText(QStringLiteral("退化 %1")).arg(diff.regressedCount));
+    addedBadge_->setText(quesail::trText(QStringLiteral("新增 %1")).arg(diff.addedCount));
+    removedBadge_->setText(quesail::trText(QStringLiteral("移除 %1")).arg(diff.removedCount));
 }

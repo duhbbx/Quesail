@@ -1,4 +1,5 @@
 #include "quesail/iotdb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/result_export.hpp"
 #include "table_design_internal.hpp"
@@ -547,7 +548,7 @@ DataCommitResult writeIoTDbRows(Database& db, const ConnectionProfile& profile, 
         out.commitUnknown|=wrote;
         out.error=QString::fromUtf8(error.what());
         if (wrote)
-            out.error+=QString("。已完整提交 %1 行，当前行部分写入时须刷新核对。")
+            out.error+=quesail::trText(QString("。已完整提交 %1 行，当前行部分写入时须刷新核对。"))
                 .arg(out.inserted+out.deleted+out.updated);
     }
     return out;
@@ -1004,7 +1005,7 @@ TaskResult exportIoTDbCachedSql(const QString& path,const ConnectionProfile& pro
         ++written;
     }
     if (task.cancel->load() || !file.commit()) fail("无法完成 IoTDB SQL 导出");
-    return {QString("已导出 %1 行 IoTDB 缓存数据").arg(written),{},{path}};
+    return {quesail::trText(QString("已导出 %1 行 IoTDB 缓存数据")).arg(written),{},{path}};
 }
 
 QString exportIoTDbSql(const ConnectionProfile& profile, const CatalogNode& scope,const QString& path,

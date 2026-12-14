@@ -1,4 +1,5 @@
 #include "quesail/operation_timing.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_conversion.hpp"
 #include "editor_offsets.hpp"
@@ -303,7 +304,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
             for (const auto &d : result.diagnostics) {
               auto pos = buffer.position(d.range.begin);
               auto *item = new QListWidgetItem(
-                  QString("第 %1 行，第 %2 字节列：%3")
+                  quesail::trText(QString("第 %1 行，第 %2 字节列：%3"))
                       .arg(qulonglong(pos.line))
                       .arg(qulonglong(pos.byteColumn))
                       .arg(QString::fromStdString(d.message)),
@@ -332,7 +333,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
           for(const auto& change:result.changes) {
             const auto line=buffer.position(change.origin.begin).line;
             auto* item=new QListWidgetItem(
-              QString("语句 %1 · 第 %2 行\n%3 → %4\n%5")
+              quesail::trText(QString("语句 %1 · 第 %2 行\n%3 → %4\n%5"))
                 .arg(qulonglong(change.statement)).arg(qulonglong(line))
                 .arg(QString::fromStdString(change.before),QString::fromStdString(change.after),
                      changeReason(change.kind)),changes);

@@ -1,4 +1,5 @@
 #include "mq_ssh_tools_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QAbstractItemView>
@@ -475,7 +476,7 @@ void MqSshToolsDialog::decodeProtobufInput() {
     QString wireError;
     const QVector<ProtobufFieldNode> nodes = decodeProtobufWire(rawBytes, 4, &wireError);
     if (!wireError.isEmpty()) {
-        updateBadgeAppearance(pbStatusBadge_, QStringLiteral("解码失败：%1").arg(wireError), QStringLiteral("danger"));
+        updateBadgeAppearance(pbStatusBadge_, quesail::trText(QStringLiteral("解码失败：%1")).arg(wireError), QStringLiteral("danger"));
         return;
     }
 
@@ -485,7 +486,7 @@ void MqSshToolsDialog::decodeProtobufInput() {
     pbFormattedEdit_->setPlainText(lastFormattedTree_);
     updateBadgeAppearance(
         pbStatusBadge_,
-        QStringLiteral("%1 · %2 字节 · %3 个顶层字段")
+        quesail::trText(QStringLiteral("%1 · %2 字节 · %3 个顶层字段"))
             .arg(detectedFormat)
             .arg(rawBytes.size())
             .arg(nodes.size()),

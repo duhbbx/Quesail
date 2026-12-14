@@ -1,4 +1,5 @@
 #include "query_parameter_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
 
@@ -93,7 +94,7 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
         });
         QObject::connect(isNull, &QCheckBox::toggled, value, &QWidget::setDisabled);
         const auto locationText = [](const QueryParameterLocation& location) {
-            return QString("第 %1 条 · %2:%3").arg(location.statement).arg(location.line).arg(location.byteColumn);
+            return quesail::trText(QString("第 %1 条 · %2:%3")).arg(location.statement).arg(location.line).arg(location.byteColumn);
         };
         auto location = locationText(parameter.locations.front());
         if (parameter.locations.size() > 1) location += QString(" +%1").arg(parameter.locations.size() - 1);
@@ -129,8 +130,8 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
             const auto parsed = parseQueryParameterValue(type, text, input.isNull->isChecked());
             if (!parsed) {
                 error->setText(type == Type::Unknown
-                    ? QString("请选择 %1 的类型").arg(parameters[i].name)
-                    : QString("%1 的值不符合「%2」格式").arg(parameters[i].name, queryParameterTypeName(type)));
+                    ? quesail::trText(QString("请选择 %1 的类型")).arg(parameters[i].name)
+                    : quesail::trText(QString("%1 的值不符合「%2」格式")).arg(parameters[i].name, queryParameterTypeName(type)));
                 auto* field = type == Type::Unknown ? static_cast<QWidget*>(input.type) : input.value;
                 scroll->ensureWidgetVisible(field);
                 field->setFocus();

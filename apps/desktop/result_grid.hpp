@@ -1,5 +1,6 @@
 #pragma once
 #include "result_model.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/database_types.hpp"
 #include <QHash>
 #include <QSet>

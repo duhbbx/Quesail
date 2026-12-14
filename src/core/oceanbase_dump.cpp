@@ -1,4 +1,5 @@
 #include "quesail/oceanbase_dump.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/mysql_event_design.hpp"
@@ -256,7 +257,7 @@ std::optional<ConnectionProfile> parseObClientCommand(const QString& commandLine
             const int port = pStr.trimmed().toInt(&ok);
             if (!ok || port < 1 || port > 65535) {
                 if (error)
-                    *error = QStringLiteral("obclient 端口号无效：%1").arg(pStr);
+                    *error = quesail::trText(QStringLiteral("obclient 端口号无效：%1")).arg(pStr);
                 return std::nullopt;
             }
             profile.port = port;

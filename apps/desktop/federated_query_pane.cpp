@@ -1,4 +1,5 @@
 #include "federated_query_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "chart_view_widget.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -80,7 +81,7 @@ sc::TableDefinition inspectSqliteTable(quesail::Database &database, const QStrin
         identity.rows.front().value(1).toString() != QLatin1String("table") ||
         tableName.startsWith(QLatin1String("sqlite_"), Qt::CaseInsensitive)) {
         throw std::runtime_error(
-            QStringLiteral("SQLite 联邦源表 %1.%2.%3 必须是 main 中的普通表")
+            quesail::trText(QStringLiteral("SQLite 联邦源表 %1.%2.%3 必须是 main 中的普通表"))
                 .arg(sourceAlias, schema, tableName)
                 .toStdString());
     }
@@ -92,7 +93,7 @@ sc::TableDefinition inspectSqliteTable(quesail::Database &database, const QStrin
         throw std::runtime_error(columns.error.toStdString());
     if (columns.rows.isEmpty() || columns.rows.size() > 512 || columns.truncated || columns.cellTruncated) {
         throw std::runtime_error(
-            QStringLiteral("SQLite 表 %1.%2 元数据不完整或超出列数限制")
+            quesail::trText(QStringLiteral("SQLite 表 %1.%2 元数据不完整或超出列数限制"))
                 .arg(schema, tableName)
                 .toStdString());
     }
@@ -435,7 +436,7 @@ void FederatedQueryPane::populateConnectionCombo(quesail::ui::Select *combo, con
     for (const auto &profile : *profiles_) {
         const QString label = isSupportedFederatedDriver(profile.driver)
                                   ? profile.name
-                                  : QStringLiteral("%1（不支持联邦）").arg(profile.name);
+                                  : quesail::trText(QStringLiteral("%1（不支持联邦）")).arg(profile.name);
         combo->addItem(quesail::ui::connectionListIcon(profile.driver), label, profile.id);
         if (!selectedProfileId.isEmpty() && profile.id == selectedProfileId)
             selectedIdx = combo->count() - 1;
@@ -604,26 +605,26 @@ void FederatedQueryPane::runFederatedQuery() {
         if (!aliasPattern.match(alias).hasMatch()) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("源表配置有误"),
-                QStringLiteral("第 %1 行逻辑源名无效：需以小写字母或下划线开头，仅含小写字母、数字和下划线。").arg(row + 1));
+                quesail::trText(QStringLiteral("第 %1 行逻辑源名无效：需以小写字母或下划线开头，仅含小写字母、数字和下划线。")).arg(row + 1));
             return;
         }
         if (profileId.isEmpty() || schema.isEmpty() || table.isEmpty()) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("源表配置不完整"),
-                QStringLiteral("第 %1 行请完整填写逻辑源名、连接、Schema 与表名。").arg(row + 1));
+                quesail::trText(QStringLiteral("第 %1 行请完整填写逻辑源名、连接、Schema 与表名。")).arg(row + 1));
             return;
         }
         const auto [aliasIt, insertedAlias] = aliasToProfileId.emplace(alias, profileId);
         if (!insertedAlias && aliasIt->second != profileId) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("逻辑源名冲突"),
-                QStringLiteral("逻辑源名 \"%1\" 绑定了不同的连接，请为不同连接使用不同的逻辑源名。").arg(alias));
+                quesail::trText(QStringLiteral("逻辑源名 \"%1\" 绑定了不同的连接，请为不同连接使用不同的逻辑源名。")).arg(alias));
             return;
         }
         if (!uniqueTables.emplace(alias, schema, table).second) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("重复绑定"),
-                QStringLiteral("源表 %1.%2.%3 重复绑定。").arg(alias, schema, table));
+                quesail::trText(QStringLiteral("源表 %1.%2.%3 重复绑定。")).arg(alias, schema, table));
             return;
         }
         drafts.push_back({alias, profileId, schema, table});
@@ -654,7 +655,7 @@ void FederatedQueryPane::runFederatedQuery() {
         if (!isSupportedFederatedDriver(profileOpt->driver)) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("不支持的数据源类型"),
-                QStringLiteral("连接 \"%1\" 的驱动类型暂不支持联邦查询（目前支持 SQLite、PostgreSQL、MySQL、MariaDB）。")
+                quesail::trText(QStringLiteral("连接 \"%1\" 的驱动类型暂不支持联邦查询（目前支持 SQLite、PostgreSQL、MySQL、MariaDB）。"))
                     .arg(profileOpt->name));
             return;
         }
@@ -674,7 +675,7 @@ void FederatedQueryPane::runFederatedQuery() {
         if (prof.driver == quesail::DatabaseKind::SQLite && d.schema != QLatin1String("main")) {
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("SQLite Schema 无效"),
-                QStringLiteral("SQLite 源表 %1.%2.%3 必须使用 main 作为 Schema。")
+                quesail::trText(QStringLiteral("SQLite 源表 %1.%2.%3 必须使用 main 作为 Schema。"))
                     .arg(d.sourceAlias, d.schema, d.table));
             return;
         }
@@ -800,7 +801,7 @@ void FederatedQueryPane::runFederatedQuery() {
             return;
         }
         if (!outcome->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("查询失败：%1").arg(outcome->error.section(QLatin1Char('\n'), 0, 0)));
+            statusLabel_->setText(quesail::trText(QStringLiteral("查询失败：%1")).arg(outcome->error.section(QLatin1Char('\n'), 0, 0)));
             quesail::ui::MessageDialog::warning(this, QStringLiteral("联邦查询失败"), outcome->error);
             return;
         }
@@ -814,7 +815,7 @@ void FederatedQueryPane::runFederatedQuery() {
         }
 
         statusLabel_->setText(
-            QStringLiteral("执行完成：%1 行，%2 列，耗时 %3 ms")
+            quesail::trText(QStringLiteral("执行完成：%1 行，%2 列，耗时 %3 ms"))
                 .arg(outcome->result.rows.size())
                 .arg(outcome->result.columns.size())
                 .arg(outcome->result.elapsedMs));

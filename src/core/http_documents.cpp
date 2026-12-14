@@ -1,4 +1,5 @@
 #include "quesail/http_documents.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 
 #include <QJsonArray>
@@ -210,7 +211,7 @@ QueryResult decodeHttpDocumentResult(K kind,const QJsonObject& command,int statu
             fail("文档版本冲突，请重新读取后再试。");
         if (status==404) fail("文档或所在集合不存在。");
         fail(status==0 && !read ? QString("未收到写入确认，请重新读取文档核对。")
-                               : QString("文档请求失败，服务返回 HTTP %1。").arg(status));
+                               : quesail::trText(QString("文档请求失败，服务返回 HTTP %1。")).arg(status));
     }
     auto document=payload;
     QString revision;

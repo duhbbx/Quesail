@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "object_design_pane.hpp"
 #include "quesail/cql_indexes.hpp"
 #include <QMap>
@@ -28,7 +29,7 @@ public:
     void requestExecute() override;
     QString closeConfirmTitle() const override { return "关闭索引设计"; }
     QString closeConfirmMessage(const QString &title) const override {
-        return QString("放弃“%1”尚未保存的索引草稿并关闭？").arg(title);
+        return quesail::trText(QString("放弃“%1”尚未保存的索引草稿并关闭？")).arg(title);
     }
     QJsonObject sessionState() const override;
     void restoreState(const QJsonObject &);

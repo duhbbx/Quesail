@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include <QListWidget>
 #include "query_session_controller.hpp"
 #include "query_snippet_controller.hpp"
@@ -48,7 +49,7 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         }
         if (editor->hasDraftChanges()) {
             tabs_->setCurrentWidget(pane);
-            return discardChanges(this, "关闭事件设计", QString("放弃“%1”尚未保存的事件修改？").arg(title));
+            return discardChanges(this, "关闭事件设计", quesail::trText(QString("放弃“%1”尚未保存的事件修改？")).arg(title));
         }
     }
     if (auto *designer = dynamic_cast<ObjectDesignPane *>(pane)) {
@@ -71,39 +72,53 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         query->finishResultCellEditing();
         if (query->hasResultEdits()) {
             tabs_->setCurrentWidget(pane);
-            if (!discardChanges(this, "关闭查询结果", QString("“%1”中有尚未提交的数据修改。放弃修改并关闭？").arg(title)))
+            if (!discardChanges(this, "关闭查询结果", quesail::trText(QString("“%1”中有尚未提交的数据修改。放弃修改并关闭？")).arg(title)))
                 return false;
         }
         if(query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
-            quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+            quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",quesail::trText(QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
             box.setObjectName("workspaceSaveSql");
-            box.button(QMessageBox::Discard)->setText("不保存并关闭");box.setDefaultButton(QMessageBox::Cancel);
+            if (auto *discard = box.button(QMessageBox::Discard)) {
+                const QString discardText = quesail::trText(QStringLiteral("不保存并关闭"));
+                discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
+                discard->setProperty("_qI18nOut", discardText);
+                discard->setProperty("_qI18nTouched", true);
+                discard->setText(discardText);
+            }
+            box.setDefaultButton(QMessageBox::Cancel);
             const auto choice=box.exec();
             if(choice!=QMessageBox::Save && choice!=QMessageBox::Discard)return false;
             if(choice==QMessageBox::Save && !query->saveSqlFile())return false;
         }
         if(!transactionConfirmed && transactionOpen(query)) {
             tabs_->setCurrentWidget(pane);
-            quesail::ui::MessageDialog box(QMessageBox::Warning,"未提交事务",QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？").arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
+            quesail::ui::MessageDialog box(QMessageBox::Warning,"未提交事务",quesail::trText(QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？")).arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
             box.setObjectName("workspaceCloseTransaction");
-            box.button(QMessageBox::Yes)->setText("回滚并关闭");box.setDefaultButton(QMessageBox::Cancel);
+            if (auto *yes = box.button(QMessageBox::Yes)) {
+                const QString yesText = quesail::trText(QStringLiteral("回滚并关闭"));
+                yes->setProperty("_qI18nKey", QStringLiteral("回滚并关闭"));
+                yes->setProperty("_qI18nOut", yesText);
+                yes->setProperty("_qI18nTouched", true);
+                yes->setText(yesText);
+            }
+            box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return false;
         }
     } else if (auto *snippet = qobject_cast<QuerySnippetPane *>(pane); snippet && snippet->dirty()) {
         tabs_->setCurrentWidget(pane);
-        return discardChanges(this, "关闭查询片段", QString("放弃“%1”尚未保存的片段修改并关闭？").arg(title));
+        return discardChanges(this, "关闭查询片段", quesail::trText(QString("放弃“%1”尚未保存的片段修改并关闭？")).arg(title));
     } else if(auto* data=dynamic_cast<DataPane*>(pane)) {
         data->finishCellEditing();
         if(data->dirty()) {
             tabs_->setCurrentWidget(pane);
-            if(!discardChanges(this,"关闭数据页",QString("“%1”仍有尚未提交的数据修改。关闭将放弃这些本地修改，不会自动提交到数据库。").arg(title)))return false;
+            if(!discardChanges(this,"关闭数据页",quesail::trText(QString("“%1”仍有尚未提交的数据修改。关闭将放弃这些本地修改，不会自动提交到数据库。")).arg(title)))return false;
         }
     } else if(auto* table=dynamic_cast<TablePane*>(pane)) {
         table->commitEditor();
         if(table->dirty()) {
             tabs_->setCurrentWidget(pane);
-            if(!discardChanges(this,"关闭表设计",QString("放弃“%1”尚未保存的表结构修改并关闭？").arg(title)))return false;
+            if(!discardChanges(this,"关闭表设计",quesail::trText(QString("放弃“%1”尚未保存的表结构修改并关闭？")).arg(title)))return false;
         }
     } else if(auto* diagram=dynamic_cast<ErPane*>(pane)) {
         tabs_->setCurrentWidget(pane);
@@ -116,10 +131,10 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         const auto parts = split->spec->dirty() && split->body->dirty() ? "包头和包体" :
             split->spec->dirty() ? "包头" : "包体";
         return discardChanges(this, "关闭并排编辑",
-            QString("放弃“%1”尚未保存的%2修改并关闭？").arg(split->spec->node.object, parts));
+            quesail::trText(QString("放弃“%1”尚未保存的%2修改并关闭？")).arg(split->spec->node.object, parts));
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->dirty()) {
         tabs_->setCurrentWidget(pane);
-        if(!discardChanges(this,"关闭定义编辑",QString("放弃“%1”尚未保存的对象定义并关闭？").arg(title)))return false;
+        if(!discardChanges(this,"关闭定义编辑",quesail::trText(QString("放弃“%1”尚未保存的对象定义并关闭？")).arg(title)))return false;
     }
     return true;
 }
@@ -239,7 +254,7 @@ bool MainWindow::confirmConnectionTabClosure(const QString& id) {
         delete list;
         return true;
     }
-    const auto summary = QString("此连接还有 %1 个打开的标签。关闭时会确认未保存修改，未提交的查询事务会回滚。%2")
+    const auto summary = quesail::trText(QString("此连接还有 %1 个打开的标签。关闭时会确认未保存修改，未提交的查询事务会回滚。%2"))
         .arg(targets.size()).arg(running ? "正在运行的查询会先停止。" : "");
     quesail::ui::Dialog dialog(this);
     dialog.setObjectName("connectionCloseTabsPrompt");

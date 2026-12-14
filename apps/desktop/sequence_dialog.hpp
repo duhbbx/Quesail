@@ -1,5 +1,6 @@
 #pragma once
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "object_design_pane.hpp"
 #include "quesail/sequence_design.hpp"
 #include <QMap>
@@ -33,7 +34,7 @@ class SequencePane final : public ObjectDesignPane {
     void requestExecute() override;
     QString closeConfirmTitle() const override { return "关闭序列设计"; }
     QString closeConfirmMessage(const QString &title) const override {
-        return QString("放弃“%1”尚未保存的序列修改并关闭？").arg(title);
+        return quesail::trText(QString("放弃“%1”尚未保存的序列修改并关闭？")).arg(title);
     }
     QJsonObject sessionState() const override;
     void restoreState(const QJsonObject &);

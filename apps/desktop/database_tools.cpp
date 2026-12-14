@@ -1,4 +1,6 @@
 #include "quesail/kyuubi_backend.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include "namespace_dialog.hpp"
 #include "quesail/package_design.hpp"
 #include "main_window.hpp"
@@ -139,7 +141,7 @@ private:
             document()->findBlock(cursor.selectionStart()).blockNumber();
         const int lines = document()->blockCount();
         if (lines + breaks - replaced <= qMax(lines, maxLines)) return true;
-        if (inputRejected) inputRejected(QString("单条命令最多 %1 行。").arg(maxLines));
+        if (inputRejected) inputRejected(quesail::trText(QString("单条命令最多 %1 行。")).arg(maxLines));
         return false;
     }
 };
@@ -184,7 +186,7 @@ public:
             lines << std::move(line);
             ++shown;
         }
-        appendColoredLogText(*this, QString("结果 · %1 行").arg(shown), QColor("#285c87"));
+        appendColoredLogText(*this, quesail::trText(QString("结果 · %1 行")).arg(shown), QColor(quesail::activeThemeSpec().colors.accent));
         const bool follow = verticalScrollBar()->value() == verticalScrollBar()->maximum();
         appendPlainLogText(*this, lines.join('\n'));
         if (columns > 1) {
@@ -307,19 +309,24 @@ public:
         if (profile.driver == DatabaseKind::SQLite && schema.isEmpty()) schema = "main";
         initialDatabase_ = metadataDatabase(profile, database);
         setObjectName("databaseConsole");
-        setStyleSheet(R"(
-            QWidget#databaseConsole { background:#f1f6fa; }
-            QFrame#databaseConsoleTranscript, QFrame#databaseConsoleCommand {
-                background:#ffffff; border:1px solid #d5e2ed; border-radius:8px;
-            }
-            QTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
-                background:#ffffff; border:0; padding:2px;
-            }
-            QLabel#databaseConsoleContext { color:#225880; font-weight:600; }
-            QLabel#databaseConsoleHint { color:#5d7285; }
-            QSplitter#databaseConsoleSplit::handle:vertical { background:#dce7f0; border-radius:3px; }
-            QSplitter#databaseConsoleSplit::handle:vertical:hover { background:#a9c4dc; }
-        )");
+        ui::bindThemeRefresh(this, [this] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            setStyleSheet(QStringLiteral(R"(
+                QWidget#databaseConsole { background:%1; color:%2; }
+                QFrame#databaseConsoleTranscript, QFrame#databaseConsoleCommand {
+                    background:%3; border:1px solid %4; border-radius:8px;
+                }
+                QTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
+                    background:%3; color:%2; border:0; padding:2px;
+                }
+                QLabel#databaseConsoleContext { color:%5; font-weight:600; }
+                QLabel#databaseConsoleHint { color:%6; }
+                QSplitter#databaseConsoleSplit::handle:vertical { background:%4; border-radius:3px; }
+                QSplitter#databaseConsoleSplit::handle:vertical:hover { background:%7; }
+            )")
+                              .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border,
+                                   c.accentText, c.textSecondary, c.borderFocus));
+        });
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(12, 8, 12, 10);
         layout->setSpacing(8);
@@ -416,7 +423,7 @@ public:
                 return;
             }
             if (!input_->withinLineLimit()) {
-                status_->setText(QString("单条命令最多 %1 行。").arg(input_->maxLines));
+                status_->setText(quesail::trText(QString("单条命令最多 %1 行。")).arg(input_->maxLines));
                 return;
             }
             input_->setEnabled(false);
@@ -510,7 +517,7 @@ public:
             showError(outcome.result.error);
             return;
         }
-        const auto report = outcome.result.cancelled ? QString("已停止") : QString("完成 · %1 ms · 影响行数 %2")
+        const auto report = outcome.result.cancelled ? QString("已停止") : quesail::trText(QString("完成 · %1 ms · 影响行数 %2"))
                                 .arg(outcome.result.elapsedMs).arg(outcome.result.affectedRows);
         appendColoredLogText(*output_, report, QColor(outcome.result.cancelled ? "#8a571d" : "#247867"));
         output_->trimLog();
@@ -862,29 +869,35 @@ public:
                        ProfileLookup lookup, NamespaceLookup namespaces)
         : lookup_(std::move(lookup)), namespaces_(std::move(namespaces)), cachePath_(std::move(cachePath)) {
         setObjectName("databaseSearchPane");
-        setStyleSheet(R"(
-            QWidget#databaseSearchPane { background:#f1f6fa; }
-            QFrame#connectionSection, QFrame#databaseSearchResultCard {
-                background:#ffffff; border:1px solid #d5e2ed; border-radius:8px;
-            }
-            QLabel#connectionSectionTitle { color:#204764; font-weight:600; }
-            QLabel#databaseSearchStatus, QLabel#databaseSearchNamespaceStatus { color:#46637b; }
-            QLineEdit#databaseSearchTerm, QFrame#connectionSection QComboBox {
-                background:#fcfdff; border:1px solid #becfdf; border-radius:6px;
-                min-height:22px; padding:5px 8px;
-            }
-            QFrame#connectionSection QComboBox { padding-right:24px; }
-            QWidget[searchOptionGroup="true"] { border-top:1px solid #e3ebf2; }
-            QLabel[searchOptionTitle="true"] { color:#204764; font-weight:600; }
-            QScrollArea#databaseSearchCriteria, QWidget#databaseSearchCriteriaContents {
-                background:#f1f6fa; border:0;
-            }
-            QSplitter#databaseSearchSplit::handle:horizontal {
-                background:#d5e2ed; border-left:4px solid #f1f6fa; border-right:4px solid #f1f6fa;
-            }
-            QSplitter#databaseSearchSplit::handle:horizontal:hover { background:#2277ad; }
-            QLineEdit#databaseSearchTerm:focus, QFrame#connectionSection QComboBox:focus { border-color:#2277ad; }
-        )");
+        ui::bindThemeRefresh(this, [this] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            setStyleSheet(
+                QStringLiteral(R"(
+                    QWidget#databaseSearchPane { background:%1; color:%2; }
+                    QFrame#connectionSection, QFrame#databaseSearchResultCard {
+                        background:%3; border:1px solid %4; border-radius:8px;
+                    }
+                    QLabel#connectionSectionTitle { color:%2; font-weight:600; }
+                    QLabel#databaseSearchStatus, QLabel#databaseSearchNamespaceStatus { color:%5; }
+                    QLineEdit#databaseSearchTerm, QFrame#connectionSection QComboBox {
+                        background:%3; color:%2; border:1px solid %6; border-radius:6px;
+                        min-height:22px; padding:5px 8px;
+                    }
+                    QFrame#connectionSection QComboBox { padding-right:24px; }
+                    QWidget[searchOptionGroup="true"] { border-top:1px solid %4; }
+                    QLabel[searchOptionTitle="true"] { color:%2; font-weight:600; }
+                    QScrollArea#databaseSearchCriteria, QWidget#databaseSearchCriteriaContents {
+                        background:%1; border:0;
+                    }
+                    QSplitter#databaseSearchSplit::handle:horizontal {
+                        background:%4; border-left:4px solid %1; border-right:4px solid %1;
+                    }
+                    QSplitter#databaseSearchSplit::handle:horizontal:hover { background:%7; }
+                    QLineEdit#databaseSearchTerm:focus, QFrame#connectionSection QComboBox:focus { border-color:%7; }
+                )")
+                    .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.borderSubtle,
+                         c.textSecondary, c.border, c.borderFocus));
+        });
         profileId = id;
         database = node.database;
         auto *layout = new QHBoxLayout(this);
@@ -1386,7 +1399,8 @@ private:
         if (criteriaHint_->text() != hint) criteriaHint_->setText(hint);
         criteriaHint_->setToolTip(regexError);
         auto palette = criteriaHint_->palette();
-        palette.setColor(QPalette::WindowText, QColor(regexError.isEmpty() ? "#805400" : "#a52222"));
+        const auto &c = quesail::activeThemeSpec().colors;
+        palette.setColor(QPalette::WindowText, QColor(regexError.isEmpty() ? c.warning : c.danger));
         if (criteriaHint_->palette() != palette) criteriaHint_->setPalette(palette);
         term_->setPlaceholderText(regex ? "输入正则表达式" : "输入要查找的内容");
         search_->setEnabled(!active && !profileId.isEmpty() && !term.isEmpty() && regexError.isEmpty() &&
@@ -1455,7 +1469,7 @@ private:
                         if (!pane || pane->cancel_ != cancel) return;
                         pane->appendHits(hits);
                         if (!cancel->load())
-                            pane->status_->setText(QString("正在搜索 · 已匹配 %1 个对象").arg(pane->hits_.size()));
+                            pane->status_->setText(quesail::trText(QString("正在搜索 · 已匹配 %1 个对象")).arg(pane->hits_.size()));
                     }, Qt::QueuedConnection);
                     batch.clear();
                 });
@@ -1468,10 +1482,10 @@ private:
                 return;
             }
             appendHits(result->hits, hits_.size());
-            auto summary = QString("%1 · 已检查 %2 个对象 · 匹配 %3 个 · 跳过 %4 个")
+            auto summary = quesail::trText(QString("%1 · 已检查 %2 个对象 · 匹配 %3 个 · 跳过 %4 个"))
                 .arg(cancel->load() ? "已停止" : "搜索完成").arg(result->scanned)
                 .arg(hits_.size()).arg(result->skipped);
-            summary += QString(" · 缓存 %1 个范围 · 实时读取 %2 个范围")
+            summary += quesail::trText(QString(" · 缓存 %1 个范围 · 实时读取 %2 个范围"))
                 .arg(result->cachedScopes).arg(result->refreshedScopes);
             if (!result->warnings.isEmpty()) summary += "\n" + result->warnings.front();
             status_->setText(summary);

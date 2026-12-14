@@ -1,4 +1,5 @@
 #include "connection_controller.hpp"
+#include "quesail/i18n.hpp"
 #include "connection_dialog.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/profile_store.hpp"
@@ -291,7 +292,7 @@ bool ConnectionController::resolveSshRoute(quesail::ConnectionProfile &target, b
             return p.id == id && p.driver == quesail::DatabaseKind::Ssh;
         });
         if (entry == profiles_.cend()) {
-            showError(QStringLiteral("第 %1 跳连接已移除，请重新选择跳板。").arg(hops.size() + 1));
+            showError(quesail::trText(QStringLiteral("第 %1 跳连接已移除，请重新选择跳板。")).arg(hops.size() + 1));
             return false;
         }
         visitingIds.insert(id);
@@ -302,11 +303,11 @@ bool ConnectionController::resolveSshRoute(quesail::ConnectionProfile &target, b
 
         const QString ep = endpoint(entry->ssh);
         if (seenEndpoints.contains(ep)) {
-            showError(QStringLiteral("第 %1 跳 %2 与链路中的主机重复。").arg(hops.size() + 1).arg(entry->name));
+            showError(quesail::trText(QStringLiteral("第 %1 跳 %2 与链路中的主机重复。")).arg(hops.size() + 1).arg(entry->name));
             return false;
         }
         if (hops.size() >= quesail::maxSshJumpHosts) {
-            showError(QStringLiteral("SSH 跳板链路最多支持 %1 跳。").arg(quesail::maxSshJumpHosts));
+            showError(quesail::trText(QStringLiteral("SSH 跳板链路最多支持 %1 跳。")).arg(quesail::maxSshJumpHosts));
             return false;
         }
         seenEndpoints.insert(ep);

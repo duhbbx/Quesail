@@ -1,4 +1,5 @@
 #include "mysql_routine_debugger.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -218,7 +219,7 @@ class Instrumentation {
         return 1 + static_cast<int>(std::count(source_.cbegin(), end, '\n'));
     }
     [[noreturn]] void reject(std::size_t offset, const QString &reason) const {
-        fail(QString("第 %1 行暂不能生成测试副本：%2")
+        fail(quesail::trText(QString("第 %1 行暂不能生成测试副本：%2"))
                  .arg(line(offset))
                  .arg(reason));
     }
@@ -668,7 +669,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 b.schema == d.snapshot.schema &&
                 std::none_of(d.plan.points.cbegin(), d.plan.points.cend(),
                              [&](const auto &p) { return p.line == b.line; }))
-                fail(QString("第 %1 行没有可暂停的语句。请移动或禁用该断点。")
+                fail(quesail::trText(QString("第 %1 行没有可暂停的语句。请移动或禁用该断点。"))
                          .arg(b.line));
 
         const auto mode = start.definition.sqlMode;

@@ -1,4 +1,5 @@
 #include "quesail/team_sync.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -81,7 +82,7 @@ bool scanJsonValueForSecrets(const QJsonValue &val, QString *violationReason) {
         for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
             if (isForbiddenSecretKey(it.key())) {
                 if (violationReason)
-                    *violationReason = QStringLiteral("检测到不允许同步的敏感字段：%1").arg(it.key());
+                    *violationReason = quesail::trText(QStringLiteral("检测到不允许同步的敏感字段：%1")).arg(it.key());
                 return false;
             }
             if (!scanJsonValueForSecrets(it.value(), violationReason))
@@ -246,9 +247,9 @@ QString summarizeConnection(const TeamConnectionSpec &c) {
     if (!endpoint.isEmpty())
         parts << endpoint;
     if (!c.username.isEmpty())
-        parts << QStringLiteral("用户:%1").arg(c.username);
+        parts << quesail::trText(QStringLiteral("用户:%1")).arg(c.username);
     if (c.environment != ConnectionEnvironment::Unspecified)
-        parts << QStringLiteral("环境:%1").arg(connectionEnvironmentLabel(c.environment));
+        parts << quesail::trText(QStringLiteral("环境:%1")).arg(connectionEnvironmentLabel(c.environment));
     if (c.readOnly)
         parts << QStringLiteral("只读");
     if (!c.sshHost.isEmpty())
@@ -505,7 +506,7 @@ TeamSyncRemoteResult executeRemoteHttp(const QNetworkRequest &request,
     } else if (isGet) {
         reply.reset(manager.get(request));
     } else {
-        result.error = QStringLiteral("不支持的 HTTP 方法：%1").arg(QString::fromLatin1(method));
+        result.error = quesail::trText(QStringLiteral("不支持的 HTTP 方法：%1")).arg(QString::fromLatin1(method));
         return result;
     }
     if (!reply) {
@@ -600,7 +601,7 @@ TeamSyncRemoteResult executeRemoteHttp(const QNetworkRequest &request,
         return result;
     }
     if (timedOut) {
-        result.error = QStringLiteral("远程同步请求超时（%1 ms）").arg(boundedTimeout);
+        result.error = quesail::trText(QStringLiteral("远程同步请求超时（%1 ms）")).arg(boundedTimeout);
         return result;
     }
     if (sizeExceeded) {
@@ -613,9 +614,9 @@ TeamSyncRemoteResult executeRemoteHttp(const QNetworkRequest &request,
         return result;
     }
     if (httpStatus > 0) {
-        result.error = QStringLiteral("远程同步失败（HTTP %1）：%2").arg(httpStatus).arg(netErrString);
+        result.error = quesail::trText(QStringLiteral("远程同步失败（HTTP %1）：%2")).arg(httpStatus).arg(netErrString);
     } else {
-        result.error = QStringLiteral("远程同步网络错误：%1").arg(netErrString);
+        result.error = quesail::trText(QStringLiteral("远程同步网络错误：%1")).arg(netErrString);
     }
     return result;
 }
@@ -699,7 +700,7 @@ bool verifyBundleContainsNoSecrets(const QByteArray &jsonBytes, QString *violati
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
         if (violationReason)
-            *violationReason = QStringLiteral("团队配置 JSON 格式无效：%1").arg(parseError.errorString());
+            *violationReason = quesail::trText(QStringLiteral("团队配置 JSON 格式无效：%1")).arg(parseError.errorString());
         return false;
     }
     if (!doc.isObject()) {
@@ -757,7 +758,7 @@ TeamWorkspaceBundle importTeamBundleJson(const QByteArray &jsonBytes, QString *e
     const int version = root.value(QStringLiteral("formatVersion")).toInt(1);
     if (version != 1) {
         if (error)
-            *error = QStringLiteral("不支持的团队配置版本：%1").arg(version);
+            *error = quesail::trText(QStringLiteral("不支持的团队配置版本：%1")).arg(version);
         return {};
     }
 
@@ -1419,7 +1420,7 @@ QString formatTeamDiffSummaryMarkdown(const QVector<TeamDiffItem> &diffs) {
     QStringList lines;
     lines << QStringLiteral("# 团队工作区同步差异预览");
     lines << QString();
-    lines << QStringLiteral("- **汇总**：一致 %1 项 · 仅本地 %2 项 · 仅远端 %3 项 · 冲突变更 %4 项")
+    lines << quesail::trText(QStringLiteral("- **汇总**：一致 %1 项 · 仅本地 %2 项 · 仅远端 %3 项 · 冲突变更 %4 项"))
                  .arg(identical)
                  .arg(onlyLocal)
                  .arg(onlyRemote)

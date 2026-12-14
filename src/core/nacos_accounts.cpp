@@ -1,4 +1,5 @@
 #include "quesail/nacos_accounts.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -134,7 +135,7 @@ QueryResult decodeNacosAccounts(const NacosRequest& request,int status,const QBy
     const auto code=doc.value("code").toInt(-1);
     if (status<200 || status>=300 || code!=0) {
         out.result.error=status==401 || status==403 || code==10001 ? QString("Nacos 账号权限不足。") :
-            QString("Nacos 账号操作失败（HTTP %1，服务代码 %2）。").arg(status).arg(code);
+            quesail::trText(QString("Nacos 账号操作失败（HTTP %1，服务代码 %2）。")).arg(status).arg(code);
         out.result.executionUnknown=request.writes && status>=500;
         return std::move(out.result);
     }

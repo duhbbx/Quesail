@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "database_job.hpp"
@@ -43,7 +44,7 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
     QStringList context{p.name};
     for (const auto& part:{scope.database,scope.schema,location})
         if (!part.isEmpty() && context.last()!=part) context<<part;
-    auto* layout=ui::databaseActionForm::layout(dialog,title,QString("%1 · %2 个目标").arg(context.join(" / ")).arg(inventory.tables.size()),"database");
+    auto* layout=ui::databaseActionForm::layout(dialog,title,quesail::trText(QString("%1 · %2 个目标")).arg(context.join(" / ")).arg(inventory.tables.size()),"database");
 
     auto* method=new ui::Select(&dialog);
     method->setObjectName("bulkTableMethod");
@@ -66,7 +67,7 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
     confirmation->setObjectName("bulkTableConfirmName");
     confirmation->setProperty("databaseActionInput",true);
     confirmation->setPlaceholderText(location);
-    confirmForm->addRow(QString("输入「%1」确认").arg(location),confirmation);
+    confirmForm->addRow(quesail::trText(QString("输入「%1」确认")).arg(location),confirmation);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);
     buttons->button(QDialogButtonBox::Cancel)->setText("取消");
     auto* execute=buttons->addButton(title,QDialogButtonBox::DestructiveRole);
@@ -143,11 +144,11 @@ void MainWindow::bulkTableDialog(const QString& id,const quesail::CatalogNode& s
             const auto selected=confirmPlan(this,p,scope,*inventory,drop);
             if (!selected || workspaceCloseFlow_ || service_.busy() || hasDraft()) {finish();return;}
             QString rejection;
-            const auto job=tasks_->submit({title,QString("%1 · %2 个目标").arg(p.name).arg(selected->tables.size()),
+            const auto job=tasks_->submit({title,quesail::trText(QString("%1 · %2 个目标")).arg(p.name).arg(selected->tables.size()),
                 "bulk-tables:"+id,{}},[p,scope,plan=*selected](const TaskContext& context) {
                     auto result=executeBulkTablePlan(p,scope,plan,context);
                     TaskResult task;
-                    task.detail=QString("已完成 %1 / %2 个目标").arg(result.completed.size()).arg(plan.tables.size());
+                    task.detail=quesail::trText(QString("已完成 %1 / %2 个目标")).arg(result.completed.size()).arg(plan.tables.size());
                     if (result.rolledBack) task.detail+="，事务已回滚";
                     if (result.uncertain) task.detail+="，请刷新核对服务器结果";
                     task.error=result.error;

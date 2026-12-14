@@ -5,12 +5,14 @@
 #include "popup_surface.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
+#include "quesail/app_logger.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/memory_diagnostics.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/version.hpp"
 #include "startup_timing.hpp"
+#include "ui_i18n_filter.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -20,6 +22,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -38,6 +41,7 @@ int main(int argc, char **argv) {
     // 通过监听全局事件（尤其是鼠标按下、点击、焦点切换），来判断用户是否点击了 popup 外部，从而自动关闭弹出菜单；
     // 或者统一拦截/调整某些事件，来应用一致的 popup 样式与行为（例如 macOS 上的阴影、圆角、定位）。
     app.installEventFilter(&menuPopupStyle);
+    quesail::ui::installUiAutoTranslator(&app);
 #ifdef Q_OS_MACOS
     quesail::ui::installNativeMouseSyncFilter(&app);
 #endif
@@ -114,6 +118,10 @@ int main(int argc, char **argv) {
                           : quesail::defaultWorkspaceDirectory();
 
     QDir().mkpath(data);
+    const QString logsDir = QDir(data).filePath(QStringLiteral("logs"));
+    quesail::configureAppLogger(logsDir);
+    quesail::installCrashHandler(logsDir, quesail::versionString());
+    const auto shutdownLogger = qScopeGuard([] { quesail::shutdownAppLogger(); });
     quesail::setJdbcSharedDirectory(data);
     QLockFile initLock(QDir(data).filePath("workspace-init.lock"));
     initLock.setStaleLockTime(10000);

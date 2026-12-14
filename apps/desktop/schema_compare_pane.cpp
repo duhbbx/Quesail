@@ -1,4 +1,5 @@
 #include "schema_compare_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -59,17 +60,17 @@ QString summarizeObjectDiff(const quesail::SchemaObjectDiff &diff) {
         return QStringLiteral("结构完全一致");
     case quesail::SchemaDiffKind::OnlyInSource: {
         const int cols = diff.sourceTable ? diff.sourceTable->columns.size() : 0;
-        return cols > 0 ? QStringLiteral("源端独有（%1 个字段）").arg(cols) : QStringLiteral("源端独有");
+        return cols > 0 ? quesail::trText(QStringLiteral("源端独有（%1 个字段）")).arg(cols) : QStringLiteral("源端独有");
     }
     case quesail::SchemaDiffKind::OnlyInTarget: {
         const int cols = diff.targetTable ? diff.targetTable->columns.size() : 0;
-        return cols > 0 ? QStringLiteral("目标独有（%1 个字段）").arg(cols) : QStringLiteral("目标独有");
+        return cols > 0 ? quesail::trText(QStringLiteral("目标独有（%1 个字段）")).arg(cols) : QStringLiteral("目标独有");
     }
     case quesail::SchemaDiffKind::Modified: {
         const QString prefix = diff.sourceMatchedName.isEmpty()
                                    ? QString()
-                                   : QStringLiteral("重命名自 %1；").arg(diff.sourceMatchedName);
-        return prefix + QStringLiteral("%1 项差异").arg(diff.properties.size());
+                                   : quesail::trText(QStringLiteral("重命名自 %1；")).arg(diff.sourceMatchedName);
+        return prefix + quesail::trText(QStringLiteral("%1 项差异")).arg(diff.properties.size());
     }
     }
     return {};
@@ -872,7 +873,7 @@ void SchemaComparePane::startCompare() {
         activeThread_.clear();
 
         if (!outcome->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("比对失败：%1").arg(outcome->error));
+            statusLabel_->setText(quesail::trText(QStringLiteral("比对失败：%1")).arg(outcome->error));
             updateActionStates();
             quesail::ui::MessageDialog::warning(this, QStringLiteral("结构比对失败"), outcome->error);
             return;
@@ -896,14 +897,14 @@ void SchemaComparePane::startCompare() {
         else
             propertyModel_->setProperties({});
 
-        QString summary = QStringLiteral("比对完成：共 %1 个对象（新增 %2，删除 %3，有差异 %4，一致 %5）")
+        QString summary = quesail::trText(QStringLiteral("比对完成：共 %1 个对象（新增 %2，删除 %3，有差异 %4，一致 %5）"))
                               .arg(compareResult_.diffs.size())
                               .arg(compareResult_.onlyInSourceCount)
                               .arg(compareResult_.onlyInTargetCount)
                               .arg(compareResult_.modifiedCount)
                               .arg(compareResult_.identicalCount);
         if (!compareResult_.warnings.isEmpty())
-            summary += QStringLiteral(" · 提示：%1").arg(compareResult_.warnings.first());
+            summary += quesail::trText(QStringLiteral(" · 提示：%1")).arg(compareResult_.warnings.first());
         statusLabel_->setText(summary);
         updateActionStates();
     });
@@ -980,14 +981,14 @@ void SchemaComparePane::generateSyncSql() {
     for (int i = 0; i < limit; ++i)
         preview += generatedStatements_[i] + QStringLiteral(";\n\n");
     if (generatedStatements_.size() > kMaxPreviewStatements) {
-        preview += QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句。\n")
+        preview += quesail::trText(QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句。\n"))
                        .arg(kMaxPreviewStatements)
                        .arg(generatedStatements_.size());
     }
     sqlPreview_->setPlainText(preview);
     if (previewCollapsed_)
         togglePreviewCollapsed();
-    statusLabel_->setText(QStringLiteral("已生成 %1 条同步 SQL 语句").arg(generatedStatements_.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已生成 %1 条同步 SQL 语句")).arg(generatedStatements_.size()));
     updateActionStates();
 }
 
@@ -998,7 +999,7 @@ void SchemaComparePane::copySql() {
     for (const QString &stmt : generatedStatements_)
         fullSql += stmt + QStringLiteral(";\n\n");
     QApplication::clipboard()->setText(fullSql);
-    statusLabel_->setText(QStringLiteral("已复制 %1 条同步 SQL 到剪贴板").arg(generatedStatements_.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已复制 %1 条同步 SQL 到剪贴板")).arg(generatedStatements_.size()));
 }
 
 void SchemaComparePane::exportSql() {
@@ -1019,7 +1020,7 @@ void SchemaComparePane::exportSql() {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                            QStringLiteral("无法写入文件：%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("无法写入文件：%1")).arg(file.errorString()));
         return;
     }
 
@@ -1028,17 +1029,17 @@ void SchemaComparePane::exportSql() {
         if (file.write(bytes) != bytes.size()) {
             file.cancelWriting();
             quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                                QStringLiteral("写入文件失败：%1").arg(file.errorString()));
+                                                quesail::trText(QStringLiteral("写入文件失败：%1")).arg(file.errorString()));
             return;
         }
     }
     if (!file.commit()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                            QStringLiteral("保存文件失败：%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("保存文件失败：%1")).arg(file.errorString()));
         return;
     }
 
-    statusLabel_->setText(QStringLiteral("已导出同步 SQL 到：%1").arg(QFileInfo(path).fileName()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已导出同步 SQL 到：%1")).arg(QFileInfo(path).fileName()));
 }
 
 void SchemaComparePane::executeSyncSql() {
@@ -1076,7 +1077,7 @@ void SchemaComparePane::executeSyncSql() {
 
     const QString destName = (destProfile->name.isEmpty() ? destProfile->database : destProfile->name) +
                              (destSchema.isEmpty() ? QString() : QStringLiteral(" · %1").arg(destSchema));
-    QString confirmText = QStringLiteral("即将在目标库「%1」上执行 %2 条 DDL 同步语句。")
+    QString confirmText = quesail::trText(QStringLiteral("即将在目标库「%1」上执行 %2 条 DDL 同步语句。"))
                               .arg(destName)
                               .arg(generatedStatements_.size());
     if (hasDrops)
@@ -1110,13 +1111,13 @@ void SchemaComparePane::executeSyncSql() {
         updateActionStates();
 
         if (out->cancelled) {
-            statusLabel_->setText(QStringLiteral("同步已取消（已执行 %1 条%2）")
+            statusLabel_->setText(quesail::trText(QStringLiteral("同步已取消（已执行 %1 条%2）"))
                                       .arg(out->appliedStatements)
                                       .arg(out->rolledBack ? QStringLiteral("，事务已回滚") : QString()));
             return;
         }
         if (continueOnError && out->failedStatements > 0) {
-            statusLabel_->setText(QStringLiteral("同步完成（成功 %1 条，跳过失败 %2 条）")
+            statusLabel_->setText(quesail::trText(QStringLiteral("同步完成（成功 %1 条，跳过失败 %2 条）"))
                                       .arg(out->appliedStatements)
                                       .arg(out->failedStatements));
             QStringList details;
@@ -1126,7 +1127,7 @@ void SchemaComparePane::executeSyncSql() {
                 details << QStringLiteral("#%1: %2").arg(err.index + 1).arg(err.error);
             }
             if (out->statementErrors.size() > previewLimit) {
-                details << QStringLiteral("另有 %1 条报错未展开").arg(out->statementErrors.size() - previewLimit);
+                details << quesail::trText(QStringLiteral("另有 %1 条报错未展开")).arg(out->statementErrors.size() - previewLimit);
             }
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("执行同步完成（含跳过报错）"),
@@ -1134,20 +1135,20 @@ void SchemaComparePane::executeSyncSql() {
             return;
         }
         if (!out->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("同步失败（已执行 %1 条）").arg(out->appliedStatements));
+            statusLabel_->setText(quesail::trText(QStringLiteral("同步失败（已执行 %1 条）")).arg(out->appliedStatements));
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("执行同步失败"),
-                QStringLiteral("%1\n已执行语句：%2 条；事务状态：%3")
+                quesail::trText(QStringLiteral("%1\n已执行语句：%2 条；事务状态：%3"))
                     .arg(out->error)
                     .arg(out->appliedStatements)
                     .arg(out->rolledBack ? QStringLiteral("已回滚") : QStringLiteral("未回滚")));
             return;
         }
 
-        statusLabel_->setText(QStringLiteral("同步完成：已成功执行 %1 条 DDL 语句").arg(out->appliedStatements));
+        statusLabel_->setText(quesail::trText(QStringLiteral("同步完成：已成功执行 %1 条 DDL 语句")).arg(out->appliedStatements));
         quesail::ui::MessageDialog::information(
             this, QStringLiteral("同步完成"),
-            QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”刷新结构差异。").arg(out->appliedStatements));
+            quesail::trText(QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”刷新结构差异。")).arg(out->appliedStatements));
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);
@@ -1168,16 +1169,16 @@ void SchemaComparePane::togglePreviewCollapsed() {
 
 void SchemaComparePane::updateFilterControls() {
     const int total = compareResult_.diffs.size();
-    filterAllButton_->setText(QStringLiteral("全部 (%1)").arg(total));
-    filterOnlySourceButton_->setText(QStringLiteral("仅源端 (%1)").arg(compareResult_.onlyInSourceCount));
-    filterOnlyTargetButton_->setText(QStringLiteral("仅目标 (%1)").arg(compareResult_.onlyInTargetCount));
-    filterModifiedButton_->setText(QStringLiteral("有差异 (%1)").arg(compareResult_.modifiedCount));
-    filterIdenticalButton_->setText(QStringLiteral("一致 (%1)").arg(compareResult_.identicalCount));
+    filterAllButton_->setText(quesail::trText(QStringLiteral("全部 (%1)")).arg(total));
+    filterOnlySourceButton_->setText(quesail::trText(QStringLiteral("仅源端 (%1)")).arg(compareResult_.onlyInSourceCount));
+    filterOnlyTargetButton_->setText(quesail::trText(QStringLiteral("仅目标 (%1)")).arg(compareResult_.onlyInTargetCount));
+    filterModifiedButton_->setText(quesail::trText(QStringLiteral("有差异 (%1)")).arg(compareResult_.modifiedCount));
+    filterIdenticalButton_->setText(quesail::trText(QStringLiteral("一致 (%1)")).arg(compareResult_.identicalCount));
 
-    onlySourceBadge_->setText(QStringLiteral("新增 %1").arg(compareResult_.onlyInSourceCount));
-    onlyTargetBadge_->setText(QStringLiteral("删除 %1").arg(compareResult_.onlyInTargetCount));
-    modifiedBadge_->setText(QStringLiteral("修改 %1").arg(compareResult_.modifiedCount));
-    identicalBadge_->setText(QStringLiteral("一致 %1").arg(compareResult_.identicalCount));
+    onlySourceBadge_->setText(quesail::trText(QStringLiteral("新增 %1")).arg(compareResult_.onlyInSourceCount));
+    onlyTargetBadge_->setText(quesail::trText(QStringLiteral("删除 %1")).arg(compareResult_.onlyInTargetCount));
+    modifiedBadge_->setText(quesail::trText(QStringLiteral("修改 %1")).arg(compareResult_.modifiedCount));
+    identicalBadge_->setText(quesail::trText(QStringLiteral("一致 %1")).arg(compareResult_.identicalCount));
 }
 
 void SchemaComparePane::updateActionStates() {

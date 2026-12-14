@@ -1,4 +1,5 @@
 #include "quesail/mq_ssh_advanced.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QRegularExpression>
 #include <cstring>
@@ -350,10 +351,10 @@ QString buildMqSafeResetCommand(MqBrokerKind broker,
         else
             resetFlag = QStringLiteral("--to-datetime %1").arg(target);
 
-        return QStringLiteral(
+        return quesail::trText(QStringLiteral(
                    "kafka-consumer-groups.sh --bootstrap-server <broker:9092> "
                    "--group %1 --topic %2 --reset-offsets %3 --dry-run\n"
-                   "# 核对预览输出无误后，将 --dry-run 替换为 --execute 执行")
+                   "# 核对预览输出无误后，将 --dry-run 替换为 --execute 执行"))
             .arg(group, topic, resetFlag);
     }
     case MqBrokerKind::RocketMq:
@@ -362,11 +363,11 @@ QString buildMqSafeResetCommand(MqBrokerKind broker,
             .arg(group, topic, target);
     case MqBrokerKind::RabbitMq: {
         const QString vhost = group.isEmpty() ? QStringLiteral("/") : group;
-        return QStringLiteral(
+        return quesail::trText(QStringLiteral(
                    "# 先检查队列与死信堆积状态:\n"
                    "rabbitmqctl -p %1 list_queues name messages messages_ready messages_unacknowledged\n"
                    "# 按需从队列/DLQ 导出或重投目标消息（%3）:\n"
-                   "rabbitmqadmin -V %1 get queue=%2 count=10 ackmode=ack_requeue_true")
+                   "rabbitmqadmin -V %1 get queue=%2 count=10 ackmode=ack_requeue_true"))
             .arg(vhost, topic, target);
     }
     case MqBrokerKind::Pulsar: {

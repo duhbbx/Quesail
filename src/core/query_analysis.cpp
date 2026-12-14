@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_analysis.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -330,8 +331,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
 }
 QString queryAnalysisText(const QueryOutcome &outcome) {
   const auto &report = outcome.analysis;
-  QString text = QString("本地解析 · %1 / %2 条 · %3 "
-                         "ms\n本地解析仅辅助检查，数据库负责最终校验。\n")
+  QString text = quesail::trText(QString("本地解析 · %1 / %2 条 · %3 "
+                         "ms\n本地解析仅辅助检查，数据库负责最终校验。\n"))
                      .arg(report.statements.size())
                      .arg(report.totalStatements)
                      .arg(report.elapsedMs);
@@ -350,19 +351,19 @@ QString queryAnalysisText(const QueryOutcome &outcome) {
       execution = "执行成功";
     else
       execution = "未执行";
-    text += QString("\n第 %1 条 · %2 · %3 · %4\n")
+    text += quesail::trText(QString("\n第 %1 条 · %2 · %3 · %4\n"))
                 .arg(item.index + 1)
                 .arg(item.kind.isEmpty() ? "SQL" : item.kind, label(item.state),
                      execution);
     if (item.state == SqlAnalysisState::Parsed)
-      text += QString("%1 个语句 / 子查询节点 · %2 "
-                      "个表达式；未进行数据库元数据与完整类型检查。\n")
+      text += quesail::trText(QString("%1 个语句 / 子查询节点 · %2 "
+                      "个表达式；未进行数据库元数据与完整类型检查。\n"))
                   .arg(item.queries)
                   .arg(item.expressions);
     if (!item.objects.isEmpty())
       text += "对象（最多 32 项）：" + item.objects.join("、") + "\n";
     if (!item.detail.isEmpty())
-      text += QString("第 %1 行，字节列 %2：%3\n")
+      text += quesail::trText(QString("第 %1 行，字节列 %2：%3\n"))
                   .arg(item.line)
                   .arg(item.byteColumn)
                   .arg(item.detail);

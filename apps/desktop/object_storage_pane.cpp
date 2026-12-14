@@ -1,4 +1,5 @@
 #include "object_storage_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "quesail/local_store.hpp"
 
@@ -215,7 +216,7 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
     connect(addProfileBtn, &QToolButton::clicked, this, [this] {
         quesail::ObjectStorageProfile fresh;
         fresh.id = QUuid::createUuid().toString(QUuid::Id128);
-        fresh.name = QString("存储配置 %1").arg(profiles_.size() + 1);
+        fresh.name = quesail::trText(QString("存储配置 %1")).arg(profiles_.size() + 1);
         fresh.endpoint = QStringLiteral("127.0.0.1:9000");
         profiles_.append(fresh);
         profileCombo_->addItem(fresh.name, fresh.id);
@@ -461,7 +462,7 @@ void ObjectStoragePane::listBuckets() {
             bucketList_->clear();
             for (const auto &b : buckets)
                 bucketList_->addItem(b.name);
-            statusLabel_->setText(QString("已读取 %1 个存储桶").arg(buckets.size()));
+            statusLabel_->setText(quesail::trText(QString("已读取 %1 个存储桶")).arg(buckets.size()));
             if (!buckets.isEmpty()) {
                 bucketList_->setCurrentRow(0);
                 currentBucket_ = buckets.first().name;
@@ -489,7 +490,7 @@ void ObjectStoragePane::listObjects(const QString &bucket, const QString &prefix
         QNetworkRequest request(reqData.url);
         for (auto it = reqData.headers.cbegin(); it != reqData.headers.cend(); ++it)
             request.setRawHeader(it.key(), it.value());
-        setBusyState(true, QString("正在列举 %1/%2…").arg(bucket, prefix));
+        setBusyState(true, quesail::trText(QString("正在列举 %1/%2…")).arg(bucket, prefix));
         auto *reply = network_->get(request);
         activeReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply, bucket, prefix] {
@@ -514,7 +515,7 @@ void ObjectStoragePane::listObjects(const QString &bucket, const QString &prefix
                 auto *etagItem = new QStandardItem(entry.etag);
                 objectModel_->appendRow({name, kindItem, sizeItem, modItem, etagItem});
             }
-            statusLabel_->setText(QString("当前目录共 %1 项%2")
+            statusLabel_->setText(quesail::trText(QString("当前目录共 %1 项%2"))
                                       .arg(entries_.size())
                                       .arg(list.truncated ? QStringLiteral("（结果已截断）") : QString{}));
         });
@@ -550,7 +551,7 @@ void ObjectStoragePane::previewSelectedObject() {
                 return;
             }
             previewEdit_->setPlainText(QString::fromUtf8(data));
-            statusLabel_->setText(QString("已预览 %1（%2）").arg(entry.key, formatByteSize(data.size())));
+            statusLabel_->setText(quesail::trText(QString("已预览 %1（%2）")).arg(entry.key, formatByteSize(data.size())));
         });
     } catch (const std::exception &e) {
         statusLabel_->setText(QString::fromUtf8(e.what()));
@@ -589,7 +590,7 @@ void ObjectStoragePane::downloadSelectedObject() {
                 statusLabel_->setText("保存本地文件失败");
                 return;
             }
-            statusLabel_->setText(QString("已下载 %1 到 %2").arg(key, savePath));
+            statusLabel_->setText(quesail::trText(QString("已下载 %1 到 %2")).arg(key, savePath));
         });
     } catch (const std::exception &e) {
         statusLabel_->setText(QString::fromUtf8(e.what()));

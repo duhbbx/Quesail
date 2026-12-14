@@ -1,4 +1,5 @@
 #include "quesail/operation_timing.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_optimization.hpp"
 #include "components.hpp"
@@ -340,7 +341,7 @@ class Dialog final : public quesail::ui::Dialog {
       sc::SourceBuffer buffer(source->toPlainText().toUtf8().toStdString());
       for (const auto &d : result.diagnostics) {
         const auto pos = buffer.position(d.range.begin);
-        auto *item = new QListWidgetItem(QString("第 %1 行：%2")
+        auto *item = new QListWidgetItem(quesail::trText(QString("第 %1 行：%2"))
                                              .arg(qulonglong(pos.line))
                                              .arg(name(d.message)),
                                          advice);
@@ -428,8 +429,8 @@ class Dialog final : public quesail::ui::Dialog {
                after = result.best.nodes[result.best.root].total.score(
                    result.weights);
     status->setText(
-        QString(
-            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选 · %5 ms%6")
+        quesail::trText(QString(
+            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选 · %5 ms%6"))
             .arg(before, 0, 'g', 7)
             .arg(after, 0, 'g', 7)
             .arg(qulonglong(result.memo.groups))

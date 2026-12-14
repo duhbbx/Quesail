@@ -1,4 +1,5 @@
 #include "quesail/column_lineage.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
@@ -131,7 +132,7 @@ private:
         if (nodeIndexById_.contains(id))
             return id;
         if (graph_.nodes.size() >= kMaxLineageNodes) {
-            addWarning(QStringLiteral("血缘节点数量达到上限（%1），部分字段未展开。").arg(kMaxLineageNodes));
+            addWarning(quesail::trText(QStringLiteral("血缘节点数量达到上限（%1），部分字段未展开。")).arg(kMaxLineageNodes));
             return {};
         }
         ColumnLineageNode node;
@@ -193,7 +194,7 @@ private:
                 materializeQuery(q->source, LineageNodeKind::TargetTable, targetName, explicitCols, rootCtes, 0,
                                  QStringLiteral("tgt:") + folded(targetName));
             } else {
-                addWarning(QStringLiteral("INSERT INTO %1 未使用 SELECT 来源，无上游表字段血缘。")
+                addWarning(quesail::trText(QStringLiteral("INSERT INTO %1 未使用 SELECT 来源，无上游表字段血缘。"))
                                .arg(targetName));
             }
             return;
@@ -228,7 +229,7 @@ private:
                                          const QString &uniqueScopeTag) {
         QVector<OutputSlot> result;
         if (depth > kMaxLineageDepth) {
-            addWarning(QStringLiteral("查询嵌套深度超过限制（%1）。").arg(kMaxLineageDepth));
+            addWarning(quesail::trText(QStringLiteral("查询嵌套深度超过限制（%1）。")).arg(kMaxLineageDepth));
             return result;
         }
         const auto projs = resolveQueryProjections(qid, outerCtes, depth);
@@ -252,11 +253,11 @@ private:
                 } else {
                     const QString unk = ensureNode(LineageNodeKind::Unknown, QStringLiteral("unknown"), colName);
                     addEdge(unk, nodeId, QStringLiteral("unmapped"));
-                    addWarning(QStringLiteral("目标列 '%1.%2' 缺少对应的查询投影列。").arg(outScope, colName));
+                    addWarning(quesail::trText(QStringLiteral("目标列 '%1.%2' 缺少对应的查询投影列。")).arg(outScope, colName));
                 }
             }
             if (projs.size() > count && !singleWildcard) {
-                addWarning(QStringLiteral("查询输出列数（%1）多于目标指定列数（%2）。")
+                addWarning(quesail::trText(QStringLiteral("查询输出列数（%1）多于目标指定列数（%2）。"))
                                .arg(projs.size())
                                .arg(count));
             }
@@ -418,7 +419,7 @@ private:
                     const QString unk = ensureNode(LineageNodeKind::Unknown, QStringLiteral("unknown"),
                                                    resolved.columnName);
                     resolved.deps.append({unk, QStringLiteral("unresolvable")});
-                    addWarning(QStringLiteral("表达式 '%1' 无法解析具体源列，已标记为 Unknown。")
+                    addWarning(quesail::trText(QStringLiteral("表达式 '%1' 无法解析具体源列，已标记为 Unknown。"))
                                    .arg(resolved.columnName));
                 }
             } else {
@@ -508,7 +509,7 @@ private:
         rp.isWildcard = true;
         rp.deps.append({unkId, QStringLiteral("*")});
         out.append(std::move(rp));
-        addWarning(QStringLiteral("检测到通配符投影 '%1'，缺少完整表结构元数据，已标记为 Unknown。")
+        addWarning(quesail::trText(QStringLiteral("检测到通配符投影 '%1'，缺少完整表结构元数据，已标记为 Unknown。"))
                        .arg(starText));
     }
 
@@ -734,7 +735,7 @@ private:
                             return slot.nodeId;
                     }
                     const QString scopeName = !t.fullName.isEmpty() ? t.fullName : t.alias;
-                    addWarning(QStringLiteral("未在子查询或 CTE '%1' 中找到列 '%2'。")
+                    addWarning(quesail::trText(QStringLiteral("未在子查询或 CTE '%1' 中找到列 '%2'。"))
                                    .arg(scopeName, colName));
                     return ensureNode(LineageNodeKind::Unknown, scopeName, colName);
                 }
@@ -742,7 +743,7 @@ private:
                 return ensureNode(LineageNodeKind::SourceTable, tableName, colName);
             }
 
-            addWarning(QStringLiteral("无法在 FROM/JOIN 中定位表限定符 '%1'（列 '%2'）。")
+            addWarning(quesail::trText(QStringLiteral("无法在 FROM/JOIN 中定位表限定符 '%1'（列 '%2'）。"))
                            .arg(fullQualifier, colName));
             return ensureNode(LineageNodeKind::SourceTable, fullQualifier, colName);
         }
@@ -779,7 +780,7 @@ private:
         if (matches.size() == 1)
             return matches.front();
 
-        addWarning(QStringLiteral("未限定的列 '%1' 在多表查询中无法确定来源表（缺少表结构元数据），已标记为 Unknown。")
+        addWarning(quesail::trText(QStringLiteral("未限定的列 '%1' 在多表查询中无法确定来源表（缺少表结构元数据），已标记为 Unknown。"))
                        .arg(colName));
         return ensureNode(LineageNodeKind::Unknown, QStringLiteral("ambiguous"), colName);
     }
@@ -836,7 +837,7 @@ ColumnLineageGraph analyzeLexicalFallback(const QString &sql, DatabaseKind diale
     ColumnLineageGraph graph;
     graph.warnings.append(compilerHint.isEmpty()
         ? QStringLiteral("SQL 语法未能通过完整编译器解析，已使用词法级降级分析。")
-        : QStringLiteral("SQL 编译器提示：%1；已使用词法级降级分析。").arg(compilerHint));
+        : quesail::trText(QStringLiteral("SQL 编译器提示：%1；已使用词法级降级分析。")).arg(compilerHint));
 
     const std::string utf8 = sql.toStdString();
     const auto lexed = sql::lex(utf8, scriptDialect(dialect));
@@ -1335,7 +1336,7 @@ EstimatedPlan parseEstimatedPlanJson(const QByteArray &json) {
     QJsonParseError err;
     const auto doc = QJsonDocument::fromJson(json, &err);
     if (err.error != QJsonParseError::NoError) {
-        plan.warning = QStringLiteral("JSON 解析失败：%1").arg(err.errorString());
+        plan.warning = quesail::trText(QStringLiteral("JSON 解析失败：%1")).arg(err.errorString());
         return plan;
     }
 
@@ -1397,7 +1398,7 @@ EstimatedPlan parseEstimatedPlanJson(const QByteArray &json) {
 
         const auto nodesArr = root.value(QStringLiteral("nodes")).toArray();
         if (nodesArr.size() > kMaxPlanNodes) {
-            plan.warning = QStringLiteral("计划节点数量超过上限（%1）。").arg(kMaxPlanNodes);
+            plan.warning = quesail::trText(QStringLiteral("计划节点数量超过上限（%1）。")).arg(kMaxPlanNodes);
             return plan;
         }
         plan.nodes.reserve(nodesArr.size());
@@ -1629,7 +1630,7 @@ PlanDiffResult compareEstimatedPlans(const EstimatedPlan &before, const Estimate
         result.diffs.append(std::move(diff));
     }
 
-    QString summary = QStringLiteral("改善 %1 项 · 退化 %2 项 · 新增 %3 项 · 移除 %4 项")
+    QString summary = quesail::trText(QStringLiteral("改善 %1 项 · 退化 %2 项 · 新增 %3 项 · 移除 %4 项"))
                           .arg(result.improvedCount)
                           .arg(result.regressedCount)
                           .arg(result.addedCount)
@@ -1638,7 +1639,7 @@ PlanDiffResult compareEstimatedPlans(const EstimatedPlan &before, const Estimate
         double pct = 0.0;
         if (*result.beforeTotalCost > 0.0)
             pct = ((*result.afterTotalCost - *result.beforeTotalCost) / *result.beforeTotalCost) * 100.0;
-        summary += QStringLiteral(" · 总成本 %1 -> %2 (%3%4%)")
+        summary += quesail::trText(QStringLiteral(" · 总成本 %1 -> %2 (%3%4%)"))
                        .arg(formatNum(result.beforeTotalCost), formatNum(result.afterTotalCost),
                             pct >= 0.0 ? QStringLiteral("+") : QString(),
                             QString::number(pct, 'f', 1));

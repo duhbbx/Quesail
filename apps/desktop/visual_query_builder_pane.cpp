@@ -1,4 +1,5 @@
 #include "visual_query_builder_pane.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "editor.hpp"
@@ -372,7 +373,7 @@ public:
             painter->setPen(QColor(pal.textMuted));
             painter->drawText(QRectF(10.0, y, rect.width() - 20.0, kCardRowHeight),
                               Qt::AlignLeft | Qt::AlignVCenter,
-                              QStringLiteral("其余 %1 个字段已折叠").arg(node_.columns.size() - kMaxCardRows));
+                              quesail::trText(QStringLiteral("其余 %1 个字段已折叠")).arg(node_.columns.size() - kMaxCardRows));
         }
     }
 
@@ -1431,14 +1432,14 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
             self->availableTables_ = std::move(tables);
             self->populateTablePalette();
             self->statusLabel_->setText(
-                QStringLiteral("已加载 %1 张表").arg(self->availableTables_.size()));
+                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()));
         }, Qt::QueuedConnection);
     });
 }
 
 void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionProfile &profile,
                                                       const QString &schema) {
-    statusLabel_->setText(QStringLiteral("正在加载 %1 中的表").arg(schema));
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在加载 %1 中的表")).arg(schema));
     QPointer<VisualQueryBuilderPane> self(this);
 
     launchBackgroundTask([self, profile, schema](const quesail::Cancellation &cancel) {
@@ -1495,7 +1496,7 @@ void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionP
             self->availableTables_ = std::move(tables);
             self->populateTablePalette();
             self->statusLabel_->setText(
-                QStringLiteral("已加载 %1 张表").arg(self->availableTables_.size()));
+                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()));
         }, Qt::QueuedConnection);
     });
 }
@@ -1542,7 +1543,7 @@ void VisualQueryBuilderPane::requestAddPaletteTable(const QString &tableName, co
         targetNode.database = currentProfile_.database;
     }
 
-    statusLabel_->setText(QStringLiteral("正在读取表 %1 结构").arg(tableName));
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在读取表 %1 结构")).arg(tableName));
     QPointer<VisualQueryBuilderPane> self(this);
     const auto profile = currentProfile_;
 
@@ -1577,7 +1578,7 @@ void VisualQueryBuilderPane::requestAddPaletteTable(const QString &tableName, co
 
             self->cachedDefinitions_.insert(key, def);
             self->addTableDefinition(def, hasExplicitPos ? scenePos : QPointF());
-            self->statusLabel_->setText(QStringLiteral("已添加表 %1").arg(def.node.object));
+            self->statusLabel_->setText(quesail::trText(QStringLiteral("已添加表 %1")).arg(def.node.object));
         }, Qt::QueuedConnection);
     });
 }
@@ -1759,7 +1760,7 @@ void VisualQueryBuilderPane::inferJoins() {
     joinsModel_->refresh();
     rebuildSqlPreview();
     statusLabel_->setText(
-        added > 0 ? QStringLiteral("已自动推导 %1 条外键关联").arg(added)
+        added > 0 ? quesail::trText(QStringLiteral("已自动推导 %1 条外键关联")).arg(added)
                   : QStringLiteral("未发现新的外键关联"));
 }
 

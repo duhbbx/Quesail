@@ -1,4 +1,5 @@
 #include "ignite2_objects.hpp"
+#include "quesail/i18n.hpp"
 #include "jdbc_catalog.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database_tools.hpp"
@@ -475,7 +476,7 @@ TableTaskResult exportIgnite2Table(Database& db,const TableTask& task,const Task
     if (cancel->load()) fail("导出已停止。");
     if (!file.commit()) fail(file.errorString());
     result.applied=true;
-    result.report=task.withData ? QString("已导出 Ignite 2 表结构与 %1 行数据。").arg(result.rows) : "已导出 Ignite 2 表结构。";
+    result.report=task.withData ? quesail::trText(QString("已导出 Ignite 2 表结构与 %1 行数据。")).arg(result.rows) : "已导出 Ignite 2 表结构。";
     return result;
 }
 
@@ -553,7 +554,7 @@ TableTaskResult copyIgnite2Table(Database& db,const TableTask& task,const TaskCo
             result.rows=write.affectedRows;
         }
         result.applied=true;
-        result.report=withData ? QString("已复制表结构及 %1 行数据。").arg(result.rows) : "已复制表结构。";
+        result.report=withData ? quesail::trText(QString("已复制表结构及 %1 行数据。")).arg(result.rows) : "已复制表结构。";
     } catch (const std::exception& error) {
         result.error=QString::fromUtf8(error.what());
         result.cancelled=cancel->load();

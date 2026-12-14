@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -144,7 +145,7 @@ void SqlEditor::replaceAll(){
     if(qint64(changed.size())+text.size()-from>maxDocumentBytes){findStatus_->setText("替换后的 SQL 超过 4 MiB，未修改。");return;}
     changed+=text.mid(from);if(changed.toUtf8().size()>maxDocumentBytes){findStatus_->setText("替换后的 SQL 超过 4 MiB，未修改。");return;}
     const auto oldPosition=textCursor().position();auto cursor=textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(changed);cursor.endEditBlock();cursor.setPosition(qMin(oldPosition,int(changed.size())));setTextCursor(cursor);
-    findStatus_->setText(QString("已替换 %1 处，可一次撤销。").arg(count));
+    findStatus_->setText(quesail::trText(QString("已替换 %1 处，可一次撤销。")).arg(count));
 }
 
 void SqlEditor::hideEvent(QHideEvent* event){dismissCompletion();if(findDialog_)findDialog_->hide();QPlainTextEdit::hideEvent(event);}

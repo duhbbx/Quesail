@@ -1,4 +1,5 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/table_design.hpp"
 #include "export_paths.hpp"
@@ -229,7 +230,7 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     bool accepted = false;
     tableName = QInputDialog::getText(parent, "SQL 目标表",
         schema.isEmpty() ? QString("目标表名称（不含 Schema，按当前数据库方言生成）：")
-                         : QString("目标表名称（Schema 为 %1）：").arg(schema),
+                         : quesail::trText(QString("目标表名称（Schema 为 %1）：")).arg(schema),
         QLineEdit::Normal, tableName, &accepted);
     if (!accepted)
       return {};

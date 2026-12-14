@@ -1,4 +1,5 @@
 #include "quesail/olap_designer.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/sql.hpp"
@@ -31,15 +32,15 @@ bool validateIdentifier(const QString &name,
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty()) {
         if (required)
-            errors << QStringLiteral("%1不能为空。").arg(label);
+            errors << quesail::trText(QStringLiteral("%1不能为空。")).arg(label);
         return !required;
     }
     if (hasControlCharacters(name, false)) {
-        errors << QStringLiteral("%1不能包含空字符或控制字符。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1不能包含空字符或控制字符。")).arg(label);
         return false;
     }
     if (trimmed.toUtf8().size() > 256) {
-        errors << QStringLiteral("%1长度不能超过 256 字节。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1长度不能超过 256 字节。")).arg(label);
         return false;
     }
     return true;
@@ -86,18 +87,18 @@ bool validateSqlExpression(const QString &expr,
     if (trimmed.isEmpty())
         return true;
     if (hasControlCharacters(expr, true)) {
-        errors << QStringLiteral("%1不能包含空字符或非法控制字符。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1不能包含空字符或非法控制字符。")).arg(label);
         return false;
     }
     const QByteArray bytes = trimmed.toUtf8();
     const auto lexed = sql::lex(std::string_view(bytes.constData(), static_cast<size_t>(bytes.size())),
                                 sql::Dialect::MySQL);
     if (!lexed.diagnostics.empty()) {
-        errors << QStringLiteral("%1存在未闭合的引号或注释。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1存在未闭合的引号或注释。")).arg(label);
         return false;
     }
     if (lexed.tokens.empty()) {
-        errors << QStringLiteral("%1不能为空。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1不能为空。")).arg(label);
         return false;
     }
 
@@ -115,12 +116,12 @@ bool validateSqlExpression(const QString &expr,
         const QString text =
             QString::fromUtf8(bytes.mid(static_cast<int>(token.begin), static_cast<int>(token.end - token.begin)));
         if (token.kind == sql::TokenKind::Comment) {
-            errors << QStringLiteral("%1不能包含 SQL 注释。").arg(label);
+            errors << quesail::trText(QStringLiteral("%1不能包含 SQL 注释。")).arg(label);
             return false;
         }
         if (token.kind == sql::TokenKind::Symbol) {
             if (text == QLatin1String(";")) {
-                errors << QStringLiteral("%1不能包含分号或多语句。").arg(label);
+                errors << quesail::trText(QStringLiteral("%1不能包含分号或多语句。")).arg(label);
                 return false;
             }
             if (text == QLatin1String("(")) {
@@ -130,7 +131,7 @@ bool validateSqlExpression(const QString &expr,
             } else if (text == QLatin1String("]")) {
                 --bracketDepth;
                 if (bracketDepth < 0) {
-                    errors << QStringLiteral("%1括号不匹配。").arg(label);
+                    errors << quesail::trText(QStringLiteral("%1括号不匹配。")).arg(label);
                     return false;
                 }
             } else if (text == QLatin1String(")")) {
@@ -140,22 +141,22 @@ bool validateSqlExpression(const QString &expr,
                     // Doris RANGE half-open intervals use VALUES [lower, upper).
                     --bracketDepth;
                 } else {
-                    errors << QStringLiteral("%1括号不匹配。").arg(label);
+                    errors << quesail::trText(QStringLiteral("%1括号不匹配。")).arg(label);
                     return false;
                 }
             } else if (text == QLatin1String(",") && !allowTopLevelComma && parenDepth == 0) {
-                errors << QStringLiteral("%1只允许填写单个表达式。").arg(label);
+                errors << quesail::trText(QStringLiteral("%1只允许填写单个表达式。")).arg(label);
                 return false;
             }
         } else if (token.kind == sql::TokenKind::Word && parenDepth == 0) {
             if (forbiddenTopLevelKeywords.contains(text.toUpper())) {
-                errors << QStringLiteral("%1包含不允许的 SQL 关键字「%2」。").arg(label, text);
+                errors << quesail::trText(QStringLiteral("%1包含不允许的 SQL 关键字「%2」。")).arg(label, text);
                 return false;
             }
         }
     }
     if (parenDepth != 0 || bracketDepth != 0) {
-        errors << QStringLiteral("%1括号未闭合。").arg(label);
+        errors << quesail::trText(QStringLiteral("%1括号未闭合。")).arg(label);
         return false;
     }
     return true;
@@ -166,26 +167,26 @@ bool validateColumnType(const QString &rawType,
                         QStringList &errors) {
     const QString trimmed = rawType.trimmed();
     if (trimmed.isEmpty()) {
-        errors << QStringLiteral("字段「%1」缺少数据类型。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」缺少数据类型。")).arg(columnName);
         return false;
     }
     if (hasControlCharacters(rawType, false)) {
-        errors << QStringLiteral("字段「%1」的数据类型包含非法字符。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」的数据类型包含非法字符。")).arg(columnName);
         return false;
     }
     if (trimmed.toUtf8().size() > 512) {
-        errors << QStringLiteral("字段「%1」的数据类型过长。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」的数据类型过长。")).arg(columnName);
         return false;
     }
     const QByteArray bytes = trimmed.toUtf8();
     const auto lexed = sql::lex(std::string_view(bytes.constData(), static_cast<size_t>(bytes.size())),
                                 sql::Dialect::MySQL);
     if (!lexed.diagnostics.empty()) {
-        errors << QStringLiteral("字段「%1」的数据类型引号或注释未闭合。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」的数据类型引号或注释未闭合。")).arg(columnName);
         return false;
     }
     if (lexed.tokens.empty() || lexed.tokens.front().kind != sql::TokenKind::Word) {
-        errors << QStringLiteral("字段「%1」的数据类型格式无效。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」的数据类型格式无效。")).arg(columnName);
         return false;
     }
 
@@ -206,52 +207,52 @@ bool validateColumnType(const QString &rawType,
         const QString text =
             QString::fromUtf8(bytes.mid(static_cast<int>(token.begin), static_cast<int>(token.end - token.begin)));
         if (token.kind == sql::TokenKind::Comment) {
-            errors << QStringLiteral("字段「%1」的数据类型不能包含 SQL 注释。").arg(columnName);
+            errors << quesail::trText(QStringLiteral("字段「%1」的数据类型不能包含 SQL 注释。")).arg(columnName);
             return false;
         }
         if (token.kind == sql::TokenKind::Symbol) {
             if (text == QLatin1String(";")) {
-                errors << QStringLiteral("字段「%1」的数据类型不能包含分号。").arg(columnName);
+                errors << quesail::trText(QStringLiteral("字段「%1」的数据类型不能包含分号。")).arg(columnName);
                 return false;
             }
             if (text == QLatin1String("(")) {
                 ++parenDepth;
             } else if (text == QLatin1String(")")) {
                 if (--parenDepth < 0) {
-                    errors << QStringLiteral("字段「%1」的数据类型括号不匹配。").arg(columnName);
+                    errors << quesail::trText(QStringLiteral("字段「%1」的数据类型括号不匹配。")).arg(columnName);
                     return false;
                 }
             } else if (text == QLatin1String("<")) {
                 ++angleDepth;
             } else if (text == QLatin1String(">")) {
                 if (--angleDepth < 0) {
-                    errors << QStringLiteral("字段「%1」的数据类型尖括号不匹配。").arg(columnName);
+                    errors << quesail::trText(QStringLiteral("字段「%1」的数据类型尖括号不匹配。")).arg(columnName);
                     return false;
                 }
             } else if (text == QLatin1String(">>")) {
                 angleDepth -= 2;
                 if (angleDepth < 0) {
-                    errors << QStringLiteral("字段「%1」的数据类型尖括号不匹配。").arg(columnName);
+                    errors << quesail::trText(QStringLiteral("字段「%1」的数据类型尖括号不匹配。")).arg(columnName);
                     return false;
                 }
             } else if (parenDepth == 0 && angleDepth == 0) {
-                errors << QStringLiteral("字段「%1」的数据类型包含无效符号「%2」。").arg(columnName, text);
+                errors << quesail::trText(QStringLiteral("字段「%1」的数据类型包含无效符号「%2」。")).arg(columnName, text);
                 return false;
             }
         } else if (token.kind == sql::TokenKind::Word && parenDepth == 0 && angleDepth == 0) {
             const QString upper = text.toUpper();
             if (disallowedTypeTokens.contains(upper)) {
-                errors << QStringLiteral("字段「%1」的类型栏仅填写数据类型，勿包含「%2」。").arg(columnName, text);
+                errors << quesail::trText(QStringLiteral("字段「%1」的类型栏仅填写数据类型，勿包含「%2」。")).arg(columnName, text);
                 return false;
             }
             if (idx > 0 && upper != QLatin1String("UNSIGNED") && upper != QLatin1String("PRECISION")) {
-                errors << QStringLiteral("字段「%1」的类型栏格式无效。").arg(columnName);
+                errors << quesail::trText(QStringLiteral("字段「%1」的类型栏格式无效。")).arg(columnName);
                 return false;
             }
         }
     }
     if (parenDepth != 0 || angleDepth != 0) {
-        errors << QStringLiteral("字段「%1」的数据类型括号未闭合。").arg(columnName);
+        errors << quesail::trText(QStringLiteral("字段「%1」的数据类型括号未闭合。")).arg(columnName);
         return false;
     }
     return true;
@@ -387,35 +388,35 @@ QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec) {
     QSet<QString> columnNames;
     for (int i = 0; i < spec.columns.size(); ++i) {
         const auto &col = spec.columns.at(i);
-        const QString colLabel = QStringLiteral("第 %1 列名称").arg(i + 1);
+        const QString colLabel = quesail::trText(QStringLiteral("第 %1 列名称")).arg(i + 1);
         const bool nameOk = validateIdentifier(col.name, colLabel, true, errors);
         const QString trimmedName = col.name.trimmed();
         if (nameOk) {
             if (columnNames.contains(trimmedName))
-                errors << QStringLiteral("字段名重复：%1。").arg(trimmedName);
+                errors << quesail::trText(QStringLiteral("字段名重复：%1。")).arg(trimmedName);
             else
                 columnNames.insert(trimmedName);
         }
         validateColumnType(col.type, trimmedName.isEmpty() ? colLabel : trimmedName, errors);
         if (!col.defaultExpr.trimmed().isEmpty()) {
             validateSqlExpression(col.defaultExpr,
-                                  QStringLiteral("字段「%1」默认值").arg(trimmedName),
+                                  quesail::trText(QStringLiteral("字段「%1」默认值")).arg(trimmedName),
                                   false,
                                   errors);
         }
         if (!col.codec.trimmed().isEmpty()) {
             const QString inner = normalizeClickHouseCodecInner(col.codec);
             if (inner.isEmpty()) {
-                errors << QStringLiteral("字段「%1」的 CODEC 参数不能为空。").arg(trimmedName);
+                errors << quesail::trText(QStringLiteral("字段「%1」的 CODEC 参数不能为空。")).arg(trimmedName);
             } else {
                 validateSqlExpression(inner,
-                                      QStringLiteral("字段「%1」CODEC").arg(trimmedName),
+                                      quesail::trText(QStringLiteral("字段「%1」CODEC")).arg(trimmedName),
                                       true,
                                       errors);
             }
         }
         if (hasControlCharacters(col.comment, true))
-            errors << QStringLiteral("字段「%1」注释不能包含空字符或非法控制字符。").arg(trimmedName);
+            errors << quesail::trText(QStringLiteral("字段「%1」注释不能包含空字符或非法控制字符。")).arg(trimmedName);
     }
 
     QStringList nonEmptyOrderBy;
@@ -425,16 +426,16 @@ QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec) {
             nonEmptyOrderBy << trimmed;
     }
     if (nonEmptyOrderBy.isEmpty()) {
-        errors << QStringLiteral("ClickHouse %1 引擎必须指定 ORDER BY 排序键。")
+        errors << quesail::trText(QStringLiteral("ClickHouse %1 引擎必须指定 ORDER BY 排序键。"))
                       .arg(clickHouseEngineName(spec.engine));
     } else {
         for (const QString &item : nonEmptyOrderBy) {
             if (item.compare(QLatin1String("tuple()"), Qt::CaseInsensitive) == 0)
                 continue;
             if (isSimpleIdentifierLikeExpr(item) && !columnNames.isEmpty() && !columnNames.contains(item)) {
-                errors << QStringLiteral("ORDER BY 引用了不存在的字段：%1。").arg(item);
+                errors << quesail::trText(QStringLiteral("ORDER BY 引用了不存在的字段：%1。")).arg(item);
             } else {
-                validateSqlExpression(item, QStringLiteral("ORDER BY 表达式「%1」").arg(item), false, errors);
+                validateSqlExpression(item, quesail::trText(QStringLiteral("ORDER BY 表达式「%1」")).arg(item), false, errors);
             }
         }
     }
@@ -452,7 +453,7 @@ QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec) {
         const QString verCol = spec.replacingVersionCol.trimmed();
         if (validateIdentifier(verCol, QStringLiteral("ReplacingMergeTree 版本列"), true, errors) &&
             !columnNames.isEmpty() && !columnNames.contains(verCol)) {
-            errors << QStringLiteral("ReplacingMergeTree 版本列不存在：%1。").arg(verCol);
+            errors << quesail::trText(QStringLiteral("ReplacingMergeTree 版本列不存在：%1。")).arg(verCol);
         }
     }
 
@@ -474,13 +475,13 @@ QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec) {
         const QString key = it.key().trimmed();
         const QString val = it.value().trimmed();
         if (!settingKeyRe.match(key).hasMatch())
-            errors << QStringLiteral("SETTINGS 键名格式无效：%1。").arg(it.key());
+            errors << quesail::trText(QStringLiteral("SETTINGS 键名格式无效：%1。")).arg(it.key());
         if (val.isEmpty())
-            errors << QStringLiteral("SETTINGS 项「%1」的值不能为空。").arg(key);
+            errors << quesail::trText(QStringLiteral("SETTINGS 项「%1」的值不能为空。")).arg(key);
         else if (hasControlCharacters(val, false))
-            errors << QStringLiteral("SETTINGS 项「%1」的值包含非法字符。").arg(key);
+            errors << quesail::trText(QStringLiteral("SETTINGS 项「%1」的值包含非法字符。")).arg(key);
         else
-            validateSqlExpression(val, QStringLiteral("SETTINGS 项「%1」").arg(key), false, errors);
+            validateSqlExpression(val, quesail::trText(QStringLiteral("SETTINGS 项「%1」")).arg(key), false, errors);
     }
 
     return errors;
@@ -503,38 +504,38 @@ QStringList validateDorisTableSpec(const DorisTableSpec &spec) {
     QSet<QString> columnNames;
     for (int i = 0; i < spec.columns.size(); ++i) {
         const auto &col = spec.columns.at(i);
-        const QString colLabel = QStringLiteral("第 %1 列名称").arg(i + 1);
+        const QString colLabel = quesail::trText(QStringLiteral("第 %1 列名称")).arg(i + 1);
         const bool nameOk = validateIdentifier(col.name, colLabel, true, errors);
         const QString trimmedName = col.name.trimmed();
         if (nameOk) {
             if (columnNames.contains(trimmedName))
-                errors << QStringLiteral("字段名重复：%1。").arg(trimmedName);
+                errors << quesail::trText(QStringLiteral("字段名重复：%1。")).arg(trimmedName);
             else
                 columnNames.insert(trimmedName);
         }
         validateColumnType(col.type, trimmedName.isEmpty() ? colLabel : trimmedName, errors);
         if (!col.defaultExpr.trimmed().isEmpty()) {
             validateSqlExpression(col.defaultExpr,
-                                  QStringLiteral("字段「%1」默认值").arg(trimmedName),
+                                  quesail::trText(QStringLiteral("字段「%1」默认值")).arg(trimmedName),
                                   false,
                                   errors);
         }
         if (hasControlCharacters(col.comment, true))
-            errors << QStringLiteral("字段「%1」注释不能包含空字符或非法控制字符。").arg(trimmedName);
+            errors << quesail::trText(QStringLiteral("字段「%1」注释不能包含空字符或非法控制字符。")).arg(trimmedName);
 
         const QString agg = col.aggregateKind.trimmed().toUpper();
         if (!agg.isEmpty()) {
             if (spec.modelKind != DorisModelKind::Aggregate) {
-                errors << QStringLiteral("仅 AGGREGATE KEY 模型支持为字段「%1」设置聚合类型。").arg(trimmedName);
+                errors << quesail::trText(QStringLiteral("仅 AGGREGATE KEY 模型支持为字段「%1」设置聚合类型。")).arg(trimmedName);
             } else if (!allowedDorisAggregates().contains(agg)) {
-                errors << QStringLiteral("字段「%1」的聚合类型无效：%2。").arg(trimmedName, col.aggregateKind);
+                errors << quesail::trText(QStringLiteral("字段「%1」的聚合类型无效：%2。")).arg(trimmedName, col.aggregateKind);
             }
         }
     }
 
     const QStringList keys = resolveDorisKeyColumns(spec);
     if (keys.isEmpty() && spec.modelKind != DorisModelKind::Duplicate) {
-        errors << QStringLiteral("%1 模型必须至少指定一个键列。")
+        errors << quesail::trText(QStringLiteral("%1 模型必须至少指定一个键列。"))
                       .arg(dorisModelKeyword(spec.modelKind, spec.starRocks));
     }
     QSet<QString> keySet;
@@ -542,17 +543,17 @@ QStringList validateDorisTableSpec(const DorisTableSpec &spec) {
         if (!validateIdentifier(keyCol, QStringLiteral("键列"), true, errors))
             continue;
         if (keySet.contains(keyCol))
-            errors << QStringLiteral("键列重复：%1。").arg(keyCol);
+            errors << quesail::trText(QStringLiteral("键列重复：%1。")).arg(keyCol);
         keySet.insert(keyCol);
         if (!columnNames.isEmpty() && !columnNames.contains(keyCol))
-            errors << QStringLiteral("键列引用了不存在的字段：%1。").arg(keyCol);
+            errors << quesail::trText(QStringLiteral("键列引用了不存在的字段：%1。")).arg(keyCol);
     }
 
     if (spec.modelKind == DorisModelKind::Aggregate) {
         for (const auto &col : spec.columns) {
             const QString trimmedName = col.name.trimmed();
             if (keySet.contains(trimmedName) && !col.aggregateKind.trimmed().isEmpty()) {
-                errors << QStringLiteral("Aggregate 模型的键列「%1」不能设置聚合类型。").arg(trimmedName);
+                errors << quesail::trText(QStringLiteral("Aggregate 模型的键列「%1」不能设置聚合类型。")).arg(trimmedName);
             }
         }
     }
@@ -568,10 +569,10 @@ QStringList validateDorisTableSpec(const DorisTableSpec &spec) {
             if (!validateIdentifier(trimmed, QStringLiteral("HASH 分布列"), true, errors))
                 continue;
             if (distSet.contains(trimmed))
-                errors << QStringLiteral("HASH 分布列重复：%1。").arg(trimmed);
+                errors << quesail::trText(QStringLiteral("HASH 分布列重复：%1。")).arg(trimmed);
             distSet.insert(trimmed);
             if (!columnNames.isEmpty() && !columnNames.contains(trimmed))
-                errors << QStringLiteral("HASH 分布列引用了不存在的字段：%1。").arg(trimmed);
+                errors << quesail::trText(QStringLiteral("HASH 分布列引用了不存在的字段：%1。")).arg(trimmed);
         }
     }
 

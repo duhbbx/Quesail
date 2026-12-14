@@ -1,4 +1,5 @@
 #include "quesail/er_svg_export.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QHash>
 #include <QRegularExpression>
@@ -485,7 +486,7 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
         if (totalCols > kMaxShownCols) {
             const qreal rowTop = box.top() + kHeaderH + kMaxShownCols * kRowH;
             writeTextElement(xml, box.left() + 12.0, rowTop + 15.0,
-                             QStringLiteral("… 其余 %1 个字段已省略").arg(totalCols - kMaxShownCols),
+                             quesail::trText(QStringLiteral("… 其余 %1 个字段已省略")).arg(totalCols - kMaxShownCols),
                              pal.textMuted, 11);
         }
     }

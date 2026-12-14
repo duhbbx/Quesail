@@ -6,6 +6,7 @@
 #include "sql_outline.hpp"
 #include "result_model.hpp"
 #include "quesail/script_document.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_analysis.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql.hpp"
@@ -299,7 +300,7 @@ public:
         auto* cap=new QLabel("缓存上限");cap->setObjectName("muted");tools->addWidget(cap);
         // 缓存上限标签和下拉框之间的额外间隙。
         tools->addSpacing(query ? 3 : 0);
-        limit=new quesail::ui::Select;limit->setObjectName("rowLimit");for(int n:{1000,5000,10000})limit->addItem(QString::number(n)+" 行",n);tools->addWidget(limit);
+        limit=new quesail::ui::Select;limit->setObjectName("rowLimit");for(int n:{1000,5000,10000})limit->addItem(QString::number(n)+quesail::trText(QStringLiteral(" 行")),n);tools->addWidget(limit);
         cap->setVisible(query);
         limit->setVisible(query);
         formatDdlButton_ = button("格式化 DDL", "formatDefinitionDdl", Icon::Format);
@@ -325,7 +326,7 @@ public:
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         // 结果标题栏单独设置整行外边距，控件之间沿用 Qt 样式的默认间距。
-        auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
+        auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); resultHeader->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
         auto* title = new QLabel(query ? "查询结果" : definition ? "对象定义 / 结构" : "数据预览");
         title->setObjectName("sectionTitle");
         headerLayout->addWidget(title);
@@ -392,6 +393,7 @@ public:
         resultLayout->addWidget(resultHeader);
         resultSearchBar_ = new QWidget;
         resultSearchBar_->setObjectName("queryResultSearchBar");
+        resultSearchBar_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto* searchRow = new QHBoxLayout(resultSearchBar_);
         searchRow->setContentsMargins(10, 3, 10, 3);
         searchRow->setSpacing(6);
@@ -452,6 +454,7 @@ public:
         mongoPanelLayout->setSpacing(0);
         auto* mongoToolbar = new QWidget(mongoJsonPanel_);
         mongoToolbar->setObjectName("mongoJsonToolbar");
+        mongoToolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto* mongoToolbarLayout = new QHBoxLayout(mongoToolbar);
         quesail::ui::compactToolbarRow(mongoToolbarLayout, 6, 4);
         mongoJsonStatus_ = new QLabel(QStringLiteral("当前页暂无文档"), mongoToolbar);
@@ -477,7 +480,7 @@ public:
         resultBodySplitter_->setStretchFactor(0, 1);
         resultBodySplitter_->setStretchFactor(1, 1);
         resultBodySplitter_->setStretchFactor(2, 0);
-        resultLayout->addWidget(resultBodySplitter_);
+        resultLayout->addWidget(resultBodySplitter_, 1);
         results->setMinimumHeight(180); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
         connectControls();
     }
@@ -485,7 +488,7 @@ public:
         const bool supported = transactionsSupported_;
 
         const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);
-        transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+" 命令会话":"HTTP 独立会话"):transactionState==quesail::TransactionState::Failed?"事务已失败 · 请回滚":active?"事务进行中 · 尚未提交":autoCommit->isChecked()?"无活动事务":"手动提交 · 等待执行");
+        transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")));
     }
     void setEditorFocus(bool value) {
         editorFocus = value && kind == quesail::WorkspaceTabKind::Query;
@@ -505,6 +508,7 @@ private:
     AiEvidence aiEvidence_;
 protected:
     void showEvent(QShowEvent *) override;
+    void changeEvent(QEvent *event) override;
 signals:
     void documentChanged();
     void scriptLoaded();

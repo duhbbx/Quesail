@@ -1,4 +1,5 @@
 #include "quesail/document_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/types.hpp"
 #include <QDateTime>
@@ -550,7 +551,7 @@ MongoEditedCellValue parseMongoEditedCellValue(const QString& rawText,
     if (err.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
         if (expectStructured) {
             res.valid = false;
-            res.error = QStringLiteral("JSON 格式无效：%1").arg(err.errorString());
+            res.error = quesail::trText(QStringLiteral("JSON 格式无效：%1")).arg(err.errorString());
             return res;
         }
         res.valid = true;

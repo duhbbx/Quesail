@@ -1,4 +1,5 @@
 #include "cloud_secret_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QCheckBox>
@@ -477,7 +478,7 @@ void CloudSecretDialog::detectSecretUri() {
     updateFieldStates();
     updateCliPreview();
     probeResultLabel_->setText(
-        QStringLiteral("已识别外部密钥源: %1").arg(secretManagerKindLabel(parsed.kind)));
+        quesail::trText(QStringLiteral("已识别外部密钥源: %1")).arg(secretManagerKindLabel(parsed.kind)));
 }
 
 void CloudSecretDialog::updateFieldStates() {
@@ -658,7 +659,7 @@ void CloudSecretDialog::runCloudAuthProbe() {
                 QStringLiteral("%1 · %2").arg(outcome->summary, QString::fromUtf8(msg)));
         } else {
             guard->probeResultLabel_->setText(
-                QStringLiteral("验证未通过: %1").arg(outcome->error));
+                quesail::trText(QStringLiteral("验证未通过: %1")).arg(outcome->error));
         }
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -708,7 +709,7 @@ void CloudSecretDialog::runSecretProbe() {
                 QStringLiteral("%1 · %2").arg(outcome->source, QString::fromUtf8(msg)));
         } else {
             guard->probeResultLabel_->setText(
-                QStringLiteral("密钥解析失败: %1").arg(outcome->error));
+                quesail::trText(QStringLiteral("密钥解析失败: %1")).arg(outcome->error));
         }
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);

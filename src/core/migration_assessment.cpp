@@ -1,4 +1,5 @@
 #include "quesail/migration_assessment.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/data_transfer.hpp"
@@ -553,7 +554,7 @@ TargetCaseRule describeTargetCaseRule(DatabaseKind kind, Database *dstDb, const 
     }
     if (isOracleOrDameng(kind)) {
         return {true,
-                QStringLiteral("%1 对未加引号标识符默认折叠为大写，加引号保留大小写")
+                quesail::trText(QStringLiteral("%1 对未加引号标识符默认折叠为大写，加引号保留大小写"))
                     .arg(kind == K::Dameng ? QStringLiteral("达梦") : QStringLiteral("Oracle/兼容方言"))};
     }
     if (isMySqlFamily(kind)) {
@@ -582,7 +583,7 @@ TargetCaseRule describeTargetCaseRule(DatabaseKind kind, Database *dstDb, const 
         return {true, QStringLiteral("SQL Server 标识符大小写敏感性取决于数据库排序规则（默认不区分大小写）")};
     }
     return {true,
-            QStringLiteral("目标方言 %1 标识符大小写规则取决于引擎及排序规则设置").arg(databaseKindName(kind))};
+            quesail::trText(QStringLiteral("目标方言 %1 标识符大小写规则取决于引擎及排序规则设置")).arg(databaseKindName(kind))};
 }
 
 } // namespace
@@ -1295,7 +1296,7 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
             inspection.existingObjects = collectQuickSchemaObjectNames(*db, target, inspection.schemaName, cancel);
         }
         inspection.existingObjectCount = inspection.existingObjects.size();
-        inspection.detail = QStringLiteral("SQLite 默认库 %1 已就绪，当前包含 %2 个对象")
+        inspection.detail = quesail::trText(QStringLiteral("SQLite 默认库 %1 已就绪，当前包含 %2 个对象"))
                                 .arg(inspection.schemaName)
                                 .arg(inspection.existingObjectCount);
         return inspection;
@@ -1342,11 +1343,11 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
                         inspection.existingObjects.append(row.value(0).toString());
                 }
                 inspection.existingObjectCount = inspection.existingObjects.size();
-                inspection.detail = QStringLiteral("目标数据库 %1 已存在，包含 %2 个已有对象")
+                inspection.detail = quesail::trText(QStringLiteral("目标数据库 %1 已存在，包含 %2 个已有对象"))
                                         .arg(effective)
                                         .arg(inspection.existingObjectCount);
             } else {
-                inspection.detail = QStringLiteral("目标数据库 %1 尚不存在，可自动创建").arg(effective);
+                inspection.detail = quesail::trText(QStringLiteral("目标数据库 %1 尚不存在，可自动创建")).arg(effective);
             }
             return inspection;
         }
@@ -1398,11 +1399,11 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
                         inspection.existingObjects.append(row.value(0).toString());
                 }
                 inspection.existingObjectCount = inspection.existingObjects.size();
-                inspection.detail = QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象")
+                inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象"))
                                         .arg(effective)
                                         .arg(inspection.existingObjectCount);
             } else {
-                inspection.detail = QStringLiteral("目标 Schema %1 尚不存在，可执行 CREATE SCHEMA 自动创建").arg(effective);
+                inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 尚不存在，可执行 CREATE SCHEMA 自动创建")).arg(effective);
             }
             return inspection;
         }
@@ -1436,11 +1437,11 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
                         inspection.existingObjects.append(row.value(0).toString());
                 }
                 inspection.existingObjectCount = inspection.existingObjects.size();
-                inspection.detail = QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象")
+                inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象"))
                                         .arg(effective)
                                         .arg(inspection.existingObjectCount);
             } else {
-                inspection.detail = QStringLiteral("目标 Schema %1 尚不存在，可自动创建").arg(effective);
+                inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 尚不存在，可自动创建")).arg(effective);
             }
             return inspection;
         }
@@ -1472,13 +1473,13 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
                         inspection.existingObjects.append(row.value(0).toString());
                 }
                 inspection.existingObjectCount = inspection.existingObjects.size();
-                inspection.detail = QStringLiteral("目标模式 %1 已存在，包含 %2 个已有对象")
+                inspection.detail = quesail::trText(QStringLiteral("目标模式 %1 已存在，包含 %2 个已有对象"))
                                         .arg(effective)
                                         .arg(inspection.existingObjectCount);
             } else {
                 inspection.detail = isDm
-                                        ? QStringLiteral("目标模式 %1 尚不存在，可执行 CREATE SCHEMA 自动创建").arg(effective)
-                                        : QStringLiteral("目标用户/模式 %1 不存在，Oracle 需由管理员预先创建用户并授权").arg(effective);
+                                        ? quesail::trText(QStringLiteral("目标模式 %1 尚不存在，可执行 CREATE SCHEMA 自动创建")).arg(effective)
+                                        : quesail::trText(QStringLiteral("目标用户/模式 %1 不存在，Oracle 需由管理员预先创建用户并授权")).arg(effective);
             }
             return inspection;
         }
@@ -1495,14 +1496,14 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
     if (inspection.exists) {
         inspection.existingObjects = collectQuickSchemaObjectNames(*db, target, effective, cancel);
         inspection.existingObjectCount = inspection.existingObjects.size();
-        inspection.detail = QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象")
+        inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 已存在，包含 %2 个已有对象"))
                                 .arg(effective)
                                 .arg(inspection.existingObjectCount);
     } else {
         inspection.canAutoCreate = !effective.isEmpty() && !isOracleFamily(k);
         if (inspection.canAutoCreate)
             inspection.createSchemaSql = QStringLiteral("CREATE SCHEMA %1").arg(sqlDoubleQuoted(effective));
-        inspection.detail = QStringLiteral("目标 Schema %1 尚不存在").arg(effective);
+        inspection.detail = quesail::trText(QStringLiteral("目标 Schema %1 尚不存在")).arg(effective);
     }
     return inspection;
 }
@@ -1520,7 +1521,7 @@ QString ensureTargetSchemaExists(const ConnectionProfile &target, const QString 
 
     if (!inspection.canAutoCreate || inspection.createSchemaSql.trimmed().isEmpty()) {
         return inspection.detail.isEmpty()
-                   ? QStringLiteral("目标 Schema %1 不存在且当前方言不支持自动创建").arg(inspection.schemaName)
+                   ? quesail::trText(QStringLiteral("目标 Schema %1 不存在且当前方言不支持自动创建")).arg(inspection.schemaName)
                    : inspection.detail;
     }
 
@@ -1741,9 +1742,9 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
         if (tableCat.cancelled || isCancelled(cancel))
             break;
         if (!tableCat.error.isEmpty())
-            portrait.warnings << QStringLiteral("读取 Schema %1 表目录失败：%2").arg(schemaName, tableCat.error);
+            portrait.warnings << quesail::trText(QStringLiteral("读取 Schema %1 表目录失败：%2")).arg(schemaName, tableCat.error);
         if (tableCat.truncated)
-            portrait.warnings << QStringLiteral("Schema %1 表目录超出单次读取上限，部分表可能未统计").arg(schemaName);
+            portrait.warnings << quesail::trText(QStringLiteral("Schema %1 表目录超出单次读取上限，部分表可能未统计")).arg(schemaName);
 
         QVector<CatalogNode> tableNodes;
         QSet<QString> seenTableNames;
@@ -1812,7 +1813,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                     if (heterogeneous) {
                         addRisk({schemaName, trigName, MigrationObjectKind::Trigger,
                                  QStringLiteral("触发器跨库语法差异"),
-                                 QStringLiteral("触发器 %1 的事件绑定与过程脚本在目标方言 %2 中需调整语法")
+                                 quesail::trText(QStringLiteral("触发器 %1 的事件绑定与过程脚本在目标方言 %2 中需调整语法"))
                                      .arg(trigName, databaseKindName(targetKind)),
                                  QStringLiteral("AI 辅助")});
                     }
@@ -1829,7 +1830,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                 for (const QString &trigName : sqliteExtraTriggers) {
                     addRisk({schemaName, trigName, MigrationObjectKind::Trigger,
                              QStringLiteral("触发器跨库语法差异"),
-                             QStringLiteral("SQLite 触发器 %1 需重写为 %2 触发器语法")
+                             quesail::trText(QStringLiteral("SQLite 触发器 %1 需重写为 %2 触发器语法"))
                                  .arg(trigName, databaseKindName(targetKind)),
                              QStringLiteral("AI 辅助")});
                 }
@@ -1880,7 +1881,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                     if (heterogeneous) {
                         addRisk({schemaName, tr.name, MigrationObjectKind::Trigger,
                                  QStringLiteral("触发器跨库语法差异"),
-                                 QStringLiteral("触发器 %1 跨方言迁移需验证目标触发语法").arg(tr.name),
+                                 quesail::trText(QStringLiteral("触发器 %1 跨方言迁移需验证目标触发语法")).arg(tr.name),
                                  QStringLiteral("AI 辅助")});
                     }
                 }
@@ -1898,7 +1899,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
             try {
                 def = readTableDefinition(*activeDb, schemaProfile, tblNode, cancel, true);
             } catch (const std::exception &e) {
-                portrait.warnings << QStringLiteral("读取表 %1.%2 定义失败：%3")
+                portrait.warnings << quesail::trText(QStringLiteral("读取表 %1.%2 定义失败：%3"))
                                          .arg(schemaName, tblNode.object, QString::fromUtf8(e.what()));
             }
             if (def.node.object.isEmpty())
@@ -1990,7 +1991,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
             if (targetKind != K::Unknown && isTargetSqlReservedWord(tp.name, targetKind)) {
                 addRisk({schemaName, tp.name, MigrationObjectKind::Table,
                          QStringLiteral("表名保留字冲突"),
-                         QStringLiteral("表名 %1 为目标数据库 %2 的 SQL 保留字，迁移 DDL 需加引号或重命名")
+                         quesail::trText(QStringLiteral("表名 %1 为目标数据库 %2 的 SQL 保留字，迁移 DDL 需加引号或重命名"))
                              .arg(tp.name, databaseKindName(targetKind)),
                          QStringLiteral("需人工")});
             }
@@ -1999,7 +2000,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                 if (targetKind != K::Unknown && isTargetSqlReservedWord(col.name, targetKind)) {
                     addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                              QStringLiteral("字段保留字冲突"),
-                             QStringLiteral("字段 %1.%2 为目标数据库 %3 的 SQL 保留字")
+                             quesail::trText(QStringLiteral("字段 %1.%2 为目标数据库 %3 的 SQL 保留字"))
                                  .arg(tp.name, col.name, databaseKindName(targetKind)),
                              QStringLiteral("需人工")});
                 }
@@ -2021,14 +2022,14 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                         primaryKw == QLatin1String("XML") || primaryKw == QLatin1String("XMLTYPE")) {
                         addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                                  QStringLiteral("专有/复杂数据类型"),
-                                 QStringLiteral("字段类型 %1 在 %2 中无完全等价类型（映射建议：%3）")
+                                 quesail::trText(QStringLiteral("字段类型 %1 在 %2 中无完全等价类型（映射建议：%3）"))
                                      .arg(col.type, databaseKindName(targetKind), mapped),
                                  QStringLiteral("需人工")});
                     } else if ((primaryKw == QLatin1String("JSON") || primaryKw == QLatin1String("JSONB")) &&
                                !targetSupportsJsonNatively(targetKind)) {
                         addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                                  QStringLiteral("JSON 类型降级映射"),
-                                 QStringLiteral("目标方言 %1 不支持原生 JSON/JSONB，将转换为 %2")
+                                 quesail::trText(QStringLiteral("目标方言 %1 不支持原生 JSON/JSONB，将转换为 %2"))
                                      .arg(databaseKindName(targetKind), mapped),
                                  QStringLiteral("自动转换")});
                     } else if (len > 4000 && (primaryKw == QLatin1String("VARCHAR") ||
@@ -2036,14 +2037,14 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                                               primaryKw == QLatin1String("VARCHAR2"))) {
                         addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                                  QStringLiteral("超长字符串截断风险"),
-                                 QStringLiteral("源类型 %1 超过 4000 长度限制，目标 %2 将自动映射为 %3")
+                                 quesail::trText(QStringLiteral("源类型 %1 超过 4000 长度限制，目标 %2 将自动映射为 %3"))
                                      .arg(col.type, databaseKindName(targetKind), mapped),
                                  QStringLiteral("自动转换")});
                     } else if (isLobColumnType(col.type) &&
                                mapped.compare(col.type.trimmed(), Qt::CaseInsensitive) != 0) {
                         addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                                  QStringLiteral("大对象 LOB 类型映射"),
-                                 QStringLiteral("大对象字段 %1 将自动映射为 %2").arg(col.type, mapped),
+                                 quesail::trText(QStringLiteral("大对象字段 %1 将自动映射为 %2")).arg(col.type, mapped),
                                  QStringLiteral("自动转换")});
                     }
                 }
@@ -2051,7 +2052,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                 if (heterogeneous && !col.generatedExpression.trimmed().isEmpty()) {
                     addRisk({schemaName, tp.name + QLatin1Char('.') + col.name, MigrationObjectKind::Table,
                              QStringLiteral("生成列表达式差异"),
-                             QStringLiteral("虚拟/生成列表达式（%1）在目标库将转为普通列或需改写表达式")
+                             quesail::trText(QStringLiteral("虚拟/生成列表达式（%1）在目标库将转为普通列或需改写表达式"))
                                  .arg(col.generatedExpression.left(80)),
                              QStringLiteral("自动转换")});
                 }
@@ -2100,7 +2101,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                     if (mKind == MigrationObjectKind::Sequence && !targetSupportsSequencesNatively(targetKind))
                         effectiveHandling = QStringLiteral("需人工");
                     addRisk({schemaName, node.name, mKind, riskCat,
-                             QStringLiteral("%1 %2 从 %3 迁移至 %4 时可能涉及语法或语义差异")
+                             quesail::trText(QStringLiteral("%1 %2 从 %3 迁移至 %4 时可能涉及语法或语义差异"))
                                  .arg(migrationObjectKindLabel(mKind), node.name,
                                       databaseKindName(source.driver), databaseKindName(targetKind)),
                              effectiveHandling});
@@ -2118,7 +2119,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                 for (const QString &vName : sqliteExtraViews) {
                     addRisk({schemaName, vName, MigrationObjectKind::View,
                              QStringLiteral("视图方言函数差异"),
-                             QStringLiteral("视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号")
+                             quesail::trText(QStringLiteral("视图 %1 的查询表达式在目标方言 %2 中可能需要调整函数或引号"))
                                  .arg(vName, databaseKindName(targetKind)),
                              QStringLiteral("自动转换")});
                 }
@@ -2158,7 +2159,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                     if (heterogeneous) {
                         addRisk({schemaName, linkName, MigrationObjectKind::DbLink,
                                  QStringLiteral("外部数据库链接重构"),
-                                 QStringLiteral("DBLink %1 在目标库 %2 中需人工重建为对应外部连接/FDW")
+                                 quesail::trText(QStringLiteral("DBLink %1 在目标库 %2 中需人工重建为对应外部连接/FDW"))
                                      .arg(linkName, databaseKindName(targetKind)),
                                  QStringLiteral("需人工")});
                     }
@@ -2176,7 +2177,7 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
                     if (heterogeneous) {
                         addRisk({schemaName, srvName, MigrationObjectKind::DbLink,
                                  QStringLiteral("外部服务器连接重构"),
-                                 QStringLiteral("FDW 外部服务器 %1 需在目标库人工重新配置").arg(srvName),
+                                 quesail::trText(QStringLiteral("FDW 外部服务器 %1 需在目标库人工重新配置")).arg(srvName),
                                  QStringLiteral("需人工")});
                     }
                 }
@@ -2360,13 +2361,13 @@ TargetDatabasePortrait collectTargetPortrait(const ConnectionProfile &target, co
 
     if (!connectErr.isEmpty()) {
         out.spaceStatus = QStringLiteral("警告");
-        out.detail = QStringLiteral("目标库连接或空间探测失败：%1").arg(connectErr);
+        out.detail = quesail::trText(QStringLiteral("目标库连接或空间探测失败：%1")).arg(connectErr);
         return out;
     }
 
     if (isFileDatabase(target.driver) && target.database.trimmed() == QLatin1String(":memory:")) {
         out.spaceStatus = QStringLiteral("充足");
-        out.detail = QStringLiteral("目标为内存数据库；预计迁移需 %1（含 %2x 索引冗余）")
+        out.detail = quesail::trText(QStringLiteral("目标为内存数据库；预计迁移需 %1（含 %2x 索引冗余）"))
                          .arg(formatMigrationBytes(out.estimatedRequiredBytes),
                               QString::number(effectiveFactor, 'g', 4));
         return out;
@@ -2374,29 +2375,29 @@ TargetDatabasePortrait collectTargetPortrait(const ConnectionProfile &target, co
 
     if (out.availableBytes >= 0 && out.availableBytes < out.estimatedRequiredBytes) {
         out.spaceStatus = QStringLiteral("不足");
-        out.detail = QStringLiteral("目标可用空间 %1 小于预估所需 %2（源库 %3 × %4）")
+        out.detail = quesail::trText(QStringLiteral("目标可用空间 %1 小于预估所需 %2（源库 %3 × %4）"))
                          .arg(formatMigrationBytes(out.availableBytes),
                               formatMigrationBytes(out.estimatedRequiredBytes),
                               formatMigrationBytes(out.sourceEstimatedBytes),
                               QString::number(effectiveFactor, 'g', 4));
     } else if (out.availableBytes < 0) {
         out.spaceStatus = QStringLiteral("警告");
-        out.detail = QStringLiteral("未能远程获取目标剩余磁盘空间（预计至少需 %1，含 %2x 索引冗余）")
+        out.detail = quesail::trText(QStringLiteral("未能远程获取目标剩余磁盘空间（预计至少需 %1，含 %2x 索引冗余）"))
                          .arg(formatMigrationBytes(out.estimatedRequiredBytes),
                               QString::number(effectiveFactor, 'g', 4));
         if (out.tablespaceCapacityBytes > 0) {
-            out.detail += QStringLiteral("；表空间容量/已分配 %1")
+            out.detail += quesail::trText(QStringLiteral("；表空间容量/已分配 %1"))
                               .arg(formatMigrationBytes(out.tablespaceCapacityBytes));
         }
     } else if (out.estimatedRequiredBytes > 0 &&
                static_cast<double>(out.availableBytes) < static_cast<double>(out.estimatedRequiredBytes) * 1.1) {
         out.spaceStatus = QStringLiteral("警告");
-        out.detail = QStringLiteral("目标可用空间 %1 接近预估所需 %2（余量不足 10%，建议预留更多空间）")
+        out.detail = quesail::trText(QStringLiteral("目标可用空间 %1 接近预估所需 %2（余量不足 10%，建议预留更多空间）"))
                          .arg(formatMigrationBytes(out.availableBytes),
                               formatMigrationBytes(out.estimatedRequiredBytes));
     } else {
         out.spaceStatus = QStringLiteral("充足");
-        out.detail = QStringLiteral("目标可用空间 %1，满足预估所需 %2（源库 %3 × %4）")
+        out.detail = quesail::trText(QStringLiteral("目标可用空间 %1，满足预估所需 %2（源库 %3 × %4）"))
                          .arg(formatMigrationBytes(out.availableBytes),
                               formatMigrationBytes(out.estimatedRequiredBytes),
                               formatMigrationBytes(out.sourceEstimatedBytes),
@@ -2456,12 +2457,12 @@ MigrationStrategy generateMigrationStrategy(const SourceDatabasePortrait &portra
 
     if (!portrait.noPrimaryKeyTables.isEmpty()) {
         strategy.targetInitRecommendations
-            << QStringLiteral("检测到 %1 张无主键表，建议迁移期间避免源端并发写操作，或提前补充代理主键以支持高效断点续传与校验")
+            << quesail::trText(QStringLiteral("检测到 %1 张无主键表，建议迁移期间避免源端并发写操作，或提前补充代理主键以支持高效断点续传与校验"))
                    .arg(portrait.noPrimaryKeyTables.size());
     }
     if (!portrait.partitionedTables.isEmpty()) {
         strategy.targetInitRecommendations
-            << QStringLiteral("检测到 %1 张分区表，跨异构方言迁移建议核对分区键类型与目标分区语法，必要时按普通表先导数据再建分区")
+            << quesail::trText(QStringLiteral("检测到 %1 张分区表，跨异构方言迁移建议核对分区键类型与目标分区语法，必要时按普通表先导数据再建分区"))
                    .arg(portrait.partitionedTables.size());
     }
 
@@ -2549,14 +2550,14 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
         connItem.summary = QStringLiteral("数据库连接失败，无法继续迁移");
         QStringList errs;
         if (!srcConnErr.isEmpty())
-            errs << QStringLiteral("源库连接失败：%1").arg(srcConnErr);
+            errs << quesail::trText(QStringLiteral("源库连接失败：%1")).arg(srcConnErr);
         if (!dstConnErr.isEmpty())
-            errs << QStringLiteral("目标库连接失败：%1").arg(dstConnErr);
+            errs << quesail::trText(QStringLiteral("目标库连接失败：%1")).arg(dstConnErr);
         connItem.detail = errs.join(QStringLiteral("；"));
     } else {
         connItem.severity = PreCheckSeverity::Pass;
         connItem.summary = QStringLiteral("源库与目标库均已成功建立连接并响应探针查询");
-        connItem.detail = QStringLiteral("源方言：%1；目标方言：%2")
+        connItem.detail = quesail::trText(QStringLiteral("源方言：%1；目标方言：%2"))
                               .arg(databaseKindName(source.driver), databaseKindName(target.driver));
     }
     checks.push_back(connItem);
@@ -2595,7 +2596,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
                         *srcDb, QStringLiteral("SELECT * FROM ") + qName + QStringLiteral(" WHERE 1=0"),
                         cancel, {1, 4096, 1024});
                     if (!readProbe.error.isEmpty())
-                        srcPermErr = QStringLiteral("读取源表 %1 失败：%2").arg(node.object, readProbe.error);
+                        srcPermErr = quesail::trText(QStringLiteral("读取源表 %1 失败：%2")).arg(node.object, readProbe.error);
                     break;
                 }
             }
@@ -2638,7 +2639,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
                     } else {
                         const QueryResult dropRes = targetWriteDb->executeDefinition(dropSql, {}, cancel);
                         if (!dropRes.error.isEmpty())
-                            dstPermErr = QStringLiteral("清理探针表失败：%1").arg(dropRes.error);
+                            dstPermErr = quesail::trText(QStringLiteral("清理探针表失败：%1")).arg(dropRes.error);
                     }
                 } catch (const std::exception &e) {
                     dstPermErr = QString::fromUtf8(e.what());
@@ -2647,7 +2648,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             }
         } else if (!autoCreateTargetSchema || !dstInspection.canAutoCreate) {
             dstPermErr = dstInspection.canAutoCreate
-                             ? QStringLiteral("目标 Schema %1 不存在且未启用自动创建").arg(dstInspection.schemaName)
+                             ? quesail::trText(QStringLiteral("目标 Schema %1 不存在且未启用自动创建")).arg(dstInspection.schemaName)
                              : dstInspection.detail;
         }
 
@@ -2656,9 +2657,9 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             permItem.summary = QStringLiteral("源库读权限或目标库建表写权限不足");
             QStringList details;
             if (!srcPermErr.isEmpty())
-                details << QStringLiteral("源库读取校验异常：%1").arg(srcPermErr);
+                details << quesail::trText(QStringLiteral("源库读取校验异常：%1")).arg(srcPermErr);
             if (!dstPermErr.isEmpty())
-                details << QStringLiteral("目标库写入探测异常：%1").arg(dstPermErr);
+                details << quesail::trText(QStringLiteral("目标库写入探测异常：%1")).arg(dstPermErr);
             permItem.detail = details.join(QStringLiteral("；"));
         } else {
             permItem.severity = PreCheckSeverity::Pass;
@@ -2690,24 +2691,24 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
         charsetItem.detail = QStringLiteral("请先恢复源库与目标库连接后重新检查");
     } else if (dstFam == QLatin1String("UTF8")) {
         charsetItem.severity = PreCheckSeverity::Pass;
-        charsetItem.summary = QStringLiteral("目标库字符集为 %1，完整兼容源库字符集 %2")
+        charsetItem.summary = quesail::trText(QStringLiteral("目标库字符集为 %1，完整兼容源库字符集 %2"))
                                   .arg(dstCharset.isEmpty() ? QStringLiteral("UTF-8") : dstCharset,
                                        srcCharset.isEmpty() ? QStringLiteral("未知") : srcCharset);
         charsetItem.detail = QStringLiteral("UTF-8/UTF8MB4/AL32UTF8 可无损承接 Unicode 与多语言字符");
     } else if (srcFam == dstFam && srcFam != QLatin1String("UNKNOWN")) {
         charsetItem.severity = PreCheckSeverity::Pass;
-        charsetItem.summary = QStringLiteral("源库与目标库字符集一致（%1）").arg(dstCharset);
-        charsetItem.detail = QStringLiteral("源端字符集：%1；目标端字符集：%2").arg(srcCharset, dstCharset);
+        charsetItem.summary = quesail::trText(QStringLiteral("源库与目标库字符集一致（%1）")).arg(dstCharset);
+        charsetItem.detail = quesail::trText(QStringLiteral("源端字符集：%1；目标端字符集：%2")).arg(srcCharset, dstCharset);
     } else if (srcFam == QLatin1String("UTF8") &&
                (dstFam == QLatin1String("UTF8MB3") || dstFam == QLatin1String("GBK") ||
                 dstFam == QLatin1String("LATIN1") || dstFam == QLatin1String("ASCII"))) {
         charsetItem.severity = PreCheckSeverity::Warning;
-        charsetItem.summary = QStringLiteral("目标字符集 %1 覆盖范围窄于源字符集 %2，存在字符截断或乱码风险")
+        charsetItem.summary = quesail::trText(QStringLiteral("目标字符集 %1 覆盖范围窄于源字符集 %2，存在字符截断或乱码风险"))
                                   .arg(dstCharset, srcCharset);
         charsetItem.detail = QStringLiteral("如源表包含生僻字或 4 字节 Emoji 字符，建议将目标字符集升级为 UTF8MB4 / AL32UTF8");
     } else {
         charsetItem.severity = PreCheckSeverity::Warning;
-        charsetItem.summary = QStringLiteral("源库字符集（%1）与目标库字符集（%2）可能存在编码差异")
+        charsetItem.summary = quesail::trText(QStringLiteral("源库字符集（%1）与目标库字符集（%2）可能存在编码差异"))
                                   .arg(srcCharset.isEmpty() ? QStringLiteral("未知") : srcCharset,
                                        dstCharset.isEmpty() ? QStringLiteral("未知") : dstCharset);
         charsetItem.detail = QStringLiteral("如目标字段含多语言文本，建议在目标端确认编码转换策略");
@@ -2732,7 +2733,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
         if (dbPath.isEmpty() || dbPath == QLatin1String(":memory:")) {
             capItem.severity = PreCheckSeverity::Pass;
             capItem.summary = QStringLiteral("目标为内存数据库，无需检查本地磁盘剩余空间");
-            capItem.detail = QStringLiteral("预计迁移数据量 %1").arg(formatMigrationBytes(estimatedBytes));
+            capItem.detail = quesail::trText(QStringLiteral("预计迁移数据量 %1")).arg(formatMigrationBytes(estimatedBytes));
         } else {
             QFileInfo fi(dbPath);
             QString checkDir = fi.absolutePath();
@@ -2741,7 +2742,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             const QStorageInfo storage(checkDir);
             if (storage.isValid()) {
                 availableBytes = storage.bytesAvailable();
-                capacitySourceDesc = QStringLiteral("磁盘挂载点 %1 可用空间 %2")
+                capacitySourceDesc = quesail::trText(QStringLiteral("磁盘挂载点 %1 可用空间 %2"))
                                          .arg(storage.rootPath(), formatMigrationBytes(availableBytes));
             }
         }
@@ -2750,7 +2751,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             availableBytes = scalarInt64(
                 *dstDb, QStringLiteral("SELECT COALESCE(SUM(BYTES), -1) FROM USER_FREE_SPACE"), cancel, -1);
             if (availableBytes >= 0)
-                capacitySourceDesc = QStringLiteral("Oracle 表空间可用空间 %1").arg(formatMigrationBytes(availableBytes));
+                capacitySourceDesc = quesail::trText(QStringLiteral("Oracle 表空间可用空间 %1")).arg(formatMigrationBytes(availableBytes));
         } else if (target.driver == K::Dameng) {
             availableBytes = scalarInt64(
                 *dstDb,
@@ -2762,14 +2763,14 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
                     *dstDb, QStringLiteral("SELECT COALESCE(SUM(BYTES), -1) FROM USER_FREE_SPACE"), cancel, -1);
             }
             if (availableBytes >= 0)
-                capacitySourceDesc = QStringLiteral("达梦表空间可用空间 %1").arg(formatMigrationBytes(availableBytes));
+                capacitySourceDesc = quesail::trText(QStringLiteral("达梦表空间可用空间 %1")).arg(formatMigrationBytes(availableBytes));
         } else if (target.driver == K::SQLServer) {
             availableBytes = scalarInt64(
                 *dstDb,
                 QStringLiteral("SELECT TOP 1 CONVERT(bigint, available_bytes) FROM sys.dm_os_volume_stats(DB_ID(), 1)"),
                 cancel, -1);
             if (availableBytes >= 0)
-                capacitySourceDesc = QStringLiteral("SQL Server 卷可用空间 %1").arg(formatMigrationBytes(availableBytes));
+                capacitySourceDesc = quesail::trText(QStringLiteral("SQL Server 卷可用空间 %1")).arg(formatMigrationBytes(availableBytes));
         }
     }
 
@@ -2777,23 +2778,23 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
         if (availableBytes >= 0) {
             if (requiredBytes > availableBytes) {
                 capItem.severity = PreCheckSeverity::Blocker;
-                capItem.summary = QStringLiteral("目标剩余空间不足（需 %1，可用 %2）")
+                capItem.summary = quesail::trText(QStringLiteral("目标剩余空间不足（需 %1，可用 %2）"))
                                       .arg(formatMigrationBytes(requiredBytes), formatMigrationBytes(availableBytes));
-                capItem.detail = QStringLiteral("按源库预估体积 %1 的 %2 倍安全冗余计算；%3")
+                capItem.detail = quesail::trText(QStringLiteral("按源库预估体积 %1 的 %2 倍安全冗余计算；%3"))
                                      .arg(formatMigrationBytes(estimatedBytes),
                                           QString::number(effectiveFactor, 'g', 4),
                                           capacitySourceDesc);
             } else {
                 capItem.severity = PreCheckSeverity::Pass;
-                capItem.summary = QStringLiteral("目标剩余空间充足（可用 %1，需 %2）")
+                capItem.summary = quesail::trText(QStringLiteral("目标剩余空间充足（可用 %1，需 %2）"))
                                       .arg(formatMigrationBytes(availableBytes), formatMigrationBytes(requiredBytes));
                 capItem.detail = capacitySourceDesc;
             }
         } else {
             capItem.severity = PreCheckSeverity::Warning;
-            capItem.summary = QStringLiteral("无法远程获取目标服务器磁盘剩余空间（预计至少需 %1）")
+            capItem.summary = quesail::trText(QStringLiteral("无法远程获取目标服务器磁盘剩余空间（预计至少需 %1）"))
                                   .arg(formatMigrationBytes(requiredBytes));
-            capItem.detail = QStringLiteral("当前按源库数据体积的 %1 倍估算空间需求，请在目标宿主机人工确认磁盘余量")
+            capItem.detail = quesail::trText(QStringLiteral("当前按源库数据体积的 %1 倍估算空间需求，请在目标宿主机人工确认磁盘余量"))
                                  .arg(QString::number(effectiveFactor, 'g', 4));
         }
     }
@@ -2816,7 +2817,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     } else if (dstVer.isEmpty()) {
         verItem.severity = PreCheckSeverity::Warning;
         verItem.summary = QStringLiteral("目标库未返回明确版本号，建议确认目标版本特性兼容");
-        verItem.detail = QStringLiteral("源版本：%1；目标版本：未知").arg(srcVer.isEmpty() ? QStringLiteral("未知") : srcVer);
+        verItem.detail = quesail::trText(QStringLiteral("源版本：%1；目标版本：未知")).arg(srcVer.isEmpty() ? QStringLiteral("未知") : srcVer);
     } else {
         const int dstMajor = parseMajorVersion(dstVer);
         bool legacyWarning = false;
@@ -2829,12 +2830,12 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
 
         if (legacyWarning) {
             verItem.severity = PreCheckSeverity::Warning;
-            verItem.summary = QStringLiteral("目标版本（%1）较旧，部分新语法与窗口函数可能受限").arg(dstVer);
-            verItem.detail = QStringLiteral("源版本：%1；目标版本：%2").arg(srcVer, dstVer);
+            verItem.summary = quesail::trText(QStringLiteral("目标版本（%1）较旧，部分新语法与窗口函数可能受限")).arg(dstVer);
+            verItem.detail = quesail::trText(QStringLiteral("源版本：%1；目标版本：%2")).arg(srcVer, dstVer);
         } else {
             verItem.severity = PreCheckSeverity::Pass;
-            verItem.summary = QStringLiteral("源库与目标库版本兼容（目标：%1）").arg(dstVer.left(64));
-            verItem.detail = QStringLiteral("源版本：%1；目标版本：%2")
+            verItem.summary = quesail::trText(QStringLiteral("源库与目标库版本兼容（目标：%1）")).arg(dstVer.left(64));
+            verItem.detail = quesail::trText(QStringLiteral("源版本：%1；目标版本：%2"))
                                  .arg(srcVer.isEmpty() ? QStringLiteral("未知") : srcVer, dstVer);
         }
     }
@@ -2856,7 +2857,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     if (!needsTablespaceCheck) {
         tsItem.severity = PreCheckSeverity::Pass;
         tsItem.summary = QStringLiteral("目标库无需独立表空间配置");
-        tsItem.detail = QStringLiteral("目标方言 %1 默认使用库级存储管理").arg(databaseKindName(target.driver));
+        tsItem.detail = quesail::trText(QStringLiteral("目标方言 %1 默认使用库级存储管理")).arg(databaseKindName(target.driver));
     } else if (!dstDb) {
         tsItem.severity = PreCheckSeverity::Warning;
         tsItem.summary = QStringLiteral("目标连接未就绪，无法读取表空间配置");
@@ -2868,8 +2869,8 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             for (int i = 0; i < qMin(6, tsCat.nodes.size()); ++i)
                 tsNames.append(tsCat.nodes[i].name);
             tsItem.severity = PreCheckSeverity::Pass;
-            tsItem.summary = QStringLiteral("检测到 %1 个可用目标表空间").arg(tsCat.nodes.size());
-            tsItem.detail = QStringLiteral("可用表空间示例：%1").arg(tsNames.join(QStringLiteral(", ")));
+            tsItem.summary = quesail::trText(QStringLiteral("检测到 %1 个可用目标表空间")).arg(tsCat.nodes.size());
+            tsItem.detail = quesail::trText(QStringLiteral("可用表空间示例：%1")).arg(tsNames.join(QStringLiteral(", ")));
         } else {
             tsItem.severity = PreCheckSeverity::Warning;
             tsItem.summary = QStringLiteral("未能列举目标表空间，将使用目标用户默认表空间");
@@ -2943,8 +2944,8 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
         if (!dstInspection.exists || dstInspection.existingObjects.isEmpty()) {
             conflictItem.severity = PreCheckSeverity::Pass;
             conflictItem.summary = dstInspection.exists
-                                       ? QStringLiteral("目标 Schema %1 为空，无对象重名冲突").arg(dstInspection.schemaName)
-                                       : QStringLiteral("目标 Schema %1 尚不存在，无对象重名冲突").arg(dstInspection.schemaName);
+                                       ? quesail::trText(QStringLiteral("目标 Schema %1 为空，无对象重名冲突")).arg(dstInspection.schemaName)
+                                       : quesail::trText(QStringLiteral("目标 Schema %1 尚不存在，无对象重名冲突")).arg(dstInspection.schemaName);
             conflictItem.detail = dstInspection.detail;
         } else {
             const Qt::CaseSensitivity matchCs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
@@ -2970,18 +2971,18 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             if (!collisions.isEmpty()) {
                 QStringList preview = collisions.mid(0, 10);
                 conflictItem.severity = PreCheckSeverity::Warning;
-                conflictItem.summary = QStringLiteral("目标 Schema %1 中存在 %2 个同名对象冲突")
+                conflictItem.summary = quesail::trText(QStringLiteral("目标 Schema %1 中存在 %2 个同名对象冲突"))
                                            .arg(dstInspection.schemaName)
                                            .arg(collisions.size());
-                conflictItem.detail = QStringLiteral("冲突对象（%1）：%2%3；迁移时请确认冲突策略（覆盖/跳过/重命名）")
+                conflictItem.detail = quesail::trText(QStringLiteral("冲突对象（%1）：%2%3；迁移时请确认冲突策略（覆盖/跳过/重命名）"))
                                           .arg(caseSensitive ? QStringLiteral("区分大小写") : QStringLiteral("忽略大小写"),
                                                preview.join(QStringLiteral(", ")),
                                                collisions.size() > 10 ? QStringLiteral(" ...") : QString{});
             } else {
                 conflictItem.severity = PreCheckSeverity::Pass;
-                conflictItem.summary = QStringLiteral("未发现与目标 Schema %1 已有对象的重名冲突")
+                conflictItem.summary = quesail::trText(QStringLiteral("未发现与目标 Schema %1 已有对象的重名冲突"))
                                            .arg(dstInspection.schemaName);
-                conflictItem.detail = QStringLiteral("目标 Schema 现有 %1 个对象，均未与源端选中对象重名（匹配规则：%2）")
+                conflictItem.detail = quesail::trText(QStringLiteral("目标 Schema 现有 %1 个对象，均未与源端选中对象重名（匹配规则：%2）"))
                                           .arg(dstInspection.existingObjectCount)
                                           .arg(caseSensitive ? QStringLiteral("区分大小写") : QStringLiteral("忽略大小写"));
             }
@@ -2997,7 +2998,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     circularFkItem.canForceOverride = true;
     if (portrait && !portrait->circularFkTables.isEmpty()) {
         circularFkItem.severity = PreCheckSeverity::Warning;
-        circularFkItem.summary = QStringLiteral("检测到 %1 组外键循环引用，迁移时将通过 S4/S6 拆分延后加外键处理")
+        circularFkItem.summary = quesail::trText(QStringLiteral("检测到 %1 组外键循环引用，迁移时将通过 S4/S6 拆分延后加外键处理"))
                                      .arg(portrait->circularFkTables.size());
         QStringList cycleDetails;
         const int previewCount = qMin(5, portrait->circularFkTables.size());
@@ -3006,7 +3007,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             cycleDetails << (c.detail.isEmpty() ? c.tables.join(QStringLiteral(" -> ")) : c.detail);
         }
         if (portrait->circularFkTables.size() > previewCount)
-            cycleDetails << QStringLiteral("等共 %1 组").arg(portrait->circularFkTables.size());
+            cycleDetails << quesail::trText(QStringLiteral("等共 %1 组")).arg(portrait->circularFkTables.size());
         circularFkItem.detail = cycleDetails.join(QStringLiteral("；"));
     } else {
         circularFkItem.severity = PreCheckSeverity::Pass;
@@ -3023,7 +3024,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     noPkItem.canForceOverride = true;
     if (portrait && !portrait->noPrimaryKeyTables.isEmpty()) {
         noPkItem.severity = PreCheckSeverity::Warning;
-        noPkItem.summary = QStringLiteral("检测到 %1 张无主键表，断点续传与增量一致性校验受限")
+        noPkItem.summary = quesail::trText(QStringLiteral("检测到 %1 张无主键表，断点续传与增量一致性校验受限"))
                                .arg(portrait->noPrimaryKeyTables.size());
         QStringList tableNames;
         const int previewCount = qMin(10, portrait->noPrimaryKeyTables.size());
@@ -3031,7 +3032,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
             const SourceTablePortrait &t = portrait->noPrimaryKeyTables[i];
             tableNames << (t.schema.isEmpty() ? t.name : (t.schema + QLatin1Char('.') + t.name));
         }
-        noPkItem.detail = QStringLiteral("涉及表：%1%2；建议迁移期间避免源端并发写或提前补充主键")
+        noPkItem.detail = quesail::trText(QStringLiteral("涉及表：%1%2；建议迁移期间避免源端并发写或提前补充主键"))
                               .arg(tableNames.join(QStringLiteral(", ")),
                                    portrait->noPrimaryKeyTables.size() > previewCount ? QStringLiteral(" ...")
                                                                                      : QString{});
@@ -3089,13 +3090,13 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     if (!collisionSummaries.isEmpty()) {
         const QStringList previewGroups = collisionSummaries.mid(0, 10);
         caseItem.severity = PreCheckSeverity::Warning;
-        caseItem.summary = QStringLiteral("检测到 %1 组对象存在大小写折叠重名冲突（共 %2 个对象）")
+        caseItem.summary = quesail::trText(QStringLiteral("检测到 %1 组对象存在大小写折叠重名冲突（共 %2 个对象）"))
                                .arg(collisionSummaries.size())
                                .arg(collidingObjectCount);
         const QString modeDesc = (!caseSensitive || targetCaseRule.foldsOrCaseInsensitive)
                                      ? QStringLiteral("当前目标或匹配规则不区分大小写/存在折叠行为，迁移时极易发生覆盖或重名报错")
                                      : QStringLiteral("跨 Schema 或大小写折叠场景下仍存在冲突风险");
-        caseItem.detail = QStringLiteral("冲突对象组：%1%2；%3；目标端规则：%4；建议在迁移前重命名或分 Schema 映射")
+        caseItem.detail = quesail::trText(QStringLiteral("冲突对象组：%1%2；%3；目标端规则：%4；建议在迁移前重命名或分 Schema 映射"))
                               .arg(previewGroups.join(QStringLiteral("；")),
                                    collisionSummaries.size() > 10 ? QStringLiteral(" ...") : QString{},
                                    modeDesc,
@@ -3103,7 +3104,7 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
     } else {
         caseItem.severity = PreCheckSeverity::Pass;
         caseItem.summary = QStringLiteral("未发现大小写折叠重名冲突");
-        caseItem.detail = QStringLiteral("已检查 %1 个源对象（匹配规则：%2），无大小写折叠重名；目标端规则：%3")
+        caseItem.detail = quesail::trText(QStringLiteral("已检查 %1 个源对象（匹配规则：%2），无大小写折叠重名；目标端规则：%3"))
                               .arg(sourceObjects.size())
                               .arg(caseSensitive ? QStringLiteral("区分大小写") : QStringLiteral("忽略大小写"),
                                    targetCaseRule.description);
@@ -3146,7 +3147,7 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
         "</style></head><body>");
 
     html += QStringLiteral("<h1>数据库迁移评估报告</h1>");
-    html += QStringLiteral("<div class=\"meta\">源数据库：<strong>%1</strong> → 目标数据库：<strong>%2</strong></div>")
+    html += quesail::trText(QStringLiteral("<div class=\"meta\">源数据库：<strong>%1</strong> → 目标数据库：<strong>%2</strong></div>"))
                 .arg(sourceName.toHtmlEscaped(), targetName.toHtmlEscaped());
 
     // 1. Source basic info.
@@ -3234,7 +3235,7 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     // 5. Focus lists (LOB / Partitioned / No-PK / Triggered).
     html += QStringLiteral("<h2>5. 重点关注对象清单</h2>");
     auto appendFocusSection = [&](const QString &label, const QVector<SourceTablePortrait> &list, bool showLobCols) {
-        html += QStringLiteral("<p><strong>%1（%2 张）：</strong>").arg(label.toHtmlEscaped()).arg(list.size());
+        html += quesail::trText(QStringLiteral("<p><strong>%1（%2 张）：</strong>")).arg(label.toHtmlEscaped()).arg(list.size());
         if (list.isEmpty()) {
             html += QStringLiteral("无</p>");
             return;
@@ -3253,7 +3254,7 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     appendFocusSection(QStringLiteral("无主键表"), portrait.noPrimaryKeyTables, false);
     appendFocusSection(QStringLiteral("含触发器表"), portrait.triggeredTables, false);
 
-    html += QStringLiteral("<p><strong>外键循环依赖（%1 组）：</strong>").arg(portrait.circularFkTables.size());
+    html += quesail::trText(QStringLiteral("<p><strong>外键循环依赖（%1 组）：</strong>")).arg(portrait.circularFkTables.size());
     if (portrait.circularFkTables.isEmpty()) {
         html += QStringLiteral("无</p>");
     } else {
@@ -3272,7 +3273,7 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     }
 
     // 6. Compatibility risks.
-    html += QStringLiteral("<h2>6. 兼容性风险项（%1 项）</h2>").arg(portrait.compatibilityRisks.size());
+    html += quesail::trText(QStringLiteral("<h2>6. 兼容性风险项（%1 项）</h2>")).arg(portrait.compatibilityRisks.size());
     if (portrait.compatibilityRisks.isEmpty()) {
         html += QStringLiteral("<p>未检测到跨库兼容性风险。</p>");
     } else {
@@ -3292,7 +3293,7 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
 
     // 7. Migration strategy.
     html += QStringLiteral("<h2>7. 迁移策略与耗时预估</h2>");
-    html += QStringLiteral("<p>预估迁移总耗时：<strong>%1 ~ %2 秒</strong></p>")
+    html += quesail::trText(QStringLiteral("<p>预估迁移总耗时：<strong>%1 ~ %2 秒</strong></p>"))
                 .arg(strategy.estimatedMinSeconds)
                 .arg(strategy.estimatedMaxSeconds);
     if (!strategy.targetInitRecommendations.isEmpty()) {

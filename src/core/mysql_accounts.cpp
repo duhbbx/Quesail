@@ -245,6 +245,19 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
                              QString::fromUtf8(listError.what()).left(512);
         }
     }
+    QString currentUser;
+    QString currentHost;
+    try {
+        const auto self = checked(db, "SELECT CURRENT_USER()", cancel).rows.value(0).value(0).toString();
+        const auto split = self.lastIndexOf('@');
+        if (split >= 0) {
+            currentUser = self.left(split);
+            currentHost = self.mid(split + 1);
+        }
+    } catch (const std::exception &) {
+        if (cancel->load())
+            throw;
+    }
     for (int i = 0; i < result.rows.size() && i < maxAccounts; ++i) {
         const auto &row = result.rows.at(i);
         MySqlAccount entry;
@@ -255,6 +268,7 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
             entry.passwordExpired = flag(row.value(4));
             entry.passwordChanged = row.value(5).toString();
         }
+        entry.current = !currentHost.isEmpty() && entry.key.user == currentUser && entry.key.host == currentHost;
         catalog.accounts << std::move(entry);
     }
     if (result.rows.size() > maxAccounts || result.truncated)

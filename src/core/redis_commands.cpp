@@ -1,4 +1,5 @@
 #include "quesail/redis_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
 #include <QHostAddress>
 #include <QJsonArray>
@@ -369,7 +370,7 @@ RedisNewKeyPlan buildRedisCreateKeyCommands(const RedisNewKeySpec& spec) {
         }
         plan.commands.push_back({QStringLiteral("ZADD"), key, QString::number(spec.score, 'g', 17), spec.value});
     } else {
-        plan.error = QStringLiteral("不支持的 Redis 数据类型：%1。").arg(spec.type);
+        plan.error = quesail::trText(QStringLiteral("不支持的 Redis 数据类型：%1。")).arg(spec.type);
         return plan;
     }
 
@@ -619,7 +620,7 @@ struct CborCursor {
         if (!error.isEmpty())
             return {};
         if (depth > maxDepth) {
-            error = QStringLiteral("CBOR 嵌套深度超过安全限制（%1）。").arg(maxDepth);
+            error = quesail::trText(QStringLiteral("CBOR 嵌套深度超过安全限制（%1）。")).arg(maxDepth);
             return {};
         }
         if (itemCount >= maxItems) {

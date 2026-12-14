@@ -1,4 +1,5 @@
 #include "quesail/k8s_ldap_tools.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -211,10 +212,10 @@ QString decodeLdifBase64Value(const QByteArray &rawBase64) {
         }
     }
     if (hasBinaryControl)
-        return QStringLiteral("[二进制 %1 字节]").arg(decoded.size());
+        return quesail::trText(QStringLiteral("[二进制 %1 字节]")).arg(decoded.size());
     const QString utf8 = QString::fromUtf8(decoded);
     if (utf8.contains(QChar::ReplacementCharacter))
-        return QStringLiteral("[二进制 %1 字节]").arg(decoded.size());
+        return quesail::trText(QStringLiteral("[二进制 %1 字节]")).arg(decoded.size());
     return utf8;
 }
 
@@ -439,7 +440,7 @@ QVector<KubeResourceItem> parseKubectlResourceListJson(const QByteArray &jsonByt
             const int ready = statusObj.value(QStringLiteral("readyReplicas")).toVariant().toInt();
             const int available = statusObj.value(QStringLiteral("availableReplicas")).toVariant().toInt();
             const int updated = statusObj.value(QStringLiteral("updatedReplicas")).toVariant().toInt();
-            item.status = QStringLiteral("%1/%2 就绪").arg(ready).arg(desired);
+            item.status = quesail::trText(QStringLiteral("%1/%2 就绪")).arg(ready).arg(desired);
             item.detail = QStringLiteral("Updated: %1 · Available: %2").arg(updated).arg(available);
             item.yamlOrJsonSummary = boundedPrettyJson(obj);
         } else if (lowerKind == QLatin1String("service")) {
@@ -469,7 +470,7 @@ QVector<KubeResourceItem> parseKubectlResourceListJson(const QByteArray &jsonByt
             const QJsonObject dataObj = obj.value(QStringLiteral("data")).toObject();
             const QJsonObject binObj = obj.value(QStringLiteral("binaryData")).toObject();
             const int totalKeys = dataObj.size() + binObj.size();
-            item.status = QStringLiteral("%1 项").arg(totalKeys);
+            item.status = quesail::trText(QStringLiteral("%1 项")).arg(totalKeys);
             QStringList keys = dataObj.keys() + binObj.keys();
             std::sort(keys.begin(), keys.end());
             if (keys.size() > 8)
@@ -483,12 +484,12 @@ QVector<KubeResourceItem> parseKubectlResourceListJson(const QByteArray &jsonByt
             QStringList keys = dataObj.keys() + strObj.keys();
             std::sort(keys.begin(), keys.end());
             keys.removeDuplicates();
-            item.status = QStringLiteral("%1 (%2 项)").arg(secretType).arg(keys.size());
+            item.status = quesail::trText(QStringLiteral("%1 (%2 项)")).arg(secretType).arg(keys.size());
             if (keys.size() > 8)
                 keys = keys.mid(0, 8) + QStringList{QStringLiteral("…")};
             item.detail = keys.isEmpty()
                               ? QStringLiteral("空 Secret（值已掩码）")
-                              : QStringLiteral("Keys (值已掩码): %1").arg(keys.join(QStringLiteral(", ")));
+                              : quesail::trText(QStringLiteral("Keys (值已掩码): %1")).arg(keys.join(QStringLiteral(", ")));
             item.yamlOrJsonSummary = boundedPrettyJson(maskSecretJsonObject(obj));
         } else {
             const QString phase = statusObj.value(QStringLiteral("phase")).toString();

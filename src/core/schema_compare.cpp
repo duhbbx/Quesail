@@ -1,4 +1,5 @@
 #include "quesail/schema_compare.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_types.hpp"
@@ -200,19 +201,19 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
         const QString key = normalizeName(sc.name, options.caseInsensitiveNames);
         const auto it = dstColIndex.constFind(key);
         if (it == dstColIndex.cend()) {
-            out.push_back({QStringLiteral("字段 %1").arg(sc.name), formatColumnSummary(sc), QStringLiteral("(不存在)")});
+            out.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(sc.name), formatColumnSummary(sc), QStringLiteral("(不存在)")});
             continue;
         }
         matchedDstCols.insert(key);
         const auto &dc = dst.columns[*it];
         if (sc.type.simplified().compare(dc.type.simplified(), Qt::CaseInsensitive) != 0)
-            out.push_back({QStringLiteral("字段 %1.类型").arg(sc.name), sc.type, dc.type});
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.类型")).arg(sc.name), sc.type, dc.type});
         if (sc.nullable != dc.nullable)
-            out.push_back({QStringLiteral("字段 %1.可空").arg(sc.name),
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.可空")).arg(sc.name),
                            sc.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"),
                            dc.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL")});
         if (sc.primaryKey != dc.primaryKey)
-            out.push_back({QStringLiteral("字段 %1.主键").arg(sc.name),
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.主键")).arg(sc.name),
                            sc.primaryKey ? QString::number(sc.primaryKey) : QStringLiteral("否"),
                            dc.primaryKey ? QString::number(dc.primaryKey) : QStringLiteral("否")});
         const auto normalizedDefault = [](const TableColumn &col) {
@@ -222,32 +223,32 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             return expr;
         };
         if (normalizedDefault(sc) != normalizedDefault(dc))
-            out.push_back({QStringLiteral("字段 %1.默认值").arg(sc.name),
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.默认值")).arg(sc.name),
                            sc.defaultExpression.trimmed(), dc.defaultExpression.trimmed()});
         if (!options.ignoreAutoIncrement && sc.autoIncrement != dc.autoIncrement)
-            out.push_back({QStringLiteral("字段 %1.自增").arg(sc.name),
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.自增")).arg(sc.name),
                            sc.autoIncrement ? QStringLiteral("是") : QStringLiteral("否"),
                            dc.autoIncrement ? QStringLiteral("是") : QStringLiteral("否")});
         if (!options.ignoreComments && sc.comment != dc.comment)
-            out.push_back({QStringLiteral("字段 %1.注释").arg(sc.name), sc.comment, dc.comment});
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.注释")).arg(sc.name), sc.comment, dc.comment});
         if (sc.generatedExpression.simplified() != dc.generatedExpression.simplified() ||
             sc.generation.compare(dc.generation, Qt::CaseInsensitive) != 0) {
-            out.push_back({QStringLiteral("字段 %1.生成表达式").arg(sc.name),
+            out.push_back({quesail::trText(QStringLiteral("字段 %1.生成表达式")).arg(sc.name),
                            sc.generatedExpression.simplified(),
                            dc.generatedExpression.simplified()});
         }
         if (!options.ignoreTableOptions) {
             if (sc.collation != dc.collation)
-                out.push_back({QStringLiteral("字段 %1.排序规则").arg(sc.name), sc.collation, dc.collation});
+                out.push_back({quesail::trText(QStringLiteral("字段 %1.排序规则")).arg(sc.name), sc.collation, dc.collation});
             if (sc.attributes.simplified() != dc.attributes.simplified())
-                out.push_back({QStringLiteral("字段 %1.属性").arg(sc.name), sc.attributes.simplified(), dc.attributes.simplified()});
+                out.push_back({quesail::trText(QStringLiteral("字段 %1.属性")).arg(sc.name), sc.attributes.simplified(), dc.attributes.simplified()});
         }
     }
 
     for (const auto &dc : dst.columns) {
         const QString key = normalizeName(dc.name, options.caseInsensitiveNames);
         if (!matchedDstCols.contains(key))
-            out.push_back({QStringLiteral("字段 %1").arg(dc.name), QStringLiteral("(不存在)"), formatColumnSummary(dc)});
+            out.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(dc.name), QStringLiteral("(不存在)"), formatColumnSummary(dc)});
     }
 
     auto objectKey = [&](const TableObject &obj) {
@@ -693,7 +694,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
 
     if (source.driver != target.driver &&
         !(isMySqlFamily(source.driver) && isMySqlFamily(target.driver))) {
-        result.warnings.append(QStringLiteral("源数据库 (%1) 与目标数据库 (%2) 方言不同，部分类型或选项差异可能需要手动调整。")
+        result.warnings.append(quesail::trText(QStringLiteral("源数据库 (%1) 与目标数据库 (%2) 方言不同，部分类型或选项差异可能需要手动调整。"))
                                    .arg(databaseKindName(source.driver), databaseKindName(target.driver)));
     }
 
@@ -876,7 +877,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
         diff.foreignKeyTargets = extractForeignKeyTargets(st);
         diff.properties.push_back({QStringLiteral("对象状态"), QStringLiteral("存在"), QStringLiteral("(不存在)")});
         for (const auto &col : st.columns)
-            diff.properties.push_back({QStringLiteral("字段 %1").arg(col.name), formatColumnSummary(col), QStringLiteral("(不存在)")});
+            diff.properties.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(col.name), formatColumnSummary(col), QStringLiteral("(不存在)")});
         for (const auto &obj : st.objects)
             diff.properties.push_back({tableObjectKindName(obj.kind) + QLatin1Char(' ') + obj.name, formatObjectSummary(obj), QStringLiteral("(不存在)")});
         ++result.onlyInSourceCount;
@@ -902,7 +903,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
         diff.foreignKeyTargets = extractForeignKeyTargets(dt);
         diff.properties.push_back({QStringLiteral("对象状态"), QStringLiteral("(不存在)"), QStringLiteral("存在")});
         for (const auto &col : dt.columns)
-            diff.properties.push_back({QStringLiteral("字段 %1").arg(col.name), QStringLiteral("(不存在)"), formatColumnSummary(col)});
+            diff.properties.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(col.name), QStringLiteral("(不存在)"), formatColumnSummary(col)});
         for (const auto &obj : dt.objects)
             diff.properties.push_back({tableObjectKindName(obj.kind) + QLatin1Char(' ') + obj.name, QStringLiteral("(不存在)"), formatObjectSummary(obj)});
         ++result.onlyInTargetCount;
@@ -1213,7 +1214,7 @@ SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const 
             ++result.appliedStatements;
         }
         if (result.failedStatements > 0) {
-            result.error = QStringLiteral("部分语句执行失败：%1 条成功，%2 条失败")
+            result.error = quesail::trText(QStringLiteral("部分语句执行失败：%1 条成功，%2 条失败"))
                                .arg(result.appliedStatements)
                                .arg(result.failedStatements);
         }

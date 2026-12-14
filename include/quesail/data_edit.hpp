@@ -17,7 +17,9 @@ struct DataSortTerm {
     QString column;
     bool descending = false;
 };
+inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12, maxCqlDeleteRows = 25;
 enum class TablePkSortPolicy { None, Ascending, Descending };
+struct DataRowChange;
 QVector<DataSortTerm> defaultPrimaryKeyOrder(const TableDefinition &schema, TablePkSortPolicy policy);
 QVector<DataSortTerm> normalizeDataSortTerms(const QVector<DataSortTerm> &terms,
                                              int maxTerms = maxDataSortTerms);
@@ -57,7 +59,6 @@ QString buildTablePartitionDataQuerySql(DatabaseKind kind,
 QString buildSafeSelectRowCountSql(DatabaseKind kind,
                                    const QString &selectSql,
                                    QString *blockedReason = nullptr);
-inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12, maxCqlDeleteRows = 25;
 struct DataPageRequest {
     CatalogNode node;
     int pageSize=100,filterColumn=-1,sortColumn=-1;

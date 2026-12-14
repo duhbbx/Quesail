@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "ignite3_objects.hpp"
 #include "quesail/olap_workbench.hpp"
@@ -42,7 +43,7 @@ void identifier(const QString& name,DatabaseKind kind) {
     const int max = pgNames ? 63 : isH2Family(kind) ? 256 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 255
         : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
     require((bytes ? name.toUtf8().size() : name.size()) <= max,
-        QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(bytes ? "字节" : "字符"));
+        quesail::trText(QString("名称过长；此数据库允许最多 %1 %2。")).arg(max).arg(bytes ? "字节" : "字符"));
 }
 QString option(const QString& value) {
     require(QRegularExpression("^[A-Za-z0-9_]+$").match(value).hasMatch(),"字符集或排序规则名称无效。");return value;
@@ -53,7 +54,7 @@ QString oracleUserSql(DatabaseKind kind, const NamespaceDraft& d, bool revealPas
     for(const auto& name:{d.name,d.defaultTablespace,d.temporaryTablespace})if(!name.isEmpty()) {
         const int limit = oceanBase ? 64 : 30;
         require(!name.trimmed().isEmpty() && name.toUtf8().size() <= limit && !name.contains(QChar(0)) &&
-            !name.contains('"'), QString("用户或表空间名称须为 1–%1 字节，不能包含双引号。").arg(limit));
+            !name.contains('"'), quesail::trText(QString("用户或表空间名称须为 1–%1 字节，不能包含双引号。")).arg(limit));
         for(auto c:name)require(!c.isSpace() || c==QChar(' '),"Oracle 名称不能包含换行或控制字符。");
         for(auto c:name)require(c.unicode()>=32 && c.unicode()!=127,"Oracle 名称不能包含控制字符。");
     }
@@ -1142,7 +1143,7 @@ RenameSchemaPlan buildRenameSchemaSql(DatabaseKind kind,
         oldLower.startsWith(QLatin1String("pg_temp")) ||
         oldLower == QLatin1String("sys") ||
         oldLower == QLatin1String("dbo")) {
-        plan.error = QStringLiteral("系统内置或受保护 Schema（%1）不允许重命名。").arg(oldName);
+        plan.error = quesail::trText(QStringLiteral("系统内置或受保护 Schema（%1）不允许重命名。")).arg(oldName);
         return plan;
     }
 

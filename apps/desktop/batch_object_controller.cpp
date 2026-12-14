@@ -1,4 +1,5 @@
 #include "quesail/package_design.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "main_window.hpp"
 #include "components.hpp"
@@ -67,7 +68,7 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     if (profile==profiles_.cend() || nodes.size()<2) return;
     const auto& kind=nodes.front().kind;
     const auto driver=profile->driver;
-    auto* heading=menu->addAction(QString("已选择 %1 个对象").arg(nodes.size()));
+    auto* heading=menu->addAction(quesail::trText(QString("已选择 %1 个对象")).arg(nodes.size()));
     heading->setEnabled(false);
     menu->addSeparator();
     auto* generate=quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
@@ -146,7 +147,7 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
         if (path.isEmpty()) return;
     }
     QString rejection;
-    const auto job=tasks_->submit({title,QString("%1 · %2 个对象").arg(profile->name).arg(nodes.size()),{},path},
+    const auto job=tasks_->submit({title,quesail::trText(QString("%1 · %2 个对象")).arg(profile->name).arg(nodes.size()),{},path},
         [profile=*profile,nodes,statement,path](const quesail::TaskContext& task) {
             quesail::TaskResult result;
             if (!path.isEmpty()) {
@@ -163,7 +164,7 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
                 if (task.cancel->load()) { result.cancelled=true; return result; }
                 result.payload=temporary.data();
             }
-            result.detail=QString("已处理 %1 个对象").arg(nodes.size());
+            result.detail=quesail::trText(QString("已处理 %1 个对象")).arg(nodes.size());
             return result;
         },&rejection);
     if (job.isEmpty()) { showError("无法启动批量 SQL 任务",rejection); return; }
@@ -225,7 +226,7 @@ void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogN
                 if (task.cancel->load()) { result.cancelled = true; return result; }
                 result.payload = temporary.data();
             }
-            result.detail = QString("已处理 %1 个对象").arg(targets.size());
+            result.detail = quesail::trText(QString("已处理 %1 个对象")).arg(targets.size());
             return result;
         }, &rejection);
     if (job.isEmpty()) { showError("无法启动批量 SQL 任务", rejection); return; }
@@ -319,7 +320,7 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail:
                 navigation_->queueRefresh(id);
                 if (tabs_->count()==0) newQuery();
                 refreshWorkspaceActivity();
-                const auto summary=QString("已删除 %1 / %2 个对象").arg(result.removed.size()).arg(total);
+                const auto summary=quesail::trText(QString("已删除 %1 / %2 个对象")).arg(result.removed.size()).arg(total);
                 status_->setText(summary);
                 if (!result.error.isEmpty())
                     showError("批量删除失败",summary+(result.rolledBack?" · 已回滚":"")+"\n"+result.error);

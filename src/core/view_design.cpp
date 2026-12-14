@@ -508,7 +508,7 @@ ExtractedViewColumns extractPostgresViewProjectionNames(const QString& sqlText) 
             const QString w = textOf(i);
             if (w == QLatin1String(","))
                 continue;
-            if (ts[i].kind == sql::TokenKind::Word || ts[i].kind == sql::TokenKind::QuotedIdentifier)
+            if (ts[i].kind == sql::TokenKind::Word || ts[i].kind == sql::TokenKind::Identifier)
                 out.columns.push_back(unquotePgIdentifier(w));
         }
         out.reliable = !out.columns.isEmpty();
@@ -629,7 +629,7 @@ ExtractedViewColumns extractPostgresViewProjectionNames(const QString& sqlText) 
         if (lastText == QLatin1String("*")) {
             return ExtractedViewColumns{};
         }
-        if (ts[lastIdx].kind == sql::TokenKind::Word || ts[lastIdx].kind == sql::TokenKind::QuotedIdentifier) {
+        if (ts[lastIdx].kind == sql::TokenKind::Word || ts[lastIdx].kind == sql::TokenKind::Identifier) {
             out.columns.push_back(unquotePgIdentifier(lastText));
         } else {
             out.columns.push_back(QStringLiteral("?column?"));

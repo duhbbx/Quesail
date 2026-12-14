@@ -50,7 +50,33 @@ void readSection(QString &notice, const Cancellation &cancel, const QString &lab
 void appendPrincipals(ServerAccountCatalog &catalog, const QueryResult &result, P kind) {
     for (const auto &row : result.rows)
         catalog.principals << ServerPrincipal{row.value(0).toString(), {}, kind,
-                                              row.value(1).toString(), row.value(2).toBool()};
+                                              row.value(1).toString(), row.value(2).toBool(),
+                                              row.size() > 3 && row.value(3).toBool()};
+}
+
+ServerAccountCatalog finishCatalog(ServerAccountCatalog out, const ConnectionProfile &p) {
+    if (std::any_of(out.principals.cbegin(), out.principals.cend(),
+                    [](const ServerPrincipal &principal) { return principal.current; }))
+        return out;
+    const QString user = p.user.trimmed();
+    if (user.isEmpty())
+        return out;
+    QVector<int> exact;
+    QVector<int> folded;
+    for (int i = 0; i < out.principals.size(); ++i) {
+        const auto &principal = out.principals.at(i);
+        if (principal.kind != P::User)
+            continue;
+        if (principal.name == user)
+            exact << i;
+        else if (principal.name.compare(user, Qt::CaseInsensitive) == 0)
+            folded << i;
+    }
+    if (exact.size() == 1)
+        out.principals[exact.front()].current = true;
+    else if (exact.isEmpty() && folded.size() == 1)
+        out.principals[folded.front()].current = true;
+    return out;
 }
 
 void appendRows(ServerAccountDetails &details, const QueryResult &result, const QString &section = {}) {
@@ -91,7 +117,8 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         if (row.value(3).toBool()) status << "CREATEROLE";
         if (row.value(4).toBool()) status << "CREATEDB";
         out.principals << ServerPrincipal{name, {}, canLogin ? P::User : P::Role, status.join(" · "),
-                                          name.startsWith(names.prefix) || row.value(5).toBool()};
+                                          name.startsWith(names.prefix) || row.value(5).toBool(),
+                                          row.value(5).toBool()};
     }
 }
 
@@ -101,17 +128,19 @@ void catalogOracle(Database &db, const ConnectionProfile& profile, const Cancell
         try {
             if (yashan) {
                 appendPrincipals(out, read(db, "SELECT username,account_status,CASE WHEN database_maintained='Y' OR "
-                    "username=SYS_CONTEXT('USERENV','SESSION_USER') THEN 1 ELSE 0 END FROM SYS.DBA_USERS "
+                    "username=SYS_CONTEXT('USERENV','SESSION_USER') THEN 1 ELSE 0 END,"
+                    "CASE WHEN username=SYS_CONTEXT('USERENV','SESSION_USER') THEN 1 ELSE 0 END FROM SYS.DBA_USERS "
                     "ORDER BY username FETCH FIRST 5001 ROWS ONLY", cancel), P::User);
                 return;
             }
             appendPrincipals(out, read(db, "SELECT username,account_status,CASE WHEN username IN "
-                "('SYS','SYSTEM') OR username=USER THEN 1 ELSE 0 END "
+                "('SYS','SYSTEM') OR username=USER THEN 1 ELSE 0 END,"
+                "CASE WHEN username=USER THEN 1 ELSE 0 END "
                 "FROM (SELECT username,account_status FROM dba_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
         } catch (const std::exception &) {
             if (cancel->load()) throw;
             appendPrincipals(out, read(db, "SELECT username,NULL,CASE WHEN username IN ('SYS','SYSTEM') OR username=USER "
-                "THEN 1 ELSE 0 END FROM (SELECT username FROM all_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
+                "THEN 1 ELSE 0 END,CASE WHEN username=USER THEN 1 ELSE 0 END FROM (SELECT username FROM all_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
             out.notice = "连接可查看 ALL_USERS。账号状态需要 DBA_USERS 读取权限。";
         }
     });
@@ -153,6 +182,18 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});
             }
         });
+        QString currentUser;
+        QString currentHost;
+        try {
+            const auto self = read(db, "SELECT CURRENT_USER()", cancel).rows.value(0).value(0).toString();
+            const auto separator = self.lastIndexOf('@');
+            if (separator >= 0) {
+                currentUser = self.left(separator);
+                currentHost = self.mid(separator + 1);
+            }
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+        }
         const auto list=[&] {
             try {
                 return read(db, "SELECT User,Host,plugin,CASE WHEN account_locked='Y' "
@@ -165,10 +206,8 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                 } catch (const std::exception&) {
                     if ((!supportsRoleVersion && p.driver != DatabaseKind::Dolt && p.driver != DatabaseKind::TdSql && p.driver != DatabaseKind::GoldenDb) ||
                         cancel->load()) throw;
-                    const auto self = read(db,"SELECT CURRENT_USER()",cancel).rows.value(0).value(0).toString();
-                    const auto separator = self.lastIndexOf('@');
-                    if (separator < 0) throw;
-                    out.principals << ServerPrincipal{self.left(separator),self.mid(separator+1),P::User,{},true};
+                    if (currentHost.isEmpty() && currentUser.isEmpty()) throw;
+                    out.principals << ServerPrincipal{currentUser, currentHost, P::User, {}, true, true};
                     if (!out.notice.isEmpty()) out.notice += '\n';
                     out.notice += "账号目录需要额外权限，当前仅显示已认证的账号。";
                     return QueryResult{};
@@ -179,8 +218,9 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
             const auto name = row.value(0).toString();
             const auto host = row.value(1).toString();
             const bool role = memberships.contains({name,host}) || row.value(3).toBool();
+            const bool isCurrent = !role && !currentHost.isEmpty() && name == currentUser && host == currentHost;
             out.principals << ServerPrincipal{name, host, role ? P::Role : P::User,
-                                              row.value(2).toString(), false};
+                                              row.value(2).toString(), false, isCurrent};
         }
         return;
     }
@@ -282,10 +322,13 @@ void detailsSqlServer(Database &db, const QString &key, P kind, const Cancellati
     });
     readSection(details.notice, cancel, "直接权限", [&] {
         appendRows(details, read(db, "SELECT TOP 5001 p.state_desc,p.permission_name,"
-            "CASE WHEN p.class=0 THEN DB_NAME() WHEN p.class=3 THEN QUOTENAME(s.name) "
-            "WHEN p.class=1 THEN COALESCE(QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id))+'.'+"
-            "QUOTENAME(OBJECT_NAME(p.major_id))+COALESCE('.'+QUOTENAME(COL_NAME(p.major_id,p.minor_id)),''),"
-            "CONVERT(varchar(20),p.major_id)) ELSE p.class_desc+' #'+CONVERT(varchar(20),p.major_id) END,"
+            "CASE WHEN p.class=0 THEN DB_NAME() COLLATE DATABASE_DEFAULT "
+            "WHEN p.class=3 THEN QUOTENAME(s.name) COLLATE DATABASE_DEFAULT "
+            "WHEN p.class=1 THEN COALESCE(QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id)) COLLATE DATABASE_DEFAULT+N'.'+"
+            "QUOTENAME(OBJECT_NAME(p.major_id)) COLLATE DATABASE_DEFAULT+"
+            "COALESCE(N'.'+QUOTENAME(COL_NAME(p.major_id,p.minor_id)) COLLATE DATABASE_DEFAULT,N''),"
+            "CONVERT(nvarchar(20),p.major_id) COLLATE DATABASE_DEFAULT) "
+            "ELSE p.class_desc COLLATE DATABASE_DEFAULT+N' #'+CONVERT(nvarchar(20),p.major_id) COLLATE DATABASE_DEFAULT END,"
             "USER_NAME(p.grantor_principal_id) FROM sys.database_permissions p "
             "LEFT JOIN sys.schemas s ON p.class=3 AND s.schema_id=p.major_id "
             "WHERE p.grantee_principal_id=DATABASE_PRINCIPAL_ID(N" + key + ") ORDER BY p.class,p.major_id,p.minor_id,p.permission_name", cancel));
@@ -308,7 +351,7 @@ void detailsSqlServerInstance(Database &db, const QString &key, P kind, const Ca
         });
     readSection(details.notice,cancel,"实例权限",[&] {
         appendRows(details,read(db,"SELECT TOP 5001 p.state_desc,p.permission_name,p.class_desc,"
-            "CASE WHEN p.class=101 THEN sp.name ELSE CONVERT(varchar(32),p.major_id) END,grantor.name "
+            "CASE WHEN p.class=101 THEN sp.name COLLATE DATABASE_DEFAULT ELSE CONVERT(nvarchar(32),p.major_id) COLLATE DATABASE_DEFAULT END,grantor.name "
             "FROM sys.server_permissions p LEFT JOIN sys.server_principals sp ON p.class=101 AND sp.principal_id=p.major_id "
             "LEFT JOIN sys.server_principals grantor ON grantor.principal_id=p.grantor_principal_id "
             "WHERE p.grantee_principal_id="+id+" ORDER BY p.class,p.major_id,p.permission_name",cancel));
@@ -443,7 +486,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
 ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p, const Cancellation &cancel, AccountRealm realm) {
     const auto engine = accountEngine(p.driver,realm);
     if (engine == E::Mongo || engine == E::Redis)
-        return readCommandAccounts(db, p, cancel);
+        return finishCatalog(readCommandAccounts(db, p, cancel), p);
     ServerAccountCatalog out;
     if (engine==E::Ignite2) {
         out.notice="仅显示当前节点活跃客户端的账号。可输入已知账号以管理离线用户。";
@@ -456,8 +499,8 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         });
         if (!p.user.isEmpty() && std::none_of(out.principals.cbegin(),out.principals.cend(),
             [&p](const ServerPrincipal& user){ return user.name==p.user; }))
-            out.principals<<ServerPrincipal{p.user,{},P::User,"连接配置中的账号",p.user=="ignite"};
-        return out;
+            out.principals<<ServerPrincipal{p.user,{},P::User,"连接配置中的账号",p.user=="ignite",true};
+        return finishCatalog(std::move(out), p);
     }
     if (engine==E::Ignite3) {
         const auto result=jsonAccountResult(db,{{"operation","ignite3Accounts"}},cancel);
@@ -467,10 +510,10 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             if (provider.isEmpty()) fail("Ignite 3 账号提供方缺失。");
             if (user.isEmpty()) out.providers<<provider;
             else out.principals<<ServerPrincipal{user,provider,P::User,"Basic",
-                user.compare(p.user,Qt::CaseInsensitive)==0};
+                user.compare(p.user,Qt::CaseInsensitive)==0,user.compare(p.user,Qt::CaseInsensitive)==0};
         }
         if (out.providers.isEmpty()) out.notice="当前集群没有 Basic 认证提供方。";
-        return out;
+        return finishCatalog(std::move(out), p);
     }
     if (engine==E::Nacos) {
         for (const auto kind : {P::User,P::Role}) {
@@ -485,7 +528,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 }
             });
         }
-        return out;
+        return finishCatalog(std::move(out), p);
     }
     if (engine==E::Etcd) {
         for (const auto kind : {P::User,P::Role}) {
@@ -499,7 +542,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 }
             });
         }
-        return out;
+        return finishCatalog(std::move(out), p);
     }
     if (engine == E::Milvus) {
         out.database = p.database.isEmpty() ? QString("default") : p.database;
@@ -515,7 +558,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 }
             });
         }
-        return out;
+        return finishCatalog(std::move(out), p);
     }
     if (engine == E::Weaviate) {
         QString current;
@@ -531,7 +574,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 const bool active=row.value(result.columns.indexOf("active")).toBool();
                 if (username.isEmpty()) continue;
                 const auto status=active ? QString("活动") : QString("已停用");
-                out.principals << ServerPrincipal{username,{},P::User,status,username==current || type=="db_env_user"};
+                out.principals << ServerPrincipal{username,{},P::User,status,username==current || type=="db_env_user",username==current};
             }
         });
         readSection(out.notice,cancel,"角色",[&] {
@@ -540,7 +583,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 if (!name.isEmpty()) out.principals << ServerPrincipal{name,{},P::Role,{},weaviateBuiltInRole(name)};
             }
         });
-        return out;
+        return finishCatalog(std::move(out), p);
     }
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
@@ -934,22 +977,25 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
     case E::SqlServer:
         for (const auto &row : read(db, "SELECT TOP 5001 name,type,authentication_type_desc,CASE WHEN "
-            "is_fixed_role=1 OR principal_id<=4 OR name=USER_NAME() THEN 1 ELSE 0 END,type_desc "
+            "is_fixed_role=1 OR principal_id<=4 OR principal_id=DATABASE_PRINCIPAL_ID() THEN 1 ELSE 0 END,type_desc,"
+            "CASE WHEN principal_id=DATABASE_PRINCIPAL_ID() THEN 1 ELSE 0 END "
             "FROM sys.database_principals WHERE type IN ('R','S','U','G','E','X','A','C','K') ORDER BY name", cancel).rows) {
             const auto type = row.value(1).toString();
             out.principals << ServerPrincipal{row.value(0).toString(), {}, type=="R" ? P::Role : P::User,
-                row.value(2).toString(), row.value(3).toBool() || QStringList{"A","C","K"}.contains(type)};
+                row.value(2).toString(), row.value(3).toBool() || QStringList{"A","C","K"}.contains(type),
+                row.value(5).toBool()};
         }
         break;
     case E::SqlServerInstance:
         for (const auto &row : read(db,"SELECT TOP 5001 name,type,type_desc,is_disabled,"
-            "CASE WHEN is_fixed_role=1 OR principal_id=1 OR name='public' OR sid=SUSER_SID() THEN 1 ELSE 0 END "
+            "CASE WHEN is_fixed_role=1 OR principal_id=1 OR name='public' OR sid=SUSER_SID() THEN 1 ELSE 0 END,"
+            "CASE WHEN sid=SUSER_SID() THEN 1 ELSE 0 END "
             "FROM sys.server_principals WHERE type IN ('R','S','U','G','E','X','C','K') ORDER BY name",cancel).rows) {
             const auto type=row.value(1).toString();
             auto status=row.value(2).toString();
             if (type!="R" && row.value(3).toBool()) status+=" · 已禁用";
             out.principals << ServerPrincipal{row.value(0).toString(),{},type=="R" ? P::Role : P::User,
-                status,row.value(4).toBool() || type=="C" || type=="K"};
+                status,row.value(4).toBool() || type=="C" || type=="K",row.value(5).toBool()};
         }
         break;
     case E::ClickHouse:
@@ -1038,7 +1084,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         break;
     default: break;
     }
-    return out;
+    return finishCatalog(std::move(out), p);
 }
 
 ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProfile &p,

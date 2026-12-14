@@ -1,4 +1,5 @@
 #include "quesail/xlsx_codec.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QBuffer>
 #include <QDataStream>
@@ -225,7 +226,7 @@ class ZipArchive {
 public:
     explicit ZipArchive(const QString &path) : file_(path) {
         if (!file_.open(QIODevice::ReadOnly))
-            fail(QStringLiteral("无法打开 XLSX 文件：%1").arg(file_.errorString()));
+            fail(quesail::trText(QStringLiteral("无法打开 XLSX 文件：%1")).arg(file_.errorString()));
         parseCentralDirectory();
     }
 
@@ -234,22 +235,22 @@ public:
     QByteArray readBytes(const QString &name, qint64 maxBytes = kMaxMetadataEntryBytes) {
         const auto it = entries_.constFind(name);
         if (it == entries_.cend())
-            fail(QStringLiteral("XLSX 缺少必要条目：%1").arg(name));
+            fail(quesail::trText(QStringLiteral("XLSX 缺少必要条目：%1")).arg(name));
         const ZipReadEntry &entry = it.value();
         if (qint64(entry.uncompressedSize) > maxBytes)
-            fail(QStringLiteral("XLSX 条目 %1 超过大小限制").arg(name));
+            fail(quesail::trText(QStringLiteral("XLSX 条目 %1 超过大小限制")).arg(name));
 
         const qint64 dataOffset = seekEntryData(entry);
         if (!file_.seek(dataOffset))
-            fail(QStringLiteral("无法定位 XLSX 条目：%1").arg(name));
+            fail(quesail::trText(QStringLiteral("无法定位 XLSX 条目：%1")).arg(name));
 
         QByteArray out;
         if (entry.method == 0) {
             if (qint64(entry.compressedSize) > maxBytes)
-                fail(QStringLiteral("XLSX 条目 %1 超过大小限制").arg(name));
+                fail(quesail::trText(QStringLiteral("XLSX 条目 %1 超过大小限制")).arg(name));
             out = file_.read(entry.compressedSize);
             if (out.size() != qsizetype(entry.compressedSize))
-                fail(QStringLiteral("读取 XLSX 条目 %1 失败").arg(name));
+                fail(quesail::trText(QStringLiteral("读取 XLSX 条目 %1 失败")).arg(name));
         } else if (entry.method == 8) {
 #ifdef QUESAIL_XLSX_ZLIB
             out = inflateEntry(entry, maxBytes);
@@ -257,7 +258,7 @@ public:
             fail(QStringLiteral("当前构建未启用 ZLIB，无法读取压缩的 XLSX 条目"));
 #endif
         } else {
-            fail(QStringLiteral("不支持的 ZIP 压缩方式：%1").arg(entry.method));
+            fail(quesail::trText(QStringLiteral("不支持的 ZIP 压缩方式：%1")).arg(entry.method));
         }
         return out;
     }
@@ -407,7 +408,7 @@ public:
         if (!file_.seek(dataOffset))
             fail(QStringLiteral("无法定位 XLSX 工作表数据"));
         if (method_ != 0 && method_ != 8)
-            fail(QStringLiteral("不支持的 ZIP 压缩方式：%1").arg(method_));
+            fail(quesail::trText(QStringLiteral("不支持的 ZIP 压缩方式：%1")).arg(method_));
 #ifdef QUESAIL_XLSX_ZLIB
         if (method_ == 8) {
             if (inflateInit2(&zs_, -MAX_WBITS) != Z_OK)
@@ -1013,7 +1014,7 @@ QVector<WorkbookSheetRef> parseWorkbookSheets(ZipArchive &archive, QString *shar
         }
     }
     if (wbXml.hasError())
-        fail(QStringLiteral("解析 workbook.xml 失败：%1").arg(wbXml.errorString()));
+        fail(quesail::trText(QStringLiteral("解析 workbook.xml 失败：%1")).arg(wbXml.errorString()));
     return sheets;
 }
 
@@ -1051,7 +1052,7 @@ QStringList loadSharedStrings(ZipArchive &archive, const QString &path) {
         }
     }
     if (xml.hasError())
-        fail(QStringLiteral("解析 sharedStrings.xml 失败：%1").arg(xml.errorString()));
+        fail(quesail::trText(QStringLiteral("解析 sharedStrings.xml 失败：%1")).arg(xml.errorString()));
     return strings;
 }
 
@@ -1116,7 +1117,7 @@ bool iterateSheetRows(ZipArchive &archive,
                       int *dimensionRowsEstimate = nullptr) {
     const ZipReadEntry *entry = archive.findEntry(sheetPath);
     if (!entry)
-        fail(QStringLiteral("找不到工作表条目：%1").arg(sheetPath));
+        fail(quesail::trText(QStringLiteral("找不到工作表条目：%1")).arg(sheetPath));
 
     ZipEntryIODevice stream(archive, *entry);
     QXmlStreamReader xml(&stream);
@@ -1209,7 +1210,7 @@ bool iterateSheetRows(ZipArchive &archive,
     }
 
     if (xml.hasError())
-        fail(QStringLiteral("解析 XLSX 工作表 XML 失败：%1").arg(xml.errorString()));
+        fail(quesail::trText(QStringLiteral("解析 XLSX 工作表 XML 失败：%1")).arg(xml.errorString()));
     return true;
 }
 
@@ -1244,7 +1245,7 @@ TaskResult writeXlsxFile(const QString &path,
         qint64 totalRows = 0;
         for (const auto &sheet : sheets)
             totalRows += sheet.rows.size();
-        outcome.detail = QStringLiteral("已导出 %1 行").arg(totalRows);
+        outcome.detail = quesail::trText(QStringLiteral("已导出 %1 行")).arg(totalRows);
         outcome.artifacts << path;
         return outcome;
     } catch (const std::exception &e) {
@@ -1280,7 +1281,7 @@ XlsxPreview readXlsxPreview(const QString &path, int sheetIndex, int maxRows, in
         return preview;
 
     if (sheetIndex < 0 || sheetIndex >= sheets.size())
-        fail(QStringLiteral("工作表索引超出范围：%1").arg(sheetIndex));
+        fail(quesail::trText(QStringLiteral("工作表索引超出范围：%1")).arg(sheetIndex));
     preview.selectedSheet = sheetIndex;
 
     const QStringList sharedStrings = loadSharedStrings(archive, sharedStringsPath);
@@ -1320,7 +1321,7 @@ XlsxPreview readXlsxPreview(const QString &path, int sheetIndex, int maxRows, in
 
     if (maxSeenCols > preview.columns.size()) {
         for (int c = preview.columns.size(); c < maxSeenCols; ++c)
-            preview.columns << QStringLiteral("列 %1").arg(c + 1);
+            preview.columns << quesail::trText(QStringLiteral("列 %1")).arg(c + 1);
     }
     for (auto &row : preview.rows) {
         if (row.size() < maxSeenCols)
@@ -1338,7 +1339,7 @@ bool streamXlsxRows(const QString &path,
     QString sharedStringsPath;
     const auto sheets = parseWorkbookSheets(archive, &sharedStringsPath);
     if (sheetIndex < 0 || sheetIndex >= sheets.size())
-        fail(QStringLiteral("工作表索引超出范围：%1").arg(sheetIndex));
+        fail(quesail::trText(QStringLiteral("工作表索引超出范围：%1")).arg(sheetIndex));
 
     const QStringList sharedStrings = loadSharedStrings(archive, sharedStringsPath);
     return iterateSheetRows(

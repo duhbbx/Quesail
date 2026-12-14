@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
 #include "query_session_controller.hpp"
@@ -135,7 +136,7 @@ public:
             item->setData(group, Qt::UserRole + 2);
             item->setToolTip(Qt::convertFromPlainText(detail));
             auto* preview = new QStandardItem(quesail::ui::quickActionIcon(Icon::Views, false), "预览");
-            preview->setAccessibleText(QString("预览 %1 的 SQL").arg(name));
+            preview->setAccessibleText(quesail::trText(QString("预览 %1 的 SQL")).arg(name));
             model->appendRow({item, new QStandardItem(snippet ? "查询片段" : "SQL 文件"),
                               new QStandardItem(group.isEmpty() ? QString("未分组") : library.groupPath(group)),
                               new QStandardItem(modified), preview});
@@ -163,7 +164,7 @@ public:
             grid->selectRow(selected);
             if (!preferred.key.isEmpty()) grid->scrollTo(model->index(selected, 0));
         }
-        hint->setText(model->rowCount() ? QString("%1 条查询").arg(model->rowCount())
+        hint->setText(model->rowCount() ? quesail::trText(QString("%1 条查询")).arg(model->rowCount())
                                        : "没有匹配的查询");
     }
     void refresh() { refresh(selection()); }
@@ -726,14 +727,19 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     pane->grid->setSelectionMode(QAbstractItemView::SingleSelection);
     pane->grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pane->model = new QStandardItemModel(pane->grid);
-    pane->model->setHorizontalHeaderLabels({"名称", "类型", "分组", "修改时间", "SQL"});
+    pane->model->setHorizontalHeaderLabels({
+        quesail::trText(QStringLiteral("名称")),
+        quesail::trText(QStringLiteral("类型")),
+        quesail::trText(QStringLiteral("分组")),
+        quesail::trText(QStringLiteral("修改时间")),
+        QStringLiteral("SQL")});
     pane->grid->setModel(pane->model);
     pane->grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     pane->grid->setColumnWidth(1, 98);
     pane->grid->setColumnWidth(2, 158);
     pane->grid->setColumnWidth(3, 156);
     pane->grid->setColumnWidth(QueryLibrary::previewColumn, 92);
-    layout->addWidget(pane->grid);
+    layout->addWidget(pane->grid, 1);
     new QuerySqlPreview(*pane, profile == profiles_.cend() ? DatabaseKind::PostgreSQL : profile->driver);
     pane->hint = new QLabel;
     pane->hint->setObjectName("muted");
@@ -870,7 +876,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         } catch (const std::exception& e) {
             const bool restored = pane->folder.rename(name, old);
             showError("重命名失败", QString::fromUtf8(e.what()) +
-                (restored ? QString{} : QString("\n文件现名为 %1，请在查询库中重新设置分组。").arg(name)));
+                (restored ? QString{} : quesail::trText(QString("\n文件现名为 %1，请在查询库中重新设置分组。")).arg(name)));
             pane->refresh();
             return;
         }
@@ -891,7 +897,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         const auto name = editableSelection();
         if (name.isEmpty()) return;
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-        if (quesail::ui::MessageDialog::question(this, "移除查询", QString("将 %1 移到废纸篓？").arg(name),
+        if (quesail::ui::MessageDialog::question(this, "移除查询", quesail::trText(QString("将 %1 移到废纸篓？")).arg(name),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         const auto original = pane->folder.filePath(name);
         QString trashedPath;
@@ -920,7 +926,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     QStringList scope{connection_->itemText(connection_->findData(id))};
     if (!db.isEmpty()) scope << db;
     if (!schema.isEmpty() && schema != db) scope << schema;
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, "查询库 · " + scope.join(" / "),
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, quesail::trText(QStringLiteral("查询库")) + QStringLiteral(" · ") + scope.join(" / "),
                                           quesail::ui::objectIcon("querySnippets")));
 }
 
@@ -972,7 +978,7 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
     auto *pane = new MySqlAccountsPane(*profile, [this, id] {
         return databaseToolProfile(id, quesail::CatalogNode{});
     });
-    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限",
+    const auto index = addWorkspaceTab(pane, profile->name + QStringLiteral(" · ") + quesail::trText(QStringLiteral("用户与权限")),
                                        quesail::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow)
@@ -1093,7 +1099,7 @@ ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QStr
         return databaseToolProfile(id,context);
     });
     const auto index=addWorkspaceTab(pane,profile->name+
-        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限", quesail::ui::objectIcon("users"));
+        (database.isEmpty() ? QString{} : " / "+database)+QStringLiteral(" · ")+quesail::trText(QStringLiteral("用户与权限")), quesail::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow) pane->refresh();
     return pane;

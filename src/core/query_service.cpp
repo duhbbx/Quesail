@@ -1,4 +1,5 @@
 #include "quesail/bigquery.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/spark_catalog.hpp"
@@ -221,7 +222,7 @@ public:
                         const auto command = classifyRedisConsoleCommand(parsed);
                         if (command == RedisConsoleCommand::SwitchDatabase) {
                             const auto database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
-                            outcome.result.error = QString("Redis 命令台固定在当前逻辑库 db%1，请从导航树打开目标库的命令台").arg(database);
+                            outcome.result.error = quesail::trText(QString("Redis 命令台固定在当前逻辑库 db%1，请从导航树打开目标库的命令台")).arg(database);
                             return outcome;
                         }
                         if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
@@ -533,7 +534,7 @@ public:
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
-        if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0)outcome.result.error=QString("第 %1 条语句失败：\n").arg(outcome.failedStatement+1)+outcome.result.error;
+        if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
         outcome.result.elapsedMs=timer.elapsed();return outcome;
     }
 };

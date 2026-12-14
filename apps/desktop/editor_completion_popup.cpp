@@ -1,4 +1,5 @@
 #include "editor_completion_popup.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
 #include "popup_surface.hpp"
 
@@ -18,43 +19,47 @@ namespace {
 
 struct KindBadgeStyle {
     const char *glyph;
-    const char *fill;
-    const char *border;
-    const char *text;
+    QColor fill;
+    QColor border;
+    QColor text;
 };
 
 KindBadgeStyle badgeStyleForKind(const QString &kind) {
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto badge = [&](const char *glyph, const QString &bg, const QString &border, const QString &fg) -> KindBadgeStyle {
+        return {glyph, QColor(bg), QColor(border), QColor(fg)};
+    };
     if (kind == QLatin1String("table") || kind == QLatin1String("tableGroup"))
-        return {"T", "#e4f0fc", "#c5ddf6", "#2360a3"};
+        return badge("T", c.accentSoft, c.accentBorder, c.accentText);
     if (kind == QLatin1String("view") || kind == QLatin1String("materializedView"))
-        return {"V", "#e1f3f5", "#bde2e6", "#1d707d"};
+        return badge("V", c.badgeDevBg, c.badgeDevFg, c.badgeDevFg);
     if (kind == QLatin1String("column"))
-        return {"C", "#e4f5ed", "#bfe6d4", "#1f7852"};
+        return badge("C", c.badgeDevBg, c.badgeDevFg, c.badgeDevFg);
     if (kind == QLatin1String("keyword"))
-        return {"K", "#eaedfc", "#ced5f7", "#3b52b5"};
+        return badge("K", c.accentSoft, c.accentBorder, c.accentText);
     if (kind == QLatin1String("function"))
-        return {"f", "#f1ebfc", "#d9cbf7", "#6944b0"};
+        return badge("f", c.badgeProdBg, c.badgeProdFg, c.badgeProdFg);
     if (kind == QLatin1String("procedure") || kind == QLatin1String("package"))
-        return {"P", "#f3eafb", "#dec8f4", "#7741a8"};
+        return badge("P", c.badgeProdBg, c.badgeProdFg, c.badgeProdFg);
     if (kind == QLatin1String("snippet"))
-        return {"S", "#fdf1dc", "#f3d8a8", "#a66210"};
+        return badge("S", c.badgeTestBg, c.badgeTestFg, c.badgeTestFg);
     if (kind == QLatin1String("schema") || kind == QLatin1String("database"))
-        return {"D", "#e8eef5", "#cbd7e6", "#3d5a78"};
+        return badge("D", c.bgSubtle, c.border, c.textSecondary);
     if (kind == QLatin1String("alias") || kind == QLatin1String("cursor"))
-        return {"A", "#fbeee6", "#f2d2be", "#ab5224"};
+        return badge("A", c.badgeStagingBg, c.badgeStagingFg, c.badgeStagingFg);
     if (kind == QLatin1String("variable"))
-        return {"$", "#fbeee6", "#f2d2be", "#ab5224"};
+        return badge("$", c.badgeStagingBg, c.badgeStagingFg, c.badgeStagingFg);
     if (kind == QLatin1String("parameter"))
-        return {"@", "#fbeee6", "#f2d2be", "#ab5224"};
+        return badge("@", c.badgeStagingBg, c.badgeStagingFg, c.badgeStagingFg);
     if (kind == QLatin1String("type"))
-        return {"T", "#e5f3f2", "#c0e2df", "#28726d"};
+        return badge("T", c.badgeDevBg, c.badgeDevFg, c.badgeDevFg);
     if (kind == QLatin1String("sequence"))
-        return {"N", "#e0f4f1", "#a8dcd5", "#15665e"};
+        return badge("N", c.badgeDevBg, c.badgeDevFg, c.badgeDevFg);
     if (kind == QLatin1String("index"))
-        return {"I", "#eef1f6", "#d2dae6", "#53647a"};
+        return badge("I", c.bgSubtle, c.border, c.textSecondary);
     if (kind == QLatin1String("trigger") || kind == QLatin1String("event"))
-        return {"E", "#eef1f6", "#d2dae6", "#53647a"};
-    return {"#", "#eef1f6", "#d2dae6", "#53647a"};
+        return badge("E", c.bgSubtle, c.border, c.textSecondary);
+    return badge("#", c.bgSubtle, c.border, c.textSecondary);
 }
 
 QVector<bool> computeMatchedChars(const QString &label, const QString &prefix) {
@@ -146,6 +151,7 @@ public:
         if (row.width() <= 0 || row.height() <= 0)
             return;
 
+        const auto &c = quesail::activeThemeSpec().colors;
         const bool selected = option.state.testFlag(QStyle::State_Selected);
         const bool hovered = !selected && option.state.testFlag(QStyle::State_MouseOver);
 
@@ -154,12 +160,12 @@ public:
 
         if (selected || hovered) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(selected ? "#e2effd" : "#f1f5f9"));
+            painter->setBrush(QColor(selected ? c.accentSoft : c.bgHover));
             painter->drawRoundedRect(row, 6, 6);
         }
         if (selected) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor("#2968ad"));
+            painter->setBrush(QColor(c.accent));
             painter->drawRoundedRect(QRectF(row.left() + 2, row.top() + 5, 3, row.height() - 10), 1.5, 1.5);
         }
 
@@ -170,15 +176,15 @@ public:
         const QString kind = index.data(CompletionKindRole).toString();
         const auto badge = badgeStyleForKind(kind);
 
-        painter->setPen(QPen(QColor(badge.border), 1.0));
-        painter->setBrush(QColor(badge.fill));
+        painter->setPen(QPen(badge.border, 1.0));
+        painter->setBrush(badge.fill);
         painter->drawRoundedRect(QRectF(badgeRect).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
 
         QFont badgeFont = popup_->font();
         badgeFont.setPixelSize(11);
         badgeFont.setWeight(QFont::DemiBold);
         painter->setFont(badgeFont);
-        painter->setPen(QColor(badge.text));
+        painter->setPen(badge.text);
         painter->drawText(badgeRect, Qt::AlignCenter, QString::fromLatin1(badge.glyph));
 
         const int contentLeft = badgeRect.right() + 9;
@@ -195,10 +201,10 @@ public:
             const int tagHeight = 18;
             const QRect tagRect(contentRight - tagWidth, centerY - tagHeight / 2, tagWidth, tagHeight);
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(selected ? "#d2e5fa" : "#eef3f8"));
+            painter->setBrush(QColor(selected ? c.accentSoft : c.bgSubtle));
             painter->drawRoundedRect(tagRect, 4, 4);
             painter->setFont(tagFont);
-            painter->setPen(QColor(selected ? "#1e528c" : "#62768a"));
+            painter->setPen(QColor(selected ? c.accentText : c.textMuted));
             painter->drawText(tagRect, Qt::AlignCenter, kindLabel);
             contentRight = tagRect.left() - 8;
         }
@@ -230,7 +236,7 @@ public:
                 const int detailWidth = qMin(maxDetailWidth, detailMetrics.horizontalAdvance(secondary));
                 const QRect detailRect(contentRight - detailWidth, row.top(), detailWidth, row.height());
                 painter->setFont(detailFont);
-                painter->setPen(QColor(selected ? "#436689" : "#6f8296"));
+                painter->setPen(QColor(selected ? c.textSecondary : c.textMuted));
                 painter->drawText(detailRect, Qt::AlignRight | Qt::AlignVCenter,
                                   detailMetrics.elidedText(secondary, Qt::ElideRight, detailWidth));
                 labelWidth = qMax(0, detailRect.left() - 10 - contentLeft);
@@ -244,8 +250,8 @@ public:
             const bool elided = drawn != label;
             const int matchLimit = elided ? qMax(0, int(drawn.size()) - 1) : int(drawn.size());
 
-            const QColor normalColor(selected ? "#163e6c" : "#243447");
-            const QColor matchColor(selected ? "#0f4482" : "#165299");
+            const QColor normalColor(selected ? c.textSelected : c.textPrimary);
+            const QColor matchColor(c.accentText);
             const int baselineY = row.top() + (row.height() + sqlMetrics.ascent() - sqlMetrics.descent()) / 2;
 
             if (matched.isEmpty()) {
@@ -375,18 +381,20 @@ void SqlCompletionPopup::setShowFooter(bool show) {
 }
 
 void SqlCompletionPopup::applyPopupStyle() {
+    const auto &c = quesail::activeThemeSpec().colors;
     const int bottomPadding = showFooter_ ? footerHeight_ + 4 : 5;
     setStyleSheet(QStringLiteral(
         "QTreeView#sqlCompletionPopup { background: transparent; border: 0; outline: 0; padding: 5px 4px %1px 4px; }"
         "QTreeView#sqlCompletionPopup::item { background: transparent; border: 0; }"
         "QTreeView#sqlCompletionPopup QScrollBar:vertical { width: 7px; background: transparent; margin: 2px 1px; }"
-        "QTreeView#sqlCompletionPopup QScrollBar::handle:vertical { background: #c8d5e2; min-height: 24px; border-radius: 3px; }"
-        "QTreeView#sqlCompletionPopup QScrollBar::handle:vertical:hover { background: #a4b7ca; }"
+        "QTreeView#sqlCompletionPopup QScrollBar::handle:vertical { background: %2; min-height: 24px; border-radius: 3px; }"
+        "QTreeView#sqlCompletionPopup QScrollBar::handle:vertical:hover { background: %3; }"
         "QTreeView#sqlCompletionPopup QScrollBar::add-line:vertical, "
         "QTreeView#sqlCompletionPopup QScrollBar::sub-line:vertical { height: 0; }"
         "QTreeView#sqlCompletionPopup QScrollBar::add-page:vertical, "
         "QTreeView#sqlCompletionPopup QScrollBar::sub-page:vertical { background: transparent; }")
-        .arg(bottomPadding));
+        .arg(bottomPadding)
+        .arg(c.scrollHandle, c.borderFocus));
 }
 
 int SqlCompletionPopup::preferredWidth(int maxWidth) const {
@@ -462,18 +470,19 @@ void SqlCompletionPopup::paintCard() {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
+    const auto c = quesail::activeThemeSpec().colors;
     const QRectF cardRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath cardPath;
     cardPath.addRoundedRect(cardRect, quesail::ui::popupCornerRadius, quesail::ui::popupCornerRadius);
 
-    painter.fillPath(cardPath, QColor(quesail::ui::popupFill));
+    painter.fillPath(cardPath, QColor(quesail::ui::popupFillColor()));
 
     if (showFooter_ && height() > footerHeight_ + 16) {
         painter.save();
         painter.setClipPath(cardPath);
         const QRectF footerRect(0, height() - footerHeight_, width(), footerHeight_);
-        painter.fillRect(footerRect, QColor("#f6f9fc"));
-        painter.setPen(QColor("#e3ebf3"));
+        painter.fillRect(footerRect, QColor(c.bgPanelHeader));
+        painter.setPen(QColor(c.borderSubtle));
         painter.drawLine(QPointF(0, footerRect.top() + 0.5), QPointF(width(), footerRect.top() + 0.5));
 
         QFont footerFont = font();
@@ -483,16 +492,16 @@ void SqlCompletionPopup::paintCard() {
 
         QString hint;
         if (width() >= 360)
-            hint = QStringLiteral("Tab / Enter 接受 · Esc 关闭");
+            hint = quesail::trText(QStringLiteral("Tab / Enter 接受 · Esc 关闭"));
         else if (width() >= 270)
-            hint = QStringLiteral("Tab 接受 · Esc 关闭");
+            hint = quesail::trText(QStringLiteral("Tab 接受 · Esc 关闭"));
 
         const int leftPad = 11;
         const int rightPad = 11;
         int infoRight = width() - rightPad;
         if (!hint.isEmpty()) {
             const int hintWidth = fm.horizontalAdvance(hint);
-            painter.setPen(QColor("#7e91a4"));
+            painter.setPen(QColor(c.textMuted));
             painter.drawText(QRect(width() - rightPad - hintWidth, int(footerRect.top()),
                                    hintWidth, footerHeight_),
                              Qt::AlignRight | Qt::AlignVCenter, hint);
@@ -510,7 +519,7 @@ void SqlCompletionPopup::paintCard() {
             info = status_;
         if (!info.isEmpty() && infoRight > leftPad + 20) {
             const int maxInfoWidth = infoRight - leftPad;
-            painter.setPen(QColor("#52687e"));
+            painter.setPen(QColor(c.textSecondary));
             painter.drawText(QRect(leftPad, int(footerRect.top()), maxInfoWidth, footerHeight_),
                              Qt::AlignLeft | Qt::AlignVCenter,
                              fm.elidedText(info, Qt::ElideRight, maxInfoWidth));
@@ -518,7 +527,7 @@ void SqlCompletionPopup::paintCard() {
         painter.restore();
     }
 
-    painter.setPen(QPen(QColor(quesail::ui::popupBorder), 1.0));
+    painter.setPen(QPen(QColor(quesail::ui::popupBorderColor()), 1.0));
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(cardPath);
 }

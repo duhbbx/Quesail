@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
@@ -543,7 +544,7 @@ int dataColumn(const TableDefinition& schema, const QString& name) {
     for (int i = 0; i < schema.columns.size(); ++i)
         if (schema.columns[i].name == name)
             return i;
-    fail(QString("字段“%1”已不存在，请检查筛选与排序").arg(name));
+    fail(quesail::trText(QString("字段“%1”已不存在，请检查筛选与排序")).arg(name));
 }
 
 struct CqlDataQuery {
@@ -855,7 +856,7 @@ DataCommitResult modifyCqlDataRows(const ConnectionProfile& profile, const Table
     try {
         if (!canModifyCqlRow(profile, schema)) fail("当前 CQL 表无法在数据页修改或删除记录。");
         if (changes.isEmpty() || changes.size() > maxCqlDeleteRows)
-            fail(QString("每次最多提交 %1 条同分区删除记录。").arg(maxCqlDeleteRows));
+            fail(quesail::trText(QString("每次最多提交 %1 条同分区删除记录。")).arg(maxCqlDeleteRows));
         const bool deleting = changes.front().state == DataRowState::Deleted;
         if (changes.size() > 1) {
             QVector<QVector<QVariant>> rows;
@@ -4883,7 +4884,7 @@ MoneyEditParseResult parseMoneyColumnEditValue(const QString &rawInput, int maxF
         return result;
     }
     if (fracPart.size() > boundedFrac) {
-        result.error = QStringLiteral("金额小数位超过最大允许精度（%1 位）。").arg(boundedFrac);
+        result.error = quesail::trText(QStringLiteral("金额小数位超过最大允许精度（%1 位）。")).arg(boundedFrac);
         return result;
     }
 
@@ -4989,7 +4990,7 @@ ViewEditabilityCapability evaluatePostgresViewEditability(bool isAutoUpdatable,
         if (cap.canInsert) ops << QStringLiteral("INSERT");
         if (cap.canUpdate) ops << QStringLiteral("UPDATE");
         if (cap.canDelete) ops << QStringLiteral("DELETE");
-        cap.reason = QStringLiteral("视图通过 INSTEAD OF 触发器支持 %1 编辑。").arg(ops.join(QStringLiteral("/")));
+        cap.reason = quesail::trText(QStringLiteral("视图通过 INSTEAD OF 触发器支持 %1 编辑。")).arg(ops.join(QStringLiteral("/")));
     } else {
         cap.reason = QStringLiteral("视图既非自动可更新视图，也未配置 INSTEAD OF 触发器。");
     }
@@ -5060,7 +5061,7 @@ JsonCellUpdateFormat formatJsonCellUpdateLiteral(DatabaseKind kind,
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
     if (err.error != QJsonParseError::NoError || doc.isNull()) {
-        res.error = QStringLiteral("JSON 语法无效：%1").arg(err.errorString());
+        res.error = quesail::trText(QStringLiteral("JSON 语法无效：%1")).arg(err.errorString());
         return res;
     }
 

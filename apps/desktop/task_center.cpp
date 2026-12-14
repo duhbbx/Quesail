@@ -1,4 +1,5 @@
 #include "task_center.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QAbstractTableModel>
@@ -92,7 +93,8 @@ public:
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : 4; }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return {};
-        return QStringList{"任务", "状态", "进度", "提交时间"}.value(section);
+        const QString raw = QStringList{"任务", "状态", "进度", "提交时间"}.value(section);
+        return raw.isEmpty() ? QVariant{} : quesail::trText(raw);
     }
     QVariant data(const QModelIndex& index, int role) const override {
         if (!index.isValid()) return {};
@@ -145,19 +147,27 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     dialog_->setWindowModality(Qt::NonModal);
     dialog_->resize(1050, 600);
     dialog_->setMinimumSize(810, 470);
-    dialog_->setStyleSheet(R"(
-        QDialog#taskCenter { background: #f4f7fa; }
-        QLabel#taskCenterHeading { font-size: 21px; font-weight: 650; color: #172d46; }
-        QLabel#taskCenterCount { color: #536a7e; }
-        QFrame#taskCenterDetails { background: #ffffff; border: 1px solid #d6e1eb; border-radius: 8px; }
-        QLabel#taskCenterDetailTitle { color: #213b52; font-size: 15px; font-weight: 600; }
-        QPlainTextEdit#backgroundTaskDetail { background: #fff; border: 0; color: #35516a; }
-        QProgressBar#backgroundTaskProgress { border: 1px solid #c9dbea; border-radius: 6px; background: #edf3f8;
-            text-align: center; min-height: 16px; color: #173d5b; }
-        QProgressBar#backgroundTaskProgress::chunk { background: #8cc5e9; border-radius: 5px; }
-        QPushButton:hover { background: #e7f0f8; }
-        QPushButton#restoreTaskWindow:enabled { color: #0d4a73; background: #e1eff9; border: 1px solid #b6d6ec; }
-    )");
+    bindThemeRefresh(dialog_, [this] {
+        const auto spec = quesail::activeThemeSpec();
+        const auto &c = spec.colors;
+        dialog_->setPalette(buildThemePalette(spec));
+        dialog_->setStyleSheet(
+            QStringLiteral(R"(
+                QDialog#taskCenter { background:%1; color:%2; }
+                QLabel#taskCenterHeading { font-size:21px; font-weight:650; color:%2; }
+                QLabel#taskCenterCount { color:%3; }
+                QFrame#taskCenterDetails { background:%4; border:1px solid %5; border-radius:8px; }
+                QLabel#taskCenterDetailTitle { color:%2; font-size:15px; font-weight:600; }
+                QPlainTextEdit#backgroundTaskDetail { background:%4; border:0; color:%3; }
+                QProgressBar#backgroundTaskProgress { border:1px solid %6; border-radius:6px; background:%7;
+                    text-align:center; min-height:16px; color:%2; }
+                QProgressBar#backgroundTaskProgress::chunk { background:%8; border-radius:5px; }
+                QPushButton#restoreTaskWindow:enabled { color:%9; background:%10; border:1px solid %6; }
+            )")
+                .arg(c.bgCanvas, c.textPrimary, c.textSecondary, c.bgSurface, c.border,
+                     c.accentBorder, c.bgSubtle, c.accent, c.accentText)
+                .arg(c.accentSoft));
+    });
     auto* layout = new QVBoxLayout(dialog_);
     layout->setContentsMargins(20, 18, 20, 16);
     layout->setSpacing(13);
@@ -274,8 +284,8 @@ QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex
 
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
-    entry_->setText(active ? QString("任务 · %1").arg(active) : QString("任务"));
-    entry_->setToolTip(active ? QString("%1 项后台任务正在处理").arg(active) : QString("查看后台任务"));
+    entry_->setText(active ? quesail::trText(QString("任务 · %1")).arg(active) : QString("任务"));
+    entry_->setToolTip(active ? quesail::trText(QString("%1 项后台任务正在处理")).arg(active) : QString("查看后台任务"));
 
     const auto selected = selectedId();
     const auto* task = tasks_.info(id);
@@ -283,7 +293,7 @@ void TaskCenter::refresh(const QString& id) {
     if (task && row >= 0) {
         model_->update(row, *task);
         if (!task->active() && !dialogs_.value(id).keepFinished) dialogs_.remove(id);
-        count_->setText(QString("%1 项进行中 / %2 项任务").arg(active).arg(model_->rowCount()));
+        count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
         if (id == selected) refreshSelection();
         clear_->setEnabled(model_->rowCount() > active);
         return;
@@ -299,7 +309,7 @@ void TaskCenter::refresh(const QString& id) {
     const int selectedRow = model_->indexOf(selected);
     if (model_->rowCount()) grid_->setCurrentIndex(model_->index(std::max(0, selectedRow), 0));
     clear_->setEnabled(model_->rowCount() > active);
-    count_->setText(QString("%1 项进行中 / %2 项任务").arg(active).arg(model_->rowCount()));
+    count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
     refreshSelection();
 }
 

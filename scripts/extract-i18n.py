@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Extract all user-facing Simplified Chinese UI & core strings into 13 modular i18n JSON packs across 8 locales."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+I18N_DIR = ROOT / "resources" / "i18n"
+SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core"]
+SKIP_REL_PATHS = {
+    "src/core/i18n.cpp",
+}
+
+LOCALES = [
+    ("zh_CN", "简体中文"),
+    ("zh_TW", "繁體中文"),
+    ("en_US", "English"),
+    ("fr_FR", "Français"),
+    ("de_DE", "Deutsch"),
+    ("ja_JP", "日本語"),
+    ("ko_KR", "한국어"),
+    ("es_ES", "Español"),
+]
+
+MODULES = [
+    ("common", "通用按钮、状态提示、对话框操作、任务中心与外观/语言名称"),
+    ("menu", "主窗口、顶部菜单栏、连接树导航、快速跳转、工作区标签与帮助"),
+    ("connection", "数据库连接配置、SSH/SSL、账号权限、命名空间与云密钥库"),
+    ("query", "SQL 编辑器、查询执行、结果网格、调试、片段、历史与分析视图"),
+    ("preferences", "首选项、SQL 格式化、快捷键、驱动管理、更新与内存监控"),
+    ("table_design", "表结构设计、对象管理、源码编辑、ER 建模与 OLAP 设计器"),
+    ("migration", "跨库迁移、源/目标评估、向导、结构对比与数据比对界面"),
+    ("ai_assistant", "AI 助手、模型配置与 MCP 智能体面板"),
+    ("tools", "BI 看板、监控、文件分析、自动化、脱敏、Git、同步、插件与运维工具"),
+    ("core_common", "核心层通用错误、连接存储、凭证、元数据与对象模型"),
+    ("core_migration", "核心层迁移引擎、IR 转换、评估校验、对比与编排任务"),
+    ("core_query", "核心层查询服务、SQL 安全分析、结果编辑与方言脚本辅助"),
+    ("core_tools", "核心层企业工具、监控、脱敏、同步、自动化、插件与基础设施服务"),
+]
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+LOG_OR_PREPROC_RE = re.compile(
+    r"(?:^\s*#(?:include|pragma|define|if|ifdef|ifndef|elif|else|endif)\b|\b(?:qDebug|qWarning|qCritical|qInfo|Q_ASSERT|static_assert)\b)"
+)
+SQL_SAMPLE_RE = re.compile(
+    r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH|PRAGMA|EXPLAIN|BEGIN|DECLARE)\b.*\b(?:FROM|TABLE|INTO|WHERE|VALUES|JOIN|SET|INDEX|VIEW|PROCEDURE|TRIGGER)\b",
+    re.DOTALL,
+)
+
+ESC_MAP = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "0": "\0",
+}
+
+
+def unescape_cpp_string(inner: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = inner[i + 1]
+            if nxt in ESC_MAP:
+                out.append(ESC_MAP[nxt])
+                i += 2
+            elif nxt == "u" and i + 5 < n:
+                hex_part = inner[i + 2 : i + 6]
+                try:
+                    out.append(chr(int(hex_part, 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    out.append(nxt)
+                    i += 2
+            elif nxt == "x":
+                j = i + 2
+                while j < n and j < i + 6 and inner[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                if j > i + 2:
+                    try:
+                        out.append(chr(int(inner[i + 2 : j], 16)))
+                        i = j
+                        continue
+                    except ValueError:
+                        pass
+                out.append(nxt)
+                i += 2
+            else:
+                out.append(nxt)
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def scan_cpp_string_literals(src: str) -> list[tuple[int, str]]:
+    """Return list of (char_offset, unescaped_string) outside comments/raw-strings/chars."""
+    results: list[tuple[int, str]] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            continue
+        if c == "'":
+            i += 1
+            while i < n:
+                ch = src[i]
+                i += 1
+                if ch == "\\":
+                    if i < n:
+                        i += 1
+                elif ch == "'":
+                    break
+            continue
+        if c == "R" and i + 1 < n and src[i + 1] == '"':
+            prev = src[i - 1] if i > 0 else " "
+            ok_prefix = not (prev.isalnum() or prev == "_") or src[max(0, i - 2) : i] == "u8" or prev in ("u", "U", "L")
+            if ok_prefix:
+                j = i + 2
+                while j < n and src[j] not in ("(", "\n", '"'):
+                    j += 1
+                if j < n and src[j] == "(":
+                    delim = src[i + 2 : j]
+                    close_seq = ")" + delim + '"'
+                    end_pos = src.find(close_seq, j + 1)
+                    if end_pos != -1:
+                        i = end_pos + len(close_seq)
+                        continue
+        if c == '"':
+            start = i
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                ch = src[i]
+                if ch == "\\":
+                    if i + 1 < n:
+                        buf.append(src[i : i + 2])
+                        i += 2
+                    else:
+                        i += 1
+                elif ch == '"':
+                    i += 1
+                    break
+                else:
+                    buf.append(ch)
+                    i += 1
+            results.append((start, "".join(buf)))
+            continue
+        i += 1
+
+    # Merge adjacent C++ literals separated only by whitespace (e.g. "foo\n" "bar")
+    return results
+
+
+def should_include_string(s: str, src: str, pos: int) -> bool:
+    if not s or not CJK_RE.search(s):
+        return False
+    if len(s) > 500:
+        return False
+    # Ignore pure whitespace + single punctuation, or preprocessor/log lines
+    line_start = src.rfind("\n", 0, pos) + 1
+    line_prefix = src[line_start:pos]
+    if LOG_OR_PREPROC_RE.search(line_prefix):
+        return False
+    # Ignore regex patterns and non-UI SQL DDL sample scripts unless clearly sentence-like
+    if s.startswith("(?") or s.startswith("^["):
+        return False
+    if SQL_SAMPLE_RE.match(s) and not any(s.rstrip().endswith(p) for p in ("。", "：", ":", "！", "？")):
+        return False
+    return True
+
+
+def classify_module(rel_path: str) -> str:
+    name = pathlib.Path(rel_path).name.lower()
+    if rel_path.startswith("apps/desktop/"):
+        if any(k in name for k in ("data_transfer", "migration_", "import_wizard", "third_party_import", "schema_compare", "data_compare", "quick_backup")):
+            return "migration"
+        if any(k in name for k in ("ai_assistant", "ai_model", "agent_mcp")):
+            return "ai_assistant"
+        if any(k in name for k in ("application_settings", "sql_formatting", "keymap_dialog", "driver_manager", "java_launch", "update_dialog", "memory_monitor")):
+            return "preferences"
+        if any(k in name for k in ("connection_", "mysql_accounts", "server_accounts", "namespace_dialog", "tablespace_dialog", "cloud_secret", "ssh_key_dialog", "kylin_actions")):
+            return "connection"
+        if any(k in name for k in ("table_", "object_", "objects_", "statement_controller", "source_", "bulk_table", "batch_object", "dependency_graph", "er_", "dictionary_", "olap_designer", "sequence_dialog", "cql_", "db2_mqt", "sqlserver_indexed")):
+            return "table_design"
+        if any(k in name for k in ("query_", "editor", "sql_text_view", "result_", "data_pane", "debug_", "cell_inspector", "sql_ast", "sql_outline", "estimated_plan", "lineage_plan", "federated_query", "visual_query", "chart_view", "neo4j_graph", "sql_file_dialog", "context_select")):
+            return "query"
+        if any(k in name for k in ("main_window", "navigation_", "quick_jump", "quick_entr", "workspace_", "application_help", "main.cpp")):
+            return "menu"
+        if any(k in name for k in ("components", "preferences_widgets", "message_dialog", "hover_details", "export_paths", "task_center", "operation_monitor", "select.", "ui_i18n")):
+            return "common"
+        return "tools"
+
+    # src/core/
+    if any(k in name for k in ("migration", "data_transfer", "schema_compare", "data_compare", "third_party_import", "xlsx_codec")):
+        return "core_migration"
+    if any(k in name for k in ("query", "sql_", "fk_navigation", "data_edit", "statement", "result", "lineage", "federated", "visual_query", "chart", "cql_", "redis_", "document_", "vector_", "object_management", "object_dependencies", "table_actions", "table_design", "source_design", "sequence_design", "package_", "routine", "view", "trigger")):
+        return "core_query"
+    if any(k in name for k in ("bi_dashboard", "automation", "team_sync", "pii_masking", "git_workspace", "plugin", "k8s", "infra", "mq_ssh", "object_storage", "comm_tools", "server_tools", "db_monitor", "local_file_analytics", "olap", "er_", "keymap", "cloud_auth", "auto_updater", "memory_diagnostics", "ai_", "agent_", "scheduled_jobs", "ssh_")):
+        return "core_tools"
+    return "core_common"
+
+
+def load_existing_data() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Return (existing_key -> module, locale -> {key: non_empty_translation})."""
+    key_to_module: dict[str, str] = {}
+    translations: dict[str, dict[str, str]] = {loc: {} for loc, _ in LOCALES}
+    valid_modules = {m for m, _ in MODULES}
+
+    if not I18N_DIR.is_dir():
+        return key_to_module, translations
+
+    for loc, _ in LOCALES:
+        loc_dir = I18N_DIR / loc
+        if not loc_dir.is_dir():
+            continue
+        for json_file in sorted(loc_dir.glob("*.json")):
+            if json_file.name == "manifest.json":
+                continue
+            mod_name = json_file.stem
+            try:
+                doc = json.loads(json_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            entries = doc.get("entries", {})
+            if not isinstance(entries, dict):
+                continue
+            for k, v in entries.items():
+                if loc == "zh_CN" and mod_name in valid_modules and k not in key_to_module:
+                    key_to_module[k] = mod_name
+                if isinstance(v, str) and v != "":
+                    translations[loc][k] = v
+    return key_to_module, translations
+
+
+def main() -> int:
+    existing_key_module, existing_translations = load_existing_data()
+    module_keys: dict[str, set[str]] = {m: set() for m, _ in MODULES}
+    assigned_keys: dict[str, str] = {}
+
+    # 1. Seed existing zh_CN keys in their existing module first (preserves legacy keys & layout)
+    for k, mod in existing_key_module.items():
+        if mod in module_keys:
+            module_keys[mod].add(k)
+            assigned_keys[k] = mod
+
+    # 2. Extract from apps/desktop/ first (UI priority), then src/core/
+    for scan_dir in SCAN_DIRS:
+        for path in sorted(scan_dir.rglob("*.[ch]pp")):
+            rel = path.relative_to(ROOT).as_posix()
+            if rel in SKIP_REL_PATHS:
+                continue
+            src = path.read_text(encoding="utf-8", errors="ignore")
+            raw_literals = scan_cpp_string_literals(src)
+            if not raw_literals:
+                continue
+
+            # Merge adjacent string literals in the source view
+            merged: list[tuple[int, str]] = []
+            idx = 0
+            # Re-find positions only for whitespace gap checking using simple scan or line checks:
+            # Instead, scan returns individual raw string inner slices cleanly; multi-part literals are rare
+            # so handle individual literals cleanly with should_include_string.
+            mod = classify_module(rel)
+            for pos, raw_inner in raw_literals:
+                text = unescape_cpp_string(raw_inner)
+                if not should_include_string(text, src, pos):
+                    continue
+                if text not in assigned_keys:
+                    assigned_keys[text] = mod
+                    module_keys[mod].add(text)
+
+    # 3. Write modules.json
+    modules_doc = {
+        "version": 1,
+        "sourceLocale": "zh_CN",
+        "modules": [{"id": mid, "description": desc} for mid, desc in MODULES],
+    }
+    (I18N_DIR / "modules.json").write_text(
+        json.dumps(modules_doc, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    # 4. Write all 8 locales x 13 modules + manifests
+    module_ids = [mid for mid, _ in MODULES]
+    qrc_files: list[str] = ["modules.json", "schema.json"]
+
+    for loc, lang_label in LOCALES:
+        loc_dir = I18N_DIR / loc
+        loc_dir.mkdir(parents=True, exist_ok=True)
+        loc_translations = existing_translations.get(loc, {})
+
+        manifest = {
+            "locale": loc,
+            "language": lang_label,
+            "version": 1,
+            "modules": module_ids,
+        }
+        (loc_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        qrc_files.append(f"{loc}/manifest.json")
+
+        for mid in module_ids:
+            keys_sorted = sorted(module_keys[mid])
+            entries: dict[str, str] = {}
+            for k in keys_sorted:
+                if loc == "zh_CN":
+                    entries[k] = k
+                else:
+                    entries[k] = loc_translations.get(k, "")
+            pack = {
+                "locale": loc,
+                "module": mid,
+                "version": 1,
+                "entries": entries,
+            }
+            (loc_dir / f"{mid}.json").write_text(
+                json.dumps(pack, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            qrc_files.append(f"{loc}/{mid}.json")
+
+    # 5. Regenerate i18n.qrc
+    qrc_lines = ['<!DOCTYPE RCC>', '<RCC version="1.0">', '  <qresource prefix="/i18n">']
+    for rel_file in qrc_files:
+        qrc_lines.append(f"    <file>{rel_file}</file>")
+    qrc_lines.append("  </qresource>")
+    qrc_lines.append("</RCC>")
+    (I18N_DIR / "i18n.qrc").write_text("\n".join(qrc_lines) + "\n", encoding="utf-8")
+
+    total = sum(len(v) for v in module_keys.values())
+    print(f"Extracted {total} unique keys across {len(MODULES)} modules for {len(LOCALES)} locales:")
+    for mid, _ in MODULES:
+        print(f"  {mid:<16}: {len(module_keys[mid]):>5} keys")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

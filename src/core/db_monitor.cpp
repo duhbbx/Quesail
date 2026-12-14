@@ -1,4 +1,5 @@
 #include "quesail/db_monitor.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -789,7 +790,7 @@ DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile, con
     const MonitorFamily family = monitorFamily(profile.driver);
     if (family == MonitorFamily::Unsupported) {
         snapshot.warnings.append(
-            QStringLiteral("当前数据库类型暂不支持实时监控: %1").arg(databaseKindName(profile.driver)));
+            quesail::trText(QStringLiteral("当前数据库类型暂不支持实时监控: %1")).arg(databaseKindName(profile.driver)));
         return snapshot;
     }
 

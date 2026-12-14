@@ -1,4 +1,5 @@
 #include "scheduled_jobs_vendor.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 
@@ -53,7 +54,7 @@ QString timestamp(const QString &value, bool zoned = false, bool allowFraction =
 
 void bounded(const QString &value, int bytes, const QString &label, bool required = false) {
     if ((required && value.trimmed().isEmpty()) || value.toUtf8().size() > bytes || value.contains(QChar::Null))
-        fail(QString("%1需要有效内容，长度上限为 %2 字节。").arg(label).arg(bytes));
+        fail(quesail::trText(QString("%1需要有效内容，长度上限为 %2 字节。")).arg(label).arg(bytes));
 }
 
 void nameOf(const QString &value, int bytes = 128) { bounded(value, bytes, "任务名称", true); }

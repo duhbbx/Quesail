@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/olap_workbench.hpp"
@@ -145,7 +146,7 @@ QString runBackupClient(const QString& executable, const QStringList& arguments,
     }
     if (!drain()) return output->errorString();
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-        return diagnostics.isEmpty() ? QString("客户端退出代码 %1").arg(process.exitCode())
+        return diagnostics.isEmpty() ? quesail::trText(QString("客户端退出代码 %1")).arg(process.exitCode())
                                      : QString::fromUtf8(diagnostics).trimmed();
     return {};
 }
@@ -698,7 +699,7 @@ void MainWindow::showQuickBackup() {
                 nullptr, QFileDialog::DontConfirmOverwrite);
         if (file.isEmpty()) return;
         if (restoring && quesail::ui::MessageDialog::question(this, "恢复 PostgreSQL 数据库",
-                QString("将恢复到 %1 / %2。目标库须为空，且请确认归档来自可信来源。").arg(profile.name, profile.database),
+                quesail::trText(QString("将恢复到 %1 / %2。目标库须为空，且请确认归档来自可信来源。")).arg(profile.name, profile.database),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         if (!promptPassword(*selected)) return;
         profile.password = selected->password;
@@ -796,7 +797,7 @@ void MainWindow::loadQuickAutomation() {
                 quickBackupTimer_->start();
         }
     } catch (const std::exception& e) {
-        status_->setText(QString("无法读取自动备份设置  %1").arg(QString::fromUtf8(e.what())));
+        status_->setText(quesail::trText(QString("无法读取自动备份设置  %1")).arg(QString::fromUtf8(e.what())));
     }
 }
 
@@ -851,7 +852,7 @@ void MainWindow::runScheduledBackup(bool now) {
         const auto scopeCtx = quesail::ui::exportContext(oracleProfile, {}, oracleSchema);
         auto name = quesail::ui::exportStem(scopeCtx, "自动备份", timestamp) + ".sql";
         for (int copy = 2; output.exists(name); ++copy)
-            name = quesail::ui::exportStem(scopeCtx, QString("自动备份-%1").arg(copy), timestamp) + ".sql";
+            name = quesail::ui::exportStem(scopeCtx, quesail::trText(QString("自动备份-%1")).arg(copy), timestamp) + ".sql";
         const auto file = output.filePath(name);
         quesail::CatalogNode scope;
         scope.kind = QStringLiteral("schema");
@@ -865,7 +866,7 @@ void MainWindow::runScheduledBackup(bool now) {
     const auto scope = quesail::ui::exportContext(*profile);
     auto name = quesail::ui::exportStem(scope, "自动备份", timestamp) + ".sqlite";
     for (int copy = 2; output.exists(name); ++copy)
-        name = quesail::ui::exportStem(scope, QString("自动备份-%1").arg(copy), timestamp) + ".sqlite";
+        name = quesail::ui::exportStem(scope, quesail::trText(QString("自动备份-%1")).arg(copy), timestamp) + ".sqlite";
     const auto file = output.filePath(name);
     startSqliteBackup(source, file, true);
 }

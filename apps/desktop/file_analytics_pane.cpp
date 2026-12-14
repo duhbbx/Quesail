@@ -1,4 +1,5 @@
 #include "file_analytics_pane.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -325,7 +326,7 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
     auto *limitLabel = new QLabel(QStringLiteral("上限"), queryToolbar);
     limitSelect_ = new quesail::ui::Select(queryToolbar);
     for (int limit : {100, 500, 1000, 5000, 10000, 50000}) {
-        limitSelect_->addItem(QStringLiteral("%1 行").arg(limit), limit);
+        limitSelect_->addItem(quesail::trText(QStringLiteral("%1 行")).arg(limit), limit);
     }
     const int defaultLimitIdx = limitSelect_->findData(1000);
     if (defaultLimitIdx >= 0)
@@ -517,7 +518,7 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
     const auto cancel = inspectCancel_;
     const quint64 generation = ++inspectGeneration_;
     inspecting_ = true;
-    statusLabel_->setText(QStringLiteral("正在解析 %1 个本地文件 Schema…").arg(pending.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在解析 %1 个本地文件 Schema…")).arg(pending.size()));
     updateActionStates();
 
     struct InspectBatch {
@@ -582,7 +583,7 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
         if (!batch->errors.isEmpty()) {
             quesail::ui::MessageDialog::warning(this, QStringLiteral("部分文件解析失败"), batch->errors.join(QLatin1Char('\n')));
         }
-        statusLabel_->setText(QStringLiteral("已就绪，当前共 %1 个文件数据源").arg(sources_.size()));
+        statusLabel_->setText(quesail::trText(QStringLiteral("已就绪，当前共 %1 个文件数据源")).arg(sources_.size()));
         updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
@@ -604,7 +605,7 @@ void FileAnalyticsPane::removeSelectedFile() {
     sources_.removeAt(row);
     rebuildSourceViews();
     updateEngineBadge();
-    statusLabel_->setText(QStringLiteral("已移除数据源，当前剩余 %1 个文件").arg(sources_.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已移除数据源，当前剩余 %1 个文件")).arg(sources_.size()));
     updateActionStates();
 }
 
@@ -667,7 +668,7 @@ void FileAnalyticsPane::runQuery() {
             return;
         }
         if (!lastResult_.error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("查询失败：%1").arg(lastResult_.error));
+            statusLabel_->setText(quesail::trText(QStringLiteral("查询失败：%1")).arg(lastResult_.error));
             updateActionStates();
             return;
         }
@@ -682,7 +683,7 @@ void FileAnalyticsPane::runQuery() {
         const QString truncatedNote = lastResult_.result.truncated
                                           ? QStringLiteral("（结果已按上限截断）")
                                           : QString();
-        statusLabel_->setText(QStringLiteral("引擎：%1 · 返回 %2 行%3 · 耗时 %4 ms")
+        statusLabel_->setText(quesail::trText(QStringLiteral("引擎：%1 · 返回 %2 行%3 · 耗时 %4 ms"))
                                   .arg(lastResult_.engineUsed)
                                   .arg(lastResult_.result.rows.size())
                                   .arg(truncatedNote)
@@ -714,7 +715,7 @@ void FileAnalyticsPane::exportResult() {
         const QString path = quesail::ui::exportCachedResult(
             this, lastResult_.result, context, QStringLiteral("本地文件分析结果"), dialect, tableName);
         if (!path.isEmpty())
-            statusLabel_->setText(QStringLiteral("已导出结果至：%1").arg(path));
+            statusLabel_->setText(quesail::trText(QStringLiteral("已导出结果至：%1")).arg(path));
     } catch (const std::exception &e) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出失败"), QString::fromUtf8(e.what()));
     }
@@ -739,7 +740,7 @@ void FileAnalyticsPane::rebuildSourceViews(const QString &selectAlias) {
             QStringLiteral("%1  (%2 · %3 · %4)").arg(src.alias, fileName, formatText, sizeText),
             fileList_);
         listItem->setData(Qt::UserRole, src.alias);
-        listItem->setToolTip(QStringLiteral("%1\n格式：%2\n大小：%3\n列数：%4")
+        listItem->setToolTip(quesail::trText(QStringLiteral("%1\n格式：%2\n大小：%3\n列数：%4"))
                                  .arg(src.path, formatText, sizeText)
                                  .arg(src.columns.size()));
 

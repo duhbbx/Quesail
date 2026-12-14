@@ -1,4 +1,5 @@
 #include "db_monitor_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -163,16 +164,16 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("会话 ID");
-        case 1: return QStringLiteral("用户");
-        case 2: return QStringLiteral("主机");
-        case 3: return QStringLiteral("数据库");
-        case 4: return QStringLiteral("命令");
-        case 5: return QStringLiteral("状态");
-        case 6: return QStringLiteral("耗时");
-        case 7: return QStringLiteral("等待事件");
-        case 8: return QStringLiteral("阻塞源");
-        case 9: return QStringLiteral("SQL 摘要");
+        case 0: return quesail::trText(QStringLiteral("会话 ID"));
+        case 1: return quesail::trText(QStringLiteral("用户"));
+        case 2: return quesail::trText(QStringLiteral("主机"));
+        case 3: return quesail::trText(QStringLiteral("数据库"));
+        case 4: return quesail::trText(QStringLiteral("命令"));
+        case 5: return quesail::trText(QStringLiteral("状态"));
+        case 6: return quesail::trText(QStringLiteral("耗时"));
+        case 7: return quesail::trText(QStringLiteral("等待事件"));
+        case 8: return quesail::trText(QStringLiteral("阻塞源"));
+        case 9: return quesail::trText(QStringLiteral("SQL 摘要"));
         default: return {};
         }
     }
@@ -201,7 +202,7 @@ public:
             if (index.column() == 9 && !s.sqlText.isEmpty())
                 return s.sqlText.left(kMaxTooltipChars);
             if (!s.blockingSessionId.isEmpty())
-                return QStringLiteral("被会话 %1 阻塞").arg(s.blockingSessionId);
+                return quesail::trText(QStringLiteral("被会话 %1 阻塞")).arg(s.blockingSessionId);
         }
         if (role == Qt::TextAlignmentRole && index.column() == 6)
             return QVariant(Qt::AlignRight | Qt::AlignVCenter);
@@ -275,11 +276,11 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("SQL 摘要");
-        case 1: return QStringLiteral("执行次数");
-        case 2: return QStringLiteral("总耗时 (ms)");
-        case 3: return QStringLiteral("最大耗时 (ms)");
-        case 4: return QStringLiteral("扫描行数");
+        case 0: return quesail::trText(QStringLiteral("SQL 摘要"));
+        case 1: return quesail::trText(QStringLiteral("执行次数"));
+        case 2: return quesail::trText(QStringLiteral("总耗时 (ms)"));
+        case 3: return quesail::trText(QStringLiteral("最大耗时 (ms)"));
+        case 4: return quesail::trText(QStringLiteral("扫描行数"));
         default: return {};
         }
     }
@@ -435,7 +436,7 @@ protected:
 
         painter.setPen(QColor(p.textMuted));
         painter.drawText(QRectF(r.right() - 120, r.top() - 1, 120, 16), Qt::AlignRight | Qt::AlignVCenter,
-                         QStringLiteral("峰值: %1  样本: %2").arg(maxVal).arg(count));
+                         quesail::trText(QStringLiteral("峰值: %1  样本: %2")).arg(maxVal).arg(count));
     }
 
 private:
@@ -921,7 +922,7 @@ void DbMonitorPane::applySnapshot(const quesail::DbMonitorSnapshot &snapshot) {
 
     const QString ts = QDateTime::fromMSecsSinceEpoch(snapshot.metrics.capturedAtUtcMs)
                            .toString(QStringLiteral("HH:mm:ss"));
-    statusLabel_->setText(QStringLiteral("最近更新 %1 · 会话 %2 · 锁边 %3 · 慢查询 %4")
+    statusLabel_->setText(quesail::trText(QStringLiteral("最近更新 %1 · 会话 %2 · 锁边 %3 · 慢查询 %4"))
                               .arg(ts)
                               .arg(snapshot.sessions.size())
                               .arg(snapshot.locks.size())
@@ -932,7 +933,7 @@ void DbMonitorPane::updateKpiCards(const quesail::DbMetricSnapshot &metrics, int
     const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
 
     kpiConnectionsVal_->setText(QString::number(metrics.activeConnections));
-    kpiConnectionsSub_->setText(QStringLiteral("QPS 估算: %1")
+    kpiConnectionsSub_->setText(quesail::trText(QStringLiteral("QPS 估算: %1"))
                                     .arg(metrics.qpsEstimate > 0.0
                                              ? QString::number(metrics.qpsEstimate, 'f', 1)
                                              : QStringLiteral("--")));
@@ -944,7 +945,7 @@ void DbMonitorPane::updateKpiCards(const quesail::DbMetricSnapshot &metrics, int
     kpiBlockedVal_->setStyleSheet(
         QStringLiteral("QLabel { color:%1; font-size:20px; font-weight:700; border:0; background:transparent; }")
             .arg(metrics.blockedSessions > 0 ? p.danger : p.textPrimary));
-    kpiBlockedSub_->setText(QStringLiteral("锁等待边: %1").arg(lockCount));
+    kpiBlockedSub_->setText(quesail::trText(QStringLiteral("锁等待边: %1")).arg(lockCount));
 
     if (metrics.bufferHitRatio < 0.0) {
         kpiCacheHitVal_->setText(QStringLiteral("--"));
@@ -963,7 +964,7 @@ void DbMonitorPane::populateBlockingTree(const QVector<quesail::DbBlockingNode> 
         [&](const quesail::DbBlockingNode &node, QTreeWidgetItem *parentItem) {
             auto *item = new QTreeWidgetItem;
             const QString idLabel = node.cycleDetected
-                                        ? QStringLiteral("%1 [死锁环]").arg(node.sessionId)
+                                        ? quesail::trText(QStringLiteral("%1 [死锁环]")).arg(node.sessionId)
                                         : node.sessionId;
             item->setText(0, idLabel);
             item->setText(1, node.waitType);
@@ -1035,7 +1036,7 @@ void DbMonitorPane::requestTerminateSession(bool queryOnly) {
     }
 
     const QString title = queryOnly ? QStringLiteral("确认终止查询") : QStringLiteral("确认断开会话");
-    const QString prompt = QStringLiteral("确定对会话 %1（用户: %2）执行以下操作吗？\n\n%3")
+    const QString prompt = quesail::trText(QStringLiteral("确定对会话 %1（用户: %2）执行以下操作吗？\n\n%3"))
                                .arg(session->sessionId,
                                     session->user.isEmpty() ? QStringLiteral("-") : session->user,
                                     sql);
@@ -1079,7 +1080,7 @@ void DbMonitorPane::requestTerminateSession(bool queryOnly) {
             self->updateActionStates();
             return;
         }
-        self->statusLabel_->setText(QStringLiteral("已向会话 %1 发送终止指令").arg(sid));
+        self->statusLabel_->setText(quesail::trText(QStringLiteral("已向会话 %1 发送终止指令")).arg(sid));
         self->updateActionStates();
         self->startRefresh(false);
     });

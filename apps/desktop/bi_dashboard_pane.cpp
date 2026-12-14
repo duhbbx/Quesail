@@ -1,4 +1,5 @@
 #include "bi_dashboard_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "chart_view_widget.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -520,6 +521,7 @@ void BiDashboardPane::rebuildCardsGrid() {
 
         auto *header = new QWidget(cardFrame);
         header->setObjectName(QStringLiteral("resultHeader"));
+        header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto *headerRow = new QHBoxLayout(header);
         headerRow->setContentsMargins(12, 8, 10, 8);
         headerRow->setSpacing(8);
@@ -573,7 +575,7 @@ void BiDashboardPane::rebuildCardsGrid() {
             const auto &cached = cardResults_.value(card.id);
             chartView->setResult(cached);
             applySpecToChartWidget(chartView, card.spec);
-            setCardBadge(badge, QStringLiteral("%1 · %2 行").arg(connLabel).arg(cached.rows.size()),
+            setCardBadge(badge, quesail::trText(QStringLiteral("%1 · %2 行")).arg(connLabel).arg(cached.rows.size()),
                          cached.truncated ? QStringLiteral("warning") : QStringLiteral("dev"));
         }
 
@@ -814,8 +816,8 @@ void BiDashboardPane::onCardQueryFinished(const QString &cardId, quint64 generat
     }
 
     const QString badgeText = connName.isEmpty()
-                                  ? QStringLiteral("%1 行").arg(result.rows.size())
-                                  : QStringLiteral("%1 · %2 行").arg(connName).arg(result.rows.size());
+                                  ? quesail::trText(QStringLiteral("%1 行")).arg(result.rows.size())
+                                  : quesail::trText(QStringLiteral("%1 · %2 行")).arg(connName).arg(result.rows.size());
     setCardBadge(ref.statusBadge, badgeText,
                  result.truncated ? QStringLiteral("warning") : QStringLiteral("dev"));
     updatePaneStatus();
@@ -880,7 +882,7 @@ void BiDashboardPane::exportHtmlReport() {
     if (!file.open(QIODevice::WriteOnly) || file.write(html) != html.size() || !file.commit()) {
         quesail::ui::MessageDialog::warning(
             this, QStringLiteral("导出 HTML 报表失败"),
-            QStringLiteral("无法写入报表文件：\n%1").arg(file.errorString()));
+            quesail::trText(QStringLiteral("无法写入报表文件：\n%1")).arg(file.errorString()));
         return;
     }
 
@@ -920,9 +922,9 @@ void BiDashboardPane::updatePaneStatus() {
     const auto *dash = activeDashboard();
     const int cardCount = dash ? dash->cards.size() : 0;
     if (activeWorkers > 0) {
-        setCardBadge(statusBadge_, QStringLiteral("正在刷新 %1 项").arg(activeWorkers), QStringLiteral("staging"));
+        setCardBadge(statusBadge_, quesail::trText(QStringLiteral("正在刷新 %1 项")).arg(activeWorkers), QStringLiteral("staging"));
     } else {
-        setCardBadge(statusBadge_, QStringLiteral("%1 张卡片").arg(cardCount), QStringLiteral("dev"));
+        setCardBadge(statusBadge_, quesail::trText(QStringLiteral("%1 张卡片")).arg(cardCount), QStringLiteral("dev"));
     }
 }
 

@@ -1,4 +1,5 @@
 #include "vector_service_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -91,14 +92,14 @@ QString requiredName(const QJsonValue& value, const QString& field) {
 int integer(const QJsonValue& value, const QString& field, int minimum, int maximum) {
     const auto number = value.toDouble(-1);
     if (number < minimum || number > maximum || std::floor(number) != number)
-        fail(QString("%1 必须是 %2–%3 之间的整数。").arg(field).arg(minimum).arg(maximum));
+        fail(quesail::trText(QString("%1 必须是 %2–%3 之间的整数。")).arg(field).arg(minimum).arg(maximum));
     return int(number);
 }
 
 void checkArray(const QJsonValue& value, const QString& field, int maximum, bool names = false) {
     const auto array = value.toArray();
     if (array.isEmpty() || array.size() > maximum)
-        fail(QString("%1 必须是含 1–%2 项的数组。").arg(field).arg(maximum));
+        fail(quesail::trText(QString("%1 必须是含 1–%2 项的数组。")).arg(field).arg(maximum));
     if (names) for (const auto& item : array) requiredName(item, field);
 }
 

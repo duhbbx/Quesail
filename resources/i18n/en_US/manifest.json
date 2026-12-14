@@ -1,0 +1,20 @@
+{
+  "locale": "en_US",
+  "language": "English",
+  "version": 1,
+  "modules": [
+    "common",
+    "menu",
+    "connection",
+    "query",
+    "preferences",
+    "table_design",
+    "migration",
+    "ai_assistant",
+    "tools",
+    "core_common",
+    "core_migration",
+    "core_query",
+    "core_tools"
+  ]
+}

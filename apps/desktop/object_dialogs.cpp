@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_view_rename.hpp"
+#include "quesail/i18n.hpp"
 #include <algorithm>
 #include "object_dialogs.hpp"
 #include "editor.hpp"
@@ -64,8 +65,8 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     grid->setAlternatingRowColors(true);
     grid->setShowGrid(false);
     grid->verticalHeader()->setMinimumSectionSize(30);
-    if (!namespaceDetails_) properties_->appendRow({new QStandardItem("名称"), new QStandardItem(name)});
-    properties_->appendRow({new QStandardItem("对象类型"), new QStandardItem(catalogObjectTypeName(node.kind))});
+    if (!namespaceDetails_) properties_->appendRow({new QStandardItem(quesail::trText(QStringLiteral("名称"))), new QStandardItem(name)});
+    properties_->appendRow({new QStandardItem(quesail::trText(QStringLiteral("对象类型"))), new QStandardItem(quesail::trText(catalogObjectTypeName(node.kind)))});
     if (sections_) {
         propertiesPage_ = grid;
         sections_->addTab(grid, "属性");
@@ -134,15 +135,20 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
         static const QSet<QString> identityKeys{"名称", "数据库", "schema", "schema_name", "datname", "nspname", "name", "username"};
         for (const auto& property : details.properties) {
             if (!namespaceDetails_) {
-                properties_->appendRow({new QStandardItem(property.first), new QStandardItem(property.second)});
+                const QString keyText = quesail::trText(property.first);
+                const QString valueText = property.first == QLatin1String("对象类型")
+                    ? quesail::trText(property.second) : property.second;
+                properties_->appendRow({new QStandardItem(keyText), new QStandardItem(valueText)});
                 continue;
             }
             const auto key = property.first.toLower();
             if (identityKeys.contains(key) && (property.second == objectName_ || property.second == "—")) continue;
-            auto* label = new QStandardItem(labels.value(key, property.first));
+            auto* label = new QStandardItem(quesail::trText(labels.value(key, property.first)));
             label->setToolTip(property.first);
-            auto* value = new QStandardItem(property.second);
-            value->setToolTip(property.second);
+            const QString valueText = property.first == QLatin1String("对象类型")
+                ? quesail::trText(property.second) : property.second;
+            auto* value = new QStandardItem(valueText);
+            value->setToolTip(valueText);
             properties_->appendRow({label, value});
         }
     }
@@ -363,7 +369,7 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
         showFullGraph();
         if (sections_ && graphPage_) sections_->setCurrentWidget(graphPage_);
         if (graphStatus_) {
-            auto text = QStringLiteral("完整依赖图：%1 个对象，%2 条关系。")
+            auto text = quesail::trText(QStringLiteral("完整依赖图：%1 个对象，%2 条关系。"))
                             .arg(graph_->nodeCount()).arg(graph_->edgeCount());
             if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
             graphStatus_->setText(text);
@@ -379,7 +385,7 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     const auto dependentCount = dependentsList_ ? dependentsList_->topLevelItemCount() : 0;
     if (dependenciesStatus_) {
         auto text = dependencyCount
-            ? QStringLiteral("当前对象依赖 %1 个对象。").arg(dependencyCount)
+            ? quesail::trText(QStringLiteral("当前对象依赖 %1 个对象。")).arg(dependencyCount)
             : QStringLiteral("未发现当前对象依赖其他对象。");
         if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
         dependenciesStatus_->setText(text);
@@ -387,7 +393,7 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     }
     if (dependentsStatus_) {
         auto text = dependentCount
-            ? QStringLiteral("%1 个对象依赖当前对象。").arg(dependentCount)
+            ? quesail::trText(QStringLiteral("%1 个对象依赖当前对象。")).arg(dependentCount)
             : QStringLiteral("未发现依赖当前对象的其他对象。");
         if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
         dependentsStatus_->setText(text);
@@ -543,7 +549,7 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     dialog.setWindowTitle(action + type);
     dialog.resize(690, 420);
     auto* layout = databaseActionForm::layout(dialog, action + type, profile.name + " · " + node.object, "database");
-    auto message = QString("将%1 %2“%3”。").arg(action, type, node.object);
+    auto message = quesail::trText(QString("将%1 %2“%3”。")).arg(action, type, node.object);
     if (isCqlFamily(profile.driver) && node.kind == "table")
         message += "表及其数据将永久删除，数据库会检查物化视图依赖。";
     if(node.kind=="package" || node.kind=="packageSpec")message+="删除包头会同时删除包体及包内所有子程序。";
@@ -679,8 +685,8 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     const auto action = cascade ? QString("批量级联删除") : QString("批量删除");
     dialog.setWindowTitle(action);
     dialog.resize(760, 470);
-    auto* layout = databaseActionForm::layout(dialog, action, QString("%1 个对象").arg(count), "database");
-    auto info = QString("将%1 %2 个对象。").arg(action).arg(count);
+    auto* layout = databaseActionForm::layout(dialog, action, quesail::trText(QString("%1 个对象")).arg(count), "database");
+    auto info = quesail::trText(QString("将%1 %2 个对象。")).arg(action).arg(count);
     if(std::any_of(sql.cbegin(),sql.cend(),[](const auto& statement){return statement.startsWith("DROP PACKAGE ") && !statement.startsWith("DROP PACKAGE BODY ");}))info+="每个包的包体和所有包内子程序也会一起删除。";
     if (cascade) info += driver==DatabaseKind::Oracle ? "引用约束将按服务器规则删除。" :
         "依赖对象也可能被删除，范围可能跨 Schema。";
@@ -694,7 +700,7 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     auto* input = new TextInput(&dialog);
     input->setObjectName("confirmBatchObjectDrop");
     input->setProperty("databaseActionInput", true);
-    const auto phrase = QString("删除 %1").arg(count);
+    const auto phrase = quesail::trText(QString("删除 %1")).arg(count);
     input->setPlaceholderText("输入「"+phrase+"」确认");
     confirmSection->addRow("确认短语", input);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);

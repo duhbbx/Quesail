@@ -1,4 +1,5 @@
 #include "quesail/ai_rag_advisor.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDate>
 #include <QDateTime>
@@ -580,9 +581,9 @@ QVector<SlowSqlSuggestion> analyzeSlowSql(const QString &sql,
                                          "CREATE INDEX idx_%1_trgm ON %1 USING gin (%2 gin_trgm_ops);")
                               .arg(QString(table).replace(QLatin1Char('.'), QLatin1Char('_')), whereCol);
             } else if (isMySqlFamily(dialect)) {
-                rewrite = QStringLiteral("-- 若仅需前缀匹配可改为:\n"
+                rewrite = quesail::trText(QStringLiteral("-- 若仅需前缀匹配可改为:\n"
                                          "SELECT ... FROM %1 WHERE %2 LIKE 'keyword%';\n"
-                                         "-- 或建立全文索引: ALTER TABLE %1 ADD FULLTEXT INDEX ft_%2 (%2);")
+                                         "-- 或建立全文索引: ALTER TABLE %1 ADD FULLTEXT INDEX ft_%2 (%2);"))
                               .arg(table, whereCol);
             } else {
                 rewrite = QStringLiteral("SELECT ... FROM %1 WHERE %2 LIKE 'keyword%';").arg(table, whereCol);
@@ -607,10 +608,10 @@ QVector<SlowSqlSuggestion> analyzeSlowSql(const QString &sql,
             const QString col = match.captured(2);
             suggestions.append(SlowSqlSuggestion{
                 QStringLiteral("high"),
-                QStringLiteral("过滤列被函数包裹（%1(%2)）导致索引不可用").arg(fn, col),
+                quesail::trText(QStringLiteral("过滤列被函数包裹（%1(%2)）导致索引不可用")).arg(fn, col),
                 QStringLiteral("对索引列套用标量函数属于非 SARGable 谓词，优化器通常无法直接使用列上的 B-Tree 索引。"),
-                QStringLiteral("-- 改写为范围条件或创建表达式索引:\n"
-                               "SELECT ... FROM %1 WHERE %2 >= '2026-01-01' AND %2 < '2026-01-02';")
+                quesail::trText(QStringLiteral("-- 改写为范围条件或创建表达式索引:\n"
+                               "SELECT ... FROM %1 WHERE %2 >= '2026-01-01' AND %2 < '2026-01-02';"))
                     .arg(table, col)
             });
         }
@@ -635,7 +636,7 @@ QVector<SlowSqlSuggestion> analyzeSlowSql(const QString &sql,
             } else {
                 suggestions.append(SlowSqlSuggestion{
                     QStringLiteral("medium"),
-                    QStringLiteral("跨列 OR 条件（%1 / %2）可能导致索引退化").arg(colA, colB),
+                    quesail::trText(QStringLiteral("跨列 OR 条件（%1 / %2）可能导致索引退化")).arg(colA, colB),
                     QStringLiteral("跨不同列的 OR 条件常迫使优化器放弃单列索引而退化为全表扫描，可拆分为 UNION ALL。"),
                     QStringLiteral("SELECT ... FROM %1 WHERE %2 = ...\nUNION ALL\nSELECT ... FROM %1 WHERE %3 = ...;")
                         .arg(table, colA, colB)
@@ -690,7 +691,7 @@ QVector<SlowSqlSuggestion> analyzeSlowSql(const QString &sql,
                 elapsedMs >= 500 ? QStringLiteral("medium") : QStringLiteral("info"),
                 QStringLiteral("缺少分页或行数上限（LIMIT）"),
                 QStringLiteral("未限制返回行数在结果集较大时会导致长耗时拉取与客户端内存膨胀，建议在交互查询中加入边界限制。"),
-                QStringLiteral("%1 -- 建议追加 %2")
+                quesail::trText(QStringLiteral("%1 -- 建议追加 %2"))
                     .arg(sql.trimmed(), limitClauseForDialect(dialect, 200))
             });
         }
@@ -699,7 +700,7 @@ QVector<SlowSqlSuggestion> analyzeSlowSql(const QString &sql,
     if (suggestions.isEmpty() && elapsedMs >= 1000) {
         suggestions.append(SlowSqlSuggestion{
             QStringLiteral("info"),
-            QStringLiteral("查询耗时较长（%1 ms），建议更新表统计信息并核对执行计划").arg(elapsedMs),
+            quesail::trText(QStringLiteral("查询耗时较长（%1 ms），建议更新表统计信息并核对执行计划")).arg(elapsedMs),
             QStringLiteral("未命中常见语法反模式，慢查询可能源于统计信息过期、锁等待或数据倾斜。"),
             usesPostgresCompatibleSql(dialect)
                 ? QStringLiteral("ANALYZE %1;").arg(table)

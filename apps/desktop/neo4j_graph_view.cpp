@@ -1,4 +1,5 @@
 #include "neo4j_graph_view.hpp"
+#include "quesail/i18n.hpp"
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
@@ -94,7 +95,7 @@ QWidget *neo4jGraphView(const quesail::QueryResult &result,QWidget *parent) {
     auto *scene = new QGraphicsScene(view);
     view->setScene(scene);
     layout->addWidget(view,1);
-    auto summary = QString("%1 个节点 · %2 条关系").arg(graph.nodes.size()).arg(graph.relationships.size());
+    auto summary = quesail::trText(QString("%1 个节点 · %2 条关系")).arg(graph.nodes.size()).arg(graph.relationships.size());
     if (graph.capped || rows<result.rows.size() || result.truncated || result.cellTruncated)
         summary += " · 结果已截断";
     summary += " · 滚轮缩放，拖动平移";

@@ -1,4 +1,5 @@
 #include "olap_designer_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 
@@ -157,19 +158,20 @@ public:
             return {};
         switch (section) {
         case kColName:
-            return QStringLiteral("列名");
+            return quesail::trText(QStringLiteral("列名"));
         case kColType:
-            return QStringLiteral("数据类型");
+            return quesail::trText(QStringLiteral("数据类型"));
         case kColNullable:
-            return QStringLiteral("可空");
+            return quesail::trText(QStringLiteral("可空"));
         case kColIsKey:
-            return QStringLiteral("键列");
+            return quesail::trText(QStringLiteral("键列"));
         case kColDefault:
-            return QStringLiteral("默认值");
+            return quesail::trText(QStringLiteral("默认值"));
         case kColExtra:
-            return clickHouseMode_ ? QStringLiteral("压缩编码 (CODEC)") : QStringLiteral("聚合类型");
+            return clickHouseMode_ ? quesail::trText(QStringLiteral("压缩编码 (CODEC)"))
+                                   : quesail::trText(QStringLiteral("聚合类型"));
         case kColComment:
-            return QStringLiteral("注释");
+            return quesail::trText(QStringLiteral("注释"));
         default:
             return {};
         }
@@ -868,7 +870,7 @@ void OlapDesignerDialog::applyValidationBadge(bool valid, int errorCount, const 
     }
 
     updateBadgeAppearance(validationBadge_,
-                          QStringLiteral("待修正 (%1)").arg(errorCount),
+                          quesail::trText(QStringLiteral("待修正 (%1)")).arg(errorCount),
                           QStringLiteral("danger"));
     validationDetailLabel_->setStyleSheet(
         QStringLiteral("color:%1; background:transparent; border:0;").arg(p.danger));

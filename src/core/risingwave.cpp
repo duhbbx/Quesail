@@ -1,4 +1,5 @@
 #include "quesail/risingwave.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/metadata_cache.hpp"
@@ -630,7 +631,7 @@ DataCommitResult writeRisingWaveRows(Database& db,const ConnectionProfile& profi
         else if (state==DataRowState::Modified) result.updated=count;
         else result.inserted=count;
         if (count!=pending.size())
-            result.error=QString("服务器确认 %1 行已修改。其余记录可能已经变化，请刷新。").arg(count);
+            result.error=quesail::trText(QString("服务器确认 %1 行已修改。其余记录可能已经变化，请刷新。")).arg(count);
     } catch (const std::exception& error) {
         result.error=QString::fromUtf8(error.what());
         result.cancelled=cancel->load();

@@ -1,4 +1,6 @@
 #include "navigation_pane.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -127,7 +129,7 @@ int nextCatalogObjectLimit(int current) {
 }
 
 QString truncationTooltipNotice(int limit) {
-    return QStringLiteral("当前读取上限：%1，列表已截断，可能不完整（右键可提高上限并重新加载）").arg(limit);
+    return quesail::trText(QStringLiteral("当前读取上限：%1，列表已截断，可能不完整（右键可提高上限并重新加载）")).arg(limit);
 }
 
 QString withTruncationTooltip(QString base, bool truncated, int limit) {
@@ -152,6 +154,106 @@ void setNavigationAnnotations(QTreeWidgetItem *item, const QString &count, const
         ? count + comment : count + "  " + comment;
     if (item->data(0, Qt::AccessibleDescriptionRole).toString() != description)
         item->setData(0, Qt::AccessibleDescriptionRole, description);
+}
+
+QIcon adaptNavigationIconForTheme(const QIcon &icon,
+                                  const quesail::ThemeSpec &spec,
+                                  bool cropDatabaseArtwork) {
+    if (icon.isNull() || (!spec.isDark && !cropDatabaseArtwork))
+        return icon;
+
+    const QSize targetSize = cropDatabaseArtwork ? QSize(128, 128) : QSize(36, 36);
+    QPixmap source = icon.pixmap(targetSize);
+    if (source.isNull())
+        return icon;
+
+    QImage img = source.toImage().convertToFormat(QImage::Format_ARGB32);
+    if (cropDatabaseArtwork) {
+        QRect bounds;
+        for (int y = 0; y < img.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(row[x]) > 8)
+                    bounds |= QRect(x, y, 1, 1);
+            }
+        }
+        if (bounds.isEmpty())
+            return icon;
+        const QRect crop = bounds.adjusted(-1, -1, 1, 1).intersected(img.rect());
+        img = img.copy(crop);
+    }
+
+    if (spec.isDark) {
+        qint64 lumSum = 0;
+        qint64 satSum = 0;
+        qint64 pixelCount = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                const QRgb px = row[x];
+                const int a = qAlpha(px);
+                if (a <= 20)
+                    continue;
+                const int r = qRed(px);
+                const int g = qGreen(px);
+                const int b = qBlue(px);
+                lumSum += (299 * r + 587 * g + 114 * b) / 1000;
+                satSum += std::max({r, g, b}) - std::min({r, g, b});
+                ++pixelCount;
+            }
+        }
+        if (pixelCount > 0) {
+            const double avgLum = double(lumSum) / double(pixelCount);
+            const double avgSat = double(satSum) / double(pixelCount);
+            if (avgLum < 130.0) {
+                if (avgSat < 38.0) {
+                    const QColor tint(spec.colors.textSecondary);
+                    const int tr = tint.red();
+                    const int tg = tint.green();
+                    const int tb = tint.blue();
+                    for (int y = 0; y < img.height(); ++y) {
+                        auto *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+                        for (int x = 0; x < img.width(); ++x) {
+                            const int a = qAlpha(row[x]);
+                            if (a == 0)
+                                continue;
+                            // Preserve subtle shading on dark monochrome glyphs while keeping crisp brightness.
+                            const int origLum = (299 * qRed(row[x]) + 587 * qGreen(row[x]) + 114 * qBlue(row[x])) / 1000;
+                            const double lift = 0.78 + 0.22 * (double(origLum) / 255.0);
+                            row[x] = qRgba(qBound(0, int(tr * lift), 255),
+                                           qBound(0, int(tg * lift), 255),
+                                           qBound(0, int(tb * lift), 255),
+                                           a);
+                        }
+                    }
+                } else {
+                    for (int y = 0; y < img.height(); ++y) {
+                        auto *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+                        for (int x = 0; x < img.width(); ++x) {
+                            const QRgb px = row[x];
+                            const int a = qAlpha(px);
+                            if (a <= 12)
+                                continue;
+                            const QColor col = QColor::fromRgba(px).toHsl();
+                            if (col.lightnessF() < 0.56f) {
+                                const float boostedL = 0.56f + 0.34f * col.lightnessF();
+                                const QColor lifted = QColor::fromHslF(
+                                    col.hueF() < 0.0f ? 0.0f : col.hueF(),
+                                    qMax(0.25f, col.saturationF()),
+                                    qBound(0.0f, boostedL, 0.92f),
+                                    col.alphaF()).toRgb();
+                                row[x] = lifted.rgba();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    QPixmap out = QPixmap::fromImage(img);
+    out.setDevicePixelRatio(source.devicePixelRatio());
+    return QIcon(out);
 }
 
 QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
@@ -282,7 +384,9 @@ class NavigationTree final : public quesail::ui::ObjectTree {
                                                           : rect.right() + 1 - inset - side;
         static const QIcon columnIcon = navigationObjectIcon("column");
         static const QIcon primaryKeyIcon = navigationObjectIcon("primaryKey");
-        const auto& icon = node.tableProperties.value("primaryKeyColumn").toBool() ? primaryKeyIcon : columnIcon;
+        const auto themeSpec = quesail::activeThemeSpec();
+        const QIcon& rawIcon = node.tableProperties.value("primaryKeyColumn").toBool() ? primaryKeyIcon : columnIcon;
+        const QIcon icon = adaptNavigationIconForTheme(rawIcon, themeSpec, false);
         icon.paint(painter, QRect(x, rect.y() + (rect.height() - side) / 2, side, side));
     }
 
@@ -567,37 +671,32 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
             painter->drawText(QPoint(rtl ? cursor - width : cursor, baseline), text);
             cursor += direction * width;
         };
-        drawAnnotation(count, QColor("#296b98"));
-        drawAnnotation(comment, QColor("#65717e"));
+        const auto themeSpec = quesail::activeThemeSpec();
+        drawAnnotation(count, QColor(themeSpec.colors.accentText));
+        drawAnnotation(comment, QColor(themeSpec.colors.textMuted));
         painter->restore();
     }
 
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
                              const QModelIndex &index) const override {
-        if (!index.data(DatabaseArtworkRole).toBool())
+        const auto themeSpec = quesail::activeThemeSpec();
+        const bool isDb = index.data(DatabaseArtworkRole).toBool();
+        if (!isDb && !themeSpec.isDark)
+            return option.icon;
+        if (option.icon.isNull())
             return option.icon;
 
-        const auto key = option.icon.cacheKey();
-        if (const auto *cropped = databaseArtwork_.object(key))
-            return *cropped;
+        const QString cacheKey = QStringLiteral("%1:%2:%3:%4")
+                                     .arg(option.icon.cacheKey())
+                                     .arg(isDb ? 1 : 0)
+                                     .arg(themeSpec.isDark ? 1 : 0)
+                                     .arg(themeSpec.id);
+        if (const auto *adapted = databaseArtwork_.object(cacheKey))
+            return *adapted;
 
-        // Logos may have transparent margins in both the original and the
-        // bundled canvas. Trim them only when painting a database node.
-        const auto source = option.icon.pixmap(QSize(128, 128));
-        const auto pixels = source.toImage().convertToFormat(QImage::Format_ARGB32);
-        QRect bounds;
-        for (int y = 0; y < pixels.height(); ++y) {
-            const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
-            for (int x = 0; x < pixels.width(); ++x)
-                if (qAlpha(row[x]) > 8)
-                    bounds |= QRect(x, y, 1, 1);
-        }
-        if (bounds.isEmpty())
-            return option.icon;
-        const auto crop = bounds.adjusted(-1, -1, 1, 1).intersected(pixels.rect());
-        const QIcon cropped(source.copy(crop));
-        databaseArtwork_.insert(key, new QIcon(cropped));
-        return cropped;
+        const QIcon result = adaptNavigationIconForTheme(option.icon, themeSpec, isDb);
+        databaseArtwork_.insert(cacheKey, new QIcon(result));
+        return result;
     }
 
     void initStyleOption(QStyleOptionViewItem *option,
@@ -640,7 +739,7 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
 
   private:
     mutable QCache<qint64, QIcon> mutedIcons_;
-    mutable QCache<qint64, QIcon> databaseArtwork_;
+    mutable QCache<QString, QIcon> databaseArtwork_;
 };
 
 template <class Entry>
@@ -1061,10 +1160,10 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
             raiseAction->setObjectName(QStringLiteral("contextRaiseCatalogLimitAndReload"));
             raiseAction->setToolTip(
                 canIncrease
-                    ? QStringLiteral("将当前目录上限从 %1 提高至 %2 并重新加载")
+                    ? quesail::trText(QStringLiteral("将当前目录上限从 %1 提高至 %2 并重新加载"))
                           .arg(currentLimit)
                           .arg(nextCatalogObjectLimit(currentLimit))
-                    : QStringLiteral("当前目录已达到最大读取上限 %1").arg(kMaxCatalogObjectLimit));
+                    : quesail::trText(QStringLiteral("当前目录已达到最大读取上限 %1")).arg(kMaxCatalogObjectLimit));
             raiseAction->setEnabled(canIncrease && !service_.busy() && !dialogOpen_);
         }
     }
@@ -2341,7 +2440,7 @@ void NavigationPane::toggleFavoriteTable(const QString &id, const quesail::Catal
         return;
     tableSettings_ = std::move(updated);
     regroupTables(id, node);
-    emit statusChanged(removed ? QString("已取消收藏 %1").arg(node.object) : QString("已收藏表 %1").arg(node.object));
+    emit statusChanged(removed ? quesail::trText(QString("已取消收藏 %1")).arg(node.object) : quesail::trText(QString("已收藏表 %1")).arg(node.object));
 }
 void NavigationPane::manageTableGroup(const QString &id,
                                       const quesail::CatalogNode &node,
@@ -2578,7 +2677,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
             QTreeWidgetItem::DontShowIndicatorWhenChildless);
         if (!background)
             emit statusChanged(
-                QString("已加载 %1 个对象").arg(result.nodes.size()));
+                quesail::trText(QString("已加载 %1 个对象")).arg(result.nodes.size()));
         updateTreePresentation();
         queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
@@ -2971,8 +3070,8 @@ void NavigationPane::advanceCachedLocation() {
         }
         if (!child) {
             const auto message = item->data(0, CatalogTruncatedRole).toBool()
-                ? QString("目录达到读取上限，未找到 %1").arg(step.name)
-                : QString("当前目录中找不到缓存节点 %1").arg(step.name);
+                ? quesail::trText(QString("目录达到读取上限，未找到 %1")).arg(step.name)
+                : quesail::trText(QString("当前目录中找不到缓存节点 %1")).arg(step.name);
             cachedLocation_.reset();
             selectItem(item, true);
             emit statusChanged(message);
@@ -2985,7 +3084,7 @@ void NavigationPane::advanceCachedLocation() {
     cachedLocation_.reset();
     selectItem(item);
     tree_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
-    emit statusChanged(QString("已定位到 %1").arg(name));
+    emit statusChanged(quesail::trText(QString("已定位到 %1")).arg(name));
 }
 
 void NavigationPane::scheduleCachedSearch() {
@@ -3477,7 +3576,7 @@ void NavigationPane::searchCachedObjects() {
                 break;
         }
         cachedResultsTitle_->setText(!count ? QString("缓存中没有匹配的对象")
-            : QString("元数据缓存 · %1%2 项").arg(count).arg(more ? "+" : ""));
+            : quesail::trText(QString("元数据缓存 · %1%2 项")).arg(count).arg(more ? "+" : ""));
     });
 }
 

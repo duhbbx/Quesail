@@ -1,4 +1,5 @@
 #include "quesail/estimated_plan.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1085,7 +1086,7 @@ QByteArray estimatedPlanSvg(const EstimatedPlan &plan, int maxBytes) {
       const auto &n = plan.nodes[ln.id];
       const QString op = n.operation.left(34).toHtmlEscaped();
       const QString sub = planNodeSubtitle(n).toHtmlEscaped();
-      const QString metrics = QStringLiteral("行数: %1  成本: %2")
+      const QString metrics = quesail::trText(QStringLiteral("行数: %1  成本: %2"))
           .arg(formatPlanMetric(n.rows), formatPlanMetric(n.totalCost))
           .toHtmlEscaped();
       svg += QStringLiteral(
@@ -1117,7 +1118,7 @@ QByteArray estimatedPlanHtml(const EstimatedPlan &plan, int maxBytes) {
   const QByteArray svgBytes = estimatedPlanSvg(plan, qMax(64 * 1024, maxBytes / 2));
   QString html;
   html.reserve(svgBytes.size() + 4096);
-  html += QStringLiteral(
+  html += quesail::trText(QStringLiteral(
       "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\"/>\n"
       "<title>执行计划报告</title>\n<style>"
       "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;color:#172b3e;background:#f8fafc;}"
@@ -1127,7 +1128,7 @@ QByteArray estimatedPlanHtml(const EstimatedPlan &plan, int maxBytes) {
       "th,td{border:1px solid #dce6f0;padding:6px 10px;text-align:left;}th{background:#eef4fa;}"
       "</style>\n</head>\n<body>\n<h1>数据库估计执行计划</h1>\n<div class=\"meta\">%1 · %2 个算子 · %3</div>\n"
       "<div class=\"diagram\">%4</div>\n"
-      "<table><thead><tr><th>#</th><th>算子</th><th>对象 / 索引</th><th>估计行数</th><th>总成本</th><th>估计时间(μs)</th></tr></thead><tbody>\n")
+      "<table><thead><tr><th>#</th><th>算子</th><th>对象 / 索引</th><th>估计行数</th><th>总成本</th><th>估计时间(μs)</th></tr></thead><tbody>\n"))
       .arg(databaseKindName(plan.driver).toHtmlEscaped())
       .arg(plan.nodes.size())
       .arg((plan.format.isEmpty() ? QStringLiteral("plan") : plan.format).toHtmlEscaped())

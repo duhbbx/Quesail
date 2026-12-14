@@ -1,4 +1,5 @@
 #include "estimated_plan_view.hpp"
+#include "quesail/i18n.hpp"
 #include "editor.hpp"
 #include "components.hpp"
 #include "result_grid.hpp"
@@ -314,7 +315,7 @@ QByteArray EstimatedPlanView::renderPlanPng(const quesail::EstimatedPlan &plan) 
       painter.drawText(QRectF(ln.x + 12.0, ln.y + 29.0, nodeW - 24.0, 18.0),
                        Qt::AlignLeft | Qt::AlignVCenter, sub.left(40));
 
-      const QString metrics = QStringLiteral("行数: %1  成本: %2")
+      const QString metrics = quesail::trText(QStringLiteral("行数: %1  成本: %2"))
           .arg(number(n.rows), number(n.totalCost));
       painter.setFont(metaFont);
       painter.setPen(QColor(QStringLiteral("#5f7489")));
@@ -333,7 +334,7 @@ QByteArray EstimatedPlanView::renderPlanPng(const quesail::EstimatedPlan &plan) 
 }
 void EstimatedPlanView::showNode(int id) {
   selected_=id;details_->clear();if(id<0 || id>=plan_.nodes.size())return;
-  const auto &n=plan_.nodes[id];auto text=QString("节点 ID：%1\n服务端 ID：%2\n%3\n对象：%4\n索引：%5\n别名：%6\n估计行数：%7\n启动成本：%8\n累计成本：%9\n行宽：%10\n")
+  const auto &n=plan_.nodes[id];auto text=quesail::trText(QString("节点 ID：%1\n服务端 ID：%2\n%3\n对象：%4\n索引：%5\n别名：%6\n估计行数：%7\n启动成本：%8\n累计成本：%9\n行宽：%10\n"))
     .arg(id).arg(serverId(n)).arg(n.operation,n.object,n.index,n.alias,number(n.rows),number(n.startupCost),number(n.totalCost),number(n.rowBytes));
   if(n.estimatedTimeUs)text+="\n估计时间（μs）："+number(n.estimatedTimeUs);
   for(auto it=n.properties.begin();it!=n.properties.end() && text.size()<262144;++it)text+="\n"+it.key()+"："+it.value();details_->setPlainText(text.left(262144));
@@ -343,7 +344,7 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
   rawDocument_->setPlainText(preview(plan_.raw));copy_->setEnabled(plan.complete);save_->setEnabled(plan.complete);raw_->setEnabled(!plan.raw.isEmpty());
   const auto &r=plan_.request;
   QString source;
-  if(r.issued)source=QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6")
+  if(r.issued)source=quesail::trText(QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6"))
     .arg(quesail::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:" · Schema："+r.schema).arg(r.elapsedMs).arg(r.received?" · 已收到响应":" · 未取得完整响应");
   else source=plan.raw.isEmpty()?"尚未取得数据库执行计划":"来源：已解析的计划文档，未附在线请求记录";
   if(r.genericParameters)source+=" · 通用参数计划（按占位符估算）";
@@ -412,7 +413,7 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
     w.parent->appendRow(row);for(auto it=n.children.rbegin();it!=n.children.rend();++it)work.append({*it,w.id,w.depth+1,row[0]});
   }
   flat_->reset(std::move(ids),std::move(parents),std::move(searches), maxCost);
-  status_->setText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3").arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
+  status_->setText(quesail::trText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3")).arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
   tree_->expandToDepth(3);if(model_->rowCount())tree_->setCurrentIndex(proxy_->index(0,0));
 }
 

@@ -61,6 +61,7 @@ public:
     QWidget *withActions(bool showCopy = true);
     void formatSql();
     void copySql();
+    void refreshTheme();
 signals:
     void formatStatusChanged(const QString &);
     void formatAvailabilityChanged();
@@ -168,6 +169,7 @@ public:
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
     void setDiffLineHighlights(QVector<QPair<int, QColor>> highlights);
+    void refreshTheme();
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
     bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;

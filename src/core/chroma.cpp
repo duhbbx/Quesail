@@ -1,4 +1,5 @@
 #include "vector_service_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include "quesail/json_integer.hpp"
 #include <QJsonDocument>
@@ -102,7 +103,7 @@ QByteArray scopeQuery(const QMap<QString,int>& filters) {
 int integer(const QJsonValue& value, const QString& label, int min, int max) {
     const auto number=value.toDouble(-1);
     if (number<min || number>max || number!=std::floor(number))
-        fail(QString("%1 必须是 %2–%3 之间的整数。").arg(label).arg(min).arg(max));
+        fail(quesail::trText(QString("%1 必须是 %2–%3 之间的整数。")).arg(label).arg(min).arg(max));
     return int(number);
 }
 

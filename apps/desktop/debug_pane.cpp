@@ -1,4 +1,5 @@
 #include "quesail/postgres_routine.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/jdbc_routine_call.hpp"
 #include "debug_pane.hpp"
 #include "components.hpp"
@@ -496,7 +497,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                     appendOutput("执行已停止");
                 else
                     appendOutput(
-                        QString("执行完成，返回 %1 行，影响 %2 行%3")
+                        quesail::trText(QString("执行完成，返回 %1 行，影响 %2 行%3"))
                             .arg(result.rows.size())
                             .arg(result.affectedRows)
                             .arg(result.truncated ? "（结果已截断）" : ""));
@@ -1197,7 +1198,7 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
     if (capabilities_.backend == quesail::DebugBackend::MySqlTestCopy &&
         !snapshot_.executableLines.isEmpty() &&
         !snapshot_.executableLines.contains(line)) {
-        appendOutput(QString("第 %1 行没有可暂停的语句。").arg(line));
+        appendOutput(quesail::trText(QString("第 %1 行没有可暂停的语句。")).arg(line));
         return;
     }
     quesail::DebugBreakpoint b;

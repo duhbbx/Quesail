@@ -1,4 +1,5 @@
 #include "quesail/kyuubi_backend.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database.hpp"
@@ -532,7 +533,7 @@ public:
                     db_ = nullptr;
                     fail(pgError.isEmpty()
                         ? QString("无法设置 PostgreSQL 客户端字符集")
-                        : QString("无法设置 PostgreSQL 客户端字符集：%1").arg(pgError));
+                        : quesail::trText(QString("无法设置 PostgreSQL 客户端字符集：%1")).arg(pgError));
                 }
             }
         }
@@ -1502,7 +1503,7 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     }else if(!p.advanced.initialSql.trimmed().isEmpty()){
         const auto dialect=connectionScriptDialect(p);
         const auto bytes=p.advanced.initialSql.toUtf8();const auto spans=sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),dialect);
-        int index=0;for(const auto& span:spans){++index;const auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);const auto statement=QString::fromUtf8(original.data(),int(original.size()));auto result=span.compound?database->executeDefinition(statement,{},cancellation()):database->execute(statement,{},cancellation());if(!result.error.isEmpty() || result.cancelled)fail(QString("初始查询第 %1 条失败：").arg(index)+result.error);}
+        int index=0;for(const auto& span:spans){++index;const auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);const auto statement=QString::fromUtf8(original.data(),int(original.size()));auto result=span.compound?database->executeDefinition(statement,{},cancellation()):database->execute(statement,{},cancellation());if(!result.error.isEmpty() || result.cancelled)fail(quesail::trText(QString("初始查询第 %1 条失败：")).arg(index)+result.error);}
     }
     if (usesSparkObjectDialect(p.driver) && !p.sparkJdbcSchema.isNull() && !p.database.isEmpty()) {
         if (!kyuubiSparkSession(*database,p,cancellation()))

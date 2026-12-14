@@ -1,4 +1,5 @@
 #include "objects_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/source_design.hpp"
@@ -25,28 +26,28 @@
 namespace {
 QString kindTitle(const QString &kind) {
   if (kind == "mongoCollection")
-    return "集合";
+    return quesail::trText(QStringLiteral("集合"));
   if (kind == "redisKey")
-    return "Redis 键";
+    return quesail::trText(QStringLiteral("Redis 键"));
   if (kind == "table")
-    return "表";
+    return quesail::trText(QStringLiteral("表"));
   if (kind == "materializedView")
-    return "物化视图";
+    return quesail::trText(QStringLiteral("物化视图"));
   if (kind == "view")
-    return "视图";
+    return quesail::trText(QStringLiteral("视图"));
   if (kind == "function" || kind == "builtin")
-    return "函数";
-  if (kind == "trigger") return "触发器";
-  if (kind == "package") return "包";
-  if (kind == "packageSpec") return "包头";
-  if (kind == "packageBody") return "包体";
-  if (kind == "sequence") return "序列";
+    return quesail::trText(QStringLiteral("函数"));
+  if (kind == "trigger") return quesail::trText(QStringLiteral("触发器"));
+  if (kind == "package") return quesail::trText(QStringLiteral("包"));
+  if (kind == "packageSpec") return quesail::trText(QStringLiteral("包头"));
+  if (kind == "packageBody") return quesail::trText(QStringLiteral("包体"));
+  if (kind == "sequence") return quesail::trText(QStringLiteral("序列"));
   if (kind == "procedure")
-    return "存储过程";
+    return quesail::trText(QStringLiteral("存储过程"));
   if (kind == "tableGroup")
-    return "表分组";
+    return quesail::trText(QStringLiteral("表分组"));
   if (kind == "database")
-    return "数据库";
+    return quesail::trText(QStringLiteral("数据库"));
   if (kind == "schema")
     return "Schema";
   return kind;
@@ -339,15 +340,17 @@ void ObjectsPane::setContext(const quesail::ConnectionProfile &p,
   const bool sequenceActions = node.kind == "sequences" && quesail::supportsSequences(p.driver);
   writable_ = !p.readOnly && !p.http.enabled && !quesail::isCommandDatabase(p.driver) &&
               (!definitionOnly_ || sequenceActions);
-  design_->setText(node.kind=="sequences" ? "参数" : definitionOnly_ ? "定义" : "设计");
-  create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
-                   : node.kind == "views"     ? "新建视图"
-                   : node.kind == "materializedViews" ? "新建物化视图"
-                   : node.kind == "functions" ? "新建函数"
-                   : node.kind == "triggers" ? "新建触发器"
-                   : node.kind == "packages" ? "新建包"
-                   : node.kind == "sequences" ? "新建序列"
-                                              : "新建存储过程");
+  design_->setText(node.kind=="sequences" ? quesail::trText(QStringLiteral("参数"))
+                   : definitionOnly_     ? quesail::trText(QStringLiteral("定义"))
+                                         : quesail::trText(QStringLiteral("设计")));
+  create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? quesail::trText(QStringLiteral("新建表"))
+                   : node.kind == "views"     ? quesail::trText(QStringLiteral("新建视图"))
+                   : node.kind == "materializedViews" ? quesail::trText(QStringLiteral("新建物化视图"))
+                   : node.kind == "functions" ? quesail::trText(QStringLiteral("新建函数"))
+                   : node.kind == "triggers" ? quesail::trText(QStringLiteral("新建触发器"))
+                   : node.kind == "packages" ? quesail::trText(QStringLiteral("新建包"))
+                   : node.kind == "sequences" ? quesail::trText(QStringLiteral("新建序列"))
+                                              : quesail::trText(QStringLiteral("新建存储过程")));
   updateSelection();
 }
 void ObjectsPane::setContextChoices(const QVector<quesail::ConnectionProfile>& connections,
@@ -363,14 +366,14 @@ void ObjectsPane::setContextChoices(const QVector<quesail::ConnectionProfile>& c
   connection_->setToolTip(connection_->currentText().toHtmlEscaped());
 
   const bool schemaOnly = quesail::usesSchemaAtConnection(driver_) || driver_ == quesail::DatabaseKind::DuckDb;
-  const QString scopeLabel = schemaOnly ? "Schema" : "数据库 / Schema";
+  const QString scopeLabel = schemaOnly ? QStringLiteral("Schema") : quesail::trText(QStringLiteral("数据库 / Schema"));
   scope_->setAccessibleName(scopeLabel);
-  scope_->setSearchPlaceholder("搜索" + scopeLabel);
+  scope_->setSearchPlaceholder(quesail::trText(QStringLiteral("搜索 %1")).arg(scopeLabel));
   scope_->clear();
   scope_->setPlaceholderText({});
   int selection = -1;
   if (!available && folder.database.isEmpty() && folder.schema.isEmpty())
-    scope_->addItem("选择" + scopeLabel);
+    scope_->addItem(quesail::trText(QStringLiteral("选择 %1")).arg(scopeLabel));
   for (const auto& node : scopes) {
     if (schemaOnly && node.kind != "schema") continue;
     const auto label = node.schema.isEmpty() ? node.name
@@ -442,22 +445,24 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
 }
 
 void ObjectsPane::configureColumns() {
-  QStringList labels{"名称"};
+  QStringList labels{quesail::trText(QStringLiteral("名称"))};
   QVector<int> widths{showTableStatistics_ ? 220 : 245};
   if (showTableStatistics_) {
     for (const auto &field : quesail::catalogTableFields()) {
       if (!field.listWidth) continue;
-      labels << QString::fromUtf8(field.label);
+      labels << quesail::trText(QString::fromUtf8(field.label));
       widths << field.listWidth;
     }
   } else {
-    labels << "类型" << "Schema / 数据库" << "说明 / 参数";
+    labels << quesail::trText(QStringLiteral("类型"))
+           << quesail::trText(QStringLiteral("Schema / 数据库"))
+           << quesail::trText(QStringLiteral("说明 / 参数"));
     widths << 84 << 140 << 165;
   }
   model_->setColumnCount(labels.size());
   model_->setHorizontalHeaderLabels(labels);
   if (showTableStatistics_)
-    model_->horizontalHeaderItem(1)->setToolTip("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。");
+    model_->horizontalHeaderItem(1)->setToolTip(quesail::trText(QStringLiteral("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。")));
   for (int i = 0; i < widths.size(); ++i)
     list_->setColumnWidth(i, widths.at(i));
   list_->sortByColumn(0, Qt::AscendingOrder);
@@ -519,8 +524,9 @@ void ObjectsPane::updateProperties() {
     if (shown.contains(title)) return;
     shown.insert(title);
     auto *key = inspectionLabel("objectPropertyKey");
-    key->setText(title);
+    key->setText(quesail::trText(title));
     auto *text = inspectionLabel("objectPropertyValue");
+    text->setProperty("i18nSkip", true);
     const auto detail = std::find_if(inspectedDetails_.properties.cbegin(), inspectedDetails_.properties.cend(),
         [&](const auto& property) { return property.first==title && !property.second.isEmpty(); });
     text->setText(value.isEmpty() && detail!=inspectedDetails_.properties.cend() ? detail->second : value);
@@ -618,7 +624,7 @@ void ObjectsPane::updateCount() {
   }
   count_->setText(!loaded_
                       ? "目录尚未加载；点击刷新读取对象"
-                      : QString("显示 %1 / %2 个对象%3")
+                      : quesail::trText(QString("显示 %1 / %2 个对象%3"))
                             .arg(proxy_->rowCount())
                             .arg(total_)
                             .arg(truncated_ ? " · 目录已达到显示上限" : ""));

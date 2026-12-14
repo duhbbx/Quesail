@@ -1,4 +1,5 @@
 #include "quesail/olap_workbench.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <QElapsedTimer>
@@ -1001,7 +1002,7 @@ QString extractClickHouseHttpErrorMessage(int httpStatusCode,
     if (extracted.isEmpty())
         extracted = text;
     if (extracted.isEmpty())
-        extracted = QStringLiteral("HTTP %1 错误（代理未返回 ClickHouse 原始错误详情）").arg(httpStatusCode);
+        extracted = quesail::trText(QStringLiteral("HTTP %1 错误（代理未返回 ClickHouse 原始错误详情）")).arg(httpStatusCode);
 
     if (!codeHdr.isEmpty() && !extracted.contains(QStringLiteral("Code: %1").arg(codeHdr))) {
         extracted = QStringLiteral("[ClickHouse Code %1] %2").arg(codeHdr, extracted);

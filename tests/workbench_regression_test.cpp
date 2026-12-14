@@ -8070,10 +8070,6 @@ void WorkbenchRegressionTest::testSprintADBugFixesAndRegressions() {
     }
 }
 
-        QVERIFY(quesail::buildRevertRowUpdateSql(quesail::DatabaseKind::MySQL, noPkSchema, chg).isEmpty());
-    }
-}
-
 void WorkbenchRegressionTest::testSprintAEFeatures() {
     // AE1: Select latest ReleaseManifest per UpdateChannel
     {
@@ -9437,7 +9433,7 @@ void WorkbenchRegressionTest::testSprintALFeatures() {
 
     // AL8: DuckDB / SQLite embedded file idle auto-disconnect defaults
     {
-        QCOMPARE(quesail::recommendedIdleDisconnectSeconds(quesail::DatabaseKind::DuckDB), 120);
+        QCOMPARE(quesail::recommendedIdleDisconnectSeconds(quesail::DatabaseKind::DuckDb), 120);
         QCOMPARE(quesail::recommendedIdleDisconnectSeconds(quesail::DatabaseKind::PostgreSQL), 0);
         QCOMPARE(quesail::recommendedIdleDisconnectSeconds(quesail::DatabaseKind::PostgreSQL, 600), 600);
     }
@@ -10259,7 +10255,7 @@ void WorkbenchRegressionTest::testSprintARFeatures() {
     // AR4: Sanitized settings bundle export / import
     {
         ApplicationSettings src;
-        src.theme = QStringLiteral("dark");
+        src.themeMode = QStringLiteral("dark");
         src.editorFontSize = 15;
         src.querySplitLayout = QStringLiteral("horizontal");
         const QByteArray bundle = exportSanitizedSettingsBundle(src);
@@ -10267,7 +10263,7 @@ void WorkbenchRegressionTest::testSprintARFeatures() {
         ApplicationSettings dst;
         QString err;
         QVERIFY(importSanitizedSettingsBundle(bundle, dst, &err));
-        QCOMPARE(dst.theme, QStringLiteral("dark"));
+        QCOMPARE(dst.themeMode, QStringLiteral("dark"));
         QCOMPARE(dst.editorFontSize, 15);
         QCOMPARE(dst.querySplitLayout, QStringLiteral("horizontal"));
     }
@@ -12631,7 +12627,7 @@ void WorkbenchRegressionTest::testSprintBDFeatures() {
         c2.id = QStringLiteral("p2");
         QCOMPARE(quesail::filterQuerySelectorProfiles({c1, c2}, {QStringLiteral("p2")}, true).size(), 1);
 
-        const QString pgSchemas = quesail::buildPostgresSchemasCatalogSql({true, false, QStringLiteral("sales"), 100, 200});
+        const QString pgSchemas = quesail::buildPostgresSchemasCatalogSql({true, false, false, QStringLiteral("sales"), 100, 200});
         QVERIFY(pgSchemas.contains(QStringLiteral("ILIKE '%sales%'")));
         QVERIFY(pgSchemas.contains(QStringLiteral("LIMIT 100 OFFSET 200;")));
 

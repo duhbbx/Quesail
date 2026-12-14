@@ -1,4 +1,5 @@
 #include "quesail/kafka_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -155,14 +156,14 @@ QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines
         const int eq = line.indexOf(QLatin1Char('='));
         if (eq <= 0) {
             if (error)
-                *error = QStringLiteral("第 %1 行主题配置缺少 key=value 格式").arg(i + 1);
+                *error = quesail::trText(QStringLiteral("第 %1 行主题配置缺少 key=value 格式")).arg(i + 1);
             return {};
         }
         const QString k = line.left(eq).trimmed();
         const QString v = line.mid(eq + 1).trimmed();
         if (!keyRe.match(k).hasMatch() || v.isEmpty() || v.contains(QChar(0))) {
             if (error)
-                *error = QStringLiteral("第 %1 行主题配置键或值无效：%2").arg(i + 1).arg(k);
+                *error = quesail::trText(QStringLiteral("第 %1 行主题配置键或值无效：%2")).arg(i + 1).arg(k);
             return {};
         }
 
@@ -176,7 +177,7 @@ QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines
                 : (kl == QLatin1String("segment.bytes") ? 1024 : 1);
             if (!ok || num < minVal) {
                 if (error)
-                    *error = QStringLiteral("配置项 %1 数值无效：%2").arg(k, v);
+                    *error = quesail::trText(QStringLiteral("配置项 %1 数值无效：%2")).arg(k, v);
                 return {};
             }
         } else if (kl == QLatin1String("cleanup.policy")) {
@@ -184,7 +185,7 @@ QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines
             if (vl != QLatin1String("delete") && vl != QLatin1String("compact") &&
                 vl != QLatin1String("compact,delete") && vl != QLatin1String("delete,compact")) {
                 if (error)
-                    *error = QStringLiteral("cleanup.policy 仅支持 delete 或 compact：%1").arg(v);
+                    *error = quesail::trText(QStringLiteral("cleanup.policy 仅支持 delete 或 compact：%1")).arg(v);
                 return {};
             }
         } else if (kl == QLatin1String("compression.type")) {
@@ -193,7 +194,7 @@ QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines
                 vl != QLatin1String("snappy") && vl != QLatin1String("lz4") &&
                 vl != QLatin1String("zstd") && vl != QLatin1String("producer")) {
                 if (error)
-                    *error = QStringLiteral("compression.type 不支持：%1").arg(v);
+                    *error = quesail::trText(QStringLiteral("compression.type 不支持：%1")).arg(v);
                 return {};
             }
         }

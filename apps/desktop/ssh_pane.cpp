@@ -1,4 +1,5 @@
 #include "ssh_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
@@ -200,7 +201,7 @@ private:
             if (result.finished) {
                 timer->stop();
                 session_.reset();
-                emit shellEnded(QString("Shell 已退出（状态 %1）").arg(result.exitStatus));
+                emit shellEnded(quesail::trText(QString("Shell 已退出（状态 %1）")).arg(result.exitStatus));
             }
         } catch (const std::exception &error) {
             timer->stop();
@@ -436,7 +437,7 @@ public:
         const auto generation = generation_;
         QObject::connect(worker, &Worker::connecting, pane_, [this, generation](int index) {
             if (generation != generation_ || profile_.sshJumps.isEmpty()) return;
-            status_->setText(index < profile_.sshJumps.size() ? QString("正在验证第 %1 跳 · %2")
+            status_->setText(index < profile_.sshJumps.size() ? quesail::trText(QString("正在验证第 %1 跳 · %2"))
                 .arg(index + 1).arg(endpoint(profile_.sshJumps.at(index))) : QStringLiteral("正在验证目标主机…"));
         });
         QObject::connect(worker, &Worker::connected, pane_, [this, generation](const QString &banner) {
@@ -444,7 +445,7 @@ public:
             waiting_ = false;
             online_ = true;
             authenticated_ = true;
-            status_->setText(banner.isEmpty() ? QStringLiteral("已连接") : QString("已连接 · %1").arg(banner));
+            status_->setText(banner.isEmpty() ? QStringLiteral("已连接") : quesail::trText(QString("已连接 · %1")).arg(banner));
             statusChanged_();
             wireFiles();
             updateActions();
@@ -459,7 +460,7 @@ public:
         QObject::connect(worker, &Worker::untrusted, pane_, [this, generation, allowStartup](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
             const auto &options = hop >= 0 ? profile_.sshJumps.at(hop) : profile_.ssh;
-            const auto stage = hop >= 0 ? QString("第 %1 跳").arg(hop + 1) : QStringLiteral("目标主机");
+            const auto stage = hop >= 0 ? quesail::trText(QString("第 %1 跳")).arg(hop + 1) : QStringLiteral("目标主机");
             const auto details = QString("%1 · %2\n%3").arg(stage, endpoint(options), fingerprint);
             stop("尚未连接");
             if (mismatch) {
@@ -543,7 +544,7 @@ public:
             }
             const auto scope = quesail::sshEnvironmentLabel(profile->ssh.environment);
             if (!confirmTransfer("重连并执行登录命令",
-                    QString("%1  %2\n将重新打开 SSH 会话并执行以下命令。\n\n%3")
+                    quesail::trText(QString("%1  %2\n将重新打开 SSH 会话并执行以下命令。\n\n%3"))
                         .arg(scope, endpoint(profile->ssh), profile->ssh.startupCommand))) return;
             profile->ssh.runStartupCommand = true;
         }
@@ -583,7 +584,7 @@ private:
         const auto key = publicKey.read(16385);
         const auto fingerprint = quesail::sshPublicKeyFingerprint(key);
         if (fingerprint.isEmpty()) { notice_->setText("所选公钥无效。"); return; }
-        if (!confirmTransfer("部署 SSH 公钥", QString("向 %1 的 ~/.ssh/authorized_keys 追加以下公钥，并尝试以此密钥登录。\n\n%2")
+        if (!confirmTransfer("部署 SSH 公钥", quesail::trText(QString("向 %1 的 ~/.ssh/authorized_keys 追加以下公钥，并尝试以此密钥登录。\n\n%2"))
                 .arg(host_->text(), fingerprint))) return;
         auto verification = profile_;
         verification.ssh.authentication = quesail::SshAuthentication::PublicKey;
@@ -725,7 +726,7 @@ private:
         const auto send = [&](bool execute) {
             const auto command = input->text();
             if (execute && !confirmTransfer("执行 SSH 命令",
-                    QString("将命令发送到 %1 的当前终端。请确认 Shell 已就绪。\n\n%2").arg(host_->text(), command))) return;
+                    quesail::trText(QString("将命令发送到 %1 的当前终端。请确认 Shell 已就绪。\n\n%2")).arg(host_->text(), command))) return;
             if (!terminal_->insertCommand(command, execute)) {
                 error->setText("请连接终端并输入一行有效的命令。");
                 return;
@@ -778,7 +779,7 @@ private:
         terminal_ = new SshTerminal(page);
         auto find = [this, count](bool previous) {
             const auto matches = terminal_->findNext(previous);
-            count->setText(matches >= 1000 ? QStringLiteral("1000+ 项") : QString("%1 项").arg(matches));
+            count->setText(matches >= 1000 ? QStringLiteral("1000+ 项") : quesail::trText(QString("%1 项")).arg(matches));
         };
         auto update = [this, query, regex, matchCase, find] {
             terminal_->setSearch(query->text(), regex->isChecked(), matchCase->isChecked());
@@ -1234,7 +1235,7 @@ private:
                 ? QString(" · %1/s").arg(QLocale().formattedDataSize(qint64((bytes - previousTransferBytes_) * (1000.0 / interval))))
                 : QString{};
             previousTransferBytes_ = bytes;
-            notice_->setText((transferTotal_ > 0 ? QString("已传输 %1 / %2").arg(transferred, QLocale().formattedDataSize(transferTotal_))
+            notice_->setText((transferTotal_ > 0 ? quesail::trText(QString("已传输 %1 / %2")).arg(transferred, QLocale().formattedDataSize(transferTotal_))
                                                  : "已传输 " + transferred) + rate);
         });
         QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int id, const QString &mode, const QString &listen, const QString &target) {
@@ -1437,7 +1438,7 @@ quesail_cwd)OSC7"));
         }
         const bool production = profile_.ssh.environment == quesail::SshEnvironment::Production;
         if (manual || production) {
-            if (!confirmTransfer("上传编辑文件", QString("将本地文件写入 %1\n%2").arg(host_->text(), remote))) return;
+            if (!confirmTransfer("上传编辑文件", quesail::trText(QString("将本地文件写入 %1\n%2")).arg(host_->text(), remote))) return;
         }
         struct Result { std::optional<quesail::SftpFileSnapshot> conflict; quesail::SftpFileSnapshot saved; };
         const auto result = std::make_shared<Result>();
@@ -1570,7 +1571,7 @@ quesail_cwd)OSC7"));
             names.insert(file.fileName());
             files.append({file.absoluteFilePath(), childPath(directory, file.fileName()), file.size()});
         }
-        if (!confirmTransfer("上传文件", QString("将 %1 个文件上传到\n%2\n%3\n\n遇到同名文件时停止。")
+        if (!confirmTransfer("上传文件", quesail::trText(QString("将 %1 个文件上传到\n%2\n%3\n\n遇到同名文件时停止。"))
                 .arg(files.size()).arg(host_->text(), directory))) return;
         runTransfer(std::move(files), true);
     }
@@ -1607,7 +1608,7 @@ quesail_cwd)OSC7"));
             overwrite |= existing.exists();
             files.append({childPath(directory_, name), target, item->data(0, Qt::UserRole + 3).toLongLong(), existing.exists()});
         }
-        if (files.isEmpty() || !confirmTransfer("下载文件", QString("从 %1 下载 %2 个文件到\n%3%4")
+        if (files.isEmpty() || !confirmTransfer("下载文件", quesail::trText(QString("从 %1 下载 %2 个文件到\n%3%4"))
                 .arg(host_->text()).arg(files.size()).arg(directory,
                     overwrite ? QStringLiteral("\n\n现有同名文件将被覆盖。") : QString{}))) return;
         runTransfer(std::move(files), false);
@@ -1693,7 +1694,7 @@ quesail_cwd)OSC7"));
         const auto directory = item->data(0, Qt::UserRole + 1).toBool();
         const auto path = directory_;
         QMessageBox confirmation(QMessageBox::Warning, "删除远程项目",
-            QString("确定删除 %1？").arg(childPath(path, name)),
+            quesail::trText(QString("确定删除 %1？")).arg(childPath(path, name)),
             QMessageBox::Yes | QMessageBox::Cancel, pane_);
         confirmation.setTextFormat(Qt::PlainText);
         confirmation.setDefaultButton(QMessageBox::Cancel);

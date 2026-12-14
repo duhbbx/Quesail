@@ -1,4 +1,5 @@
 #include "generation_regex.hpp"
+#include "quesail/i18n.hpp"
 #include <QRegularExpression>
 #include <QStringList>
 #include <algorithm>
@@ -97,7 +98,7 @@ struct Regex::Parser {
         return true;
     }
     void require(QChar symbol) {
-        if (!eat(symbol)) invalid(QString("需要字符 %1").arg(symbol));
+        if (!eat(symbol)) invalid(quesail::trText(QString("需要字符 %1")).arg(symbol));
     }
     QString scalar() {
         if (peek().isNull()) invalid("缺少字符");

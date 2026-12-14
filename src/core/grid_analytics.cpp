@@ -1,4 +1,5 @@
 #include "quesail/grid_analytics.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
 
@@ -503,17 +504,17 @@ SelectionSummary computeSelectionSummary(const QVector<QVariant> &values, int ma
         summary.average = summary.sum / static_cast<double>(summary.numericCount);
 
     QStringList parts;
-    parts << QStringLiteral("选中 %1 格").arg(summary.totalCells)
-          << QStringLiteral("非空 %1").arg(summary.nonNullCells);
+    parts << quesail::trText(QStringLiteral("选中 %1 格")).arg(summary.totalCells)
+          << quesail::trText(QStringLiteral("非空 %1")).arg(summary.nonNullCells);
     if (summary.hasNumeric) {
-        parts << QStringLiteral("求和 %1").arg(formatStatNumber(summary.sum))
-              << QStringLiteral("均值 %1").arg(formatStatNumber(summary.average))
-              << QStringLiteral("最小 %1").arg(formatStatNumber(summary.minValue))
-              << QStringLiteral("最大 %1").arg(formatStatNumber(summary.maxValue));
+        parts << quesail::trText(QStringLiteral("求和 %1")).arg(formatStatNumber(summary.sum))
+              << quesail::trText(QStringLiteral("均值 %1")).arg(formatStatNumber(summary.average))
+              << quesail::trText(QStringLiteral("最小 %1")).arg(formatStatNumber(summary.minValue))
+              << quesail::trText(QStringLiteral("最大 %1")).arg(formatStatNumber(summary.maxValue));
     }
     parts << (distinctCapped
-                  ? QStringLiteral("去重 %1+").arg(summary.distinctValues)
-                  : QStringLiteral("去重 %1").arg(summary.distinctValues));
+                  ? quesail::trText(QStringLiteral("去重 %1+")).arg(summary.distinctValues)
+                  : quesail::trText(QStringLiteral("去重 %1")).arg(summary.distinctValues));
     if (summary.truncated)
         parts << QStringLiteral("已截断");
 
@@ -542,8 +543,8 @@ CellInspection inspectCellValue(const QVariant &value,
         const QString imgFormat = detectImageFormat(bytes);
         if (!imgFormat.isEmpty()) {
             out.kind = CellContentKind::ImageBytes;
-            out.kindLabel = QStringLiteral("图片 (%1)").arg(imgFormat);
-            out.summary = QStringLiteral("图片字节 · %1 B").arg(bytes.size());
+            out.kindLabel = quesail::trText(QStringLiteral("图片 (%1)")).arg(imgFormat);
+            out.summary = quesail::trText(QStringLiteral("图片字节 · %1 B")).arg(bytes.size());
             out.extraMeta = columnTypeHint.isEmpty()
                                 ? QStringLiteral("%1 · %2 B").arg(imgFormat).arg(bytes.size())
                                 : QStringLiteral("%1 · %2 B · %3").arg(imgFormat).arg(bytes.size()).arg(columnTypeHint);
@@ -557,7 +558,7 @@ CellInspection inspectCellValue(const QVariant &value,
 
         const auto decompressed = decompressBlobPayload(bytes, qMax(65536, previewLimit));
         if (decompressed.decompressed && !decompressed.data.isEmpty()) {
-            const QString prefixMeta = QStringLiteral("%1 解压 (%2 B → %3 B%4)")
+            const QString prefixMeta = quesail::trText(QStringLiteral("%1 解压 (%2 B → %3 B%4)"))
                                            .arg(decompressed.algorithm)
                                            .arg(bytes.size())
                                            .arg(decompressed.data.size())
@@ -577,7 +578,7 @@ CellInspection inspectCellValue(const QVariant &value,
                 return out;
             }
             out.kind = CellContentKind::Plain;
-            out.kindLabel = QStringLiteral("%1 解压文本").arg(decompressed.algorithm);
+            out.kindLabel = quesail::trText(QStringLiteral("%1 解压文本")).arg(decompressed.algorithm);
             out.formattedText = truncateUtf8Text(QString::fromUtf8(decompressed.data), previewLimit, out.truncated);
             out.truncated = out.truncated || decompressed.truncated;
             out.summary = prefixMeta;
@@ -589,7 +590,7 @@ CellInspection inspectCellValue(const QVariant &value,
 
         out.kind = CellContentKind::HexBinary;
         out.kindLabel = QStringLiteral("二进制");
-        out.summary = QStringLiteral("二进制 · %1 B").arg(bytes.size());
+        out.summary = quesail::trText(QStringLiteral("二进制 · %1 B")).arg(bytes.size());
         out.extraMeta = columnTypeHint.isEmpty()
                             ? QStringLiteral("%1 B").arg(bytes.size())
                             : QStringLiteral("%1 B · %2").arg(bytes.size()).arg(columnTypeHint);
@@ -619,7 +620,7 @@ CellInspection inspectCellValue(const QVariant &value,
 
         out.kind = CellContentKind::UnixTimestamp;
         out.kindLabel = QStringLiteral("时间戳");
-        const QString fullText = QStringLiteral("原始值: %1 (%2)\n本地时间: %3\nUTC 时间: %4")
+        const QString fullText = quesail::trText(QStringLiteral("原始值: %1 (%2)\n本地时间: %3\nUTC 时间: %4"))
                                      .arg(rawEpoch)
                                      .arg(isMillis ? QStringLiteral("毫秒") : QStringLiteral("秒"))
                                      .arg(local.toString(isoFmt), utc.toString(isoFmt));
@@ -645,7 +646,7 @@ CellInspection inspectCellValue(const QVariant &value,
         out.summary = srid.isEmpty()
                           ? QStringLiteral("WKT · %1").arg(geomType)
                           : QStringLiteral("WKT · %1 (SRID %2)").arg(geomType, srid);
-        out.extraMeta = QStringLiteral("%1 · %2 字符").arg(geomType).arg(trimmed.size());
+        out.extraMeta = quesail::trText(QStringLiteral("%1 · %2 字符")).arg(geomType).arg(trimmed.size());
         if (!columnTypeHint.isEmpty())
             out.extraMeta += QStringLiteral(" · %1").arg(columnTypeHint);
         return out;
@@ -663,8 +664,8 @@ CellInspection inspectCellValue(const QVariant &value,
                 const QString pretty = QString::fromUtf8(doc.toJson(QJsonDocument::Indented)).trimmed();
                 out.formattedText = truncateUtf8Text(pretty, previewLimit, out.truncated);
                 out.summary = doc.isObject()
-                                  ? QStringLiteral("JSON 对象 · %1 个键").arg(doc.object().size())
-                                  : QStringLiteral("JSON 数组 · %1 项").arg(doc.array().size());
+                                  ? quesail::trText(QStringLiteral("JSON 对象 · %1 个键")).arg(doc.object().size())
+                                  : quesail::trText(QStringLiteral("JSON 数组 · %1 项")).arg(doc.array().size());
                 out.extraMeta = columnTypeHint.isEmpty()
                                     ? QStringLiteral("%1 B").arg(utf8.size())
                                     : QStringLiteral("%1 B · %2").arg(utf8.size()).arg(columnTypeHint);
@@ -680,10 +681,10 @@ CellInspection inspectCellValue(const QVariant &value,
         out.kindLabel = QStringLiteral("XML/HTML");
         out.formattedText = xmlFormatted;
         out.truncated = xmlTruncated;
-        out.summary = QStringLiteral("XML/HTML · %1 字符").arg(trimmed.size());
+        out.summary = quesail::trText(QStringLiteral("XML/HTML · %1 字符")).arg(trimmed.size());
         out.extraMeta = columnTypeHint.isEmpty()
-                            ? QStringLiteral("%1 字符").arg(trimmed.size())
-                            : QStringLiteral("%1 字符 · %2").arg(trimmed.size()).arg(columnTypeHint);
+                            ? quesail::trText(QStringLiteral("%1 字符")).arg(trimmed.size())
+                            : quesail::trText(QStringLiteral("%1 字符 · %2")).arg(trimmed.size()).arg(columnTypeHint);
         return out;
     }
 
@@ -701,15 +702,15 @@ CellInspection inspectCellValue(const QVariant &value,
     singleLine.replace(QLatin1Char('\n'), QLatin1Char(' '));
     singleLine = singleLine.trimmed();
     if (singleLine.size() > 64)
-        out.summary = QStringLiteral("%1 · %2 字符").arg(out.kindLabel).arg(text.size());
+        out.summary = quesail::trText(QStringLiteral("%1 · %2 字符")).arg(out.kindLabel).arg(text.size());
     else if (singleLine.isEmpty())
         out.summary = QStringLiteral("空字符串");
     else
         out.summary = singleLine;
 
     out.extraMeta = columnTypeHint.isEmpty()
-                        ? QStringLiteral("%1 字符").arg(text.size())
-                        : QStringLiteral("%1 字符 · %2").arg(text.size()).arg(columnTypeHint);
+                        ? quesail::trText(QStringLiteral("%1 字符")).arg(text.size())
+                        : quesail::trText(QStringLiteral("%1 字符 · %2")).arg(text.size()).arg(columnTypeHint);
     return out;
 }
 
@@ -944,7 +945,7 @@ BlobDecompressionResult decompressBlobPayload(const QByteArray &raw, int maxOutp
     zs.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(raw.constData()));
     zs.avail_in = static_cast<uInt>(raw.size());
     if (inflateInit2(&zs, 15 + 32) != Z_OK) {
-        result.error = QStringLiteral("无法初始化 %1 解压器").arg(result.algorithm);
+        result.error = quesail::trText(QStringLiteral("无法初始化 %1 解压器")).arg(result.algorithm);
         return result;
     }
     const auto endGuard = qScopeGuard([&] { inflateEnd(&zs); });
@@ -970,7 +971,7 @@ BlobDecompressionResult decompressBlobPayload(const QByteArray &raw, int maxOutp
         if (status == Z_STREAM_END)
             break;
         if (status != Z_OK) {
-            result.error = QStringLiteral("%1 数据流损坏或不受支持").arg(result.algorithm);
+            result.error = quesail::trText(QStringLiteral("%1 数据流损坏或不受支持")).arg(result.algorithm);
             return result;
         }
     }
@@ -979,7 +980,7 @@ BlobDecompressionResult decompressBlobPayload(const QByteArray &raw, int maxOutp
         result.data = std::move(out);
     }
 #else
-    result.error = QStringLiteral("当前构建未启用 ZLIB，无法解压 %1 数据").arg(result.algorithm);
+    result.error = quesail::trText(QStringLiteral("当前构建未启用 ZLIB，无法解压 %1 数据")).arg(result.algorithm);
 #endif
     return result;
 }
@@ -1722,7 +1723,7 @@ DecodedBase64Image decodeBase64ImageCell(const QString &cellText, int maxDecoded
 
     const qint64 estimatedBytes = (qint64(cleanBase64.size()) * 3) / 4;
     if (estimatedBytes > qint64(cap) + 4) {
-        res.error = QStringLiteral("Base64 解码体积超过预览上限（%1 字节）。").arg(cap);
+        res.error = quesail::trText(QStringLiteral("Base64 解码体积超过预览上限（%1 字节）。")).arg(cap);
         return res;
     }
 
@@ -1732,7 +1733,7 @@ DecodedBase64Image decodeBase64ImageCell(const QString &cellText, int maxDecoded
         return res;
     }
     if (decoded.size() > cap) {
-        res.error = QStringLiteral("解码后的图片大小超过上限（%1 字节）。").arg(cap);
+        res.error = quesail::trText(QStringLiteral("解码后的图片大小超过上限（%1 字节）。")).arg(cap);
         return res;
     }
 
@@ -1863,7 +1864,7 @@ QStringList extractUrlsFromStructuredCell(const QString &cellText, int maxUrls) 
         return {};
 
     QString normalized = bounded;
-    normalized.replace(QStringLiteral("\\/"), QLatin1Char('/'));
+    normalized.replace(QStringLiteral("\\/"), QStringLiteral("/"));
 
     static const QRegularExpression urlRe(
         QStringLiteral("https?://[^\\s\"'<>\\]\\}\\),;]+"),
@@ -1972,14 +1973,14 @@ bool looksLikeMarkdownCell(const QString &text) {
     static const QRegularExpression kListRe(QStringLiteral("(?m)^[-*]\\s+\\S+"));
     static const QRegularExpression kTableRe(QStringLiteral("(?m)^\\|?(?:\\s*:?-{3,}:?\\s*\\|)+"));
 
-    int signals = 0;
-    if (kHeadingRe.match(s).hasMatch()) ++signals;
-    if (kFenceRe.match(s).hasMatch()) signals += 2;
-    if (kLinkRe.match(s).hasMatch()) signals += 2;
-    if (kBoldRe.match(s).hasMatch()) ++signals;
-    if (kListRe.match(s).hasMatch()) ++signals;
-    if (kTableRe.match(s).hasMatch()) signals += 2;
-    return signals >= 2;
+    int signalCount = 0;
+    if (kHeadingRe.match(s).hasMatch()) ++signalCount;
+    if (kFenceRe.match(s).hasMatch()) signalCount += 2;
+    if (kLinkRe.match(s).hasMatch()) signalCount += 2;
+    if (kBoldRe.match(s).hasMatch()) ++signalCount;
+    if (kListRe.match(s).hasMatch()) ++signalCount;
+    if (kTableRe.match(s).hasMatch()) signalCount += 2;
+    return signalCount >= 2;
 }
 
 ParsedDateTimeComponents parseDateTimeForPicker(const QString &rawValue) {

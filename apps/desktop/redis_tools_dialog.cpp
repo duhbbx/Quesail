@@ -1,4 +1,5 @@
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/i18n.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -170,7 +171,7 @@ public:
         exportCsvButton_->setEnabled(canExport);
         transferScope_->setText(wholeDatabase_
             ? "扫描当前逻辑库以导出键、序列化值和过期时间。单次最多 200 个键、8 MiB。"
-            : QString("导出当前已加载的 %1 个键。单次最多 200 个键、8 MiB。").arg(keys_.size()));
+            : quesail::trText(QString("导出当前已加载的 %1 个键。单次最多 200 个键、8 MiB。")).arg(keys_.size()));
         tabs_->setCurrentIndex(wholeDatabase_ ? 1 : 0);
         if (page==RedisToolsPage::DatabaseProperties) operation(Op::DatabaseProperties);
     }
@@ -335,9 +336,9 @@ private:
         QString status = result.cancelled ? "已停止" : result.error;
         if (status.isEmpty() && !path.isEmpty()) status = writeBackup(path, result);
         if (status.isEmpty() && operation == Op::Restore)
-            status = QString("已恢复 %1 / %2 个键。详情见结果表。").arg(result.affectedRows).arg(result.rows.size());
+            status = quesail::trText(QString("已恢复 %1 / %2 个键。详情见结果表。")).arg(result.affectedRows).arg(result.rows.size());
         if (status.isEmpty() && operation == Op::Analyze) {
-            status = QString("检查 %1 个键，返回 %2 行%3").arg(result.affectedRows).arg(result.rows.size())
+            status = quesail::trText(QString("检查 %1 个键，返回 %2 行%3")).arg(result.affectedRows).arg(result.rows.size())
                          .arg(result.truncated ? " · 已达到采样预算" : "");
             QMap<QString, qint64> sizeByType;
             for (const auto &row : result.rows)
@@ -348,7 +349,7 @@ private:
             if (!totals.isEmpty()) status += "\n采样内存（估算） · " + totals.join(" · ");
         }
         if (status.isEmpty())
-            status = QString("%1 行 · %2 ms%3").arg(result.rows.size()).arg(result.elapsedMs)
+            status = quesail::trText(QString("%1 行 · %2 ms%3")).arg(result.rows.size()).arg(result.elapsedMs)
                          .arg(result.truncated ? " · 结果已截断" : "");
         model_->setResult(result);
         setBusy(false, status);
@@ -392,7 +393,7 @@ private:
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
             return "无法保存导出文件";
-        return QString("已导出 %1 个键，%2 个已消失。").arg(result.redisSnapshots.size())
+        return quesail::trText(QString("已导出 %1 个键，%2 个已消失。")).arg(result.redisSnapshots.size())
                    .arg((wholeDatabase_ ? result.rows.size() : keys_.size()) - result.redisSnapshots.size());
     }
 
@@ -414,7 +415,7 @@ private:
         ui::Dialog review(this);
         review.setWindowTitle("预览 Redis 导入");
         auto *layout = new QVBoxLayout(&review);
-        layout->addWidget(label(QString("%1 · %2 条记录\n将跳过已有键和已到期的记录。").arg(target()).arg(entries.size())));
+        layout->addWidget(label(quesail::trText(QString("%1 · %2 条记录\n将跳过已有键和已到期的记录。")).arg(target()).arg(entries.size())));
         auto *view = new QTableView(&review);
         auto *preview = new ResultModel(view);
         QueryResult result;
@@ -449,7 +450,7 @@ private:
         const QFileInfo info(path);
         const qint64 fileLimit = restore ? backupLimit : 256 * 1024 * 1024;
         if (!info.isFile() || info.size() > fileLimit) {
-            status_->setText(QString("请选择不超过 %1 MiB 的 RDB 文件").arg(fileLimit / 1024 / 1024));
+            status_->setText(quesail::trText(QString("请选择不超过 %1 MiB 的 RDB 文件")).arg(fileLimit / 1024 / 1024));
             return;
         }
         checker_.setProcessChannelMode(QProcess::MergedChannels);

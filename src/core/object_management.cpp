@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
@@ -587,7 +588,7 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
         isMySqlFamily(driver) ? 64 : 128;
     if (newName.trimmed().isEmpty() || size > maximum || newName == oldName ||
         std::any_of(newName.cbegin(), newName.cend(), [](QChar ch) { return ch.unicode() < 32 || ch.unicode() == 127; }))
-        fail(QString("请输入不同的有效名称，长度上限为 %1").arg(maximum));
+        fail(quesail::trText(QString("请输入不同的有效名称，长度上限为 %1")).arg(maximum));
     const auto quote = [&](const QString& value) { return quoteIdentifier(value, driver); };
     const auto replacement = quote(newName);
     auto tableNode = node;
@@ -1441,11 +1442,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (original.driver == K::OceanBase && node.kind == "table" && (change == Change::Drop || cascade)) {
         const auto container = node.tableProperties.value("oceanbaseContainerView").toString();
         if (!container.isEmpty())
-            fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。").arg(container));
+            fail(quesail::trText(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。")).arg(container));
         const auto dependents = node.tableProperties.value("oceanbaseReferencingMViews").toStringList();
         if (!dependents.isEmpty())
-            fail(QString("表被物化视图 %1 引用。OceanBase 不会阻止此删除，但物化视图会失效；"
-                         "请先删除或调整这些物化视图。").arg(dependents.join("、")));
+            fail(quesail::trText(QString("表被物化视图 %1 引用。OceanBase 不会阻止此删除，但物化视图会失效；"
+                         "请先删除或调整这些物化视图。")).arg(dependents.join("、")));
     }
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
@@ -2710,7 +2711,7 @@ CatalogObjectChangeResult revalidateDb2Object(Database& db, const ConnectionProf
             " ORDER BY OBJECTNAME,LINENUMBER FETCH FIRST 25 ROWS ONLY",cancel,25).rows;
         QStringList diagnostics;
         for (const auto& row : failures)
-            diagnostics << QString("%1 · %2 · 行 %3 · %4").arg(row.value(0).toString(),row.value(1).toString(),
+            diagnostics << quesail::trText(QString("%1 · %2 · 行 %3 · %4")).arg(row.value(0).toString(),row.value(1).toString(),
                 row.value(2).toString(),row.value(3).toString());
         result.diagnostics = diagnostics.join('\n');
         if (result.error.isEmpty() && (!failures.isEmpty() || after.value(0).toString().trimmed()!="Y"))
@@ -2808,11 +2809,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             auto local = connectDatabase(target);
             const auto containers = oceanBaseMaterializedContainers(*local, database, cancel, node.object);
             if (containers.contains(node.object))
-                fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。")
+                fail(quesail::trText(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。"))
                          .arg(containers.value(node.object)));
             const auto dependents = oceanBaseMaterializedDependents(*local, database, node.object, cancel);
             if (!dependents.isEmpty())
-                fail(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。")
+                fail(quesail::trText(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。"))
                          .arg(dependents.join("、")));
         }
         if (isGenericJdbc(profile.driver) && supportsSourceDesign(profile.driver,node) && change==Change::Drop) {
@@ -3080,7 +3081,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             for (const auto& definition:definitions) {
                 const auto outcome=applySourceChanges(target,definition,definition.node,definition.sql,false,cancel);
                 if (!outcome.applied || !outcome.error.isEmpty() || outcome.cancelled) {
-                    result.error=QString("已重新编译 %1/%2 项。%3").arg(compiled).arg(definitions.size()).arg(outcome.error);
+                    result.error=quesail::trText(QString("已重新编译 %1/%2 项。%3")).arg(compiled).arg(definitions.size()).arg(outcome.error);
                     result.cancelled=outcome.cancelled;
                     return result;
                 }
@@ -3664,11 +3665,11 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
                 const auto database = node.database.isEmpty() ? target.database : node.database;
                 const auto containers = oceanBaseMaterializedContainers(*db, database, context.cancel, node.object);
                 if (containers.contains(node.object))
-                    fail(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。")
+                    fail(quesail::trText(QString("此表是物化视图 %1 的内部容器，请删除物化视图本身而不是表。"))
                              .arg(containers.value(node.object)));
                 const auto dependents = oceanBaseMaterializedDependents(*db, database, node.object, context.cancel);
                 if (!dependents.isEmpty())
-                    fail(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。")
+                    fail(quesail::trText(QString("表被物化视图 %1 引用。删除会使这些物化视图失效，请先删除或调整物化视图。"))
                              .arg(dependents.join("、")));
             }
             if (driver==K::Access && !accessLocalTable(readAccessTable(*db,node,context.cancel,false).node))

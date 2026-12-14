@@ -1,4 +1,5 @@
 #include "team_sync_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -86,13 +87,13 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("导出");
+            return quesail::trText(QStringLiteral("导出"));
         case 1:
-            return QStringLiteral("连接名称");
+            return quesail::trText(QStringLiteral("连接名称"));
         case 2:
-            return QStringLiteral("驱动 / 环境");
+            return quesail::trText(QStringLiteral("驱动 / 环境"));
         case 3:
-            return QStringLiteral("目标地址");
+            return quesail::trText(QStringLiteral("目标地址"));
         default:
             return {};
         }
@@ -186,13 +187,13 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("导出");
+            return quesail::trText(QStringLiteral("导出"));
         case 1:
-            return QStringLiteral("片段名称");
+            return quesail::trText(QStringLiteral("片段名称"));
         case 2:
-            return QStringLiteral("方言");
+            return quesail::trText(QStringLiteral("方言"));
         case 3:
-            return QStringLiteral("分类");
+            return quesail::trText(QStringLiteral("分类"));
         default:
             return {};
         }
@@ -273,15 +274,15 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("类别");
+            return quesail::trText(QStringLiteral("类别"));
         case 1:
-            return QStringLiteral("配置项");
+            return quesail::trText(QStringLiteral("配置项"));
         case 2:
-            return QStringLiteral("差异状态");
+            return quesail::trText(QStringLiteral("差异状态"));
         case 3:
-            return QStringLiteral("本地摘要");
+            return quesail::trText(QStringLiteral("本地摘要"));
         case 4:
-            return QStringLiteral("远程摘要");
+            return quesail::trText(QStringLiteral("远程摘要"));
         default:
             return {};
         }
@@ -350,13 +351,13 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("连接名称");
+            return quesail::trText(QStringLiteral("连接名称"));
         case 1:
-            return QStringLiteral("驱动");
+            return quesail::trText(QStringLiteral("驱动"));
         case 2:
-            return QStringLiteral("主机与库");
+            return quesail::trText(QStringLiteral("主机与库"));
         case 3:
-            return QStringLiteral("环境 / 只读");
+            return quesail::trText(QStringLiteral("环境 / 只读"));
         default:
             return {};
         }
@@ -857,7 +858,7 @@ void TeamSyncDialog::saveExportJsonFile() {
     }
     quesail::ui::MessageDialog::information(
         this, QStringLiteral("导出成功"),
-        QStringLiteral("已将 %1 个连接与 %2 个 SQL 片段（零凭据）保存到：\n%3")
+        quesail::trText(QStringLiteral("已将 %1 个连接与 %2 个 SQL 片段（零凭据）保存到：\n%3"))
             .arg(bundle.connections.size())
             .arg(bundle.snippets.size())
             .arg(path));
@@ -915,12 +916,12 @@ void TeamSyncDialog::recomputeDiffAndMerge() {
             ++modified;
     }
     diffSummaryBadge_->setText(
-        QStringLiteral("新增 %1 · 变更 %2 · 仅本地 %3").arg(onlyRemote).arg(modified).arg(onlyLocal));
+        quesail::trText(QStringLiteral("新增 %1 · 变更 %2 · 仅本地 %3")).arg(onlyRemote).arg(modified).arg(onlyLocal));
 
     mergedBundle_ = quesail::mergeTeamBundles(local, remoteBundle_, currentStrategy());
     mergedConnModel_->resetAll();
     mergedSummaryLabel_->setText(
-        QStringLiteral("合并预览：共 %1 个连接、%2 个 SQL 片段、%3 条脱敏规则")
+        quesail::trText(QStringLiteral("合并预览：共 %1 个连接、%2 个 SQL 片段、%3 条脱敏规则"))
             .arg(mergedBundle_.connections.size())
             .arg(mergedBundle_.snippets.size())
             .arg(mergedBundle_.maskedColumnPatterns.size()));
@@ -1081,7 +1082,7 @@ void TeamSyncDialog::pushRemoteBundle() {
         }
         quesail::ui::MessageDialog::information(
             this, QStringLiteral("推送成功"),
-            QStringLiteral("已将 %1 个连接与 %2 个 SQL 片段（零凭据，HTTP %3）推送到远程。")
+            quesail::trText(QStringLiteral("已将 %1 个连接与 %2 个 SQL 片段（零凭据，HTTP %3）推送到远程。"))
                 .arg(bundle.connections.size())
                 .arg(bundle.snippets.size())
                 .arg(res.httpStatus));

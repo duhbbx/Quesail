@@ -1,4 +1,5 @@
 #include "quick_jump_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/navigation_display.hpp"
 
@@ -694,9 +695,9 @@ void QuickJumpDialog::refreshResults() {
         if (totalMatches == 0)
             statusLabel_->setText(QStringLiteral("无匹配结果"));
         else if (totalMatches > visibleCount)
-            statusLabel_->setText(QStringLiteral("显示前 %1 项（共 %2 项匹配）").arg(visibleCount).arg(totalMatches));
+            statusLabel_->setText(quesail::trText(QStringLiteral("显示前 %1 项（共 %2 项匹配）")).arg(visibleCount).arg(totalMatches));
         else
-            statusLabel_->setText(QStringLiteral("共 %1 项").arg(totalMatches));
+            statusLabel_->setText(quesail::trText(QStringLiteral("共 %1 项")).arg(totalMatches));
     }
 
     updateActionStates();

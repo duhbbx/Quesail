@@ -86,9 +86,21 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 
 Use `-DCMAKE_PREFIX_PATH=/path/to/Qt` for a custom Qt installation. To build only the standalone SQL CLI tool without Qt Widgets, configure a separate build directory with `-DQUESAIL_COMPILER_ONLY=ON` and run `build/bin/quesail-sql`.
 
+## Prerequisites & Known Limitations
+
+- **Optional database client libraries**:
+  - **SQLite** works out of the box with no external runtime dependencies.
+  - **PostgreSQL / MySQL / MariaDB** native adapters link against `libpq` and the official `libmysqlclient` (with non-blocking API) when available on the build host/distribution.
+  - **ODBC** connections require `unixODBC` (Linux) and the target database's preinstalled ODBC driver (for example `odbc-postgresql` or vendor drivers).
+  - **Oracle / SQL Server / Dameng / JDBC engines** require installing the vendor native client or provisioning the official JDBC driver + Java 25 runtime via **Tools → Drivers & Runtime**.
+- **Verified platforms & boundaries**:
+  - Desktop CI builds and tests target **macOS (Arm / Intel / Universal)**, **Windows 10/11 x64** (plus legacy **Windows 7/8** compatibility builds), **Ubuntu 24.04**, **Debian 12 & 13**, **Arch Linux**, **Fedora 44**, and **Rocky Linux 9** (`x86_64`). Live container integration in CI verifies **PostgreSQL 16**, **MySQL 8.0**, **SQLite**, and **`unixODBC` (`odbc-postgresql`)**.
+  - Unlisted Linux distributions, older/newer major database releases, or vendor-specific SQL extensions outside the verified matrix are not guaranteed; consult **Tools → Drivers & Runtime** and the **Untested Boundaries** section in each release note.
+
 ## Documentation
 
 - [Build guide](BUILDING.md) — Platform support, dependencies, packaging, and vendor driver targets
+- [Release & CI acceptance checklist](docs/release-checklist.md) — Branch protection checks, SHA-256 verification, log/crash paths, and pre-release QA steps
 - [Roadmap](ROADMAP.md) & [Product roadmap](docs/product-roadmap.md) — Project direction and engine/feature parity matrix
 - [Database object support matrix](docs/database-object-support-matrix.md) — Engine-by-engine object operations matrix
 - [UI conventions](docs/ui-conventions.md) — Desktop UI and interaction rules

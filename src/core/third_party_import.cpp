@@ -1,4 +1,5 @@
 #include "quesail/third_party_import.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/database.hpp"
 #include "quesail/document_commands.hpp"
@@ -917,7 +918,7 @@ void parseNavicat(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
     }
 
     if (xml.hasError()) {
-        plan.warnings << QStringLiteral("Navicat XML 解析错误：%1").arg(xml.errorString());
+        plan.warnings << quesail::trText(QStringLiteral("Navicat XML 解析错误：%1")).arg(xml.errorString());
     } else if (!foundConnectionsRoot) {
         plan.warnings << QStringLiteral("未在文件中发现 Navicat <Connections> 或 <Connection> 节点");
     }
@@ -1015,7 +1016,7 @@ void parseDBeaver(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
     QJsonParseError err;
     const auto doc = QJsonDocument::fromJson(bytes, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        plan.warnings << QStringLiteral("DBeaver JSON 解析错误：%1").arg(err.errorString());
+        plan.warnings << quesail::trText(QStringLiteral("DBeaver JSON 解析错误：%1")).arg(err.errorString());
         return;
     }
     const auto root = doc.object();
@@ -1214,7 +1215,7 @@ void parseDataGrip(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
     }
 
     if (xml.hasError()) {
-        plan.warnings << QStringLiteral("DataGrip XML 解析错误：%1").arg(xml.errorString());
+        plan.warnings << quesail::trText(QStringLiteral("DataGrip XML 解析错误：%1")).arg(xml.errorString());
     } else if (!foundAnyTag) {
         plan.warnings << QStringLiteral("未在文件中发现 DataGrip <data-source> 节点");
     }
@@ -1438,7 +1439,7 @@ void parseTablePlus(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
     }
 
     if (xml.hasError()) {
-        plan.warnings << QStringLiteral("TablePlus plist 解析错误：%1").arg(xml.errorString());
+        plan.warnings << quesail::trText(QStringLiteral("TablePlus plist 解析错误：%1")).arg(xml.errorString());
         return;
     }
     if (!foundPlist) {
@@ -1594,7 +1595,7 @@ void parseAnotherRedisDesktop(const QByteArray &bytes, ThirdPartyImportPlan &pla
     QJsonParseError err{};
     const auto doc = QJsonDocument::fromJson(bytes, &err);
     if (err.error != QJsonParseError::NoError || doc.isNull()) {
-        plan.warnings << QStringLiteral("Another Redis Desktop JSON 解析错误：%1").arg(err.errorString());
+        plan.warnings << quesail::trText(QStringLiteral("Another Redis Desktop JSON 解析错误：%1")).arg(err.errorString());
         return;
     }
     if (doc.isArray()) {
@@ -1682,7 +1683,7 @@ ThirdPartyImportPlan parseThirdPartyConnections(const QByteArray &bytes,
         for (const auto &conn : existing.connections) {
             if (conn.name.compare(item.profile.name, Qt::CaseInsensitive) == 0) {
                 item.duplicateOfId = conn.id;
-                appendWarning(item.warning, QStringLiteral("与已有连接「%1」同名").arg(conn.name));
+                appendWarning(item.warning, quesail::trText(QStringLiteral("与已有连接「%1」同名")).arg(conn.name));
                 break;
             }
         }
@@ -1690,7 +1691,7 @@ ThirdPartyImportPlan parseThirdPartyConnections(const QByteArray &bytes,
             for (const auto &conn : existing.connections) {
                 if (sameEndpoint(conn, item.profile)) {
                     item.duplicateOfId = conn.id;
-                    appendWarning(item.warning, QStringLiteral("与已有连接「%1」目标地址相同").arg(conn.name));
+                    appendWarning(item.warning, quesail::trText(QStringLiteral("与已有连接「%1」目标地址相同")).arg(conn.name));
                     break;
                 }
             }
@@ -1765,7 +1766,7 @@ WorkspaceProfiles applyThirdPartyImport(WorkspaceProfiles current,
             QString candidate = baseName + QStringLiteral(" (导入)");
             int suffix = 2;
             while (usedNames.contains(candidate.toCaseFolded())) {
-                candidate = QStringLiteral("%1 (导入 %2)").arg(baseName).arg(suffix++);
+                candidate = quesail::trText(QStringLiteral("%1 (导入 %2)")).arg(baseName).arg(suffix++);
             }
             profile.name = candidate;
         }
@@ -1916,7 +1917,7 @@ void normalizeImportedConnectionForSecretStorage(ConnectionProfile &profile,
     if (profile.id.trimmed().isEmpty())
         profile.id = QUuid::createUuid().toString(QUuid::Id128);
 
-    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDB) {
+    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDb) {
         profile.password.clear();
         profile.savePassword = false;
         profile.credentialSource = CredentialSource::Passwordless;

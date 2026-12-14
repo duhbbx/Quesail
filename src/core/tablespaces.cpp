@@ -1,4 +1,5 @@
 #include "quesail/olap_workbench.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/tablespaces.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
@@ -32,7 +33,7 @@ QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
     if (value.trimmed().isEmpty() || value.contains(QChar(0)) || length > limit)
-        fail(QString("名称不能为空，且长度不能超过 %1 %2").arg(limit)
+        fail(quesail::trText(QString("名称不能为空，且长度不能超过 %1 %2")).arg(limit)
                  .arg(family == Family::MySql ? "字符" : "字节"));
     return quoteIdentifier(value, profile.driver);
 }
@@ -1624,7 +1625,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                 add("预取页数", fields.value("db2Prefetch").toInt()<0 ? QVariant("自动") : fields.value("db2Prefetch"));
             for (const auto& value : fields.value("db2Growth").toList()) {
                 const auto row = value.toList();
-                const auto prefix = QString("成员 %1 · ").arg(row.value(0).toString());
+                const auto prefix = quesail::trText(QString("成员 %1 · ")).arg(row.value(0).toString());
                 const bool autoResize = row.value(3).toBool();
                 add(prefix + "自动增长", autoResize ? "是" : "否");
                 if (!autoResize) continue;

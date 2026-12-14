@@ -1,4 +1,5 @@
 #include "cell_inspector_drawer.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QApplication>
@@ -82,13 +83,13 @@ void describeJsonValue(const QJsonValue &val, QString &typeOut, QString &display
     case QJsonValue::Object: {
         const int count = val.toObject().size();
         typeOut = QStringLiteral("对象");
-        displayOut = QStringLiteral("{ %1 个键 }").arg(count);
+        displayOut = quesail::trText(QStringLiteral("{ %1 个键 }")).arg(count);
         break;
     }
     case QJsonValue::Array: {
         const int count = val.toArray().size();
         typeOut = QStringLiteral("数组");
-        displayOut = QStringLiteral("[ %1 项 ]").arg(count);
+        displayOut = quesail::trText(QStringLiteral("[ %1 项 ]")).arg(count);
         break;
     }
     case QJsonValue::String:
@@ -147,7 +148,7 @@ void appendJsonChildren(QTreeWidget *tree,
                 if (depth + 1 >= kMaxJsonTreeDepth) {
                     state.truncatedByDepth = true;
                     item->addChild(makeJsonTruncationNoteItem(
-                        QStringLiteral("嵌套深度超过上限 %1 层").arg(kMaxJsonTreeDepth)));
+                        quesail::trText(QStringLiteral("嵌套深度超过上限 %1 层")).arg(kMaxJsonTreeDepth)));
                 } else {
                     appendJsonChildren(tree, item, childVal, depth + 1, state);
                 }
@@ -520,7 +521,7 @@ void CellInspectorDrawer::inspectRow(const QStringList &columns,
     }
 
     rowSummaryBadge_->setText(
-        QStringLiteral("%1 个字段 · 非空 %2").arg(count).arg(nonNullCount));
+        quesail::trText(QStringLiteral("%1 个字段 · 非空 %2")).arg(count).arg(nonNullCount));
 
     copyFieldButton_->setEnabled(true);
     copyValueButton_->setEnabled(true);
@@ -874,7 +875,7 @@ void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
     appendJsonChildren(jsonTree_, nullptr, rootVal, 0, state);
     if (state.truncatedByNodes) {
         jsonTree_->addTopLevelItem(makeJsonTruncationNoteItem(
-            QStringLiteral("节点数超过上限 %1，已截断").arg(kMaxJsonTreeNodes)));
+            quesail::trText(QStringLiteral("节点数超过上限 %1，已截断")).arg(kMaxJsonTreeNodes)));
     }
 
     if (state.nodeCount <= kJsonAutoExpandTwoLevelsLimit)
@@ -885,7 +886,7 @@ void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
         jsonTree_->collapseAll();
     // restoreTreeUpdates re-enables updates.
 
-    QString meta = QStringLiteral("%1 个节点").arg(state.nodeCount);
+    QString meta = quesail::trText(QStringLiteral("%1 个节点")).arg(state.nodeCount);
     if (state.truncatedByNodes || state.truncatedByDepth)
         meta += QStringLiteral(" · 已截断");
     jsonMetaLabel_->setText(meta);
@@ -979,7 +980,7 @@ CellInspectorDrawer::LargeTextPreviewPlan CellInspectorDrawer::prepareBoundedTex
         plan.truncated = true;
         plan.disableWordWrap = true;
         plan.displayText = rawText.left(charCap) +
-                           QStringLiteral("\n\n[内容过长，预览已截断至前 %1 字符（总计 %2 字符），可使用「复制」或「导出」获取完整内容]")
+                           quesail::trText(QStringLiteral("\n\n[内容过长，预览已截断至前 %1 字符（总计 %2 字符），可使用「复制」或「导出」获取完整内容]"))
                                .arg(charCap)
                                .arg(rawText.size());
         return plan;

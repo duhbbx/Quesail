@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "sql_text_view.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql_folding.hpp"
@@ -202,7 +203,7 @@ protected:
                 const auto first = block.blockNumber();
                 const auto last = view_.collapsedEnds_.value(first, -1);
                 if (last >= 0)
-                    tip = QString("展开代码块（已隐藏 %1 行）").arg(last - first);
+                    tip = quesail::trText(QString("展开代码块（已隐藏 %1 行）")).arg(last - first);
                 else if (view_.folds_.contains(first))
                     tip = "折叠代码块";
             } else {
@@ -668,8 +669,14 @@ void SqlTextView::resizeEvent(QResizeEvent *event) {
 
 QWidget *SqlTextView::sqlGutter() const { return gutter_; }
 
+void SqlTextView::refreshGutterTheme() {
+    if (gutter_)
+        gutter_->update();
+    viewport()->update();
+}
+
 QColor SqlTextView::paintLineMarker(QPainter &, const QTextBlock &, int) {
-    return QColor("#9aa8b6");
+    return QColor(quesail::activeThemeSpec().editor.gutterMarker);
 }
 
 QTextBlock SqlTextView::nextVisibleBlock(QTextBlock block) const {
@@ -698,8 +705,9 @@ int SqlTextView::lineAtViewportY(int y) const {
 }
 
 void SqlTextView::paintGutter(QPaintEvent *event) {
+    const auto ed = quesail::activeThemeSpec().editor;
     QPainter painter(gutter_);
-    painter.fillRect(event->rect(), QColor("#f8fafc"));
+    painter.fillRect(event->rect(), QColor(ed.gutterBg));
     painter.setFont(font());
     auto block = firstVisibleBlock();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
@@ -717,7 +725,7 @@ void SqlTextView::paintGutter(QPaintEvent *event) {
                 const QPointF collapsed[]{{x - 2, y - 4}, {x - 2, y + 4}, {x + 3, y}};
                 const QPointF expanded[]{{x - 4, y - 2}, {x + 4, y - 2}, {x, y + 3}};
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor("#49647d"));
+                painter.setBrush(QColor(ed.foldBadgeFg));
                 painter.drawPolygon(collapsedEnds_.contains(line) ? collapsed : expanded, 3);
             }
         }

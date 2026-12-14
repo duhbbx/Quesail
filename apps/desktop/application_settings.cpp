@@ -1,5 +1,6 @@
 #include "application_settings.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -81,10 +82,10 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         throw std::runtime_error("界面主题设置无效");
     {
         const QString themeStr = themeMode.toString(QStringLiteral("light")).trimmed().toLower();
-        if (themeStr == QLatin1String("dark"))
-            s.themeMode = QStringLiteral("dark");
-        else if (themeStr == QLatin1String("system") || themeStr == QLatin1String("auto"))
+        if (themeStr == QLatin1String("system") || themeStr == QLatin1String("auto"))
             s.themeMode = QStringLiteral("system");
+        else if (!themeStr.isEmpty())
+            s.themeMode = themeStr;
         else
             s.themeMode = QStringLiteral("light");
     }
@@ -399,7 +400,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},
                      {"exportDirectory", s.exportDirectory},
-                     {"themeMode", (s.themeMode == QLatin1String("dark") || s.themeMode == QLatin1String("system")) ? s.themeMode : QStringLiteral("light")},
+                     {"themeMode", s.themeMode.trimmed().isEmpty() ? QStringLiteral("light") : quesail::normalizeThemeSetting(s.themeMode)},
                      {"uiLanguage", s.uiLanguage},
                      {"keymapPreset", s.keymapPreset},
                      {"recordQueryHistory", s.recordQueryHistory},
@@ -633,8 +634,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
 
     if (obj.contains(QStringLiteral("theme"))) {
         const QString t = obj.value(QStringLiteral("theme")).toString().trimmed().toLower();
-        if (t == QLatin1String("light") || t == QLatin1String("dark") || t == QLatin1String("system"))
-            target.themeMode = t;
+        if (!t.isEmpty())
+            target.themeMode = quesail::normalizeThemeSetting(t);
     }
     if (obj.contains(QStringLiteral("editorFontSize")))
         target.editorFontSize = qBound(8, obj.value(QStringLiteral("editorFontSize")).toInt(target.editorFontSize), 32);

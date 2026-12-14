@@ -1,4 +1,5 @@
 #include "quesail/cloud_auth.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDateTime>
 #include <QDeadlineTimer>
@@ -127,7 +128,7 @@ ProcessCapture runSafeCli(const QString &cliName,
 
     const QString executable = QStandardPaths::findExecutable(cliName);
     if (executable.isEmpty()) {
-        capture.error = QStringLiteral("未在本机 PATH 中找到 %1 CLI 工具，无法执行认证或密钥解析。").arg(cliName);
+        capture.error = quesail::trText(QStringLiteral("未在本机 PATH 中找到 %1 CLI 工具，无法执行认证或密钥解析。")).arg(cliName);
         return capture;
     }
 
@@ -137,7 +138,7 @@ ProcessCapture runSafeCli(const QString &cliName,
     process.start(executable, args);
 
     if (!process.waitForStarted(qMin(3000, qMax(kMinTimeoutMs, timeoutMs)))) {
-        capture.error = QStringLiteral("无法启动 %1 CLI 进程: %2").arg(cliName, process.errorString());
+        capture.error = quesail::trText(QStringLiteral("无法启动 %1 CLI 进程: %2")).arg(cliName, process.errorString());
         return capture;
     }
 
@@ -179,7 +180,7 @@ ProcessCapture runSafeCli(const QString &cliName,
             process.kill();
             process.waitForFinished(1000);
             scrubSensitiveBytes(capture.stdoutBytes);
-            capture.error = QStringLiteral("%1 输出超过最大限制 (%2 字节)。").arg(cliName).arg(kMaxCliOutputBytes);
+            capture.error = quesail::trText(QStringLiteral("%1 输出超过最大限制 (%2 字节)。")).arg(cliName).arg(kMaxCliOutputBytes);
             return capture;
         }
     }
@@ -190,11 +191,11 @@ ProcessCapture runSafeCli(const QString &cliName,
         scrubSensitiveBytes(capture.stdoutBytes);
         const QString errText = QString::fromUtf8(stderrBytes).trimmed();
         if (!errText.isEmpty()) {
-            capture.error = QStringLiteral("%1 执行失败: %2").arg(cliName, errText.left(512));
+            capture.error = quesail::trText(QStringLiteral("%1 执行失败: %2")).arg(cliName, errText.left(512));
         } else {
             char codeBuf[64] = {};
             std::snprintf(codeBuf, sizeof(codeBuf), "退出码 %d", capture.exitCode);
-            capture.error = QStringLiteral("%1 执行失败 (%2)。").arg(cliName, QString::fromUtf8(codeBuf));
+            capture.error = quesail::trText(QStringLiteral("%1 执行失败 (%2)。")).arg(cliName, QString::fromUtf8(codeBuf));
         }
         return capture;
     }
@@ -984,7 +985,7 @@ GcpAdcDiscoveryResult discoverGcpAdcCredentials(const QString &overridePath) {
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        out.error = QStringLiteral("无法读取 GCP ADC 凭据文件：%1").arg(file.errorString());
+        out.error = quesail::trText(QStringLiteral("无法读取 GCP ADC 凭据文件：%1")).arg(file.errorString());
         return out;
     }
 

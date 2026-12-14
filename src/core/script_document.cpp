@@ -1,4 +1,5 @@
 #include "quesail/script_document.hpp"
+#include "quesail/i18n.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -403,7 +404,7 @@ bool savePreExecutionRecoveryDraft(const QString& recoveryDir,
     }
     const int cap = qBound(1024, maxSqlBytes, 32 * 1024 * 1024);
     if (draft.sql.toUtf8().size() > cap) {
-        if (error) *error = QStringLiteral("待恢复 SQL 体积超过上限（%1 字节）。").arg(cap);
+        if (error) *error = quesail::trText(QStringLiteral("待恢复 SQL 体积超过上限（%1 字节）。")).arg(cap);
         return false;
     }
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -486,7 +487,7 @@ QString formatScriptPickerEntryLabel(const QString& scriptFileName,
         scopeParts << ns;
 
     if (scopeParts.isEmpty())
-        return QStringLiteral("%1  [未绑定连接]").arg(file);
+        return quesail::trText(QStringLiteral("%1  [未绑定连接]")).arg(file);
     return QStringLiteral("%1  [%2]").arg(file, scopeParts.join(QStringLiteral(" / ")));
 }
 }

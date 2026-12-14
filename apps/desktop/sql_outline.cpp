@@ -1,4 +1,5 @@
 #include "sql_outline.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "quesail/sql/compiler/outline.hpp"
@@ -107,7 +108,7 @@ void populateTree(QTreeWidgetItem &parent, const std::vector<sc::SqlOutlineNode>
         item->setData(0, BeginRole, begin);
         item->setData(0, EndRole, end);
         item->setData(0, KeyRole, key);
-        item->setToolTip(0, QString("第 %1 行 · %2")
+        item->setToolTip(0, quesail::trText(QString("第 %1 行 · %2"))
             .arg(document.findBlock(begin).blockNumber() + 1)
             .arg(node.recovered ? QString("已识别的结构") : QString("点击定位并选中 SQL")));
         populateTree(*item, node.children, offsets, document, key, expanded, depth + 1, first);
@@ -268,7 +269,7 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
     else if (!tree_->topLevelItemCount())
         status_->setText("暂无可导航语句");
     else
-        status_->setText(QString("%1 条顶层语句").arg(tree_->topLevelItemCount()));
+        status_->setText(quesail::trText(QString("%1 条顶层语句")).arg(tree_->topLevelItemCount()));
 }
 
 bool SqlEditorArea::current() const {

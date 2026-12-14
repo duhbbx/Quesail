@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 
 #include "database_action_form.hpp"
 #include "message_dialog.hpp"
@@ -312,7 +313,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         continueOnError->setEnabled(!transaction->isEnabled() || !transaction->isChecked());
         run->setEnabled(profile && files->count() > 0);
         remove->setEnabled(!files->selectedItems().isEmpty());
-        fileCaption->setText(files->count() ? QString("已选 %1 个文件 · 可拖动调整执行顺序").arg(files->count())
+        fileCaption->setText(files->count() ? quesail::trText(QString("已选 %1 个文件 · 可拖动调整执行顺序")).arg(files->count())
                                           : QString("单文件上限 16 MiB"));
     };
     const auto loadSchemas = [this, selectedProfile, database, schema, schemaHint](const QString& preferred) {
@@ -333,7 +334,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         }
         const bool needsQualifier = !enabled && !preferred.isEmpty() && profile->driver != DatabaseKind::SQLite &&
                                     !isMySqlFamily(profile->driver);
-        schemaHint->setText(needsQualifier ? QString("此连接使用默认 Schema，访问 %1 请在 SQL 中限定对象名。")
+        schemaHint->setText(needsQualifier ? quesail::trText(QString("此连接使用默认 Schema，访问 %1 请在 SQL 中限定对象名。"))
                                                .arg(preferred) : QString{});
         schemaHint->setVisible(needsQualifier);
     };
@@ -376,7 +377,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
             for (const auto& path : paths) {
                 if (present.contains(path)) continue;
                 if (files->count() == maxSqlTaskFiles) {
-                    status->setText(QString("一次最多执行 %1 个文件").arg(maxSqlTaskFiles));
+                    status->setText(quesail::trText(QString("一次最多执行 %1 个文件")).arg(maxSqlTaskFiles));
                     break;
                 }
                 const QFileInfo file(path);
@@ -421,7 +422,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         const auto databaseLabel = isFileDatabase(selected->driver) ? QFileInfo(databaseName).fileName() : databaseName;
         const auto scope = QStringList{selected->name, databaseLabel, target.schema}.filter(QRegularExpression(".+")).join(" / ");
         if (MessageDialog::question(dialog, "确认执行 SQL 文件",
-                QString("将在 %1 执行 %2 个 SQL 文件。SQL 可能修改或删除数据。").arg(scope).arg(files->count()),
+                quesail::trText(QString("将在 %1 执行 %2 个 SQL 文件。SQL 可能修改或删除数据。")).arg(scope).arg(files->count()),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         const auto profile = owner->databaseToolProfile(key, target);
         if (!profile) return;

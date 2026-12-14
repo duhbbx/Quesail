@@ -1,4 +1,5 @@
 #include "quesail/bi_dashboard.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -400,7 +401,7 @@ body {
     if (!safeDesc.isEmpty())
         html += QStringLiteral("    <p class=\"desc\">%1</p>\n").arg(safeDesc);
 
-    html += QStringLiteral("  </div>\n  <div class=\"meta\">生成时间：%1 · 共 %2 张卡片</div>\n</header>\n<main class=\"grid\">\n")
+    html += quesail::trText(QStringLiteral("  </div>\n  <div class=\"meta\">生成时间：%1 · 共 %2 张卡片</div>\n</header>\n<main class=\"grid\">\n"))
                 .arg(generatedAt)
                 .arg(dashboard.cards.size());
 

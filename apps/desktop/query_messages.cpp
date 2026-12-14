@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "query_messages.hpp"
 #include "editor.hpp"
 
@@ -34,7 +35,7 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
     if (linked) {
         if (source.document == editor_.document() && source.revision == editor_.document()->revision()) {
             const auto block = editor_.document()->findBlock(source.start + begin);
-            if (block.isValid()) label += QString(" · 第 %1 行").arg(block.blockNumber() + 1);
+            if (block.isValid()) label += quesail::trText(QString(" · 第 %1 行")).arg(block.blockNumber() + 1);
         }
         label += " · 定位 SQL";
     }

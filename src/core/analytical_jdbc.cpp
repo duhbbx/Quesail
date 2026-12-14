@@ -1,4 +1,5 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/olap_workbench.hpp"
@@ -731,7 +732,7 @@ void readTeradataIndexes(Database& db,TableDefinition& table,const Cancellation&
         auto& index=indexes[position];
         if (index.name.isEmpty()) {
             const auto name=row.value(2).toString();
-            index.name=index.originalName=name.isEmpty() ? QString("索引 %1").arg(position) : name;
+            index.name=index.originalName=name.isEmpty() ? quesail::trText(QString("索引 %1")).arg(position) : name;
             index.unique=row.value(4).toString()=="Y";
             index.method=(type=="S"?"SECONDARY":type);
             index.tablespaceMovable=false;

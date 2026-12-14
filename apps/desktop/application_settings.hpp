@@ -138,6 +138,9 @@ public:
     bool open(quesail::sql::compiler::Dialect dialect, std::function<QString()> sample, int category,
               const QVector<quesail::ConnectionProfile> &profiles, const QString &connection = {},
               const QString &database = {});
+    void setLiveAppearancePreviewCallback(
+        std::function<void(const QString &themeMode, const QString &uiLanguage)> callback);
+    void setApplySettingsCallback(std::function<void(const ApplicationSettings &)> callback);
     const ApplicationSettings &settings() const;
 
 private:

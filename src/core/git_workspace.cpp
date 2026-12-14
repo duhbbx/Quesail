@@ -1,4 +1,5 @@
 #include "quesail/git_workspace.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -189,7 +190,7 @@ QString formatUntrackedPreview(const QString &repoRoot, const QString &relativeP
     const QByteArray bounded = truncated ? raw.left(maxBytes) : raw;
 
     if (bounded.contains('\0')) {
-        return QStringLiteral("--- /dev/null\n+++ b/%1\n[二进制文件，跳过文本差异预览]")
+        return quesail::trText(QStringLiteral("--- /dev/null\n+++ b/%1\n[二进制文件，跳过文本差异预览]"))
             .arg(relativePath);
     }
 
@@ -207,7 +208,7 @@ QString formatUntrackedPreview(const QString &repoRoot, const QString &relativeP
         out += QLatin1Char('+') + line + QLatin1Char('\n');
     }
     if (truncated)
-        out += QStringLiteral("\n... [预览已截断，超过 %1 字节]\n").arg(maxBytes);
+        out += quesail::trText(QStringLiteral("\n... [预览已截断，超过 %1 字节]\n")).arg(maxBytes);
     return out;
 }
 
@@ -228,7 +229,7 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
 
     const QFileInfo dirInfo(trimmed);
     if (!dirInfo.exists()) {
-        summary.error = QStringLiteral("目录不存在：%1").arg(trimmed);
+        summary.error = quesail::trText(QStringLiteral("目录不存在：%1")).arg(trimmed);
         return summary;
     }
     const QString workDir = dirInfo.isDir() ? dirInfo.absoluteFilePath() : dirInfo.absolutePath();
@@ -378,7 +379,7 @@ QString readGitFileDiff(const QString &repoRoot, const QString &relativePath, bo
 
     QString text = QString::fromUtf8(diffRes.stdoutData);
     if (diffRes.truncated)
-        text += QStringLiteral("\n... [差异内容已截断，超过 %1 字节]\n").arg(boundedMax);
+        text += quesail::trText(QStringLiteral("\n... [差异内容已截断，超过 %1 字节]\n")).arg(boundedMax);
     return text;
 }
 

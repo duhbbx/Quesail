@@ -1,4 +1,5 @@
 #include "quesail/operation_timing.hpp"
+#include "quesail/i18n.hpp"
 #include "er_pane.hpp"
 #include <QTreeWidget>
 #include "components.hpp"
@@ -381,7 +382,7 @@ void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
     if (fit) canvas_->fit();
     refreshList();
     select(selected_,false,false);
-    status_->setText(QString("%1  ·  %2 个对象  ·  %3 条关系  ·  %4 个分组")
+    status_->setText(quesail::trText(QString("%1  ·  %2 个对象  ·  %3 条关系  ·  %4 个分组"))
         .arg(quesail::databaseKindName(project_.driver)).arg(graph_.active.size())
         .arg(graph_.edges.size()).arg(canvas_->arrangement().groups.size()));
 }
@@ -415,7 +416,7 @@ void ErPane::select(int index,bool locate,bool reveal) {
     else {
         const auto& selected = project_.entities[selected_].table;
         selectedInfo_->setText(m::displayName(selected.node,project_.driver)+"\n"+
-            QString("%1 个字段 · %2 条关系").arg(selected.columns.size()).arg(graph_.incidents[selected_].size()));
+            quesail::trText(QString("%1 个字段 · %2 条关系")).arg(selected.columns.size()).arg(graph_.incidents[selected_].size()));
     }
     updateActions();
 }
@@ -737,7 +738,7 @@ void ErPane::removeSelected() {
             return;
         }
     }
-    if (quesail::ui::MessageDialog::question(this,"从模型移除",QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。").arg(table.node.object),
+    if (quesail::ui::MessageDialog::question(this,"从模型移除",quesail::trText(QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。")).arg(table.node.object),
                                QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     project_.entities[index].removed = true;
@@ -799,7 +800,7 @@ void ErPane::showDDL() {
             code->setSourceSql(large ? preview->sql.left(maxPreviewText) : preview->sql);
             code->setFormattingEnabled(!large);
             info->setText(!preview->error.isEmpty() ? preview->error : preview->sql.isEmpty() ? "模型结构没有变更" :
-                QString("%1 条语句，请核对数据库上下文和变更范围%2").arg(preview->statements)
+                quesail::trText(QString("%1 条语句，请核对数据库上下文和变更范围%2")).arg(preview->statements)
                 .arg(large ? "。预览显示前 22 万字，完整 SQL 可保存。" : ""));
             mode->setEnabled(true);
             copy->setEnabled(!preview->sql.isEmpty());
@@ -895,7 +896,7 @@ void ErPane::exportDocuments() {
     start("正在生成分组 ER 图和说明…",[value=project_,destination,formats,context=modelExportContext()](const auto& cancel,const Progress& report) {
         const quesail::OperationTimer timing(quesail::TimedOperation::ErExport);
         return ui::er::exportReport(value,destination,formats,cancel,[&](int done,int total) {
-            if (done == total || done%5 == 0) report(QString("正在导出文档（%1 / %2）").arg(done).arg(total));
+            if (done == total || done%5 == 0) report(quesail::trText(QString("正在导出文档（%1 / %2）")).arg(done).arg(total));
         },context);
     },[this](QString path){status_->setText("已导出到 "+path);});
 }
@@ -905,7 +906,7 @@ void ErPane::importFrom(quesail::ConnectionProfile profile,m::ImportOptions sett
         const quesail::OperationTimer timing(quesail::TimedOperation::ErImport);
         auto db = quesail::connectDatabase(profile);
         auto imported = m::reverse(*db,profile,settings,cancel,[&](int count) {
-            if (count == 1 || count%256==0) report(QString("已读取 %1 个表和视图").arg(count));
+            if (count == 1 || count%256==0) report(quesail::trText(QString("已读取 %1 个表和视图")).arg(count));
         });
         PreparedDiagram diagram;
         if (!cancel->load()) {
@@ -1040,7 +1041,7 @@ void ErPane::compareWith(quesail::ConnectionProfile profile,m::ImportOptions opt
         int count=0;
         for(auto& entity:target.project.entities) {
             if(cancel->load()) throw std::runtime_error("结构比对已停止");
-            report(QString("正在读取完整结构（%1 / %2）").arg(++count).arg(target.project.entities.size()));
+            report(quesail::trText(QString("正在读取完整结构（%1 / %2）")).arg(++count).arg(target.project.entities.size()));
             if(entity.table.node.kind=="table") entity.table=quesail::readTableDefinition(*db,profile,entity.table.node,cancel);
         }
         if(std::any_of(model.entities.cbegin(),model.entities.cend(),[](const auto& e){return !e.removed && e.baseline && !e.table.detailsLoaded;}))
@@ -1050,7 +1051,7 @@ void ErPane::compareWith(quesail::ConnectionProfile profile,m::ImportOptions opt
         auto* dialog=new ui::Dialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setObjectName("erComparisonResult");dialog->setWindowTitle("模型与数据库结构差异");dialog->resize(1000,650);
         auto* layout=new QVBoxLayout(dialog);
-        auto* summary=new QLabel(scope+QString("\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。").arg(result.first.size()));
+        auto* summary=new QLabel(scope+quesail::trText(QString("\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。")).arg(result.first.size()));
         summary->setWordWrap(true);summary->setTextFormat(Qt::PlainText);layout->addWidget(summary);
         if(!result.second.isEmpty()) {auto* notices=new QLabel(result.second.join("\n"));notices->setWordWrap(true);notices->setTextFormat(Qt::PlainText);layout->addWidget(notices);}
         auto* tree=new QTreeWidget;tree->setObjectName("erComparisonTree");tree->setHeaderLabels({"对象 / 属性","模型","数据库"});
@@ -1062,6 +1063,6 @@ void ErPane::compareWith(quesail::ConnectionProfile profile,m::ImportOptions opt
         }
         tree->setColumnWidth(0,320);tree->setColumnWidth(1,270);tree->expandToDepth(0);layout->addWidget(tree);
         auto* close=new ui::PushButton("关闭");connect(close,&QPushButton::clicked,dialog,&QDialog::accept);layout->addWidget(close);dialog->show();
-        status_->setText(QString("结构比对完成：%1 项差异").arg(result.first.size()));
+        status_->setText(quesail::trText(QString("结构比对完成：%1 项差异")).arg(result.first.size()));
     });
 }

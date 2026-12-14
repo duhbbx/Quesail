@@ -4,6 +4,8 @@
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
+#include <QVector>
+#include <optional>
 
 namespace quesail {
 
@@ -12,16 +14,36 @@ namespace quesail {
  */
 enum class UiLanguage {
     ZhCn,
-    EnUs
+    ZhTw,
+    EnUs,
+    FrFr,
+    DeDe,
+    JaJp,
+    KoKr,
+    EsEs
 };
 
 /**
- * Returns the stable serialization key for a UI language ("zh_CN" or "en_US").
+ * Coverage report for a given UI language and optional module.
+ */
+struct TranslationCoverage {
+    int totalKeys = 0;
+    int translatedKeys = 0;
+    QStringList missingKeys;
+};
+
+/**
+ * Returns all supported UI languages in display order.
+ */
+QVector<UiLanguage> supportedUiLanguages();
+
+/**
+ * Returns the stable serialization key for a UI language (e.g. "zh_CN", "zh_TW", "en_US", "fr_FR", ...).
  */
 QString uiLanguageKey(UiLanguage lang);
 
 /**
- * Parses a UI language key (defaults to UiLanguage::ZhCn for empty or unknown keys).
+ * Parses a UI language key or BCP-47 / short alias (defaults to UiLanguage::ZhCn for empty or unknown keys).
  */
 UiLanguage uiLanguageFromKey(const QString &key);
 
@@ -46,10 +68,22 @@ UiLanguage currentUiLanguage();
 void setCurrentUiLanguage(UiLanguage lang);
 
 /**
- * Translates a Simplified Chinese UI string into the target language.
- * Uses custom overrides first, then the built-in dictionary, falling back to zhCnText.
+ * Returns the ordered list of modular i18n pack IDs ("common", "menu", "connection", "query", "migration", "tools").
+ */
+QStringList availableTranslationModules();
+
+/**
+ * Translates a Simplified Chinese UI string into the target language across all modules.
+ * Uses custom overrides first, then the built-in modular packs, falling back to zhCnText.
  */
 QString trText(const QString &zhCnText, UiLanguage lang = currentUiLanguage());
+
+/**
+ * Translates a Simplified Chinese UI string prioritizing a specific i18n module (e.g. "menu", "query").
+ */
+QString trModuleText(const QString &moduleName,
+                     const QString &zhCnText,
+                     UiLanguage lang = currentUiLanguage());
 
 /**
  * Returns all sorted zh_CN keys available across the built-in and custom dictionaries.
@@ -57,15 +91,57 @@ QString trText(const QString &zhCnText, UiLanguage lang = currentUiLanguage());
 QStringList availableTranslationKeys();
 
 /**
- * Exports the combined zh_CN -> en_US dictionary as a sorted, indented JSON object.
+ * Exports the combined zh_CN -> en_US dictionary as a sorted, indented JSON object
+ * (legacy compatible; see exportTranslationJson(UiLanguage, moduleName) for modular packs).
  */
 QByteArray exportTranslationJson();
 
 /**
- * Loads custom zh_CN -> en_US translation overrides from a JSON object.
- * Replaces any previously loaded custom overrides on success.
+ * Exports a dictionary or modular pack for the requested language and optional module.
+ * When moduleName is empty, exports a flat sorted zh_CN -> target JSON object.
+ * When moduleName is non-empty, exports a modular schema JSON document {locale, module, version, entries}.
+ */
+QByteArray exportTranslationJson(UiLanguage lang, const QString &moduleName = {});
+
+/**
+ * Loads custom zh_CN -> en_US translation overrides from a JSON object (replaces prior en_US custom overrides).
  */
 bool loadCustomTranslations(const QByteArray &jsonBytes, QString *error = nullptr);
+
+/**
+ * Loads custom translations for a specific language and optional module.
+ * Accepts both flat { "<zh_CN>": "<text>" } objects and modular { "locale": ..., "module": ..., "entries": { ... } } packs.
+ */
+bool loadCustomTranslationsForLanguage(UiLanguage lang,
+                                       const QByteArray &jsonBytes,
+                                       const QString &moduleName = {},
+                                       QString *error = nullptr);
+
+/**
+ * Configures the directory scanned for external modular or flat language packs.
+ */
+void setExternalTranslationsDirectory(const QString &dirPath);
+
+/**
+ * Returns the currently configured external translations directory, if any.
+ */
+QString externalTranslationsDirectory();
+
+/**
+ * Loads external translations from `<dirPath>/<locale>/<module>.json` and `<dirPath>/<locale>.json`.
+ * Returns the number of loaded files.
+ */
+int loadExternalTranslationsFromDirectory(const QString &dirPath, QString *error = nullptr);
+
+/**
+ * Computes translation completion coverage for a language (and optional module filter).
+ */
+TranslationCoverage translationCoverage(UiLanguage lang, const QString &moduleName = {});
+
+/**
+ * Clears custom translation overrides (all languages when lang is omitted, or a single language).
+ */
+void resetCustomTranslations(std::optional<UiLanguage> lang = std::nullopt);
 
 } // namespace quesail
 

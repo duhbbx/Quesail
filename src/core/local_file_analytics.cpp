@@ -1,4 +1,5 @@
 #include "quesail/local_file_analytics.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
@@ -304,7 +305,7 @@ ParsedTable parseDelimitedFile(const QString &path, QChar delimiter, int maxRows
     ParsedTable out;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        out.error = QStringLiteral("无法打开文件 %1：%2").arg(path, file.errorString());
+        out.error = quesail::trText(QStringLiteral("无法打开文件 %1：%2")).arg(path, file.errorString());
         return out;
     }
 
@@ -338,7 +339,7 @@ ParsedTable parseDelimitedFile(const QString &path, QChar delimiter, int maxRows
         }
         if (!headerParsed) {
             if (currentRow.size() > kMaxAnalyticsColumns) {
-                out.error = QStringLiteral("文件列数超过分析上限（%1 列）").arg(kMaxAnalyticsColumns);
+                out.error = quesail::trText(QStringLiteral("文件列数超过分析上限（%1 列）")).arg(kMaxAnalyticsColumns);
                 return false;
             }
             QStringList rawHeaders;
@@ -521,7 +522,7 @@ ParsedTable parseNdjsonBytesOrFile(QIODevice &device, int maxRows, int maxCellBy
         QJsonParseError err{};
         const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
         if (err.error != QJsonParseError::NoError) {
-            out.error = QStringLiteral("NDJSON 第 %1 行解析失败：%2").arg(lineNumber).arg(err.errorString());
+            out.error = quesail::trText(QStringLiteral("NDJSON 第 %1 行解析失败：%2")).arg(lineNumber).arg(err.errorString());
             return out;
         }
 
@@ -530,7 +531,7 @@ ParsedTable parseNdjsonBytesOrFile(QIODevice &device, int maxRows, int maxCellBy
             QHash<QString, QVariant> rowMap;
             for (auto it = obj.begin(); it != obj.end(); ++it) {
                 if (!registerColumn(it.key())) {
-                    out.error = QStringLiteral("JSON 字段数超过分析上限（%1 列）").arg(kMaxAnalyticsColumns);
+                    out.error = quesail::trText(QStringLiteral("JSON 字段数超过分析上限（%1 列）")).arg(kMaxAnalyticsColumns);
                     return out;
                 }
                 const QVariant val = jsonValueToVariant(it.value(), maxCellBytes, out.cellTruncated);
@@ -587,11 +588,11 @@ ParsedTable parseJsonFile(const QString &path, int maxRows, int maxCellBytes,
     ParsedTable out;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        out.error = QStringLiteral("无法打开文件 %1：%2").arg(path, file.errorString());
+        out.error = quesail::trText(QStringLiteral("无法打开文件 %1：%2")).arg(path, file.errorString());
         return out;
     }
     if (file.size() > kMaxFallbackFileBytes) {
-        out.error = QStringLiteral("JSON 文件大小超过上限（128 MiB）：%1").arg(QFileInfo(path).fileName());
+        out.error = quesail::trText(QStringLiteral("JSON 文件大小超过上限（128 MiB）：%1")).arg(QFileInfo(path).fileName());
         return out;
     }
 
@@ -611,7 +612,7 @@ ParsedTable parseJsonFile(const QString &path, int maxRows, int maxCellBytes,
         auto nd = parseNdjsonBytesOrFile(file, maxRows, maxCellBytes, maxMemoryBytes, cancel);
         if (nd.error.isEmpty() || nd.cancelled)
             return nd;
-        out.error = QStringLiteral("JSON 解析失败：%1").arg(err.errorString());
+        out.error = quesail::trText(QStringLiteral("JSON 解析失败：%1")).arg(err.errorString());
         return out;
     }
 
@@ -652,7 +653,7 @@ ParsedTable parseJsonFile(const QString &path, int maxRows, int maxCellBytes,
             for (auto it = obj.begin(); it != obj.end(); ++it) {
                 if (!columnLookup.contains(it.key())) {
                     if (columnOrder.size() >= kMaxAnalyticsColumns) {
-                        out.error = QStringLiteral("JSON 字段数超过分析上限（%1 列）").arg(kMaxAnalyticsColumns);
+                        out.error = quesail::trText(QStringLiteral("JSON 字段数超过分析上限（%1 列）")).arg(kMaxAnalyticsColumns);
                         return out;
                     }
                     columnLookup.insert(it.key(), columnOrder.size());
@@ -712,7 +713,7 @@ ParsedTable parseNdjsonFile(const QString &path, int maxRows, int maxCellBytes,
     ParsedTable out;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        out.error = QStringLiteral("无法打开文件 %1：%2").arg(path, file.errorString());
+        out.error = quesail::trText(QStringLiteral("无法打开文件 %1：%2")).arg(path, file.errorString());
         return out;
     }
     return parseNdjsonBytesOrFile(file, maxRows, maxCellBytes, maxMemoryBytes, cancel);
@@ -735,7 +736,7 @@ ParsedTable parseXlsxFile(const QString &path, int maxRows, int maxCellBytes,
                 if (!hasHeader) {
                     hasHeader = true;
                     if (rawRow.size() > kMaxAnalyticsColumns) {
-                        out.error = QStringLiteral("工作表列数超过分析上限（%1 列）").arg(kMaxAnalyticsColumns);
+                        out.error = quesail::trText(QStringLiteral("工作表列数超过分析上限（%1 列）")).arg(kMaxAnalyticsColumns);
                         return false;
                     }
                     QStringList headers;
@@ -801,11 +802,11 @@ ParsedTable parseSourceForFallback(const LocalFileSource &source, int maxRows,
     ParsedTable out;
     const QFileInfo info(source.path);
     if (!info.exists() || !info.isFile()) {
-        out.error = QStringLiteral("文件不存在或不可读取：%1").arg(source.path);
+        out.error = quesail::trText(QStringLiteral("文件不存在或不可读取：%1")).arg(source.path);
         return out;
     }
     if (info.size() > kMaxFallbackFileBytes) {
-        out.error = QStringLiteral("文件大小超过 SQLite 分析上限（128 MiB）：%1").arg(info.fileName());
+        out.error = quesail::trText(QStringLiteral("文件大小超过 SQLite 分析上限（128 MiB）：%1")).arg(info.fileName());
         return out;
     }
 
@@ -824,7 +825,7 @@ ParsedTable parseSourceForFallback(const LocalFileSource &source, int maxRows,
         out.error = QStringLiteral("Parquet 文件需要启用 DuckDB 分析引擎");
         return out;
     case LocalFileFormat::Auto:
-        out.error = QStringLiteral("无法识别的本地文件格式：%1").arg(info.fileName());
+        out.error = quesail::trText(QStringLiteral("无法识别的本地文件格式：%1")).arg(info.fileName());
         return out;
     }
     return out;
@@ -888,7 +889,7 @@ QString validateAnalyticsSql(const QString &sql) {
 bool loadTableIntoSqlite(Database &db, const QString &alias, const ParsedTable &table,
                          const Cancellation &cancel, QString &errorOut) {
     if (table.columns.isEmpty()) {
-        errorOut = QStringLiteral("数据源 %1 未包含有效列").arg(alias);
+        errorOut = quesail::trText(QStringLiteral("数据源 %1 未包含有效列")).arg(alias);
         return false;
     }
 
@@ -1191,11 +1192,11 @@ LocalFileSource inspectLocalFile(const QString &path, int previewRows, const Can
         return source;
     }
     if (!info.exists() || !info.isFile()) {
-        source.preview.error = QStringLiteral("文件不存在或不是有效文件：%1").arg(path);
+        source.preview.error = quesail::trText(QStringLiteral("文件不存在或不是有效文件：%1")).arg(path);
         return source;
     }
     if (source.format == LocalFileFormat::Auto) {
-        source.preview.error = QStringLiteral("不支持的本地文件格式：%1").arg(info.fileName());
+        source.preview.error = quesail::trText(QStringLiteral("不支持的本地文件格式：%1")).arg(info.fileName());
         return source;
     }
 
@@ -1296,13 +1297,13 @@ LocalFileQueryResult queryLocalFiles(const QVector<LocalFileSource> &sources,
             src.alias = src.alias.trimmed();
 
         if (!isValidSqlAlias(src.alias)) {
-            out.error = QStringLiteral("无效的数据源别名：%1").arg(src.alias);
+            out.error = quesail::trText(QStringLiteral("无效的数据源别名：%1")).arg(src.alias);
             out.result.error = out.error;
             return out;
         }
         const QString aliasKey = src.alias.toLower();
         if (usedAliases.contains(aliasKey)) {
-            out.error = QStringLiteral("数据源别名重复：%1").arg(src.alias);
+            out.error = quesail::trText(QStringLiteral("数据源别名重复：%1")).arg(src.alias);
             out.result.error = out.error;
             return out;
         }
@@ -1310,12 +1311,12 @@ LocalFileQueryResult queryLocalFiles(const QVector<LocalFileSource> &sources,
 
         const QFileInfo info(src.path);
         if (!info.exists() || !info.isFile()) {
-            out.error = QStringLiteral("文件不存在或不可读取：%1").arg(src.path);
+            out.error = quesail::trText(QStringLiteral("文件不存在或不可读取：%1")).arg(src.path);
             out.result.error = out.error;
             return out;
         }
         if (src.format == LocalFileFormat::Auto) {
-            out.error = QStringLiteral("不支持的本地文件格式：%1").arg(info.fileName());
+            out.error = quesail::trText(QStringLiteral("不支持的本地文件格式：%1")).arg(info.fileName());
             out.result.error = out.error;
             return out;
         }
@@ -1638,7 +1639,7 @@ JsonBulkImportPreview parseJsonBulkImportPreview(const QByteArray &jsonBytes,
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
         if (err.error != QJsonParseError::NoError || !doc.isArray()) {
-            out.error = QStringLiteral("JSON 数组解析失败：%1").arg(err.errorString());
+            out.error = quesail::trText(QStringLiteral("JSON 数组解析失败：%1")).arg(err.errorString());
             return out;
         }
         const QJsonArray arr = doc.array();
@@ -1666,7 +1667,7 @@ JsonBulkImportPreview parseJsonBulkImportPreview(const QByteArray &jsonBytes,
                 QJsonParseError lineErr;
                 const QJsonDocument lineDoc = QJsonDocument::fromJson(line, &lineErr);
                 if (lineErr.error != QJsonParseError::NoError || !lineDoc.isObject()) {
-                    out.error = QStringLiteral("NDJSON 行解析失败：%1").arg(lineErr.errorString());
+                    out.error = quesail::trText(QStringLiteral("NDJSON 行解析失败：%1")).arg(lineErr.errorString());
                     return out;
                 }
                 if (objects.size() >= rowCap) {
@@ -2000,7 +2001,7 @@ FlatFileUpdatePlan buildUpdateFromFlatFileSql(DatabaseKind kind,
     for (const QString &k : keyColumns) {
         const QString kt = k.trimmed();
         if (!headerIndex.contains(kt)) {
-            plan.error = QStringLiteral("文件中找不到匹配键列: %1").arg(kt);
+            plan.error = quesail::trText(QStringLiteral("文件中找不到匹配键列: %1")).arg(kt);
             return plan;
         }
         const int idx = headerIndex.value(kt);

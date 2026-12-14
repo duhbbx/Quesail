@@ -1,4 +1,5 @@
 #include "data_compare_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -328,7 +329,7 @@ public:
             if (dataCol < 0 || dataCol >= result_->columns.size())
                 return {};
             if (diff.kind == quesail::DataRowDiffKind::Different) {
-                return QStringLiteral("源端: %1\n目标: %2")
+                return quesail::trText(QStringLiteral("源端: %1\n目标: %2"))
                     .arg(formatCellValue(diff.sourceValues.value(dataCol), kMaxTooltipCellChars),
                          formatCellValue(diff.targetValues.value(dataCol), kMaxTooltipCellChars));
             }
@@ -847,7 +848,7 @@ void DataComparePane::loadScopesForSide(Side side, const quesail::ConnectionProf
             if (result->cancelled)
                 return;
             if (!result->error.isEmpty()) {
-                statusLabel_->setText(QStringLiteral("加载库/模式失败：%1").arg(result->error));
+                statusLabel_->setText(quesail::trText(QStringLiteral("加载库/模式失败：%1")).arg(result->error));
                 updateActionStates();
                 return;
             }
@@ -939,7 +940,7 @@ void DataComparePane::loadTablesForSide(Side side, const quesail::ConnectionProf
         if (result->cancelled)
             return;
         if (!result->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("加载表失败：%1").arg(result->error));
+            statusLabel_->setText(quesail::trText(QStringLiteral("加载表失败：%1")).arg(result->error));
             updateActionStates();
             return;
         }
@@ -1034,7 +1035,7 @@ void DataComparePane::startCompare() {
         if (!compareResult_.warnings.isEmpty()) {
             statusLabel_->setText(compareResult_.warnings.join(QStringLiteral("；")));
         } else {
-            statusLabel_->setText(QStringLiteral("比对完成，比对键：%1")
+            statusLabel_->setText(quesail::trText(QStringLiteral("比对完成，比对键：%1"))
                                       .arg(compareResult_.keyColumns.join(QStringLiteral(", "))));
         }
         updateActionStates();
@@ -1092,12 +1093,12 @@ void DataComparePane::generateSyncSql() {
     for (int i = 0; i < limit; ++i)
         preview += generatedStatements_[i] + QStringLiteral(";\n");
     if (generatedStatements_.size() > kMaxPreviewStatements) {
-        preview += QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句；导出或执行将包含全部语句。\n")
+        preview += quesail::trText(QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句；导出或执行将包含全部语句。\n"))
                        .arg(kMaxPreviewStatements)
                        .arg(generatedStatements_.size());
     }
     sqlPreview_->setPlainText(preview);
-    statusLabel_->setText(QStringLiteral("已生成 %1 条同步 SQL 语句").arg(generatedStatements_.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已生成 %1 条同步 SQL 语句")).arg(generatedStatements_.size()));
     updateActionStates();
 }
 
@@ -1108,7 +1109,7 @@ void DataComparePane::copySql() {
     for (const QString &stmt : generatedStatements_)
         fullSql += stmt + QStringLiteral(";\n");
     QApplication::clipboard()->setText(fullSql);
-    statusLabel_->setText(QStringLiteral("已复制 %1 条 SQL 语句到剪贴板").arg(generatedStatements_.size()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已复制 %1 条 SQL 语句到剪贴板")).arg(generatedStatements_.size()));
 }
 
 void DataComparePane::exportSql() {
@@ -1126,7 +1127,7 @@ void DataComparePane::exportSql() {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                            QStringLiteral("无法写入文件：%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("无法写入文件：%1")).arg(file.errorString()));
         return;
     }
 
@@ -1135,17 +1136,17 @@ void DataComparePane::exportSql() {
         if (file.write(line) != line.size()) {
             file.cancelWriting();
             quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                                QStringLiteral("写入文件失败：%1").arg(file.errorString()));
+                                                quesail::trText(QStringLiteral("写入文件失败：%1")).arg(file.errorString()));
             return;
         }
     }
     if (!file.commit()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出同步 SQL 失败"),
-                                            QStringLiteral("保存文件失败：%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("保存文件失败：%1")).arg(file.errorString()));
         return;
     }
 
-    statusLabel_->setText(QStringLiteral("已导出 SQL 到：%1").arg(QFileInfo(path).fileName()));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已导出 SQL 到：%1")).arg(QFileInfo(path).fileName()));
 }
 
 void DataComparePane::applySyncSql() {
@@ -1168,7 +1169,7 @@ void DataComparePane::applySyncSql() {
                                QStringLiteral(" · ") + lastTargetTable_.object;
     const auto answer = quesail::ui::MessageDialog::question(
         this, QStringLiteral("确认执行同步"),
-        QStringLiteral("确认向目标表 %1 执行 %2 条同步 SQL 语句？\n语句将按每批 %3 条在事务中提交，单批失败将自动回滚。")
+        quesail::trText(QStringLiteral("确认向目标表 %1 执行 %2 条同步 SQL 语句？\n语句将按每批 %3 条在事务中提交，单批失败将自动回滚。"))
             .arg(targetName)
             .arg(generatedStatements_.size())
             .arg(kDefaultSyncBatchSize),
@@ -1194,26 +1195,26 @@ void DataComparePane::applySyncSql() {
         updateActionStates();
 
         if (out->cancelled) {
-            statusLabel_->setText(QStringLiteral("同步已取消（已提交 %1 条%2）")
+            statusLabel_->setText(quesail::trText(QStringLiteral("同步已取消（已提交 %1 条%2）"))
                                       .arg(out->appliedStatements)
                                       .arg(out->rolledBack ? QStringLiteral("，当前批次已回滚") : QString()));
             return;
         }
         if (!out->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("同步失败（已提交 %1 条）").arg(out->appliedStatements));
+            statusLabel_->setText(quesail::trText(QStringLiteral("同步失败（已提交 %1 条）")).arg(out->appliedStatements));
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("执行同步失败"),
-                QStringLiteral("%1\n已提交语句：%2 条；未提交批次：%3")
+                quesail::trText(QStringLiteral("%1\n已提交语句：%2 条；未提交批次：%3"))
                     .arg(out->error)
                     .arg(out->appliedStatements)
                     .arg(out->rolledBack ? QStringLiteral("已回滚") : QStringLiteral("未回滚")));
             return;
         }
 
-        statusLabel_->setText(QStringLiteral("同步完成：已执行 %1 条语句").arg(out->appliedStatements));
+        statusLabel_->setText(quesail::trText(QStringLiteral("同步完成：已执行 %1 条语句")).arg(out->appliedStatements));
         quesail::ui::MessageDialog::information(
             this, QStringLiteral("同步完成"),
-            QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”验证目标表数据。").arg(out->appliedStatements));
+            quesail::trText(QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”验证目标表数据。")).arg(out->appliedStatements));
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);
@@ -1223,18 +1224,18 @@ void DataComparePane::applySyncSql() {
 void DataComparePane::updateFilterButtons() {
     const int allDiffs = compareResult_.onlyInSourceCount + compareResult_.onlyInTargetCount +
                          compareResult_.differentCount;
-    filterAllDiffs_->setText(QStringLiteral("全部差异 (%1)").arg(allDiffs));
-    filterOnlySource_->setText(QStringLiteral("仅源端 (新增) (%1)").arg(compareResult_.onlyInSourceCount));
-    filterOnlyTarget_->setText(QStringLiteral("仅目标 (删除) (%1)").arg(compareResult_.onlyInTargetCount));
-    filterDifferent_->setText(QStringLiteral("值不同 (更新) (%1)").arg(compareResult_.differentCount));
-    filterIdentical_->setText(QStringLiteral("一致 (%1)").arg(compareResult_.identicalCount));
+    filterAllDiffs_->setText(quesail::trText(QStringLiteral("全部差异 (%1)")).arg(allDiffs));
+    filterOnlySource_->setText(quesail::trText(QStringLiteral("仅源端 (新增) (%1)")).arg(compareResult_.onlyInSourceCount));
+    filterOnlyTarget_->setText(quesail::trText(QStringLiteral("仅目标 (删除) (%1)")).arg(compareResult_.onlyInTargetCount));
+    filterDifferent_->setText(quesail::trText(QStringLiteral("值不同 (更新) (%1)")).arg(compareResult_.differentCount));
+    filterIdentical_->setText(quesail::trText(QStringLiteral("一致 (%1)")).arg(compareResult_.identicalCount));
 }
 
 void DataComparePane::updateStatsSummary() {
     const int total = compareResult_.diffs.size();
     const int diffTotal = compareResult_.onlyInSourceCount + compareResult_.onlyInTargetCount +
                           compareResult_.differentCount;
-    QString text = QStringLiteral("共 %1 行：新增 %2，删除 %3，更新 %4，一致 %5")
+    QString text = quesail::trText(QStringLiteral("共 %1 行：新增 %2，删除 %3，更新 %4，一致 %5"))
                        .arg(total)
                        .arg(compareResult_.onlyInSourceCount)
                        .arg(compareResult_.onlyInTargetCount)
@@ -1388,7 +1389,7 @@ void DataComparePane::refreshSideBySideDiff() {
                         formatCellValue(diff.keyValues.value(k), 64);
     }
     sideBySideSummary_->setText(
-        QStringLiteral("%1 · %2 · 共 %3 个字段（%4 个存在差异）")
+        quesail::trText(QStringLiteral("%1 · %2 · 共 %3 个字段（%4 个存在差异）"))
             .arg(diffKindLabel(diff.kind),
                  keyParts.isEmpty() ? QStringLiteral("无主键") : keyParts.join(QStringLiteral(", ")))
             .arg(fields.size())

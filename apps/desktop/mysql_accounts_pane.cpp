@@ -1,4 +1,5 @@
 #include "mysql_accounts_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include <QAbstractItemView>
 #include <QCompleter>
@@ -20,6 +21,7 @@ using namespace quesail::ui;
 QLabel *plain(const QString &text = {}) {
     auto *label = new QLabel(text);
     label->setTextFormat(Qt::PlainText);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     return label;
 }
 
@@ -79,11 +81,10 @@ QString actionLabel(MySqlAccountAction action) {
 QPlainTextEdit *sqlDisplay(const QString &name) {
     auto *view = new QPlainTextEdit;
     view->setObjectName(name);
+    view->setProperty("mysqlSqlDisplay", true);
     view->setReadOnly(true);
     view->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     view->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    view->setStyleSheet("QPlainTextEdit { background:#f4f7fb; color:#263d57; "
-                        "border:1px solid #dbe4ee; padding:7px; }");
     return view;
 }
 } // namespace
@@ -106,7 +107,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     header->addWidget(heading("用户与权限", 17));
     auto *connection =
         plain(profile.name + "  /  " + databaseKindName(driver_));
-    connection->setStyleSheet("QLabel { color:#536e8a; }");
+    connection->setObjectName("mysqlAccountsConnection");
     header->addWidget(connection);
     header->addStretch();
     refresh_ = new Button("刷新", "mysqlAccountsRefresh", QuickActionIcon::Refresh);
@@ -134,7 +135,8 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     filters->addWidget(stateFilter_);
     list->addLayout(filters);
     accounts_ = new QStandardItemModel(this);
-    accounts_->setHorizontalHeaderLabels({"账号", "状态"});
+    accounts_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("账号")),
+                                          quesail::trText(QStringLiteral("状态"))});
     accountsView_ = new QTreeView;
     accountsView_->setObjectName("mysqlAccountList");
     grid(accountsView_, accounts_);
@@ -151,8 +153,6 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     details->setContentsMargins(7, 0, 0, 0);
     auto *identity = new QFrame;
     identity->setObjectName("mysqlAccountIdentity");
-    identity->setStyleSheet("QFrame#mysqlAccountIdentity { background:#edf3fa; "
-                            "border:1px solid #d3e1ef; }");
     auto *identityLayout = new QVBoxLayout(identity);
     identityLayout->setContentsMargins(12, 8, 12, 7);
     accountHeading_ = heading("选择一个账号", 16);
@@ -178,7 +178,6 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     lock_ = add(MySqlAccountAction::Lock, "mysqlAccountLock", QuickActionIcon::Disable);
     unlock_ = add(MySqlAccountAction::Unlock, "mysqlAccountUnlock", QuickActionIcon::Check);
     drop_ = add(MySqlAccountAction::Drop, "mysqlAccountDrop", QuickActionIcon::Remove);
-    drop_->setStyleSheet("QToolButton:enabled { color:#a33241; }");
     tools->row()->addStretch();
     tools->complete(actions);
     identityLayout->addWidget(tools);
@@ -202,8 +201,28 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     auto *permissionHeader = new QHBoxLayout;
     permissionHeader->addWidget(heading("权限变更"));
     target_ = plain();
-    target_->setStyleSheet("QLabel { color:#536e8a; }");
+    target_->setObjectName("mysqlPrivilegeTarget");
     permissionHeader->addWidget(target_, 1);
+    bindThemeRefresh(this, [this] {
+        const auto spec = quesail::activeThemeSpec();
+        const auto &c = spec.colors;
+        setStyleSheet(QStringLiteral(
+                          "QLabel#mysqlAccountsConnection, QLabel#mysqlPrivilegeTarget { color:%1; }"
+                          "QFrame#mysqlAccountIdentity { background:%2; border:1px solid %3; border-radius:6px; }"
+                          "QPlainTextEdit[mysqlSqlDisplay=\"true\"] { background:%4; color:%5; "
+                          "border:1px solid %3; padding:7px; }"
+                          "QToolButton#mysqlAccountDrop:enabled { color:%6; }")
+                          .arg(c.textSecondary, c.bgSubtle, c.border, c.bgCanvas, c.textPrimary, c.danger));
+        for (int row = 0; row < accounts_->rowCount(); ++row) {
+            if (auto *name = accounts_->item(row, 0); name && name->data(Qt::UserRole + 11).toBool())
+                name->setForeground(QColor(c.accentText));
+            if (auto *flag = accounts_->item(row, 1); flag && flag->data(Qt::UserRole + 10).toBool())
+                flag->setForeground(QColor(c.danger));
+        }
+        accountsView_->setPalette(buildThemePalette(spec));
+        if (accountsView_->viewport())
+            accountsView_->viewport()->update();
+    });
     permissionLayout->addLayout(permissionHeader);
 
     auto *scopeRow = new QHBoxLayout;
@@ -425,14 +444,31 @@ void MySqlAccountsPane::rebuildAccounts(const MySqlAccountKey &preferred,
                 (state == 2 && account.locked != MySqlAccountState::Yes) ||
                 (state == 3 && account.locked != MySqlAccountState::Unknown))
                 continue;
-            auto *name = item(identity);
+            const auto displayIdentity = account.current
+                ? identity + QStringLiteral(" (") + quesail::trText(QStringLiteral("当前")) + QStringLiteral(")")
+                : identity;
+            auto *name = item(displayIdentity);
             name->setIcon(quickActionIcon(account.locked == MySqlAccountState::Yes
                 ? QuickActionIcon::Disable : QuickActionIcon::Users, false));
             name->setData(i, Qt::UserRole);
-            name->setToolTip(account.plugin);
-            auto *flag = item(::state(account.locked, "已锁定", "已解锁"));
-            if (account.locked == MySqlAccountState::Yes)
-                flag->setForeground(QColor("#a33241"));
+            if (account.current) {
+                auto f = name->font();
+                f.setWeight(QFont::DemiBold);
+                name->setFont(f);
+                name->setData(true, Qt::UserRole + 11);
+                name->setForeground(QColor(quesail::activeThemeSpec().colors.accentText));
+                name->setToolTip(account.plugin.isEmpty()
+                    ? quesail::trText(QStringLiteral("当前连接使用的账号"))
+                    : account.plugin + QStringLiteral(" · ") + quesail::trText(QStringLiteral("当前连接使用的账号")));
+            } else {
+                name->setToolTip(account.plugin);
+            }
+            auto *flag = item(::state(account.locked, quesail::trText(QStringLiteral("已锁定")),
+                                        quesail::trText(QStringLiteral("已解锁"))));
+            if (account.locked == MySqlAccountState::Yes) {
+                flag->setData(true, Qt::UserRole + 10);
+                flag->setForeground(QColor(quesail::activeThemeSpec().colors.danger));
+            }
             accounts_->appendRow({name, flag});
             if (account.key == preferred)
                 preferredIndex = name->index();
@@ -441,7 +477,7 @@ void MySqlAccountsPane::rebuildAccounts(const MySqlAccountKey &preferred,
             preferredIndex = accounts_->index(0, 0);
         accountsView_->setCurrentIndex(preferredIndex);
     }
-    accountCount_->setText(loaded_ ? QString("显示 %1 / %2 个账号")
+    accountCount_->setText(loaded_ ? quesail::trText(QString("显示 %1 / %2 个账号"))
                                          .arg(accounts_->rowCount())
                                          .arg(catalog_.accounts.size())
                                    : "尚未读取账号");
@@ -485,7 +521,7 @@ void MySqlAccountsPane::selectAccount(bool fetch) {
                 if (key == displayed_) {
                     grants_->setPlainText(grants.join("\n"));
                     status_->setText(catalog_.notice.isEmpty()
-                                         ? QString("已读取 %1 条授权记录。")
+                                         ? quesail::trText(QString("已读取 %1 条授权记录。"))
                                                .arg(grants.size())
                                          : catalog_.notice);
                 }

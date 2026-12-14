@@ -1,4 +1,5 @@
 #include "connection_controller.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "third_party_import_dialog.hpp"
@@ -188,7 +189,7 @@ void ConnectionController::exportConnections(const QString& preferredId) {
     if (path.isEmpty()) return;
     try {
         archiveOperation(owner_, "正在导出连接…", [&] { exportConnectionArchive(path, backup, password); });
-        emit statusChanged(QString("已导出 %1 个连接").arg(backup.connections.size()));
+        emit statusChanged(quesail::trText(QString("已导出 %1 个连接")).arg(backup.connections.size()));
     } catch (const std::exception& error) {
         quesail::ui::MessageDialog::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
     }
@@ -264,12 +265,12 @@ QString expandOpenSshIncludes(const QByteArray &data, const QString &baseDir, QS
                     }
                     QFile incFile(canonical);
                     if (!incFile.open(QIODevice::ReadOnly)) {
-                        issues << QString("无法读取 OpenSSH Include 文件：%1").arg(entry.fileName());
+                        issues << quesail::trText(QString("无法读取 OpenSSH Include 文件：%1")).arg(entry.fileName());
                         continue;
                     }
                     const qint64 sz = incFile.size();
                     if (sz > 256 * 1024 || bytesUsed + sz > maxTotalBytes) {
-                        issues << QString("OpenSSH Include 文件过大，已跳过：%1").arg(entry.fileName());
+                        issues << quesail::trText(QString("OpenSSH Include 文件过大，已跳过：%1")).arg(entry.fileName());
                         continue;
                     }
                     visited.insert(canonical);
@@ -453,13 +454,13 @@ void ConnectionController::importOpenSshConfig() {
     preview.setWindowTitle("预览 OpenSSH 导入");
     preview.resize(580, 480);
     auto *layout = new QVBoxLayout(&preview);
-    layout->addWidget(new QLabel(QString("将新增 %1 个 SSH 连接。同名连接会添加编号。").arg(count), &preview));
+    layout->addWidget(new QLabel(quesail::trText(QString("将新增 %1 个 SSH 连接。同名连接会添加编号。")).arg(count), &preview));
     auto *list = new QListWidget(&preview);
     for (qsizetype index = profiles_.size(); index < updated.connections.size(); ++index) {
         const auto &entry = updated.connections.at(index);
         new QListWidgetItem(QString("%1   %2@%3:%4   %5")
             .arg(entry.name, entry.user, entry.host).arg(entry.port)
-            .arg(entry.ssh.jumpIds.isEmpty() ? QStringLiteral("直连") : QString("%1 层跳板").arg(entry.ssh.jumpIds.size())), list);
+            .arg(entry.ssh.jumpIds.isEmpty() ? QStringLiteral("直连") : quesail::trText(QString("%1 层跳板")).arg(entry.ssh.jumpIds.size())), list);
     }
     for (const auto &issue : issues) new QListWidgetItem(issue, list);
     layout->addWidget(list, 1);
@@ -473,7 +474,7 @@ void ConnectionController::importOpenSshConfig() {
         store_.saveWorkspace(updated);
         profiles_ = std::move(updated.connections);
         emit connectionsImported(std::move(updated.groups));
-        emit statusChanged(QString("已导入 %1 个 SSH 连接").arg(count));
+        emit statusChanged(quesail::trText(QString("已导入 %1 个 SSH 连接")).arg(count));
     } catch (const std::exception &error) {
         quesail::ui::MessageDialog::warning(owner_, "导入 SSH 配置失败", QString::fromUtf8(error.what()));
     }
@@ -503,7 +504,7 @@ void ConnectionController::importConnections() {
         store_.saveWorkspace(updated);
         profiles_ = std::move(updated.connections);
         emit connectionsImported(std::move(updated.groups));
-        emit statusChanged(QString("已导入 %1 个连接").arg(count));
+        emit statusChanged(quesail::trText(QString("已导入 %1 个连接")).arg(count));
     } catch (const std::exception& error) {
         quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
     }
@@ -528,7 +529,7 @@ void ConnectionController::importThirdPartyConnections() {
         store_.saveWorkspace(updated);
         profiles_ = std::move(updated.connections);
         emit connectionsImported(std::move(updated.groups));
-        emit statusChanged(QStringLiteral("已从第三方客户端导入 %1 个连接").arg(selectedCount));
+        emit statusChanged(quesail::trText(QStringLiteral("已从第三方客户端导入 %1 个连接")).arg(selectedCount));
     } catch (const std::exception &error) {
         quesail::ui::MessageDialog::warning(owner_, QStringLiteral("导入第三方连接失败"),
                                             QString::fromUtf8(error.what()));

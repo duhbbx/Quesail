@@ -762,6 +762,78 @@ private slots:
             QFAIL(error.what());
         }
     }
+
+    void sqlServerAccountsMarkCurrentUserAndAvoidCollationConflict() {
+        class Fixture final : public Database {
+        public:
+            QStringList queries;
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                queries << sql;
+                QueryResult result;
+                if (sql == "SELECT DB_NAME()") {
+                    result.rows = {{"QuesailDemo"}};
+                } else if (sql.contains("FROM sys.database_principals")) {
+                    result.rows = {
+                        {"db_datareader", "R", QVariant{}, 1, "DATABASE_ROLE", 0},
+                        {"dbo", "S", "INSTANCE", 1, "SQL_USER", 1},
+                        {"quesail_reader", "S", "INSTANCE", 0, "SQL_USER", 0}
+                    };
+                } else if (sql.contains("FROM sys.server_principals")) {
+                    result.rows = {
+                        {"sa", "S", "SQL_LOGIN", 0, 1, 1},
+                        {"sysadmin", "R", "SERVER_ROLE", 0, 1, 0},
+                        {"reporter", "S", "SQL_LOGIN", 0, 0, 0}
+                    };
+                } else if (sql.contains("FROM sys.database_permissions")) {
+                    result.rows = {{"GRANT", "SELECT", "DATABASE::QuesailDemo", "dbo"}};
+                } else if (sql.contains("FROM sys.server_permissions")) {
+                    result.rows = {{"GRANT", "VIEW SERVER STATE", "SERVER", "reporter", "sa"}};
+                }
+                return result;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return {}; }
+        } db;
+
+        ConnectionProfile profile;
+        profile.driver = K::SQLServer;
+        profile.user = "sa";
+
+        const auto dbCatalog = readServerAccounts(db, profile, cancellation(), AccountRealm::Database);
+        QCOMPARE(dbCatalog.principals.size(), 3);
+        QVERIFY(!dbCatalog.principals[0].current);
+        QVERIFY(dbCatalog.principals[1].current);
+        QVERIFY(!dbCatalog.principals[2].current);
+        QVERIFY(std::any_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("FROM sys.database_principals") && sql.contains("DATABASE_PRINCIPAL_ID()");
+        }));
+
+        const auto instCatalog = readServerAccounts(db, profile, cancellation(), AccountRealm::Instance);
+        QCOMPARE(instCatalog.principals.size(), 3);
+        QVERIFY(instCatalog.principals[0].current);
+        QVERIFY(!instCatalog.principals[1].current);
+        QVERIFY(!instCatalog.principals[2].current);
+        QVERIFY(std::any_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("FROM sys.server_principals") && sql.contains("SUSER_SID()");
+        }));
+
+        db.queries.clear();
+        const auto dbDetails = readServerAccountDetails(db, profile, dbCatalog.principals[1], cancellation(), AccountRealm::Database);
+        QVERIFY(dbDetails.notice.isEmpty());
+        QVERIFY(std::any_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("FROM sys.database_permissions")
+                && sql.contains("p.class_desc COLLATE DATABASE_DEFAULT")
+                && sql.contains("DB_NAME() COLLATE DATABASE_DEFAULT");
+        }));
+
+        db.queries.clear();
+        const auto instDetails = readServerAccountDetails(db, profile, instCatalog.principals[0], cancellation(), AccountRealm::Instance);
+        QVERIFY(instDetails.notice.isEmpty());
+        QVERIFY(std::any_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("FROM sys.server_permissions")
+                && sql.contains("sp.name COLLATE DATABASE_DEFAULT");
+        }));
+    }
 };
 
 QTEST_GUILESS_MAIN(ServerAccountsTest)

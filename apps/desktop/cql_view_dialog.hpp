@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "object_design_pane.hpp"
 #include "quesail/cql_views.hpp"
 #include <QSet>
@@ -31,7 +32,7 @@ public:
     void requestExecute() override;
     QString closeConfirmTitle() const override { return "关闭物化视图设计"; }
     QString closeConfirmMessage(const QString &title) const override {
-        return QString("放弃“%1”尚未保存的物化视图修改并关闭？").arg(title);
+        return quesail::trText(QString("放弃“%1”尚未保存的物化视图修改并关闭？")).arg(title);
     }
     QJsonObject sessionState() const override;
     void restoreState(const QJsonObject &);

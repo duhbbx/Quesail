@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QHash>
 #include <QSet>
 #include <QSignalBlocker>
@@ -37,7 +38,8 @@ public:
 
 protected:
     void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
-        painter->fillRect(rect, palette().brush(QPalette::Base));
+        const auto c = quesail::activeThemeSpec().colors;
+        painter->fillRect(rect, QColor(c.bgSurface));
         if (!model()->hasChildren(index)) return;
         const int x = layoutDirection() == Qt::RightToLeft
             ? rect.left() + indentation() / 2 : rect.right() - indentation() / 2;
@@ -51,7 +53,7 @@ protected:
                     << QPointF(x - direction, y + 3);
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
-        painter->setPen(QPen(QColor("#60788e"), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setPen(QPen(QColor(c.textMuted), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter->drawPolyline(chevron);
         painter->restore();
     }
@@ -79,25 +81,26 @@ public:
         const bool group = grouped && !index.parent().isValid();
         const bool enabled = item.state & QStyle::State_Enabled;
         const bool highlighted = item.state & (QStyle::State_MouseOver | QStyle::State_Selected);
+        const auto &c = quesail::activeThemeSpec().colors;
         const QRect row = item.rect.adjusted(0, 1, 0, -1);
         const int y = row.center().y();
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
         if (group && index.row() > 0) {
-            painter->setPen(QColor("#e3eaf1"));
+            painter->setPen(QColor(c.borderSubtle));
             painter->drawLine(row.topLeft(), row.topRight());
         }
         if (current || (enabled && highlighted)) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(current ? "#deedfc" : "#edf2f7"));
+            painter->setBrush(QColor(current ? c.bgSelected : c.bgHover));
             painter->drawRoundedRect(row, 6, 6);
         }
         if (current) {
             if (!treeRow) {
-                painter->setBrush(QColor("#2475b9"));
+                painter->setBrush(QColor(c.accent));
                 painter->drawRoundedRect(QRectF(row.left() + 3, y - 8, 3, 16), 1.5, 1.5);
             }
-            painter->setPen(QPen(QColor("#245f96"), 1.6, Qt::SolidLine,
+            painter->setPen(QPen(QColor(c.accentText), 1.6, Qt::SolidLine,
                                  Qt::RoundCap, Qt::RoundJoin));
             const int x = treeRow ? row.right() - 19 : row.left() + 13;
             QPolygonF check;
@@ -113,10 +116,10 @@ public:
         }
         if (current || group) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
-        painter->setPen(QColor(!enabled ? "#8795a5" : current ? "#194b80" : "#253548"));
+        painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary));
         const bool showCopy = combo_->property("copyContextNames").toBool();
         if (showCopy && canCopy(index)) {
-            static const auto copy = quickActionIcon(QuickActionIcon::Copy, false);
+            const auto copy = quickActionIcon(QuickActionIcon::Copy, false, QColor(c.textSecondary));
             const auto center = copyButtonRect(row).center();
             copy.paint(painter, QRect(center.x() - 9, center.y() - 9, 18, 18));
         }
@@ -129,12 +132,12 @@ public:
             const QFontMetrics metrics(detailFont);
             const int width = qMin(text.width() / 2, metrics.horizontalAdvance(detail));
             painter->setFont(detailFont);
-            painter->setPen(QColor("#52677d"));
+            painter->setPen(QColor(c.textSecondary));
             painter->drawText(QRect(text.right() - width, text.y(), width, text.height()),
                               Qt::AlignRight | Qt::AlignVCenter, metrics.elidedText(detail, Qt::ElideRight, width));
             text.setWidth(qMax(0, text.width() - width - 9));
             painter->setFont(item.font);
-            painter->setPen(QColor(!enabled ? "#8795a5" : current ? "#194b80" : "#253548"));
+            painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary));
         }
         painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter,
                           QFontMetrics(item.font).elidedText(item.text, Qt::ElideMiddle, text.width()));
@@ -144,6 +147,19 @@ public:
 private:
     ContextSelect* combo_;
 };
+
+void applyContextPickerPopupTheme(QWidget *popup) {
+    if (!popup)
+        return;
+    const auto &c = quesail::activeThemeSpec().colors;
+    popup->setStyleSheet(
+        QStringLiteral(
+            "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
+            "QLineEdit#contextPickerSearch:focus { border-color:%4; }"
+            "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:%5; color:%2; }"
+            "QLabel#contextPickerEmpty { color:%6; }")
+            .arg(c.bgSubtle, c.textPrimary, c.border, c.borderFocus, c.bgSurface, c.textSecondary));
+}
 
 } // namespace
 
@@ -156,15 +172,10 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     auto* list = tree_ ? nullptr : new QListView(popup_);
     options_ = tree_ ? static_cast<QAbstractItemView*>(tree_) : list;
     setStyleSheet("QComboBox { border-radius:6px; }"
-                  "QComboBox[connectionPicker=true]:enabled { background:#e8f2fc; border-color:#b6d0ea; }"
                   "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
     setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     popup_->setObjectName("contextPickerPopup");
-    popup_->setStyleSheet(
-        "QLineEdit#contextPickerSearch { background:#f7f9fc; border:1px solid #d6e0ea; border-radius:6px; padding:4px 7px; }"
-        "QLineEdit#contextPickerSearch:focus { border-color:#78a5d0; }"
-        "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:white; }"
-        "QLabel#contextPickerEmpty { color:#52677d; }");
+    applyContextPickerPopupTheme(popup_);
     auto* layout = new QVBoxLayout(popup_);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(5);
@@ -352,6 +363,7 @@ void ContextSelect::refreshDisplay() {
 
 void ContextSelect::showPopup() {
     if (!isEnabled() || popup_->isVisible()) return;
+    applyContextPickerPopupTheme(popup_);
     if (opening) opening();
     {
         const QSignalBlocker blocker(search_);

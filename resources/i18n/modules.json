@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "sourceLocale": "zh_CN",
+  "modules": [
+    {
+      "id": "common",
+      "description": "通用按钮、状态提示、对话框操作、任务中心与外观/语言名称"
+    },
+    {
+      "id": "menu",
+      "description": "主窗口、顶部菜单栏、连接树导航、快速跳转、工作区标签与帮助"
+    },
+    {
+      "id": "connection",
+      "description": "数据库连接配置、SSH/SSL、账号权限、命名空间与云密钥库"
+    },
+    {
+      "id": "query",
+      "description": "SQL 编辑器、查询执行、结果网格、调试、片段、历史与分析视图"
+    },
+    {
+      "id": "preferences",
+      "description": "首选项、SQL 格式化、快捷键、驱动管理、更新与内存监控"
+    },
+    {
+      "id": "table_design",
+      "description": "表结构设计、对象管理、源码编辑、ER 建模与 OLAP 设计器"
+    },
+    {
+      "id": "migration",
+      "description": "跨库迁移、源/目标评估、向导、结构对比与数据比对界面"
+    },
+    {
+      "id": "ai_assistant",
+      "description": "AI 助手、模型配置与 MCP 智能体面板"
+    },
+    {
+      "id": "tools",
+      "description": "BI 看板、监控、文件分析、自动化、脱敏、Git、同步、插件与运维工具"
+    },
+    {
+      "id": "core_common",
+      "description": "核心层通用错误、连接存储、凭证、元数据与对象模型"
+    },
+    {
+      "id": "core_migration",
+      "description": "核心层迁移引擎、IR 转换、评估校验、对比与编排任务"
+    },
+    {
+      "id": "core_query",
+      "description": "核心层查询服务、SQL 安全分析、结果编辑与方言脚本辅助"
+    },
+    {
+      "id": "core_tools",
+      "description": "核心层企业工具、监控、脱敏、同步、自动化、插件与基础设施服务"
+    }
+  ]
+}

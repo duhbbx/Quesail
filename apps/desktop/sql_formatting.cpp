@@ -4,9 +4,12 @@
 #include "quesail/local_store.hpp"
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include "components.hpp"
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
+#include "ui_i18n_filter.hpp"
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
@@ -308,7 +311,7 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   connect(setDefaultBtn, &QToolButton::clicked, this, [this, status] {
     setDefaultDisplayMode(displayMode_);
     autoFormatOnSource_ = (displayMode_ == DdlDisplayMode::Formatted);
-    status->setText(QStringLiteral("已将%1设为默认 DDL 显示方式")
+    status->setText(quesail::trText(QStringLiteral("已将%1设为默认 DDL 显示方式"))
         .arg(displayMode_ == DdlDisplayMode::Formatted ? QStringLiteral("格式化") : QStringLiteral("原始")));
   });
   const auto syncModeButtons = [this, rawBtn, format] {
@@ -539,6 +542,12 @@ struct ApplicationSettingsEditor::State {
   std::function<QString()> sample;
   std::function<void(int)> prepare;
   std::function<void()> afterClose;
+  std::function<void(const QString &, const QString &)> previewAppearance;
+  std::function<void(const ApplicationSettings &)> applySettings;
+  QString committedThemeMode;
+  QString committedUiLanguage;
+  QVector<std::function<void()>> savedControls;
+  bool suppressPreview = false;
   QWidget *aiPage = nullptr, *mcpPage = nullptr;
   std::function<bool()> saveAi, saveMcp;
   int aiVersion = -1, mcpVersion = -1;
@@ -645,6 +654,32 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   updates->setObjectName("settingsAutomaticUpdateCheck");
   updates->setChecked(settings.automaticUpdateCheck);
   general->addRow(updates);
+  general->section("外观与语言");
+  auto *themeCombo = new quesail::ui::Select;
+  themeCombo->setObjectName("settingsThemeMode");
+  themeCombo->addItem(quesail::trText("跟随系统"), QStringLiteral("system"));
+  for (const auto &spec : quesail::availableThemes())
+    themeCombo->addItem(quesail::trText(spec.name), spec.id);
+  {
+    const QString normalizedTheme = quesail::normalizeThemeSetting(settings.themeMode);
+    int idx = themeCombo->findData(normalizedTheme);
+    if (idx < 0)
+      idx = themeCombo->findData(QStringLiteral("light"));
+    if (idx >= 0)
+      themeCombo->setCurrentIndex(idx);
+  }
+  general->addRow("界面主题", themeCombo);
+  auto *languageCombo = new quesail::ui::Select;
+  languageCombo->setObjectName("settingsUiLanguage");
+  for (const auto lang : quesail::supportedUiLanguages())
+    languageCombo->addItem(quesail::uiLanguageLabel(lang), quesail::uiLanguageKey(lang));
+  {
+    const QString langKey = quesail::uiLanguageKey(quesail::uiLanguageFromKey(settings.uiLanguage));
+    const int idx = languageCombo->findData(langKey);
+    if (idx >= 0)
+      languageCombo->setCurrentIndex(idx);
+  }
+  general->addRow("界面语言", languageCombo);
   general->section("工作区标签页");
   const auto tabSwitch = [&](const QString& title, const char* name, bool checked) {
     auto* control = new PreferenceSwitch(title);
@@ -1202,6 +1237,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *footerLayout = new QHBoxLayout(footer);
   footerLayout->setContentsMargins(16, 9, 19, 9);
   auto *buttons = new quesail::ui::FormButtons;
+  auto *applyButton = buttons->addButton(quesail::trText("应用"), QDialogButtonBox::ApplyRole);
+  applyButton->setObjectName("settingsApplyButton");
   for (auto *button : buttons->buttons()) {
     if (auto *push = qobject_cast<QPushButton*>(button)) {
       push->setAutoDefault(false);
@@ -1473,7 +1510,92 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     setStyle(sc::formatPreset(preset->currentData().toString().toStdString()));
     refresh();
   });
-  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [=, &state, &dialog] {
+  QList<QWidget *> generalControls;
+  for (int i = 0; i < aiSettingsCategory; ++i)
+    generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
+  const auto snapshot = [generalControls, exportDirectory] {
+    QVector<std::function<void()>> restore;
+    restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
+    for (auto *control : generalControls) {
+      if (auto *check = qobject_cast<QCheckBox *>(control))
+        restore.append([check, value = check->isChecked()] { check->setChecked(value); });
+      else if (auto *select = qobject_cast<QComboBox *>(control))
+        restore.append([select, value = select->currentIndex()] { select->setCurrentIndex(value); });
+      else if (auto *number = qobject_cast<QSpinBox *>(control))
+        restore.append([number, value = number->value()] { number->setValue(value); });
+      else if (auto *number = qobject_cast<QDoubleSpinBox *>(control))
+        restore.append([number, value = number->value()] { number->setValue(value); });
+    }
+    return restore;
+  };
+  state.committedThemeMode = settings.themeMode;
+  state.committedUiLanguage = settings.uiLanguage;
+  state.savedControls = snapshot();
+
+  const auto applyLivePreview = [&state, &dialog](const QString &themeMode, const QString &uiLang) {
+    if (state.suppressPreview)
+      return;
+    if (state.previewAppearance) {
+      state.previewAppearance(themeMode, uiLang);
+    } else {
+      const QString resolved = quesail::ui::resolveThemeId(quesail::normalizeThemeSetting(themeMode));
+      quesail::ui::setCurrentThemeId(resolved);
+      quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(uiLang));
+      quesail::ui::applyTheme(&dialog);
+    }
+    quesail::ui::applyPreferencesTheme(dialog);
+    quesail::ui::retranslateWidgetTree(&dialog);
+    for (auto *ro : dialog.findChildren<SqlReadOnlyView *>())
+      ro->refreshTheme();
+    for (auto *ed : dialog.findChildren<SqlEditor *>())
+      ed->refreshTheme();
+  };
+
+  class ComboPopupPreviewFilter final : public QObject {
+  public:
+    ComboPopupPreviewFilter(QObject *parent, std::function<void()> onHide)
+        : QObject(parent), onHide_(std::move(onHide)) {}
+
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+      if (event->type() == QEvent::Hide && onHide_)
+        onHide_();
+      return QObject::eventFilter(watched, event);
+    }
+
+  private:
+    std::function<void()> onHide_;
+  };
+
+  const auto revertHoverPreview = [applyLivePreview, themeCombo, languageCombo] {
+    applyLivePreview(themeCombo->currentData().toString(), languageCombo->currentData().toString());
+  };
+  QObject::connect(themeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                     applyLivePreview(themeCombo->itemData(idx).toString(),
+                                      languageCombo->currentData().toString());
+                   });
+  QObject::connect(themeCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                     applyLivePreview(themeCombo->itemData(idx).toString(),
+                                      languageCombo->currentData().toString());
+                   });
+  QObject::connect(languageCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->itemData(idx).toString());
+                   });
+  QObject::connect(languageCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->itemData(idx).toString());
+                   });
+  if (auto *v = themeCombo->view())
+    v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
+  if (auto *v = languageCombo->view())
+    v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
+
+  const auto commitSettings = [=, &state, &dialog](bool closeDialog) -> bool {
     try {
       auto settings = state.settings;
       auto directory = QDir::fromNativeSeparators(exportDirectory->text().trimmed());
@@ -1492,6 +1614,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
                                 foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked(),
                                 connPrefix->isChecked(), userPrefix->isChecked()};
       settings.automaticUpdateCheck = updates->isChecked();
+      settings.themeMode = themeCombo->currentData().toString();
+      settings.uiLanguage = languageCombo->currentData().toString();
       settings.editorFontFamily = family->currentData().toString();
       settings.editorFontSize = font->value();
       settings.editorIndentWidth = indent->value();
@@ -1516,9 +1640,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();
-      settings.objectNavigation = {showSystemObjects->isChecked(), showColumns->isChecked(),
-                                   showCounts->isChecked(), showComments->isChecked(), prefetchCounts->isChecked(),
-                                   showTableRowCounts->isChecked(), catalogLimit->value(), hiddenTablePrefixes->text().trimmed()};
+      settings.objectNavigation.showSystemObjects = showSystemObjects->isChecked();
+      settings.objectNavigation.showColumns = showColumns->isChecked();
+      settings.objectNavigation.showCounts = showCounts->isChecked();
+      settings.objectNavigation.showComments = showComments->isChecked();
+      settings.objectNavigation.prefetchCounts = prefetchCounts->isChecked();
+      settings.objectNavigation.showTableRowCounts = showTableRowCounts->isChecked();
+      settings.objectNavigation.catalogObjectLimit = catalogLimit->value();
+      settings.objectNavigation.hiddenTablePrefixes = hiddenTablePrefixes->text().trimmed();
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};
@@ -1543,47 +1672,58 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         categories->setCurrentRow(aiSettingsCategory);
         if (auto *feedback = state.aiPage->findChild<QLabel *>("aiModelFeedback"))
           aiScroll->ensureWidgetVisible(feedback);
-        return;
+        return false;
       }
       if (state.mcpVisited && !state.saveMcp()) {
         categories->setCurrentRow(mcpSettingsCategory);
-        return;
+        return false;
       }
       saveApplicationSettings(state.path, settings);
       state.settings = settings;
+      state.committedThemeMode = settings.themeMode;
+      state.committedUiLanguage = settings.uiLanguage;
+      state.savedControls = snapshot();
       QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
       if (state.replayGuide)
         QSettings().setValue("debugger/replayGuide", true);
-      dialog.accept();
+      if (state.applySettings)
+        state.applySettings(state.settings);
+      else
+        applyLivePreview(settings.themeMode, settings.uiLanguage);
+      if (closeDialog)
+        dialog.accept();
+      return true;
     } catch (const std::exception &e) {
       quesail::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
+      return false;
     }
-  });
-  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  // The stable pages only need their current values restored after a cancelled edit.
-  QList<QWidget *> generalControls;
-  for (int i = 0; i < aiSettingsCategory; ++i)
-    generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
-  const auto snapshot = [generalControls, exportDirectory] {
-    QVector<std::function<void()>> restore;
-    restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
-    for (auto *control : generalControls) {
-      if (auto *check = qobject_cast<QCheckBox *>(control))
-        restore.append([check, value = check->isChecked()] { check->setChecked(value); });
-      else if (auto *select = qobject_cast<QComboBox *>(control))
-        restore.append([select, value = select->currentIndex()] { select->setCurrentIndex(value); });
-      else if (auto *number = qobject_cast<QSpinBox *>(control))
-        restore.append([number, value = number->value()] { number->setValue(value); });
-      else if (auto *number = qobject_cast<QDoubleSpinBox *>(control))
-        restore.append([number, value = number->value()] { number->setValue(value); });
-    }
-    return restore;
   };
-  auto savedControls = snapshot();
-  state.prepare = [=, &state](int category) {
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [commitSettings] { commitSettings(true); });
+  QObject::connect(applyButton, &QPushButton::clicked, &dialog, [commitSettings] { commitSettings(false); });
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  state.prepare = [=, &state, &dialog](int category) {
     state.replayGuide = false;
     replayDebugGuide->setText("下次打开调试时重播三步引导");
     previewSource->setCurrentIndex(state.sample ? 0 : 1);
+    state.committedThemeMode = state.settings.themeMode;
+    state.committedUiLanguage = state.settings.uiLanguage;
+    state.suppressPreview = true;
+    {
+      const QString normTheme = quesail::normalizeThemeSetting(state.settings.themeMode);
+      int tIdx = themeCombo->findData(normTheme);
+      if (tIdx < 0)
+        tIdx = themeCombo->findData(QStringLiteral("light"));
+      if (tIdx >= 0)
+        themeCombo->setCurrentIndex(tIdx);
+      const QString langKey = quesail::uiLanguageKey(quesail::uiLanguageFromKey(state.settings.uiLanguage));
+      const int lIdx = languageCombo->findData(langKey);
+      if (lIdx >= 0)
+        languageCombo->setCurrentIndex(lIdx);
+    }
+    state.suppressPreview = false;
+    state.savedControls = snapshot();
+    quesail::ui::applyPreferencesTheme(dialog);
+    quesail::ui::retranslateWidgetTree(&dialog);
     const int index = qBound(0, category, settingsPages->count() - 1);
     const QSignalBlocker searchBlocker(search);
     const QSignalBlocker categoryBlocker(categories);
@@ -1592,11 +1732,18 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     showCategory(index);
     refresh();
   };
-  state.afterClose = [&state, &dialog, snapshot, savedControls = std::move(savedControls)]() mutable {
-    if (dialog.result() == QDialog::Accepted)
-      savedControls = snapshot();
-    else
-      for (const auto &restore : savedControls) restore();
+  state.afterClose = [&state, &dialog, applyLivePreview, snapshot]() mutable {
+    if (dialog.result() == QDialog::Accepted) {
+      state.committedThemeMode = state.settings.themeMode;
+      state.committedUiLanguage = state.settings.uiLanguage;
+      state.savedControls = snapshot();
+    } else {
+      state.suppressPreview = true;
+      for (const auto &restore : state.savedControls)
+        restore();
+      state.suppressPreview = false;
+      applyLivePreview(state.committedThemeMode, state.committedUiLanguage);
+    }
     if (state.aiVisited)
       endAiModelsSession(state.aiPage);
     state.debounce.stop();
@@ -1606,6 +1753,16 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
 }
 
 ApplicationSettingsEditor::~ApplicationSettingsEditor() = default;
+
+void ApplicationSettingsEditor::setLiveAppearancePreviewCallback(
+    std::function<void(const QString &themeMode, const QString &uiLanguage)> callback) {
+  state_->previewAppearance = std::move(callback);
+}
+
+void ApplicationSettingsEditor::setApplySettingsCallback(
+    std::function<void(const ApplicationSettings &)> callback) {
+  state_->applySettings = std::move(callback);
+}
 
 const ApplicationSettings &ApplicationSettingsEditor::settings() const {
   return state_->settings;

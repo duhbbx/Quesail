@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include <QApplication>
@@ -81,7 +82,7 @@ bool SqlEditor::renameSqlAliasAtCursor(const QString &newAlias) {
         chosen = QInputDialog::getText(
             this,
             QStringLiteral("重命名表别名"),
-            QStringLiteral("将当前语句中的别名 “%1” 重命名为").arg(probe.oldAlias),
+            quesail::trText(QStringLiteral("将当前语句中的别名 “%1” 重命名为")).arg(probe.oldAlias),
             QLineEdit::Normal,
             probe.oldAlias,
             &ok).trimmed();

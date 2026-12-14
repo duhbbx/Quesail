@@ -1,0 +1,9 @@
+<RCC>
+  <qresource prefix="/themes">
+    <file>light.json</file>
+    <file>dark.json</file>
+    <file>light-yellow.json</file>
+    <file>light-green.json</file>
+    <file>theme-schema.json</file>
+  </qresource>
+</RCC>

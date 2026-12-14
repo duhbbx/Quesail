@@ -1,0 +1,828 @@
+#include "application_settings.hpp"
+#include "components.hpp"
+#include "connection_dialog.hpp"
+#include "database_action_form.hpp"
+#include "editor.hpp"
+#include "message_dialog.hpp"
+#include "popup_surface.hpp"
+#include "preferences_widgets.hpp"
+#include "query_pane.hpp"
+#include "quesail/ai_completion.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/ui_theme.hpp"
+#include "ui_i18n_filter.hpp"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFile>
+#include <QGroupBox>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QSpinBox>
+#include <QStandardItemModel>
+#include <QTabWidget>
+#include <QTableView>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QtTest>
+
+using namespace quesail;
+
+class ThemeSystemTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void builtinThemesAndResolution();
+    void jsonImportExportAndExternalDirectory();
+    void widgetAndEditorLiveRefresh();
+    void autoTranslatorRetranslatesWidgetsLive();
+    void menuBarRetranslatesBackToZhCn();
+    void dialogsAndControlsMatchAllFourThemes();
+    void preferencesApplyAndLivePreview();
+    void paletteSelectPopupAndConnectionDialogDarkTheme();
+    void listSpinboxModelHeadersToolbarMenuAndAiPrompt();
+    void dialogButtonsAndConnectionI18nWidth();
+    void darkControlsAndLayoutGuards();
+};
+
+#ifndef Q_MOC_RUN
+
+void ThemeSystemTest::builtinThemesAndResolution() {
+    resetCustomThemes();
+    const auto restore = qScopeGuard([] {
+        resetCustomThemes();
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    const QStringList ids = builtinThemeIds();
+    QCOMPARE(ids, QStringList({"light", "dark", "light-yellow", "light-green"}));
+
+    const auto themes = availableThemes();
+    QCOMPARE(themes.size(), 4);
+    QVERIFY(hasTheme(QStringLiteral("light")));
+    QVERIFY(hasTheme(QStringLiteral("dark")));
+    QVERIFY(hasTheme(QStringLiteral("light-yellow")));
+    QVERIFY(hasTheme(QStringLiteral("light-green")));
+    QVERIFY(!hasTheme(QStringLiteral("nonexistent-theme")));
+
+    const ThemeSpec lightSpec = themeSpecById(QStringLiteral("light"));
+    const ThemeSpec darkSpec = themeSpecById(QStringLiteral("dark"));
+    const ThemeSpec yellowSpec = themeSpecById(QStringLiteral("light-yellow"));
+    const ThemeSpec greenSpec = themeSpecById(QStringLiteral("light-green"));
+
+    QVERIFY(!lightSpec.isDark);
+    QVERIFY(darkSpec.isDark);
+    QVERIFY(!yellowSpec.isDark);
+    QVERIFY(!greenSpec.isDark);
+
+    QVERIFY(!yellowSpec.colors.bgCanvas.isEmpty());
+    QVERIFY(!greenSpec.colors.bgCanvas.isEmpty());
+    QVERIFY(yellowSpec.colors.bgCanvas != lightSpec.colors.bgCanvas);
+    QVERIFY(greenSpec.colors.bgCanvas != lightSpec.colors.bgCanvas);
+
+    // Unknown ID falls back safely to light
+    QCOMPARE(themeSpecById(QStringLiteral("unknown-x")).id, QStringLiteral("light"));
+
+    // Setting normalization and system theme resolution
+    QCOMPARE(normalizeThemeSetting(QStringLiteral("DARK")), QStringLiteral("dark"));
+    QCOMPARE(normalizeThemeSetting(QStringLiteral("light-yellow")), QStringLiteral("light-yellow"));
+    QCOMPARE(normalizeThemeSetting(QStringLiteral("light-green")), QStringLiteral("light-green"));
+    QCOMPARE(normalizeThemeSetting(QStringLiteral("auto")), QStringLiteral("system"));
+    QCOMPARE(normalizeThemeSetting(QStringLiteral("invalid")), QStringLiteral("light"));
+
+    QCOMPARE(resolveThemeId(QStringLiteral("system"), true), QStringLiteral("dark"));
+    QCOMPARE(resolveThemeId(QStringLiteral("system"), false), QStringLiteral("light"));
+    QCOMPARE(resolveThemeId(QStringLiteral("light-yellow"), true), QStringLiteral("light-yellow"));
+    QCOMPARE(ui::resolveThemeId(QStringLiteral("system"), true), QStringLiteral("dark"));
+    QCOMPARE(ui::resolveThemeId(QStringLiteral("system"), false), QStringLiteral("light"));
+}
+
+void ThemeSystemTest::jsonImportExportAndExternalDirectory() {
+    resetCustomThemes();
+    const auto restore = qScopeGuard([] {
+        resetCustomThemes();
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    // Export and re-parse round-trip
+    const ThemeSpec yellow = themeSpecById(QStringLiteral("light-yellow"));
+    const QByteArray exported = exportThemeSpecJson(yellow);
+    ThemeSpec reparsed;
+    QString err;
+    QVERIFY2(parseThemeSpecJson(exported, reparsed, &err), qPrintable(err));
+    QCOMPARE(reparsed.id, yellow.id);
+    QCOMPARE(reparsed.colors.bgCanvas, yellow.colors.bgCanvas);
+    QCOMPARE(reparsed.editor.keyword, yellow.editor.keyword);
+
+    // Partial custom JSON inherits omitted tokens from dark/light baseline
+    const QByteArray customJson = QByteArrayLiteral(R"({
+        "id": "nord-night",
+        "name": "Nord Night",
+        "isDark": true,
+        "colors": {
+            "bgCanvas": "#2e3440",
+            "bgSurface": "#3b4252",
+            "bgSubtle": "#434c5e",
+            "bgHover": "#4c566a",
+            "bgSelected": "#434c5e",
+            "border": "#4c566a",
+            "borderFocus": "#88c0d0",
+            "textPrimary": "#eceff4",
+            "textSecondary": "#d8dee9",
+            "textMuted": "#9aa5b8",
+            "accent": "#88c0d0",
+            "accentHover": "#81a1c1"
+        },
+        "editor": {
+            "background": "#2e3440",
+            "foreground": "#eceff4",
+            "currentLineBg": "#3b4252",
+            "selectionBg": "#4c566a",
+            "gutterBg": "#2e3440",
+            "gutterText": "#81a1c1",
+            "keyword": "#81a1c1",
+            "stringLiteral": "#a3be8c",
+            "number": "#b48ead",
+            "comment": "#616e88"
+        }
+    })");
+    QString registeredId;
+    QVERIFY2(registerCustomThemeJson(customJson, &registeredId, &err), qPrintable(err));
+    QCOMPARE(registeredId, QStringLiteral("nord-night"));
+    QVERIFY(hasTheme(QStringLiteral("nord-night")));
+    const ThemeSpec customSpec = themeSpecById(QStringLiteral("nord-night"));
+    QVERIFY(customSpec.isDark);
+    QVERIFY(!customSpec.colors.bgToolbar.isEmpty());
+    QVERIFY(!customSpec.editor.operatorSymbol.isEmpty());
+
+    // Invalid JSON / invalid ID rejected
+    ThemeSpec badSpec;
+    QVERIFY(!parseThemeSpecJson(QByteArrayLiteral("{invalid json"), badSpec, &err));
+    QVERIFY(!err.isEmpty());
+    QVERIFY(!registerCustomThemeJson(QByteArrayLiteral(R"({"id":"Bad ID!","name":"Bad","isDark":false,"colors":{},"editor":{}})"), nullptr, &err));
+
+    // External themes directory loading (skips theme-schema.json)
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QFile schemaFile(QDir(tempDir.path()).filePath(QStringLiteral("theme-schema.json")));
+    QVERIFY(schemaFile.open(QIODevice::WriteOnly));
+    schemaFile.write("{}");
+    schemaFile.close();
+
+    QFile extTheme(QDir(tempDir.path()).filePath(QStringLiteral("ocean-breeze.json")));
+    QVERIFY(extTheme.open(QIODevice::WriteOnly));
+    extTheme.write(R"({
+        "id": "ocean-breeze",
+        "name": "Ocean Breeze",
+        "isDark": false,
+        "colors": {
+            "bgCanvas": "#f2f8fb",
+            "bgSurface": "#ffffff",
+            "bgSubtle": "#e5f1f6",
+            "bgHover": "#d6eaf3",
+            "bgSelected": "#c6e2ee",
+            "border": "#b5d5e3",
+            "borderFocus": "#1c7aa8",
+            "textPrimary": "#153243",
+            "textSecondary": "#3e6277",
+            "textMuted": "#6d8c9e",
+            "accent": "#1c7aa8",
+            "accentHover": "#155f84"
+        },
+        "editor": {
+            "background": "#ffffff",
+            "foreground": "#153243",
+            "currentLineBg": "#eef7fb",
+            "selectionBg": "#bae1f2",
+            "gutterBg": "#f2f8fb",
+            "gutterText": "#6d8c9e",
+            "keyword": "#0f5c8a",
+            "stringLiteral": "#1d7a64",
+            "number": "#a15826",
+            "comment": "#7592a2"
+        }
+    })");
+    extTheme.close();
+
+    resetCustomThemes();
+    QCOMPARE(loadExternalThemesFromDirectory(tempDir.path(), &err), 1);
+    QVERIFY(hasTheme(QStringLiteral("ocean-breeze")));
+}
+
+void ThemeSystemTest::widgetAndEditorLiveRefresh() {
+    const auto restore = qScopeGuard([] {
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    QMainWindow window;
+    QDialog prefDialog(&window);
+    SqlEditor editor(&window);
+    editor.setPlainText(QStringLiteral("SELECT id, 'ok' FROM demo_users WHERE id = 42; -- comment"));
+    SqlReadOnlyView readOnly(&window);
+    readOnly.setSourceSql(QStringLiteral("CREATE TABLE demo_users (id INT PRIMARY KEY);"));
+
+    for (const QString &themeId : builtinThemeIds()) {
+        const ThemeSpec spec = themeSpecById(themeId);
+        ui::setCurrentThemeId(themeId);
+        ui::applyTheme(&window, spec);
+        ui::applyPreferencesTheme(prefDialog);
+        editor.refreshTheme();
+        readOnly.refreshTheme();
+
+        QVERIFY(!window.styleSheet().isEmpty());
+        QVERIFY(window.styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
+        QVERIFY(prefDialog.styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
+        QCOMPARE(editor.palette().color(QPalette::Base), QColor(spec.editor.background));
+        QCOMPARE(readOnly.palette().color(QPalette::Base), QColor(spec.editor.background));
+    }
+}
+
+void ThemeSystemTest::autoTranslatorRetranslatesWidgetsLive() {
+    resetCustomTranslations();
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    const auto restore = qScopeGuard([] {
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+    });
+
+    ui::installUiAutoTranslator(qApp);
+
+    const QByteArray customEn = QByteArrayLiteral(R"({
+        "导出": "Export",
+        "取消": "Cancel",
+        "查询": "Query",
+        "常规": "General",
+        "请输入关键词": "Enter keyword",
+        "连接": "Connection",
+        "类型": "Type",
+        "经典浅色": "Classic Light",
+        "经典深色": "Classic Dark"
+    })");
+    const QByteArray customTw = QByteArrayLiteral(R"({
+        "导出": "匯出",
+        "取消": "取消",
+        "查询": "查詢",
+        "常规": "常規",
+        "请输入关键词": "請輸入關鍵字",
+        "连接": "連線",
+        "类型": "類型",
+        "经典浅色": "經典淺色",
+        "经典深色": "經典深色"
+    })");
+    QString err;
+    QVERIFY2(loadCustomTranslationsForLanguage(UiLanguage::EnUs, customEn, QStringLiteral("__global__"), &err),
+             qPrintable(err));
+    QVERIFY2(loadCustomTranslationsForLanguage(UiLanguage::ZhTw, customTw, QStringLiteral("__global__"), &err),
+             qPrintable(err));
+
+    QDialog dialog;
+    dialog.setWindowTitle(QStringLiteral("查询"));
+    auto *label = new QLabel(QStringLiteral("连接"), &dialog);
+    auto *btn = new QPushButton(QStringLiteral("导出"), &dialog);
+    auto *check = new QCheckBox(QStringLiteral("取消"), &dialog);
+    auto *group = new QGroupBox(QStringLiteral("常规"), &dialog);
+    auto *edit = new QLineEdit(&dialog);
+    edit->setPlaceholderText(QStringLiteral("请输入关键词"));
+    edit->setText(QStringLiteral("中文用户输入不能被改写"));
+
+    auto *combo = new QComboBox(&dialog);
+    combo->addItem(QStringLiteral("经典浅色"), QStringLiteral("light"));
+    combo->addItem(QStringLiteral("经典深色"), QStringLiteral("dark"));
+
+    auto *tabs = new QTabWidget(&dialog);
+    tabs->addTab(new QWidget(tabs), QStringLiteral("常规"));
+    tabs->addTab(new QWidget(tabs), QStringLiteral("连接"));
+
+    auto *table = new QTableWidget(1, 2, &dialog);
+    table->setHorizontalHeaderLabels({QStringLiteral("连接"), QStringLiteral("类型")});
+    table->setItem(0, 0, new QTableWidgetItem(QStringLiteral("测试用户表行数据")));
+
+    QMenu menu(QStringLiteral("查询"), &dialog);
+    QAction *act = menu.addAction(QStringLiteral("导出"));
+
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::retranslateWidgetTree(&dialog);
+    ui::retranslateWidgetTree(&menu);
+
+    QCOMPARE(dialog.windowTitle(), QStringLiteral("Query"));
+    QCOMPARE(label->text(), QStringLiteral("Connection"));
+    QCOMPARE(btn->text(), QStringLiteral("Export"));
+    QCOMPARE(check->text(), QStringLiteral("Cancel"));
+    QCOMPARE(group->title(), QStringLiteral("General"));
+    QCOMPARE(edit->placeholderText(), QStringLiteral("Enter keyword"));
+    QCOMPARE(edit->text(), QStringLiteral("中文用户输入不能被改写"));
+    QCOMPARE(combo->itemText(0), QStringLiteral("Classic Light"));
+    QCOMPARE(combo->itemData(0).toString(), QStringLiteral("light"));
+    QCOMPARE(combo->itemText(1), QStringLiteral("Classic Dark"));
+    QCOMPARE(tabs->tabText(0), QStringLiteral("General"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("Connection"));
+    QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("Connection"));
+    QCOMPARE(table->horizontalHeaderItem(1)->text(), QStringLiteral("Type"));
+    QCOMPARE(table->item(0, 0)->text(), QStringLiteral("测试用户表行数据"));
+    QCOMPARE(menu.title(), QStringLiteral("Query"));
+    QCOMPARE(act->text(), QStringLiteral("Export"));
+
+    setCurrentUiLanguage(UiLanguage::ZhTw);
+    ui::retranslateWidgetTree(&dialog);
+    ui::retranslateWidgetTree(&menu);
+    QCOMPARE(btn->text(), QStringLiteral("匯出"));
+    QCOMPARE(edit->placeholderText(), QStringLiteral("請輸入關鍵字"));
+    QCOMPARE(table->horizontalHeaderItem(1)->text(), QStringLiteral("類型"));
+    QCOMPARE(edit->text(), QStringLiteral("中文用户输入不能被改写"));
+
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    ui::retranslateWidgetTree(&dialog);
+    ui::retranslateWidgetTree(&menu);
+    QCOMPARE(dialog.windowTitle(), QStringLiteral("查询"));
+    QCOMPARE(btn->text(), QStringLiteral("导出"));
+    QCOMPARE(edit->placeholderText(), QStringLiteral("请输入关键词"));
+    QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("连接"));
+    QCOMPARE(menu.title(), QStringLiteral("查询"));
+}
+
+void ThemeSystemTest::menuBarRetranslatesBackToZhCn() {
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    const auto restore = qScopeGuard([] { setCurrentUiLanguage(UiLanguage::ZhCn); });
+
+    QMainWindow window;
+    auto addTop = [&](const QString &key) {
+        QMenu *m = window.menuBar()->addMenu(quesail::trText(key));
+        m->menuAction()->setProperty("i18nKey", key);
+        return m;
+    };
+    QMenu *fileMenu = addTop(QStringLiteral("文件"));
+    QAction *newConn = ui::addIconAction(*fileMenu, ui::QuickActionIcon::Connection, QStringLiteral("新建连接"));
+    QMenu *viewMenu = addTop(QStringLiteral("视图"));
+    QMenu *themeSub = ui::addIconMenu(*viewMenu, ui::QuickActionIcon::Settings, QStringLiteral("界面主题"));
+    QAction *sysTheme = ui::addIconAction(*themeSub, ui::QuickActionIcon::Settings, QStringLiteral("跟随系统"));
+
+    // Switch through EnUs -> ZhTw -> JaJp -> back to ZhCn
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::retranslateWidgetTree(&window);
+    QCOMPARE(fileMenu->title(), QStringLiteral("File"));
+    QCOMPARE(fileMenu->menuAction()->text(), QStringLiteral("File"));
+    QCOMPARE(viewMenu->title(), QStringLiteral("View"));
+    QCOMPARE(newConn->text(), QStringLiteral("New Connection"));
+    QVERIFY(!themeSub->title().isEmpty());
+
+    setCurrentUiLanguage(UiLanguage::ZhTw);
+    ui::retranslateWidgetTree(&window);
+    QCOMPARE(fileMenu->title(), QStringLiteral("檔案"));
+    QCOMPARE(viewMenu->title(), QStringLiteral("檢視"));
+    QCOMPARE(themeSub->title(), QStringLiteral("介面主題"));
+
+    setCurrentUiLanguage(UiLanguage::JaJp);
+    ui::retranslateWidgetTree(&window);
+    QCOMPARE(fileMenu->title(), QStringLiteral("ファイル"));
+    QCOMPARE(viewMenu->title(), QStringLiteral("表示"));
+
+    // Critically, switching back to Simplified Chinese restores every menu bar title cleanly
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    ui::retranslateWidgetTree(&window);
+    QCOMPARE(fileMenu->title(), QStringLiteral("文件"));
+    QCOMPARE(fileMenu->menuAction()->text(), QStringLiteral("文件"));
+    QCOMPARE(viewMenu->title(), QStringLiteral("视图"));
+    QCOMPARE(viewMenu->menuAction()->text(), QStringLiteral("视图"));
+    QCOMPARE(newConn->text(), QStringLiteral("新建连接"));
+    QCOMPARE(themeSub->title(), QStringLiteral("界面主题"));
+    QCOMPARE(sysTheme->text(), QStringLiteral("跟随系统"));
+}
+
+void ThemeSystemTest::dialogsAndControlsMatchAllFourThemes() {
+    const auto restore = qScopeGuard([] { ui::setCurrentThemeId(QStringLiteral("light")); });
+
+    QMainWindow window;
+    for (const QString &themeId : builtinThemeIds()) {
+        const ThemeSpec spec = themeSpecById(themeId);
+        ui::setCurrentThemeId(themeId);
+        ui::applyTheme(&window, spec);
+
+        QVERIFY(window.styleSheet().contains(QStringLiteral("QTableCornerButton::section")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("QHeaderView {")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("QScrollBar:horizontal")));
+
+        ui::MessageDialog msg(QMessageBox::Warning, QStringLiteral("警告"), QStringLiteral("内容"),
+                              QMessageBox::Ok, &window);
+        QVERIFY(msg.styleSheet().contains(spec.colors.bgSurface, Qt::CaseInsensitive));
+        QVERIFY(msg.styleSheet().contains(spec.colors.textPrimary, Qt::CaseInsensitive));
+
+        ui::DatabaseErrorDialog errDlg(&window);
+        QVERIFY(errDlg.styleSheet().contains(spec.colors.bgSurface, Qt::CaseInsensitive));
+        QVERIFY(errDlg.styleSheet().contains(spec.colors.accent, Qt::CaseInsensitive));
+
+        ui::Dialog actionDlg(&window);
+        ui::databaseActionForm::layout(actionDlg, QStringLiteral("详情"), QStringLiteral("目标"), "database");
+        QVERIFY(actionDlg.styleSheet().contains(spec.colors.bgCanvas, Qt::CaseInsensitive));
+        QVERIFY(actionDlg.styleSheet().contains(spec.colors.bgSurface, Qt::CaseInsensitive));
+
+        ui::ContextSelect picker(&window);
+        picker.showPopup();
+        QVERIFY(picker.findChild<QFrame *>(QStringLiteral("contextPickerPopup"))
+                    ->styleSheet()
+                    .contains(spec.colors.bgSurface, Qt::CaseInsensitive));
+        picker.hidePopup();
+
+        QCOMPARE(ui::popupFillColor(), spec.colors.bgSurface);
+        QCOMPARE(ui::popupBorderColor(), spec.colors.border);
+    }
+}
+
+void ThemeSystemTest::preferencesApplyAndLivePreview() {
+    const auto restore = qScopeGuard([] {
+        ui::setCurrentThemeId(QStringLiteral("light"));
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+    });
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("prefs.sqlite"));
+
+    ApplicationSettings initial;
+    initial.themeMode = QStringLiteral("light");
+    initial.uiLanguage = QStringLiteral("zh_CN");
+
+    ApplicationSettingsEditor editor(nullptr, dbPath, initial);
+    QString previewTheme;
+    QString previewLang;
+    int applyCount = 0;
+    ApplicationSettings lastApplied;
+
+    editor.setLiveAppearancePreviewCallback([&](const QString &t, const QString &l) {
+        previewTheme = t;
+        previewLang = l;
+        ui::setCurrentThemeId(ui::resolveThemeId(t));
+        setCurrentUiLanguage(uiLanguageFromKey(l));
+    });
+    editor.setApplySettingsCallback([&](const ApplicationSettings &saved) {
+        ++applyCount;
+        lastApplied = saved;
+    });
+
+    QTimer::singleShot(30, qApp, [&] {
+        auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dlg)
+            return;
+        auto *themeCombo = dlg->findChild<QComboBox *>(QStringLiteral("settingsThemeMode"));
+        auto *langCombo = dlg->findChild<QComboBox *>(QStringLiteral("settingsUiLanguage"));
+        auto *applyBtn = dlg->findChild<QPushButton *>(QStringLiteral("settingsApplyButton"));
+        auto *btnBox = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(themeCombo != nullptr);
+        QVERIFY(langCombo != nullptr);
+        QVERIFY(applyBtn != nullptr);
+        QVERIFY(btnBox != nullptr);
+
+        // Hover preview via highlighted() signal before selecting
+        const int greenIdx = themeCombo->findData(QStringLiteral("light-green"));
+        QVERIFY(greenIdx >= 0);
+        emit themeCombo->highlighted(greenIdx);
+        QCOMPARE(ui::currentThemeId(), QStringLiteral("light-green"));
+
+        // Commit dark + English via Apply without closing dialog
+        const int darkIdx = themeCombo->findData(QStringLiteral("dark"));
+        const int enIdx = langCombo->findData(QStringLiteral("en_US"));
+        QVERIFY(darkIdx >= 0);
+        QVERIFY(enIdx >= 0);
+        themeCombo->setCurrentIndex(darkIdx);
+        langCombo->setCurrentIndex(enIdx);
+        QCOMPARE(ui::currentThemeId(), QStringLiteral("dark"));
+        QCOMPARE(currentUiLanguage(), UiLanguage::EnUs);
+
+        applyBtn->click();
+        QVERIFY(dlg->isVisible());
+        QCOMPARE(applyCount, 1);
+        QCOMPARE(lastApplied.themeMode, QStringLiteral("dark"));
+        QCOMPARE(lastApplied.uiLanguage, QStringLiteral("en_US"));
+
+        // Further unapplied preview followed by Cancel reverts back to Apply-committed dark + en_US
+        const int yellowIdx = themeCombo->findData(QStringLiteral("light-yellow"));
+        QVERIFY(yellowIdx >= 0);
+        themeCombo->setCurrentIndex(yellowIdx);
+        QCOMPARE(ui::currentThemeId(), QStringLiteral("light-yellow"));
+
+        dlg->reject();
+    });
+
+    const bool accepted = editor.open(sql::compiler::Dialect::SQLite, {}, 0, {});
+    QVERIFY(!accepted);
+    QCOMPARE(applyCount, 1);
+    QCOMPARE(ui::currentThemeId(), QStringLiteral("dark"));
+    QCOMPARE(currentUiLanguage(), UiLanguage::EnUs);
+    QCOMPARE(editor.settings().themeMode, QStringLiteral("dark"));
+    QCOMPARE(editor.settings().uiLanguage, QStringLiteral("en_US"));
+}
+
+void ThemeSystemTest::paletteSelectPopupAndConnectionDialogDarkTheme() {
+    const auto restore = qScopeGuard([] {
+        ui::setCurrentThemeId(QStringLiteral("light"));
+        QMainWindow resetWin;
+        ui::applyTheme(&resetWin);
+    });
+
+    QMainWindow win;
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+    ui::applyTheme(&win);
+
+    const auto darkSpec = activeThemeSpec();
+    const QPalette appPal = qApp->palette();
+    QVERIFY(appPal.color(QPalette::Active, QPalette::Base).lightness() < 80);
+    QVERIFY(appPal.color(QPalette::Active, QPalette::AlternateBase).lightness() < 80);
+    QCOMPARE(appPal.color(QPalette::Active, QPalette::Window).name(), QColor(darkSpec.colors.bgCanvas).name());
+    QCOMPARE(appPal.color(QPalette::Active, QPalette::Base).name(), QColor(darkSpec.colors.bgSurface).name());
+    QCOMPARE(appPal.color(QPalette::Inactive, QPalette::Highlight).name(), QColor(darkSpec.colors.bgSelected).name());
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QTreeView")));
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("alternate-background-color")));
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral(":selected:!active")));
+
+    // bindThemeRefresh live update + auto-pruning when owner is destroyed.
+    int calls = 0;
+    {
+        QWidget owned;
+        ui::bindThemeRefresh(&owned, [&calls] { ++calls; });
+        QCOMPARE(calls, 1);
+        ui::notifyThemeRefreshes();
+        QCOMPARE(calls, 2);
+    }
+    ui::notifyThemeRefreshes();
+    QCOMPARE(calls, 2);
+
+    // Select popup must stay opaque and render cleanly in dark theme.
+    QWidget host;
+    auto *select = new ui::Select(&host);
+    select->addItem(QStringLiteral("item-a"));
+    select->addItem(QStringLiteral("item-b"));
+    host.show();
+    QCoreApplication::processEvents();
+    select->showPopup();
+    QCoreApplication::processEvents();
+    if (auto *popup = select->view() ? select->view()->window() : nullptr; popup && popup != &host) {
+        QCOMPARE(popup->windowOpacity(), 1.0);
+    }
+    select->hidePopup();
+
+    // ConnectionDialog must use active dark theme tokens instead of hardcoded light CSS,
+    // and live-update when notifyThemeRefreshes() fires.
+    QueryService service;
+    ConnectionProfile profile;
+    profile.driver = DatabaseKind::PostgreSQL;
+    ConnectionDialog dlg(profile, false, {}, service, nullptr, true, false);
+    QVERIFY(!dlg.styleSheet().contains(QStringLiteral("#f1f6fa"), Qt::CaseInsensitive));
+    QVERIFY(dlg.styleSheet().contains(darkSpec.colors.bgCanvas, Qt::CaseInsensitive));
+    QVERIFY(dlg.styleSheet().contains(darkSpec.colors.bgSurface, Qt::CaseInsensitive));
+
+    ui::setCurrentThemeId(QStringLiteral("light-green"));
+    ui::applyTheme(&win);
+    ui::notifyThemeRefreshes();
+    QVERIFY(dlg.styleSheet().contains(activeThemeSpec().colors.bgCanvas, Qt::CaseInsensitive));
+}
+
+void ThemeSystemTest::listSpinboxModelHeadersToolbarMenuAndAiPrompt() {
+    const auto restore = qScopeGuard([] {
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::retranslateAllTopLevelWidgets();
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    QDialog dlg;
+    auto *layout = new QVBoxLayout(&dlg);
+
+    auto *list = new QListWidget(&dlg);
+    list->addItem(QStringLiteral("关系型数据库"));
+    layout->addWidget(list);
+
+    auto *spin = new QSpinBox(&dlg);
+    spin->setSuffix(QStringLiteral(" 分钟"));
+    layout->addWidget(spin);
+
+    auto *stdModel = new QStandardItemModel(1, 2, &dlg);
+    stdModel->setHorizontalHeaderLabels({QStringLiteral("账号"), QStringLiteral("类型")});
+    auto *tableView = new QTableView(&dlg);
+    tableView->setModel(stdModel);
+    layout->addWidget(tableView);
+
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::retranslateWidgetTree(&dlg);
+
+    QCOMPARE(list->item(0)->text(), QStringLiteral("Relational Databases"));
+    QCOMPARE(spin->suffix(), QStringLiteral(" minutes"));
+    QCOMPARE(stdModel->horizontalHeaderItem(0)->text(), QStringLiteral("Account"));
+    QCOMPARE(stdModel->horizontalHeaderItem(1)->text(), QStringLiteral("Type"));
+
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    ui::retranslateWidgetTree(&dlg);
+    QCOMPARE(list->item(0)->text(), QStringLiteral("关系型数据库"));
+    QCOMPARE(spin->suffix(), QStringLiteral(" 分钟"));
+    QCOMPARE(stdModel->horizontalHeaderItem(0)->text(), QStringLiteral("账号"));
+    QCOMPARE(stdModel->horizontalHeaderItem(1)->text(), QStringLiteral("类型"));
+
+    // ToolbarMenu sizing + opaque dark surface rendering.
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+    QWidget host;
+    ui::applyTheme(&host);
+    auto *anchor = new ui::Button(QStringLiteral("Model"), QStringLiteral("openModels"), &host);
+    auto *menu = ui::attachToolbarMenu(anchor);
+    menu->addAction(QStringLiteral("New ER Model"));
+    menu->addAction(QStringLiteral("Open ER Model"));
+    menu->addAction(QStringLiteral("Import from Database"));
+    host.show();
+    menu->popup(host.mapToGlobal(QPoint(0, 30)));
+    QCoreApplication::processEvents();
+    QVERIFY(menu->width() >= menu->sizeHint().width());
+    QVERIFY(menu->width() >= 160);
+    const QImage menuShot = menu->grab().toImage();
+    QCOMPARE(menuShot.pixelColor(menuShot.width() / 2, menuShot.height() / 2).alpha(), 255);
+    menu->close();
+
+    // AI system prompt must carry active UI language directive when provided.
+    const QJsonArray msgs = aiAssistantMessages(
+        QJsonObject{{"question", "help"}, {"uiLanguage", "en_US"}, {"uiLanguageName", "English"}}, false);
+    QVERIFY(!msgs.isEmpty());
+    const QString sysContent = msgs.first().toObject().value(QStringLiteral("content")).toString();
+    QVERIFY(sysContent.contains(QStringLiteral("English (en_US)")));
+}
+
+void ThemeSystemTest::dialogButtonsAndConnectionI18nWidth() {
+    const auto restore = qScopeGuard([] {
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+
+    // MessageDialog standard + custom buttons must stay in English after retranslateWidgetTree().
+    ui::MessageDialog msg(QMessageBox::Question,
+                          QStringLiteral("保存 SQL 草稿"),
+                          QStringLiteral("“t1”的 SQL 有未保存修改。关闭前是否保存到文件？"),
+                          QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    if (auto *discard = msg.button(QMessageBox::Discard)) {
+        const QString text = trText(QStringLiteral("不保存并关闭"));
+        discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
+        discard->setProperty("_qI18nOut", text);
+        discard->setProperty("_qI18nTouched", true);
+        discard->setText(text);
+    }
+    msg.show();
+    ui::retranslateWidgetTree(&msg);
+    QCoreApplication::processEvents();
+    QCOMPARE(msg.button(QMessageBox::Save)->text(), trText(QStringLiteral("保存")));
+    QCOMPARE(msg.button(QMessageBox::Discard)->text(), trText(QStringLiteral("不保存并关闭")));
+    QCOMPARE(msg.button(QMessageBox::Cancel)->text(), trText(QStringLiteral("取消")));
+    msg.close();
+
+    // ConnectionDialog: category list widens to avoid ellipsis truncation, and provider/status/title translate.
+    QueryService service;
+    ConnectionProfile profile;
+    ConnectionDialog picker(profile, false, {}, service, nullptr, true, false);
+    picker.show();
+    QCoreApplication::processEvents();
+    auto *categories = picker.findChild<QListWidget *>(QStringLiteral("connectionCategories"));
+    QVERIFY(categories);
+    QVERIFY(categories->width() > 164);
+    int longestText = 0;
+    for (int i = 0; i < categories->count(); ++i)
+        longestText = qMax(longestText, categories->fontMetrics().horizontalAdvance(categories->item(i)->text()));
+    QVERIFY(categories->viewport()->width() >= longestText);
+
+    if (auto *pgCard = picker.findChild<QToolButton *>(QStringLiteral("choose_polardb_postgres"))) {
+        pgCard->setChecked(true);
+        auto *selection = picker.findChild<QLabel *>(QStringLiteral("connectionTypeSelection"));
+        QVERIFY(selection);
+        QVERIFY(!selection->toolTip().contains(QStringLiteral("基于 PostgreSQL 兼容内核")));
+        QVERIFY(selection->toolTip().contains(QStringLiteral("PostgreSQL"), Qt::CaseInsensitive));
+    }
+    picker.close();
+
+    ConnectionProfile redisProfile;
+    redisProfile.driver = DatabaseKind::Redis;
+    ConnectionDialog redisDlg(redisProfile, false, {}, service, nullptr, false, false);
+    redisDlg.show();
+    QCoreApplication::processEvents();
+    const auto titleLabels = redisDlg.findChildren<QLabel *>(QStringLiteral("connectionTitle"));
+    QVERIFY(!titleLabels.isEmpty());
+    QLabel *titleLabel = titleLabels.last();
+    QVERIFY(titleLabel->text().contains(QStringLiteral("New Connection")));
+    QVERIFY(titleLabel->text().contains(QStringLiteral("Redis")));
+    QVERIFY(!titleLabel->text().contains(QStringLiteral("新建连接")));
+    auto *driverStatus = redisDlg.findChild<QLabel *>(QStringLiteral("driverStatus"));
+    QVERIFY(driverStatus);
+    QVERIFY(!driverStatus->text().contains(QStringLiteral("适配器已编译")));
+    QVERIFY(!driverStatus->text().contains(QStringLiteral("此构建未包含适配器")));
+    redisDlg.close();
+}
+
+void ThemeSystemTest::darkControlsAndLayoutGuards() {
+    const auto restore = qScopeGuard([] {
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+    if (!dynamic_cast<ui::ChromeStyle *>(qApp->style()))
+        qApp->setStyle(new ui::ChromeStyle);
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+
+    QWidget host;
+    host.resize(260, 200);
+    auto *hostLayout = new QVBoxLayout(&host);
+    auto *cb = new ui::CheckBox(QStringLiteral("Case Sensitive"), &host);
+    auto *rb = new ui::RadioButton(QStringLiteral("Mode"), &host);
+    auto *tree = new QTreeWidget(&host);
+    tree->setHeaderHidden(true);
+    auto *rootItem = new QTreeWidgetItem(tree, {QStringLiteral("schema")});
+    new QTreeWidgetItem(rootItem, {QStringLiteral("child")});
+    hostLayout->addWidget(cb);
+    hostLayout->addWidget(rb);
+    hostLayout->addWidget(tree, 1);
+    ui::applyTheme(&host, activeThemeSpec());
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QCheckBox::indicator")));
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QRadioButton::indicator")));
+    host.show();
+    QCoreApplication::processEvents();
+
+    const QImage cbImg = cb->grab().toImage();
+    int cbBright = 0;
+    for (int y = 0; y < cbImg.height(); ++y) {
+        for (int x = 0; x < qMin(26, cbImg.width()); ++x) {
+            if (cbImg.pixelColor(x, y).lightness() >= 120)
+                ++cbBright;
+        }
+    }
+    QVERIFY2(cbBright >= 8, "Dark-mode QCheckBox indicator border must be visibly brighter than dark background");
+
+    const QRect itemRect = tree->visualItemRect(rootItem);
+    const QImage treeImg = tree->viewport()->grab().toImage();
+    int chevronBright = 0;
+    const int branchMaxX = qMin(treeImg.width(), qMax(18, itemRect.left()));
+    for (int y = qMax(0, itemRect.top()); y < qMin(treeImg.height(), itemRect.bottom() + 1); ++y) {
+        for (int x = 0; x < branchMaxX; ++x) {
+            if (treeImg.pixelColor(x, y).lightness() >= 140)
+                ++chevronBright;
+        }
+    }
+    QVERIFY2(chevronBright >= 6, "Dark-mode QTreeWidget branch chevron must be visibly rendered in bright foreground color");
+    host.close();
+
+    // QueryPane resultHeader must keep compact fixed height and Format SQL button must translate.
+    QVector<ConnectionProfile> profiles;
+    ConnectionProfile p;
+    p.id = QStringLiteral("p1");
+    p.name = QStringLiteral("TestSql");
+    p.driver = DatabaseKind::SQLServer;
+    profiles << p;
+    QueryPane pane(profiles, quesail::WorkspaceTabKind::Query);
+    pane.setSafetyReviewPending(false);
+    pane.resize(960, 760);
+    pane.show();
+    QCoreApplication::processEvents();
+    auto *resultArea = pane.findChild<QWidget *>(QStringLiteral("queryResultArea"));
+    auto *resultHeader = pane.findChild<QWidget *>(QStringLiteral("resultHeader"));
+    QVERIFY(resultArea && resultHeader);
+    QVERIFY(resultArea->height() >= 300);
+    QVERIFY2(resultHeader->height() <= 60,
+             qPrintable(QStringLiteral("Unexpected tall resultHeader height: %1").arg(resultHeader->height())));
+    auto *formatBtn = pane.findChild<QToolButton *>(QStringLiteral("formatQuery"));
+    QVERIFY(formatBtn);
+    QCOMPARE(formatBtn->text(), QStringLiteral("Format SQL"));
+    pane.close();
+
+    // Live LayoutRequest & WindowTitleChange interception after show().
+    ui::installUiAutoTranslator(qApp);
+    QDialog liveDlg;
+    auto *liveLayout = new QVBoxLayout(&liveDlg);
+    auto *liveStatus = new QLabel(QStringLiteral("准备就绪"), &liveDlg);
+    auto *dataLbl = new QLabel(QStringLiteral("我的生产库"), &liveDlg);
+    dataLbl->setProperty("i18nSkip", true);
+    liveLayout->addWidget(liveStatus);
+    liveLayout->addWidget(dataLbl);
+    liveDlg.show();
+    QCoreApplication::processEvents();
+    liveDlg.setWindowTitle(QStringLiteral("编辑数据库 · QuesailDemo"));
+    liveStatus->setText(QStringLiteral("读取选项失败，可手动填写。\n选项过多，请直接输入名称"));
+    dataLbl->setText(QStringLiteral("级联删除数据库"));
+    QCoreApplication::processEvents();
+    QCOMPARE(liveDlg.windowTitle(), QStringLiteral("Edit Database · QuesailDemo"));
+    QCOMPARE(liveStatus->text(),
+             QStringLiteral("Failed to read options. You can enter them manually.\nToo many options; please enter the name directly"));
+    QCOMPARE(dataLbl->text(), QStringLiteral("级联删除数据库"));
+    liveDlg.close();
+}
+
+#endif
+
+QTEST_MAIN(ThemeSystemTest)
+#include "theme_system_test.moc"

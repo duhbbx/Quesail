@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "dremio.hpp"
 #include "quesail/informix.hpp"
 #include "quesail/questdb.hpp"
@@ -522,6 +523,7 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
     return "DECLARE\n" + declarations.join('\n') + "\nBEGIN\n" + prepare.join('\n') + "\n  " +
         insert + '\n' + release.join('\n') + "\nEND;\n/\n";
 }
+}
 
 QJsonValue serializeCellToJsonValue(const QVariant& value,
                                     DatabaseKind kind,
@@ -583,6 +585,7 @@ QJsonValue serializeCellToJsonValue(const QVariant& value,
     return QJsonValue::fromVariant(value);
 }
 
+namespace {
 QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QString& columnType) {
     return serializeCellToJsonValue(value, kind, columnType, true);
 }
@@ -1106,7 +1109,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());
     TaskResult outcome;
-    outcome.detail = QString("已导出 %1 行").arg(result.rows.size());
+    outcome.detail = quesail::trText(QString("已导出 %1 行")).arg(result.rows.size());
     outcome.artifacts << path;
     return outcome;
 }
@@ -1264,7 +1267,7 @@ QString formatDataDictionaryMarkdown(const QVector<TableDefinition>& tables, con
     const QString heading = title.trimmed().isEmpty() ? QStringLiteral("Quesail 数据字典") : title.trimmed();
     QStringList out;
     out << QStringLiteral("# ") + heading << QString{};
-    out << QStringLiteral("- 表数量：**%1**").arg(tables.size()) << QString{};
+    out << quesail::trText(QStringLiteral("- 表数量：**%1**")).arg(tables.size()) << QString{};
 
     if (!tables.isEmpty()) {
         out << QStringLiteral("## 目录") << QString{};
@@ -1332,7 +1335,7 @@ QString formatDataDictionaryHtml(const QVector<TableDefinition>& tables, const Q
                           "th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left;font-size:13px;}"
                           "th{background:#f3f4f6;}h2{margin-top:28px;border-bottom:1px solid #e5e7eb;padding-bottom:4px;}</style>")
         << QStringLiteral("</head><body><h1>") + heading.toHtmlEscaped() + QStringLiteral("</h1>")
-        << QStringLiteral("<p>共 %1 张表</p>").arg(tables.size());
+        << quesail::trText(QStringLiteral("<p>共 %1 张表</p>")).arg(tables.size());
 
     for (const auto& t : tables) {
         out << QStringLiteral("<h2>") + dictQualifiedTableName(t).toHtmlEscaped() + QStringLiteral("</h2>");

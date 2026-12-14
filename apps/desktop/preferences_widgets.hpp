@@ -18,17 +18,18 @@ protected:
     bool hitButton(const QPoint& point) const override { return rect().contains(point); }
 
     void paintEvent(QPaintEvent*) override {
+        const auto &c = quesail::activeThemeSpec().colors;
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF track(2, 3, 34, 18);
         if (hasFocus()) {
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(QColor("#5992c3"), 1.5));
+            painter.setPen(QPen(QColor(c.borderFocus), 1.5));
             painter.drawRoundedRect(track.adjusted(-1.5, -1.5, 1.5, 1.5), 11, 11);
         }
         painter.setPen(Qt::NoPen);
-        painter.setBrush(isChecked() ? QColor(isEnabled() ? "#2774ae" : "#a4bfd4")
-                                     : QColor(isEnabled() ? "#bdcad6" : "#dbe3eb"));
+        painter.setBrush(isChecked() ? QColor(isEnabled() ? c.accent : c.accentDisabledBg)
+                                     : QColor(isEnabled() ? c.border : c.bgDisabled));
         painter.drawRoundedRect(track, 9, 9);
         painter.setBrush(Qt::white);
         painter.drawEllipse(QRectF(isChecked() ? 20 : 4, 5, 14, 14));
@@ -143,52 +144,58 @@ protected:
 };
 
 inline void applyPreferencesTheme(QDialog& dialog) {
-    applyTheme(&dialog);
+    const auto spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    applyTheme(&dialog, spec);
     dialog.setStyleSheet(dialog.styleSheet() + QStringLiteral(R"(
-        QDialog#applicationSettings, QWidget#settingsContent { background:#fbfcfe; }
-        QFrame#settingsSidebar { background:#eef3f8; border-right:1px solid #dbe5ee; }
+        QDialog#applicationSettings, QWidget#settingsContent { background:%1; }
+        QFrame#settingsSidebar { background:%2; border-right:1px solid %3; }
         QListWidget#settingsCategories { border:0; background:transparent; outline:0; }
-        QListWidget#settingsCategories::item { padding:9px 9px; margin:2px 0; border:1px solid transparent; border-radius:7px; }
-        QListWidget#settingsCategories::item:hover { background:#e5edf5; }
-        QListWidget#settingsCategories::item:selected { background:#d8eafb; border-color:#b7d6ef; color:#194c7c; }
-        QLabel#settingsPageTitle { font-size:20px; font-weight:650; color:#18324b; }
-        QLineEdit#settingsSearch { background:#f3f7fb; border:1px solid #d1dce8; border-radius:7px; padding:5px 8px; min-height:20px; }
-        QLineEdit#settingsSearch:focus { border-color:#6094c3; background:#fff; }
-        QScrollArea#preferenceScroll, QWidget#settingsPage { background:#fbfcfe; border:0; }
-        QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:#fbfcfe; }
-        QLabel#preferenceSection { font-size:13px; font-weight:650; color:#35516b; padding:1px 2px; }
-        QLabel#preferenceLabel { font-weight:500; }
-        QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:11px; color:#586e83; }
-        QLabel#aiEmptyProfiles { background:#f3f7fb; color:#586e83; border:1px dashed #bdcedd; border-radius:7px; padding:10px; }
-        QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:#fff; border:1px solid #dbe5ee; border-radius:6px; }
+        QListWidget#settingsCategories::item { padding:9px 9px; margin:2px 0; border:1px solid transparent; border-radius:7px; color:%4; }
+        QListWidget#settingsCategories::item:hover { background:%5; }
+        QListWidget#settingsCategories::item:selected { background:%6; border-color:%7; color:%8; }
+        QLabel#settingsPageTitle { font-size:20px; font-weight:650; color:%4; }
+        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:7px; padding:5px 8px; min-height:20px; color:%4; }
+        QLineEdit#settingsSearch:focus { border-color:%10; background:%11; }
+        QScrollArea#preferenceScroll, QWidget#settingsPage { background:%1; border:0; }
+        QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:%1; }
+        QLabel#preferenceSection { font-size:13px; font-weight:650; color:%12; padding:1px 2px; }
+        QLabel#preferenceLabel { font-weight:500; color:%4; }
+        QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:11px; color:%13; }
+        QLabel#aiEmptyProfiles { background:%9; color:%13; border:1px dashed %3; border-radius:7px; padding:10px; }
+        QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:%11; border:1px solid %3; border-radius:6px; color:%4; }
         QTreeWidget#aiProfileList::item, QTreeWidget#mcpToolList::item { padding:3px 5px; }
-        QTreeWidget#aiProfileList::item:selected, QTreeWidget#mcpToolList::item:selected { background:#d8eafb; color:#194c7c; }
-        QTreeWidget#aiProfileList QHeaderView::section, QTreeWidget#mcpToolList QHeaderView::section { background:#eef3f8; color:#35516b; padding:5px 8px; border:0; border-bottom:1px solid #dbe5ee; }
-        QPlainTextEdit#mcpConfigPreview { background:#f3f7fb; color:#18324b; }
-        QLabel#preferenceHelp:disabled, QLabel#preferenceLabel:disabled { color:#8495a5; }
-        QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:#fff; border:1px solid #dbe5ed; border-radius:8px; }
-        QFrame#preferenceGroup[authorizationTarget="true"] { border-color:#6094c3; }
-        QLabel#mcpAuthorizationTarget { color:#194c7c; font-weight:500; }
-        QWidget#preferenceNextRow { border-top:1px solid #edf1f6; }
-        QFrame#settingsFooter { background:#f5f8fb; border-top:1px solid #dbe5ed; }
-        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid #cfdce8; border-radius:5px; min-height:20px; padding-left:8px; }
+        QTreeWidget#aiProfileList::item:selected, QTreeWidget#mcpToolList::item:selected { background:%6; color:%8; }
+        QTreeWidget#aiProfileList QHeaderView::section, QTreeWidget#mcpToolList QHeaderView::section { background:%2; color:%12; padding:5px 8px; border:0; border-bottom:1px solid %3; }
+        QPlainTextEdit#mcpConfigPreview { background:%9; color:%4; }
+        QLabel#preferenceHelp:disabled, QLabel#preferenceLabel:disabled { color:%14; }
+        QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:%11; border:1px solid %3; border-radius:8px; }
+        QFrame#preferenceGroup[authorizationTarget="true"] { border-color:%10; }
+        QLabel#mcpAuthorizationTarget { color:%8; font-weight:500; }
+        QWidget#preferenceNextRow { border-top:1px solid %15; }
+        QFrame#settingsFooter { background:%2; border-top:1px solid %3; }
+        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:20px; padding-left:8px; background:%11; color:%4; }
         QDialog#applicationSettings QSpinBox::up-button, QDialog#applicationSettings QDoubleSpinBox::up-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:top right; }
         QDialog#applicationSettings QSpinBox::down-button, QDialog#applicationSettings QDoubleSpinBox::down-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:bottom right; }
         QDialog#applicationSettings QSpinBox::up-arrow, QDialog#applicationSettings QDoubleSpinBox::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
         QDialog#applicationSettings QSpinBox::down-arrow, QDialog#applicationSettings QDoubleSpinBox::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
-        QDialog#applicationSettings QComboBox:focus, QDialog#applicationSettings QSpinBox:focus, QDialog#applicationSettings QDoubleSpinBox:focus { border-color:#6094c3; }
-        QTabWidget#formatCategoryTabs::pane { background:#fbfcfe; border:0; }
-        QTabBar#preferenceFormatTabs::tab { background:#edf3f9; color:#3c5872; min-width:0; border:1px solid transparent; border-radius:5px; padding:6px 7px; margin-right:2px; }
-        QTabBar#preferenceFormatTabs::tab:selected { background:#dcecfb; border-color:#c1dbf0; color:#205488; }
+        QDialog#applicationSettings QComboBox:focus, QDialog#applicationSettings QSpinBox:focus, QDialog#applicationSettings QDoubleSpinBox:focus { border-color:%10; }
+        QTabWidget#formatCategoryTabs::pane { background:%1; border:0; }
+        QTabBar#preferenceFormatTabs::tab { background:%2; color:%12; min-width:0; border:1px solid transparent; border-radius:5px; padding:6px 7px; margin-right:2px; }
+        QTabBar#preferenceFormatTabs::tab:selected { background:%6; border-color:%7; color:%8; }
         QSplitter#preferencePreviewSplit::handle { background:transparent; }
-        QListWidget#settingsSearchResults { background:#fff; border:1px solid #dbe5ed; border-radius:8px; outline:0; }
+        QListWidget#settingsSearchResults { background:%11; border:1px solid %3; border-radius:8px; outline:0; color:%4; }
         QListWidget#settingsSearchResults::item { padding:9px 8px; margin:2px; border-radius:5px; }
-        QListWidget#settingsSearchResults::item:selected { color:#194c7c; background:#dcecfb; }
-        QFrame#settingsFooter QPushButton { background:#fff; border:1px solid #d2dfeb; border-radius:6px; min-width:62px; padding:6px 12px; }
-        QFrame#settingsFooter QPushButton:hover { background:#e6f0fa; }
-        QFrame#settingsFooter QPushButton[primary="true"] { background:#245f98; border-color:#245f98; color:#fff; }
-        QFrame#settingsFooter QPushButton[primary="true"]:hover { background:#1d5387; }
-    )"));
+        QListWidget#settingsSearchResults::item:selected { color:%8; background:%6; }
+        QFrame#settingsFooter QPushButton { background:%11; border:1px solid %3; border-radius:6px; min-width:62px; padding:6px 12px; color:%4; }
+        QFrame#settingsFooter QPushButton:hover { background:%5; }
+        QFrame#settingsFooter QPushButton[primary="true"] { background:%16; border-color:%16; color:white; }
+        QFrame#settingsFooter QPushButton[primary="true"]:hover { background:%17; border-color:%17; }
+    )")
+                             .arg(c.bgCanvas, c.bgSubtle, c.border, c.textPrimary, c.bgHover,
+                                  c.accentSoft, c.accentBorder, c.accentText, c.bgPanelHeader,
+                                  c.borderFocus, c.bgSurface, c.textSecondary, c.textMuted,
+                                  c.textDisabled, c.borderSubtle, c.accent, c.accentHover));
 }
 
 } // namespace quesail::ui

@@ -1,4 +1,5 @@
 #include "memory_monitor_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QAbstractItemView>
@@ -50,10 +51,10 @@ QString formatUptime(qint64 ms) {
     const qint64 mins = secs / 60;
     const qint64 hours = mins / 60;
     if (hours > 0)
-        return QStringLiteral("%1 小时 %2 分").arg(hours).arg(mins % 60);
+        return quesail::trText(QStringLiteral("%1 小时 %2 分")).arg(hours).arg(mins % 60);
     if (mins > 0)
-        return QStringLiteral("%1 分 %2 秒").arg(mins).arg(secs % 60);
-    return QStringLiteral("%1 秒").arg(secs);
+        return quesail::trText(QStringLiteral("%1 分 %2 秒")).arg(mins).arg(secs % 60);
+    return quesail::trText(QStringLiteral("%1 秒")).arg(secs);
 }
 
 QColor frameColor(const QString &name, bool matched) {
@@ -206,7 +207,7 @@ protected:
                     ? (100.0 * double(it->node->value) / double(root_->value))
                     : 0.0;
                 QToolTip::showText(globalPos,
-                    QStringLiteral("%1\n采样: %2 (%3%)")
+                    quesail::trText(QStringLiteral("%1\n采样: %2 (%3%)"))
                         .arg(it->node->name)
                         .arg(it->node->value)
                         .arg(QString::number(pct, 'f', 2)),
@@ -504,12 +505,12 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
                                         const WorkspaceMemorySnapshot &workspace,
                                         const QVector<quesail::JdbcBridgeMemorySnapshot> &bridges) {
     const QString instanceMode = workspace.primaryInstance ? QStringLiteral("主实例") : QStringLiteral("独立副实例");
-    processSummary_->setText(QStringLiteral(
+    processSummary_->setText(quesail::trText(QStringLiteral(
         "PID: %1 · %2（共 %3 个运行实例）\n"
         "物理内存占用 (Footprint): %4\n"
         "常驻内存 (RSS): %5 · 虚拟内存: %6\n"
         "C++ 堆使用 / 已分配: %7 / %8\n"
-        "工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务")
+        "工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务"))
         .arg(process.pid)
         .arg(instanceMode)
         .arg(workspace.runningInstanceCount)
@@ -524,19 +525,19 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         .arg(workspace.activeTasks));
 
     if (bridges.isEmpty()) {
-        jreSummary_->setText(QStringLiteral(
+        jreSummary_->setText(quesail::trText(QStringLiteral(
             "状态: 未启动（未打开 JDBC 连接时按需启动，空闲 60 秒后自动退出）\n"
-            "共享模式: %1")
+            "共享模式: %1"))
             .arg(quesail::jdbcSharedDirectory().isEmpty() ? QStringLiteral("未启用") : QStringLiteral("已启用（同工作区多实例共享一个 JVM）")));
     } else {
         QStringList blocks;
         for (const auto &b : bridges) {
-            blocks << QStringLiteral(
+            blocks << quesail::trText(QStringLiteral(
                 "PID: %1 · %2 · Java %3 · 运行 %4\n"
                 "OS 物理 / RSS: %5 / %6 · 线程数: %7\n"
                 "JVM Heap 已用 / 已提交 / 上限: %8 / %9 / %10\n"
                 "JVM Non-Heap 已用 / 已提交: %11 / %12\n"
-                "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15")
+                "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15"))
                 .arg(b.pid)
                 .arg(b.label)
                 .arg(b.javaVersion.isEmpty() ? QStringLiteral("-") : b.javaVersion)
@@ -560,8 +561,8 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
     for (const auto &b : bridges) {
         for (const auto &pool : b.pools) {
             rows.push_back({
-                QStringLiteral("JRE %1 内存池（PID %2）").arg(pool.heap ? QStringLiteral("Heap") : QStringLiteral("Non-Heap")).arg(b.pid),
-                pool.name + QStringLiteral("（已提交 %1 / 上限 %2）").arg(formatBytes(pool.committedBytes), formatBytes(pool.maxBytes)),
+                quesail::trText(QStringLiteral("JRE %1 内存池（PID %2）")).arg(pool.heap ? QStringLiteral("Heap") : QStringLiteral("Non-Heap")).arg(b.pid),
+                pool.name + quesail::trText(QStringLiteral("（已提交 %1 / 上限 %2）")).arg(formatBytes(pool.committedBytes), formatBytes(pool.maxBytes)),
                 pool.usedBytes,
                 0
             });
@@ -569,7 +570,7 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         for (const auto &gc : b.collectors) {
             rows.push_back({
                 QStringLiteral("JRE GC（PID %1）").arg(b.pid),
-                QStringLiteral("%1 · 累计 %2 次 · 耗时 %3 ms").arg(gc.name).arg(gc.count).arg(gc.timeMs),
+                quesail::trText(QStringLiteral("%1 · 累计 %2 次 · 耗时 %3 ms")).arg(gc.name).arg(gc.count).arg(gc.timeMs),
                 0,
                 gc.count
             });
@@ -592,7 +593,7 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
 
     updateTargetChoices(bridges);
     updateDiagnosticsGuide(bridges);
-    statusLabel_->setText(QStringLiteral("最近刷新: %1 · 已统计对象缓存: %2")
+    statusLabel_->setText(quesail::trText(QStringLiteral("最近刷新: %1 · 已统计对象缓存: %2"))
         .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")),
              formatBytes(workspace.totalTrackedBytes)));
 }
@@ -601,7 +602,7 @@ void MemoryMonitorDialog::updateTargetChoices(const QVector<quesail::JdbcBridgeM
     const qint64 selected = profileTarget_->currentData().toLongLong();
     profileTarget_->clear();
     const qint64 selfPid = QCoreApplication::applicationPid();
-    profileTarget_->addItem(QStringLiteral("Quesail 主进程 (PID %1)").arg(selfPid), selfPid);
+    profileTarget_->addItem(quesail::trText(QStringLiteral("Quesail 主进程 (PID %1)")).arg(selfPid), selfPid);
     for (const auto &b : bridges) {
         if (b.pid > 0)
             profileTarget_->addItem(QStringLiteral("%1 (PID %2)").arg(b.label).arg(b.pid), b.pid);
@@ -616,18 +617,18 @@ void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBrid
     const qint64 jrePid = bridges.isEmpty() ? 0 : bridges.first().pid;
     const QString dataDir = lastWorkspace_.dataDirectory.isEmpty() ? QStringLiteral("<data-dir>") : lastWorkspace_.dataDirectory;
 
-    QString text = QStringLiteral(
+    QString text = quesail::trText(QStringLiteral(
         "当前运行信息\n"
         "- Quesail PID: %1\n"
         "- JRE / JDBC PID: %2\n"
         "- 共享工作区目录: %3\n"
-        "- 完整跨平台指南: docs/profiling-and-memory-diagnostics.md\n\n")
+        "- 完整跨平台指南: docs/profiling-and-memory-diagnostics.md\n\n"))
         .arg(selfPid)
         .arg(jrePid > 0 ? QString::number(jrePid) : QStringLiteral("未启动"))
         .arg(dataDir);
 
 #if defined(Q_OS_MACOS)
-    text += QStringLiteral(
+    text += quesail::trText(QStringLiteral(
         "1. 开发 / 测试环境火焰图采集（macOS sample + SVG/HTML）\n"
         "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
         "  xcrun xctrace record --template 'Time Profiler' --attach %1 --time-limit 10s --output quesail.trace\n\n"
@@ -640,10 +641,10 @@ void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBrid
         "  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
         "  QT_QPA_PLATFORM=offscreen MallocStackLogging=1 leaks --atExit -- ./build/quesail-ui-tests\n\n"
         "4. AddressSanitizer / LeakSanitizer 构建（捕获越界与 C++ 堆泄漏）\n"
-        "  ./scripts/check-memory-leaks.sh --asan-build\n")
+        "  ./scripts/check-memory-leaks.sh --asan-build\n"))
         .arg(selfPid);
 #elif defined(Q_OS_LINUX)
-    text += QStringLiteral(
+    text += quesail::trText(QStringLiteral(
         "1. 开发 / 测试环境火焰图采集（Linux perf + SVG/HTML）\n"
         "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
         "  perf record -F 99 -g -p %1 -- sleep 10 && perf script > quesail.perf\n\n"
@@ -656,10 +657,10 @@ void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBrid
         "  valgrind --leak-check=full --show-leak-kinds=definite,possible ./build/quesail-tests\n\n"
         "4. AddressSanitizer / LeakSanitizer 构建\n"
         "  ./scripts/check-memory-leaks.sh --asan-build\n"
-        "  ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure\n")
+        "  ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure\n"))
         .arg(selfPid);
 #elif defined(Q_OS_WIN)
-    text += QStringLiteral(
+    text += quesail::trText(QStringLiteral(
         "1. Windows 进程诊断与 CPU 追踪脚本\n"
         "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1\n"
         "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1 -ProfileSeconds 10\n\n"
@@ -667,16 +668,16 @@ void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBrid
         "  wpr -start CPU && timeout /t 10 && wpr -stop quesail.etl\n"
         "  Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n"
         "3. C++ 内存清理与 ASan 构建提示\n"
-        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -AsanGuide\n")
+        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -AsanGuide\n"))
         .arg(selfPid);
 #endif
 
     if (jrePid > 0) {
-        text += QStringLiteral(
+        text += quesail::trText(QStringLiteral(
             "\nJRE / JDBC 进程内存与线程排查\n"
             "  jcmd %1 GC.heap_info\n"
             "  jcmd %1 Thread.print\n"
-            "  jcmd %1 VM.native_memory summary\n")
+            "  jcmd %1 VM.native_memory summary\n"))
             .arg(jrePid);
 #if !defined(Q_OS_WIN)
         text += QStringLiteral("  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n").arg(jrePid);
@@ -693,7 +694,7 @@ void MemoryMonitorDialog::startCpuProfiling() {
     const qint64 pid = profileTarget_->currentData().toLongLong();
     const int duration = profileDuration_->currentData().toInt();
     startProfileButton_->setEnabled(false);
-    profileStatus_->setText(QStringLiteral("正在对 PID %1 采样 %2 秒，请稍候").arg(pid).arg(duration));
+    profileStatus_->setText(quesail::trText(QStringLiteral("正在对 PID %1 采样 %2 秒，请稍候")).arg(pid).arg(duration));
 
     QPointer<MemoryMonitorDialog> self(this);
     auto *worker = QThread::create([self, pid, duration] {
@@ -732,7 +733,7 @@ void MemoryMonitorDialog::applyProfileResult(const quesail::StackProfileResult &
     const bool hasStacks = !result.stacks.isEmpty();
     exportHtmlButton_->setEnabled(hasStacks);
     exportFoldedButton_->setEnabled(hasStacks);
-    profileStatus_->setText(QStringLiteral("采样完成：共 %1 个样本，%2 条折叠调用栈")
+    profileStatus_->setText(quesail::trText(QStringLiteral("采样完成：共 %1 个样本，%2 条折叠调用栈"))
         .arg(result.totalSamples)
         .arg(result.stacks.size()));
 }
@@ -748,10 +749,10 @@ void MemoryMonitorDialog::exportFlameGraphHtml() {
     QSaveFile file(path);
     const auto bytes = html.toUtf8();
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-        profileStatus_->setText(QStringLiteral("导出火焰图失败: %1").arg(file.errorString()));
+        profileStatus_->setText(quesail::trText(QStringLiteral("导出火焰图失败: %1")).arg(file.errorString()));
         return;
     }
-    profileStatus_->setText(QStringLiteral("已导出火焰图 HTML: %1").arg(path));
+    profileStatus_->setText(quesail::trText(QStringLiteral("已导出火焰图 HTML: %1")).arg(path));
 }
 
 void MemoryMonitorDialog::exportFoldedStacks() {
@@ -765,8 +766,8 @@ void MemoryMonitorDialog::exportFoldedStacks() {
     QSaveFile file(path);
     const auto bytes = folded.toUtf8();
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-        profileStatus_->setText(QStringLiteral("导出折叠栈失败: %1").arg(file.errorString()));
+        profileStatus_->setText(quesail::trText(QStringLiteral("导出折叠栈失败: %1")).arg(file.errorString()));
         return;
     }
-    profileStatus_->setText(QStringLiteral("已导出折叠栈: %1").arg(path));
+    profileStatus_->setText(quesail::trText(QStringLiteral("已导出折叠栈: %1")).arg(path));
 }

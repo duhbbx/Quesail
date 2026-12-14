@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/vector_service.hpp"
@@ -123,7 +124,7 @@ public:
       try {
         const auto marks = querySafetyMarks(quesail::inspectQuerySafety(kind, source, safety, cancel, quesail::scriptDialect(kind, versions)), safety);
         result.diagnostics += marks;
-        if (!marks.isEmpty()) result.status += QString(" · %1 处写入风险").arg(marks.size());
+        if (!marks.isEmpty()) result.status += quesail::trText(QString(" · %1 处写入风险")).arg(marks.size());
       } catch (const std::exception&) {
         // Advisory analysis must not replace syntax diagnostics.
       }
@@ -165,7 +166,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
   if (SqlDiagnosticController::computeMaxSqlParenNestingDepth(
           text, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) >
       SqlDiagnosticController::maxLiveDiagnosticNestingDepth) {
-    out.status = QString("SQL 括号嵌套超过 %1 层，已跳过实时语法检查")
+    out.status = quesail::trText(QString("SQL 括号嵌套超过 %1 层，已跳过实时语法检查"))
                      .arg(SqlDiagnosticController::maxLiveDiagnosticNestingDepth);
     return out;
   }
@@ -212,7 +213,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       start += int(line.size()) + 1;
     }
     out.status = out.diagnostics.isEmpty() ? "Redis 命令已做本地检查 · 参数与键类型由服务器校验"
-                                          : QString("Redis 命令有 %1 处错误").arg(out.diagnostics.size());
+                                          : quesail::trText(QString("Redis 命令有 %1 处错误")).arg(out.diagnostics.size());
     return out;
   }
   // Some Qt encoders drop isolated UTF-16 surrogates. Replace them in the
@@ -363,9 +364,9 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           if (c->diagnostics.size() < options.limits.diagnostics)
             c->diagnostics.push_back(
                 {DiagnosticCode::ExpectedToken, range,
-                 QString("疑似中文/"
+                 quesail::trText(QString("疑似中文/"
                          "全角标点“%1”（U+%2），若为分隔符或运算符请改为英文“%"
-                         "3”；若属于名称，请使用当前方言的引用符包裹名称。")
+                         "3”；若属于名称，请使用当前方言的引用符包裹名称。"))
                      .arg(QString(ch))
                      .arg(QString::number(uint(ch.unicode()), 16)
                               .rightJustified(4, QChar('0'))
@@ -635,7 +636,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                          : d.found == "<number>" ? QStringLiteral("数值")
                          : d.found == "<identifier>" ? QStringLiteral("标识符")
                          : QString::fromStdString(d.found);
-        mark.message += QStringLiteral("\n需要 %1，实际遇到 %2").arg(expected, found);
+        mark.message += quesail::trText(QStringLiteral("\n需要 %1，实际遇到 %2")).arg(expected, found);
       }
       if (d.code == DiagnosticCode::UnknownTable)
         mark.message += "：" + QString::fromUtf8(
@@ -689,31 +690,31 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         ++unsupported;
     }
     if (errors)
-      out.status = QString("%1 处本地错误").arg(errors);
+      out.status = quesail::trText(QString("%1 处本地错误")).arg(errors);
     else if (metadataIssues)
-      out.status = QString("%1 处元数据提示").arg(metadataIssues);
+      out.status = quesail::trText(QString("%1 处元数据提示")).arg(metadataIssues);
     else if (unsupported)
       out.status = "部分语法未覆盖";
     else if (cursorWarnings)
-      out.status = QString("%1 处游标运行提示").arg(cursorWarnings);
+      out.status = quesail::trText(QString("%1 处游标运行提示")).arg(cursorWarnings);
     else if (preparedWarnings)
-      out.status = QString("%1 处预处理语句运行提示").arg(preparedWarnings);
+      out.status = quesail::trText(QString("%1 处预处理语句运行提示")).arg(preparedWarnings);
     else if (dynamicWarnings)
-      out.status = QString("%1 处动态 SQL 提示").arg(dynamicWarnings);
+      out.status = quesail::trText(QString("%1 处动态 SQL 提示")).arg(dynamicWarnings);
     else if (!scriptWarnings)
       out.status = "已覆盖语法未发现问题";
     if (errors && metadataIssues)
-      out.status += QString(" · %1 处对象提示").arg(metadataIssues);
+      out.status += quesail::trText(QString(" · %1 处对象提示")).arg(metadataIssues);
     if (cursorWarnings && (errors || metadataIssues || unsupported))
-      out.status += QString(" · %1 处游标运行提示").arg(cursorWarnings);
+      out.status += quesail::trText(QString(" · %1 处游标运行提示")).arg(cursorWarnings);
     if (preparedWarnings && (errors || metadataIssues || unsupported || cursorWarnings))
-      out.status += QString(" · %1 处预处理语句运行提示").arg(preparedWarnings);
+      out.status += quesail::trText(QString(" · %1 处预处理语句运行提示")).arg(preparedWarnings);
     if (dynamicWarnings && (errors || metadataIssues || unsupported || cursorWarnings || preparedWarnings))
-      out.status += QString(" · %1 处动态 SQL 提示").arg(dynamicWarnings);
+      out.status += quesail::trText(QString(" · %1 处动态 SQL 提示")).arg(dynamicWarnings);
     if (scriptWarnings) {
       if (!out.status.isEmpty())
         out.status += " · ";
-      out.status += QString("%1 处脚本警告").arg(scriptWarnings);
+      out.status += quesail::trText(QString("%1 处脚本警告")).arg(scriptWarnings);
     }
     if (limited)
       out.status += " · 检查未完成（上限）";

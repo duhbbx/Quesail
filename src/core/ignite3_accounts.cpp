@@ -1,4 +1,5 @@
 #include "ignite3_accounts.hpp"
+#include "quesail/i18n.hpp"
 #include "server_accounts_internal.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "../drivers/http_json.hpp"
@@ -110,7 +111,7 @@ private:
         if (response.cancelled || cancel->load()) fail("Ignite 3 账号操作已停止。");
         if (response.status>=200 && response.status<300) return response.body;
         if (method=="PATCH" && response.status>=400 && response.status<500) throw PatchRejected{};
-        fail(QString("Ignite 3 管理端点请求未成功（HTTP %1）。").arg(response.status));
+        fail(quesail::trText(QString("Ignite 3 管理端点请求未成功（HTTP %1）。")).arg(response.status));
     }
 
     ServerAccountCatalog catalog(const Cancellation& cancel) {

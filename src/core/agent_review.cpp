@@ -1,4 +1,5 @@
 #include "quesail/agent_review.hpp"
+#include "quesail/i18n.hpp"
 #include "agent_sample.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
@@ -46,7 +47,7 @@ QString syntaxError(const sql::compiler::SourceBuffer &buffer, const sql::compil
     auto nearby = line.mid(start, 160);
     if (!nearby.isEmpty() && nearby.at(nearby.size() - 1).isHighSurrogate())
         nearby.chop(1);
-    auto detail = QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）")
+    auto detail = quesail::trText(QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）"))
         .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);
     if (!nearby.trimmed().isEmpty())
         detail += QStringLiteral("\n附近 SQL\n") + nearby;
@@ -87,11 +88,11 @@ QString routineDefinitionError(const sc::LanguageOptions &options, sc::NameResol
     const auto scoped = [&expected](const std::vector<std::string> &name) {
         return name.size() < 2 || (name.size() == 2 && QString::fromStdString(name.front()) == expected);
     };
-    const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
+    const auto scopeError = quesail::trText(QStringLiteral("对象超出当前授权范围（%1）。")).arg(expected);
     if (!scoped(ast.name))
         return scopeError;
     if ((dialect == sc::Dialect::PostgreSQL || dialect == sc::Dialect::Oracle) && ast.name.size() != 2)
-        return QStringLiteral("请使用当前模式限定对象名（%1）。").arg(expected);
+        return quesail::trText(QStringLiteral("请使用当前模式限定对象名（%1）。")).arg(expected);
     if ((ast.mySqlTrigger && !scoped(ast.mySqlTrigger->header.target)) ||
         (ast.damengTrigger && !scoped(ast.damengTrigger->relation)))
         return scopeError;
@@ -177,7 +178,7 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
     const auto expected = pgExpected ? (schema.isEmpty() ? QString("public") : schema) :
                           (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver)) ? QString("main") :
                           (!schema.isEmpty() ? schema : database);
-    const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
+    const auto scopeError = quesail::trText(QStringLiteral("对象超出当前授权范围（%1）。")).arg(expected);
     if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
         return scopeError;
     if (driver == DatabaseKind::HighGo && usesHighGoSynonymSyntax(source)) {
@@ -208,7 +209,7 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
     if (statement.ddl)
         type += ' ' + QString::fromLatin1(sql::compiler::objectKindName(statement.ddl->object)).toUpper();
     type.replace('_', ' ');
-    const auto unsupported = QStringLiteral("此语句类型暂不支持在 AI 对话中执行（%1）。").arg(type);
+    const auto unsupported = quesail::trText(QStringLiteral("此语句类型暂不支持在 AI 对话中执行（%1）。")).arg(type);
     const auto qualified = [&](const sql::compiler::QualifiedName &name) {
         if (name.size() > 2)
             return false;
@@ -289,7 +290,7 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
         if (!agentPostgresUserSchema(driver, expected) || !qualified(name))
             return scopeError;
         if (name.size() != 2)
-            return QStringLiteral("请使用当前模式限定对象名（%1）。").arg(expected);
+            return quesail::trText(QStringLiteral("请使用当前模式限定对象名（%1）。")).arg(expected);
         return {};
     };
     switch (statement.kind) {
@@ -404,7 +405,7 @@ ScriptCheck proposedScript(const QString &workspace, const QJsonObject &policy, 
     const auto scriptBytes = std::size_t(preferences.sqlByteLimit);
     const auto source = text.toUtf8().toStdString();
     if (source.size() > scriptBytes)
-        return {0, QStringLiteral("SQL 脚本超过 %1 字节上限。").arg(preferences.sqlByteLimit)};
+        return {0, quesail::trText(QStringLiteral("SQL 脚本超过 %1 字节上限。")).arg(preferences.sqlByteLimit)};
     const auto dialect = connectionScriptDialect(profile);
     try {
         const auto spans = sql::splitStatements(source, dialect, {scriptBytes, std::size_t(agentReviewStatementLimit(permission, preferences.sqlStatementLimit))});
@@ -428,7 +429,7 @@ ScriptCheck proposedScript(const QString &workspace, const QJsonObject &policy, 
                         break;
                     }
             if (!error.isEmpty())
-                return {0, QStringLiteral("第 %1 条 SQL · %2").arg(number).arg(error)};
+                return {0, quesail::trText(QStringLiteral("第 %1 条 SQL · %2")).arg(number).arg(error)};
         }
         return {number, {}};
     } catch (const std::exception &error) {

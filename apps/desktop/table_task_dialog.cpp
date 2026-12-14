@@ -1,4 +1,5 @@
 #include <QButtonGroup>
+#include "quesail/i18n.hpp"
 #include "export_paths.hpp"
 #include "table_task_dialog.hpp"
 #include "task_center.hpp"
@@ -61,7 +62,8 @@ public:
     }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
         if (role != Qt::DisplayRole || orientation != Qt::Horizontal) return {};
-        return QStringList{"字段", "类型", "生成规则", "规则参数", "分布形状 / 小时权重"}.value(section);
+        const QString raw = QStringList{"字段", "类型", "生成规则", "规则参数", "分布形状 / 小时权重"}.value(section);
+        return raw.isEmpty() ? QVariant{} : quesail::trText(raw);
     }
     QVariant data(const QModelIndex& index, int role) const override {
         if (!index.isValid()) return {};
@@ -561,9 +563,9 @@ void TableTaskDialog::applyGenerationConfiguration(const quesail::GenerationConf
         generationSeed_->setText(QString::number(config.request.seed));
     }
     result_->hide();
-    auto status = QString("已应用生成配置 · %1 条字段规则").arg(matched);
+    auto status = quesail::trText(QString("已应用生成配置 · %1 条字段规则")).arg(matched);
     const auto skipped = config.rules.size() - matched;
-    if (skipped) status += QString(" · %1 条与当前表不匹配，已跳过").arg(skipped);
+    if (skipped) status += quesail::trText(QString(" · %1 条与当前表不匹配，已跳过")).arg(skipped);
     message_->setText(status);
     updatePreview();
 }
@@ -626,7 +628,7 @@ void TableTaskDialog::showProgress(const quesail::TaskInfo& info) {
     } else {
         auto message = progress.phase.isEmpty() ? QString("正在后台执行…") : progress.phase;
         if (progress.total > 0 && progress.unit == quesail::TaskUnit::Rows)
-            message += QString(" · %1 / %2 行").arg(QLocale().toString(progress.done), QLocale().toString(progress.total));
+            message += quesail::trText(QString(" · %1 / %2 行")).arg(QLocale().toString(progress.done), QLocale().toString(progress.total));
         message_->setText(message);
     }
 }

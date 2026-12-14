@@ -1,4 +1,5 @@
 #include "keymap_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -35,7 +36,7 @@ void applyConflictBadge(QLabel *badge, int conflictCount) {
     const bool hasConflict = conflictCount > 0;
     const QString bg = hasConflict ? p.badgeProdBg : p.badgeDevBg;
     const QString fg = hasConflict ? p.badgeProdFg : p.badgeDevFg;
-    badge->setText(hasConflict ? QStringLiteral("存在 %1 处快捷键冲突").arg(conflictCount)
+    badge->setText(hasConflict ? quesail::trText(QStringLiteral("存在 %1 处快捷键冲突")).arg(conflictCount)
                                : QStringLiteral("无快捷键冲突"));
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
                                         "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
@@ -73,10 +74,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("分类");
-        case 1: return QStringLiteral("操作名称");
-        case 2: return QStringLiteral("命令标识");
-        case 3: return QStringLiteral("快捷键");
+        case 0: return quesail::trText(QStringLiteral("分类"));
+        case 1: return quesail::trText(QStringLiteral("操作名称"));
+        case 2: return quesail::trText(QStringLiteral("命令标识"));
+        case 3: return quesail::trText(QStringLiteral("快捷键"));
         default: return {};
         }
     }
@@ -364,7 +365,7 @@ void KeymapDialog::importJson() {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导入失败"),
-                                            QStringLiteral("无法读取文件：\n%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("无法读取文件：\n%1")).arg(file.errorString()));
         return;
     }
     if (file.size() > kMaxKeymapJsonBytes) {
@@ -377,7 +378,7 @@ void KeymapDialog::importJson() {
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导入失败"),
-                                            QStringLiteral("无效的 JSON 格式：%1").arg(parseError.errorString()));
+                                            quesail::trText(QStringLiteral("无效的 JSON 格式：%1")).arg(parseError.errorString()));
         return;
     }
 
@@ -397,19 +398,19 @@ void KeymapDialog::exportJson() {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出失败"),
-                                            QStringLiteral("无法写入文件：\n%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("无法写入文件：\n%1")).arg(file.errorString()));
         return;
     }
 
     const QByteArray payload = QJsonDocument(quesail::keymapProfileToJson(profile_)).toJson(QJsonDocument::Indented);
     if (file.write(payload) != payload.size() || !file.commit()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出失败"),
-                                            QStringLiteral("保存文件失败：\n%1").arg(file.errorString()));
+                                            quesail::trText(QStringLiteral("保存文件失败：\n%1")).arg(file.errorString()));
         return;
     }
 
     quesail::ui::MessageDialog::information(this, QStringLiteral("导出成功"),
-                                            QStringLiteral("快捷键方案已导出到：\n%1").arg(path));
+                                            quesail::trText(QStringLiteral("快捷键方案已导出到：\n%1")).arg(path));
 }
 
 void KeymapDialog::refreshConflictIndicators() {
@@ -428,7 +429,7 @@ void KeymapDialog::refreshConflictIndicators() {
         lines << QStringLiteral("%1 -> %2").arg(c.first, c.second.join(QStringLiteral(", ")));
 
     const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-    conflictDetailLabel_->setText(QStringLiteral("冲突详情：%1").arg(lines.join(QStringLiteral("；"))));
+    conflictDetailLabel_->setText(quesail::trText(QStringLiteral("冲突详情：%1")).arg(lines.join(QStringLiteral("；"))));
     conflictDetailLabel_->setStyleSheet(QStringLiteral("QLabel { color:%1; }").arg(p.danger));
     conflictDetailLabel_->show();
 }

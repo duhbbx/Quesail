@@ -1,4 +1,5 @@
 #include "quesail/dynamodb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 
 #include <QCryptographicHash>
@@ -16,7 +17,7 @@ namespace {
 int count(const QJsonValue& value,int maximum,int fallback) {
     if (value.isUndefined()) return qMin(fallback,maximum);
     if (!value.isDouble() || value.toDouble()!=std::floor(value.toDouble()) || value.toDouble()<1 || value.toDouble()>maximum)
-        fail(QString("DynamoDB 每页数量须在 1 至 %1 之间。").arg(maximum));
+        fail(quesail::trText(QString("DynamoDB 每页数量须在 1 至 %1 之间。")).arg(maximum));
     return value.toInt();
 }
 

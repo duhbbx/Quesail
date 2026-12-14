@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/risingwave.hpp"
@@ -747,7 +748,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         if (parent<0) continue;
         const int child=positions.value(tableKey(fk.child,k),-1);
         if (child<0) {
-            out.blockers<<QString("%1 的外键 %2 引用 %3。请将引用表纳入范围，或先处理该外键。")
+            out.blockers<<quesail::trText(QString("%1 的外键 %2 引用 %3。请将引用表纳入范围，或先处理该外键。"))
                 .arg(label(fk.child),fk.name,label(fk.parent));
             continue;
         }

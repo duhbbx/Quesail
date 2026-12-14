@@ -1,4 +1,5 @@
 #include "query_safety_controller.hpp"
+#include "quesail/i18n.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_sql.hpp"
 #include <QPushButton>
@@ -149,7 +150,7 @@ bool QuerySafetyController::confirm(QWidget *anchor, const ConnectionProfile &ta
     const bool blockDdl = target.advanced.restrictDdl || effective.ddlGuard == DdlGuardMode::Block;
     QStringList blockedDdl, risks, details, unmeasured;
     for (const auto &item : findings) {
-        const auto heading = QString("第 %1 条（第 %2 行） · %3%4")
+        const auto heading = quesail::trText(QString("第 %1 条（第 %2 行） · %3%4"))
                                  .arg(item.index + 1)
                                  .arg(item.line)
                                  .arg(item.operation, item.target.isEmpty() ? QString{} : " " + item.target);
@@ -175,8 +176,8 @@ bool QuerySafetyController::confirm(QWidget *anchor, const ConnectionProfile &ta
     if (!blockedDdl.isEmpty()) {
         details << blockedDdl << risks << unmeasured;
         const QString reason = target.advanced.restrictDdl
-            ? QString("连接 %1 已启用禁止执行 DDL 限制，已阻止以下语句执行。").arg(targetLabel)
-            : QString("当前全局安全策略禁止在 %1 上执行 DDL 语句。").arg(targetLabel);
+            ? quesail::trText(QString("连接 %1 已启用禁止执行 DDL 限制，已阻止以下语句执行。")).arg(targetLabel)
+            : quesail::trText(QString("当前全局安全策略禁止在 %1 上执行 DDL 语句。")).arg(targetLabel);
         quesail::ui::MessageDialog dialog(QMessageBox::Warning, "已阻止执行 DDL 语句", reason,
                                           QMessageBox::NoButton, anchor);
         dialog.setObjectName("blockDdlQuerySafety");
@@ -196,7 +197,7 @@ bool QuerySafetyController::confirm(QWidget *anchor, const ConnectionProfile &ta
     details << risks << unmeasured;
     quesail::ui::MessageDialog dialog(
         QMessageBox::Warning, "确认执行危险语句",
-        QString("将对 %1 执行可能大范围修改数据的语句。").arg(targetLabel),
+        quesail::trText(QString("将对 %1 执行可能大范围修改数据的语句。")).arg(targetLabel),
         QMessageBox::NoButton, anchor);
     dialog.setObjectName("confirmQuerySafety");
     const auto display = risks.mid(0, 10);

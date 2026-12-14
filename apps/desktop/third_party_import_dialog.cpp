@@ -1,4 +1,5 @@
 #include "third_party_import_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include "message_dialog.hpp"
 
@@ -125,21 +126,21 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("导入");
+            return quesail::trText(QStringLiteral("导入"));
         case 1:
-            return QStringLiteral("名称");
+            return quesail::trText(QStringLiteral("名称"));
         case 2:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 3:
-            return QStringLiteral("主机:端口");
+            return quesail::trText(QStringLiteral("主机:端口"));
         case 4:
-            return QStringLiteral("库名");
+            return quesail::trText(QStringLiteral("库名"));
         case 5:
-            return QStringLiteral("环境");
+            return quesail::trText(QStringLiteral("环境"));
         case 6:
-            return QStringLiteral("分组");
+            return quesail::trText(QStringLiteral("分组"));
         case 7:
-            return QStringLiteral("冲突/提示");
+            return quesail::trText(QStringLiteral("冲突/提示"));
         default:
             return {};
         }
@@ -195,7 +196,7 @@ public:
             QStringList tips;
             tips << QStringLiteral("%1 (%2)").arg(profile.name, quesail::databaseKindName(profile.driver));
             if (!item.sourceFormat.isEmpty())
-                tips << QStringLiteral("来源：%1").arg(item.sourceFormat);
+                tips << quesail::trText(QStringLiteral("来源：%1")).arg(item.sourceFormat);
             if (!item.warning.isEmpty())
                 tips << item.warning;
             return tips.join(QLatin1Char('\n'));
@@ -443,12 +444,12 @@ void ThirdPartyImportDialog::startLoadFile(const QString &filePath, bool useCach
         if (!useCachedBytes) {
             QFile file(filePath);
             if (!file.open(QIODevice::ReadOnly)) {
-                result->error = QStringLiteral("无法打开配置文件：%1").arg(file.errorString());
+                result->error = quesail::trText(QStringLiteral("无法打开配置文件：%1")).arg(file.errorString());
                 return;
             }
             data = file.read(maxImportConfigBytes + 1);
             if (file.error() != QFileDevice::NoError) {
-                result->error = QStringLiteral("无法读取配置文件：%1").arg(file.errorString());
+                result->error = quesail::trText(QStringLiteral("无法读取配置文件：%1")).arg(file.errorString());
                 return;
             }
             if (data.size() > maxImportConfigBytes) {
@@ -521,9 +522,9 @@ void ThirdPartyImportDialog::updateSummaryAndControls() {
         return;
     }
 
-    auto summary = QStringLiteral("共 %1 项，已选 %2 项").arg(total).arg(selected);
+    auto summary = quesail::trText(QStringLiteral("共 %1 项，已选 %2 项")).arg(total).arg(selected);
     if (duplicates > 0)
-        summary += QStringLiteral("（%1 项与已有连接冲突）").arg(duplicates);
+        summary += quesail::trText(QStringLiteral("（%1 项与已有连接冲突）")).arg(duplicates);
     summaryLabel_->setText(summary);
 }
 

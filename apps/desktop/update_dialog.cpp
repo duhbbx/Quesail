@@ -1,4 +1,5 @@
 #include "update_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -78,7 +79,7 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     auto *headerRow = new QHBoxLayout;
     headerRow->setSpacing(8);
     platformInfoLabel_ = new QLabel(
-        QStringLiteral("当前版本：%1 · 目标平台：%2 / %3")
+        quesail::trText(QStringLiteral("当前版本：%1 · 目标平台：%2 / %3"))
             .arg(currentVersion_.isEmpty() ? QStringLiteral("未知") : currentVersion_, platform_, arch_),
         sourceCard);
     platformInfoLabel_->setObjectName(QStringLiteral("updatePlatformInfo"));
@@ -330,7 +331,7 @@ void UpdateDialog::updateSafetyBadge() {
     if (hasDrafts || hasTasks) {
         setBadgeStyle(safetyBadge_, QStringLiteral("安装已阻止"), QStringLiteral("danger"));
         safetyDetailLabel_->setText(
-            QStringLiteral("当前存在 %1 个未保存编辑器草稿、%2 个运行中后台任务；为防止数据丢失，安装更新已被阻止。")
+            quesail::trText(QStringLiteral("当前存在 %1 个未保存编辑器草稿、%2 个运行中后台任务；为防止数据丢失，安装更新已被阻止。"))
                 .arg(dirtyTabCount_)
                 .arg(activeTaskCount_));
     } else {
@@ -358,7 +359,7 @@ void UpdateDialog::checkRemoteUpdates() {
 
     checkUpdatesBtn_->setEnabled(false);
     setBadgeStyle(checkStatusBadge_, QStringLiteral("检查中"), QStringLiteral("info"));
-    checkSummaryLabel_->setText(QStringLiteral("正在从 %1 获取更新清单").arg(url.toString()));
+    checkSummaryLabel_->setText(quesail::trText(QStringLiteral("正在从 %1 获取更新清单")).arg(url.toString()));
 
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -424,8 +425,8 @@ void UpdateDialog::checkRemoteUpdates() {
             self->checkResult_ = {};
             self->checkResult_.currentVersion = self->currentVersion_;
             self->checkResult_.error = httpStatus
-                ? QStringLiteral("获取更新清单失败（HTTP %1）：%2").arg(httpStatus).arg(netErrText)
-                : QStringLiteral("无法连接更新服务器：%1").arg(netErrText);
+                ? quesail::trText(QStringLiteral("获取更新清单失败（HTTP %1）：%2")).arg(httpStatus).arg(netErrText)
+                : quesail::trText(QStringLiteral("无法连接更新服务器：%1")).arg(netErrText);
             self->updateCheckBanner();
             return;
         }
@@ -455,7 +456,7 @@ void UpdateDialog::importLocalManifest() {
 
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) {
-            readErr = QStringLiteral("无法读取本地清单：%1").arg(file.errorString());
+            readErr = quesail::trText(QStringLiteral("无法读取本地清单：%1")).arg(file.errorString());
         } else if (file.size() > kMaxManifestDownloadBytes) {
             readErr = QStringLiteral("本地清单文件过大（超过 4 MB）。");
         } else {
@@ -499,10 +500,10 @@ void UpdateDialog::updateCheckBanner() {
         checkSummaryLabel_->setText(checkResult_.error);
     } else if (checkResult_.hasUpdate) {
         setBadgeStyle(checkStatusBadge_,
-                      QStringLiteral("发现新版本 %1").arg(checkResult_.latestVersion),
+                      quesail::trText(QStringLiteral("发现新版本 %1")).arg(checkResult_.latestVersion),
                       QStringLiteral("warning"));
         checkSummaryLabel_->setText(
-            QStringLiteral("发现可用更新：%1 -> %2（通道：%3，来源：%4）")
+            quesail::trText(QStringLiteral("发现可用更新：%1 -> %2（通道：%3，来源：%4）"))
                 .arg(checkResult_.currentVersion,
                      checkResult_.latestVersion,
                      quesail::updateChannelLabel(checkResult_.manifest.channel),
@@ -514,9 +515,9 @@ void UpdateDialog::updateCheckBanner() {
             checkResult_.manifest.channel == quesail::UpdateChannel::Beta;
         checkSummaryLabel_->setText(
             channelMismatch
-                ? QStringLiteral("清单版本 %1 属于测试版通道，当前稳定版通道不推送测试版本。")
+                ? quesail::trText(QStringLiteral("清单版本 %1 属于测试版通道，当前稳定版通道不推送测试版本。"))
                       .arg(checkResult_.latestVersion)
-                : QStringLiteral("当前版本 %1 已是最新版本（清单版本 %2）。")
+                : quesail::trText(QStringLiteral("当前版本 %1 已是最新版本（清单版本 %2）。"))
                       .arg(checkResult_.currentVersion, checkResult_.latestVersion));
     } else {
         setBadgeStyle(checkStatusBadge_, QStringLiteral("未检查"), QStringLiteral("info"));
@@ -526,7 +527,7 @@ void UpdateDialog::updateCheckBanner() {
         releaseNotesView_->setMarkdown(checkResult_.manifest.releaseNotes);
     } else if (!checkResult_.latestVersion.isEmpty()) {
         releaseNotesView_->setPlainText(
-            QStringLiteral("版本 %1（%2）未附带发布说明。")
+            quesail::trText(QStringLiteral("版本 %1（%2）未附带发布说明。"))
                 .arg(checkResult_.latestVersion, checkResult_.manifest.publishedAtIso));
     } else {
         releaseNotesView_->clear();
@@ -606,7 +607,7 @@ void UpdateDialog::updateVerificationBadge(bool busy) {
                       allGood ? QStringLiteral("校验通过") : QStringLiteral("摘要通过 / 签名异常"),
                       allGood ? QStringLiteral("success") : QStringLiteral("warning"));
         verificationDetailLabel_->setText(
-            QStringLiteral("SHA-256 匹配：%1（大小：%2，%3）")
+            quesail::trText(QStringLiteral("SHA-256 匹配：%1（大小：%2，%3）"))
                 .arg(verificationResult_.actualSha256Hex,
                      formatByteCount(verificationResult_.actualBytes),
                      sigNote));
@@ -635,7 +636,7 @@ void UpdateDialog::refreshInstallPlan() {
 
     if (!installPlan_.ready) {
         installPlanView_->setPlainText(
-            QStringLiteral("暂存安装已阻止：\n%1").arg(installPlan_.error));
+            quesail::trText(QStringLiteral("暂存安装已阻止：\n%1")).arg(installPlan_.error));
         return;
     }
 

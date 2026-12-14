@@ -1,8 +1,12 @@
 #include "quesail/fk_navigation.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <algorithm>
 
@@ -75,8 +79,11 @@ private slots:
     void languageKeysAndStorageRoundTrip();
     void builtinDictionaryAndFallback();
     void customTranslationJsonImportExport();
+    void allEightLanguagesAndModules();
+    void externalDirectoryDropInAndCoverage();
     void outgoingFkJumpsDialectsAndEscaping();
     void incomingFkReferencesReverseLookup();
+    void compositeTranslationCoversStructuredUiStrings();
 };
 
 #ifndef Q_MOC_RUN
@@ -306,6 +313,137 @@ void I18nFkTest::incomingFkReferencesReverseLookup() {
     QCOMPARE(mysqlRefs.size(), 1);
     QCOMPARE(mysqlRefs[0].targetSchema, QStringLiteral("shop"));
     QCOMPARE(mysqlRefs[0].filterSql, QStringLiteral("`user``code` = 'a''b\\\\c'"));
+}
+
+void I18nFkTest::allEightLanguagesAndModules() {
+    const auto langs = supportedUiLanguages();
+    QCOMPARE(langs.size(), 8);
+    QVERIFY(langs.contains(UiLanguage::ZhCn));
+    QVERIFY(langs.contains(UiLanguage::ZhTw));
+    QVERIFY(langs.contains(UiLanguage::EnUs));
+    QVERIFY(langs.contains(UiLanguage::FrFr));
+    QVERIFY(langs.contains(UiLanguage::DeDe));
+    QVERIFY(langs.contains(UiLanguage::JaJp));
+    QVERIFY(langs.contains(UiLanguage::KoKr));
+    QVERIFY(langs.contains(UiLanguage::EsEs));
+
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("zh-Hant")), UiLanguage::ZhTw);
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("ja")), UiLanguage::JaJp);
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("ko_KR")), UiLanguage::KoKr);
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("fr")), UiLanguage::FrFr);
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("de-DE")), UiLanguage::DeDe);
+    QCOMPARE(uiLanguageFromKey(QStringLiteral("es")), UiLanguage::EsEs);
+
+    const QStringList modules = availableTranslationModules();
+    QCOMPARE(modules,
+             QStringList({"common",
+                          "menu",
+                          "connection",
+                          "query",
+                          "preferences",
+                          "table_design",
+                          "migration",
+                          "ai_assistant",
+                          "tools",
+                          "core_common",
+                          "core_migration",
+                          "core_query",
+                          "core_tools"}));
+
+    // Built-in core keys work across all 8 locales without returning empty strings
+    for (const auto lang : langs) {
+        QVERIFY(!uiLanguageLabel(lang).isEmpty());
+        QVERIFY(!trModuleText(QStringLiteral("menu"), QStringLiteral("界面主题"), lang).isEmpty());
+        QVERIFY(!trModuleText(QStringLiteral("menu"), QStringLiteral("界面语言"), lang).isEmpty());
+    }
+    QCOMPARE(trText(QStringLiteral("界面主题"), UiLanguage::EnUs), QStringLiteral("UI Theme"));
+    QCOMPARE(trText(QStringLiteral("界面主题"), UiLanguage::ZhTw), QStringLiteral("介面主題"));
+
+    // Untranslated / empty string values must safely fall back to zh_CN
+    QCOMPARE(trText(QStringLiteral("一个尚未翻译的自定义中文键值"), UiLanguage::JaJp),
+             QStringLiteral("一个尚未翻译的自定义中文键值"));
+
+    // Dynamic .arg() template translation pattern
+    QString argErr;
+    QVERIFY(loadCustomTranslationsForLanguage(
+        UiLanguage::EnUs,
+        QByteArrayLiteral(R"({"locale":"en_US","module":"common","entries":{"已导出 %1 行数据到 %2":"Exported %1 rows to %2"}})"),
+        QStringLiteral("common"),
+        &argErr));
+    QCOMPARE(trText(QStringLiteral("已导出 %1 行数据到 %2"), UiLanguage::EnUs).arg(42).arg(QStringLiteral("out.csv")),
+             QStringLiteral("Exported 42 rows to out.csv"));
+    resetCustomTranslations(UiLanguage::EnUs);
+
+    // Modular JSON export validates locale/module/entries structure
+    const QByteArray modularJson = exportTranslationJson(UiLanguage::EnUs, QStringLiteral("menu"));
+    const QJsonDocument doc = QJsonDocument::fromJson(modularJson);
+    QVERIFY(doc.isObject());
+    QCOMPARE(doc.object().value(QStringLiteral("locale")).toString(), QStringLiteral("en_US"));
+    QCOMPARE(doc.object().value(QStringLiteral("module")).toString(), QStringLiteral("menu"));
+    QVERIFY(doc.object().value(QStringLiteral("entries")).toObject().size() >= 10);
+}
+
+void I18nFkTest::externalDirectoryDropInAndCoverage() {
+    resetCustomTranslations();
+    const auto cleanup = qScopeGuard([] {
+        resetCustomTranslations();
+        setExternalTranslationsDirectory(QString());
+    });
+
+    const auto enMenuCov = translationCoverage(UiLanguage::EnUs, QStringLiteral("menu"));
+    QVERIFY(enMenuCov.totalKeys >= 900);
+    QVERIFY(enMenuCov.translatedKeys >= 50);
+    QCOMPARE(enMenuCov.translatedKeys + enMenuCov.missingKeys.size(), enMenuCov.totalKeys);
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString frDir = QDir(tempDir.path()).filePath(QStringLiteral("fr_FR"));
+    QVERIFY(QDir().mkpath(frDir));
+
+    QFile packFile(QDir(frDir).filePath(QStringLiteral("menu.json")));
+    QVERIFY(packFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QJsonObject pack{
+        {QStringLiteral("locale"), QStringLiteral("fr_FR")},
+        {QStringLiteral("module"), QStringLiteral("menu")},
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("entries"), QJsonObject{
+            {QStringLiteral("外部测试菜单"), QStringLiteral("Menu Test Externe")}
+        }}
+    };
+    packFile.write(QJsonDocument(pack).toJson());
+    packFile.close();
+
+    setExternalTranslationsDirectory(tempDir.path());
+    QCOMPARE(externalTranslationsDirectory(), tempDir.path());
+    QString err;
+    const int loaded = loadExternalTranslationsFromDirectory(tempDir.path(), &err);
+    QCOMPARE(err, QString());
+    QCOMPARE(loaded, 1);
+    QCOMPARE(trModuleText(QStringLiteral("menu"), QStringLiteral("外部测试菜单"), UiLanguage::FrFr),
+             QStringLiteral("Menu Test Externe"));
+
+    // Empty override in modular load does not overwrite with empty text
+    const QByteArray emptyOverride = QByteArrayLiteral(
+        R"json({"locale":"de_DE","module":"common","entries":{"导出":"","导入":"Importieren (Custom)"}})json");
+    QVERIFY(loadCustomTranslationsForLanguage(UiLanguage::DeDe, emptyOverride, QStringLiteral("common"), &err));
+    QCOMPARE(trText(QStringLiteral("导入"), UiLanguage::DeDe), QStringLiteral("Importieren (Custom)"));
+    QVERIFY(!trText(QStringLiteral("导出"), UiLanguage::DeDe).isEmpty());
+}
+
+void I18nFkTest::compositeTranslationCoversStructuredUiStrings() {
+    QCOMPARE(trText(QStringLiteral("编辑数据库 · QuesailDemo"), UiLanguage::EnUs),
+             QStringLiteral("Edit Database · QuesailDemo"));
+    QCOMPARE(trText(QStringLiteral("QuesailDemo · 属性"), UiLanguage::EnUs),
+             QStringLiteral("QuesailDemo · Properties"));
+    QCOMPARE(trText(QStringLiteral("无法读取候选项，可以直接输入：选项过多，请直接输入名称"), UiLanguage::EnUs),
+             QStringLiteral("Unable to read options; you can enter directly: Too many options; please enter the name directly"));
+    QCOMPARE(trText(QStringLiteral("读取选项失败，可手动填写。\n选项过多，请直接输入名称"), UiLanguage::EnUs),
+             QStringLiteral("Failed to read options. You can enter them manually.\nToo many options; please enter the name directly"));
+    QCOMPARE(trText(QStringLiteral("级联删除数据库"), UiLanguage::EnUs),
+             QStringLiteral("Cascade Delete Database"));
+    // User-authored Chinese names/values must remain unchanged.
+    QCOMPARE(trText(QStringLiteral("我的生产库"), UiLanguage::EnUs),
+             QStringLiteral("我的生产库"));
 }
 
 #endif

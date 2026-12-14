@@ -1,4 +1,5 @@
 #include "git_workspace_pane.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -260,6 +261,7 @@ GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     // Top toolbar
     auto *toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("queryToolbar"));
+    toolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *barLayout = new QHBoxLayout(toolbar);
     quesail::ui::compactToolbarRow(barLayout, 6, 6, 10);
     barLayout->setSpacing(6);
@@ -382,6 +384,7 @@ GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     // Bottom status bar
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("resultHeader"));
+    statusBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *statusLayout = new QHBoxLayout(statusBar);
     statusLayout->setContentsMargins(10, 4, 10, 4);
     statusLabel_ = new QLabel(QStringLiteral("请选择或输入 Git 仓库目录并刷新状态"), statusBar);
@@ -550,7 +553,7 @@ void GitWorkspacePane::onRefreshFinished(quint64 generation, const quesail::GitW
             if (matchesSqlOrScript(f))
                 ++sqlCount;
         }
-        statusLabel_->setText(QStringLiteral("仓库 %1 · 共 %2 个变更文件（其中 SQL 与脚本 %3 个），最近提交 %4 条")
+        statusLabel_->setText(quesail::trText(QStringLiteral("仓库 %1 · 共 %2 个变更文件（其中 SQL 与脚本 %3 个），最近提交 %4 条"))
                                   .arg(summary_.repoRoot)
                                   .arg(summary_.files.size())
                                   .arg(sqlCount)
@@ -593,7 +596,7 @@ void GitWorkspacePane::loadSelectedFileDiff() {
     diffCancel_ = cancel;
     const quint64 generation = ++diffGeneration_;
     loadingDiff_ = true;
-    diffHeaderLabel_->setText(QStringLiteral("差异预览 · %1%2")
+    diffHeaderLabel_->setText(quesail::trText(QStringLiteral("差异预览 · %1%2"))
                                   .arg(relPath, staged ? QStringLiteral("（已暂存）") : QString()));
     diffPreview_->setPlainText(QStringLiteral("正在读取差异..."));
 
@@ -606,7 +609,7 @@ void GitWorkspacePane::loadSelectedFileDiff() {
         try {
             diffText = quesail::readGitFileDiff(repoRoot, relPath, staged, kMaxDiffPreviewBytes, cancel);
         } catch (const std::exception &ex) {
-            diffText = QStringLiteral("读取差异失败：%1").arg(QString::fromUtf8(ex.what()));
+            diffText = quesail::trText(QStringLiteral("读取差异失败：%1")).arg(QString::fromUtf8(ex.what()));
         } catch (...) {
             diffText = QStringLiteral("读取差异时发生未知错误");
         }
@@ -632,7 +635,7 @@ void GitWorkspacePane::onDiffFinished(quint64 generation, const QString &path, b
     loadingDiff_ = false;
     reapFinishedWorkers();
 
-    diffHeaderLabel_->setText(QStringLiteral("差异预览 · %1%2")
+    diffHeaderLabel_->setText(quesail::trText(QStringLiteral("差异预览 · %1%2"))
                                   .arg(path, staged ? QStringLiteral("（已暂存）") : QString()));
     if (diffText.trimmed().isEmpty()) {
         diffPreview_->setPlainText(QStringLiteral("该文件当前没有文本差异输出"));
@@ -651,7 +654,7 @@ void GitWorkspacePane::openSelectedFileInEditor() {
     const QFileInfo info(fullPath);
     if (!info.exists() || !info.isFile()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("无法打开文件"),
-                                            QStringLiteral("工作区中不存在该文件（可能已被删除）：\n%1").arg(fullPath));
+                                            quesail::trText(QStringLiteral("工作区中不存在该文件（可能已被删除）：\n%1")).arg(fullPath));
         return;
     }
 
@@ -665,7 +668,7 @@ void GitWorkspacePane::updateBranchBadge() {
         return;
     }
     const QString branchName = summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch;
-    QString text = QStringLiteral("分支: %1").arg(branchName);
+    QString text = quesail::trText(QStringLiteral("分支: %1")).arg(branchName);
     if (summary_.ahead > 0 || summary_.behind > 0)
         text += QStringLiteral("  ↑%1 ↓%2").arg(summary_.ahead).arg(summary_.behind);
     const QString kind = summary_.files.isEmpty() ? QStringLiteral("success") : QStringLiteral("staging");

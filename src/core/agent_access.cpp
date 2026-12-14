@@ -1894,7 +1894,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
 }
 
 bool validateAgentConnectionCredentials(const ConnectionProfile &profile, QString *errorReason) {
-    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDB ||
+    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDb ||
         profile.credentialSource == CredentialSource::Passwordless) {
         return true;
     }

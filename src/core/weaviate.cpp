@@ -1,4 +1,5 @@
 #include "vector_service_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -114,7 +115,7 @@ QByteArray accountPathSegment(const QJsonValue& value) {
 int boundedInteger(const QJsonValue& value, const QString& field, int minimum, int maximum) {
     const auto number = value.toDouble(-1);
     if (number < minimum || number > maximum || number != std::floor(number))
-        fail(QString("%1 必须是 %2–%3 之间的整数。").arg(field).arg(minimum).arg(maximum));
+        fail(quesail::trText(QString("%1 必须是 %2–%3 之间的整数。")).arg(field).arg(minimum).arg(maximum));
     return int(number);
 }
 

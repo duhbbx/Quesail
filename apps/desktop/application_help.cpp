@@ -1,4 +1,5 @@
 #include "application_help.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "quesail/local_store.hpp"
@@ -82,8 +83,8 @@ void copyDesktopInfo(const std::array<DesktopInfoField, 4> &details) {
 // 访问github拉取最新的版本信息进行了限流
 QString rateLimitMessage(qint64 retryAt) {
     const auto localTime = QDateTime::fromSecsSinceEpoch(retryAt);
-    return QString("GitHub 暂时限制了请求。可在 %1 "
-                   "后重新检查，或直接打开发布页。")
+    return quesail::trText(QString("GitHub 暂时限制了请求。可在 %1 "
+                   "后重新检查，或直接打开发布页。"))
         .arg(localTime.toString("yyyy-MM-dd HH:mm:ss"));
 }
 
@@ -138,7 +139,7 @@ public:
         setObjectName(operations ? "operationLogDialog" : "startupLogDialog");
         const QString title = operations ? "运行耗时日志" : "启动日志";
         const QString subtitle = operations
-            ? QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。").arg(quesail::operationLogThresholdMs)
+            ? quesail::trText(QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")).arg(quesail::operationLogThresholdMs)
             : QString("记录应用启动各阶段耗时与初始化顺序。");
         setWindowTitle(title);
         setAttribute(Qt::WA_DeleteOnClose);
@@ -157,9 +158,11 @@ public:
             font.setFamily("monospace");
         // Use the resolved platform font so the app's global font rule cannot
         // override the fixed pitch needed to align the report columns.
+        const auto &c = quesail::activeThemeSpec().colors;
         text_->setStyleSheet(QStringLiteral(
-            "QPlainTextEdit { font-family: \"%1\"; font-size: 13px; background: #fcfdff; "
-            "border: 1px solid #d5e0ec; border-radius: 6px; padding: 8px 10px; }").arg(QFontInfo(font).family()));
+            "QPlainTextEdit { font-family: \"%1\"; font-size: 13px; background: %2; color: %3; "
+            "border: 1px solid %4; border-radius: 6px; padding: 8px 10px; }")
+                                 .arg(QFontInfo(font).family(), c.bgSurface, c.textPrimary, c.borderSubtle));
         panel->addWidget(text_, 1);
 
         auto *footer = appearance::footerBar(layout);
@@ -313,7 +316,7 @@ void ReleaseChecker::check() {
                         result.releasePage = location;
                 }
             } else if (status != 200 || reply->error() != QNetworkReply::NoError) {
-                result.error = status ? QString("GitHub 请求失败（HTTP %1）。").arg(status)
+                result.error = status ? quesail::trText(QString("GitHub 请求失败（HTTP %1）。")).arg(status)
                                       : "无法连接 GitHub，请检查网络后重试。";
             } else {
                 const auto object = QJsonDocument::fromJson(body).object();
@@ -371,18 +374,22 @@ void ApplicationHelp::showAbout() {
     dialog.setWindowTitle("关于 Quesail");
     dialog.setMinimumWidth(510);
     dialog.resize(556, 352);
-    dialog.setStyleSheet(R"(
-    QDialog#aboutQuesailDialog { background:#f6f8fc; }
-    QWidget#aboutProduct { background:#0b2048; border-radius:10px; }
-    QLabel#aboutProductName { color:#f9fbff; font-size:30px; font-weight:700; }
-    QLabel#aboutProductSubtitle { color:#bfcee5; font-size:13px; }
-    QFrame#aboutSystemDetails { background:white; border:1px solid #d7e0eb; border-radius:8px; }
-    QFrame#aboutSystemDivider { background:#e3eaf2; border:0; }
-    QLabel[aboutFieldLabel=true], QLabel#aboutCopyStatus { color:#52687e; }
-    QLabel[aboutFieldValue=true] { color:#182c48; font-weight:600; font-size:13px; }
-    QToolButton#copyAboutSystemInfo { background:white; border-color:#d7e0eb; }
-    QToolButton#copyAboutSystemInfo:hover, QToolButton#copyAboutSystemInfo:focus { background:#eaf1fa; border-color:#8bb4d6; }
-  )");
+    const auto &c = quesail::activeThemeSpec().colors;
+    dialog.setStyleSheet(
+        QStringLiteral(R"(
+        QDialog#aboutQuesailDialog { background:%1; }
+        QWidget#aboutProduct { background:%2; border:1px solid %3; border-radius:10px; }
+        QLabel#aboutProductName { color:%4; font-size:30px; font-weight:700; }
+        QLabel#aboutProductSubtitle { color:%5; font-size:13px; }
+        QFrame#aboutSystemDetails { background:%6; border:1px solid %3; border-radius:8px; }
+        QFrame#aboutSystemDivider { background:%7; border:0; }
+        QLabel[aboutFieldLabel=true], QLabel#aboutCopyStatus { color:%5; }
+        QLabel[aboutFieldValue=true] { color:%4; font-weight:600; font-size:13px; }
+        QToolButton#copyAboutSystemInfo { background:%6; border-color:%3; color:%4; }
+        QToolButton#copyAboutSystemInfo:hover, QToolButton#copyAboutSystemInfo:focus { background:%8; border-color:%9; }
+      )")
+            .arg(c.bgCanvas, c.bgPanelHeader, c.border, c.textPrimary, c.textSecondary,
+                 c.bgSurface, c.borderSubtle, c.bgHover, c.borderFocus));
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(22, 22, 22, 18);
     layout->setSpacing(16);
@@ -484,12 +491,12 @@ void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
     } else if (result.releasePage.isEmpty()) {
         title = result.latestVersion == current ? "已是最新版本" : "检查更新";
         message = result.latestVersion == current
-                      ? QString("当前版本 %1。").arg(current)
-                      : QString("当前版本 %1。GitHub 最新正式版本为 %2。").arg(current, result.latestVersion);
+                      ? quesail::trText(QString("当前版本 %1。")).arg(current)
+                      : quesail::trText(QString("当前版本 %1。GitHub 最新正式版本为 %2。")).arg(current, result.latestVersion);
     } else {
         lastOfferedRelease_ = result.releasePage;
         title = "发现新版本";
-        message = QString("Quesail %1 已发布。当前版本 %2。").arg(result.latestVersion, current);
+        message = quesail::trText(QString("Quesail %1 已发布。当前版本 %2。")).arg(result.latestVersion, current);
     }
 
     auto *dialog =
@@ -523,7 +530,7 @@ void ApplicationHelp::showTimingLog(bool operations) {
             return QString::fromUtf8(startupTiming_->report());
         QFile file(QDir(dataDirectory_).filePath("startup.log"));
         return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.read(maxLogBytes))
-                                              : QString("无法读取启动日志。\n%1").arg(file.errorString());
+                                              : quesail::trText(QString("无法读取启动日志。\n%1")).arg(file.errorString());
     });
     dialog->show();
 }

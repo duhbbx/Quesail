@@ -71,6 +71,7 @@ private:
     QTreeView *view_{};
     QStandardItemModel *model_{};
     QPlainTextEdit *permissions_{};
+    QWidget *statusRow_{}, *detailStatusRow_{};
     QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
     QCheckBox *option_{}, *managementTls_{};
     QSpinBox *managementPort_{};

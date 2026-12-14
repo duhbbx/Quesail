@@ -1,4 +1,5 @@
 #include "quesail/automation_pipeline.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/data_compare.hpp"
@@ -61,11 +62,11 @@ QString loadSqlScriptText(const QString &sqlOrPath, QString &errorOut) {
         QFileInfo::exists(trimmed) && QFileInfo(trimmed).isFile()) {
         QFile file(trimmed);
         if (!file.open(QIODevice::ReadOnly)) {
-            errorOut = QStringLiteral("无法打开 SQL 文件 %1：%2").arg(trimmed, file.errorString());
+            errorOut = quesail::trText(QStringLiteral("无法打开 SQL 文件 %1：%2")).arg(trimmed, file.errorString());
             return {};
         }
         if (file.size() > kMaxSqlFileBytes) {
-            errorOut = QStringLiteral("SQL 文件超过 4 MB 上限：%1").arg(trimmed);
+            errorOut = quesail::trText(QStringLiteral("SQL 文件超过 4 MB 上限：%1")).arg(trimmed);
             return {};
         }
         const QByteArray bytes = file.readAll();
@@ -105,11 +106,11 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
 
     auto resolveProfile = [&](const QString &id, const QString &role, ConnectionProfile &profileOut) -> bool {
         if (id.trimmed().isEmpty()) {
-            out.error = QStringLiteral("%1连接 ID 不能为空").arg(role);
+            out.error = quesail::trText(QStringLiteral("%1连接 ID 不能为空")).arg(role);
             return false;
         }
         if (!resolver(id, profileOut)) {
-            out.error = QStringLiteral("无法解析%1连接：%2").arg(role, id);
+            out.error = quesail::trText(QStringLiteral("无法解析%1连接：%2")).arg(role, id);
             return false;
         }
         return true;
@@ -178,7 +179,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         }
 
         out.success = true;
-        out.summary = QStringLiteral("已执行 %1 条语句（影响 %2 行）").arg(executed).arg(totalAffected);
+        out.summary = quesail::trText(QStringLiteral("已执行 %1 条语句（影响 %2 行）")).arg(executed).arg(totalAffected);
         return out;
     }
 
@@ -200,14 +201,14 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         }
 
         const int driftCount = cmp.onlyInSourceCount + cmp.onlyInTargetCount + cmp.modifiedCount;
-        const QString detail = QStringLiteral("一致 %1，仅源端 %2，仅目标 %3，有差异 %4")
+        const QString detail = quesail::trText(QStringLiteral("一致 %1，仅源端 %2，仅目标 %3，有差异 %4"))
                                    .arg(cmp.identicalCount)
                                    .arg(cmp.onlyInSourceCount)
                                    .arg(cmp.onlyInTargetCount)
                                    .arg(cmp.modifiedCount);
         out.summary = detail;
         if (step.failOnDrift && driftCount > 0) {
-            out.error = QStringLiteral("检测到 %1 项结构漂移（%2）").arg(driftCount).arg(detail);
+            out.error = quesail::trText(QStringLiteral("检测到 %1 项结构漂移（%2）")).arg(driftCount).arg(detail);
             return out;
         }
         out.success = true;
@@ -250,7 +251,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         }
 
         const int driftCount = cmp.onlyInSourceCount + cmp.onlyInTargetCount + cmp.differentCount;
-        const QString detail = QStringLiteral("表 %1：一致 %2，仅源端 %3，仅目标 %4，差异 %5")
+        const QString detail = quesail::trText(QStringLiteral("表 %1：一致 %2，仅源端 %3，仅目标 %4，差异 %5"))
                                    .arg(table)
                                    .arg(cmp.identicalCount)
                                    .arg(cmp.onlyInSourceCount)
@@ -258,7 +259,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
                                    .arg(cmp.differentCount);
         out.summary = detail;
         if (step.failOnDrift && driftCount > 0) {
-            out.error = QStringLiteral("检测到 %1 行数据漂移（%2）").arg(driftCount).arg(detail);
+            out.error = quesail::trText(QStringLiteral("检测到 %1 行数据漂移（%2）")).arg(driftCount).arg(detail);
             return out;
         }
         out.success = true;
@@ -315,7 +316,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         }
 
         out.success = true;
-        out.summary = QStringLiteral("已迁移 %1 张表，共 %2 行")
+        out.summary = quesail::trText(QStringLiteral("已迁移 %1 张表，共 %2 行"))
                           .arg(transfer.tables.size())
                           .arg(transfer.totalTransferredRows);
         return out;
@@ -375,7 +376,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         }
 
         out.success = true;
-        out.summary = QStringLiteral("已导出 %1 行到 %2").arg(qr.rows.size()).arg(outPath);
+        out.summary = quesail::trText(QStringLiteral("已导出 %1 行到 %2")).arg(qr.rows.size()).arg(outPath);
         return out;
     }
     }
@@ -547,7 +548,7 @@ bool loadAutomationPipelineFile(const QString &path, AutomationPipeline &out, QS
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("无法读取流水线文件：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("无法读取流水线文件：%1")).arg(file.errorString());
         return false;
     }
     if (file.size() > kMaxPipelineFileBytes) {
@@ -560,7 +561,7 @@ bool loadAutomationPipelineFile(const QString &path, AutomationPipeline &out, QS
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
         if (error)
-            *error = QStringLiteral("流水线 JSON 解析失败：%1").arg(parseError.errorString());
+            *error = quesail::trText(QStringLiteral("流水线 JSON 解析失败：%1")).arg(parseError.errorString());
         return false;
     }
 
@@ -572,7 +573,7 @@ bool saveAutomationPipelineFile(const QString &path, const AutomationPipeline &p
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("无法写入流水线文件：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("无法写入流水线文件：%1")).arg(file.errorString());
         return false;
     }
 
@@ -580,7 +581,7 @@ bool saveAutomationPipelineFile(const QString &path, const AutomationPipeline &p
     const QByteArray bytes = doc.toJson(QJsonDocument::Indented);
     if (file.write(bytes) != bytes.size() || !file.commit()) {
         if (error)
-            *error = QStringLiteral("保存流水线文件失败：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("保存流水线文件失败：%1")).arg(file.errorString());
         return false;
     }
     return true;
@@ -701,7 +702,7 @@ AutomationRunReport runAutomationPipeline(
         if (!stepReport.success) {
             allSucceeded = false;
             if (report.error.isEmpty())
-                report.error = QStringLiteral("步骤「%1」失败：%2").arg(displayName, stepReport.error);
+                report.error = quesail::trText(QStringLiteral("步骤「%1」失败：%2")).arg(displayName, stepReport.error);
             if (pipeline.stopOnError)
                 break;
         }
@@ -717,7 +718,7 @@ QString formatAutomationReportMarkdown(const AutomationRunReport &report) {
     const QString title = report.pipelineName.trimmed().isEmpty()
                               ? QStringLiteral("未命名流水线")
                               : report.pipelineName.trimmed();
-    lines << QStringLiteral("# 自动化流水线报告：%1").arg(title);
+    lines << quesail::trText(QStringLiteral("# 自动化流水线报告：%1")).arg(title);
     lines << QString();
 
     const QString statusText = report.cancelled
@@ -735,15 +736,15 @@ QString formatAutomationReportMarkdown(const AutomationRunReport &report) {
             ++failCount;
     }
 
-    lines << QStringLiteral("- **总体状态**：%1").arg(statusText);
-    lines << QStringLiteral("- **总耗时**：%1 ms").arg(report.totalElapsedMs);
-    lines << QStringLiteral("- **步骤统计**：共 %1 步（成功 %2，失败 %3，跳过 %4）")
+    lines << quesail::trText(QStringLiteral("- **总体状态**：%1")).arg(statusText);
+    lines << quesail::trText(QStringLiteral("- **总耗时**：%1 ms")).arg(report.totalElapsedMs);
+    lines << quesail::trText(QStringLiteral("- **步骤统计**：共 %1 步（成功 %2，失败 %3，跳过 %4）"))
                  .arg(report.stepReports.size())
                  .arg(okCount)
                  .arg(failCount)
                  .arg(skipCount);
     if (!report.error.isEmpty())
-        lines << QStringLiteral("- **错误摘要**：%1").arg(escapeMarkdownCell(report.error));
+        lines << quesail::trText(QStringLiteral("- **错误摘要**：%1")).arg(escapeMarkdownCell(report.error));
 
     lines << QString();
     lines << QStringLiteral("| # | 步骤 | 类型 | 状态 | 尝试 | 耗时 (ms) | 摘要 / 错误 |");
@@ -758,7 +759,7 @@ QString formatAutomationReportMarkdown(const AutomationRunReport &report) {
         if (!s.error.isEmpty()) {
             detail = detail.isEmpty()
                          ? s.error
-                         : QStringLiteral("%1；错误：%2").arg(detail, s.error);
+                         : quesail::trText(QStringLiteral("%1；错误：%2")).arg(detail, s.error);
         }
         lines << QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 | %7 |")
                      .arg(i + 1)
@@ -815,7 +816,7 @@ QVector<AutomationPipeline> importAutomationPipelinesBundle(const QJsonObject &b
     QStringList sensitiveKeys;
     collectSensitiveCredentialKeys(bundle, sensitiveKeys);
     if (warnings && !sensitiveKeys.isEmpty()) {
-        warnings->append(QStringLiteral("已忽略导入 JSON 中的敏感凭证字段：%1")
+        warnings->append(quesail::trText(QStringLiteral("已忽略导入 JSON 中的敏感凭证字段：%1"))
                              .arg(sensitiveKeys.join(QStringLiteral(", "))));
     }
 
@@ -833,12 +834,12 @@ QVector<AutomationPipeline> importAutomationPipelinesBundle(const QJsonObject &b
                 const QString origId = step.id;
                 step.id = QStringLiteral("%1_%2").arg(origId).arg(s + 1);
                 if (warnings)
-                    warnings->append(QStringLiteral("流水线「%1」存在重复步骤 ID「%2」，已重命名为「%3」")
+                    warnings->append(quesail::trText(QStringLiteral("流水线「%1」存在重复步骤 ID「%2」，已重命名为「%3」"))
                                          .arg(p.name.isEmpty() ? p.id : p.name, origId, step.id));
             }
             seenStepIds.insert(step.id);
             if (step.connectionId.trimmed().isEmpty() && warnings) {
-                warnings->append(QStringLiteral("流水线「%1」的步骤「%2」缺少连接 ID")
+                warnings->append(quesail::trText(QStringLiteral("流水线「%1」的步骤「%2」缺少连接 ID"))
                                      .arg(p.name.isEmpty() ? p.id : p.name,
                                           step.name.isEmpty() ? step.id : step.name));
             }

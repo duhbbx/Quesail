@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
@@ -2448,7 +2449,7 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
         if(name!=newName || name.isEmpty() || name.compare(node.object,Qt::CaseInsensitive)==0 ||
             name.size()>maximum || name.contains(QChar::Null) ||
             std::any_of(name.cbegin(),name.cend(),[](QChar value){return value.unicode()<32 || value.unicode()==127;}))
-            fail(QString("请输入不同的有效名称，长度上限为 %1 个字符").arg(maximum));
+            fail(quesail::trText(QString("请输入不同的有效名称，长度上限为 %1 个字符")).arg(maximum));
         auto connection=p;
         if(!node.database.isEmpty()){
             connection.database=node.database;
@@ -2530,7 +2531,7 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
         }
         out.applied=true;
         out.definition=created.definition;
-        out.warning=QString("已按新名称 %1 重建对象并删除原对象%2。").arg(name,
+        out.warning=quesail::trText(QString("已按新名称 %1 重建对象并删除原对象%2。")).arg(name,
             grants.isEmpty()?QString{}:QString("，例程授权已迁移"));
     }catch(const std::exception& error){
         out.error=QString::fromUtf8(error.what());

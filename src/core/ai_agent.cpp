@@ -1,4 +1,5 @@
 #include "quesail/ai_agent.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -378,7 +379,7 @@ void AiAgent::receive(const QJsonObject &message) {
         return;
     }
     if (roundsLeft_ <= 0) {
-        fail(QStringLiteral("已用完本轮 Agent 的 %1 个工具轮次。已完成的操作可在执行过程查看。").arg(maxRounds_));
+        fail(quesail::trText(QStringLiteral("已用完本轮 Agent 的 %1 个工具轮次。已完成的操作可在执行过程查看。")).arg(maxRounds_));
         return;
     }
     --roundsLeft_;

@@ -1,4 +1,5 @@
 #include "quesail/migration_memory.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ai_rag_advisor.hpp"
 #include "quesail/pii_masking.hpp"
 
@@ -266,7 +267,7 @@ bool saveMigrationMemory(const QString &taskDir, const MigrationTaskMemory &memo
     QDir dir(taskDir);
     if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
         if (errorOut)
-            *errorOut = QStringLiteral("无法创建迁移记忆目录：%1").arg(taskDir);
+            *errorOut = quesail::trText(QStringLiteral("无法创建迁移记忆目录：%1")).arg(taskDir);
         return false;
     }
 
@@ -706,11 +707,11 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
     // 1. Fixed L1 header (~25% budget)
     QStringList l1Lines;
     l1Lines << QStringLiteral("[L1 任务全局事实]");
-    l1Lines << QStringLiteral("- 任务 ID: %1 | 当前阶段: %2 | 自主模式: %3 (自动修复上限 %4 轮)")
+    l1Lines << quesail::trText(QStringLiteral("- 任务 ID: %1 | 当前阶段: %2 | 自主模式: %3 (自动修复上限 %4 轮)"))
                    .arg(memory.taskId, stage.isEmpty() ? QStringLiteral("通用") : stage,
                         migrationAiAutonomyModeLabel(memory.autonomyMode))
                    .arg(memory.maxAutoRetryRounds);
-    l1Lines << QStringLiteral("- 源库: %1 %2 (字符集: %3) -> 目标库: %4 %5 (字符集: %6)")
+    l1Lines << quesail::trText(QStringLiteral("- 源库: %1 %2 (字符集: %3) -> 目标库: %4 %5 (字符集: %6)"))
                    .arg(databaseKindName(memory.l1Facts.sourceDriver),
                         memory.l1Facts.sourceVersion,
                         memory.l1Facts.sourceCharset.isEmpty() ? QStringLiteral("未知") : memory.l1Facts.sourceCharset,
@@ -721,15 +722,15 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
         QStringList maps;
         for (auto it = memory.l1Facts.schemaMappings.cbegin(); it != memory.l1Facts.schemaMappings.cend(); ++it)
             maps.append(QStringLiteral("%1->%2").arg(it.key(), it.value()));
-        l1Lines << QStringLiteral("- Schema 映射: %1").arg(maps.join(QStringLiteral(", ")));
+        l1Lines << quesail::trText(QStringLiteral("- Schema 映射: %1")).arg(maps.join(QStringLiteral(", ")));
     }
     if (!memory.l1Facts.lengthPolicySummary.isEmpty())
-        l1Lines << QStringLiteral("- 字段长度策略: %1").arg(memory.l1Facts.lengthPolicySummary);
-    l1Lines << QStringLiteral("- 大小写策略: %1 | 精确匹配: %2")
+        l1Lines << quesail::trText(QStringLiteral("- 字段长度策略: %1")).arg(memory.l1Facts.lengthPolicySummary);
+    l1Lines << quesail::trText(QStringLiteral("- 大小写策略: %1 | 精确匹配: %2"))
                    .arg(identifierCasePolicyLabel(memory.l1Facts.identifierCasePolicy),
                         memory.l1Facts.caseSensitiveMatching ? QStringLiteral("是") : QStringLiteral("否"));
     for (const auto &dec : memory.l1Facts.confirmedDecisions) {
-        l1Lines << QStringLiteral("- 决策[%1](%2): %3 — %4").arg(dec.id, dec.scope, dec.decision, dec.rationale);
+        l1Lines << quesail::trText(QStringLiteral("- 决策[%1](%2): %3 — %4")).arg(dec.id, dec.scope, dec.decision, dec.rationale);
         res.referencedMemoryIds.append(dec.id);
     }
 
@@ -752,7 +753,7 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
             const auto &r = memory.l2VerifiedRules.at(i);
             if (!r.enabled)
                 continue;
-            const QString line = QStringLiteral("- [%1|%2|命中%3次] %4 => %5 (%6)")
+            const QString line = quesail::trText(QStringLiteral("- [%1|%2|命中%3次] %4 => %5 (%6)"))
                                      .arg(r.ruleId, r.errorCode.isEmpty() ? r.phase : r.errorCode)
                                      .arg(r.hitCount)
                                      .arg(truncatePreview(r.sourcePattern, 120),
@@ -772,11 +773,11 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
     if (!objectKey.isEmpty() && memory.l3Attempts.contains(objectKey)) {
         const auto &entries = memory.l3Attempts.value(objectKey);
         QStringList l3Lines;
-        l3Lines << QStringLiteral("\n\n[L3 当前对象历史失败与排除方向 (%1)]").arg(objectKey);
+        l3Lines << quesail::trText(QStringLiteral("\n\n[L3 当前对象历史失败与排除方向 (%1)]")).arg(objectKey);
         const int start = qMax(0, static_cast<int>(entries.size()) - 6);
         for (int i = start; i < entries.size(); ++i) {
             const auto &a = entries.at(i);
-            const QString line = QStringLiteral("- 第%1次(%2): 报错=[%3] %4 | 排除假设=%5 | SQL摘要=%6")
+            const QString line = quesail::trText(QStringLiteral("- 第%1次(%2): 报错=[%3] %4 | 排除假设=%5 | SQL摘要=%6"))
                                      .arg(a.attempt)
                                      .arg(a.outcome,
                                           a.errorCode.isEmpty() ? migrationErrorCategoryLabel(a.errorCategory) : a.errorCode,
@@ -803,7 +804,7 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
             for (const auto &r : kbRules) {
                 if (added >= 8)
                     break;
-                const QString line = QStringLiteral("- [%1|%2|验证%3次] %4 => %5 (%6)")
+                const QString line = quesail::trText(QStringLiteral("- [%1|%2|验证%3次] %4 => %5 (%6)"))
                                          .arg(r.kbRuleId, r.errorCode.isEmpty() ? r.phase : r.errorCode)
                                          .arg(r.verifiedCount)
                                          .arg(truncatePreview(r.sourcePattern, 120),
@@ -1240,7 +1241,7 @@ bool importMigrationKnowledgeBaseFromFile(const QString &filePath,
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
         if (errorOut)
-            *errorOut = QStringLiteral("知识库 JSON 格式无效：%1").arg(err.errorString());
+            *errorOut = quesail::trText(QStringLiteral("知识库 JSON 格式无效：%1")).arg(err.errorString());
         return false;
     }
     const QJsonArray arr = doc.object().value(QStringLiteral("rules")).toArray();

@@ -1,4 +1,5 @@
 #include "quesail/query_safety.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/remote_sqlite.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -454,7 +455,7 @@ QVector<QuerySafetyFinding> inspectCommands(DatabaseKind kind, const QString& te
                     if (flush) {
                         item.matchCommand = verb == "FLUSHDB" ? QStringLiteral("DBSIZE") : QStringLiteral("INFO keyspace");
                         item.impact.status = ImpactStatus::Pending;
-                    } else item.impact.detail = QString("命令最多指定了 %1 个键").arg(keys);
+                    } else item.impact.detail = quesail::trText(QString("命令最多指定了 %1 个键")).arg(keys);
                     out << std::move(item);
                 }
                 ++index;
@@ -981,10 +982,10 @@ QString queryRiskMessage(QueryRisk risk) {
 QString queryImpactMessage(const QueryImpact& impact) {
     if (impact.status != ImpactStatus::Measured)
         return impact.detail.isEmpty() ? QStringLiteral("未取得影响范围") : impact.detail;
-    auto message = impact.atLeast ? QString("预查至少匹配 %1 条").arg(impact.matched) :
-        QString("预查匹配 %1 条").arg(impact.matched);
+    auto message = impact.atLeast ? quesail::trText(QString("预查至少匹配 %1 条")).arg(impact.matched) :
+        quesail::trText(QString("预查匹配 %1 条")).arg(impact.matched);
     if (impact.total > 0)
-        message += QString(" / 共 %1 条（%2%）").arg(impact.total)
+        message += quesail::trText(QString(" / 共 %1 条（%2%）")).arg(impact.total)
             .arg(qint64(impact.matched) * 100 / impact.total);
     if (!impact.detail.isEmpty()) message += " · " + impact.detail;
     return message;
@@ -1027,7 +1028,7 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
         if (t.kind != sql::TokenKind::Comment)
             ts.push_back(t);
     }
-    while (!ts.isEmpty() && ts.last().kind == sql::TokenKind::Punctuation &&
+    while (!ts.isEmpty() && ts.last().kind == sql::TokenKind::Symbol &&
            bytes.mid(ts.last().begin, ts.last().end - ts.last().begin) == ";") {
         ts.pop_back();
     }
@@ -1320,7 +1321,7 @@ DynamicSqlExecutionPlan buildDynamicSqlExecutionPlan(DatabaseKind kind,
     } else if (plan.truncated && plan.hasDestructiveOrDdl) {
         plan.warning = QStringLiteral("生成的动态 SQL 已超出批处理上限并被截断，且包含 DDL 或写入修改语句，请确认后再执行。");
     } else if (plan.truncated) {
-        plan.warning = QStringLiteral("生成的动态 SQL 已超出批处理上限（%1 条），仅保留前部语句。").arg(plan.statements.size());
+        plan.warning = quesail::trText(QStringLiteral("生成的动态 SQL 已超出批处理上限（%1 条），仅保留前部语句。")).arg(plan.statements.size());
     } else if (plan.hasDestructiveOrDdl) {
         plan.warning = QStringLiteral("结果集中包含 DDL 或变更语句，建议逐条核对后再批量执行。");
     }
@@ -1433,18 +1434,18 @@ MultiTargetSqlPlan planMultiDatabaseSqlExecution(DatabaseKind /*kind*/,
         const MultiTargetSqlTarget& target = targets.at(i);
         if (target.databaseName.trimmed().isEmpty()) {
             ++plan.blockedTargets;
-            plan.blockedReasons << QStringLiteral("目标节点 #%1 缺少数据库名称。").arg(i + 1);
+            plan.blockedReasons << quesail::trText(QStringLiteral("目标节点 #%1 缺少数据库名称。")).arg(i + 1);
             continue;
         }
         if (isWriteSql && target.readOnly) {
             ++plan.blockedTargets;
-            plan.blockedReasons << QStringLiteral("只读连接/数据库 `%1` 禁止执行写入或 DDL 语句。")
+            plan.blockedReasons << quesail::trText(QStringLiteral("只读连接/数据库 `%1` 禁止执行写入或 DDL 语句。"))
                                        .arg(target.databaseName);
             continue;
         }
         if (isWriteSql && target.isProduction && !allowProductionWrites) {
             ++plan.blockedTargets;
-            plan.blockedReasons << QStringLiteral("生产库 `%1` 需要开启生产写入确认后才允许批量执行。")
+            plan.blockedReasons << quesail::trText(QStringLiteral("生产库 `%1` 需要开启生产写入确认后才允许批量执行。"))
                                        .arg(target.databaseName);
             continue;
         }
@@ -1453,7 +1454,7 @@ MultiTargetSqlPlan planMultiDatabaseSqlExecution(DatabaseKind /*kind*/,
 
     if (targets.size() > cap) {
         plan.blockedTargets += (targets.size() - cap);
-        plan.blockedReasons << QStringLiteral("多库目标数量超过上限（%1），超出部分已被拦截。").arg(cap);
+        plan.blockedReasons << quesail::trText(QStringLiteral("多库目标数量超过上限（%1），超出部分已被拦截。")).arg(cap);
     }
 
     plan.allowed = !plan.runnableTargets.isEmpty();
@@ -1565,8 +1566,8 @@ PgDoBlockTransactionCheck inspectPostgresDoBlockTransactions(const QString& sql)
 
     if (check.doBlockCount >= 1 && check.containsInternalTransactionControl) {
         check.requiresAutocommitPerBlock = true;
-        check.warning = QStringLiteral(
-            "检测到 %1 个含内部 COMMIT/ROLLBACK 的 PostgreSQL DO 块，建议按语句拆分为独立自动提交模式执行（避免触发 2D000 错误）。")
+        check.warning = quesail::trText(QStringLiteral(
+            "检测到 %1 个含内部 COMMIT/ROLLBACK 的 PostgreSQL DO 块，建议按语句拆分为独立自动提交模式执行（避免触发 2D000 错误）。"))
                             .arg(check.doBlockCount);
     }
     return check;
@@ -1604,7 +1605,7 @@ SessionTransactionState resolveDisplayedTransactionState(TransactionCommitMode c
 
     if (configuredMode == TransactionCommitMode::ManualCommit) {
         if (state.inActiveTransaction) {
-            state.statusLabel = QStringLiteral("手动提交（事务进行中，待提交 %1 笔）")
+            state.statusLabel = quesail::trText(QStringLiteral("手动提交（事务进行中，待提交 %1 笔）"))
                                     .arg(state.uncommittedWriteCount);
         } else {
             state.statusLabel = QStringLiteral("手动提交（空闲）");

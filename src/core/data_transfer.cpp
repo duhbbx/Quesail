@@ -1,4 +1,5 @@
 #include "quesail/data_transfer.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/data_edit.hpp"
@@ -1271,7 +1272,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
             return plan;
         }
         if (def.columns.isEmpty()) {
-            plan.warnings << QStringLiteral("表 %1 未读取到有效字段，已跳过").arg(node.object);
+            plan.warnings << quesail::trText(QStringLiteral("表 %1 未读取到有效字段，已跳过")).arg(node.object);
             continue;
         }
         sourceDefs.push_back(std::move(def));
@@ -1345,7 +1346,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 col.defaultConstraint.clear();
                 col.protectedReason.clear();
                 if (!col.generatedExpression.isEmpty()) {
-                    plan.warnings << QStringLiteral("表 %1.%2 为生成列，跨库迁移时将转为普通字段")
+                    plan.warnings << quesail::trText(QStringLiteral("表 %1.%2 为生成列，跨库迁移时将转为普通字段"))
                                          .arg(srcDef.node.object, col.name);
                     col.generatedExpression.clear();
                     col.generation.clear();
@@ -1354,7 +1355,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 if (col.autoIncrement) {
                     if (target.driver == K::DuckDb) {
                         col.autoIncrement = false;
-                        plan.warnings << QStringLiteral("DuckDB 表 %1.%2 不支持自增属性，已取消 AUTO_INCREMENT")
+                        plan.warnings << quesail::trText(QStringLiteral("DuckDB 表 %1.%2 不支持自增属性，已取消 AUTO_INCREMENT"))
                                              .arg(srcDef.node.object, col.name);
                     } else if (isSqliteFamily(target.driver)) {
                         if (pkCount == 1 && col.primaryKey > 0) {
@@ -1362,7 +1363,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                             mappedType = col.type;
                         } else {
                             col.autoIncrement = false;
-                            plan.warnings << QStringLiteral("SQLite 仅允许单一 INTEGER 主键自增，已取消 %1.%2 的自增属性")
+                            plan.warnings << quesail::trText(QStringLiteral("SQLite 仅允许单一 INTEGER 主键自增，已取消 %1.%2 的自增属性"))
                                                  .arg(srcDef.node.object, col.name);
                         }
                     } else if (isPostgresFamily(target.driver) || isOracleFamily(target.driver)) {
@@ -1396,12 +1397,12 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
             obj.originalName.clear();
             if (obj.kind == TableObjectKind::Trigger) {
                 if (!sameDialect)
-                    plan.warnings << QStringLiteral("已跳过表 %1 的触发器 %2（跨方言迁移不自动转换触发器）")
+                    plan.warnings << quesail::trText(QStringLiteral("已跳过表 %1 的触发器 %2（跨方言迁移不自动转换触发器）"))
                                          .arg(srcDef.node.object, obj.name);
                 continue;
             }
             if (obj.kind == TableObjectKind::Check && !sameDialect) {
-                plan.warnings << QStringLiteral("已跳过表 %1 的检查约束 %2（跨方言表达式可能不兼容）")
+                plan.warnings << quesail::trText(QStringLiteral("已跳过表 %1 的检查约束 %2（跨方言表达式可能不兼容）"))
                                      .arg(srcDef.node.object, obj.name);
                 continue;
             }
@@ -1421,7 +1422,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                             if (decision.ir.storageKind == IndexStorageType::BTree && !decision.ir.clustered)
                                 obj.method.clear();
                         } else {
-                            plan.warnings << QStringLiteral("表 %1 的索引 %2（%3）：%4")
+                            plan.warnings << quesail::trText(QStringLiteral("表 %1 的索引 %2（%3）：%4"))
                                                  .arg(srcDef.node.object, obj.name,
                                                       conversionDispositionLabel(decision.disposition), decision.reason);
                         }
@@ -1449,7 +1450,7 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
         try {
             tp.createTableDdl = createTableSql(scopedDst, dstDef);
         } catch (const std::exception &e) {
-            plan.warnings << QStringLiteral("生成表 %1 的目标 DDL 失败：%2")
+            plan.warnings << quesail::trText(QStringLiteral("生成表 %1 的目标 DDL 失败：%2"))
                                  .arg(srcDef.node.object, QString::fromUtf8(e.what()));
         }
 
@@ -1566,13 +1567,13 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                     }
                     if (!res.error.isEmpty()) {
                         tblReport.error = res.error;
-                        report.error = QStringLiteral("表 %1 重建失败：%2").arg(tblReport.tableName, res.error);
+                        report.error = quesail::trText(QStringLiteral("表 %1 重建失败：%2")).arg(tblReport.tableName, res.error);
                         return report;
                     }
                     tblReport.schemaApplied = true;
                 } else {
                     if (!targetTableExists(*dstDb, scopedDst, tp->targetTable, cancel)) {
-                        const QString msg = QStringLiteral("目标表 %1 不存在（仅数据模式）").arg(tblReport.tableName);
+                        const QString msg = quesail::trText(QStringLiteral("目标表 %1 不存在（仅数据模式）")).arg(tblReport.tableName);
                         tblReport.error = msg;
                         report.error = msg;
                         return report;
@@ -1580,7 +1581,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                     if (plan.conflict == DataTransferConflict::Fail) {
                         const qint64 existingRows = queryTableRowCount(*dstDb, scopedDst, tp->targetTable, cancel);
                         if (existingRows > 0) {
-                            const QString msg = QStringLiteral("目标表 %1 已有 %2 行数据（冲突策略：失败）")
+                            const QString msg = quesail::trText(QStringLiteral("目标表 %1 已有 %2 行数据（冲突策略：失败）"))
                                                     .arg(tblReport.tableName)
                                                     .arg(existingRows);
                             tblReport.error = msg;
@@ -1595,7 +1596,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             const bool exists = (plan.conflict != DataTransferConflict::DropAndRecreate) &&
                                 targetTableExists(*dstDb, scopedDst, tp->targetTable, cancel);
             if (exists && plan.conflict == DataTransferConflict::Fail) {
-                const QString msg = QStringLiteral("目标表 %1 已存在（冲突策略：失败）").arg(tblReport.tableName);
+                const QString msg = quesail::trText(QStringLiteral("目标表 %1 已存在（冲突策略：失败）")).arg(tblReport.tableName);
                 tblReport.error = msg;
                 report.error = msg;
                 return report;
@@ -1611,7 +1612,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                 }
                 if (!res.error.isEmpty()) {
                     tblReport.error = res.error;
-                    report.error = QStringLiteral("建表 %1 失败：%2").arg(tblReport.tableName, res.error);
+                    report.error = quesail::trText(QStringLiteral("建表 %1 失败：%2")).arg(tblReport.tableName, res.error);
                     return report;
                 }
                 tblReport.schemaApplied = true;
@@ -1673,7 +1674,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             }
 
             if (transferCols.isEmpty()) {
-                const QString msg = QStringLiteral("表 %1 没有可迁移的普通字段").arg(tblReport.tableName);
+                const QString msg = quesail::trText(QStringLiteral("表 %1 没有可迁移的普通字段")).arg(tblReport.tableName);
                 tblReport.error = msg;
                 report.error = msg;
                 return report;
@@ -1704,7 +1705,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                 }
                 if (!page.error.isEmpty()) {
                     tblReport.error = page.error;
-                    report.error = QStringLiteral("读取表 %1 失败：%2").arg(tblReport.tableName, page.error);
+                    report.error = quesail::trText(QStringLiteral("读取表 %1 失败：%2")).arg(tblReport.tableName, page.error);
                     return report;
                 }
                 if (page.rows.isEmpty())
@@ -1742,7 +1743,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             }
 
             if (!tblReport.verified && tblReport.error.isEmpty()) {
-                tblReport.error = QStringLiteral("行数校验不一致（源 %1，写入 %2，目标 %3）")
+                tblReport.error = quesail::trText(QStringLiteral("行数校验不一致（源 %1，写入 %2，目标 %3）"))
                                       .arg(tblReport.sourceRows)
                                       .arg(tblReport.transferredRows)
                                       .arg(tblReport.targetRows);

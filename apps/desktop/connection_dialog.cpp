@@ -1,4 +1,6 @@
 #include "quesail/vector_service.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
 #include "cloud_secret_dialog.hpp"
@@ -49,7 +51,8 @@ public:
 
     void setMessageColor(const QString& color) {
         auto colors = palette();
-        colors.setColor(QPalette::WindowText, color.isEmpty() ? QColor("#3e5c76") : QColor(color));
+        colors.setColor(QPalette::WindowText,
+                        color.isEmpty() ? QColor(quesail::activeThemeSpec().colors.textSecondary) : QColor(color));
         if (colors != palette()) setPalette(colors);
     }
 
@@ -88,6 +91,13 @@ using namespace quesail::ui::connectionForm;
 using quesail::ui::ConnectionCategory;
 using quesail::ui::connectionCategories;
 using quesail::ui::connectionCategory;
+
+QString formatDriverNote(const quesail::DriverInfo& info) {
+    const QString provider = quesail::trText(info.provider);
+    const QString status = quesail::trText(info.status);
+    return status.isEmpty() ? provider : (provider + QLatin1Char('\n') + status);
+}
+
 class ConnectionTypeCard final : public quesail::ui::Button {
 public:
     ConnectionTypeCard(K kind, std::function<void()> advance)
@@ -166,13 +176,158 @@ public:
     explicit ConnectionDiagram(QWidget* parent):QWidget(parent){setFixedHeight(122);}
 protected:
     void paintEvent(QPaintEvent*) override {
+        const auto &col = quesail::activeThemeSpec().colors;
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const int c=width()/2;
-        p.setPen(QPen(QColor("#b6bcc2"),2));p.drawLine(c-70,46,c+70,46);p.setBrush(QColor("#b6bcc2"));p.drawEllipse(QPointF(c,46),3,3);
-        p.setPen(QPen(QColor("#919aa3"),2));p.setBrush(QColor("#f0f2f4"));p.drawRoundedRect(QRectF(c-110,25,40,35),5,5);p.drawLine(c-100,69,c-80,69);p.drawLine(c-90,60,c-90,69);
-        p.drawRect(QRectF(c+70,31,40,29));p.drawEllipse(QRectF(c+70,51,40,17));p.setBrush(QColor("#d6dce1"));p.drawEllipse(QRectF(c+70,23,40,17));
-        p.setPen(QColor("#69727a"));p.drawText(QRect(c-130,80,80,22),Qt::AlignCenter,"Quesail");p.drawText(QRect(c+50,80,80,22),Qt::AlignCenter,"数据库");
+        p.setPen(QPen(QColor(col.border),2));p.drawLine(c-70,46,c+70,46);p.setBrush(QColor(col.border));p.drawEllipse(QPointF(c,46),3,3);
+        p.setPen(QPen(QColor(col.textMuted),2));p.setBrush(QColor(col.bgSubtle));p.drawRoundedRect(QRectF(c-110,25,40,35),5,5);p.drawLine(c-100,69,c-80,69);p.drawLine(c-90,60,c-90,69);
+        p.drawRect(QRectF(c+70,31,40,29));p.drawEllipse(QRectF(c+70,51,40,17));p.setBrush(QColor(col.bgHover));p.drawEllipse(QRectF(c+70,23,40,17));
+        p.setPen(QColor(col.textSecondary));p.drawText(QRect(c-130,80,80,22),Qt::AlignCenter,"Quesail");p.drawText(QRect(c+50,80,80,22),Qt::AlignCenter,"数据库");
     }
 };
+
+inline void applyConnectionDialogTheme(QWidget* dialog) {
+    if (!dialog)
+        return;
+    const auto spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+    const QString css =
+        QStringLiteral(R"(
+            QDialog#connectionDialog { background:%1; color:%2; }
+            QDialog#connectionDialog QWidget { font-size:13px; color:%2; }
+            QWidget#connectionHeader, QWidget#connectionFooter { background:%3; border:0; }
+            QWidget#connectionFooter { border-top:1px solid %4; }
+            QDialog#connectionDialog QLabel#connectionTitle { font-size:22px; font-weight:650; color:%2; }
+            QLabel#connectionBadge { background:%5; border:1px solid %6; border-radius:11px; }
+            QDialog#connectionDialog QLabel#connectionSectionTitle { font-size:14px; font-weight:650; color:%2; }
+            QDialog#connectionDialog QLabel#connectionHint, QDialog#connectionDialog QLabel#driverStatus,
+            QDialog#connectionDialog QLabel#connectionTypeCount { color:%7; font-size:12px; }
+            QFrame#connectionSection { background:%3; border:1px solid %4; border-radius:9px; }
+            QWidget#connectionFormCanvas, QScrollArea#connectionFormScroll { background:%1; }
+            QWidget#connectionFilters { background:%8; }
+        )")
+            .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.borderSubtle,
+                 c.accentSoft, c.accentBorder, c.textSecondary, c.bgSubtle) +
+        QStringLiteral(R"(
+            QDialog#connectionDialog QLineEdit, QDialog#connectionDialog QComboBox,
+            QDialog#connectionDialog QSpinBox, QDialog#connectionDialog QPlainTextEdit {
+                padding:4px 9px; min-height:22px; border:1px solid %1;
+                border-radius:6px; background:%2; color:%3;
+                selection-background-color:%4; selection-color:%5;
+            }
+            QDialog#connectionDialog QComboBox { padding-right:28px; }
+            QDialog#connectionDialog QSpinBox { padding-right:23px; }
+            QDialog#connectionDialog QComboBox QLineEdit, QDialog#connectionDialog QSpinBox QLineEdit {
+                padding:0; min-height:0; border:0; background:transparent;
+            }
+            QDialog#connectionDialog QComboBox::drop-down {
+                subcontrol-origin:padding; subcontrol-position:top right; width:26px; border:0;
+            }
+            QDialog#connectionDialog QComboBox::down-arrow { image:none; width:0; height:0; }
+            QDialog#connectionDialog QSpinBox::up-button, QDialog#connectionDialog QSpinBox::down-button {
+                subcontrol-origin:border; width:20px; border:0; background:transparent;
+            }
+            QDialog#connectionDialog QSpinBox::up-button { subcontrol-position:top right; }
+            QDialog#connectionDialog QSpinBox::down-button { subcontrol-position:bottom right; }
+            QDialog#connectionDialog QSpinBox::up-arrow {
+                image:url(:/action-icons/chevron-up.png); width:11px; height:11px;
+            }
+            QDialog#connectionDialog QSpinBox::down-arrow {
+                image:url(:/action-icons/chevron-down.png); width:11px; height:11px;
+            }
+            QDialog#connectionDialog QLineEdit:focus, QDialog#connectionDialog QComboBox:focus,
+            QDialog#connectionDialog QSpinBox:focus, QDialog#connectionDialog QPlainTextEdit:focus { border-color:%6; }
+            QDialog#connectionDialog QLineEdit:disabled, QDialog#connectionDialog QComboBox:disabled,
+            QDialog#connectionDialog QSpinBox:disabled { background:%7; color:%8; }
+        )")
+            .arg(c.border, c.bgSurface, c.textPrimary, ed.selectionBg, ed.selectionFg,
+                 c.borderFocus, c.bgDisabled, c.textDisabled) +
+        QStringLiteral(R"(
+            QDialog#connectionDialog QCheckBox { spacing:7px; color:%1; }
+            QDialog#connectionDialog QCheckBox:disabled { color:%2; }
+            QDialog#connectionDialog QCheckBox::indicator {
+                width:15px; height:15px; border:1px solid %3; border-radius:4px; background:%4;
+            }
+            QDialog#connectionDialog QCheckBox::indicator:hover, QDialog#connectionDialog QCheckBox::indicator:focus {
+                border-color:%5;
+            }
+            QDialog#connectionDialog QCheckBox::indicator:checked {
+                background:%5; border-color:%5; image:url(:/connection/icons/check.png);
+            }
+            QDialog#connectionDialog QCheckBox::indicator:disabled { background:%6; border-color:%7; }
+            QDialog#connectionDialog QCheckBox::indicator:checked:disabled { background:%8; border-color:%8; }
+            QScrollArea#connectionFormScroll QScrollBar:vertical {
+                background:transparent; width:11px; margin:4px 2px 4px 0;
+            }
+            QScrollArea#connectionFormScroll QScrollBar::handle:vertical {
+                background:%9; border-radius:4px; min-height:26px;
+            }
+            QScrollArea#connectionFormScroll QScrollBar::handle:vertical:disabled { background:transparent; }
+            QScrollArea#connectionFormScroll QScrollBar::add-line:vertical,
+            QScrollArea#connectionFormScroll QScrollBar::sub-line:vertical { height:0; }
+            QScrollArea#connectionFormScroll QScrollBar::add-page:vertical,
+            QScrollArea#connectionFormScroll QScrollBar::sub-page:vertical { background:transparent; }
+        )")
+            .arg(c.textPrimary, c.textDisabled, c.border, c.bgSurface, c.accent,
+                 c.bgDisabled, c.borderSubtle, c.accentDisabledBg, c.scrollHandle) +
+        QStringLiteral(R"(
+            QDialog#connectionDialog QPushButton {
+                padding:4px 12px; min-height:24px; border:1px solid %1;
+                border-radius:6px; background:%2; color:%3;
+            }
+            QDialog#connectionDialog QPushButton:hover { background:%4; border-color:%5; }
+            QDialog#connectionDialog QPushButton:focus { border-color:%5; }
+            QDialog#connectionDialog QPushButton[primary="true"] {
+                background:%6; border-color:%6; color:white; font-weight:600;
+            }
+            QDialog#connectionDialog QPushButton[primary="true"]:hover { background:%7; border-color:%7; }
+            QDialog#connectionDialog QPushButton[primary="true"]:focus { border-color:%5; }
+            QDialog#connectionDialog QPushButton:disabled { color:%8; background:%9; border-color:%1; }
+            QDialog#connectionDialog QPushButton[connectionIconOnly="true"] { padding:4px 7px; }
+        )")
+            .arg(c.border, c.bgSurface, c.textPrimary, c.bgHover, c.borderFocus,
+                 c.accent, c.accentHover, c.textDisabled, c.bgDisabled) +
+        QStringLiteral(R"(
+            QDialog#connectionDialog QTabWidget::tab-bar { alignment:center; }
+            QDialog#connectionDialog QTabWidget::pane { border:0; border-top:1px solid %1; background:%2; }
+            QDialog#connectionDialog QTabBar::tab {
+                background:transparent; border:1px solid transparent; border-radius:6px;
+                padding:7px 13px; margin:8px 2px 7px 2px; color:%3;
+            }
+            QDialog#connectionDialog QTabBar::tab:hover { background:%4; }
+            QDialog#connectionDialog QTabBar::tab:selected {
+                background:%5; border-color:%6; color:%7; font-weight:600;
+            }
+            QDialog#connectionDialog QTabBar::tab:focus { border-color:%8; }
+            QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar:vertical:disabled { background:transparent; }
+            QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar::handle:vertical:disabled { background:transparent; }
+        )")
+            .arg(c.borderSubtle, c.bgCanvas, c.textSecondary, c.bgHover,
+                 c.accentSoft, c.accentBorder, c.accentText, c.borderFocus) +
+        QStringLiteral(R"(
+            QDialog#connectionDialog QToolButton[connectionCard="true"] {
+                border:1px solid %1; border-radius:8px; padding:10px 4px; background:%2; color:%3;
+            }
+            QDialog#connectionDialog QToolButton[connectionCard="true"]:hover { background:%4; border-color:%5; }
+            QDialog#connectionDialog QToolButton[connectionCard="true"]:checked { background:%6; border-color:%7; }
+            QDialog#connectionDialog QToolButton[connectionCard="true"]:focus { border-color:%5; }
+            QDialog#connectionDialog QListWidget#connectionCategories {
+                background:%8; border:1px solid %9; border-radius:6px; padding:5px; color:%3;
+            }
+            QDialog#connectionDialog QListWidget#connectionCategories::item {
+                padding:8px 11px; border:1px solid transparent; border-radius:4px;
+            }
+            QDialog#connectionDialog QListWidget#connectionCategories::item:hover { background:%4; }
+            QDialog#connectionDialog QListWidget#connectionCategories::item:selected {
+                background:%6; border-color:%7; color:%7; font-weight:600;
+            }
+            QDialog#connectionDialog QListWidget#connectionCategories::item:focus { border-color:%5; }
+        )")
+            .arg(c.borderSubtle, c.bgSurface, c.textPrimary, c.bgHover, c.borderFocus,
+                 c.accentSoft, c.accentText, c.bgSubtle, c.border);
+    dialog->setPalette(quesail::ui::buildThemePalette(spec));
+    dialog->setStyleSheet(css);
+}
 }
 
 ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bool editing,const QVector<quesail::ConnectionGroup>& groups,quesail::QueryService& service,QWidget* parent,bool chooseTypeFirst,bool readOnlyView)
@@ -181,109 +336,7 @@ ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bo
     setWindowTitle(readOnlyView_ ? "查看连接" : editing ? "编辑连接" : "新建连接");
     resize(900, 714);
     setMinimumSize(850, 570);
-    setStyleSheet(R"(
-        QDialog#connectionDialog { background: #f1f6fa; }
-        QDialog#connectionDialog QWidget { font-size: 13px; color: #172d46; }
-        QWidget#connectionHeader, QWidget#connectionFooter {
-            background: #ffffff; border: 0;
-        }
-        QWidget#connectionFooter { border-top: 1px solid #d7e2eb; }
-        QDialog#connectionDialog QLabel#connectionTitle { font-size: 22px; font-weight: 650; }
-        QLabel#connectionBadge { background: #e6f1f9; border: 1px solid #d5e7f5; border-radius: 11px; }
-        QDialog#connectionDialog QLabel#connectionSectionTitle { font-size: 14px; font-weight: 650; }
-        QDialog#connectionDialog QLabel#connectionHint, QDialog#connectionDialog QLabel#driverStatus { color: #536a7e; font-size: 12px; }
-        QFrame#connectionSection { background: #ffffff; border: 1px solid #d7e2eb; border-radius: 9px; }
-        QWidget#connectionFormCanvas, QScrollArea#connectionFormScroll { background: #f1f6fa; }
-        QDialog#connectionDialog QLineEdit, QDialog#connectionDialog QComboBox,
-        QDialog#connectionDialog QSpinBox, QDialog#connectionDialog QPlainTextEdit {
-            padding: 4px 9px; min-height: 22px; border: 1px solid #c6d5e2;
-            border-radius: 6px; background: #fcfdff; selection-background-color: #146397;
-            selection-color: #ffffff;
-        }
-        QDialog#connectionDialog QComboBox { padding-right: 28px; }
-        QDialog#connectionDialog QSpinBox { padding-right: 23px; }
-        QDialog#connectionDialog QComboBox QLineEdit, QDialog#connectionDialog QSpinBox QLineEdit {
-            padding: 0; min-height: 0; border: 0; background: transparent;
-        }
-        QDialog#connectionDialog QComboBox::drop-down {
-            subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: 0;
-        }
-        QDialog#connectionDialog QComboBox::down-arrow {
-            image: none; width: 0; height: 0;
-        }
-        QDialog#connectionDialog QSpinBox::up-button, QDialog#connectionDialog QSpinBox::down-button {
-            subcontrol-origin: border; width: 20px; border: 0;
-        }
-        QDialog#connectionDialog QSpinBox::up-button { subcontrol-position: top right; }
-        QDialog#connectionDialog QSpinBox::down-button { subcontrol-position: bottom right; }
-        QDialog#connectionDialog QSpinBox::up-arrow {
-            image: url(:/connection/icons/chevron-up.png); width: 11px; height: 11px;
-        }
-        QDialog#connectionDialog QSpinBox::down-arrow {
-            image: url(:/connection/icons/chevron-down.png); width: 11px; height: 11px;
-        }
-        QDialog#connectionDialog QLineEdit:focus, QDialog#connectionDialog QComboBox:focus,
-        QDialog#connectionDialog QSpinBox:focus, QDialog#connectionDialog QPlainTextEdit:focus { border-color: #2277ad; }
-        QDialog#connectionDialog QLineEdit:disabled, QDialog#connectionDialog QComboBox:disabled,
-        QDialog#connectionDialog QSpinBox:disabled { background: #edf2f6; color: #64778a; }
-        QDialog#connectionDialog QCheckBox { spacing: 7px; }
-        QDialog#connectionDialog QCheckBox:disabled { color: #66798a; }
-        QDialog#connectionDialog QCheckBox::indicator {
-            width: 15px; height: 15px; border: 1px solid #9eb3c5; border-radius: 4px; background: #ffffff;
-        }
-        QDialog#connectionDialog QCheckBox::indicator:hover, QDialog#connectionDialog QCheckBox::indicator:focus {
-            border-color: #146397;
-        }
-        QDialog#connectionDialog QCheckBox::indicator:checked {
-            background: #146397; border-color: #146397; image: url(:/connection/icons/check.png);
-        }
-        QDialog#connectionDialog QCheckBox::indicator:disabled { background: #edf2f6; border-color: #c6d5e2; }
-        QDialog#connectionDialog QCheckBox::indicator:checked:disabled { background: #748da3; }
-        QScrollArea#connectionFormScroll QScrollBar:vertical {
-            background: transparent; width: 11px; margin: 4px 2px 4px 0;
-        }
-        QScrollArea#connectionFormScroll QScrollBar::handle:vertical {
-            background: #aec3d4; border-radius: 4px; min-height: 26px;
-        }
-        QScrollArea#connectionFormScroll QScrollBar::handle:vertical:disabled { background: transparent; }
-        QScrollArea#connectionFormScroll QScrollBar::add-line:vertical,
-        QScrollArea#connectionFormScroll QScrollBar::sub-line:vertical { height: 0; }
-        QScrollArea#connectionFormScroll QScrollBar::add-page:vertical,
-        QScrollArea#connectionFormScroll QScrollBar::sub-page:vertical { background: transparent; }
-        QDialog#connectionDialog QPushButton {
-            padding: 4px 12px; min-height: 24px; border: 1px solid #c6d5e2;
-            border-radius: 6px; background: #ffffff;
-        }
-        QDialog#connectionDialog QPushButton:hover { background: #edf5fc; border-color: #9bbcd5; }
-        QDialog#connectionDialog QPushButton:focus { border-color: #2277ad; }
-        QDialog#connectionDialog QPushButton[primary="true"] {
-            background: #146397; border-color: #146397; color: #ffffff; font-weight: 600;
-        }
-        QDialog#connectionDialog QPushButton[primary="true"]:hover { background: #0d507e; }
-        QDialog#connectionDialog QPushButton[primary="true"]:focus { border-color: #73bff2; }
-        QDialog#connectionDialog QPushButton:disabled { color: #697d8f; background: #edf2f6; border-color: #d7e2eb; }
-        QDialog#connectionDialog QPushButton[connectionIconOnly="true"] { padding: 4px 7px; }
-        QDialog#connectionDialog QTabWidget::tab-bar { alignment: center; }
-        QDialog#connectionDialog QTabWidget::pane { border: 0; border-top: 1px solid #d7e2eb; }
-        QDialog#connectionDialog QTabBar::tab {
-            background: transparent; border: 1px solid transparent; border-radius: 6px;
-            padding: 7px 13px; margin: 8px 2px 7px 2px; color: #536a7e;
-        }
-        QDialog#connectionDialog QTabBar::tab:hover { background: #e7f0f8; }
-        QDialog#connectionDialog QTabBar::tab:selected {
-            background: #e0edf8; border-color: #c6ddf0; color: #144f7a; font-weight: 600;
-        }
-        QDialog#connectionDialog QTabBar::tab:focus { border-color: #2277ad; }
-        QWidget#connectionFilters { background: #e8f0f7; }
-        QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar:vertical:disabled { background: transparent; }
-        QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar::handle:vertical:disabled { background: transparent; }
-        QDialog#connectionDialog QToolButton[connectionCard="true"] {
-            border: 1px solid #d7e2eb; border-radius: 8px; padding: 10px 4px; background: #ffffff;
-        }
-        QDialog#connectionDialog QToolButton[connectionCard="true"]:hover { background: #e9f3fb; border-color: #b5cde2; }
-        QDialog#connectionDialog QToolButton[connectionCard="true"]:checked { background: #e0edf8; border-color: #5d9bc6; }
-        QDialog#connectionDialog QToolButton[connectionCard="true"]:focus { border-color: #2277ad; }
-    )");
+    quesail::ui::bindThemeRefresh(this, [this] { applyConnectionDialogTheme(this); });
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     pages_=new QStackedWidget;pages_->setObjectName("connectionWizardPages");layout->addWidget(pages_);
     if (!readOnlyView_ && (!editing_ || original_.driver == K::Unknown))
@@ -346,7 +399,7 @@ void ConnectionDialog::buildPicker() {
     favoritesOnly->setToolTip("仅显示已收藏的常用连接类型");
     heading->addWidget(favoritesOnly);
     heading->addStretch();
-    const auto totalLabel = QString("%1 个连接类型").arg(kinds.size());
+    const auto totalLabel = quesail::trText(QString("%1 个连接类型")).arg(kinds.size());
     auto* typeCount = new QLabel(totalLabel);
     typeCount->setObjectName("connectionTypeCount");
     heading->addWidget(typeCount);
@@ -358,20 +411,47 @@ void ConnectionDialog::buildPicker() {
     auto* categories = new quesail::ui::CategoryList;
     categories->setObjectName("connectionCategories");
     categories->setAccessibleName("连接类型分类");
-    categories->setFixedWidth(164);
     categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     categories->setSpacing(2);
-    categories->setStyleSheet(R"(
-        QListWidget { background:#f3f6f9; border:1px solid #dce4ed; border-radius:6px; padding:5px; }
-        QListWidget::item { padding:8px 11px; border:1px solid transparent; border-radius:4px; }
-        QListWidget::item:hover { background:#e9f0f7; }
-        QListWidget::item:selected { background:#d9e9f7; color:#234d70; font-weight:600; }
-        QListWidget::item:focus { border-color:#aac7e0; }
-    )");
     for (const auto& [category, label] : connectionCategories) {
-        auto* item = new QListWidgetItem(QString::fromUtf8(label), categories);
+        const QString sourceKey = QString::fromUtf8(label);
+        const QString translated = quesail::trText(sourceKey);
+        auto* item = new QListWidgetItem(translated, categories);
         item->setData(Qt::UserRole, static_cast<int>(category));
+        item->setData(Qt::UserRole + 701, sourceKey);
+        item->setData(Qt::UserRole + 702, translated);
+        item->setToolTip(translated);
     }
+    const auto updateCategoryWidth = [this, categories] {
+        int maxText = 0;
+        const QFontMetrics metrics = categories->fontMetrics();
+        for (int i = 0; i < categories->count(); ++i) {
+            if (auto* item = categories->item(i)) {
+                item->setToolTip(item->text());
+                maxText = qMax(maxText, metrics.horizontalAdvance(item->text()));
+            }
+        }
+        const int target = qBound(164, maxText + 54, 272);
+        categories->setFixedWidth(target);
+        const int extra = qMax(0, target - 164);
+        setMinimumWidth(850 + extra);
+        if (width() < 900 + extra)
+            resize(900 + extra, height());
+    };
+    updateCategoryWidth();
+    class CategoryWidthSync final : public QObject {
+    public:
+        CategoryWidthSync(std::function<void()> update, QObject* parent)
+            : QObject(parent), update_(std::move(update)) {}
+        bool eventFilter(QObject* obj, QEvent* ev) override {
+            if (ev->type() == QEvent::LanguageChange || ev->type() == QEvent::FontChange)
+                update_();
+            return QObject::eventFilter(obj, ev);
+        }
+    private:
+        std::function<void()> update_;
+    };
+    categories->installEventFilter(new CategoryWidthSync(updateCategoryWidth, categories));
     categories->setCurrentRow(0);
     body->addWidget(categories);
 
@@ -413,8 +493,32 @@ void ConnectionDialog::buildPicker() {
     pickerFooter->addWidget(selectionIcon);
     auto* selection = new QLabel;
     selection->setObjectName("connectionTypeSelection");
-    pickerFooter->addWidget(selection);
-    pickerFooter->addStretch();
+    selection->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    selection->setProperty("i18nSkip", true);
+    const auto updateSelectionElide = [selection] {
+        const QString full = selection->property("fullSelectionText").toString();
+        selection->setToolTip(full);
+        if (full.isEmpty()) {
+            selection->clear();
+            return;
+        }
+        const int avail = qMax(80, selection->width() - 4);
+        selection->setText(selection->fontMetrics().elidedText(full, Qt::ElideRight, avail));
+    };
+    class SelectionElideFilter final : public QObject {
+    public:
+        SelectionElideFilter(std::function<void()> update, QObject* parent)
+            : QObject(parent), update_(std::move(update)) {}
+        bool eventFilter(QObject* obj, QEvent* ev) override {
+            if (ev->type() == QEvent::Resize || ev->type() == QEvent::FontChange)
+                update_();
+            return QObject::eventFilter(obj, ev);
+        }
+    private:
+        std::function<void()> update_;
+    };
+    selection->installEventFilter(new SelectionElideFilter(updateSelectionElide, selection));
+    pickerFooter->addWidget(selection, 1);
     auto* favoriteBtn = new quesail::ui::PushButton("收藏到常用");
     favoriteBtn->setObjectName("connectionFavoriteToggle");
     favoriteBtn->setEnabled(false);
@@ -431,7 +535,7 @@ void ConnectionDialog::buildPicker() {
     {
         QPainter painter(&disabledArrow);
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(disabledArrow.rect(), QColor("#61788e"));
+        painter.fillRect(disabledArrow.rect(), QColor(quesail::activeThemeSpec().colors.textDisabled));
     }
     nextIcon.addPixmap(disabledArrow, QIcon::Disabled);
     next_->setIcon(nextIcon);
@@ -455,7 +559,7 @@ void ConnectionDialog::buildPicker() {
             return;
         }
         const bool fav = favoriteDrivers().contains(pendingKind_);
-        favoriteBtn->setText(fav ? QStringLiteral("取消常用") : QStringLiteral("收藏到常用"));
+        favoriteBtn->setText(quesail::trText(fav ? QStringLiteral("取消常用") : QStringLiteral("收藏到常用")));
         favoriteBtn->setEnabled(true);
         favoriteBtn->show();
     };
@@ -465,24 +569,28 @@ void ConnectionDialog::buildPicker() {
         auto* card = new ConnectionTypeCard(kind, [this] { showSettings(); });
         card->setContextMenuPolicy(Qt::CustomContextMenu);
         if (!provider.isEmpty())
-            card->setAccessibleDescription(provider);
+            card->setAccessibleDescription(quesail::trText(provider));
         grid->addWidget(card, i / columns, i % columns);
         cards << card;
-        connect(card, &QToolButton::toggled, this, [this, card, kind, provider, selectionIcon, selection, updateFavoriteButton](bool checked) {
+        connect(card, &QToolButton::toggled, this, [this, card, kind, provider, selectionIcon, selection, updateSelectionElide, updateFavoriteButton](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
                 selectionIcon->setPixmap(card->icon().pixmap(selectionIcon->size()));
                 selectionIcon->show();
-                selection->setText(provider.isEmpty()
-                    ? QString("已选择 %1").arg(card->text())
-                    : QString("已选择 %1  ·  %2").arg(card->text(), provider));
+                const QString translatedProvider = quesail::trText(provider);
+                const QString fullText = translatedProvider.isEmpty()
+                    ? quesail::trText(QString("已选择 %1")).arg(card->text())
+                    : quesail::trText(QString("已选择 %1  ·  %2")).arg(card->text(), translatedProvider);
+                selection->setProperty("fullSelectionText", fullText);
+                updateSelectionElide();
                 next_->setEnabled(true);
                 updateFavoriteButton();
             } else if (pendingKind_ == kind) {
                 pendingKind_ = K::Unknown;
                 selectionIcon->hide();
                 selectionIcon->clear();
-                selection->clear();
+                selection->setProperty("fullSelectionText", QString{});
+                updateSelectionElide();
                 next_->setEnabled(false);
                 updateFavoriteButton();
             }
@@ -502,13 +610,15 @@ void ConnectionDialog::buildPicker() {
         for (int i = 0; i < cards.size(); ++i) {
             auto* card = cards[i];
             const auto provider = providers.value(kinds[i]);
+            const auto translatedProvider = quesail::trText(provider);
             grid->removeWidget(card);
             const bool categoryMatch = category == ConnectionCategory::All ||
                                        category == connectionCategory(kinds[i]);
             const bool favoriteMatch = !onlyFavorites || favorites.contains(kinds[i]);
             const bool show = categoryMatch && favoriteMatch &&
                               (card->text().contains(text, Qt::CaseInsensitive) ||
-                               provider.contains(text, Qt::CaseInsensitive));
+                               provider.contains(text, Qt::CaseInsensitive) ||
+                               translatedProvider.contains(text, Qt::CaseInsensitive));
             if (!show && card->isChecked()) {
                 card->setAutoExclusive(false);
                 card->setChecked(false);
@@ -522,16 +632,16 @@ void ConnectionDialog::buildPicker() {
         }
         scrollbar->setValue(scrollbar->minimum());
         if (count == 0) {
-            empty->setText(onlyFavorites && text.isEmpty()
+            empty->setText(quesail::trText(onlyFavorites && text.isEmpty()
                                ? QStringLiteral("暂无常用连接，右键或点击下方按钮收藏")
-                               : QStringLiteral("没有匹配的连接类型"));
+                               : QStringLiteral("没有匹配的连接类型")));
             content->setCurrentWidget(empty);
         } else {
             content->setCurrentWidget(cardScroll);
         }
         typeCount->setText(count == cards.size()
                                ? totalLabel
-                               : QString("显示 %1 / %2 个连接类型").arg(count).arg(cards.size()));
+                               : quesail::trText(QString("显示 %1 / %2 个连接类型")).arg(count).arg(cards.size()));
     };
     connect(favoritesOnly, &QPushButton::toggled, this, filter);
     connect(favoriteBtn, &QPushButton::clicked, this, [this, favoritesOnly, categories, filter, updateFavoriteButton] {
@@ -1064,7 +1174,7 @@ void ConnectionDialog::buildSettings() {
         }
         if (outcome.cancelled || !outcome.error.isEmpty()) {
             setResult(outcome.cancelled ? "已停止读取数据库列表" : "读取数据库列表失败：" + outcome.error,
-                      outcome.cancelled ? QString{} : QString("#a63d32"));
+                      outcome.cancelled ? QString{} : quesail::activeThemeSpec().colors.danger);
             return;
         }
         QStringList databases;
@@ -1077,7 +1187,7 @@ void ConnectionDialog::buildSettings() {
         auto* completer = field->completer();
         static_cast<QStringListModel*>(completer->model())->setStringList(databases);
         setResult(databases.isEmpty() ? "服务器没有返回可用的数据库"
-                                      : QString("已读取 %1 个数据库%2").arg(databases.size()).arg(outcome.truncated ? "（列表已截断）" : ""));
+                                      : quesail::trText(QString("已读取 %1 个数据库%2")).arg(databases.size()).arg(outcome.truncated ? "（列表已截断）" : ""));
         if (!databases.isEmpty()) {
             field->setFocus();
             completer->setCompletionPrefix({});
@@ -1172,7 +1282,7 @@ void ConnectionDialog::buildSettings() {
         if (!outcome.sshHostKey.isEmpty()) {
             const int hop = outcome.sshHostKeyHop;
             const auto &host = hop >= 0 ? tested->sshJumps.at(hop) : tested->ssh;
-            const auto warning = QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4")
+            const auto warning = quesail::trText(QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4"))
                 .arg(host.host).arg(host.port).arg(outcome.sshFingerprint,
                      outcome.sshHostKeyMismatch ? "已保存的密钥发生变化。是否替换并重新测试？"
                                                 : "是否信任此密钥并重新测试？");
@@ -1190,10 +1300,10 @@ void ConnectionDialog::buildSettings() {
             }
         }
         if (outcome.result.error.isEmpty())
-            setResult(QString("连接成功 · %1 · %2 ms").arg(outcome.serverVersion)
-                      .arg(outcome.result.elapsedMs), "#24734b");
+            setResult(quesail::trText(QString("连接成功 · %1 · %2 ms")).arg(outcome.serverVersion)
+                      .arg(outcome.result.elapsedMs), quesail::activeThemeSpec().colors.success);
         else
-            setResult("连接失败：" + outcome.result.error, "#a63d32");
+            setResult("连接失败：" + outcome.result.error, quesail::activeThemeSpec().colors.danger);
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
@@ -1231,7 +1341,7 @@ void ConnectionDialog::buildSettings() {
 void ConnectionDialog::resumeAfterDriverManagement(const QString& jar) {
     if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
     for (const auto& entry : quesail::driverRegistry()) if (entry.id == kind_) {
-        driverNote_->setText(entry.provider + "\n" + entry.status);
+        driverNote_->setText(formatDriverNote(entry));
         driverReady_ = entry.ready;
         test_->setEnabled(driverReady_ && !testing_);
         break;
@@ -1460,7 +1570,10 @@ void ConnectionDialog::updateDriver() {
         : isStorage ? QStringLiteral("Access Key ID")
         : QString{});
     badge_->setPixmap(quesail::ui::databaseIcon(kind_).pixmap(QSize(31, 31)));
-    title_->setText(QString(readOnlyView_ ? "查看连接（%1）" : editing_ ? "编辑连接（%1）" : "新建连接（%1）").arg(quesail::databaseKindName(kind_)));
+    const QString titleKey = readOnlyView_
+        ? QStringLiteral("查看连接（%1）")
+        : editing_ ? QStringLiteral("编辑连接（%1）") : QStringLiteral("新建连接（%1）");
+    title_->setText(quesail::trText(titleKey).arg(quesail::trText(quesail::databaseKindName(kind_))));
     while (tabs_->count()) tabs_->removeTab(0);
     if (standaloneSsh) {
         for (auto* page : {generalPage_, advancedPage_, sslPage_, databasePage_, extra_->httpPage, extra_->proxyPage})
@@ -1607,7 +1720,7 @@ void ConnectionDialog::updateDriver() {
     driverReady_ = false;
     for (const auto& driver : quesail::driverRegistry()) {
         if (driver.id != kind_) continue;
-        driverNote_->setText(driver.provider + "\n" + driver.status);
+        driverNote_->setText(formatDriverNote(driver));
         driverReady_ = driver.ready;
         break;
     }
@@ -1847,7 +1960,7 @@ void ConnectionDialog::updateSshRouteLabel() {
     chain << QStringLiteral("目标主机");
     const auto route = chain.join("  →  ");
     editSshRoute_->setText(sshJumpIds_.isEmpty() ? QStringLiteral("直连 · 配置跳板")
-        : QString("%1 层跳板 · 编辑链路").arg(sshJumpIds_.size()));
+        : quesail::trText(QString("%1 层跳板 · 编辑链路")).arg(sshJumpIds_.size()));
     editSshRoute_->setToolTip(Qt::convertFromPlainText(route));
     editSshRoute_->setAccessibleDescription(route);
 }
@@ -1948,7 +2061,7 @@ void ConnectionDialog::refreshKubeContexts(bool notifyIfEmpty) {
     if (cfgPath.isEmpty()) cfgPath = QDir::home().filePath(QStringLiteral(".kube/config"));
     QFile f(cfgPath);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        if (notifyIfEmpty) setResult(QStringLiteral("无法读取 Kubeconfig 文件：%1").arg(cfgPath), QStringLiteral("#a63d32"));
+        if (notifyIfEmpty) setResult(quesail::trText(QStringLiteral("无法读取 Kubeconfig 文件：%1")).arg(cfgPath), quesail::activeThemeSpec().colors.danger);
         return;
     }
     QString currentCtx;
@@ -1963,7 +2076,7 @@ void ConnectionDialog::refreshKubeContexts(bool notifyIfEmpty) {
     else if (!currentCtx.isEmpty()) kubeContext_->setCurrentText(currentCtx);
     if (notifyIfEmpty) {
         setResult(contexts.isEmpty() ? QStringLiteral("未在 Kubeconfig 中解析到 Context")
-                                     : QStringLiteral("已加载 %1 个集群 Context").arg(contexts.size()),
+                                     : quesail::trText(QStringLiteral("已加载 %1 个集群 Context")).arg(contexts.size()),
                   contexts.isEmpty() ? QString{} : QStringLiteral("#24734b"));
     }
 }

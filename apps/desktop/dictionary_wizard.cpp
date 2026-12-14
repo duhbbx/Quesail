@@ -1,4 +1,5 @@
 #include "dictionary_wizard.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_job.hpp"
 #include "dictionary_document.hpp"
@@ -370,7 +371,7 @@ private:
             name->setText(rowText(item));
             if (reorder && rowType(item) == Row::Object) {
                 const auto* table = tableFor(item);
-                if (table) info->setText(QString("%1\n%2 个字段 · %3 个关联对象\n\n%4")
+                if (table) info->setText(quesail::trText(QString("%1\n%2 个字段 · %3 个关联对象\n\n%4"))
                     .arg(table->name).arg(table->columns.size()).arg(table->objects.size()).arg(table->comment));
             } else if (rowType(item) == Row::Namespace) {
                 const auto node = nodeFor(item);
@@ -823,7 +824,7 @@ private:
         setControls_.push_back([this,choose,clear,member] {
             const auto& img = config_.layout.*member;
             clear->setEnabled(!img.isNull());
-            choose->setText(img.isNull() ? "选择图片" : QString("更换图片 · %1×%2").arg(img.width()).arg(img.height()));
+            choose->setText(img.isNull() ? "选择图片" : quesail::trText(QString("更换图片 · %1×%2")).arg(img.width()).arg(img.height()));
         });
         connect(choose,&Button::clicked,this,[this,member] {
             action([&] {
@@ -1260,7 +1261,7 @@ private:
             return !profiles_.contains(scope.id);
         }),config.scopes.end());
         missingScopes_ = count == config.scopes.size() ? QString{} :
-            QString("有 %1 个范围对应的连接不在本机，请重新选择。").arg(count-config.scopes.size());
+            quesail::trText(QString("有 %1 个范围对应的连接不在本机，请重新选择。")).arg(count-config.scopes.size());
         config_ = std::move(config);
         objectTree_->clear();
         loaded_.clear();

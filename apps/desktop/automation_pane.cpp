@@ -1,4 +1,5 @@
 #include "automation_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -36,7 +37,7 @@ QString stepRetrySummary(const quesail::AutomationStep &step) {
         tags << QStringLiteral("漂移即失败");
     }
     if (step.maxRetries > 0)
-        tags << QStringLiteral("重试 %1 次").arg(step.maxRetries);
+        tags << quesail::trText(QStringLiteral("重试 %1 次")).arg(step.maxRetries);
     return tags.isEmpty() ? QStringLiteral("默认") : tags.join(QStringLiteral(" · "));
 }
 
@@ -115,7 +116,7 @@ public:
             switch (index.column()) {
             case 1:
                 return step.name.trimmed().isEmpty()
-                           ? QStringLiteral("步骤 %1").arg(index.row() + 1)
+                           ? quesail::trText(QStringLiteral("步骤 %1")).arg(index.row() + 1)
                            : step.name;
             case 2:
                 return quesail::automationStepKindLabel(step.kind);
@@ -602,7 +603,7 @@ void AutomationPane::loadPipelineFromFile() {
     }
     setPipeline(loaded);
     refreshConnections();
-    statusLabel_->setText(QStringLiteral("已加载流水线：%1").arg(path));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已加载流水线：%1")).arg(path));
 }
 
 void AutomationPane::savePipelineToFile() {
@@ -619,7 +620,7 @@ void AutomationPane::savePipelineToFile() {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("保存流水线失败"), err);
         return;
     }
-    statusLabel_->setText(QStringLiteral("已保存流水线到 %1").arg(path));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已保存流水线到 %1")).arg(path));
 }
 
 void AutomationPane::addStep() {
@@ -627,7 +628,7 @@ void AutomationPane::addStep() {
         return;
     quesail::AutomationStep step;
     step.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    step.name = QStringLiteral("步骤 %1").arg(++stepCounter_);
+    step.name = quesail::trText(QStringLiteral("步骤 %1")).arg(++stepCounter_);
     step.kind = quesail::AutomationStepKind::RunSqlScript;
     const auto conns = fetchConnections();
     if (!conns.isEmpty())
@@ -859,7 +860,7 @@ void AutomationPane::startRun() {
     progressBar_->setValue(0);
     statusBadge_->setText(QStringLiteral("运行中"));
     statusLabel_->setText(QStringLiteral("正在启动自动化流水线"));
-    reportPreview_->setPlainText(QStringLiteral("# 自动化流水线执行中\n\n正在顺序执行 %1 个步骤")
+    reportPreview_->setPlainText(quesail::trText(QStringLiteral("# 自动化流水线执行中\n\n正在顺序执行 %1 个步骤"))
                                      .arg(pipelineCopy.steps.size()));
     updateActionStates();
 
@@ -886,7 +887,7 @@ void AutomationPane::startRun() {
                             return;
                         progressBar_->setRange(0, qMax(1, total));
                         progressBar_->setValue(qBound(0, done, total));
-                        statusLabel_->setText(QStringLiteral("正在执行 (%1/%2)：%3").arg(done).arg(total).arg(stepName));
+                        statusLabel_->setText(quesail::trText(QStringLiteral("正在执行 (%1/%2)：%3")).arg(done).arg(total).arg(stepName));
                     },
                     Qt::QueuedConnection);
             });
@@ -904,10 +905,10 @@ void AutomationPane::startRun() {
 
                 if (lastReport_.cancelled) {
                     statusBadge_->setText(QStringLiteral("已取消"));
-                    statusLabel_->setText(QStringLiteral("流水线已停止（%1 ms）").arg(lastReport_.totalElapsedMs));
+                    statusLabel_->setText(quesail::trText(QStringLiteral("流水线已停止（%1 ms）")).arg(lastReport_.totalElapsedMs));
                 } else if (lastReport_.success) {
                     statusBadge_->setText(QStringLiteral("成功"));
-                    statusLabel_->setText(QStringLiteral("全部步骤执行完成（%1 ms）").arg(lastReport_.totalElapsedMs));
+                    statusLabel_->setText(quesail::trText(QStringLiteral("全部步骤执行完成（%1 ms）")).arg(lastReport_.totalElapsedMs));
                 } else {
                     statusBadge_->setText(QStringLiteral("失败"));
                     statusLabel_->setText(lastReport_.error.isEmpty()
@@ -953,7 +954,7 @@ void AutomationPane::exportReport() {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), file.errorString());
         return;
     }
-    statusLabel_->setText(QStringLiteral("已导出报告到 %1").arg(path));
+    statusLabel_->setText(quesail::trText(QStringLiteral("已导出报告到 %1")).arg(path));
 }
 
 void AutomationPane::updateActionStates() {

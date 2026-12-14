@@ -1,4 +1,5 @@
 #include "quesail/auto_updater.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -143,31 +144,31 @@ bool copyFileWithPermissions(const QString &srcPath, const QString &dstPath, QSt
     const QFileInfo srcInfo(srcPath);
     if (!srcInfo.exists() || !srcInfo.isFile()) {
         if (error)
-            *error = QStringLiteral("源文件不存在：%1").arg(srcPath);
+            *error = quesail::trText(QStringLiteral("源文件不存在：%1")).arg(srcPath);
         return false;
     }
     const QString parentDir = QFileInfo(dstPath).absolutePath();
     if (!QDir().mkpath(parentDir)) {
         if (error)
-            *error = QStringLiteral("无法创建目标目录：%1").arg(parentDir);
+            *error = quesail::trText(QStringLiteral("无法创建目标目录：%1")).arg(parentDir);
         return false;
     }
     if (QFileInfo::exists(dstPath)) {
         if (QFileInfo(dstPath).isDir()) {
             if (!QDir(dstPath).removeRecursively()) {
                 if (error)
-                    *error = QStringLiteral("无法清理目标目录：%1").arg(dstPath);
+                    *error = quesail::trText(QStringLiteral("无法清理目标目录：%1")).arg(dstPath);
                 return false;
             }
         } else if (!QFile::remove(dstPath)) {
             if (error)
-                *error = QStringLiteral("无法覆盖目标文件：%1").arg(dstPath);
+                *error = quesail::trText(QStringLiteral("无法覆盖目标文件：%1")).arg(dstPath);
             return false;
         }
     }
     if (!QFile::copy(srcPath, dstPath)) {
         if (error)
-            *error = QStringLiteral("复制文件失败：%1 -> %2").arg(srcPath, dstPath);
+            *error = quesail::trText(QStringLiteral("复制文件失败：%1 -> %2")).arg(srcPath, dstPath);
         return false;
     }
     QFile::setPermissions(dstPath, QFile::permissions(srcPath));
@@ -178,12 +179,12 @@ bool copyDirectoryRecursively(const QString &srcDirPath, const QString &dstDirPa
     const QDir srcDir(srcDirPath);
     if (!srcDir.exists()) {
         if (error)
-            *error = QStringLiteral("源目录不存在：%1").arg(srcDirPath);
+            *error = quesail::trText(QStringLiteral("源目录不存在：%1")).arg(srcDirPath);
         return false;
     }
     if (!QDir().mkpath(dstDirPath)) {
         if (error)
-            *error = QStringLiteral("无法创建目标目录：%1").arg(dstDirPath);
+            *error = quesail::trText(QStringLiteral("无法创建目标目录：%1")).arg(dstDirPath);
         return false;
     }
 
@@ -197,7 +198,7 @@ bool copyDirectoryRecursively(const QString &srcDirPath, const QString &dstDirPa
                 QFile::remove(dstItem);
             if (!QFile::link(entry.symLinkTarget(), dstItem)) {
                 if (error)
-                    *error = QStringLiteral("复制符号链接失败：%1 -> %2").arg(srcItem, dstItem);
+                    *error = quesail::trText(QStringLiteral("复制符号链接失败：%1 -> %2")).arg(srcItem, dstItem);
                 return false;
             }
         } else if (entry.isDir()) {
@@ -225,14 +226,14 @@ bool removeBundleOrFile(const QString &path, QString *error) {
     if (info.isDir() && !info.isSymLink()) {
         if (!QDir(path).removeRecursively()) {
             if (error)
-                *error = QStringLiteral("无法移除目录：%1").arg(path);
+                *error = quesail::trText(QStringLiteral("无法移除目录：%1")).arg(path);
             return false;
         }
         return true;
     }
     if (!QFile::remove(path)) {
         if (error)
-            *error = QStringLiteral("无法移除文件：%1").arg(path);
+            *error = quesail::trText(QStringLiteral("无法移除文件：%1")).arg(path);
         return false;
     }
     return true;
@@ -356,7 +357,7 @@ ReleaseManifest parseReleaseManifest(const QByteArray &jsonBytes, QString *error
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
         if (error)
-            *error = QStringLiteral("更新清单 JSON 解析失败：%1").arg(parseError.errorString());
+            *error = quesail::trText(QStringLiteral("更新清单 JSON 解析失败：%1")).arg(parseError.errorString());
         return {};
     }
 
@@ -499,7 +500,7 @@ UpdateCheckResult evaluateUpdateAvailability(const QString &currentVersion,
 
     if (!result.matchedArtifact.has_value()) {
         result.hasUpdate = false;
-        result.error = QStringLiteral("发现新版本 %1，但当前平台（%2 / %3）暂无匹配安装包。")
+        result.error = quesail::trText(QStringLiteral("发现新版本 %1，但当前平台（%2 / %3）暂无匹配安装包。"))
                            .arg(manifest.version, platform, arch);
         return result;
     }
@@ -522,13 +523,13 @@ UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
 
     const QFileInfo info(filePath);
     if (filePath.trimmed().isEmpty() || !info.exists() || !info.isFile()) {
-        result.error = QStringLiteral("安装包文件不存在：%1").arg(filePath);
+        result.error = quesail::trText(QStringLiteral("安装包文件不存在：%1")).arg(filePath);
         return result;
     }
 
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
-        result.error = QStringLiteral("无法读取安装包文件：%1").arg(file.errorString());
+        result.error = quesail::trText(QStringLiteral("无法读取安装包文件：%1")).arg(file.errorString());
         return result;
     }
 
@@ -544,7 +545,7 @@ UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
         }
         const qint64 readBytes = file.read(buffer.data(), buffer.size());
         if (readBytes < 0) {
-            result.error = QStringLiteral("读取安装包时出错：%1").arg(file.errorString());
+            result.error = quesail::trText(QStringLiteral("读取安装包时出错：%1")).arg(file.errorString());
             return result;
         }
         if (readBytes == 0)
@@ -563,7 +564,7 @@ UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
     } else {
         result.sha256Valid = (result.actualSha256Hex == expectedNormalized);
         if (!result.sha256Valid) {
-            result.error = QStringLiteral("SHA-256 校验失败：期望 %1，实际 %2。")
+            result.error = quesail::trText(QStringLiteral("SHA-256 校验失败：期望 %1，实际 %2。"))
                                .arg(expectedNormalized, result.actualSha256Hex);
         }
     }
@@ -604,7 +605,7 @@ UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,
 
     if (plan.stagedPackagePath.isEmpty() || !QFileInfo::exists(plan.stagedPackagePath)) {
         plan.ready = false;
-        plan.error = QStringLiteral("已暂存的安装包不存在：%1").arg(plan.stagedPackagePath);
+        plan.error = quesail::trText(QStringLiteral("已暂存的安装包不存在：%1")).arg(plan.stagedPackagePath);
         return plan;
     }
 
@@ -627,10 +628,10 @@ UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,
 
     plan.steps = {
         QStringLiteral("1. 检查工作区安全状态（无未保存草稿、无运行中后台任务）"),
-        QStringLiteral("2. 校验暂存安装包完整性：%1").arg(plan.stagedPackagePath),
-        QStringLiteral("3. 备份当前安装目标 %1 至 %2").arg(plan.targetPath, plan.backupPath),
-        QStringLiteral("4. 替换并部署新版本至 %1").arg(plan.targetPath),
-        QStringLiteral("5. 如部署失败，自动从 %1 回滚恢复").arg(plan.backupPath),
+        quesail::trText(QStringLiteral("2. 校验暂存安装包完整性：%1")).arg(plan.stagedPackagePath),
+        quesail::trText(QStringLiteral("3. 备份当前安装目标 %1 至 %2")).arg(plan.targetPath, plan.backupPath),
+        quesail::trText(QStringLiteral("4. 替换并部署新版本至 %1")).arg(plan.targetPath),
+        quesail::trText(QStringLiteral("5. 如部署失败，自动从 %1 回滚恢复")).arg(plan.backupPath),
     };
     plan.ready = true;
     return plan;
@@ -647,7 +648,7 @@ bool applyUpdateStage(const UpdateInstallPlan &plan, QString *error) {
     }
     if (!QFileInfo::exists(plan.stagedPackagePath)) {
         if (error)
-            *error = QStringLiteral("暂存安装包不存在：%1").arg(plan.stagedPackagePath);
+            *error = quesail::trText(QStringLiteral("暂存安装包不存在：%1")).arg(plan.stagedPackagePath);
         return false;
     }
 
@@ -699,7 +700,7 @@ bool rollbackUpdateStage(const UpdateInstallPlan &plan, QString *error) {
     }
     if (!QFileInfo::exists(plan.backupPath)) {
         if (error)
-            *error = QStringLiteral("回滚失败：备份路径不存在（%1）。").arg(plan.backupPath);
+            *error = quesail::trText(QStringLiteral("回滚失败：备份路径不存在（%1）。")).arg(plan.backupPath);
         return false;
     }
 

@@ -1,0 +1,114 @@
+name: Tagged Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.59.90)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-tag:
+    name: Verify Release Tag, Notes & Standards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      notes_path: ${{ steps.meta.outputs.notes_path }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: meta
+        run: |
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${tag#v}"
+          cmake_ver="$(sed -nE 's/^project\(Quesail VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          if [[ "$cmake_ver" != "$version" ]]; then
+            echo "Tag $tag ($version) does not match CMakeLists.txt version ($cmake_ver)" >&2
+            exit 1
+          fi
+          notes="docs/release-$version.md"
+          if [[ ! -f "$notes" ]]; then
+            echo "Missing release notes file: $notes" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes_path=$notes" >> "$GITHUB_OUTPUT"
+      - name: Run secret & UI/i18n/theme checks
+        run: |
+          python3 scripts/check-staged-secrets.py --all
+          bash scripts/check-ui-standards.sh
+
+  build-desktop:
+    needs: verify-tag
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: all
+
+  publish-release:
+    needs: [verify-tag, build-desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download artifacts, normalize names, compute SHA-256 & publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+          NOTES_PATH: ${{ needs.verify-tag.outputs.notes_path }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          stage="$(mktemp -d)"
+          trap 'rm -rf -- "$stage"' EXIT
+          mkdir -p "$stage/download" "$stage/upload"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'Quesail-*' --dir "$stage/download"
+          while IFS= read -r -d '' asset; do
+            filename="$(basename "$asset")"
+            artifact="$(basename "$(dirname "$asset")")"
+            case "$filename" in
+              "quesail_${VERSION}_"*.deb)
+                case "$artifact" in
+                  Quesail-ubuntu-x64) filename="Quesail-$VERSION-Ubuntu-24.04-amd64.deb" ;;
+                  Quesail-debian-x64) filename="Quesail-$VERSION-Debian-13-amd64.deb" ;;
+                  Quesail-debian12-x64) filename="Quesail-$VERSION-Debian-12-amd64.deb" ;;
+                  *) continue ;;
+                esac ;;
+              test-results-*.xml)
+                continue ;;
+            esac
+            if [[ "$filename" == *.sha256 ]]; then
+              continue
+            fi
+            install -m 644 "$asset" "$stage/upload/$filename"
+          done < <(find "$stage/download" -type f -print0)
+
+          python3 scripts/generate-release-manifest.py \
+            --dir "$stage/upload" \
+            --version "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --notes "$NOTES_PATH"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$stage/upload/"* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$stage/upload/"* \
+              --title "Quesail $VERSION" \
+              --notes-file "$NOTES_PATH" \
+              --repo "$GITHUB_REPOSITORY"
+          fi

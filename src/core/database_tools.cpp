@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "dremio.hpp"
 #include "hsql_objects.hpp"
@@ -2021,18 +2022,18 @@ FormattedTableStats formatTableStatsCell(qint64 rowCount,
     const qint64 totalBytes = (indexBytes >= 0) ? (safeData + safeIdx) : safeData;
 
     FormattedTableStats out;
-    out.compactText = QStringLiteral("%1 行 / %2").arg(compactCount(rowCount), compactBytes(totalBytes));
+    out.compactText = quesail::trText(QStringLiteral("%1 行 / %2")).arg(compactCount(rowCount), compactBytes(totalBytes));
 
     QStringList parts;
     parts << (rowCount >= 0
-                  ? QStringLiteral("精确行数：%1").arg(groupInt(rowCount))
+                  ? quesail::trText(QStringLiteral("精确行数：%1")).arg(groupInt(rowCount))
                   : QStringLiteral("精确行数：未知"));
     if (dataBytes >= 0)
-        parts << QStringLiteral("数据：%1 B").arg(groupInt(safeData));
+        parts << quesail::trText(QStringLiteral("数据：%1 B")).arg(groupInt(safeData));
     if (indexBytes >= 0)
-        parts << QStringLiteral("索引：%1 B").arg(groupInt(safeIdx));
+        parts << quesail::trText(QStringLiteral("索引：%1 B")).arg(groupInt(safeIdx));
     if (dataBytes >= 0 || indexBytes >= 0)
-        parts << QStringLiteral("合计：%1 B").arg(groupInt(totalBytes));
+        parts << quesail::trText(QStringLiteral("合计：%1 B")).arg(groupInt(totalBytes));
     out.exactTooltip = parts.join(QStringLiteral(" | "));
     return out;
 }
@@ -2339,9 +2340,9 @@ RestoreProgressSnapshot computeRestoreProgressSnapshot(qint64 processedBytes,
     return snap;
 }
 
-SqliteExtensionLoadSpec validateSqliteExtensionSpec(const QString& extensionPath,
-                                                    const QString& entryPoint) {
-    SqliteExtensionLoadSpec spec;
+SqliteExtensionValidationSpec validateSqliteExtensionSpec(const QString& extensionPath,
+                                                            const QString& entryPoint) {
+    SqliteExtensionValidationSpec spec;
     const QString trimmedPath = extensionPath.trimmed();
     if (trimmedPath.isEmpty() || trimmedPath.contains(QChar::Null) ||
         trimmedPath.contains(QLatin1Char('\n')) || trimmedPath.contains(QLatin1Char('\r'))) {

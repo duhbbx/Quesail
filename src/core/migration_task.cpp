@@ -1,4 +1,5 @@
 #include "quesail/migration_task.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/migration_memory.hpp"
 
 #include <QCoreApplication>
@@ -1201,14 +1202,14 @@ bool saveMigrationTask(const QString &taskDir, const MigrationTaskRecord &record
     const QString trimmedTitle = record.title.trimmed();
     if (!trimmedTitle.isEmpty() && !isMigrationTaskTitleAvailable(taskDir, trimmedTitle, record.taskId)) {
         if (errorOut)
-            *errorOut = QStringLiteral("任务名称「%1」已存在，请使用其他名称").arg(trimmedTitle);
+            *errorOut = quesail::trText(QStringLiteral("任务名称「%1」已存在，请使用其他名称")).arg(trimmedTitle);
         return false;
     }
 
     QDir dir(taskDir);
     if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
         if (errorOut)
-            *errorOut = QStringLiteral("无法创建迁移任务目录：%1").arg(taskDir);
+            *errorOut = quesail::trText(QStringLiteral("无法创建迁移任务目录：%1")).arg(taskDir);
         return false;
     }
 
@@ -1252,14 +1253,14 @@ bool saveMigrationTask(const QString &taskDir, const MigrationTaskRecord &record
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (errorOut)
-            *errorOut = QStringLiteral("打开迁移任务文件失败：%1").arg(file.errorString());
+            *errorOut = quesail::trText(QStringLiteral("打开迁移任务文件失败：%1")).arg(file.errorString());
         return false;
     }
 
     const QByteArray jsonBytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (file.write(jsonBytes) != jsonBytes.size() || !file.commit()) {
         if (errorOut)
-            *errorOut = QStringLiteral("保存迁移任务文件失败：%1").arg(file.errorString());
+            *errorOut = quesail::trText(QStringLiteral("保存迁移任务文件失败：%1")).arg(file.errorString());
         return false;
     }
     return true;
@@ -1344,7 +1345,7 @@ bool archiveMigrationTask(const QString &taskDir, const QString &taskId, QString
     MigrationTaskRecord record;
     if (!loadMigrationTask(taskDir, taskId, record)) {
         if (errorOut)
-            *errorOut = QStringLiteral("未找到要归档的迁移任务：%1").arg(taskId);
+            *errorOut = quesail::trText(QStringLiteral("未找到要归档的迁移任务：%1")).arg(taskId);
         return false;
     }
 
@@ -1443,9 +1444,9 @@ bool sendMigrationWebhookNotification(const QString &webhookUrl, const QJsonObje
 
     if (errorOut) {
         if (httpStatus > 0)
-            *errorOut = QStringLiteral("Webhook 通知失败（HTTP %1）：%2").arg(httpStatus).arg(netErrText);
+            *errorOut = quesail::trText(QStringLiteral("Webhook 通知失败（HTTP %1）：%2")).arg(httpStatus).arg(netErrText);
         else
-            *errorOut = QStringLiteral("Webhook 通知网络错误：%1").arg(netErrText);
+            *errorOut = quesail::trText(QStringLiteral("Webhook 通知网络错误：%1")).arg(netErrText);
     }
     return false;
 }

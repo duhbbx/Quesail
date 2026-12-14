@@ -1,4 +1,5 @@
 #include "quesail/kylin_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/credentials.hpp"
 #include "jdbc_catalog.hpp"
 #include "../drivers/http_json.hpp"
@@ -107,7 +108,7 @@ QJsonValue parseKylinEnvelope(int status,const QByteArray& response) {
     const auto content=QJsonDocument::fromJson(response,&error).object();
     if (status<200 || status>=300 || error.error!=QJsonParseError::NoError || content.value("code").toString()!="000") {
         const auto reason=content.value("msg").toString().simplified().left(700);
-        fail(reason.isEmpty() ? QString("Kylin API 返回错误（HTTP %1）。").arg(status) : reason);
+        fail(reason.isEmpty() ? quesail::trText(QString("Kylin API 返回错误（HTTP %1）。")).arg(status) : reason);
     }
     return content.value("data");
 }

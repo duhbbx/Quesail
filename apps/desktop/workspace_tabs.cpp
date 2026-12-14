@@ -1,4 +1,5 @@
 #include "workspace_tabs.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QCursor>
@@ -56,12 +57,13 @@ public:
             iconArea.adjust(closeTrailingPadding, 0, 0, 0);
         else
             iconArea.adjust(0, 0, -closeTrailingPadding, 0);
+        const auto &c = quesail::activeThemeSpec().colors;
         const auto center = iconArea.center();
         if(option->state & QStyle::State_MouseOver) {
-            painter->setPen(Qt::NoPen);painter->setBrush(QColor("#dce6ef"));
+            painter->setPen(Qt::NoPen);painter->setBrush(QColor(c.bgHover));
             painter->drawRoundedRect(QRectF(center.x()-8,center.y()-8,16,16),3,3);
         }
-        painter->setPen(QPen(QColor(option->state & QStyle::State_Enabled?"#526579":"#9ca9b6"),1.4,Qt::SolidLine,Qt::RoundCap));
+        painter->setPen(QPen(QColor(option->state & QStyle::State_Enabled?c.textSecondary:c.textDisabled),1.4,Qt::SolidLine,Qt::RoundCap));
         painter->drawLine(center+QPointF(-3.5,-3.5),center+QPointF(3.5,3.5));
         painter->drawLine(center+QPointF(-3.5,3.5),center+QPointF(3.5,-3.5));painter->restore();
     }
@@ -79,7 +81,10 @@ public:
         setElideMode(Qt::ElideMiddle);
         setUsesScrollButtons(true);
         dropMarker_->setAttribute(Qt::WA_TransparentForMouseEvents);
-        dropMarker_->setStyleSheet("QFrame { background:#3674b8; border:0; }");
+        quesail::ui::bindThemeRefresh(this, [this] {
+            dropMarker_->setStyleSheet(QStringLiteral("QFrame { background:%1; border:0; }")
+                                           .arg(quesail::activeThemeSpec().colors.accent));
+        });
         dropMarker_->hide();
     }
 
@@ -564,7 +569,7 @@ QColor tabAccentColorForEnvironment(quesail::ConnectionEnvironment env, bool dar
         return QColor(darkTheme ? QStringLiteral("#f87171") : QStringLiteral("#dc2626"));
     case quesail::ConnectionEnvironment::Staging:
         return QColor(darkTheme ? QStringLiteral("#fb923c") : QStringLiteral("#d97706"));
-    case quesail::ConnectionEnvironment::Test:
+    case quesail::ConnectionEnvironment::Testing:
         return QColor(darkTheme ? QStringLiteral("#facc15") : QStringLiteral("#ca8a04"));
     case quesail::ConnectionEnvironment::Development:
         return QColor(darkTheme ? QStringLiteral("#4ade80") : QStringLiteral("#16a34a"));
@@ -675,7 +680,7 @@ void WorkspaceTabs::fitTabs() {
     const auto hidden = count() - visible.size();
     overflow_->setVisible(hidden > 0);
     if (hidden > 0) {
-        const auto summary = QString("%1 个已收起的标签页").arg(hidden);
+        const auto summary = quesail::trText(QString("%1 个已收起的标签页")).arg(hidden);
         overflow_->setToolTip(summary);
         overflow_->setAccessibleName(summary);
     } else if (picker_ && !pickerAllTabs_)
@@ -693,15 +698,21 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     picker_ = new PopupSurface(this);
     picker_->setObjectName("workspaceTabsPopup");
     picker_->setAttribute(Qt::WA_DeleteOnClose);
+    const auto &c = quesail::activeThemeSpec().colors;
     picker_->setStyleSheet(
-        "QTreeWidget#workspaceTabChoices { border:0; background:white; }"
-        "QTreeWidget#workspaceTabChoices::item { padding:3px 2px; }");
+        QStringLiteral("QTreeWidget#workspaceTabChoices { border:0; background:transparent; color:%1; outline:0; }"
+                       "QTreeWidget#workspaceTabChoices::item { padding:7px 8px; min-height:22px; border-radius:6px; }"
+                       "QTreeWidget#workspaceTabChoices::item:hover { background:%2; }"
+                       "QTreeWidget#workspaceTabChoices::item:selected, "
+                       "QTreeWidget#workspaceTabChoices::item:selected:!active { background:%3; color:%4; }")
+            .arg(c.textPrimary, c.bgHover, c.bgSelected, c.textSelected));
     auto* layout = new QVBoxLayout(picker_);
-    layout->setContentsMargins(6, 6, 6, 6);
-    layout->setSpacing(4);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
     search_ = new TextInput(picker_);
     search_->setObjectName("workspaceTabSearch");
-    const auto searchLabel = allTabs ? "搜索标签页" : "搜索已收起的标签页";
+    const auto searchLabel = allTabs ? quesail::trText(QStringLiteral("搜索标签页"))
+                                     : quesail::trText(QStringLiteral("搜索已收起的标签页"));
     search_->setPlaceholderText(searchLabel);
     search_->setAccessibleName(searchLabel);
     search_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
@@ -709,16 +720,17 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     choices_ = new QTreeWidget(picker_);
     choices_->setObjectName("workspaceTabChoices");
     choices_->setFrameShape(QFrame::NoFrame);
-    choices_->setAccessibleName("标签页列表");
+    choices_->setAccessibleName(quesail::trText(QStringLiteral("标签页列表")));
     choices_->setHeaderHidden(true);
     choices_->setColumnCount(2);
     choices_->setRootIsDecorated(false);
     choices_->setUniformRowHeights(true);
+    choices_->setIconSize(QSize(16, 16));
     choices_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     choices_->header()->setStretchLastSection(false);
     choices_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     choices_->header()->setSectionResizeMode(1, QHeaderView::Fixed);
-    choices_->header()->resizeSection(1, 28);
+    choices_->header()->resizeSection(1, 32);
     layout->addWidget(choices_, 1);
     connect(search_, &QLineEdit::textChanged, picker_, [this] { rebuildPicker(); });
     connect(search_, &QLineEdit::returnPressed, picker_, [this] { choosePickerRow(false); });
@@ -740,8 +752,8 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     const QPoint anchor = anchorWidget->mapToGlobal(anchorWidget->rect().bottomRight());
     const auto* screen = QGuiApplication::screenAt(anchor);
     const QRect area = screen ? screen->availableGeometry() : QRect(anchor - QPoint(420, 450), QSize(860, 900));
-    const int width = qMin(356, area.width());
-    const int height = qMin(420, qMax(116, choices_->topLevelItemCount() * 27 + 42));
+    const int width = qMin(400, area.width());
+    const int height = qMin(480, qMax(148, choices_->topLevelItemCount() * 38 + 64));
     picker_->resize(width, qMin(height, area.height()));
     const int x = qBound(area.left(), anchor.x() - width + 1, area.right() - width + 1);
     const int below = anchor.y() + 2;
@@ -767,16 +779,19 @@ void WorkspaceTabs::rebuildPicker() {
         if (!matchesTab(title, tabToolTip(i), needle))
             continue;
         auto* item = new QTreeWidgetItem(choices_);
+        item->setSizeHint(0, QSize(0, 36));
         item->setText(0, title);
         item->setIcon(0, tabIcon(i));
         auto tooltip = tabToolTip(i).isEmpty() ? title : tabToolTip(i);
         const bool unsaved = title.endsWith(unsavedSuffix);
         if (unsaved) {
-            tooltip += "\n未保存修改";
-            item->setData(0, Qt::AccessibleDescriptionRole, "未保存修改");
+            const QString unsavedText = quesail::trText(QStringLiteral("未保存修改"));
+            tooltip += QLatin1Char('\n') + unsavedText;
+            item->setData(0, Qt::AccessibleDescriptionRole, unsavedText);
         }
         item->setToolTip(0, tooltip);
-        item->setToolTip(1, isPinned(i) ? "已固定" : "关闭标签页");
+        item->setToolTip(1, isPinned(i) ? quesail::trText(QStringLiteral("已固定"))
+                                        : quesail::trText(QStringLiteral("关闭标签页")));
         item->setIcon(1, quickActionIcon(isPinned(i) ? QuickActionIcon::Protection : QuickActionIcon::Close, false));
         item->setData(0, Qt::UserRole, int(pickerPanes_.size()));
         pickerPanes_.append(widget(i));
@@ -791,7 +806,8 @@ void WorkspaceTabs::rebuildPicker() {
         choices_->setCurrentItem(choices_->topLevelItem(0));
     if (pickerPanes_.isEmpty()) {
         auto* empty = new QTreeWidgetItem(choices_);
-        empty->setText(0, "未找到匹配的标签页");
+        empty->setSizeHint(0, QSize(0, 36));
+        empty->setText(0, quesail::trText(QStringLiteral("未找到匹配的标签页")));
         empty->setFlags(Qt::NoItemFlags);
     }
 }

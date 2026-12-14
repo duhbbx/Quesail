@@ -1,4 +1,5 @@
 #include "ignite3_objects.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/result_export.hpp"
@@ -462,7 +463,7 @@ TableTaskResult exportIgnite3Table(Database& db,const TableTask& task,const Task
     if (cancel->load()) fail("导出已停止。");
     if (!file.commit()) fail(file.errorString());
     result.applied=true;
-    result.report=task.withData ? QString("已导出 Ignite 3 表结构和 %1 行。").arg(result.rows) :
+    result.report=task.withData ? quesail::trText(QString("已导出 Ignite 3 表结构和 %1 行。")).arg(result.rows) :
         "已导出 Ignite 3 表结构。";
     result.report+=" 字段默认值请根据原始 DDL 补充。";
     return result;
@@ -514,7 +515,7 @@ TableTaskResult copyIgnite3Table(Database& db,const TableTask& task,const TaskCo
         }
         result.applied=true;
         result.report=task.action==TableAction::CopyData ?
-            QString("已复制 Ignite 3 表结构和 %1 行。").arg(result.rows) : "已复制 Ignite 3 表结构。";
+            quesail::trText(QString("已复制 Ignite 3 表结构和 %1 行。")).arg(result.rows) : "已复制 Ignite 3 表结构。";
         result.report+=" 字段默认值请根据原始 DDL 补充。";
     } catch (const std::exception& error) {
         result.error=QString::fromUtf8(error.what());

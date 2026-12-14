@@ -1,4 +1,5 @@
 #include "generation_rules.hpp"
+#include "quesail/i18n.hpp"
 #include "generation_regex.hpp"
 #include <QDateTime>
 #include <QRegularExpression>
@@ -255,7 +256,7 @@ int decimals(const FieldType& type) {
 qint64 fixed(const QString& value, int scale) {
     static const QRegularExpression syntax(R"rx(^([+-]?)([0-9]+)(?:\.([0-9]+))?$)rx");
     const auto m = syntax.match(value.trimmed());
-    if (!m.hasMatch() || m.captured(3).size() > scale) fail(QString("请输入最多 %1 位小数").arg(scale));
+    if (!m.hasMatch() || m.captured(3).size() > scale) fail(quesail::trText(QString("请输入最多 %1 位小数")).arg(scale));
     auto digits = m.captured(2) + m.captured(3).leftJustified(scale, '0');
     return integer(m.captured(1) + digits);
 }

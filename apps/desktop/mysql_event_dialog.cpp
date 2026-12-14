@@ -1,4 +1,5 @@
 #include "mysql_event_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "editor.hpp"
 #include "quesail/query_service.hpp"
 
@@ -86,8 +87,8 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
     layout->setSpacing(12);
     auto *target = new QLabel(this);
     target->setTextFormat(Qt::PlainText);
-    target->setText(original_.schema.isEmpty() ? QString("数据库  %1").arg(original_.database)
-                                               : QString("数据库  %1 / %2").arg(original_.database, original_.schema));
+    target->setText(original_.schema.isEmpty() ? quesail::trText(QString("数据库  %1")).arg(original_.database)
+                                               : quesail::trText(QString("数据库  %1 / %2")).arg(original_.database, original_.schema));
     layout->addWidget(target);
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName("mysqlEventTabs");

@@ -1,4 +1,5 @@
 #include "quesail/consul_acl.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -91,7 +92,7 @@ QueryResult decodeConsulAcl(const ConsulKvRequest& request,int status,const QByt
     if (cancel->load()) { out.result.cancelled=true; return std::move(out.result); }
     if (status<200 || status>=300) {
         out.result.error=status==401 || status==403 ? QString("当前令牌缺少此 ACL 操作的权限。") :
-            status==404 ? QString("ACL 对象不存在，或当前集群未启用 ACL。") : QString("Consul ACL 返回 HTTP %1。").arg(status);
+            status==404 ? QString("ACL 对象不存在，或当前集群未启用 ACL。") : quesail::trText(QString("Consul ACL 返回 HTTP %1。")).arg(status);
         out.result.executionUnknown=request.writes && status>=500;
         return std::move(out.result);
     }

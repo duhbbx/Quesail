@@ -1,4 +1,5 @@
 #include "agent_mcp_settings.hpp"
+#include "quesail/i18n.hpp"
 #include "application_settings.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "components.hpp"
@@ -112,7 +113,7 @@ void showAudit(QWidget *parent, const QString &workspace) {
                 model->appendRow(row);
             }
             status->setText(records.isEmpty() ? "暂无记录。可在工具权限中开启记录。" :
-                QString("%1 条调用").arg(records.size()));
+                quesail::trText(QString("%1 条调用")).arg(records.size()));
         } catch (const std::exception &) {
             status->setText("调用历史无法读取。");
         }
@@ -296,9 +297,9 @@ QString capabilityPermission(const QString &tool) {
 
 QString sqlCapabilityLimit(const QString &tool, int readLimit, const AiAssistantPreferences &ai) {
     if (tool == "quesail_query")
-        return QStringLiteral("每次调用最多 %1 条只读 SQL。").arg(readLimit);
+        return quesail::trText(QStringLiteral("每次调用最多 %1 条只读 SQL。")).arg(readLimit);
     if (tool == "quesail_propose_sql")
-        return QStringLiteral("每批最多 %1 条 / %2 字节，可在 AI 首选项调整。旧版审核授权最多 %3 条。")
+        return quesail::trText(QStringLiteral("每批最多 %1 条 / %2 字节，可在 AI 首选项调整。旧版审核授权最多 %3 条。"))
             .arg(ai.sqlStatementLimit).arg(ai.sqlByteLimit)
             .arg(agentReviewStatementLimit(AgentPermission::ReadOnly, ai.sqlStatementLimit));
     return {};
@@ -594,7 +595,7 @@ public:
         }
         const auto databaseName = isFileDatabase(row->profile.driver) ? QFileInfo(database).fileName() : database;
         const auto name = databaseName.isEmpty() ? row->profile.name : row->profile.name + " / " + databaseName;
-        target_->setText(QString("本次请求的目标：%1").arg(name));
+        target_->setText(quesail::trText(QString("本次请求的目标：%1")).arg(name));
         QTimer::singleShot(0, permissionScroll_, [this, index = int(row - grants_.begin())] {
             const auto &row = grants_[index];
             permissionScroll_->revealConnection(row.panel);
@@ -641,9 +642,9 @@ private:
         try {
             const auto application = loadApplicationSettings(workspace_);
             const auto ai = loadAiAssistantPreferences(workspace_);
-            sqlLimits_->setText(QStringLiteral(
+            sqlLimits_->setText(quesail::trText(QStringLiteral(
                 "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，"
-                "MCP 只读查询 %4 条，SQL 文件每个 %5 条。")
+                "MCP 只读查询 %4 条，SQL 文件每个 %5 条。"))
                 .arg(application.queryStatementLimit).arg(ai.sqlStatementLimit).arg(ai.sqlByteLimit)
                 .arg(preferences_.queryStatementLimit).arg(application.sqlFileStatementLimit));
         } catch (const std::exception &) {
@@ -840,7 +841,7 @@ private:
             if (type.isString()) types << type.toString();
             for (const auto &choice : type.toArray()) types << choice.toString();
             const auto item = field.value("items").toObject().value("type").toString();
-            if (!item.isEmpty()) types << QString("元素 %1").arg(item);
+            if (!item.isEmpty()) types << quesail::trText(QString("元素 %1")).arg(item);
             QStringList details;
             const auto description = field.value("description").toString();
             if (!description.isEmpty()) details << description;
@@ -856,7 +857,7 @@ private:
                 if (field.contains(key)) details << QString("%1 %2").arg(caption, formatNumber(field.value(key)));
             QStringList choices;
             for (const auto &choice : field.value("enum").toArray()) choices << formatNumber(choice);
-            if (!choices.isEmpty()) details << QString("可选值 %1").arg(choices.join("、"));
+            if (!choices.isEmpty()) details << quesail::trText(QString("可选值 %1")).arg(choices.join("、"));
             auto *name = label(param.key());
             name->setFont(mono);
             layout->addWidget(name, row, 0, Qt::AlignTop);
@@ -993,7 +994,7 @@ private:
             tool.schema = definition->toObject().value("inputSchema").toObject();
         }
         Dialog dialog(this);
-        dialog.setWindowTitle(QString("MCP 工具集 · %1").arg(set.title));
+        dialog.setWindowTitle(quesail::trText(QString("MCP 工具集 · %1")).arg(set.title));
         dialog.setObjectName("mcpToolSetDetails");
         dialog.resize(710, 560);
         auto *layout = new QVBoxLayout(&dialog);
@@ -1046,7 +1047,7 @@ private:
             detail->setObjectName("mcpToolDetails");
             auto *details = new QVBoxLayout(detail);
             details->setContentsMargins(12, 8, 0, 1);
-            details->addWidget(label(QString("权限 %1").arg(capabilityPermission(tool.id))));
+            details->addWidget(label(quesail::trText(QString("权限 %1")).arg(capabilityPermission(tool.id))));
             if (!tool.clientDescription.isEmpty())
                 details->addWidget(helpLabel(tool.clientDescription));
             if (const auto limit = sqlCapabilityLimit(tool.id, preferences_.queryStatementLimit, ai); !limit.isEmpty())
@@ -1244,7 +1245,7 @@ private:
             auto *count = helpLabel();
             count->setObjectName("mcpCapabilityCount");
             cardLayout->addWidget(helpLabel(set.description), 1, 0, 1, 2);
-            auto *toggle = new PreferenceSwitch(QString("切换%1工具集").arg(set.title));
+            auto *toggle = new PreferenceSwitch(quesail::trText(QString("切换%1工具集")).arg(set.title));
             toggle->setObjectName("mcpToolSetToggle");
             cardLayout->addWidget(toggle, 0, 1, Qt::AlignRight);
             auto *details = action("工具与覆盖范围", Icon::Info);
@@ -1290,10 +1291,10 @@ private:
                 shown += visible;
                 const QSignalBlocker block(entry.toggle);
                 entry.toggle->setChecked(on > 0);
-                auto status = QString("已开启 %1 / %2").arg(on).arg(entry.tools.size());
+                auto status = quesail::trText(QString("已开启 %1 / %2")).arg(on).arg(entry.tools.size());
                 if (std::any_of(entry.tools.cbegin(), entry.tools.cend(), [](const auto &tool) { return driverScopedTool(tool.id); })) {
-                    status += QString("   ·   %1 个连接完整支持").arg(entry.complete);
-                    if (entry.partial) status += QString("   ·   %1 个部分支持").arg(entry.partial);
+                    status += quesail::trText(QString("   ·   %1 个连接完整支持")).arg(entry.complete);
+                    if (entry.partial) status += quesail::trText(QString("   ·   %1 个部分支持")).arg(entry.partial);
                 }
                 entry.count->setText(status);
             }
@@ -1303,8 +1304,8 @@ private:
             enableCategory->setEnabled(active < total);
             disableCategory->setEnabled(active > 0);
             empty->setVisible(shown == 0);
-            summary->setText(filtering ? QString("符合条件的工具集 %1 个。").arg(shown) :
-                QString("已开启 %1 / %2 项工具。连接和数据库授权在「连接授权」中管理。").arg(active).arg(total));
+            summary->setText(filtering ? quesail::trText(QString("符合条件的工具集 %1 个。")).arg(shown) :
+                quesail::trText(QString("已开启 %1 / %2 项工具。连接和数据库授权在「连接授权」中管理。")).arg(active).arg(total));
             summary->setVisible(!configuring);
             sqlLimits->setVisible(!configuring && (row <= 0 || row == 1 || searching));
         };
@@ -1582,14 +1583,14 @@ private:
         row.remote->setChecked(agentRemoteSqlAllowed(policy_, row.profile));
         const auto driver = databaseKindName(row.profile.driver);
         const auto configured = selected == AgentPermission::Inherit
-            ? QString("全局继承「%1」").arg(permissionLabel(requested))
-            : QString("连接设置「%1」").arg(permissionLabel(requested));
-        QStringList grants{driver, configured, QString("生效「%1」").arg(permissionLabel(permission))};
+            ? quesail::trText(QString("全局继承「%1」")).arg(permissionLabel(requested))
+            : quesail::trText(QString("连接设置「%1」")).arg(permissionLabel(requested));
+        QStringList grants{driver, configured, quesail::trText(QString("生效「%1」")).arg(permissionLabel(permission))};
         if (permission != requested || limit == AgentAccessLimit::Unsupported)
             grants.append(agentAccessLimitText(limit));
         if (granted) {
             if (!row.scopes.isEmpty())
-                grants.append(QString("已指定 %1 个数据库").arg(row.scopes.size()));
+                grants.append(quesail::trText(QString("已指定 %1 个数据库")).arg(row.scopes.size()));
             else
                 grants.append(agentAllowsAllDatabases(policy_, row.profile) ? "所有数据库" : "连接默认数据库");
         }
@@ -1607,7 +1608,7 @@ AgentMcpRuntime::AgentMcpRuntime(QString directory, QObject *parent)
             const auto details = QJsonDocument::fromJson(process_->readLine()).object();
             if (const auto port = details.value("port").toInt(); port > 0) {
                 actualPort_ = port;
-                setStatus(QString("运行中 · http://127.0.0.1:%1/mcp").arg(port));
+                setStatus(quesail::trText(QString("运行中 · http://127.0.0.1:%1/mcp")).arg(port));
             }
         }
     });
@@ -1667,7 +1668,7 @@ void AgentMcpRuntime::toggleHttp(int port) {
 void AgentMcpRuntime::rotateToken() {
     try {
         rotateAgentHttpToken(workspace_);
-        setStatus(actualPort_ ? QString("正在监听 127.0.0.1:%1 · 令牌已轮换，请重新复制配置。").arg(actualPort_) :
+        setStatus(actualPort_ ? quesail::trText(QString("正在监听 127.0.0.1:%1 · 令牌已轮换，请重新复制配置。")).arg(actualPort_) :
             QStringLiteral("令牌已轮换。启动服务后可复制配置。"));
     } catch (const std::exception &) {
         setStatus("令牌轮换失败。");

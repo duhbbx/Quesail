@@ -1,4 +1,5 @@
 #include "sql_ast_view.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include <QAccessible>
 #include <QApplication>
@@ -57,9 +58,9 @@ QString label(const QString &key) {
 }
 QString preview(const QJsonValue &value) {
   if (value.isObject())
-    return QString("{%1 项}").arg(value.toObject().size());
+    return quesail::trText(QString("{%1 项}")).arg(value.toObject().size());
   if (value.isArray())
-    return QString("[%1 项]").arg(value.toArray().size());
+    return quesail::trText(QString("[%1 项]")).arg(value.toArray().size());
   if (value.isString())
     return value.toString().left(300);
   if (value.isNull())
@@ -94,7 +95,7 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   tree_->setModel(model_);
   tree_->setColumnWidth(0, 320);
   tree_->header()->setStretchLastSection(true);
-  layout->addWidget(tree_);
+  layout->addWidget(tree_, 1);
   connect(copy, &QToolButton::clicked, this, [this] {
     if (!exported_.isEmpty())
       QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(exported_).toJson()));
@@ -178,7 +179,7 @@ void SqlAstView::setReport(const quesail::SqlExecutionAnalysis &report) {
     exported_.append(QJsonObject{{"index", statement.index}, {"sourceBegin", statement.sourceBegin},
         {"kind", statement.kind}, {"state", int(statement.state)}, {"detail", statement.detail},
         {"astTruncated", statement.astTruncated}, {"unifiedAst", statement.unifiedAst}});
-    auto *title = new QStandardItem(QString("第 %1 条 · %2").arg(statement.index + 1)
+    auto *title = new QStandardItem(quesail::trText(QString("第 %1 条 · %2")).arg(statement.index + 1)
         .arg(statement.kind.isEmpty() ? "SQL" : statement.kind));
     auto *state = new QStandardItem(statement.unifiedAst.isEmpty()
         ? statement.astTruncated ? "AST 超出展示大小上限"
@@ -188,7 +189,7 @@ void SqlAstView::setReport(const quesail::SqlExecutionAnalysis &report) {
     ++nodes_;
     appendValue(title, "统一 AST", statement.unifiedAst, statement.sourceBegin);
   }
-  status_->setText(QString("统一 AST · %1 条%2").arg(report.statements.size())
+  status_->setText(quesail::trText(QString("统一 AST · %1 条%2")).arg(report.statements.size())
                        .arg(report.truncated ? " · 部分语句未分析" : ""));
   tree_->expandToDepth(0);
 }

@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/tdengine.hpp"
 #include "quesail/analytical_jdbc.hpp"
@@ -204,7 +205,7 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
         if(!c.protectedReason.isEmpty())return c.protectedReason;
         if(i.column()==0 && !c.comment.trimmed().isEmpty())
             return c.name + QStringLiteral(" — ") + c.comment.trimmed();
-        if(i.column()==3)return c.primaryKey>0 ? QString("主键字段，顺序 %1。右键可调整顺序。").arg(c.primaryKey)
+        if(i.column()==3)return c.primaryKey>0 ? quesail::trText(QString("主键字段，顺序 %1。右键可调整顺序。")).arg(c.primaryKey)
                                                 : QString("将此字段追加到主键");
         return {};
     }
@@ -219,7 +220,7 @@ void TableColumnModel::setInlineComments(bool enabled) {
     if (!columns.isEmpty())
         emit dataChanged(index(0, 0), index(columns.size() - 1, 0), {Qt::DisplayRole, Qt::ToolTipRole});
 }
-QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) && s==5)return "字段类别";if(driver_==quesail::DatabaseKind::CnosDb && s==9)return "编码";if(driver_==quesail::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==quesail::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==quesail::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==quesail::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
+QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) && s==5)return quesail::trText(QStringLiteral("字段类别"));if(driver_==quesail::DatabaseKind::CnosDb && s==9)return quesail::trText(QStringLiteral("编码"));if(driver_==quesail::DatabaseKind::Tdengine && s==2)return quesail::trText(QStringLiteral("标签"));if(driver_==quesail::DatabaseKind::Tdengine && s==3)return quesail::trText(QStringLiteral("组合键"));if(driver_==quesail::DatabaseKind::QuestDb && s==2)return quesail::trText(QStringLiteral("指定时间戳"));if(driver_==quesail::DatabaseKind::QuestDb && s==3)return quesail::trText(QStringLiteral("去重键"));const QString raw=QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);return raw.isEmpty()?QVariant{}:quesail::trText(raw);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
     if (i.column()==12 && !supportsScale(driver_, columns[i.row()].type)) return f;
     if (quesail::isGenericJdbc(driver_)) {
@@ -643,28 +644,44 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     using quesail::ui::quickActionIcon;
     namespace formStyle = quesail::ui::connectionForm;
     setObjectName("tableDesigner");kind=existing?quesail::WorkspaceTabKind::AlterTable:quesail::WorkspaceTabKind::CreateTable;profileId=p.id;database=n.database;baseline.node=n;baseline.exists=existing;
-    setStyleSheet(R"(
-        QWidget#tableDesignIdentity { background:#f8fafc; border-bottom:1px solid #dce6ef; }
-        QLabel#tableDesignContext { background:#edf3f8; border:1px solid #d7e3ed; border-radius:6px;
-                                   color:#496580; padding:5px 9px; }
-        QTabWidget#tableDesignSections, QTabBar#tableDesignTabs, QWidget#tableOptionsPage { background:#f4f7fa; }
-        QTabWidget#tableDesignSections::pane { border:0; border-top:1px solid #dce6ef; background:#ffffff; }
-        QTabBar#tableDesignTabs::tab { background:transparent; border:0; border-bottom:2px solid transparent;
-                                      padding:7px 12px 5px; min-width:0; color:#496580; }
-        QTabBar#tableDesignTabs::tab:selected { background:#ffffff; border-color:#2473ad; color:#185683; }
-        QTabBar#tableDesignTabs::tab:!selected:hover { background:#e7eff6; }
-        QFrame#connectionSection { background:#ffffff; border:1px solid #d7e2eb; border-radius:9px; }
-        QLabel#connectionSectionTitle, QLabel#tableNameLabel { font-weight:600; color:#263f58; }
-        QWidget#tableOptionsPage QLineEdit { background:#fcfdff; border:1px solid #bccfdf;
-                                           border-radius:6px; padding:5px 9px; min-height:22px; }
-        QWidget#tableOptionsPage QLineEdit:focus { border-color:#2277ad; }
-        QFrame#tableDesignFeedback { background:#edf4fa; border:1px solid #d6e3ee; border-radius:7px; }
-        QLabel#tableDesignMessage { color:#3e5c76; }
-        QFrame#tableDesignFeedback[level="warning"] { background:#fff8e5; border-color:#ecd79a; }
-        QLabel#tableDesignMessage[level="warning"] { color:#815803; }
-        QFrame#tableDesignFeedback[level="error"] { background:#fff2f0; border-color:#ebc2be; }
-        QLabel#tableDesignMessage[level="error"] { color:#a33231; }
-    )");
+    quesail::ui::bindThemeRefresh(this, [this] {
+        const auto spec = quesail::activeThemeSpec();
+        const auto &c = spec.colors;
+        setStyleSheet(
+            QStringLiteral(R"(
+                QWidget#tableDesignIdentity { background:%1; border-bottom:1px solid %2; }
+                QLabel#tableDesignContext { background:%3; border:1px solid %4; border-radius:6px;
+                                           color:%5; padding:5px 9px; }
+                QTabWidget#tableDesignSections, QTabBar#tableDesignTabs, QWidget#tableOptionsPage { background:%6; }
+                QTabWidget#tableDesignSections::pane { border:0; border-top:1px solid %2; background:%7; }
+                QTabBar#tableDesignTabs::tab { background:transparent; border:0; border-bottom:2px solid transparent;
+                                              padding:7px 12px 5px; min-width:0; color:%5; }
+                QTabBar#tableDesignTabs::tab:selected { background:%7; border-color:%8; color:%9; }
+                QTabBar#tableDesignTabs::tab:!selected:hover { background:%10; }
+            )")
+                .arg(c.bgPanelHeader, c.borderSubtle, c.bgSubtle, c.border, c.textSecondary,
+                     c.bgCanvas, c.bgSurface, c.accentBorder, c.accentText)
+                .arg(c.bgHover) +
+            QStringLiteral(R"(
+                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:9px; }
+                QLabel#connectionSectionTitle, QLabel#tableNameLabel { font-weight:600; color:%3; }
+                QWidget#tableOptionsPage QLineEdit { background:%1; border:1px solid %4; color:%3;
+                                                   border-radius:6px; padding:5px 9px; min-height:22px; }
+                QWidget#tableOptionsPage QLineEdit:focus { border-color:%5; }
+                QFrame#tableDesignFeedback { background:%6; border:1px solid %7; border-radius:7px; }
+                QLabel#tableDesignMessage { color:%8; }
+                QFrame#tableDesignFeedback[level="warning"] { background:%9; border-color:%10; }
+            )")
+                .arg(c.bgSurface, c.borderSubtle, c.textPrimary, c.border, c.borderFocus,
+                     c.accentSoft, c.accentBorder, c.textSecondary, c.badgeTestBg)
+                .arg(c.badgeTestFg) +
+            QStringLiteral(R"(
+                QLabel#tableDesignMessage[level="warning"] { color:%1; }
+                QFrame#tableDesignFeedback[level="error"] { background:%2; border-color:%3; }
+                QLabel#tableDesignMessage[level="error"] { color:%3; }
+            )")
+                .arg(c.badgeTestFg, c.badgeProdBg, c.badgeProdFg));
+    });
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* toolbar=new QWidget;toolbar->setObjectName("tableToolbar");auto* tools=new QHBoxLayout(toolbar);quesail::ui::compactToolbarRow(tools,4,4);
     save=new quesail::ui::Button("保存","saveTable");save->setProperty("primary",true);quesail::ui::setButtonIcon(save,quesail::ui::QuickActionIcon::Save,Qt::white);tools->addWidget(save);add=new quesail::ui::Button("添加字段","addColumn", quesail::ui::QuickActionIcon::Add);insert=new quesail::ui::Button("插入字段","insertColumn", quesail::ui::QuickActionIcon::Add);remove=new quesail::ui::Button("删除字段","removeColumn", quesail::ui::QuickActionIcon::Remove);copyColumns_=new quesail::ui::Button("复制字段","copyTableColumns", quesail::ui::QuickActionIcon::Copy);pasteColumns_=new quesail::ui::Button("粘贴字段","pasteTableColumns", quesail::ui::QuickActionIcon::Paste);up=new quesail::ui::Button("上移","moveColumnUp",quesail::ui::QuickActionIcon::Up);down=new quesail::ui::Button("下移","moveColumnDown",quesail::ui::QuickActionIcon::Down);for(auto* b:{add,insert,remove,copyColumns_,pasteColumns_,up,down})tools->addWidget(b);
     reload=new quesail::ui::Button("重新读取","reloadTable", quesail::ui::QuickActionIcon::Refresh);reload->setVisible(existing);tools->addWidget(reload);stop=new quesail::ui::Button("停止","stopTable", quesail::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);tools->addStretch();layout->addWidget(toolbar);
@@ -948,8 +965,8 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             }
         }
         fieldFilterCount->setText(query.isEmpty()
-            ? QString("共 %1 个字段").arg(total)
-            : QString("匹配 %1 / %2").arg(visibleCount).arg(total));
+            ? quesail::trText(QString("共 %1 个字段")).arg(total)
+            : quesail::trText(QString("匹配 %1 / %2")).arg(visibleCount).arg(total));
         const int currentRow = fields->currentIndex().row();
         if (currentRow >= 0 && currentRow < total && fields->isRowHidden(currentRow)) {
             if (firstVisible >= 0)
@@ -1963,7 +1980,7 @@ void TablePane::updateSql() {
             else if (changes.isEmpty())
                 setFeedback("没有待保存的修改");
             else
-                setFeedback(QString("%1 条待执行 SQL%2").arg(changes.size())
+                setFeedback(quesail::trText(QString("%1 条待执行 SQL%2")).arg(changes.size())
                                 .arg(autoCommit ? "；此数据库的 DDL 会自动提交" : ""),
                             Feedback::Warning);
         }
@@ -2461,7 +2478,7 @@ QString TablePane::copySelectedColumnsAsAlterSql() {
         return {};
     if (auto *clipboard = QApplication::clipboard())
         clipboard->setText(sqlText);
-    setFeedback(QString("已复制 %1 个字段的 ALTER SQL").arg(selected.size()), Feedback::Info);
+    setFeedback(quesail::trText(QString("已复制 %1 个字段的 ALTER SQL")).arg(selected.size()), Feedback::Info);
     return sqlText;
 }
 

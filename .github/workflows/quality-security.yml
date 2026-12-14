@@ -1,0 +1,166 @@
+name: Quality, Security & DB Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Guard & Manifest Scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Scan repository for accidental credentials
+        run: |
+          python3 -m py_compile scripts/check-staged-secrets.py scripts/generate-release-manifest.py
+          python3 scripts/check-staged-secrets.py --all
+
+  static-analysis:
+    name: Cppcheck Static Analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck
+      - name: Run cppcheck on critical core & desktop files
+        run: |
+          cppcheck --enable=error,warning,performance,portability \
+            --std=c++20 --inline-suppr --suppress=missingIncludeSystem \
+            -I include -I src/core -I apps/desktop \
+            --error-exitcode=0 --xml 2> cppcheck-report.xml \
+            src/core/app_logger.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
+            src/core/auto_updater.cpp apps/desktop/main.cpp
+          cppcheck --enable=error --std=c++20 --inline-suppr --suppress=missingIncludeSystem \
+            -I include -I src/core -I apps/desktop \
+            --error-exitcode=1 \
+            src/core/app_logger.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
+            src/core/auto_updater.cpp
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: cppcheck-report
+          path: cppcheck-report.xml
+
+  asan-ubsan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    name: ASan + UBSan Test Run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Qt6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Configure and build with ASan + UBSan
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQUESAIL_BUNDLE_HIREDIS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan --parallel 3 \
+            --target quesail-security-logging-tests quesail-core-tests quesail-i18n-fk-tests quesail-theme-system-tests
+      - name: Run sanitizer tests with JUnit XML
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          ctest --test-dir build-asan --output-on-failure \
+            --output-junit "$PWD/build-asan/asan-junit.xml" \
+            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system)$"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: asan-junit
+          path: build-asan/asan-junit.xml
+
+  integration-db:
+    name: Live PostgreSQL, MySQL & ODBC Integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: quesail_ci
+          POSTGRES_PASSWORD: ci_pg_password_99
+          POSTGRES_DB: quesail_ci_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U quesail_ci -d quesail_ci_db"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password_99
+          MYSQL_DATABASE: quesail_ci_db
+          MYSQL_USER: quesail_ci
+          MYSQL_PASSWORD: ci_my_password_99
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uquesail_ci -pci_my_password_99"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Qt6, database dev libs & unixODBC driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc unixodbc-dev odbc-postgresql
+          odbcinst -q -d
+      - name: Build security and integration suite
+        run: |
+          cmake -S . -B build-int -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUNDLE_HIREDIS=ON
+          cmake --build build-int --parallel 3 --target quesail-security-logging-tests
+      - name: Run live PostgreSQL & MySQL integration tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QUESAIL_CI_PG_HOST: 127.0.0.1
+          QUESAIL_CI_PG_PORT: '5432'
+          QUESAIL_CI_PG_DB: quesail_ci_db
+          QUESAIL_CI_PG_USER: quesail_ci
+          QUESAIL_CI_PG_PASSWORD: ci_pg_password_99
+          QUESAIL_CI_MYSQL_HOST: 127.0.0.1
+          QUESAIL_CI_MYSQL_PORT: '3306'
+          QUESAIL_CI_MYSQL_DB: quesail_ci_db
+          QUESAIL_CI_MYSQL_USER: quesail_ci
+          QUESAIL_CI_MYSQL_PASSWORD: ci_my_password_99
+        run: |
+          ctest --test-dir build-int --output-on-failure \
+            --output-junit "$PWD/build-int/integration-junit.xml" \
+            -R "^quesail-security-logging$"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: integration-junit
+          path: build-int/integration-junit.xml

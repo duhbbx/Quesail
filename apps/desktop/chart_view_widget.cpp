@@ -1,4 +1,5 @@
 #include "chart_view_widget.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -819,8 +820,8 @@ void ChartViewWidget::rebuildSeries() {
         summaryLabel_->clear();
     } else {
         summaryLabel_->setText(series_.truncated
-                                   ? QStringLiteral("%1 项（已截断）").arg(series_.points.size())
-                                   : QStringLiteral("%1 项").arg(series_.points.size()));
+                                   ? quesail::trText(QStringLiteral("%1 项（已截断）")).arg(series_.points.size())
+                                   : quesail::trText(QStringLiteral("%1 项")).arg(series_.points.size()));
     }
     updateExportState();
 }
@@ -859,7 +860,7 @@ void ChartViewWidget::exportPng() {
     if (!image.save(path, "PNG")) {
         quesail::ui::MessageDialog::warning(
             this, QStringLiteral("导出 PNG 失败"),
-            QStringLiteral("无法写入图片文件：\n%1").arg(path));
+            quesail::trText(QStringLiteral("无法写入图片文件：\n%1")).arg(path));
     }
 }
 
@@ -884,6 +885,6 @@ void ChartViewWidget::exportSvg() {
     if (!file.open(QIODevice::WriteOnly) || file.write(svg) != svg.size() || !file.commit()) {
         quesail::ui::MessageDialog::warning(
             this, QStringLiteral("导出 SVG 失败"),
-            QStringLiteral("无法写入矢量文件：\n%1").arg(file.errorString()));
+            quesail::trText(QStringLiteral("无法写入矢量文件：\n%1")).arg(file.errorString()));
     }
 }

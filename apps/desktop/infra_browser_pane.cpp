@@ -1,4 +1,5 @@
 #include "infra_browser_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -691,9 +692,9 @@ void InfraBrowserPane::loadKubeContexts() {
 
         QFile file(path);
         if (!file.exists()) {
-            errorText = QStringLiteral("找不到 kubeconfig 文件：%1").arg(path);
+            errorText = quesail::trText(QStringLiteral("找不到 kubeconfig 文件：%1")).arg(path);
         } else if (!file.open(QIODevice::ReadOnly)) {
-            errorText = QStringLiteral("无法读取 kubeconfig：%1").arg(file.errorString());
+            errorText = quesail::trText(QStringLiteral("无法读取 kubeconfig：%1")).arg(file.errorString());
         } else if (!cancel->load()) {
             const QByteArray bytes = file.read(kMaxKubeconfigBytes);
             if (bytes.size() >= kMaxKubeconfigBytes && !file.atEnd()) {
@@ -735,7 +736,7 @@ void InfraBrowserPane::loadKubeContexts() {
                     for (int i = 0; i < guard->kubeContexts_.size(); ++i) {
                         const auto &ctx = guard->kubeContexts_.at(i);
                         const QString label = ctx.isCurrent
-                                                  ? QStringLiteral("%1（当前）").arg(ctx.name)
+                                                  ? quesail::trText(QStringLiteral("%1（当前）")).arg(ctx.name)
                                                   : ctx.name;
                         guard->kubeContextSelect_->addItem(label, ctx.name);
                         if (ctx.isCurrent)
@@ -747,7 +748,7 @@ void InfraBrowserPane::loadKubeContexts() {
                         guard->kubeNamespaceInput_->setText(defaultNs);
 
                     guard->kubeStatusLabel_->setText(
-                        QStringLiteral("已加载 %1 个上下文（当前：%2）")
+                        quesail::trText(QStringLiteral("已加载 %1 个上下文（当前：%2）"))
                             .arg(guard->kubeContexts_.size())
                             .arg(currentCtx.isEmpty() ? QStringLiteral("未指定") : currentCtx));
                 },
@@ -791,7 +792,7 @@ void InfraBrowserPane::queryKubeResources() {
     kubeBusy_ = true;
     kubeCancel_ = std::make_shared<std::atomic_bool>(false);
     updateKubeActionStates();
-    kubeStatusLabel_->setText(QStringLiteral("正在查询 Kubernetes %1…").arg(resourceKind));
+    kubeStatusLabel_->setText(quesail::trText(QStringLiteral("正在查询 Kubernetes %1…")).arg(resourceKind));
 
     QPointer<InfraBrowserPane> guard(this);
     const auto env = kubeProcessEnvironment();
@@ -814,7 +815,7 @@ void InfraBrowserPane::queryKubeResources() {
                                         ? output.errorText
                                         : (!output.stderrText.trimmed().isEmpty()
                                                ? output.stderrText.trimmed()
-                                               : QStringLiteral("kubectl 退出码 %1").arg(output.exitCode));
+                                               : quesail::trText(QStringLiteral("kubectl 退出码 %1")).arg(output.exitCode));
                 if (!k8sToken.isEmpty()) err.replace(k8sToken, QStringLiteral("******"));
                 guard->kubeStatusLabel_->setText(err);
                 quesail::ui::MessageDialog::warning(guard, QStringLiteral("查询 Kubernetes 资源失败"), err);
@@ -832,7 +833,7 @@ void InfraBrowserPane::queryKubeResources() {
             }
             guard->updateKubeActionStates();
 
-            QString msg = QStringLiteral("共返回 %1 个 %2 资源").arg(guard->kubeResources_.size()).arg(resourceKind);
+            QString msg = quesail::trText(QStringLiteral("共返回 %1 个 %2 资源")).arg(guard->kubeResources_.size()).arg(resourceKind);
             if (output.outputTruncated)
                 msg += QStringLiteral("（输出超过 4 MiB 上限，已截断）");
             guard->kubeStatusLabel_->setText(msg);
@@ -889,7 +890,7 @@ void InfraBrowserPane::viewSelectedPodLogs() {
     kubeBusy_ = true;
     kubeCancel_ = std::make_shared<std::atomic_bool>(false);
     updateKubeActionStates();
-    kubeStatusLabel_->setText(QStringLiteral("正在读取 Pod %1 日志…").arg(item.name));
+    kubeStatusLabel_->setText(quesail::trText(QStringLiteral("正在读取 Pod %1 日志…")).arg(item.name));
 
     QPointer<InfraBrowserPane> guard(this);
     const QString podName = item.name;
@@ -913,19 +914,19 @@ void InfraBrowserPane::viewSelectedPodLogs() {
                                         ? output.errorText
                                         : (!output.stderrText.trimmed().isEmpty()
                                                ? output.stderrText.trimmed()
-                                               : QStringLiteral("kubectl logs 退出码 %1").arg(output.exitCode));
+                                               : quesail::trText(QStringLiteral("kubectl logs 退出码 %1")).arg(output.exitCode));
                 if (!k8sToken.isEmpty()) err.replace(k8sToken, QStringLiteral("******"));
                 guard->kubeStatusLabel_->setText(err);
                 quesail::ui::MessageDialog::warning(guard, QStringLiteral("获取 Pod 日志失败"), err);
                 return;
             }
 
-            guard->kubeDetailTitle_->setText(QStringLiteral("Pod 日志：%1（最近 200 行）").arg(podName));
+            guard->kubeDetailTitle_->setText(quesail::trText(QStringLiteral("Pod 日志：%1（最近 200 行）")).arg(podName));
             const QString logText = QString::fromUtf8(output.stdoutBytes);
             guard->kubeDetailView_->setPlainText(logText.isEmpty() ? QStringLiteral("（无日志输出）") : logText);
             guard->kubeStatusLabel_->setText(output.outputTruncated
                                                  ? QStringLiteral("日志已加载（超过 4 MiB 上限，已截断）")
-                                                 : QStringLiteral("已加载 Pod %1 日志").arg(podName));
+                                                 : quesail::trText(QStringLiteral("已加载 Pod %1 日志")).arg(podName));
         });
 }
 
@@ -1021,7 +1022,7 @@ void InfraBrowserPane::executeLdapSearch() {
     ldapBusy_ = true;
     ldapCancel_ = std::make_shared<std::atomic_bool>(false);
     updateLdapActionStates();
-    ldapStatusLabel_->setText(QStringLiteral("正在检索 %1://%2:%3…").arg(scheme, host).arg(port));
+    ldapStatusLabel_->setText(quesail::trText(QStringLiteral("正在检索 %1://%2:%3…")).arg(scheme, host).arg(port));
 
     QPointer<InfraBrowserPane> guard(this);
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -1044,7 +1045,7 @@ void InfraBrowserPane::executeLdapSearch() {
                                         ? output.errorText
                                         : (!output.stderrText.trimmed().isEmpty()
                                                ? output.stderrText.trimmed()
-                                               : QStringLiteral("ldapsearch 退出码 %1").arg(output.exitCode));
+                                               : quesail::trText(QStringLiteral("ldapsearch 退出码 %1")).arg(output.exitCode));
                 guard->ldapStatusLabel_->setText(err);
                 quesail::ui::MessageDialog::warning(guard, QStringLiteral("LDAP 检索失败"), err);
                 return;
@@ -1054,7 +1055,7 @@ void InfraBrowserPane::executeLdapSearch() {
             guard->ldapEntries_ = quesail::parseLdifEntries(ldif, maskSecrets);
             guard->populateLdapTree();
 
-            QString msg = QStringLiteral("共解析 %1 条 LDAP 目录条目").arg(guard->ldapEntries_.size());
+            QString msg = quesail::trText(QStringLiteral("共解析 %1 条 LDAP 目录条目")).arg(guard->ldapEntries_.size());
             if (output.outputTruncated)
                 msg += QStringLiteral("（输出超过 4 MiB 上限，已截断）");
             guard->ldapStatusLabel_->setText(msg);
@@ -1182,7 +1183,7 @@ void InfraBrowserPane::launchProcessTask(const QString &program,
 
         if (!process.waitForStarted(5000)) {
             out.started = false;
-            out.errorText = QStringLiteral("无法启动 %1，请确认已安装并位于 PATH 中（%2）")
+            out.errorText = quesail::trText(QStringLiteral("无法启动 %1，请确认已安装并位于 PATH 中（%2）"))
                                 .arg(program, process.errorString());
         } else {
             out.started = true;
@@ -1208,7 +1209,7 @@ void InfraBrowserPane::launchProcessTask(const QString &program,
                 }
                 if (timer.elapsed() > kCommandTimeoutMs) {
                     out.timedOut = true;
-                    out.errorText = QStringLiteral("%1 执行超时（超过 30 秒）").arg(program);
+                    out.errorText = quesail::trText(QStringLiteral("%1 执行超时（超过 30 秒）")).arg(program);
                     process.kill();
                     process.waitForFinished(1500);
                     break;

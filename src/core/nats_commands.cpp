@@ -1,4 +1,5 @@
 #include "quesail/nats_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -52,7 +53,7 @@ std::optional<NatsStoredMessage> parseNatsStoredMessage(const QByteArray& respon
     if (object.contains("error")) {
         const auto code=object.value("error").toObject().value("err_code").toInt();
         if (code==10037) return {};
-        fail(QString("JetStream 消息读取失败（%1）。").arg(code));
+        fail(quesail::trText(QString("JetStream 消息读取失败（%1）。")).arg(code));
     }
     const auto message=object.value("message").toObject();
     bool valid=false;

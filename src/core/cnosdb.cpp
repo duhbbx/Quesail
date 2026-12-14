@@ -1,4 +1,5 @@
 #include "quesail/cnosdb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 #include "table_design_internal.hpp"
 
@@ -502,7 +503,7 @@ DataCommitResult writeCnosDbRows(Database& db,const ConnectionProfile& profile,c
         out.commitUnknown|=wrote;
         out.error=QString::fromUtf8(error.what());
         if (wrote)
-            out.error+=QString("。已完整提交 %1 行，当前行请刷新核对。").arg(out.inserted+out.updated+out.deleted);
+            out.error+=quesail::trText(QString("。已完整提交 %1 行，当前行请刷新核对。")).arg(out.inserted+out.updated+out.deleted);
     }
     return out;
 }

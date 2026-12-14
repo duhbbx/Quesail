@@ -1,4 +1,5 @@
 #include "migration_copilot_panel.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
@@ -147,7 +148,7 @@ public:
         if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
             switch (index.column()) {
             case 0: return r.ruleId;
-            case 1: return QStringLiteral("%1 · %2 次").arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.hitCount);
+            case 1: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.hitCount);
             case 2: return r.errorCode.isEmpty() ? r.phase : r.errorCode;
             case 3: return r.sourcePattern;
             case 4: return r.targetPattern;
@@ -269,7 +270,7 @@ public:
             case 0: return r.kbRuleId;
             case 1: return QStringLiteral("%1 -> %2").arg(quesail::databaseKindName(r.sourceDriver),
                                                           quesail::databaseKindName(r.targetDriver));
-            case 2: return QStringLiteral("%1 · %2 次").arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.verifiedCount);
+            case 2: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.verifiedCount);
             case 3: return r.sourcePattern;
             case 4: return r.targetPattern;
             case 5: return r.rationale;
@@ -488,7 +489,7 @@ void MigrationCopilotPanel::setErrorSummary(int unresolvedErrorCount, int cluste
         const QString kind = unresolvedErrorCount_ > 0 ? QStringLiteral("warning") : QStringLiteral("success");
         applyCopilotBadgeStyle(
             errorClusterBadge_,
-            QStringLiteral("待修复 %1 项 · %2 簇").arg(unresolvedErrorCount_).arg(clusterCount_),
+            quesail::trText(QStringLiteral("待修复 %1 项 · %2 簇")).arg(unresolvedErrorCount_).arg(clusterCount_),
             kind);
     }
     updateActionStates();
@@ -517,7 +518,7 @@ void MigrationCopilotPanel::refreshDisplay() {
     }
     if (memoryInspectorButton_) {
         memoryInspectorButton_->setText(
-            QStringLiteral("任务记忆 %1 条 · 知识库 %2 条")
+            quesail::trText(QStringLiteral("任务记忆 %1 条 · 知识库 %2 条"))
                 .arg(countMemoryEntries(memory_))
                 .arg(knowledgeBase_.rules.size()));
     }
@@ -528,7 +529,7 @@ void MigrationCopilotPanel::refreshDisplay() {
             QStringList pairs;
             for (auto it = memory_.l1Facts.schemaMappings.cbegin(); it != memory_.l1Facts.schemaMappings.cend(); ++it)
                 pairs << QStringLiteral("%1 -> %2").arg(it.key(), it.value());
-            blocks << QStringLiteral("[任务上下文] %1 -> %2 | Schema: %3 | L1决策 %4 · L2规则 %5 · L3对象 %6")
+            blocks << quesail::trText(QStringLiteral("[任务上下文] %1 -> %2 | Schema: %3 | L1决策 %4 · L2规则 %5 · L3对象 %6"))
                           .arg(quesail::databaseKindName(memory_.l1Facts.sourceDriver),
                                quesail::databaseKindName(memory_.l1Facts.targetDriver),
                                pairs.join(QStringLiteral(", ")))
@@ -592,7 +593,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
 
     auto *root = new QVBoxLayout(&dlg);
     auto *summary = new QLabel(
-        QStringLiteral("任务 %1 · L1 决策 %2 条 · L2 已验证规则 %3 条 · L3 失败轨迹对象 %4 个 · L4 跨任务知识库 %5 条%6")
+        quesail::trText(QStringLiteral("任务 %1 · L1 决策 %2 条 · L2 已验证规则 %3 条 · L3 失败轨迹对象 %4 个 · L4 跨任务知识库 %5 条%6"))
             .arg(memory_.taskId)
             .arg(memory_.l1Facts.confirmedDecisions.size())
             .arg(memory_.l2VerifiedRules.size())
@@ -801,7 +802,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
         reviewDlg.resize(560, 320);
         auto *vbox = new QVBoxLayout(&reviewDlg);
         auto *hint = new QLabel(
-            QStringLiteral("方言路由：%1 -> %2\n已自动剥离业务 Schema、表名、字面量与凭证，请审核无误后保存至跨任务 L4 知识库：")
+            quesail::trText(QStringLiteral("方言路由：%1 -> %2\n已自动剥离业务 Schema、表名、字面量与凭证，请审核无误后保存至跨任务 L4 知识库："))
                 .arg(quesail::databaseKindName(draft.sourceDriver),
                      quesail::databaseKindName(draft.targetDriver)),
             &reviewDlg);
@@ -875,7 +876,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
         kbMutated = true;
         quesail::ui::MessageDialog::information(
             &dlg, QStringLiteral("导入知识库成功"),
-            QStringLiteral("已脱敏合并 %1 条 L4 方言改写规则。").arg(importedCount));
+            quesail::trText(QStringLiteral("已脱敏合并 %1 条 L4 方言改写规则。")).arg(importedCount));
     });
 
     connect(kbExportBtn, &QToolButton::clicked, &dlg, [&] {
@@ -891,7 +892,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
         }
         quesail::ui::MessageDialog::information(
             &dlg, QStringLiteral("导出知识库成功"),
-            QStringLiteral("L4 方言知识库已脱敏导出至：\n%1").arg(path));
+            quesail::trText(QStringLiteral("L4 方言知识库已脱敏导出至：\n%1")).arg(path));
     });
 
     auto *footer = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);

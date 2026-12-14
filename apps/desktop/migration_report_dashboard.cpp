@@ -1,4 +1,5 @@
 #include "migration_report_dashboard.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "quesail/database_sql.hpp"
@@ -791,7 +792,7 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
 
     const QString srcName = report.sourceName.trimmed().isEmpty() ? quesail::databaseKindName(report.sourceDriver) : report.sourceName.trimmed();
     const QString dstName = report.targetName.trimmed().isEmpty() ? quesail::databaseKindName(report.targetDriver) : report.targetName.trimmed();
-    routeMetaLabel_->setText(QStringLiteral("%1 (%2) → %3 (%4) · 模式：%5 · 开始：%6 · 结束：%7")
+    routeMetaLabel_->setText(quesail::trText(QStringLiteral("%1 (%2) → %3 (%4) · 模式：%5 · 开始：%6 · 结束：%7"))
                                  .arg(srcName,
                                       quesail::databaseKindName(report.sourceDriver),
                                       dstName,
@@ -803,47 +804,47 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
     const QString gradeColorHex = (a.healthScore >= 90) ? pal.success
                                                         : ((a.healthScore >= 75) ? pal.accent
                                                                                  : ((a.healthScore >= 50) ? pal.warning : pal.danger));
-    healthGradeBadge_->setText(QStringLiteral("健康度 %1 分 · %2").arg(a.healthScore).arg(a.healthGrade));
+    healthGradeBadge_->setText(quesail::trText(QStringLiteral("健康度 %1 分 · %2")).arg(a.healthScore).arg(a.healthGrade));
     healthGradeBadge_->setStyleSheet(
         QStringLiteral("padding:3px 10px;border-radius:10px;font-weight:700;color:#ffffff;background:%1;")
             .arg(gradeColorHex));
 
     QString summaryText = a.executiveSummary;
     if (!report.aiHealthSummary.trimmed().isEmpty()) {
-        summaryText += QStringLiteral("\n\n[AI 迁移总结] %1").arg(report.aiHealthSummary.trimmed());
+        summaryText += quesail::trText(QStringLiteral("\n\n[AI 迁移总结] %1")).arg(report.aiHealthSummary.trimmed());
         if (!report.aiResidualRisks.isEmpty()) {
-            summaryText += QStringLiteral("\n• 遗留风险：%1")
+            summaryText += quesail::trText(QStringLiteral("\n• 遗留风险：%1"))
                                .arg(report.aiResidualRisks.mid(0, 2).join(QStringLiteral("；")));
         }
         if (!report.aiIndexRecommendations.isEmpty()) {
-            summaryText += QStringLiteral("\n• 索引建议：%1")
+            summaryText += quesail::trText(QStringLiteral("\n• 索引建议：%1"))
                                .arg(report.aiIndexRecommendations.mid(0, 2).join(QStringLiteral("；")));
         }
     }
     executiveSummaryLabel_->setText(summaryText);
 
-    kpiObjects_.valueLabel->setText(QStringLiteral("已创建 %1 / %2 个结构对象").arg(a.createdObjectCount).arg(a.schemaObjectCount));
-    kpiObjects_.subLabel->setText(QStringLiteral("迁移总条目 %1 · 数据表 %2 张").arg(a.totalItems).arg(a.dataTableCount));
+    kpiObjects_.valueLabel->setText(quesail::trText(QStringLiteral("已创建 %1 / %2 个结构对象")).arg(a.createdObjectCount).arg(a.schemaObjectCount));
+    kpiObjects_.subLabel->setText(quesail::trText(QStringLiteral("迁移总条目 %1 · 数据表 %2 张")).arg(a.totalItems).arg(a.dataTableCount));
 
-    kpiRows_.valueLabel->setText(QStringLiteral("%1 行").arg(a.migratedRows));
-    kpiRows_.subLabel->setText(QStringLiteral("失败 %1 行 · 均速 %2 行/秒")
+    kpiRows_.valueLabel->setText(quesail::trText(QStringLiteral("%1 行")).arg(a.migratedRows));
+    kpiRows_.subLabel->setText(quesail::trText(QStringLiteral("失败 %1 行 · 均速 %2 行/秒"))
                                    .arg(a.failedRows)
                                    .arg(a.throughputRowsPerSec > 0.0 ? QString::number(a.throughputRowsPerSec, 'f', 1) : QStringLiteral("0")));
 
-    kpiSuccessRate_.valueLabel->setText(QStringLiteral("%1%（成功 %2）").arg(QString::number(a.objectSuccessRatePercent, 'f', 1)).arg(a.successCount + a.resolvedCount));
-    kpiSuccessRate_.subLabel->setText(QStringLiteral("失败 %1 · 告警 %2 · 跳过 %3 · 未修复错误 %4")
+    kpiSuccessRate_.valueLabel->setText(quesail::trText(QStringLiteral("%1%（成功 %2）")).arg(QString::number(a.objectSuccessRatePercent, 'f', 1)).arg(a.successCount + a.resolvedCount));
+    kpiSuccessRate_.subLabel->setText(quesail::trText(QStringLiteral("失败 %1 · 告警 %2 · 跳过 %3 · 未修复错误 %4"))
                                           .arg(a.failedCount).arg(a.warningCount).arg(a.skippedCount).arg(a.unresolvedErrorCount));
 
     kpiTotalTime_.valueLabel->setText(formatElapsedDuration(a.totalElapsedMs));
-    kpiTotalTime_.subLabel->setText(QStringLiteral("对象结构 %1 · 数据迁移 %2 · 校验 %3")
+    kpiTotalTime_.subLabel->setText(quesail::trText(QStringLiteral("对象结构 %1 · 数据迁移 %2 · 校验 %3"))
                                         .arg(formatElapsedDuration(a.schemaElapsedMs),
                                              formatElapsedDuration(a.dataElapsedMs),
                                              formatElapsedDuration(a.verifyElapsedMs)));
 
-    kpiIndexFkTime_.valueLabel->setText(QStringLiteral("索引 %1 · 外键 %2")
+    kpiIndexFkTime_.valueLabel->setText(quesail::trText(QStringLiteral("索引 %1 · 外键 %2"))
                                             .arg(formatElapsedDuration(a.indexElapsedMs),
                                                  formatElapsedDuration(a.foreignKeyElapsedMs)));
-    kpiIndexFkTime_.subLabel->setText(QStringLiteral("约束 %1 · 后置补全阶段(S6) %2")
+    kpiIndexFkTime_.subLabel->setText(quesail::trText(QStringLiteral("约束 %1 · 后置补全阶段(S6) %2"))
                                           .arg(formatElapsedDuration(a.constraintElapsedMs),
                                                formatElapsedDuration(a.postConstraintsElapsedMs)));
 
@@ -851,8 +852,8 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
     const QString srcSpace = a.sourceTotalBytes > 0 ? quesail::formatMigrationBytes(a.sourceTotalBytes) : QStringLiteral("未采集");
     kpiStorage_.valueLabel->setText(tgtSpace);
     kpiStorage_.subLabel->setText(a.storageRatio > 0.0
-                                      ? QStringLiteral("源库约 %1 · 空间比率 %2x").arg(srcSpace, QString::number(a.storageRatio, 'f', 2))
-                                      : QStringLiteral("源库约 %1").arg(srcSpace));
+                                      ? quesail::trText(QStringLiteral("源库约 %1 · 空间比率 %2x")).arg(srcSpace, QString::number(a.storageRatio, 'f', 2))
+                                      : quesail::trText(QStringLiteral("源库约 %1")).arg(srcSpace));
 
     // Charts
     statusDonut_->setSlices({
@@ -913,7 +914,7 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
         issuesStatusBanner_->setStyleSheet(
             QStringLiteral("padding:2px 8px;border-radius:8px;font-weight:600;color:#ffffff;background:%1;").arg(pal.success));
     } else {
-        issuesStatusBanner_->setText(QStringLiteral("发现 %1 项问题与分析").arg(a.issues.size()));
+        issuesStatusBanner_->setText(quesail::trText(QStringLiteral("发现 %1 项问题与分析")).arg(a.issues.size()));
         issuesStatusBanner_->setStyleSheet(
             QStringLiteral("padding:2px 8px;border-radius:8px;font-weight:600;color:#ffffff;background:%1;").arg(pal.warning));
     }
@@ -977,8 +978,8 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
         objectTimingTable_->setItem(r, 6, new NumericSortTableItem(formatElapsedDuration(obj.elapsedMs), static_cast<double>(obj.elapsedMs)));
 
         const QString shareText = obj.errorSummary.trimmed().isEmpty()
-                                      ? QStringLiteral("占比 %1%").arg(QString::number(sharePct, 'f', 1))
-                                      : QStringLiteral("占比 %1% · %2").arg(QString::number(sharePct, 'f', 1), obj.errorSummary.trimmed());
+                                      ? quesail::trText(QStringLiteral("占比 %1%")).arg(QString::number(sharePct, 'f', 1))
+                                      : quesail::trText(QStringLiteral("占比 %1% · %2")).arg(QString::number(sharePct, 'f', 1), obj.errorSummary.trimmed());
         objectTimingTable_->setItem(r, 7, new NumericSortTableItem(shareText, sharePct));
     }
     objectTimingTable_->setSortingEnabled(true);

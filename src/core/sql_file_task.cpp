@@ -1,4 +1,5 @@
 #include "quesail/bigquery.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql_file_task.hpp"
 
 #include "quesail/database.hpp"
@@ -89,14 +90,14 @@ QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
     if (!startedAt.isEmpty() || !finishedAt.isEmpty()) {
         out += QStringLiteral("-- 执行时间: ") + startedAt + QStringLiteral(" -> ") + finishedAt + QLatin1Char('\n');
     }
-    out += QStringLiteral("-- 失败语句数: %1\n").arg(failures.size());
+    out += quesail::trText(QStringLiteral("-- 失败语句数: %1\n")).arg(failures.size());
     for (const auto& item : failures) {
         out += QStringLiteral("\n-- ----------------------------------------\n");
         QString fileName = item.file;
         fileName.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
         out += QStringLiteral("-- 文件: ") + fileName;
         if (item.line > 0)
-            out += QStringLiteral(" (第 %1 行)").arg(item.line);
+            out += quesail::trText(QStringLiteral(" (第 %1 行)")).arg(item.line);
         out += QLatin1Char('\n');
         QString errText = item.error;
         errText.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
@@ -288,7 +289,7 @@ QString expandSqlFileIncludesImpl(const QString& filePath, const QString& rootDi
     const QFileInfo info(filePath);
     const QString canonical = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
     if (activeStack.contains(canonical))
-        throw std::runtime_error(QStringLiteral("检测到 SQL 文件循环包含: %1").arg(info.fileName()).toStdString());
+        throw std::runtime_error(quesail::trText(QStringLiteral("检测到 SQL 文件循环包含: %1")).arg(info.fileName()).toStdString());
     if (depth > 0) {
         if (out.includedFiles.size() >= options.maxIncludedFiles)
             throw std::runtime_error("SQL 文件包含总数超出限制");
@@ -319,7 +320,7 @@ QString expandSqlFileIncludesImpl(const QString& filePath, const QString& rootDi
         if (!parseSqlIncludeDirective(line, &target, &preferCurrentDir)) return std::nullopt;
         const auto resolved = resolveIncludeFilePath(target, canonical, rootDir, preferCurrentDir);
         if (resolved.isEmpty())
-            throw std::runtime_error(QStringLiteral("无法定位被包含的 SQL 文件: %1").arg(target).toStdString());
+            throw std::runtime_error(quesail::trText(QStringLiteral("无法定位被包含的 SQL 文件: %1")).arg(target).toStdString());
         return expandSqlFileIncludesImpl(resolved, rootDir, encoding, options, depth + 1,
                                          activeStack, seenFiles, accumulatedBytes, out);
     });
@@ -332,7 +333,7 @@ SqlFileExpansionResult expandSqlFileIncludes(const QString& rootFilePath,
     SqlFileExpansionResult result;
     const QFileInfo rootInfo(rootFilePath);
     if (!rootInfo.exists() || !rootInfo.isFile())
-        throw std::runtime_error(QStringLiteral("找不到 SQL 脚本文件: %1").arg(rootFilePath).toStdString());
+        throw std::runtime_error(quesail::trText(QStringLiteral("找不到 SQL 脚本文件: %1")).arg(rootFilePath).toStdString());
     QStringList activeStack;
     QSet<QString> seenFiles;
     qint64 accumulatedBytes = 0;
@@ -374,7 +375,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     const auto fail = [&](const QString& file, const QString& error, int line = 0, const QString& failedSql = {}) {
         ++failures;
         if (errors.size() < 10)
-            errors << (file + (line ? QString(" 第 %1 行").arg(line) : QString{}) + "\n" + error.left(500));
+            errors << (file + (line ? quesail::trText(QString(" 第 %1 行")).arg(line) : QString{}) + "\n" + error.left(500));
         if (failedSql.trimmed().isEmpty()) return;
         if (omitted || failedStatements.size() >= 2000 || failedSql.size() > remainingSql) {
             ++omitted;
@@ -483,16 +484,16 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     const QDateTime finishedAt = QDateTime::currentDateTime();
     const QString startedStr = startedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     const QString finishedStr = finishedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    if (failures > errors.size()) errors << QString("另有 %1 项错误").arg(failures - errors.size());
+    if (failures > errors.size()) errors << quesail::trText(QString("另有 %1 项错误")).arg(failures - errors.size());
     result.error = errors.join("\n\n");
-    result.detail = QString("执行 %1 条，成功 %2 条，错误 %3 项").arg(attempted).arg(succeeded).arg(failures) +
+    result.detail = quesail::trText(QString("执行 %1 条，成功 %2 条，错误 %3 项")).arg(attempted).arg(succeeded).arg(failures) +
                     transactionStatus +
-                    QString("\n开始时间：%1 · 结束时间：%2 · 耗时：%3 ms")
+                    quesail::trText(QString("\n开始时间：%1 · 结束时间：%2 · 耗时：%3 ms"))
                         .arg(startedStr, finishedStr).arg(totalTimer.elapsed());
     if (!failedStatements.isEmpty())
         result.failedSqlExport = formatFailedSqlExport(failedStatements, startedStr, finishedStr);
     if (omitted) {
-        const auto notice = QStringLiteral("已达到失败 SQL 导出上限，另有 %1 条语句未导出，请查看原文件。").arg(omitted);
+        const auto notice = quesail::trText(QStringLiteral("已达到失败 SQL 导出上限，另有 %1 条语句未导出，请查看原文件。")).arg(omitted);
         result.detail += "\n" + notice;
         result.failedSqlExport.prepend("-- " + notice + "\n");
     }
@@ -528,7 +529,8 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
         }
         const QString dbTarget = targets.at(i);
         if (context.report)
-            context.report((i * 100) / targets.size(), QStringLiteral("正在执行目标库：%1").arg(dbTarget));
+            context.report(TaskProgress{i, targets.size(), TaskUnit::Items,
+                                        quesail::trText(QStringLiteral("正在执行目标库：%1")).arg(dbTarget)});
 
         MultiTargetDatabaseOutcome item;
         item.database = dbTarget;
@@ -595,9 +597,10 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
             break;
     }
     if (context.report)
-        context.report(100, QStringLiteral("多库脚本执行完成：%1/%2 成功")
-                                .arg(report.succeededTargets)
-                                .arg(report.totalTargets));
+        context.report(TaskProgress{targets.size(), targets.size(), TaskUnit::Items,
+                                    quesail::trText(QStringLiteral("多库脚本执行完成：%1/%2 成功"))
+                                        .arg(report.succeededTargets)
+                                        .arg(report.totalTargets)});
     return report;
 }
 
@@ -673,7 +676,7 @@ ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
         if (!isStrictlyReadOnlyStatement(stmtBytes.toStdString(), dialect)) {
             plan.eligibleForParallel = false;
             plan.recommendedWorkers = 1;
-            plan.fallbackReason = QStringLiteral("第 %1 条语句包含写入、DDL 或会话状态变更，需按顺序执行").arg(i + 1);
+            plan.fallbackReason = quesail::trText(QStringLiteral("第 %1 条语句包含写入、DDL 或会话状态变更，需按顺序执行")).arg(i + 1);
             return plan;
         }
     }
@@ -732,12 +735,12 @@ SqlFileScanStats scanSqlFileStats(const QString& filePath, const Cancellation& c
     SqlFileScanStats stats;
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile()) {
-        stats.error = QStringLiteral("找不到 SQL 文件：%1").arg(filePath);
+        stats.error = quesail::trText(QStringLiteral("找不到 SQL 文件：%1")).arg(filePath);
         return stats;
     }
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
-        stats.error = QStringLiteral("无法读取 SQL 文件：%1").arg(file.errorString());
+        stats.error = quesail::trText(QStringLiteral("无法读取 SQL 文件：%1")).arg(file.errorString());
         return stats;
     }
 

@@ -1,4 +1,5 @@
 #include "quesail/ai_profiles.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/secret_store.hpp"
 #include <QFileInfo>
@@ -231,7 +232,7 @@ AiModelListParseResult parseAiModelListResponse(const QByteArray &responseBody, 
     AiModelListParseResult res;
     const QString text = QString::fromUtf8(responseBody).trimmed();
     if (text.isEmpty()) {
-        res.error = QStringLiteral("模型接口返回空响应（HTTP %1）。").arg(httpStatusCode);
+        res.error = quesail::trText(QStringLiteral("模型接口返回空响应（HTTP %1）。")).arg(httpStatusCode);
         return res;
     }
 
@@ -247,15 +248,15 @@ AiModelListParseResult parseAiModelListResponse(const QByteArray &responseBody, 
         const auto m = titleRe.match(text.left(8192));
         const QString pageTitle = m.hasMatch() ? m.captured(1).simplified() : QString{};
         res.error = pageTitle.isEmpty()
-            ? QStringLiteral("接口返回了 HTML 页面而非 JSON 模型列表（HTTP %1），请核对 Base URL 或网关认证设置。").arg(httpStatusCode)
-            : QStringLiteral("接口返回了 HTML 页面（%1，HTTP %2），请核对 Base URL 或网关认证设置。").arg(pageTitle).arg(httpStatusCode);
+            ? quesail::trText(QStringLiteral("接口返回了 HTML 页面而非 JSON 模型列表（HTTP %1），请核对 Base URL 或网关认证设置。")).arg(httpStatusCode)
+            : quesail::trText(QStringLiteral("接口返回了 HTML 页面（%1，HTTP %2），请核对 Base URL 或网关认证设置。")).arg(pageTitle).arg(httpStatusCode);
         return res;
     }
 
     QJsonParseError parseErr;
     const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parseErr);
     if (parseErr.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
-        res.error = QStringLiteral("解析模型列表 JSON 失败：%1").arg(parseErr.errorString());
+        res.error = quesail::trText(QStringLiteral("解析模型列表 JSON 失败：%1")).arg(parseErr.errorString());
         return res;
     }
 

@@ -1,4 +1,5 @@
 #include "quesail/nacos_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -79,7 +80,7 @@ NacosRequest nacosRequest(const ConnectionProfile& profile,const QJsonObject& co
         if (!command.contains(field)) return;
         const auto value=command.value(field);
         if (!value.isString() || value.toString().contains(QChar(0)) || value.toString().toUtf8().size()>1024*1024)
-            fail(QString("Nacos %1 必须为有效文本。").arg(field));
+            fail(quesail::trText(QString("Nacos %1 必须为有效文本。")).arg(field));
         values << qMakePair(QByteArray(field),value.toString());
     };
     auto allowed=QStringList{"operation"};
@@ -201,7 +202,7 @@ QueryResult decodeNacos(const NacosRequest& request,int status,const QByteArray&
         if (status==403 || status==401 || code==10001) out.result.error="Nacos 拒绝凭据或当前账号缺少权限。";
         else if (code==20004) out.result.error="Nacos 对象不存在。";
         else if (code==20005) out.result.error="Nacos 配置已经变化，请重新读取后提交。";
-        else out.result.error=QString("Nacos 操作失败（HTTP %1，服务代码 %2）。").arg(status).arg(code);
+        else out.result.error=quesail::trText(QString("Nacos 操作失败（HTTP %1，服务代码 %2）。")).arg(status).arg(code);
         out.result.executionUnknown=request.writes && status>=500 && code!=20005;
         return std::move(out.result);
     }

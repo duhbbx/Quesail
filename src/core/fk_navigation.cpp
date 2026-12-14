@@ -1,4 +1,5 @@
 #include "quesail/fk_navigation.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/grid_analytics.hpp"
@@ -547,7 +548,7 @@ QVector<SuggestedForeignKey> suggestMissingForeignKeys(const QVector<TableDefini
                 const QString tgtBucket = typeBucket(tgt.pkType);
                 if (!srcBucket.isEmpty() && srcBucket == tgtBucket) {
                     conf = qMin(100, conf + 10);
-                    reason += QStringLiteral("且数据类型兼容（%1）").arg(tgt.pkType);
+                    reason += quesail::trText(QStringLiteral("且数据类型兼容（%1）")).arg(tgt.pkType);
                 }
                 if (conf < threshold)
                     continue;

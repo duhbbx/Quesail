@@ -6,10 +6,13 @@
 #include "quesail/keymap_presets.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/statement_templates.hpp"
+#include "quesail/i18n.hpp"
+#include <QHash>
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QIcon>
 #include <QPointer>
+#include <QVector>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -183,6 +186,11 @@ class MainWindow final : public QMainWindow {
     QAction *newTableAction_ = nullptr, *alterTableAction_ = nullptr,
             *runAction_ = nullptr, *formatAction_ = nullptr,
             *exportAction_ = nullptr;
+    QMenu *themeMenu_ = nullptr;
+    QMenu *languageMenu_ = nullptr;
+    QAction *followSystemThemeAction_ = nullptr;
+    QVector<QAction *> themeChoiceActions_;
+    QHash<quesail::UiLanguage, QAction *> languageChoiceActions_;
     QString dataDirectory_;
     StartupTiming *startupTiming_ = nullptr;
     ApplicationHelp *applicationHelp_ = nullptr;
@@ -390,6 +398,10 @@ class MainWindow final : public QMainWindow {
     void formatCurrent();
     void formatWorkspaceEditor(SourcePane *);
     void showSettings(int category = 0, const QString &mcpConnection = {}, const QString &mcpDatabase = {});
+    void rebuildThemeMenu();
+    void applyActiveTheme(const QString &themeSetting, bool persist = true);
+    void applyActiveLanguage(quesail::UiLanguage lang, bool persist = true);
+    void retranslateUi();
     void applyEditorSettings();
     void exportCurrent();
     QueryPane *currentPane() const;

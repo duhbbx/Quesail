@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quesail/ui_theme.hpp"
 #include <QAbstractItemView>
 #include <QEvent>
 #include <QFrame>
@@ -9,32 +10,32 @@
 namespace quesail::ui {
 
 inline constexpr int popupCornerRadius = 9;
-inline constexpr auto popupFill = "#ffffff";
-inline constexpr auto popupBorder = "#ccd7e3";
+
+inline QString popupFillColor() { return quesail::activeThemeSpec().colors.bgSurface; }
+inline QString popupBorderColor() { return quesail::activeThemeSpec().colors.border; }
 
 // 准备弹出窗口（popup）的辅助函数，把一个普通 QWidget 配置成适合作为自定义弹出窗口使用的状态
 inline void preparePopupWindow(QWidget &widget) {
     // macOS can add a rectangular outline with its window shadow. The popup
     // draws its own edge, and the window only supplies transparent corners.
-    // Qt::FramelessWindowHint：去掉操作系统绘制的标题栏和窗口边框。因为弹出窗口通常自己画圆角边框，系统的边框会与之冲突（出现"双边框"）。
-    // Qt::NoDropShadowWindowHint：关闭系统自带的窗口阴影。注释里特别说明了原因——macOS 会给窗口加一个矩形阴影/轮廓，
-    // 而这个 popup 是透明背景、自己画圆角边的，系统的矩形阴影会从透明圆角处"露出来"，形成难看的方形轮廓伪影。关掉它之后，阴影由控件自己负责绘制。
-    // 注意这里用的是 widget.windowFlags() | ...，即保留调用方已有的标志（比如 Qt::Popup、Qt::Tool），只追加这两个，这是正确的做法
-    widget.setWindowFlags(widget.windowFlags() | Qt::FramelessWindowHint |
-                          Qt::NoDropShadowWindowHint);
+    const Qt::WindowFlags required = Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint;
+    if ((widget.windowFlags() & required) != required)
+        widget.setWindowFlags(widget.windowFlags() | required);
 
-    // 设置透明背景（setAttribute）
-    // 让控件的背景透明。这样：
-    // 圆角外的"角落"能真正透出后面的内容，而不是被默认调色板颜色填成不透明；
-    // 边缘可以做抗锯齿，显示更平滑。
     widget.setAttribute(Qt::WA_TranslucentBackground);
+    widget.setWindowOpacity(1.0);
 }
 
-inline void paintPopupSurface(QWidget &widget) {
+inline void paintPopupSurface(QWidget &widget, const QString &fillOverride = {}) {
     QPainter painter(&widget);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(widget.rect(), Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor(popupBorder));
-    painter.setBrush(QColor(popupFill));
+    QColor fill(fillOverride.isEmpty() ? popupFillColor() : fillOverride);
+    fill.setAlpha(255);
+    painter.setPen(QColor(popupBorderColor()));
+    painter.setBrush(fill);
     painter.drawRoundedRect(
         QRectF(widget.rect()).adjusted(0.5, 0.5, -0.5, -0.5), popupCornerRadius,
         popupCornerRadius);
@@ -54,7 +55,7 @@ class PopupSurface : public QFrame {
 inline QString popupSurfaceStyle() {
     return QStringLiteral(
                "background:%1; border:1px solid %2; border-radius:%3px;")
-        .arg(QLatin1String(popupFill), QLatin1String(popupBorder))
+        .arg(popupFillColor(), popupBorderColor())
         .arg(popupCornerRadius);
 }
 

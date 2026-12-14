@@ -1,4 +1,5 @@
 #include "import_wizard_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include "message_dialog.hpp"
 #include "quesail/data_edit.hpp"
@@ -115,7 +116,7 @@ bool streamCsvRows(const QString &path,
                    const quesail::Cancellation &cancel) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        throw std::runtime_error(QStringLiteral("无法打开文件：%1").arg(file.errorString()).toStdString());
+        throw std::runtime_error(quesail::trText(QStringLiteral("无法打开文件：%1")).arg(file.errorString()).toStdString());
 
     QTextStream stream(&file);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -437,10 +438,10 @@ public:
         if (orientation == Qt::Vertical)
             return section + 1;
         switch (section) {
-        case 0: return QStringLiteral("源列");
-        case 1: return QStringLiteral("示例值");
-        case 2: return QStringLiteral("目标字段");
-        case 3: return QStringLiteral("目标类型");
+        case 0: return quesail::trText(QStringLiteral("源列"));
+        case 1: return quesail::trText(QStringLiteral("示例值"));
+        case 2: return quesail::trText(QStringLiteral("目标字段"));
+        case 3: return quesail::trText(QStringLiteral("目标类型"));
         default: return {};
         }
     }
@@ -506,7 +507,7 @@ public:
         for (int c = 0; c < columns.size(); ++c) {
             Entry e;
             e.sourceIndex = c;
-            e.sourceName = columns.at(c).isEmpty() ? QStringLiteral("列 %1").arg(c + 1) : columns.at(c);
+            e.sourceName = columns.at(c).isEmpty() ? quesail::trText(QStringLiteral("列 %1")).arg(c + 1) : columns.at(c);
             for (const auto &row : rows) {
                 const QVariant cell = row.value(c);
                 if (cell.isValid() && !cell.isNull() && !cell.toString().isEmpty()) {
@@ -933,7 +934,7 @@ QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
         return QStringLiteral("原文件：未选择导入文件");
     const QFileInfo info(trimmed);
     const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
-    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
+    return quesail::trText(QStringLiteral("原文件：%1 · %2")).arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
 }
 
 ImportWizardDialog::~ImportWizardDialog() {
@@ -998,7 +999,7 @@ QString ImportWizardDialog::formatImportBatchBanner(const QStringList &filePaths
     if (filePaths.size() == 1)
         return formatImportSourceBanner(filePaths.front());
     const QFileInfo firstInfo(filePaths.front());
-    return QStringLiteral("已选 %1 个文件（首个：%2）")
+    return quesail::trText(QStringLiteral("已选 %1 个文件（首个：%2）"))
         .arg(filePaths.size())
         .arg(firstInfo.fileName());
 }
@@ -1149,7 +1150,7 @@ void ImportWizardDialog::reloadPreview() {
                     }
                     const int colCount = preview.columns.size();
                     for (int c = 0; c < colCount; ++c)
-                        result.columns << QStringLiteral("列 %1").arg(c + 1);
+                        result.columns << quesail::trText(QStringLiteral("列 %1")).arg(c + 1);
                 }
             } else {
                 QChar delimiter = QLatin1Char(',');
@@ -1190,7 +1191,7 @@ void ImportWizardDialog::reloadPreview() {
 
                 if (maxCols > result.columns.size()) {
                     for (int c = result.columns.size(); c < maxCols; ++c)
-                        result.columns << QStringLiteral("列 %1").arg(c + 1);
+                        result.columns << quesail::trText(QStringLiteral("列 %1")).arg(c + 1);
                 }
                 for (auto &row : result.rows) {
                     if (row.size() < maxCols)
@@ -1247,10 +1248,10 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
     previewLoaded_ = !preview.columns.isEmpty();
 
     const QString countText = preview.truncated
-        ? QStringLiteral("预览前 %1 行 · %2 列（文件已截断预览）")
+        ? quesail::trText(QStringLiteral("预览前 %1 行 · %2 列（文件已截断预览）"))
               .arg(preview.rows.size())
               .arg(preview.columns.size())
-        : QStringLiteral("共 %1 行 · %2 列")
+        : quesail::trText(QStringLiteral("共 %1 行 · %2 列"))
               .arg(preview.rows.size())
               .arg(preview.columns.size());
     summaryLabel_->setText(countText);
@@ -1338,7 +1339,7 @@ QString ImportWizardDialog::buildInsertPreviewSql(quesail::DatabaseKind kind,
     if (!insertTmpl.nativeConflictSupported && !insertTmpl.unsupportedReason.isEmpty())
         lines << insertTmpl.unsupportedReason;
     if (sampleRows.size() > maxRows) {
-        lines << QStringLiteral("-- 仅预览前 %1 行（共 %2 行样本数据）")
+        lines << quesail::trText(QStringLiteral("-- 仅预览前 %1 行（共 %2 行样本数据）"))
                      .arg(maxRows)
                      .arg(sampleRows.size());
     }
@@ -1500,7 +1501,7 @@ void ImportWizardDialog::startImport() {
         auto recordError = [&](qint64 rowNumber, const QString &message) {
             ++failed;
             if (errors.size() < kMaxImportErrors) {
-                const QString line = QStringLiteral("第 %1 行：%2").arg(rowNumber).arg(message);
+                const QString line = quesail::trText(QStringLiteral("第 %1 行：%2")).arg(rowNumber).arg(message);
                 errors << line;
                 if (self) {
                     QMetaObject::invokeMethod(self, [self, line] {
@@ -1614,7 +1615,7 @@ void ImportWizardDialog::startImport() {
                     QMetaObject::invokeMethod(self, [self, imported, failed] {
                         if (self) {
                             self->statusLabel_->setText(
-                                QStringLiteral("已导入 %1 行，失败 %2 行").arg(imported).arg(failed));
+                                quesail::trText(QStringLiteral("已导入 %1 行，失败 %2 行")).arg(imported).arg(failed));
                         }
                     }, Qt::QueuedConnection);
                 }
@@ -1635,7 +1636,7 @@ void ImportWizardDialog::startImport() {
                             ++imported;
                         } catch (const std::exception &e) {
                             recordError(item.rowNumber, QString::fromUtf8(e.what()));
-                            fatalError = QStringLiteral("第 %1 行导入失败：%2")
+                            fatalError = quesail::trText(QStringLiteral("第 %1 行导入失败：%2"))
                                              .arg(item.rowNumber)
                                              .arg(QString::fromUtf8(e.what()));
                             stoppedEarly = true;
@@ -1708,7 +1709,7 @@ void ImportWizardDialog::startImport() {
                 if (currentPath.isEmpty())
                     continue;
                 if (filesToImport.size() > 1 && self) {
-                    const QString fileMsg = QStringLiteral("正在导入第 %1/%2 个文件：%3")
+                    const QString fileMsg = quesail::trText(QStringLiteral("正在导入第 %1/%2 个文件：%3"))
                                                 .arg(fi + 1)
                                                 .arg(filesToImport.size())
                                                 .arg(QFileInfo(currentPath).fileName());
@@ -1801,28 +1802,28 @@ void ImportWizardDialog::finishImport(qint64 imported,
         errorLog_->show();
     }
     if (failed > kMaxImportErrors) {
-        appendLogLine(QStringLiteral("其余 %1 条错误已省略（仅显示前 %2 条）")
+        appendLogLine(quesail::trText(QStringLiteral("其余 %1 条错误已省略（仅显示前 %2 条）"))
                           .arg(failed - kMaxImportErrors)
                           .arg(kMaxImportErrors));
     }
 
     if (cancelled) {
-        statusLabel_->setText(QStringLiteral("导入已停止：已导入 %1 行，失败 %2 行").arg(imported).arg(failed));
+        statusLabel_->setText(quesail::trText(QStringLiteral("导入已停止：已导入 %1 行，失败 %2 行")).arg(imported).arg(failed));
     } else if (!fatalError.isEmpty()) {
-        statusLabel_->setText(QStringLiteral("导入未完成：%1").arg(fatalError));
+        statusLabel_->setText(quesail::trText(QStringLiteral("导入未完成：%1")).arg(fatalError));
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导入失败"), fatalError);
     } else if (failed > 0) {
-        statusLabel_->setText(QStringLiteral("导入完成：成功 %1 行，失败 %2 行").arg(imported).arg(failed));
+        statusLabel_->setText(quesail::trText(QStringLiteral("导入完成：成功 %1 行，失败 %2 行")).arg(imported).arg(failed));
         quesail::ui::MessageDialog::information(
             this,
             QStringLiteral("导入完成"),
-            QStringLiteral("成功导入 %1 行，%2 行失败，详情请查看错误列表。").arg(imported).arg(failed));
+            quesail::trText(QStringLiteral("成功导入 %1 行，%2 行失败，详情请查看错误列表。")).arg(imported).arg(failed));
     } else {
-        statusLabel_->setText(QStringLiteral("导入完成：共导入 %1 行").arg(imported));
+        statusLabel_->setText(quesail::trText(QStringLiteral("导入完成：共导入 %1 行")).arg(imported));
         quesail::ui::MessageDialog::information(
             this,
             QStringLiteral("导入完成"),
-            QStringLiteral("已成功导入 %1 行数据。").arg(imported));
+            quesail::trText(QStringLiteral("已成功导入 %1 行数据。")).arg(imported));
     }
     updateControls();
 }

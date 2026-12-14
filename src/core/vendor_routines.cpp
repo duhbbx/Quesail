@@ -1,4 +1,5 @@
 #include "quesail/informix.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/bigquery.hpp"
 #include "quesail/vendor_routines.hpp"
 #include "quesail/query_context.hpp"
@@ -151,7 +152,7 @@ Header header(const Tokens& t,K k) {
     if(t.word(i,"AGGREGATE") || t.word(i,"EXTERNAL"))++i;
     if(t.word(i,"FUNCTION"))h.kind="function";
     else if(t.word(i,"PROCEDURE"))h.kind="procedure";
-    else fail("对象定义类型不匹配"+(k==K::Oscar?QString("（源码头部：%1 %2 %3 %4）").arg(t.text(0),t.text(1),t.text(2),t.text(3)):QString{}));
+    else fail("对象定义类型不匹配"+(k==K::Oscar?quesail::trText(QString("（源码头部：%1 %2 %3 %4）")).arg(t.text(0),t.text(1),t.text(2),t.text(3)):QString{}));
     ++i;if(t.word(i,"IF"))fail("对象设计请使用 CREATE，不使用 IF NOT EXISTS");
     h.begin=t.values.value(i).begin;
     h.parts<<t.name(i,k);h.end=t.values[i].end;
@@ -348,7 +349,7 @@ SourceDefinition readInformixRoutine(Database& db,const ConnectionProfile& p,con
         if(row[4].toInt()!=2){d.creationContext["language"]="外部例程";d.creationContext["readOnlyDefinition"]=true;d.creationContext["readOnlyReason"]="当前例程由外部语言实现；此页仅显示目录属性，不能用不完整源码重建。";d.sql="-- "+d.creationContext["readOnlyReason"].toString();}
         else{
             d.sql=informixText(db,d.node.key,"T",c);if(d.sql.trimmed().isEmpty())fail("无权读取完整 SPL / PL/SQL 源码");const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
-            bool legacy=false;for(int i=0;i<t.values.size();++i)legacy|=t.word(i,"RETURNING");if((h.kind!=requested.kind && !(requested.kind=="function" && h.kind=="procedure" && legacy)) || h.parts.last()!=requested.object || (h.parts.size()>1 && h.parts[h.parts.size()-2]!=requested.schema))fail(QString("例程源码与目录身份不一致：目录 %1 %2.%3，源码 %4 %5").arg(requested.kind,requested.schema,requested.object,h.kind,h.parts.join('.')));if(h.types.size()!=row[6].toInt())fail("例程参数声明未完整读取");d.creationContext["informixSourceKind"]=h.kind;
+            bool legacy=false;for(int i=0;i<t.values.size();++i)legacy|=t.word(i,"RETURNING");if((h.kind!=requested.kind && !(requested.kind=="function" && h.kind=="procedure" && legacy)) || h.parts.last()!=requested.object || (h.parts.size()>1 && h.parts[h.parts.size()-2]!=requested.schema))fail(quesail::trText(QString("例程源码与目录身份不一致：目录 %1 %2.%3，源码 %4 %5")).arg(requested.kind,requested.schema,requested.object,h.kind,h.parts.join('.')));if(h.types.size()!=row[6].toInt())fail("例程参数声明未完整读取");d.creationContext["informixSourceKind"]=h.kind;
             const auto signature=signatureKey(h.types);if(requested.key.isEmpty() && !requested.tableProperties.value("routineIdentitySignature").toString().isEmpty() && normalizedType(signature)!=normalizedType(requested.tableProperties.value("routineIdentitySignature").toString()))continue;
             d.node.detail=h.types.join(", ");d.node.tableProperties["informixSignature"]=signature;d.creationContext["informixSignature"]=signature;d.creationContext["informixModes"]=h.modes.join(',');
             bool spl=false;for(int i=0;i<t.values.size();++i)if(t.word(i,"RETURNING") || (t.word(i,"END") && (t.word(i+1,"FUNCTION") || t.word(i+1,"PROCEDURE"))))spl=true;
@@ -425,7 +426,7 @@ CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const C
         for(const auto& row:rows.rows){auto n=folder;n.kind=procedure?"procedure":"function";n.object=n.name=row[6].toString();n.key=row[1].toString();n.expandable=true;n.tableProperties["routineKind"]=n.kind;const auto d=xuguDefinition(p,n,row);n.detail=d.node.detail;out.nodes<<n;}return out;
     }
     if(informix(p.driver)){
-        for(const auto& row:informixMetadata(db,p,folder,c,true).rows){auto n=folder;n.kind=procedure?"procedure":"function";n.key=row[0].toString();n.object=n.name=row[1].toString();n.detail=QString("%1 个参数 · ID %2").arg(row[6].toInt()).arg(n.key);n.expandable=true;n.tableProperties["routineKind"]=n.kind;
+        for(const auto& row:informixMetadata(db,p,folder,c,true).rows){auto n=folder;n.kind=procedure?"procedure":"function";n.key=row[0].toString();n.object=n.name=row[1].toString();n.detail=quesail::trText(QString("%1 个参数 · ID %2")).arg(row[6].toInt()).arg(n.key);n.expandable=true;n.tableProperties["routineKind"]=n.kind;
             if(row[4].toInt()==2){
                 try{auto d=readInformixRoutine(db,p,n,c);n.detail=d.node.detail;n.tableProperties=d.node.tableProperties;}
                 catch(const std::exception& e){if(c->load() || !db.healthy())throw;n.tableProperties["routineDefinitionWarning"]=QString::fromUtf8(e.what());n.detail+=" · 完整定义不可用";}

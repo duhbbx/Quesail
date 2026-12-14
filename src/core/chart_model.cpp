@@ -1,4 +1,5 @@
 #include "quesail/chart_model.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QHash>
 #include <QXmlStreamWriter>
@@ -199,7 +200,7 @@ ChartSeriesData buildChartSeries(const QueryResult &result, const ChartSpec &spe
 
     data.xLabel = result.columns.at(spec.xColumn);
     if (spec.aggregation == ChartAggregation::Count) {
-        data.yLabel = validY ? QStringLiteral("%1 (计数)").arg(result.columns.at(spec.yColumn))
+        data.yLabel = validY ? quesail::trText(QStringLiteral("%1 (计数)")).arg(result.columns.at(spec.yColumn))
                              : QStringLiteral("计数");
     } else {
         data.yLabel = result.columns.at(spec.yColumn);

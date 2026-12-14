@@ -1,4 +1,5 @@
 #include "redis_workspace_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor_completion.hpp"
 #include "export_paths.hpp"
@@ -399,7 +400,7 @@ void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profil
         }
         const auto& result=resultPages_[index];
         consoleResultModel_->setResult(result);
-        consoleResultStatus_->setText(QString("%1 行%2").arg(result.rows.size()).arg(
+        consoleResultStatus_->setText(quesail::trText(QString("%1 行%2")).arg(result.rows.size()).arg(
             result.truncated || result.cellTruncated ? " · 已达到输出上限" : ""));
     });
     connect(clear,&Button::clicked,this,[this] {
@@ -487,9 +488,9 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
         const auto node = target->redis.mode == quesail::RedisMode::Cluster
             ? QStringLiteral("集群命令连接所在节点的")
             : target->redis.mode == quesail::RedisMode::Sentinel ? QStringLiteral("当前主节点的") : QString{};
-        const auto scope = flushInstance ? QString("清空%1所有逻辑库的键。").arg(node)
-                                         : QString("清空%1db%2 中的所有键。").arg(node, database_);
-        const auto message = QString("%1（%2:%3）\n%4 将%5\n此操作无法撤销。")
+        const auto scope = flushInstance ? quesail::trText(QString("清空%1所有逻辑库的键。")).arg(node)
+                                         : quesail::trText(QString("清空%1db%2 中的所有键。")).arg(node, database_);
+        const auto message = quesail::trText(QString("%1（%2:%3）\n%4 将%5\n此操作无法撤销。"))
             .arg(target->name, target->host).arg(target->port).arg(commands.join("、"), scope);
         if (quesail::ui::MessageDialog::warning(this, "确认 Redis 清库", message,
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
@@ -716,13 +717,13 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
             }
         }
         for (qsizetype index=0;index<resultPages_.size();++index)
-            consoleResults_->addItem(QString("结果 %1").arg(index+1));
+            consoleResults_->addItem(quesail::trText(QString("结果 %1")).arg(index+1));
         consoleResults_->setVisible(resultPages_.size()>1);
         if (!resultPages_.isEmpty()) {
             consoleResults_->setCurrentIndex(0);
             const auto& first=resultPages_.first();
             consoleResultModel_->setResult(first);
-            consoleResultStatus_->setText(QString("%1 行%2").arg(first.rows.size()).arg(
+            consoleResultStatus_->setText(quesail::trText(QString("%1 行%2")).arg(first.rows.size()).arg(
                 first.truncated || first.cellTruncated ? " · 已达到输出上限" : ""));
         } else {
             consoleResultModel_->setResult({});
@@ -738,7 +739,7 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
     if (lane == SlowLog) {
         slowRun_->setEnabled(true);
         slowLog_->setResult(result);
-        slowStatus_->setText(result.error.isEmpty() ? QString("共 %1 条").arg(result.rows.size()) : result.error);
+        slowStatus_->setText(result.error.isEmpty() ? quesail::trText(QString("共 %1 条")).arg(result.rows.size()) : result.error);
         return;
     }
     const auto op = currentPubOp_;
@@ -759,7 +760,7 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
             pubStatus_->setText("已订阅");
             if (!pubTimer_.isActive()) pubTimer_.start();
         } else if (op == Operation::PubSubPublish) {
-            pubStatus_->setText(QString("已发布 · %1 个接收者").arg(result.affectedRows));
+            pubStatus_->setText(quesail::trText(QString("已发布 · %1 个接收者")).arg(result.affectedRows));
         }
     }
     if (!result.error.isEmpty()) pubStatus_->setText(result.error);

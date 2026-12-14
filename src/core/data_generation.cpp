@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/tdengine.hpp"
 #include "quesail/iotdb.hpp"
@@ -485,7 +486,7 @@ void validateValue(const Field& field, const QVariant& value, K kind) {
             if (usesOracleSql(kind) && text.isEmpty() && !field.definition->nullable)
                 fail("Oracle 将空字符串视为 NULL");
             if (kind != K::SQLite && limit && count > limit)
-                fail(QString("生成内容长度 %1 超出声明长度 %2").arg(count).arg(limit));
+                fail(quesail::trText(QString("生成内容长度 %1 超出声明长度 %2")).arg(count).arg(limit));
         } else if (field.type.family == Family::Integer) {
             bool ok = false;
             const auto n = value.toLongLong(&ok);
@@ -688,7 +689,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto format = task.generation.size;
     const auto storage = task.generation.sizeMode == GenerationSizeMode::Capacity;
     if (!task.generation.preview && !storage && (format.isEmpty() ? task.maxRows : rowCount(format)) > maximumGenerationRows)
-        fail(QString("每次最多写入 %1 行。更大规模可使用预览估算。").arg(rowText(maximumGenerationRows)));
+        fail(quesail::trText(QString("每次最多写入 %1 行。更大规模可使用预览估算。")).arg(rowText(maximumGenerationRows)));
     if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
@@ -837,21 +838,21 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     }
     if (task.generation.preview) {
         const auto encoding = QStringList(charsets.values()).join(", ");
-        outcome.report = QString("估算 %1 行，共约 %2，平均 %3 B/行。数据约 %4，常见索引约 %5。")
+        outcome.report = quesail::trText(QString("估算 %1 行，共约 %2，平均 %3 B/行。数据约 %4，常见索引约 %5。"))
             .arg(rowText(count), sizeText(average * count), QLocale().toString(double(average), 'f', 1),
                  sizeText(dataBytes / samples * count), sizeText(indexBytes / samples * count));
         if (!encoding.isEmpty()) outcome.report += " 字符集 " + encoding + "。";
         if (fallback) outcome.report += " 未知字符集按 UTF-8 估算。";
         outcome.report += "\n按生成样本和常见行、索引开销估算。事务日志、压缩和实际空页另计。";
         if (skippedIndexes)
-            outcome.report += QString(" 有 %1 个复杂索引未计入。").arg(skippedIndexes);
+            outcome.report += quesail::trText(QString(" 有 %1 个复杂索引未计入。")).arg(skippedIndexes);
         if (count > maximumGenerationRows)
-            outcome.report += QString(" 此规模仅估算，单次最多写入 %1 行。").arg(rowText(maximumGenerationRows));
+            outcome.report += quesail::trText(QString(" 此规模仅估算，单次最多写入 %1 行。")).arg(rowText(maximumGenerationRows));
         for (const auto& pool : pools) {
             if (pool.rows.isEmpty())
                 outcome.report += "\n" + pool.reference + " 没有可用父键，外键仅按类型估算。写入前需准备父表数据。";
             else if (pool.unique && count > pool.rows.size())
-                outcome.report += QString("\n自动外键 %1 仅采到 %2 个可用候选键，无法满足整批唯一性。")
+                outcome.report += quesail::trText(QString("\n自动外键 %1 仅采到 %2 个可用候选键，无法满足整批唯一性。"))
                     .arg(pool.name, rowText(pool.rows.size()));
         }
         for (int i = 0; i < fields.size(); ++i)
@@ -863,7 +864,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         return;
     }
     if (count > maximumGenerationRows)
-        fail(QString("估算目标约 %1 行。单次最多写入 %2 行。").arg(rowText(count), rowText(maximumGenerationRows)));
+        fail(quesail::trText(QString("估算目标约 %1 行。单次最多写入 %2 行。")).arg(rowText(count), rowText(maximumGenerationRows)));
     for (const auto& field : fields) {
         if (field.rule.sequenceStart) {
             const auto start = *field.rule.sequenceStart;
@@ -909,7 +910,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         outcome.commitUnknown=committed.commitUnknown;
         outcome.rolledBack=committed.rolledBack;
         outcome.applied=outcome.rows==count && outcome.error.isEmpty() && !outcome.cancelled;
-        outcome.report=QString("已确认写入 BigQuery %1 行。").arg(outcome.rows);
+        outcome.report=quesail::trText(QString("已确认写入 BigQuery %1 行。")).arg(outcome.rows);
         if (progress) progress(outcome.rows,count);
         return;
     }
@@ -977,7 +978,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         }
         outcome.applied=!outcome.cancelled && outcome.error.isEmpty();
         outcome.partial=!outcome.applied && (outcome.rows>0 || outcome.commitUnknown);
-        outcome.report=QString("已确认生成并写入 %1 行。").arg(outcome.rows);
+        outcome.report=quesail::trText(QString("已确认生成并写入 %1 行。")).arg(outcome.rows);
         if (outcome.partial) outcome.error=outcome.report+"\n"+outcome.error;
         return;
     }

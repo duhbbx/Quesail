@@ -1,4 +1,5 @@
 #include "quesail/postgres_routine.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/jdbc_routine_call.hpp"
@@ -621,7 +622,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const quesail
         current = result.settings;
         loading = false;
         if (current.isEmpty())
-            status->setText(QString("未读取到当前设置。%1").arg(result.error));
+            status->setText(quesail::trText(QString("未读取到当前设置。%1")).arg(result.error));
         else
             status->clear();
         status->setVisible(!status->text().isEmpty());
@@ -1004,7 +1005,7 @@ QString prepareOracleCall(QWidget* parent, const quesail::ConnectionProfile& pro
     namespace ui = quesail::ui;
     ui::Dialog dialog(parent);
     dialog.setObjectName("oracleRoutineCall");
-    dialog.setWindowTitle(QString("调用 %1.%2").arg(routine.node.schema, routine.node.object));
+    dialog.setWindowTitle(quesail::trText(QString("调用 %1.%2")).arg(routine.node.schema, routine.node.object));
     dialog.resize(730, 550);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("填写 SQL 值或表达式。文本值使用单引号，留空传入 NULL。");

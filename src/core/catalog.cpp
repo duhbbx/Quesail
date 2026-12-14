@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
@@ -409,9 +410,9 @@ CatalogResult loadCassandraCatalog(Database &db, const ConnectionProfile &p, con
     const auto role = row.value(2).toString();
     const auto position = row.value(3).toInt()+1;
     if (kind == "column" && role == "partition_key")
-      detail += QString(" · 分区键 %1").arg(position);
+      detail += quesail::trText(QString(" · 分区键 %1")).arg(position);
     if (kind == "column" && role == "clustering")
-      detail += QString(" · 聚簇键 %1 %2").arg(position).arg(row.value(4).toString().toUpper());
+      detail += quesail::trText(QString(" · 聚簇键 %1 %2")).arg(position).arg(row.value(4).toString().toUpper());
     auto node = child(parent, kind, row.value(0).toString(), kind != "column",
                       kind == "table" ? QString{} : detail);
     if (kind == "table")

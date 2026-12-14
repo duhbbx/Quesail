@@ -1,0 +1,35 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QtGlobal>
+
+namespace quesail {
+
+enum class LogLevel {
+    Debug = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+};
+
+LogLevel parseLogLevel(const QString &value);
+QString logLevelKey(LogLevel level);
+
+void setLogLevel(LogLevel level);
+LogLevel logLevel();
+
+void registerRedactedSecret(const QString &secret);
+void clearRedactedSecrets();
+QString redactSecrets(const QString &text, const QStringList &extraSecrets = {});
+
+bool configureAppLogger(const QString &logDir, qint64 maxBytes = 5 * 1024 * 1024, int maxBackups = 5);
+void shutdownAppLogger();
+QString activeLogFilePath();
+
+void logMessage(LogLevel level, const QString &category, const QString &message);
+
+bool installCrashHandler(const QString &logDir, const QString &appVersion);
+QString crashReportDirectory();
+
+} // namespace quesail

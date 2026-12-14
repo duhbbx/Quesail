@@ -1,4 +1,5 @@
 #include "plugin_manager_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -81,7 +82,7 @@ QString formatExtensionPoints(const QVector<quesail::PluginExtensionPoint> &poin
 }
 
 QString buildSdkSpecificationText() {
-    return QStringLiteral(
+    return quesail::trText(QStringLiteral(
                "Quesail 进程外插件 SDK 规范（JSON-RPC 2.0 / stdio）\n"
                "================================================\n"
                "宿主 API 版本: %1\n"
@@ -116,7 +117,7 @@ QString buildSdkSpecificationText() {
                "5. JSON-RPC 2.0 成功响应帧:\n"
                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"示例导出插件\",\"capabilities\":[\"exportFormat\"]}}\n\n"
                "6. JSON-RPC 2.0 错误响应帧:\n"
-               "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+               "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"))
         .arg(quesail::pluginHostApiVersion);
 }
 
@@ -131,7 +132,7 @@ QString formatPluginDetails(const quesail::PluginManifest &m) {
     const QString sigText =
         m.ed25519SignatureHex.isEmpty() ? QStringLiteral("(未签名)") : m.ed25519SignatureHex;
 
-    return QStringLiteral(
+    return quesail::trText(QStringLiteral(
                "插件 ID: %1\n"
                "名称: %2\n"
                "版本: %3\n"
@@ -144,7 +145,7 @@ QString formatPluginDetails(const quesail::PluginManifest &m) {
                "包 SHA-256: %10\n"
                "签名状态: %11\n"
                "Ed25519 签名: %12\n\n"
-               "说明:\n%13")
+               "说明:\n%13"))
         .arg(m.id,
              m.name,
              m.version.isEmpty() ? QStringLiteral("-") : m.version,
@@ -187,15 +188,15 @@ public:
         case 0:
             return QStringLiteral("ID");
         case 1:
-            return QStringLiteral("名称");
+            return quesail::trText(QStringLiteral("名称"));
         case 2:
-            return QStringLiteral("版本");
+            return quesail::trText(QStringLiteral("版本"));
         case 3:
-            return QStringLiteral("扩展点");
+            return quesail::trText(QStringLiteral("扩展点"));
         case 4:
-            return QStringLiteral("签名状态");
+            return quesail::trText(QStringLiteral("签名状态"));
         case 5:
-            return QStringLiteral("启用状态");
+            return quesail::trText(QStringLiteral("启用状态"));
         default:
             return {};
         }
@@ -498,7 +499,7 @@ void PluginManagerDialog::updateSummaryBadge() {
         if (m.enabled)
             ++enabledCount;
     }
-    summaryBadge_->setText(QStringLiteral("已安装 %1 个（已启用 %2 个）").arg(plugins_.size()).arg(enabledCount));
+    summaryBadge_->setText(quesail::trText(QStringLiteral("已安装 %1 个（已启用 %2 个）")).arg(plugins_.size()).arg(enabledCount));
 }
 
 void PluginManagerDialog::updateSelectionDetails() {
@@ -638,7 +639,7 @@ void PluginManagerDialog::importPluginPackage() {
             if (existingIndex >= 0) {
                 const auto answer = quesail::ui::MessageDialog::question(
                     self, QStringLiteral("更新已安装插件"),
-                    QStringLiteral("插件「%1」已存在，是否使用新导入的版本替换？").arg(manifest.id));
+                    quesail::trText(QStringLiteral("插件「%1」已存在，是否使用新导入的版本替换？")).arg(manifest.id));
                 if (answer != QMessageBox::Yes)
                     return;
                 next[existingIndex] = manifest;
@@ -674,7 +675,7 @@ void PluginManagerDialog::removeSelectedPlugin() {
     const auto &target = plugins_.at(row);
     const auto answer = quesail::ui::MessageDialog::question(
         this, QStringLiteral("移除插件"),
-        QStringLiteral("确认从已安装列表中移除插件「%1」（%2）？").arg(target.name, target.id));
+        quesail::trText(QStringLiteral("确认从已安装列表中移除插件「%1」（%2）？")).arg(target.name, target.id));
     if (answer != QMessageBox::Yes)
         return;
 

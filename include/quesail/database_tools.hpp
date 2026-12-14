@@ -175,15 +175,15 @@ RestoreProgressSnapshot computeRestoreProgressSnapshot(qint64 processedBytes,
                                                        qint64 executedStatements,
                                                        qint64 elapsedMs);
 
-struct SqliteExtensionLoadSpec {
+struct SqliteExtensionValidationSpec {
     bool valid = false;
     QString normalizedPath;
     QString entryPoint;
     QString error;
 };
 
-SqliteExtensionLoadSpec validateSqliteExtensionSpec(const QString& extensionPath,
-                                                    const QString& entryPoint = {});
+SqliteExtensionValidationSpec validateSqliteExtensionSpec(const QString& extensionPath,
+                                                            const QString& entryPoint = {});
 
 QStringList buildSqlCipherSessionPragmaPlan(int kdfIter = 256000,
                                             int cipherPageSize = 4096,

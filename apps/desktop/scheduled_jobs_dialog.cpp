@@ -1,4 +1,5 @@
 #include "scheduled_jobs_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "editor.hpp"
 
 #include <QFormLayout>
@@ -57,16 +58,21 @@ ScheduledJobsPane::ScheduledJobsPane(ConnectionProfile profile, QueryService &se
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setAlternatingRowColors(true);
     model_ = new QStandardItemModel(table_);
-    QStringList columns{"任务", "所有者", "状态"};
+    QStringList columns{quesail::trText(QStringLiteral("任务")),
+                        quesail::trText(QStringLiteral("所有者")),
+                        quesail::trText(QStringLiteral("状态"))};
     const bool openGaussJob = profile_.driver == Kind::OpenGauss || profile_.driver == Kind::MogDb ||
                               profile_.driver == Kind::GaussDb || profile_.driver == Kind::Vastbase ||
                               profile_.driver == Kind::GBase8c;
     if (usesOracleScheduler(profile_.driver) || profile_.driver == Kind::Kingbase || openGaussJob)
-        columns << "运行状态" << "下次执行" << "计划";
+        columns << quesail::trText(QStringLiteral("运行状态"))
+                << quesail::trText(QStringLiteral("下次执行"))
+                << quesail::trText(QStringLiteral("计划"));
     else if (supportsPgCron(profile_.driver))
-        columns << "执行数据库" << "计划";
+        columns << quesail::trText(QStringLiteral("执行数据库"))
+                << quesail::trText(QStringLiteral("计划"));
     else if (profile_.driver == Kind::Db2)
-        columns << "计划";
+        columns << quesail::trText(QStringLiteral("计划"));
     model_->setHorizontalHeaderLabels(columns);
     table_->setModel(model_);
     table_->horizontalHeader()->setStretchLastSection(true);
@@ -182,7 +188,7 @@ void ScheduledJobsPane::requestControl(Action action) {
     if (job.key.isEmpty() || busy_ || profile_.readOnly)
         return;
     const QString label = action == Action::Remove ? "删除" : action == Action::Enable ? "启用" : "停用";
-    if (quesail::ui::MessageDialog::question(this, label + "任务", QString("确定%1任务「%2」？").arg(label, displayName(job)),
+    if (quesail::ui::MessageDialog::question(this, label + "任务", quesail::trText(QString("确定%1任务「%2」？")).arg(label, displayName(job)),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
         submit({action, job, {}});
     }

@@ -2,6 +2,7 @@
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 #include "connection_controller.hpp"
 #include "main_window.hpp"
 #include "quesail/native_wire_profiles.hpp"
@@ -35,7 +36,7 @@ void fill(QComboBox *combo, const QString &current, QStringList values,
   QSignalBlocker block(combo);
   combo->clear();
   combo->setPlaceholderText({});
-  combo->addItem(defaultLabel, QString{});
+  combo->addItem(quesail::trText(defaultLabel), QString{});
   if (showCurrent)
     values << current;
   values.removeAll(QString{});
@@ -59,7 +60,7 @@ void fill(QComboBox *combo, const QString &current, QStringList values,
 }
 void setContextHelp(QComboBox *combo, const QString &help) {
   combo->setToolTip(QStringLiteral("<b>%1</b><br>%2")
-                       .arg(combo->currentText().toHtmlEscaped(), help.toHtmlEscaped()));
+                       .arg(combo->currentText().toHtmlEscaped(), quesail::trText(help).toHtmlEscaped()));
 }
 } // namespace
 
@@ -178,9 +179,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     pane->schemaContext->clear();
     pane->schemaContext->addItem(
         quesail::isMySqlFamily(p.driver)
-            ? (database.isEmpty() ? "同数据库" : database)
-        : p.driver == quesail::DatabaseKind::SQLite ? "main"
-                                                   : "默认 Schema",
+            ? (database.isEmpty() ? quesail::trText(QStringLiteral("同数据库")) : database)
+        : p.driver == quesail::DatabaseKind::SQLite ? QStringLiteral("main")
+                                                   : quesail::trText(QStringLiteral("默认 Schema")),
         QString{});
   }
   setContextHelp(pane->databaseContext,
@@ -272,7 +273,8 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
     connection_->setCurrentIndex(connection_->findData(pane->profileId));
   }
   const auto namespaceName = quesail::usesSchemaOnlyJdbc(profile->driver) ? pane->schema : pane->database;
-  const auto label = namespaceName.isEmpty() ? QString("查询") : namespaceName + " · 查询";
+  const auto label = namespaceName.isEmpty() ? quesail::trText(QStringLiteral("查询"))
+                                             : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));
   pane->setProperty("queryBaseTitle", label);
   emit pane->documentChanged();
   const auto index = tabs_->indexOf(pane);

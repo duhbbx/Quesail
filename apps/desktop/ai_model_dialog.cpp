@@ -1,4 +1,5 @@
 #include "ai_model_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "preferences_widgets.hpp"
 #include <QCloseEvent>
@@ -204,20 +205,27 @@ public:
         editorDialog.setWindowFlag(Qt::WindowCloseButtonHint, false);
         editorDialog.setWindowModality(Qt::WindowModal);
         editorDialog.resize(660, 650);
-        applyPreferencesTheme(editorDialog);
-        editorDialog.setStyleSheet(editorDialog.styleSheet() +
-            "QDialog#aiProfileEditor { background:#fbfcfe; }"
-            "QTabWidget#aiModelEditorTabs::pane { border:0; border-top:1px solid #dbe5ee; }"
-            "QTabWidget#aiModelEditorTabs::tab-bar { alignment:left; }"
-            "QTabWidget#aiModelEditorTabs QTabBar::tab { color:#536e84; background:transparent;"
-            "border:0; border-bottom:2px solid transparent; padding:7px 14px; margin-right:4px; }"
-            "QTabWidget#aiModelEditorTabs QTabBar::tab:selected { color:#165c94; border-bottom-color:#2478b0; }"
-            "QTabWidget#aiModelEditorTabs QTabBar::tab:hover { background:#eef5fa; }"
-            "QTabWidget#aiModelEditorTabs QTabBar::tab:disabled { color:#879aab; }"
-            "QLabel#aiModelFeedback { color:#35516b; padding:3px 4px; }"
-            "QPushButton#aiFinishProfile { background:#245b92; border:1px solid #245b92; color:white; "
-            "border-radius:6px; min-width:60px; padding:5px 10px; }"
-            "QPushButton#aiFinishProfile:focus, QPushButton#aiFinishProfile:hover { background:#1b4f81; }");
+        bindThemeRefresh(&editorDialog, [this] {
+            applyPreferencesTheme(editorDialog);
+            const auto &c = quesail::activeThemeSpec().colors;
+            editorDialog.setStyleSheet(
+                editorDialog.styleSheet() +
+                QStringLiteral(
+                    "QDialog#aiProfileEditor { background:%1; }"
+                    "QTabWidget#aiModelEditorTabs::pane { border:0; border-top:1px solid %2; }"
+                    "QTabWidget#aiModelEditorTabs::tab-bar { alignment:left; }"
+                    "QTabWidget#aiModelEditorTabs QTabBar::tab { color:%3; background:transparent;"
+                    "border:0; border-bottom:2px solid transparent; padding:7px 14px; margin-right:4px; }"
+                    "QTabWidget#aiModelEditorTabs QTabBar::tab:selected { color:%4; border-bottom-color:%5; }"
+                    "QTabWidget#aiModelEditorTabs QTabBar::tab:hover { background:%6; }"
+                    "QTabWidget#aiModelEditorTabs QTabBar::tab:disabled { color:%7; }"
+                    "QLabel#aiModelFeedback { color:%3; padding:3px 4px; }"
+                    "QPushButton#aiFinishProfile { background:%8; border:1px solid %8; color:white; "
+                    "border-radius:6px; min-width:60px; padding:5px 10px; }"
+                    "QPushButton#aiFinishProfile:focus, QPushButton#aiFinishProfile:hover { background:%9; }")
+                    .arg(c.bgCanvas, c.borderSubtle, c.textSecondary, c.accentText, c.borderFocus,
+                         c.bgHover, c.textDisabled, c.accent, c.accentHover));
+        });
         auto *dialogLayout = new QVBoxLayout(&editorDialog);
         dialogLayout->setContentsMargins(16, 10, 16, 12);
         editorTabs.setObjectName("aiModelEditorTabs");
@@ -440,7 +448,7 @@ public:
         });
         connect(&discover, &QPushButton::clicked, this, [this] { fetchModels(false); });
         QObject::connect(&probe, &AiCompletion::completed, this, [this](const QString &) {
-            feedback.setText(QString("模型 %1 回复成功 · %2 ms").arg(model.currentText()).arg(elapsed.elapsed()));
+            feedback.setText(quesail::trText(QString("模型 %1 回复成功 · %2 ms")).arg(model.currentText()).arg(elapsed.elapsed()));
         });
         QObject::connect(&probe, &AiCompletion::modelsReady, this,
                          [this](const QStringList &models, const QMap<QString, QStringList> &levels,
@@ -453,12 +461,12 @@ public:
             if (!typed.isEmpty())
                 model.setEditText(typed);
             updateReasoning();
-            feedback.setText(QString("发现 %1 个模型。").arg(models.size()));
+            feedback.setText(quesail::trText(QString("发现 %1 个模型。")).arg(models.size()));
         });
         QObject::connect(&probe, &AiCompletion::failed, &feedback, &QLabel::setText);
         QObject::connect(&probeCli, &AiLocalCli::failed, &feedback, &QLabel::setText);
         QObject::connect(&probeCli, &AiLocalCli::versionReady, this, [this](const QString &version) {
-            feedback.setText(QString("CLI 可启动 · %1").arg(version));
+            feedback.setText(quesail::trText(QString("CLI 可启动 · %1")).arg(version));
         });
         connect(&model, &QComboBox::currentTextChanged, this, [this] {
             if (!loading) updateReasoning();
@@ -808,7 +816,7 @@ private:
         defaultRetries.setRange(-1, aiMaxRequestRetries);
         defaultRetries.setSpecialValueText("按模型配置");
         settings.addRow("API 最大重试次数", &defaultRetries,
-            QString("设置 0–%1 次可统一覆盖模型配置。模型默认 2 次，CLI 使用自己的重试策略。")
+            quesail::trText(QString("设置 0–%1 次可统一覆盖模型配置。模型默认 2 次，CLI 使用自己的重试策略。"))
                 .arg(aiMaxRequestRetries));
 
         settings.section("提示词");
@@ -824,7 +832,7 @@ private:
         promptLayout->addWidget(&promptCount, 0, Qt::AlignRight);
         const auto countPrompt = [this] {
             const auto size = globalPrompt.toPlainText().size();
-            promptCount.setText(size <= 8000 ? QString("%1 / 8000").arg(size) : QString("已超出 %1 字符").arg(size - 8000));
+            promptCount.setText(size <= 8000 ? QString("%1 / 8000").arg(size) : quesail::trText(QString("已超出 %1 字符")).arg(size - 8000));
         };
         connect(&globalPrompt, &QPlainTextEdit::textChanged, this, countPrompt);
         countPrompt();

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Quesail Modular i18n Translation Module",
+  "type": "object",
+  "required": [
+    "locale",
+    "module",
+    "version",
+    "entries"
+  ],
+  "properties": {
+    "locale": {
+      "type": "string",
+      "enum": [
+        "zh_CN",
+        "zh_TW",
+        "en_US",
+        "fr_FR",
+        "de_DE",
+        "ja_JP",
+        "ko_KR",
+        "es_ES"
+      ]
+    },
+    "module": {
+      "type": "string",
+      "enum": [
+        "common",
+        "menu",
+        "connection",
+        "query",
+        "migration",
+        "tools"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "entries": {
+      "type": "object",
+      "description": "Maps exact zh_CN source string to translated string (empty string means fallback to zh_CN until translated).",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

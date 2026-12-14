@@ -1,4 +1,5 @@
 #include "quesail/plugin_sdk.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -235,7 +236,7 @@ PluginManifest parsePluginManifestObject(const QJsonObject &obj, QString *error)
             PluginExtensionPoint point = PluginExtensionPoint::WorkspaceTool;
             if (!tryParseExtensionPoint(item.toString(), point)) {
                 if (error)
-                    *error = QStringLiteral("未知的插件扩展点：%1").arg(item.toString());
+                    *error = quesail::trText(QStringLiteral("未知的插件扩展点：%1")).arg(item.toString());
                 return {};
             }
             if (!manifest.extensionPoints.contains(point))
@@ -351,7 +352,7 @@ PluginManifest parsePluginManifest(const QByteArray &jsonBytes, QString *error) 
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
         if (error) {
             *error = parseError.error != QJsonParseError::NoError
-                         ? QStringLiteral("插件清单 JSON 解析失败：%1").arg(parseError.errorString())
+                         ? quesail::trText(QStringLiteral("插件清单 JSON 解析失败：%1")).arg(parseError.errorString())
                          : QStringLiteral("插件清单根节点必须为 JSON 对象");
         }
         return {};
@@ -375,7 +376,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
 
     const QFileInfo dirInfo(trimmedDir);
     if (!dirInfo.exists() || !dirInfo.isDir()) {
-        result.error = QStringLiteral("插件目录不存在：%1").arg(trimmedDir);
+        result.error = quesail::trText(QStringLiteral("插件目录不存在：%1")).arg(trimmedDir);
         return result;
     }
 
@@ -398,7 +399,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
 
     QFile manifestFile(manifestPath);
     if (!manifestFile.open(QIODevice::ReadOnly)) {
-        result.error = QStringLiteral("无法读取 manifest.json：%1").arg(manifestFile.errorString());
+        result.error = quesail::trText(QStringLiteral("无法读取 manifest.json：%1")).arg(manifestFile.errorString());
         return result;
     }
 
@@ -412,7 +413,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
 
     result.apiCompatible = isPluginApiCompatible(manifest.apiVersion, pluginHostApiVersion);
     if (!result.apiCompatible) {
-        result.error = QStringLiteral("插件 API 版本 (%1) 与当前宿主版本 (%2) 不兼容")
+        result.error = quesail::trText(QStringLiteral("插件 API 版本 (%1) 与当前宿主版本 (%2) 不兼容"))
                            .arg(manifest.apiVersion)
                            .arg(pluginHostApiVersion);
         return result;
@@ -425,7 +426,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
     const QString candidateExePath = QDir(rootCanonical).filePath(normalizedRelPath);
     const QFileInfo exeInfo(candidateExePath);
     if (!exeInfo.exists() || !exeInfo.isFile()) {
-        result.error = QStringLiteral("找不到插件可执行文件：%1").arg(normalizedRelPath);
+        result.error = quesail::trText(QStringLiteral("找不到插件可执行文件：%1")).arg(normalizedRelPath);
         return result;
     }
 
@@ -445,7 +446,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
 
     QFile exeFile(exeCanonical);
     if (!exeFile.open(QIODevice::ReadOnly)) {
-        result.error = QStringLiteral("无法打开插件可执行文件进行校验：%1").arg(exeFile.errorString());
+        result.error = quesail::trText(QStringLiteral("无法打开插件可执行文件进行校验：%1")).arg(exeFile.errorString());
         return result;
     }
 
@@ -463,7 +464,7 @@ PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requ
             return result;
         }
         if (expectedSha != result.computedSha256) {
-            result.error = QStringLiteral("可执行文件 SHA-256 校验失败：期望 %1，实际 %2")
+            result.error = quesail::trText(QStringLiteral("可执行文件 SHA-256 校验失败：期望 %1，实际 %2"))
                                .arg(expectedSha, result.computedSha256);
             return result;
         }
@@ -521,7 +522,7 @@ PluginRpcResponse decodePluginRpcResponse(const QByteArray &jsonBytes, QString *
     if (jsonErr.error != QJsonParseError::NoError || !doc.isObject()) {
         if (parseError) {
             *parseError = jsonErr.error != QJsonParseError::NoError
-                              ? QStringLiteral("JSON-RPC 响应解析失败：%1").arg(jsonErr.errorString())
+                              ? quesail::trText(QStringLiteral("JSON-RPC 响应解析失败：%1")).arg(jsonErr.errorString())
                               : QStringLiteral("JSON-RPC 响应必须为 JSON 对象");
         }
         return response;
@@ -592,7 +593,7 @@ bool loadInstalledPlugins(const QString &registryJsonPath, QVector<PluginManifes
         return true;
     if (!info.isFile()) {
         if (error)
-            *error = QStringLiteral("插件注册表路径不是有效文件：%1").arg(registryJsonPath);
+            *error = quesail::trText(QStringLiteral("插件注册表路径不是有效文件：%1")).arg(registryJsonPath);
         return false;
     }
     if (info.size() > kMaxRegistryBytes) {
@@ -604,7 +605,7 @@ bool loadInstalledPlugins(const QString &registryJsonPath, QVector<PluginManifes
     QFile file(registryJsonPath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("无法打开插件注册表：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("无法打开插件注册表：%1")).arg(file.errorString());
         return false;
     }
 
@@ -612,7 +613,7 @@ bool loadInstalledPlugins(const QString &registryJsonPath, QVector<PluginManifes
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &jsonErr);
     if (jsonErr.error != QJsonParseError::NoError) {
         if (error)
-            *error = QStringLiteral("插件注册表 JSON 解析失败：%1").arg(jsonErr.errorString());
+            *error = quesail::trText(QStringLiteral("插件注册表 JSON 解析失败：%1")).arg(jsonErr.errorString());
         return false;
     }
 
@@ -639,14 +640,14 @@ bool loadInstalledPlugins(const QString &registryJsonPath, QVector<PluginManifes
     for (int i = 0; i < items.size(); ++i) {
         if (!items.at(i).isObject()) {
             if (error)
-                *error = QStringLiteral("插件注册表第 %1 项不是有效对象").arg(i + 1);
+                *error = quesail::trText(QStringLiteral("插件注册表第 %1 项不是有效对象")).arg(i + 1);
             return false;
         }
         QString entryError;
         const PluginManifest m = parsePluginManifestObject(items.at(i).toObject(), &entryError);
         if (!entryError.isEmpty()) {
             if (error)
-                *error = QStringLiteral("插件注册表第 %1 项无效：%2").arg(i + 1).arg(entryError);
+                *error = quesail::trText(QStringLiteral("插件注册表第 %1 项无效：%2")).arg(i + 1).arg(entryError);
             return false;
         }
         parsed.append(m);
@@ -670,7 +671,7 @@ bool saveInstalledPlugins(const QString &registryJsonPath, const QVector<PluginM
     const QString parentPath = info.absolutePath();
     if (!parentPath.isEmpty() && !QDir().mkpath(parentPath)) {
         if (error)
-            *error = QStringLiteral("无法创建插件注册表目录：%1").arg(parentPath);
+            *error = quesail::trText(QStringLiteral("无法创建插件注册表目录：%1")).arg(parentPath);
         return false;
     }
 
@@ -686,12 +687,12 @@ bool saveInstalledPlugins(const QString &registryJsonPath, const QVector<PluginM
     QSaveFile file(registryJsonPath);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("无法写入插件注册表：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("无法写入插件注册表：%1")).arg(file.errorString());
         return false;
     }
     if (file.write(bytes) != bytes.size() || !file.commit()) {
         if (error)
-            *error = QStringLiteral("保存插件注册表失败：%1").arg(file.errorString());
+            *error = quesail::trText(QStringLiteral("保存插件注册表失败：%1")).arg(file.errorString());
         return false;
     }
     return true;

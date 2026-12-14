@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Quesail UI & SQL Editor Theme Schema",
+  "type": "object",
+  "required": ["id", "name", "isDark", "colors", "editor"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,47}$",
+      "description": "Unique lowercase theme identifier (e.g. 'nord-dark', 'solarized-cream')."
+    },
+    "name": {
+      "type": "string",
+      "description": "Display label shown in menus and Preferences."
+    },
+    "description": { "type": "string" },
+    "author": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "isDark": {
+      "type": "boolean",
+      "description": "Determines base dark/light defaults for any optional tokens and SVG/chart contrast."
+    },
+    "colors": {
+      "type": "object",
+      "required": [
+        "bgCanvas",
+        "bgSurface",
+        "bgSubtle",
+        "bgHover",
+        "bgSelected",
+        "border",
+        "borderFocus",
+        "textPrimary",
+        "textSecondary",
+        "textMuted",
+        "accent",
+        "accentHover"
+      ],
+      "additionalProperties": { "type": "string" }
+    },
+    "editor": {
+      "type": "object",
+      "required": [
+        "background",
+        "foreground",
+        "currentLineBg",
+        "selectionBg",
+        "gutterBg",
+        "gutterText",
+        "keyword",
+        "stringLiteral",
+        "number",
+        "comment"
+      ],
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

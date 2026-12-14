@@ -1,4 +1,5 @@
 #include <QHostAddress>
+#include "quesail/i18n.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/http_services.hpp"
@@ -957,7 +958,7 @@ QString formatPostgresSslNegotiationOption(bool directSslNegotiation, int server
 int recommendedIdleDisconnectSeconds(DatabaseKind kind, int configuredIdleSeconds) {
     if (configuredIdleSeconds > 0)
         return qBound(10, configuredIdleSeconds, 86400);
-    if (kind == DatabaseKind::DuckDB)
+    if (kind == DatabaseKind::DuckDb)
         return 120;
     if (kind == DatabaseKind::SQLite)
         return 300;
@@ -1253,7 +1254,7 @@ ConnectionEnvVarParseResult parseConnectionEnvVars(const QString &rawText) {
             continue;
         const int eq = line.indexOf(QLatin1Char('='));
         if (eq <= 0) {
-            res.warnings << QStringLiteral("忽略格式无效的环境变量行：%1").arg(line.left(48));
+            res.warnings << quesail::trText(QStringLiteral("忽略格式无效的环境变量行：%1")).arg(line.left(48));
             continue;
         }
         const QString key = line.left(eq).trimmed();
@@ -1264,20 +1265,20 @@ ConnectionEnvVarParseResult parseConnectionEnvVars(const QString &rawText) {
             val = val.mid(1, val.size() - 2);
         }
         if (!keyRe.match(key).hasMatch()) {
-            res.warnings << QStringLiteral("环境变量名不合法，已跳过：%1").arg(key.left(48));
+            res.warnings << quesail::trText(QStringLiteral("环境变量名不合法，已跳过：%1")).arg(key.left(48));
             continue;
         }
         const QString upperKey = key.toUpper();
         if (blockedLoaderKeys.contains(upperKey)) {
             if (!res.blockedKeys.contains(key))
                 res.blockedKeys << key;
-            res.warnings << QStringLiteral("已阻止危险的加载器/路径环境变量：%1").arg(key);
+            res.warnings << quesail::trText(QStringLiteral("已阻止危险的加载器/路径环境变量：%1")).arg(key);
             continue;
         }
         if (upperKey.contains(QLatin1String("PASSWORD")) ||
             upperKey.contains(QLatin1String("SECRET")) ||
             upperKey.contains(QLatin1String("TOKEN"))) {
-            res.warnings << QStringLiteral("连接环境变量 %1 可能包含敏感凭据，不应持久化保存明文。")
+            res.warnings << quesail::trText(QStringLiteral("连接环境变量 %1 可能包含敏感凭据，不应持久化保存明文。"))
                                 .arg(key);
         }
         if (indexByKey.contains(key)) {
@@ -1483,7 +1484,7 @@ TimeoutEscalationAdvice recommendTimeoutAdjustment(int currentTimeoutSeconds,
         advice.isTimeoutError = true;
         const int base = currentTimeoutSeconds > 0 ? currentTimeoutSeconds : 15;
         advice.recommendedTimeoutSeconds = qBound(30, base * 2, 300);
-        advice.guidance = QStringLiteral("检测到连接或读取超时（当前 %1 秒），建议在连接高级设置中将超时提升至 %2 秒并核查网络或 SSH 链路。")
+        advice.guidance = quesail::trText(QStringLiteral("检测到连接或读取超时（当前 %1 秒），建议在连接高级设置中将超时提升至 %2 秒并核查网络或 SSH 链路。"))
                               .arg(base)
                               .arg(advice.recommendedTimeoutSeconds);
     }
@@ -1611,7 +1612,7 @@ CliConnectTarget parseCliConnectArguments(const QStringList &arguments) {
         target.driver = DatabaseKind::Oracle;
         target.port = 1521;
     } else if (scheme == QLatin1String("mongodb")) {
-        target.driver = DatabaseKind::MongoDB;
+        target.driver = DatabaseKind::MongoDb;
         target.port = 27017;
     } else if (scheme == QLatin1String("redis") || scheme == QLatin1String("rediss")) {
         target.driver = DatabaseKind::Redis;
@@ -1620,7 +1621,7 @@ CliConnectTarget parseCliConnectArguments(const QStringList &arguments) {
         target.driver = DatabaseKind::ClickHouse;
         target.port = 8123;
     } else {
-        target.error = QStringLiteral("不支持的命令行 URI 协议：%1").arg(scheme);
+        target.error = quesail::trText(QStringLiteral("不支持的命令行 URI 协议：%1")).arg(scheme);
         return target;
     }
 
@@ -1693,8 +1694,8 @@ SupavisorPoolCheckResult evaluateSupabaseSupavisorPooler(
         const QString modeName = (effectiveMode == SupavisorPoolMode::Session)
                                      ? QStringLiteral("Session")
                                      : QStringLiteral("Transaction");
-        res.warnings << QStringLiteral(
-            "Supabase Supavisor 的 %1 模式建议使用端口 %2，当前配置为 %3。")
+        res.warnings << quesail::trText(QStringLiteral(
+            "Supabase Supavisor 的 %1 模式建议使用端口 %2，当前配置为 %3。"))
                             .arg(modeName)
                             .arg(res.recommendedPort)
                             .arg(port);
@@ -1754,7 +1755,7 @@ TlsProtocolAudit auditConnectionTlsMinVersion(DatabaseKind /*kind*/,
 
     audit.normalizedMinVersion = QStringLiteral("TLSv1.2");
     audit.secure = true;
-    audit.warning = QStringLiteral("未识别的 TLS 版本号“%1”，已自动回退至安全的 TLSv1.2。").arg(minTlsVersion.trimmed());
+    audit.warning = quesail::trText(QStringLiteral("未识别的 TLS 版本号“%1”，已自动回退至安全的 TLSv1.2。")).arg(minTlsVersion.trimmed());
     return audit;
 }
 
@@ -1954,8 +1955,8 @@ QString diagnoseOracleConnectionDescriptorError(const QString &errorMessage) {
         return {};
     if (err.contains(QLatin1String("ORA-17820"), Qt::CaseInsensitive) ||
         err.contains(QLatin1String("ORA-12514"), Qt::CaseInsensitive)) {
-        return QStringLiteral(
-            "Oracle 监听器未识别所配置的 Service Name（%1），请确认连接设置中的服务名或切换为 SID 模式后重试。")
+        return quesail::trText(QStringLiteral(
+            "Oracle 监听器未识别所配置的 Service Name（%1），请确认连接设置中的服务名或切换为 SID 模式后重试。"))
             .arg(err.contains(QLatin1String("ORA-17820"), Qt::CaseInsensitive) ? QStringLiteral("ORA-17820")
                                                                                 : QStringLiteral("ORA-12514"));
     }
@@ -1993,7 +1994,7 @@ QByteArray extractPemCertificateDerBytes(const QString &pemText, QString *error)
                            (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
         if (!okB64) {
             if (error)
-                *error = QStringLiteral("PEM 证书内容包含非法 Base64 字符（0x%1）。")
+                *error = quesail::trText(QStringLiteral("PEM 证书内容包含非法 Base64 字符（0x%1）。"))
                              .arg(int(ch.unicode()), 2, 16, QLatin1Char('0'));
             return {};
         }

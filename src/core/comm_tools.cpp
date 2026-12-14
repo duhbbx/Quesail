@@ -1,4 +1,5 @@
 #include "quesail/comm_tools.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -45,7 +46,7 @@ std::optional<QByteArray> parseHexPayload(const QString &text, QString *error) {
         bool ok = false;
         const uint byte = compact.mid(i, 2).toUInt(&ok, 16);
         if (!ok || byte > 0xFFu) {
-            if (error) *error = QString("无效的十六进制字节：%1").arg(compact.mid(i, 2));
+            if (error) *error = quesail::trText(QString("无效的十六进制字节：%1")).arg(compact.mid(i, 2));
             return std::nullopt;
         }
         out.append(char(static_cast<unsigned char>(byte)));

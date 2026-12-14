@@ -1,4 +1,5 @@
 #include "quesail/migration_ir.hpp"
+#include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
 
@@ -759,7 +760,7 @@ QString renderDefaultExprFromIr(const DefaultExprIR &ir, DatabaseKind targetKind
         return QStringLiteral("CURRENT_TIME");
     case DefaultExprKind::Uuid:
         if (warnings) {
-            warnings->append(QStringLiteral("字段 %1 的默认值表达式「%2」依赖源库函数，已在目标 DDL 中省略")
+            warnings->append(quesail::trText(QStringLiteral("字段 %1 的默认值表达式「%2」依赖源库函数，已在目标 DDL 中省略"))
                                  .arg(colName, ir.rawSource));
         }
         return {};
@@ -777,7 +778,7 @@ QString renderDefaultExprFromIr(const DefaultExprIR &ir, DatabaseKind targetKind
         if (targetKind == K::SQLServer)
             return QStringLiteral("NEXT VALUE FOR ") + qSeq;
         if (warnings) {
-            warnings->append(QStringLiteral("字段 %1 的默认值表达式「%2」依赖序列函数，目标库不支持并在 DDL 中省略")
+            warnings->append(quesail::trText(QStringLiteral("字段 %1 的默认值表达式「%2」依赖序列函数，目标库不支持并在 DDL 中省略"))
                                  .arg(colName, ir.rawSource));
         }
         return {};
@@ -899,7 +900,7 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
                                            upperDt.contains(QStringLiteral("SMALLINT"));
             const bool missingBounds = !spec.minValue.has_value() || !spec.maxValue.has_value();
             if (narrowerThanInt64 && missingBounds) {
-                addIrNote(notes, QStringLiteral("序列原数据类型 %1 在目标库已按 64 位整数序列创建，请核验上下限")
+                addIrNote(notes, quesail::trText(QStringLiteral("序列原数据类型 %1 在目标库已按 64 位整数序列创建，请核验上下限"))
                                      .arg(spec.dataType.trimmed()));
                 escalateIrStatus(status, DdlConversionStatus::Warning);
             } else {
@@ -1218,9 +1219,9 @@ QString renderCustomTypeIr(const CustomTypeSpecIR &spec, DatabaseKind targetKind
             return QStringLiteral("CREATE TYPE %1 FROM NVARCHAR(128) NOT NULL;").arg(qName);
         }
     } else {
-        addIrNote(notes, QStringLiteral("目标数据库不支持用户自定义类型 %1，建议在表列定义中直接展开类型").arg(spec.name));
+        addIrNote(notes, quesail::trText(QStringLiteral("目标数据库不支持用户自定义类型 %1，建议在表列定义中直接展开类型")).arg(spec.name));
         escalateIrStatus(status, DdlConversionStatus::ManualRequired);
-        return QStringLiteral("-- 目标库不支持独立自定义类型，请人工展开\n-- %1").arg(spec.rawSource);
+        return quesail::trText(QStringLiteral("-- 目标库不支持独立自定义类型，请人工展开\n-- %1")).arg(spec.rawSource);
     }
 
     return spec.rawSource;
@@ -1460,7 +1461,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
                 [&](const auto &col) { return col.name == key.column; });
             if (column == targetColumns.cend()) {
                 if (errorOut)
-                    *errorOut = QStringLiteral("无法在目标表中绑定索引键列 %1").arg(key.column);
+                    *errorOut = quesail::trText(QStringLiteral("无法在目标表中绑定索引键列 %1")).arg(key.column);
                 return false;
             }
             if (out.ir.unique && column->nullable) {
@@ -1527,7 +1528,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
     if (ordinary && ir.clustered && sourceKind != targetKind)
         return manual(QStringLiteral("聚集索引的表存储顺序需要单独映射。"));
     if (targetKind == K::Unknown && !ordinary)
-        return manual(QStringLiteral("%1的目标库能力未知。").arg(out.storageLabel));
+        return manual(quesail::trText(QStringLiteral("%1的目标库能力未知。")).arg(out.storageLabel));
 
     // Storage capabilities alone do not establish a lossless rendering.
     if (out.ir.storageKind == IndexStorageType::ColumnStore) {
@@ -1559,7 +1560,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
             out.disposition = ConversionDisposition::Skippable;
             out.conversionStatus = DdlConversionStatus::Skippable;
             out.categoryLabel = QStringLiteral("物理存储能力不兼容");
-            out.reason = QStringLiteral("目标数据库缺少等价的%1能力。").arg(out.storageLabel);
+            out.reason = quesail::trText(QStringLiteral("目标数据库缺少等价的%1能力。")).arg(out.storageLabel);
             out.impact = QStringLiteral("可能影响空间或全文检索查询性能，不影响表结构、主键及数据完整性。");
             out.recommendation = QStringLiteral("迁移完成后根据目标库扩展能力与查询负载重建索引。");
             out.allowAiSuggestion = false;
@@ -1575,7 +1576,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
                 out.disposition = ConversionDisposition::Degradable;
                 out.conversionStatus = DdlConversionStatus::Degradable;
                 out.categoryLabel = QStringLiteral("物理存储能力可降级");
-                out.reason = QStringLiteral("目标数据库不支持等价的%1，可降级为普通 B-Tree 索引或跳过。").arg(out.storageLabel);
+                out.reason = quesail::trText(QStringLiteral("目标数据库不支持等价的%1，可降级为普通 B-Tree 索引或跳过。")).arg(out.storageLabel);
                 out.impact = QStringLiteral("等值或低基数查询性能特征可能变化，不影响表结构、主键及数据完整性。");
                 out.recommendation = QStringLiteral("用户确认后可执行 B-Tree 降级索引，或跳过并在迁移后按负载优化。");
                 out.canDegradeToBTree = true;
@@ -1585,7 +1586,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
             out.disposition = ConversionDisposition::Skippable;
             out.conversionStatus = DdlConversionStatus::Skippable;
             out.categoryLabel = QStringLiteral("物理存储能力不兼容");
-            out.reason = QStringLiteral("目标数据库缺少等价的%1能力。").arg(out.storageLabel);
+            out.reason = quesail::trText(QStringLiteral("目标数据库缺少等价的%1能力。")).arg(out.storageLabel);
             out.impact = QStringLiteral("可能影响查询性能，不影响表结构、主键及数据完整性。");
             out.recommendation = QStringLiteral("迁移完成后根据实际查询负载优化索引。");
             out.allowAiSuggestion = false;
@@ -1597,7 +1598,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
         out.disposition = ConversionDisposition::ManualRequired;
         out.conversionStatus = DdlConversionStatus::ManualRequired;
         out.categoryLabel = QStringLiteral("专有存储方法");
-        out.reason = QStringLiteral("索引的存储方法 %1 需要目标库人工映射").arg(out.ir.rawMethod);
+        out.reason = quesail::trText(QStringLiteral("索引的存储方法 %1 需要目标库人工映射")).arg(out.ir.rawMethod);
         out.impact = QStringLiteral("该索引需确认目标存储方法后创建。");
         out.recommendation = QStringLiteral("请人工确认目标数据库等价索引语法后执行。");
         out.allowAiSuggestion = true;
@@ -1622,7 +1623,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
         for (const auto &member : ir.includeColumns) {
             if (std::none_of(targetColumns.cbegin(), targetColumns.cend(),
                              [&](const auto &column) { return column.name == member; }))
-                return manual(QStringLiteral("无法在目标表中绑定 INCLUDE 列 %1").arg(member));
+                return manual(quesail::trText(QStringLiteral("无法在目标表中绑定 INCLUDE 列 %1")).arg(member));
         }
         if (targetKind != DatabaseKind::Unknown && !targetSupportsIncludeColumns(targetKind)) {
             out.disposition = ConversionDisposition::Degradable;
@@ -1702,7 +1703,7 @@ QString semanticAuditSummary(const SemanticAudit &audit) {
         }
     }
     if (!features.isEmpty())
-        text << QStringLiteral("可能损失或需核验：%1").arg(features.join(QStringLiteral("、")));
+        text << quesail::trText(QStringLiteral("可能损失或需核验：%1")).arg(features.join(QStringLiteral("、")));
     switch (audit.check) {
     case SemanticCheck::NotChecked: text << QStringLiteral("尚未校验"); break;
     case SemanticCheck::Skipped: text << QStringLiteral("未创建，跳过校验"); break;
@@ -1735,12 +1736,12 @@ void compareViewColumns(SemanticAudit &audit, const QStringList &source,
     }
     audit.check = SemanticCheck::Mismatch;
     if (source.size() != target.size()) {
-        audit.detail = QStringLiteral("视图输出列数不同，源端 %1，目标端 %2").arg(source.size()).arg(target.size());
+        audit.detail = quesail::trText(QStringLiteral("视图输出列数不同，源端 %1，目标端 %2")).arg(source.size()).arg(target.size());
         return;
     }
     for (int i = 0; i < source.size(); ++i) {
         if (source[i].compare(target[i], cs) != 0) {
-            audit.detail = QStringLiteral("视图第 %1 列不同，源端 %2，目标端 %3")
+            audit.detail = quesail::trText(QStringLiteral("视图第 %1 列不同，源端 %2，目标端 %3"))
                                .arg(i + 1).arg(source[i].left(128), target[i].left(128));
             return;
         }
@@ -1773,7 +1774,7 @@ void compareIndexSemantics(SemanticAudit &audit, const IndexIR &expected, const 
             const auto &b = actual.keyColumns[i];
             if (a.column.compare(b.column, cs) != 0 ||
                 (a.order == IndexKeyOrder::Descending) != (b.order == IndexKeyOrder::Descending)) {
-                audit.detail = QStringLiteral("目标索引第 %1 个键列或排序方向与计划不同").arg(i + 1);
+                audit.detail = quesail::trText(QStringLiteral("目标索引第 %1 个键列或排序方向与计划不同")).arg(i + 1);
                 return;
             }
         }

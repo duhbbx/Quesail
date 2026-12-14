@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
 #include "editor.hpp"
@@ -263,7 +264,7 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
                         } else if (operation==Action::InspectInternalPartitions) {
                             const auto page=response.toObject();
                             result.payload=QString::fromUtf8(QJsonDocument(page.value("value").toArray()).toJson(QJsonDocument::Indented));
-                            result.detail=QString("已显示 %1/%2 个内部表分区。")
+                            result.detail=quesail::trText(QString("已显示 %1/%2 个内部表分区。"))
                                 .arg(page.value("value").toArray().size()).arg(page.value("total_size").toInt());
                         }
                         if (operation==Action::LoadSource && !response.toObject().value("failed").toArray().isEmpty())
@@ -414,14 +415,14 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
                             quesail::callKylinApi(profile,request,task.cancel);
                             ++applied;
                         } catch (const std::exception& issue) {
-                            result.error=QString("已提交 %1/%2 项。%3").arg(applied).arg(requests.size()).arg(QString::fromUtf8(issue.what()));
+                            result.error=quesail::trText(QString("已提交 %1/%2 项。%3")).arg(applied).arg(requests.size()).arg(QString::fromUtf8(issue.what()));
                             break;
                         }
                         if (task.report) task.report({applied,requests.size(),quesail::TaskUnit::Items,title});
                     }
                     result.payload=applied;
                     result.cancelled=task.cancel->load();
-                    result.detail=QString("已提交 %1/%2 项").arg(applied).arg(requests.size());
+                    result.detail=quesail::trText(QString("已提交 %1/%2 项")).arg(applied).arg(requests.size());
                     return result;
                 },&blocked);
             if (writer.isEmpty()) { showError("无法提交 Kylin 操作",blocked); return; }

@@ -1,4 +1,5 @@
 #include "result_model.hpp"
+#include "quesail/i18n.hpp"
 #include <QApplication>
 #include <QColor>
 #include <QDate>
@@ -582,7 +583,7 @@ QString ResultModel::formatHoverTooltip(const QString& fullText, int maxChars, i
         --cutPos;
 
     return normalized.left(cutPos) +
-           QStringLiteral("\n（仅预览前 %1 个字符 / 共 %2 个字符）").arg(cutPos).arg(totalChars);
+           quesail::trText(QStringLiteral("\n（仅预览前 %1 个字符 / 共 %2 个字符）")).arg(cutPos).arg(totalChars);
 }
 
 bool ResultModel::sameHighlightValue(const QVariant& a, const QVariant& b) {

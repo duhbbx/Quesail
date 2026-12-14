@@ -1,4 +1,5 @@
 #include "quesail/ssh_tunnel.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/database.hpp"
 #include "quesail/ssh_session.hpp"
@@ -171,7 +172,7 @@ void setSshKeychainPassphrase(const QString &privateKey, const QString &passphra
         secret.fill('\0');
     }
     CFRelease(query);
-    if (status != errSecSuccess) fail(QString("无法更新钥匙串中的私钥密码（%1）").arg(status));
+    if (status != errSecSuccess) fail(quesail::trText(QString("无法更新钥匙串中的私钥密码（%1）")).arg(status));
     QSettings().setValue("ssh/keychain/" + fingerprint, !passphrase.isEmpty());
 #else
     Q_UNUSED(privateKey);
@@ -344,7 +345,7 @@ LocalX11Target resolveLocalX11Target(const SshConnectionOptions &ssh) {
     }
     const qsizetype lastColon = display.lastIndexOf(':');
     if (lastColon < 0) {
-        target.error = QStringLiteral("DISPLAY 格式无效：%1").arg(display);
+        target.error = quesail::trText(QStringLiteral("DISPLAY 格式无效：%1")).arg(display);
         return target;
     }
     const QString hostPart = display.left(lastColon);
@@ -368,7 +369,7 @@ LocalX11Target resolveLocalX11Target(const SshConnectionOptions &ssh) {
         }
     }
     if (!numOk || displayNumber < 0) {
-        target.error = QStringLiteral("DISPLAY 编号无效：%1").arg(display);
+        target.error = quesail::trText(QStringLiteral("DISPLAY 编号无效：%1")).arg(display);
         return target;
     }
     if (hostPart.isEmpty() || hostPart == QLatin1String("unix")) {
@@ -707,12 +708,12 @@ public:
                 if (rc == 0) {
                     x11Active_ = true;
                     x11Status_ = x11Target_.unixSocket
-                        ? QStringLiteral("X11 已转发 -> %1 (screen %2)").arg(x11Target_.unixPath).arg(x11Target_.screen)
-                        : QStringLiteral("X11 已转发 -> %1:%2 (screen %3)")
+                        ? quesail::trText(QStringLiteral("X11 已转发 -> %1 (screen %2)")).arg(x11Target_.unixPath).arg(x11Target_.screen)
+                        : quesail::trText(QStringLiteral("X11 已转发 -> %1:%2 (screen %3)"))
                               .arg(x11Target_.host).arg(x11Target_.port).arg(x11Target_.screen);
                 } else {
                     x11Active_ = false;
-                    x11Status_ = QStringLiteral("X11 转发请求被服务端拒绝：%1").arg(lastError(session_));
+                    x11Status_ = quesail::trText(QStringLiteral("X11 转发请求被服务端拒绝：%1")).arg(lastError(session_));
                 }
             }
         }
@@ -1577,7 +1578,7 @@ class PortForwardRunner final : public SshPortForwardHandle {
     Socket createLocalListener(const QString &bindHost, int requestedPort, int &outPort) {
         QHostAddress addr;
         const QString effective = bindHost.trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : bindHost.trimmed();
-        if (!addr.setAddress(effective)) fail(QStringLiteral("无效绑定地址：%1").arg(effective));
+        if (!addr.setAddress(effective)) fail(quesail::trText(QStringLiteral("无效绑定地址：%1")).arg(effective));
         const int family = addr.protocol() == QAbstractSocket::IPv6Protocol ? AF_INET6 : AF_INET;
         OwnedSocket fd(::socket(family, SOCK_STREAM, 0));
         if (!selectable(fd.value)) fail("无法创建本地转发监听套接字");
@@ -1600,7 +1601,7 @@ class PortForwardRunner final : public SshPortForwardHandle {
             addrLen = sizeof(sockaddr_in);
         }
         if (::bind(fd.value, reinterpret_cast<sockaddr *>(&storage), addrLen) != 0 || ::listen(fd.value, 8) != 0)
-            fail(QStringLiteral("无法监听本地端口 %1:%2").arg(effective).arg(requestedPort));
+            fail(quesail::trText(QStringLiteral("无法监听本地端口 %1:%2")).arg(effective).arg(requestedPort));
 #ifdef Q_OS_WIN
         int nameLen = sizeof(storage);
 #else
@@ -1826,18 +1827,18 @@ public:
                     fail("远端转发监听失败：" + lastError(session_));
                 boundPort_ = actualPort > 0 ? actualPort : rule_.bindPort;
                 libssh2_session_set_blocking(session_, 0);
-                setStatus(QStringLiteral("远端监听 %1:%2 -> %3:%4")
+                setStatus(quesail::trText(QStringLiteral("远端监听 %1:%2 -> %3:%4"))
                               .arg(rule_.bindHost.isEmpty() ? QStringLiteral("0.0.0.0") : rule_.bindHost)
                               .arg(boundPort_).arg(rule_.targetHost).arg(rule_.targetPort));
             } else {
                 libssh2_session_set_blocking(session_, 0);
                 listener_ = createLocalListener(rule_.bindHost, rule_.bindPort, boundPort_);
                 if (rule_.mode == SshForwardMode::Dynamic) {
-                    setStatus(QStringLiteral("SOCKS5 代理监听 %1:%2")
+                    setStatus(quesail::trText(QStringLiteral("SOCKS5 代理监听 %1:%2"))
                                   .arg(rule_.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : rule_.bindHost)
                                   .arg(boundPort_));
                 } else {
-                    setStatus(QStringLiteral("本地监听 %1:%2 -> %3:%4")
+                    setStatus(quesail::trText(QStringLiteral("本地监听 %1:%2 -> %3:%4"))
                                   .arg(rule_.bindHost.isEmpty() ? QStringLiteral("127.0.0.1") : rule_.bindHost)
                                   .arg(boundPort_).arg(rule_.targetHost).arg(rule_.targetPort));
                 }
@@ -2107,7 +2108,7 @@ SshKeyDiagnostic diagnoseSshPrivateKeyFile(const QString &keyPath, bool hasPassp
 
     QFile file(expanded);
     if (!file.open(QIODevice::ReadOnly))
-        return {SshKeyDiagnosticCode::NotFound, false, QStringLiteral("无法读取 SSH 私钥文件：%1").arg(file.errorString())};
+        return {SshKeyDiagnosticCode::NotFound, false, quesail::trText(QStringLiteral("无法读取 SSH 私钥文件：%1")).arg(file.errorString())};
 
     const QByteArray head = file.read(8192);
     if (head.contains("PuTTY-User-Key-File")) {
@@ -2407,7 +2408,7 @@ SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops
         return res;
     }
     if (rawHops.size() > hopLimit) {
-        res.error = QStringLiteral("SSH 跳板主机级联数量超过最大允许跳数（%1）。").arg(hopLimit);
+        res.error = quesail::trText(QStringLiteral("SSH 跳板主机级联数量超过最大允许跳数（%1）。")).arg(hopLimit);
         return res;
     }
 
@@ -2416,7 +2417,7 @@ SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops
     for (QString item : rawHops) {
         item = item.trimmed();
         if (item.isEmpty() || kUnsafeChars.match(item).hasMatch()) {
-            res.error = QStringLiteral("SSH 跳板主机节点 `%1` 包含非法字符。").arg(item);
+            res.error = quesail::trText(QStringLiteral("SSH 跳板主机节点 `%1` 包含非法字符。")).arg(item);
             return res;
         }
 
@@ -2427,7 +2428,7 @@ SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops
             hop.user = item.left(atPos);
             hostPort = item.mid(atPos + 1);
             if (hop.user.isEmpty() || hostPort.isEmpty()) {
-                res.error = QStringLiteral("SSH 跳板节点 `%1` 的用户名或主机为空。").arg(item);
+                res.error = quesail::trText(QStringLiteral("SSH 跳板节点 `%1` 的用户名或主机为空。")).arg(item);
                 return res;
             }
         }
@@ -2435,14 +2436,14 @@ SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops
         if (hostPort.startsWith(QLatin1Char('['))) {
             const int closeBracket = hostPort.indexOf(QLatin1Char(']'));
             if (closeBracket <= 1) {
-                res.error = QStringLiteral("IPv6 SSH 跳板地址括号不匹配: %1").arg(item);
+                res.error = quesail::trText(QStringLiteral("IPv6 SSH 跳板地址括号不匹配: %1")).arg(item);
                 return res;
             }
             hop.host = hostPort.mid(1, closeBracket - 1);
             const QString rest = hostPort.mid(closeBracket + 1);
             if (!rest.isEmpty()) {
                 if (!rest.startsWith(QLatin1Char(':'))) {
-                    res.error = QStringLiteral("IPv6 SSH 跳板端口格式无效: %1").arg(item);
+                    res.error = quesail::trText(QStringLiteral("IPv6 SSH 跳板端口格式无效: %1")).arg(item);
                     return res;
                 }
                 bool okPort = false;
@@ -2474,7 +2475,7 @@ SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops
 
         const QString endpointKey = hop.host.toLower() + QLatin1Char(':') + QString::number(hop.port);
         if (seenEndpoints.contains(endpointKey)) {
-            res.error = QStringLiteral("SSH 跳板链存在重复节点（%1），已拒绝环路配置。").arg(endpointKey);
+            res.error = quesail::trText(QStringLiteral("SSH 跳板链存在重复节点（%1），已拒绝环路配置。")).arg(endpointKey);
             return res;
         }
         seenEndpoints.insert(endpointKey);

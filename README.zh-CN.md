@@ -86,9 +86,21 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 
 如需指定 Qt 安装路径，请传入 `-DCMAKE_PREFIX_PATH=/path/to/Qt`。如需单独构建不依赖 Qt Widgets 的 SQL 命令行工具，可使用 `-DQUESAIL_COMPILER_ONLY=ON` 配置独立构建目录并运行 `build/bin/quesail-sql`。
 
+## 前置依赖与已知限制
+
+- **可选客户端运行库（桌面运行时与自构建）**：
+  - **SQLite**：开箱即用，无需外部运行库。
+  - **PostgreSQL / MySQL / MariaDB**：Linux/macOS CI 构建在可用时动态链接 `libpq` 与带异步 API 的官方 `libmysqlclient`（或安装厂商客户端 SDK）。
+  - **ODBC**：依赖系统预装的 `unixODBC`（Linux）及对应数据库厂商 ODBC 驱动（例如 `odbc-postgresql`、`msodbcsql18`）。
+  - **Oracle / SQL Server / 达梦 / JDBC 引擎**：使用 Oracle 或 SQL Server 原生适配器时需在本机安装对应厂商客户端运行库；达梦 DM8 与通用 JDBC 通过「工具 → 驱动与运行时」按需下载或指定厂商 JAR 配合 Java 25 运行时使用。
+- **已验证平台与已知边界**：
+  - CI 桌面构建与测试固定验证于 **macOS（Arm/Intel/Universal）**、**Windows 10/11 x64**（另有 Windows 7/8 精简兼容构建）、**Ubuntu 24.04 / Debian 12 & 13 / Arch Linux / Fedora 44 / Rocky Linux 9 x64**；实时容器集成测试在 CI 中覆盖 **PostgreSQL 16**、**MySQL 8.0**、**SQLite** 及 **`unixODBC`（`odbc-postgresql`）**。
+  - 其他 Linux 发行版、小众云数仓版本或未列出的数据库小版本可能存在方言或运行库差异；请优先查阅应用内「驱动与运行时」矩阵以及各版本发布说明中的「未测试边界」。
+
 ## 相关文档
 
 - [构建指南](BUILDING.md) — 平台支持矩阵、依赖项、打包与厂商驱动配置
+- [发布、CI 门禁与验收指南](docs/release-checklist.md) — 分支保护检查、SHA-256 校验、日志/崩溃路径与发布前验收清单
 - [路线图](ROADMAP.md) 与 [产品路线图](docs/product-roadmap.md) — 项目演进方向与功能覆盖追踪
 - [数据库对象支持矩阵](docs/database-object-support-matrix.md) — 各数据库对象操作支持详情
 - [界面规范](docs/ui-conventions.md) — 桌面端界面与交互约定

@@ -1,4 +1,5 @@
 #include "quesail/memory_diagnostics.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -354,7 +355,7 @@ StackProfileResult captureProcessCpuProfile(qint64 pid, int durationSeconds) {
         StackProfileResult fail;
         fail.durationSeconds = seconds;
         fail.error = stderrText.trimmed().isEmpty()
-            ? QStringLiteral("sample 执行失败（退出码 %1）").arg(sample.exitCode())
+            ? quesail::trText(QStringLiteral("sample 执行失败（退出码 %1）")).arg(sample.exitCode())
             : stderrText.trimmed();
         return fail;
     }
@@ -407,8 +408,8 @@ StackProfileResult captureProcessCpuProfile(qint64 pid, int durationSeconds) {
         const QString err = QString::fromUtf8(record.readAllStandardError()).trimmed();
         StackProfileResult fail;
         fail.durationSeconds = seconds;
-        fail.error = QStringLiteral("perf record 失败：%1（若报权限不足，请检查 /proc/sys/kernel/perf_event_paranoid）")
-            .arg(err.isEmpty() ? QStringLiteral("退出码 %1").arg(record.exitCode()) : err);
+        fail.error = quesail::trText(QStringLiteral("perf record 失败：%1（若报权限不足，请检查 /proc/sys/kernel/perf_event_paranoid）"))
+            .arg(err.isEmpty() ? quesail::trText(QStringLiteral("退出码 %1")).arg(record.exitCode()) : err);
         return fail;
     }
     QProcess script;

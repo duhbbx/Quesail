@@ -1,4 +1,5 @@
 #include "server_ops_pane.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_job.hpp"
 
@@ -221,7 +222,7 @@ void ServerOpsPane::setSshProfiles(QVector<quesail::ConnectionProfile> profiles,
     if (sshProfiles_.isEmpty())
         statusLabel_->setText("尚未配置 SSH 连接，请先新建 SSH 连接");
     else
-        statusLabel_->setText(QString("已加载 %1 台 SSH 主机").arg(sshProfiles_.size()));
+        statusLabel_->setText(quesail::trText(QString("已加载 %1 台 SSH 主机")).arg(sshProfiles_.size()));
 }
 
 void ServerOpsPane::cancelOperations() {
@@ -270,7 +271,7 @@ void ServerOpsPane::runRemoteCommand(const QString &profileId, const QString &co
         if (!result)
             statusLabel_->setText(error);
         else
-            statusLabel_->setText(QString("命令完成（退出码 %1）").arg(result->exitStatus));
+            statusLabel_->setText(quesail::trText(QString("命令完成（退出码 %1）")).arg(result->exitStatus));
         if (done) done(std::move(result), error);
     });
 }
@@ -394,7 +395,7 @@ QWidget *ServerOpsPane::buildProcessesAndSystemdTab() {
         bool ok = false;
         const qint64 num = pid.toLongLong(&ok);
         if (!ok || num <= 1) return;
-        if (QMessageBox::question(this, "终止进程", QString("确定发送 SIGTERM 给 PID %1 ？").arg(num)) != QMessageBox::Yes)
+        if (QMessageBox::question(this, "终止进程", quesail::trText(QString("确定发送 SIGTERM 给 PID %1 ？")).arg(num)) != QMessageBox::Yes)
             return;
         runRemoteCommand(selectedServerId(), QString("kill -15 %1").arg(num), [this](auto, const QString &) {
             refreshProcesses();
@@ -408,12 +409,12 @@ QWidget *ServerOpsPane::buildProcessesAndSystemdTab() {
     connect(checkUnitBtn, &QToolButton::clicked, this, [this] {
         const auto sum = quesail::parseSystemdUnit(systemdEditor_->toPlainText());
         if (sum.diagnostics.isEmpty()) {
-            systemdDiagLabel_->setText(QString("Systemd 语法有效 · 节：[%1] · ExecStart=%2")
+            systemdDiagLabel_->setText(quesail::trText(QString("Systemd 语法有效 · 节：[%1] · ExecStart=%2"))
                                            .arg(sum.sections.join(", "), sum.execStart));
         } else {
             QStringList msgs;
             for (const auto &d : sum.diagnostics)
-                msgs << QString("第 %1 行 [%2] %3").arg(d.line).arg(d.severity, d.message);
+                msgs << quesail::trText(QString("第 %1 行 [%2] %3")).arg(d.line).arg(d.severity, d.message);
             systemdDiagLabel_->setText(msgs.join(" | "));
         }
     });
@@ -479,7 +480,7 @@ void ServerOpsPane::loadSelectedSystemdUnitFile() {
         systemdEditor_->setPlainText(res->stdoutText);
         const auto sum = quesail::parseSystemdUnit(res->stdoutText);
         systemdDiagLabel_->setText(sum.diagnostics.isEmpty()
-            ? QString("已加载单元文件 · %1").arg(sum.description)
+            ? quesail::trText(QString("已加载单元文件 · %1")).arg(sum.description)
             : sum.diagnostics.first().message);
     });
 }
@@ -599,12 +600,12 @@ QWidget *ServerOpsPane::buildNginxAndFrpTab() {
 void ServerOpsPane::validateNginxLocal() {
     const auto sum = quesail::parseNginxConfig(nginxEditor_->toPlainText());
     if (sum.diagnostics.isEmpty()) {
-        nginxDiagLabel_->setText(QString("Nginx 语法通过 · listen=%1 · server_name=%2 · upstream=%3")
+        nginxDiagLabel_->setText(quesail::trText(QString("Nginx 语法通过 · listen=%1 · server_name=%2 · upstream=%3"))
                                      .arg(sum.listens.join(", "), sum.servers.join(", "), sum.upstreams.join(", ")));
     } else {
         QStringList errs;
         for (const auto &d : sum.diagnostics)
-            errs << QString("第 %1 行：%2").arg(d.line).arg(d.message);
+            errs << quesail::trText(QString("第 %1 行：%2")).arg(d.line).arg(d.message);
         nginxDiagLabel_->setText(errs.join(" | "));
     }
 }
@@ -612,12 +613,12 @@ void ServerOpsPane::validateNginxLocal() {
 void ServerOpsPane::validateFrpLocal() {
     const auto sum = quesail::parseFrpConfig(frpEditor_->toPlainText());
     if (sum.diagnostics.isEmpty()) {
-        frpDiagLabel_->setText(QString("FRP(%1) 解析通过 · 地址=%2 · 端口=%3 · 代理=%4")
+        frpDiagLabel_->setText(quesail::trText(QString("FRP(%1) 解析通过 · 地址=%2 · 端口=%3 · 代理=%4"))
                                    .arg(sum.format, sum.serverAddr).arg(sum.bindOrServerPort).arg(sum.proxies.join(", ")));
     } else {
         QStringList errs;
         for (const auto &d : sum.diagnostics)
-            errs << QString("第 %1 行：%2").arg(d.line).arg(d.message);
+            errs << quesail::trText(QString("第 %1 行：%2")).arg(d.line).arg(d.message);
         frpDiagLabel_->setText(errs.join(" | "));
     }
 }
@@ -756,7 +757,7 @@ void ServerOpsPane::refreshSystemPanels() {
             const auto entries = quesail::parseResolvConf(res->stdoutText);
             QString summary = res->stdoutText;
             if (!entries.isEmpty()) {
-                QStringList lines{QString("解析到 %1 条指令：").arg(entries.size())};
+                QStringList lines{quesail::trText(QString("解析到 %1 条指令：")).arg(entries.size())};
                 for (const auto &pair : entries)
                     lines << pair.first + QStringLiteral(" = ") + pair.second;
                 summary = lines.join('\n') + QStringLiteral("\n\n--- 原始内容 ---\n") + res->stdoutText;
@@ -840,7 +841,7 @@ void ServerOpsPane::runFileSearch() {
             searchResultsList_->clear();
             for (const QString &path : res->stdoutText.split('\n', Qt::SkipEmptyParts))
                 searchResultsList_->addItem(path.trimmed());
-            statusLabel_->setText(QString("找到 %1 个匹配文件").arg(searchResultsList_->count()));
+            statusLabel_->setText(quesail::trText(QString("找到 %1 个匹配文件")).arg(searchResultsList_->count()));
         });
     } catch (const std::exception &e) {
         statusLabel_->setText(QString::fromUtf8(e.what()));
@@ -916,7 +917,7 @@ void ServerOpsPane::runClusterCommand() {
     clusterOutputView_->clear();
     cancel_ = quesail::cancellation();
     stopBtn_->setEnabled(true);
-    statusLabel_->setText(QString("正在对 %1 台主机并发执行命令…").arg(targets.size()));
+    statusLabel_->setText(quesail::trText(QString("正在对 %1 台主机并发执行命令…")).arg(targets.size()));
 
     auto remaining = std::make_shared<std::atomic_int>(int(targets.size()));
     const auto token = cancel_;

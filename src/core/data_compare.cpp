@@ -1,4 +1,5 @@
 #include "quesail/data_compare.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/table_design.hpp"
 
@@ -407,9 +408,9 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
     }
 
     if (srcDef.columns.isEmpty())
-        fail(QStringLiteral("未能读取源表列定义：%1").arg(srcNode.object));
+        fail(quesail::trText(QStringLiteral("未能读取源表列定义：%1")).arg(srcNode.object));
     if (dstDef.columns.isEmpty())
-        fail(QStringLiteral("未能读取目标表列定义：%1").arg(dstNode.object));
+        fail(quesail::trText(QStringLiteral("未能读取目标表列定义：%1")).arg(dstNode.object));
 
     QStringList srcSelectCols;
     QStringList dstSelectCols;
@@ -432,7 +433,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
         fail(QStringLiteral("源表与目标表没有可比对的同名列。"));
 
     if (!skippedSourceCols.isEmpty()) {
-        result.warnings.append(QStringLiteral("源表独有列已跳过：%1").arg(skippedSourceCols.join(QStringLiteral(", "))));
+        result.warnings.append(quesail::trText(QStringLiteral("源表独有列已跳过：%1")).arg(skippedSourceCols.join(QStringLiteral(", "))));
     }
 
     QStringList skippedTargetCols;
@@ -441,7 +442,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
             skippedTargetCols.append(dstDef.columns[i].name);
     }
     if (!skippedTargetCols.isEmpty()) {
-        result.warnings.append(QStringLiteral("目标表独有列已跳过：%1").arg(skippedTargetCols.join(QStringLiteral(", "))));
+        result.warnings.append(quesail::trText(QStringLiteral("目标表独有列已跳过：%1")).arg(skippedTargetCols.join(QStringLiteral(", "))));
     }
 
     QStringList rawKeys;
@@ -464,7 +465,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
     for (const QString &k : rawKeys) {
         const int idx = findNameIndex(result.columns, k);
         if (idx < 0)
-            fail(QStringLiteral("比对键列“%1”不存在于两张表的公共列中。").arg(k));
+            fail(quesail::trText(QStringLiteral("比对键列“%1”不存在于两张表的公共列中。")).arg(k));
         if (!seenKeyIndexes.contains(idx)) {
             seenKeyIndexes.insert(idx);
             keyIndexes.append(idx);
@@ -499,7 +500,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
         return result;
     }
     if (!srcData.error.isEmpty())
-        fail(QStringLiteral("读取源表数据失败：%1").arg(srcData.error));
+        fail(quesail::trText(QStringLiteral("读取源表数据失败：%1")).arg(srcData.error));
 
     const QueryResult dstData = dstDb->execute(buildSelectSql(scopedTarget, dstNode, dstSelectCols), limits, cancel);
     if (dstData.cancelled || (cancel && cancel->load())) {
@@ -507,11 +508,11 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
         return result;
     }
     if (!dstData.error.isEmpty())
-        fail(QStringLiteral("读取目标表数据失败：%1").arg(dstData.error));
+        fail(quesail::trText(QStringLiteral("读取目标表数据失败：%1")).arg(dstData.error));
 
     if (srcData.truncated || dstData.truncated || srcData.cellTruncated || dstData.cellTruncated) {
         result.truncated = true;
-        result.warnings.append(QStringLiteral("数据行数或单元格大小达到上限（最多 %1 行 / 16 MB），结果可能已截断。")
+        result.warnings.append(quesail::trText(QStringLiteral("数据行数或单元格大小达到上限（最多 %1 行 / 16 MB），结果可能已截断。"))
                                    .arg(limits.maxRows));
     }
 
@@ -612,7 +613,7 @@ QStringList generateDataSyncSql(const ConnectionProfile &target, const CatalogNo
     for (const QString &keyCol : result.keyColumns) {
         const int idx = findNameIndex(result.columns, keyCol);
         if (idx < 0)
-            fail(QStringLiteral("比对结果缺少键列“%1”，无法生成同步 SQL。").arg(keyCol));
+            fail(quesail::trText(QStringLiteral("比对结果缺少键列“%1”，无法生成同步 SQL。")).arg(keyCol));
         keyIndexes.append(idx);
     }
     if (keyIndexes.isEmpty())
@@ -740,7 +741,7 @@ DataSyncApplyResult applyDataSyncSql(const ConnectionProfile &target, const QStr
                 }
                 if (!execRes.error.isEmpty()) {
                     rollbackQuietly();
-                    out.error = QStringLiteral("第 %1 条语句执行失败：%2").arg(i + 1).arg(execRes.error);
+                    out.error = quesail::trText(QStringLiteral("第 %1 条语句执行失败：%2")).arg(i + 1).arg(execRes.error);
                     return out;
                 }
                 ++batchExecuted;
@@ -754,7 +755,7 @@ DataSyncApplyResult applyDataSyncSql(const ConnectionProfile &target, const QStr
             }
             if (!commitRes.error.isEmpty()) {
                 rollbackQuietly();
-                out.error = QStringLiteral("提交事务失败：%1").arg(commitRes.error);
+                out.error = quesail::trText(QStringLiteral("提交事务失败：%1")).arg(commitRes.error);
                 return out;
             }
             inTransaction = false;
@@ -796,9 +797,9 @@ QString formatDataCompareReportMarkdown(const DataCompareResult &result,
     QStringList lines;
     lines << QStringLiteral("# 数据对比报告");
     lines << QString();
-    lines << QStringLiteral("- **源表**：%1").arg(dataCompareMarkdownCell(srcName));
-    lines << QStringLiteral("- **目标表**：%1").arg(dataCompareMarkdownCell(dstName));
-    lines << QStringLiteral("- **统计摘要**：相同 %1 行 · 仅源表 %2 行 · 仅目标表 %3 行 · 字段差异 %4 行")
+    lines << quesail::trText(QStringLiteral("- **源表**：%1")).arg(dataCompareMarkdownCell(srcName));
+    lines << quesail::trText(QStringLiteral("- **目标表**：%1")).arg(dataCompareMarkdownCell(dstName));
+    lines << quesail::trText(QStringLiteral("- **统计摘要**：相同 %1 行 · 仅源表 %2 行 · 仅目标表 %3 行 · 字段差异 %4 行"))
                  .arg(result.identicalCount)
                  .arg(result.onlyInSourceCount)
                  .arg(result.onlyInTargetCount)
@@ -868,7 +869,7 @@ QString formatDataCompareReportMarkdown(const DataCompareResult &result,
                           dataCompareMarkdownCell(detailText));
     }
     if (nonIdentical.size() > shown)
-        lines << QStringLiteral("\n*其余 %1 条差异已省略（显示上限 %2 行）。*").arg(nonIdentical.size() - shown).arg(shown);
+        lines << quesail::trText(QStringLiteral("\n*其余 %1 条差异已省略（显示上限 %2 行）。*")).arg(nonIdentical.size() - shown).arg(shown);
 
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }

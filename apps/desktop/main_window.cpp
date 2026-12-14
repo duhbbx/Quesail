@@ -51,11 +51,13 @@
 #include "plugin_manager_dialog.hpp"
 #include "mq_ssh_tools_dialog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/version.hpp"
 #include "quesail/pii_masking.hpp"
 #include "quesail/team_sync.hpp"
 #include "quesail/query_history.hpp"
 #include "metadata_controller.hpp"
+#include "preferences_widgets.hpp"
 #include "namespace_dialog.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
@@ -76,6 +78,7 @@
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
 #include "startup_timing.hpp"
+#include "ui_i18n_filter.hpp"
 #include "table_design_controller.hpp"
 #include "table_pane.hpp"
 #include "table_report_dialog.hpp"
@@ -88,6 +91,7 @@
 #include <QEvent>
 #include <QRegularExpression>
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -191,11 +195,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setMinimumSize(980, 680);
     resize(1380, 900);
 
-    // 设置主题
-    quesail::ui::setCurrentThemeMode(
-        preferences_.themeMode == QLatin1String("dark")
-            ? quesail::ui::ThemeMode::Dark
-            : quesail::ui::ThemeMode::Light);
+    // 加载外部主题包与多语言包，并应用当前主题与语言
+    quesail::loadExternalThemesFromDirectory(QDir(dataDirectory_).filePath(QStringLiteral("themes")));
+    const QString externalI18nDir = QDir(dataDirectory_).filePath(QStringLiteral("i18n"));
+    quesail::setExternalTranslationsDirectory(externalI18nDir);
+    quesail::loadExternalTranslationsFromDirectory(externalI18nDir);
+    preferences_.themeMode = quesail::normalizeThemeSetting(preferences_.themeMode);
+    quesail::ui::setCurrentThemeId(quesail::ui::resolveThemeId(preferences_.themeMode));
     setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
     quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage));
     keymapProfile_ = quesail::builtinKeymapProfile(quesail::keymapPresetFromKey(preferences_.keymapPreset));
@@ -372,6 +378,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     tasks_ = new quesail::BackgroundTasks(this);
     taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this);
     statusBar()->setSizeGripEnabled(false);
+    statusBar()->hide();
     connectionController_ = new ConnectionController(
         service_, store_, profiles_, quesail::localStorePath(dataDirectory_),
         {[this] { return navigation_->connectionGroups(); },
@@ -694,7 +701,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     });
     connect(&service_, &quesail::QueryService::sessionCountChanged, this,
             [this](int count) {
-                connectionCount_->setText(QString("%1 个连接 · %2 个会话")
+                connectionCount_->setText(quesail::trText(QString("%1 个连接 · %2 个会话"))
                                               .arg(profiles_.size())
                                               .arg(count));
             });
@@ -723,7 +730,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (operation.dialog) operation.dialog->finish(result);
                 if (result.applied) {
                     navigation_->queueRefresh(operation.profile.id);
-                    status_->setText(QString("已删除 %1").arg(operation.name));
+                    status_->setText(quesail::trText(QString("已删除 %1")).arg(operation.name));
                 } else if (result.partial && operation.profile.driver == quesail::DatabaseKind::Firebird) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText("请核对 Firebird 文件状态");
@@ -1611,11 +1618,11 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
     const auto namespaceName = profile != profiles_.end() && profile->driver == quesail::DatabaseKind::Dameng
         ? pane->schema : database;
-    auto label = namespaceName.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
-                                        : namespaceName + " · 查询";
+    auto label = namespaceName.isEmpty() ? quesail::trText(QString("查询 %1")).arg(tabs_->count() + 1)
+                                        : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));
     if (profile != profiles_.end() && quesail::isRedisFamily(profile->driver)) {
         const auto selected = database.isEmpty() ? profile->database : database;
-        label = QString("db%1 · 查询").arg(selected.isEmpty() ? QStringLiteral("0") : selected);
+        label = quesail::trText(QString("db%1 · 查询")).arg(selected.isEmpty() ? QStringLiteral("0") : selected);
     }
     auto index = addWorkspaceTab(pane, label);
     pane->setProperty("queryBaseTitle", label);
@@ -1675,7 +1682,7 @@ void MainWindow::runCurrent() {
 void MainWindow::refreshConnectionStates() {
     const auto opened = navigation_->refreshConnectionStates(
         namespaceDeletion_ ? namespaceDeletion_->profile.id : QString{});
-    connectionCount_->setText(QString("%1 个连接 · %2 已打开 · %3 个会话")
+    connectionCount_->setText(quesail::trText(QString("%1 个连接 · %2 已打开 · %3 个会话"))
                                   .arg(profiles_.size())
                                   .arg(opened)
                                   .arg(service_.sessionCount()));
@@ -2063,7 +2070,7 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
         [this, id, db](QVector<QByteArray> keys) {
             if (auto *console = openRedisConsole(id, db)) console->setKeys(std::move(keys));
         }, tabs_);
-    const auto index = addWorkspaceTab(pane, QString("%1 · db%2 键").arg(entry->name, db),
+    const auto index = addWorkspaceTab(pane, quesail::trText(QString("%1 · db%2 键")).arg(entry->name, db),
                                         quesail::ui::databaseIcon(entry->driver));
     if (scan) {
         tabs_->setCurrentIndex(index);
@@ -2093,7 +2100,7 @@ RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString 
     auto *pane = new RedisConsolePane(profile, service_,
         [this, id] { return connectionController_->authenticatedProfile(id); }, tabs_);
     pane->setDraft(draft);
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, QString("db%1 · 命令行").arg(pane->database)));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, quesail::trText(QString("db%1 · 命令行")).arg(pane->database)));
     pane->focusCommand();
     return pane;
 }
@@ -2151,7 +2158,7 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
                 }
             };
             auto *pane = new SshPortForwardPane(*auth, std::move(saveRules), tabs_);
-            const int index = addWorkspaceTab(pane, QStringLiteral("%1 · 端口转发").arg(entry->name));
+            const int index = addWorkspaceTab(pane, quesail::trText(QStringLiteral("%1 · 端口转发")).arg(entry->name));
             tabs_->setCurrentIndex(index);
             return;
         }
@@ -2627,7 +2634,7 @@ void MainWindow::openKeymapDialog() {
     } catch (const std::exception &e) {
         status_->setText(QString::fromUtf8(e.what()));
     }
-    status_->setText(QStringLiteral("已切换快捷键预设：%1").arg(quesail::keymapPresetLabel(keymapProfile_.preset)));
+    status_->setText(quesail::trText(QStringLiteral("已切换快捷键预设：%1")).arg(quesail::keymapPresetLabel(keymapProfile_.preset)));
 }
 
 void MainWindow::openCloudSecretDialog() {
@@ -2699,7 +2706,7 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
     if (connectNow && profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
         profile->ssh.environment == quesail::SshEnvironment::Production) {
         QMessageBox confirm(QMessageBox::Warning, "生产环境登录命令",
-            QString("在 %1@%2:%3 执行以下登录命令？\n\n%4")
+            quesail::trText(QString("在 %1@%2:%3 执行以下登录命令？\n\n%4"))
                 .arg(profile->ssh.user, profile->ssh.host).arg(profile->ssh.port).arg(profile->ssh.startupCommand),
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
         confirm.setTextFormat(Qt::PlainText);
@@ -3012,8 +3019,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
             profiles_.pop_back();
             showError(
                 "数据库已创建",
-                QString("数据库文件已保存到 "
-                        "%1，但连接配置保存失败。可通过新建连接打开该文件。")
+                quesail::trText(QString("数据库文件已保存到 "
+                        "%1，但连接配置保存失败。可通过新建连接打开该文件。"))
                     .arg(created.database));
             return;
         }
@@ -3101,7 +3108,7 @@ void MainWindow::startPendingNamespaceDrop() {
                                deletion.request, deletion.cascade, deletion.expectedIdentity)) {
         deletion.started = true;
         refreshWorkspaceActivity();
-        status_->setText(QString("正在删除 %1…").arg(deletion.name));
+        status_->setText(quesail::trText(QString("正在删除 %1…")).arg(deletion.name));
     }
 }
 bool MainWindow::saveTableSettings(const QJsonObject &settings) {
@@ -3327,10 +3334,10 @@ void MainWindow::removeConnection() {
             ++tabCount;
     if (quesail::ui::MessageDialog::question(
             this, "删除连接",
-            QString(
+            quesail::trText(QString(
                 "删除连接“%"
                 "1”？\n仅删除本地配置，数据库文件与数据不受影响。\n将关闭此连"
-                "接的 %2 个标签；未提交的 SQL 事务会回滚。")
+                "接的 %2 个标签；未提交的 SQL 事务会回滚。"))
                 .arg(item->text(0))
                 .arg(tabCount),
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -3468,13 +3475,11 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
     if (!settingsEditor_)
         settingsEditor_ = std::make_unique<ApplicationSettingsEditor>(this, quesail::localStorePath(dataDirectory_),
                                                                        preferences_, &aiSessionSecrets_, mcpRuntime_);
-    const bool preferencesSaved = settingsEditor_->open(dialect, std::move(sample), category,
-        profiles_, mcpConnection, mcpDatabase);
-    if (aiAssistant_)
-        aiAssistant_->reloadModelSettings();
-    if (preferencesSaved) {
+    auto applySavedPreferences = [this](const ApplicationSettings &nextSettings) {
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
-        preferences_ = settingsEditor_->settings();
+        preferences_ = nextSettings;
+        applyActiveTheme(preferences_.themeMode, false);
+        applyActiveLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage), false);
         setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
@@ -3497,21 +3502,36 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
         quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
-    {
-        const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
-        quesail::PiiMaskingConfig loadedPii;
-        if (QFile::exists(piiPath) && quesail::loadPiiMaskingConfig(piiPath, loadedPii))
-            piiMaskingConfig_ = loadedPii;
-        else
-            piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
-    }
+        {
+            const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
+            quesail::PiiMaskingConfig loadedPii;
+            if (QFile::exists(piiPath) && quesail::loadPiiMaskingConfig(piiPath, loadedPii))
+                piiMaskingConfig_ = loadedPii;
+            else
+                piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
+        }
         applyEditorSettings();
         for (int i = 0; i < tabs_->count(); ++i)
             if (auto *tbl = dynamic_cast<TablePane *>(tabs_->widget(i)))
                 tbl->setDamengVarcharUnit(preferences_.damengVarcharUnit);
         metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
-        status_->setText("设置已保存。");
-    }
+        if (aiAssistant_)
+            aiAssistant_->reloadModelSettings();
+        status_->setText(quesail::trText(QStringLiteral("设置已保存。")));
+    };
+    settingsEditor_->setLiveAppearancePreviewCallback([this](const QString &themeMode, const QString &uiLang) {
+        if (preferences_.themeMode != themeMode)
+            applyActiveTheme(themeMode, false);
+        const auto nextLang = quesail::uiLanguageFromKey(uiLang);
+        if (quesail::currentUiLanguage() != nextLang)
+            applyActiveLanguage(nextLang, false);
+    });
+    settingsEditor_->setApplySettingsCallback(applySavedPreferences);
+    const bool preferencesSaved = settingsEditor_->open(dialect, std::move(sample), category,
+        profiles_, mcpConnection, mcpDatabase);
+    if (aiAssistant_)
+        aiAssistant_->reloadModelSettings();
+    Q_UNUSED(preferencesSaved);
 }
 void MainWindow::exportCurrent() {
     if (auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget())) {
@@ -3775,7 +3795,13 @@ void MainWindow::editFocused(int operation) {
 void MainWindow::setupMenus() {
     using Icon = quesail::ui::QuickActionIcon;
     using quesail::ui::addIconAction;
-    auto *file = menuBar()->addMenu("文件");
+    using quesail::ui::addIconMenu;
+    auto addTopMenu = [&](const QString &title) -> QMenu * {
+        auto *m = menuBar()->addMenu(quesail::trText(title));
+        m->menuAction()->setProperty("i18nKey", title);
+        return m;
+    };
+    auto *file = addTopMenu("文件");
     newConnectionAction_ =
         addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection);
     newConnectionAction_->setObjectName("menuNewConnection");
@@ -3818,7 +3844,7 @@ void MainWindow::setupMenus() {
     });
     closeTab->setObjectName("menuCloseTab");
     closeTab->setShortcut(QKeySequence::Close);
-    auto *edit = menuBar()->addMenu("编辑");
+    auto *edit = addTopMenu("编辑");
     addIconAction(*edit, Icon::Undo, "撤销", this, [this] { editFocused(0); });
     addIconAction(*edit, Icon::Redo, "重做", this, [this] { editFocused(1); });
     edit->addSeparator();
@@ -3907,7 +3933,7 @@ void MainWindow::setupMenus() {
             [commandActions](int) { commandActions(); });
     connect(edit, &QMenu::aboutToShow, this, commandActions);
     commandActions();
-    auto *view = menuBar()->addMenu("视图");
+    auto *view = addTopMenu("视图");
     auto *sidebar = addIconAction(*view, Icon::Sidebar, "连接资源");
     sidebar->setObjectName("menuConnectionResources");
     sidebar->setCheckable(true);
@@ -3921,36 +3947,86 @@ void MainWindow::setupMenus() {
     quickJump->setObjectName("menuQuickJump");
     quickJump->setShortcut(QKeySequence("Ctrl+K"));
     view->addSeparator();
-    auto *darkTheme = addIconAction(*view, Icon::Settings, "深色主题");
-    darkTheme->setObjectName("menuDarkTheme");
-    darkTheme->setCheckable(true);
-    darkTheme->setChecked(preferences_.themeMode == QLatin1String("dark"));
-    connect(darkTheme, &QAction::toggled, this, [this](bool dark) {
-        preferences_.themeMode = dark ? QStringLiteral("dark") : QStringLiteral("light");
-        quesail::ui::setCurrentThemeMode(dark ? quesail::ui::ThemeMode::Dark : quesail::ui::ThemeMode::Light);
-        quesail::ui::applyTheme(this);
-        try {
-            saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
-        } catch (const std::exception &e) {
-            status_->setText(QString::fromUtf8(e.what()));
+    themeMenu_ = addIconMenu(*view, Icon::Settings, "界面主题");
+    themeMenu_->menuAction()->setObjectName("menuThemeSubmenu");
+    rebuildThemeMenu();
+
+    languageMenu_ = addIconMenu(*view, Icon::Settings, "界面语言");
+    languageMenu_->menuAction()->setObjectName("menuLanguageSubmenu");
+    auto *langGroup = new QActionGroup(languageMenu_);
+    langGroup->setExclusive(true);
+    languageChoiceActions_.clear();
+    for (const auto lang : quesail::supportedUiLanguages()) {
+        auto *langAct = languageMenu_->addAction(quesail::uiLanguageLabel(lang));
+        langAct->setCheckable(true);
+        langAct->setObjectName(lang == quesail::UiLanguage::EnUs
+                                   ? QStringLiteral("menuEnglishUi")
+                                   : QStringLiteral("menuLang_") + quesail::uiLanguageKey(lang));
+        langAct->setChecked(quesail::currentUiLanguage() == lang);
+        langGroup->addAction(langAct);
+        connect(langAct, &QAction::triggered, this, [this, lang]() {
+            applyActiveLanguage(lang, true);
+        });
+        languageChoiceActions_.insert(lang, langAct);
+    }
+    languageMenu_->addSeparator();
+    auto *importLangAct = addIconAction(*languageMenu_, Icon::Import, "导入语言包", this, [this] {
+        const QString filePath = QFileDialog::getOpenFileName(
+            this, quesail::trText("导入语言包"), dataDirectory_, QStringLiteral("JSON (*.json)"));
+        if (filePath.isEmpty())
+            return;
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            status_->setText(quesail::trText(QStringLiteral("无法读取语言包文件: %1")).arg(filePath));
+            return;
         }
-    });
-    auto *langToggle = addIconAction(*view, Icon::Settings, "界面语言英文 (English)");
-    langToggle->setObjectName("menuEnglishUi");
-    langToggle->setCheckable(true);
-    langToggle->setChecked(quesail::currentUiLanguage() == quesail::UiLanguage::EnUs);
-    connect(langToggle, &QAction::toggled, this, [this](bool en) {
-        const auto lang = en ? quesail::UiLanguage::EnUs : quesail::UiLanguage::ZhCn;
-        quesail::setCurrentUiLanguage(lang);
-        preferences_.uiLanguage = quesail::uiLanguageKey(lang);
-        try {
-            saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
-        } catch (const std::exception &e) {
-            status_->setText(QString::fromUtf8(e.what()));
+        const QByteArray bytes = f.readAll();
+        QString moduleName;
+        auto targetLang = quesail::currentUiLanguage();
+        const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("locale")))
+                targetLang = quesail::uiLanguageFromKey(obj.value(QStringLiteral("locale")).toString());
+            moduleName = obj.value(QStringLiteral("module")).toString().trimmed();
         }
-        status_->setText(QStringLiteral("语言偏好已保存：%1").arg(quesail::uiLanguageLabel(lang)));
+        QString err;
+        if (!quesail::loadCustomTranslationsForLanguage(targetLang, bytes, moduleName, &err)) {
+            status_->setText(err.isEmpty() ? QStringLiteral("导入语言包失败") : err);
+            return;
+        }
+        const QString i18nBase = QDir(dataDirectory_).filePath(QStringLiteral("i18n"));
+        const QString localeDir = QDir(i18nBase).filePath(quesail::uiLanguageKey(targetLang));
+        if (QDir().mkpath(localeDir)) {
+            const QString fileName = moduleName.isEmpty()
+                                         ? QFileInfo(filePath).fileName()
+                                         : (moduleName + QStringLiteral(".json"));
+            QFile out(QDir(localeDir).filePath(fileName));
+            if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                out.write(bytes);
+        }
+        applyActiveLanguage(targetLang, true);
     });
-    auto *connections = menuBar()->addMenu("连接");
+    importLangAct->setObjectName("menuImportLanguagePack");
+    auto *exportLangAct = addIconAction(*languageMenu_, Icon::Export, "导出翻译模板", this, [this] {
+        const auto lang = quesail::currentUiLanguage();
+        const QString suggested = QDir(dataDirectory_).filePath(
+            QStringLiteral("quesail-i18n-%1.json").arg(quesail::uiLanguageKey(lang)));
+        const QString filePath = QFileDialog::getSaveFileName(
+            this, quesail::trText("导出翻译模板"), suggested, QStringLiteral("JSON (*.json)"));
+        if (filePath.isEmpty())
+            return;
+        QFile out(filePath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            status_->setText(quesail::trText(QStringLiteral("无法写入翻译模板: %1")).arg(filePath));
+            return;
+        }
+        out.write(quesail::exportTranslationJson(lang));
+        status_->setText(quesail::trText(QStringLiteral("翻译模板已导出: %1")).arg(filePath));
+    });
+    exportLangAct->setObjectName("menuExportLanguageTemplate");
+
+    auto *connections = addTopMenu("连接");
     auto *quickSsh = addIconAction(*connections, Icon::Terminal, "快速连接 SSH", this, [this] {
         const auto id = chooseSshConnection();
         if (!id.isEmpty()) openSshWorkspace(id);
@@ -3978,7 +4054,7 @@ void MainWindow::setupMenus() {
     removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接", this,
                                            &MainWindow::removeConnection);
     removeAction_->setObjectName("menuDeleteConnection");
-    auto *table = menuBar()->addMenu("表");
+    auto *table = addTopMenu("表");
     newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表", this, [this] {
         openTableDesigner(navigation_->currentItem(), false);
     });
@@ -3987,7 +4063,7 @@ void MainWindow::setupMenus() {
         openTableDesigner(navigation_->currentItem(), true);
     });
     alterTableAction_->setObjectName("menuAlterTable");
-    auto *query = menuBar()->addMenu("查询");
+    auto *query = addTopMenu("查询");
     connect(query,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceActions);
     auto *newSql = addIconAction(*query, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
     newSql->setObjectName("menuNewQuery");
@@ -4027,7 +4103,7 @@ void MainWindow::setupMenus() {
     formatAction_ =
         addIconAction(*query, Icon::Format, "格式化 SQL", this, &MainWindow::formatCurrent);
     formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
-    auto *tools = menuBar()->addMenu("工具");
+    auto *tools = addTopMenu("工具");
     auto *settings =
         addIconAction(*tools, Icon::Settings, "首选项", this, [this] { showSettings(); });
     settings->setObjectName("applicationSettingsAction");
@@ -4086,7 +4162,7 @@ void MainWindow::setupMenus() {
     addIconAction(*tools, Icon::Plug, "插件与扩展管理", this, [this] { openPluginManager(); })
         ->setObjectName("menuPluginManager");
     updateNodeActions();
-    auto *modeling = menuBar()->addMenu("建模");
+    auto *modeling = addTopMenu("建模");
     auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型", this, &MainWindow::newErProject);
     newModel->setObjectName("menuNewErModel");
     auto *openModel = addIconAction(*modeling, Icon::Open, "打开 ER 模型", this, &MainWindow::openErProject);
@@ -4095,11 +4171,187 @@ void MainWindow::setupMenus() {
         [this] { importErProject(navigation_->currentItem()); });
     reverseModel->setObjectName("menuReverseErModel");
     quickEntries_->setModelActions({newModel, openModel, reverseModel});
-    auto *help = menuBar()->addMenu("帮助");
+    auto *help = addTopMenu("帮助");
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
     addIconAction(*help, Icon::Refresh, "应用内更新检查", this, [this] { openInAppUpdater(); })
         ->setObjectName("menuInAppUpdater");
+    retranslateUi();
+}
+
+void MainWindow::rebuildThemeMenu() {
+    if (!themeMenu_)
+        return;
+    using Icon = quesail::ui::QuickActionIcon;
+    using quesail::ui::addIconAction;
+    themeMenu_->clear();
+    themeChoiceActions_.clear();
+    followSystemThemeAction_ = nullptr;
+
+    auto *group = new QActionGroup(themeMenu_);
+    group->setExclusive(true);
+    const QString normalizedSetting = quesail::normalizeThemeSetting(preferences_.themeMode);
+    const QString resolvedId = quesail::ui::resolveThemeId(normalizedSetting);
+
+    for (const auto &spec : quesail::availableThemes()) {
+        auto *act = themeMenu_->addAction(quesail::trText(spec.name));
+        act->setProperty("i18nKey", spec.name);
+        act->setProperty("themeId", spec.id);
+        act->setCheckable(true);
+        act->setObjectName(spec.id == QLatin1String("dark")
+                               ? QStringLiteral("menuDarkTheme")
+                               : QStringLiteral("menuTheme_") + spec.id);
+        act->setChecked(normalizedSetting != QLatin1String("system") && resolvedId == spec.id);
+        group->addAction(act);
+        const QString themeId = spec.id;
+        connect(act, &QAction::triggered, this, [this, themeId]() {
+            applyActiveTheme(themeId, true);
+        });
+        themeChoiceActions_.push_back(act);
+    }
+
+    followSystemThemeAction_ = themeMenu_->addAction(quesail::trText("跟随系统"));
+    followSystemThemeAction_->setProperty("i18nKey", QStringLiteral("跟随系统"));
+    followSystemThemeAction_->setObjectName(QStringLiteral("menuSystemTheme"));
+    followSystemThemeAction_->setCheckable(true);
+    followSystemThemeAction_->setChecked(normalizedSetting == QLatin1String("system"));
+    group->addAction(followSystemThemeAction_);
+    connect(followSystemThemeAction_, &QAction::triggered, this, [this]() {
+        applyActiveTheme(QStringLiteral("system"), true);
+    });
+
+    themeMenu_->addSeparator();
+    auto *importThemeAct = addIconAction(*themeMenu_, Icon::Import, "导入主题 JSON", this, [this] {
+        const QString filePath = QFileDialog::getOpenFileName(
+            this, quesail::trText("导入主题 JSON"), dataDirectory_, QStringLiteral("JSON (*.json)"));
+        if (filePath.isEmpty())
+            return;
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            status_->setText(quesail::trText(QStringLiteral("无法读取主题文件: %1")).arg(filePath));
+            return;
+        }
+        const QByteArray bytes = f.readAll();
+        QString themeId;
+        QString err;
+        if (!quesail::registerCustomThemeJson(bytes, &themeId, &err)) {
+            status_->setText(err.isEmpty() ? QStringLiteral("导入主题失败") : err);
+            return;
+        }
+        const QString themesDir = QDir(dataDirectory_).filePath(QStringLiteral("themes"));
+        if (QDir().mkpath(themesDir)) {
+            QFile out(QDir(themesDir).filePath(themeId + QStringLiteral(".json")));
+            if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                out.write(bytes);
+        }
+        rebuildThemeMenu();
+        applyActiveTheme(themeId, true);
+    });
+    importThemeAct->setObjectName(QStringLiteral("menuImportTheme"));
+
+    auto *exportThemeAct = addIconAction(*themeMenu_, Icon::Export, "导出当前主题模板", this, [this] {
+        const auto spec = quesail::activeThemeSpec();
+        const QString suggested = QDir(dataDirectory_).filePath(spec.id + QStringLiteral(".json"));
+        const QString filePath = QFileDialog::getSaveFileName(
+            this, quesail::trText("导出当前主题模板"), suggested, QStringLiteral("JSON (*.json)"));
+        if (filePath.isEmpty())
+            return;
+        QFile out(filePath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            status_->setText(quesail::trText(QStringLiteral("无法导出主题文件: %1")).arg(filePath));
+            return;
+        }
+        out.write(quesail::exportThemeSpecJson(spec));
+        status_->setText(quesail::trText(QStringLiteral("主题模板已导出: %1")).arg(filePath));
+    });
+    exportThemeAct->setObjectName(QStringLiteral("menuExportThemeTemplate"));
+}
+
+void MainWindow::applyActiveTheme(const QString &themeSetting, bool persist) {
+    const QString normalized = quesail::normalizeThemeSetting(themeSetting);
+    preferences_.themeMode = normalized;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (auto *hints = QGuiApplication::styleHints()) {
+        if (normalized == QLatin1String("system"))
+            hints->unsetColorScheme();
+    }
+#endif
+    const QString resolved = quesail::ui::resolveThemeId(normalized);
+    quesail::ui::setCurrentThemeId(resolved);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (auto *hints = QGuiApplication::styleHints()) {
+        if (normalized != QLatin1String("system")) {
+            hints->setColorScheme(quesail::activeThemeSpec().isDark ? Qt::ColorScheme::Dark
+                                                                   : Qt::ColorScheme::Light);
+        }
+    }
+#endif
+    quesail::ui::applyTheme(this);
+
+    for (auto *editor : findChildren<SqlEditor *>())
+        editor->refreshTheme();
+    for (auto *view : findChildren<SqlReadOnlyView *>())
+        view->refreshTheme();
+    for (auto *itemView : findChildren<QAbstractItemView *>()) {
+        if (itemView && itemView->viewport())
+            itemView->viewport()->update();
+    }
+    quesail::ui::notifyThemeRefreshes();
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (auto *dlg = qobject_cast<QDialog *>(top);
+            dlg && dlg->objectName() == QLatin1String("applicationSettings")) {
+            quesail::ui::applyPreferencesTheme(*dlg);
+        }
+    }
+
+    const bool followSystem = (normalized == QLatin1String("system"));
+    if (followSystemThemeAction_) {
+        QSignalBlocker blocker(followSystemThemeAction_);
+        followSystemThemeAction_->setChecked(followSystem);
+    }
+    for (auto *act : themeChoiceActions_) {
+        if (!act)
+            continue;
+        QSignalBlocker blocker(act);
+        act->setChecked(!followSystem && act->property("themeId").toString() == resolved);
+    }
+
+    if (persist) {
+        try {
+            saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
+        } catch (const std::exception &e) {
+            status_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+}
+
+void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
+    quesail::setCurrentUiLanguage(lang);
+    preferences_.uiLanguage = quesail::uiLanguageKey(lang);
+
+    for (auto it = languageChoiceActions_.cbegin(); it != languageChoiceActions_.cend(); ++it) {
+        if (it.value()) {
+            QSignalBlocker blocker(it.value());
+            it.value()->setChecked(it.key() == lang);
+        }
+    }
+
+    retranslateUi();
+
+    if (persist) {
+        try {
+            saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
+        } catch (const std::exception &e) {
+            status_->setText(QString::fromUtf8(e.what()));
+        }
+        status_->setText(quesail::trText(QStringLiteral("语言偏好已保存：%1")).arg(quesail::uiLanguageLabel(lang)));
+    }
+}
+
+void MainWindow::retranslateUi() {
+    setWindowTitle(quesail::trText(primaryInstance_ ? QStringLiteral("Quesail — 数据库工作台")
+                                                    : QStringLiteral("Quesail — 数据库工作台（新实例）")));
+    quesail::ui::retranslateAllTopLevelWidgets();
 }
 
 void MainWindow::scheduleUpdateCheck() {
@@ -4409,7 +4661,7 @@ void MainWindow::openSqlFile() {
             pane->openScriptFile(path);
     }
     if (truncated) {
-        status_->setText(QStringLiteral("一次最多打开 %1 个 SQL 文件，其余文件请分批打开")
+        status_->setText(quesail::trText(QStringLiteral("一次最多打开 %1 个 SQL 文件，其余文件请分批打开"))
                              .arg(kMaxMultiSqlFiles));
     }
 }
@@ -4446,7 +4698,7 @@ void MainWindow::launchNewInstance() {
     if (!QProcess::startDetached(appPath, QStringList{"--data-dir", dataDirectory_})) {
         quesail::ui::MessageDialog::warning(
             this, "打开新实例失败",
-            QString("无法启动新的 Quesail 实例：%1").arg(appPath));
+            quesail::trText(QString("无法启动新的 Quesail 实例：%1")).arg(appPath));
         return;
     }
     status_->setText("已启动新的 Quesail 实例（共享工作区、元数据与 JRE 连接）");
@@ -4522,7 +4774,7 @@ WorkspaceMemorySnapshot MainWindow::collectWorkspaceMemorySnapshot() const {
 
     snapshot.rows = {
         {"查询结果缓存",
-         QString("%1 个包含缓存结果集的查询标签页").arg(queryResultTabs),
+         quesail::trText(QString("%1 个包含缓存结果集的查询标签页")).arg(queryResultTabs),
          queryResultBytes,
          queryResultTabs},
         {"表数据网格缓存",
@@ -4530,18 +4782,18 @@ WorkspaceMemorySnapshot MainWindow::collectWorkspaceMemorySnapshot() const {
          dataGridBytes,
          dataGridRows},
         {"元数据缓存",
-         QString("%1 个数据库快照 / %2 个对象 / %3 列")
+         quesail::trText(QString("%1 个数据库快照 / %2 个对象 / %3 列"))
              .arg(metaStats.snapshotCount)
              .arg(metaStats.objectCount)
              .arg(metaStats.columnCount),
          metaStats.estimatedBytes,
          metaStats.objectCount},
         {"SQL 编辑器文本",
-         QString("%1 个打开的编辑器文档（UTF-16 估算）").arg(editorCount),
+         quesail::trText(QString("%1 个打开的编辑器文档（UTF-16 估算）")).arg(editorCount),
          editorBytes,
          editorCount},
         {"导航树节点（估算）",
-         QString("%1 个树节点（按每节点 512 B 估算）").arg(navItems),
+         quesail::trText(QString("%1 个树节点（按每节点 512 B 估算）")).arg(navItems),
          navEstimatedBytes,
          navItems},
     };
@@ -4572,7 +4824,7 @@ void MainWindow::openMemoryMonitor() {
                 quesail::releaseUnusedProcessMemory();
                 if (clearedTabs == 0)
                     return "当前没有可释放的非活动标签页查询结果缓存。";
-                return QString("已清理 %1 个非活动标签页的查询结果缓存（约 %2 MB）")
+                return quesail::trText(QString("已清理 %1 个非活动标签页的查询结果缓存（约 %2 MB）"))
                     .arg(clearedTabs)
                     .arg(double(freedBytes) / (1024.0 * 1024.0), 0, 'f', 2);
             },
@@ -4582,7 +4834,7 @@ void MainWindow::openMemoryMonitor() {
                 const int cleared = metadata_->clearMemoryCache();
                 quesail::releaseUnusedProcessMemory();
                 return cleared > 0
-                    ? QString("已清空 %1 个内存元数据快照缓存（已提交后台保留数据不丢失）").arg(cleared)
+                    ? quesail::trText(QString("已清空 %1 个内存元数据快照缓存（已提交后台保留数据不丢失）")).arg(cleared)
                     : QString("当前内存元数据缓存为空。");
             },
             this);

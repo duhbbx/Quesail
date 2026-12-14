@@ -136,3 +136,7 @@ Retain the SDK licenses alongside the libraries for packaging.
 Doris and StarRocks use the MySQL driver. CockroachDB and YugabyteDB YSQL use
 libpq. Install the official openGauss JDBC JAR and Java runtime through Driver
 Management. The connection's advanced settings can override the managed JAR.
+
+## Qt LGPL compliance & release verification
+
+Quesail dynamically links Qt 6 (or Qt 5.15.2 on legacy Windows 7/8 builds) under the terms of the GNU LGPL v3. Official Qt source archives and replacement details are documented in [NOTICE](NOTICE). Release builds generate per-artifact `.sha256` files, `SHA256SUMS.txt`, and `quesail-release-manifest.json`; see [docs/release-checklist.md](docs/release-checklist.md) for tag-triggered release gates, runtime log/crash locations, and clean-machine acceptance checks.

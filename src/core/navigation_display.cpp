@@ -1,4 +1,5 @@
 #include "quesail/navigation_display.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -896,7 +897,7 @@ NavigatorFilterEmptyState evaluateNavigatorEmptyFilterState(
     state.shouldOfferClearFilter =
         state.hasActiveFilter && state.totalUnfilteredCount > 0 && state.visibleFilteredCount == 0;
     if (state.shouldOfferClearFilter) {
-        state.hintMessage = QStringLiteral("当前筛选关键字“%1”未匹配对象（共 %2 项），可清除筛选恢复显示")
+        state.hintMessage = quesail::trText(QStringLiteral("当前筛选关键字“%1”未匹配对象（共 %2 项），可清除筛选恢复显示"))
                                 .arg(trimmed)
                                 .arg(state.totalUnfilteredCount);
     }

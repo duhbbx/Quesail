@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include "workspace_pane.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
@@ -540,8 +541,8 @@ class DriverManagerPane final : public WorkspacePane {
         const auto* entry = currentEntry();
         details_->setVisible(entry != nullptr);
         if (!entry) return;
-        detailName_->setText(entry->info.name);
-        auto description = entry->info.provider + "\n" + entry->info.status;
+        detailName_->setText(quesail::trText(entry->info.name));
+        auto description = quesail::trText(entry->info.provider) + "\n" + quesail::trText(entry->info.status);
         if (!entry->artifact.isEmpty()) {
             description += "\n" + entry->artifact;
             if (!entry->localJar.isEmpty())
@@ -552,8 +553,8 @@ class DriverManagerPane final : public WorkspacePane {
         const bool installable = entry->package && !entry->installed;
         const bool vendor = !entry->vendorUrl.isEmpty();
         action_->setVisible(installable || vendor);
-        if (installable) action_->setText("下载安装");
-        else if (vendor) action_->setText("打开厂商下载页");
+        if (installable) action_->setText(quesail::trText(QStringLiteral("下载安装")));
+        else if (vendor) action_->setText(quesail::trText(QStringLiteral("打开厂商下载页")));
         action_->setEnabled(!installing_);
         const bool canChoose = selected_ == entry->info.id && quesail::usesJdbcDriver(selected_) &&
                                quesail::jdbcBridgeSupported();
@@ -572,18 +573,23 @@ class DriverManagerPane final : public WorkspacePane {
             if (jdbcOnly && !quesail::usesJdbcDriver(entry.info.id)) continue;
             if (!jdbcOnly && family != Family::All && driverFamily(entry.info.id) != family) continue;
             if (filter != State::All && entry.state != filter) continue;
-            const QStringList terms{entry.info.name, quesail::databaseKindKey(entry.info.id),
-                                    entry.transport, entry.info.provider, entry.version, entry.artifact,
-                                    entry.localJar};
+            const auto translatedProvider = quesail::trText(entry.info.provider);
+            const auto translatedStatus = quesail::trText(entry.info.status);
+            const QStringList terms{entry.info.name, quesail::trText(entry.info.name),
+                                    quesail::databaseKindKey(entry.info.id),
+                                    entry.transport, quesail::trText(entry.transport),
+                                    entry.info.provider, translatedProvider, entry.version,
+                                    entry.artifact, entry.localJar};
             if (!terms.join(' ').contains(query, Qt::CaseInsensitive)) continue;
             if (entry.info.id == preferred) selectedRow = model_->rowCount();
 
-            const QStringList values{entry.info.name, entry.transport, stateLabel(entry.state),
+            const QStringList values{quesail::trText(entry.info.name), quesail::trText(entry.transport),
+                                     quesail::trText(stateLabel(entry.state)),
                                      entry.version.isEmpty() ? QString("—") : entry.version};
             QList<QStandardItem*> cells;
             for (const auto& value : values) {
                 auto* cell = new QStandardItem(value);
-                cell->setToolTip(entry.info.provider + "\n" + entry.info.status);
+                cell->setToolTip(translatedProvider + "\n" + translatedStatus);
                 cells.append(cell);
             }
             cells.front()->setIcon(databaseIcon(entry.info.id));
@@ -593,7 +599,7 @@ class DriverManagerPane final : public WorkspacePane {
             model_->appendRow(cells);
         }
         const int visible = model_->rowCount();
-        matchCount_->setText(QString("%1 项驱动").arg(visible));
+        matchCount_->setText(quesail::trText(QString("%1 项驱动")).arg(visible));
         results_->setCurrentIndex(visible == 0 ? 1 : 0);
         if (visible) grid_->setCurrentIndex(model_->index(selectedRow == -1 ? 0 : selectedRow, 0));
         updateDetails();
@@ -635,7 +641,7 @@ class DriverManagerPane final : public WorkspacePane {
         const auto launch = quesail::javaLaunchSettings();
         const auto launchError = quesail::javaLaunchSettingsError(launch);
         javaLaunchStatus_->setText(launchError.isEmpty()
-            ? QString("每个 Java 进程最大堆 %1 MiB，初始堆%2；%3 项额外参数，%4 项环境变量配置。")
+            ? quesail::trText(QString("每个 Java 进程最大堆 %1 MiB，初始堆%2；%3 项额外参数，%4 项环境变量配置。"))
                   .arg(launch.maximumHeapMiB)
                   .arg(launch.initialHeapMiB ? QString(" %1 MiB").arg(launch.initialHeapMiB) : QString("自动"))
                   .arg(launch.vmOptions.size()).arg(launch.environment.size() + launch.removedEnvironment.size())
@@ -1045,35 +1051,48 @@ public:
             if (page() == Page::Storage) scanStorage();
             else refreshCatalog();
         });
-        applyTheme(this);
-        setStyleSheet(styleSheet() + R"(
-            QLabel#driverHeading { font-size:22px; font-weight:600; }
-            QLabel#driverSection { font-size:13px; font-weight:600; }
-            QLabel#driverMuted { color:#52677d; }
-            QFrame#driverPanel { background:#f1f5f9; border:1px solid #d5dfe9; border-radius:6px; }
-            QFrame#driverStorageMetric { background:#ffffff; border:1px solid #d5e0eb; border-radius:6px; }
-            QLabel#driverStorageTotal { color:#215584; font-size:20px; font-weight:600; }
-            QLabel#driverStorageValue { color:#253f56; font-size:16px; font-weight:600; }
-            QPushButton#openDriverStoragePath {
-                background:#ffffff; border:1px solid #cbd9e7; border-radius:5px;
-            }
-            QPushButton#openDriverStoragePath:hover { background:#e4eff9; border-color:#a9c6e0; }
-            QTableView#driverTable { border:1px solid #d5dfe9; }
-            QPushButton#returnToDriverConnection {
-                padding:4px 12px; border:1px solid #bdd2e4; border-radius:6px;
-                background:#edf5fc; color:#164e79;
-            }
-            QPushButton#returnToDriverConnection:hover { background:#e1effa; border-color:#9bbcd5; }
-            QPushButton#returnToDriverConnection:focus { border-color:#2277ad; }
-            QPushButton#returnToDriverConnection:pressed { background:#d4e6f6; }
-            QPushButton#returnToDriverConnection:disabled { background:#f1f5f9; color:#8395a6; }
-        )");
-        navigation_->setStyleSheet(R"(
-            QListWidget#driverSections { background:#edf2f7; border:1px solid #d5dfe9; border-radius:6px; padding:6px; }
-            QListWidget#driverSections::item { padding:11px 9px; border-radius:4px; }
-            QListWidget#driverSections::item:hover { background:#e3ecf6; }
-            QListWidget#driverSections::item:selected { background:#d9e8f8; color:#21558a; }
-        )");
+        bindThemeRefresh(this, [this] {
+            applyTheme(this);
+            const auto &c = quesail::activeThemeSpec().colors;
+            setStyleSheet(
+                styleSheet() +
+                QStringLiteral(R"(
+                    QLabel#driverHeading { font-size:22px; font-weight:600; color:%1; }
+                    QLabel#driverSection { font-size:13px; font-weight:600; color:%1; }
+                    QLabel#driverMuted { color:%2; }
+                    QFrame#driverPanel { background:%3; border:1px solid %4; border-radius:6px; }
+                    QFrame#driverStorageMetric { background:%5; border:1px solid %4; border-radius:6px; }
+                    QLabel#driverStorageTotal { color:%6; font-size:20px; font-weight:600; }
+                    QLabel#driverStorageValue { color:%1; font-size:16px; font-weight:600; }
+                    QPushButton#openDriverStoragePath {
+                        background:%5; border:1px solid %7; border-radius:5px; color:%1;
+                    }
+                    QPushButton#openDriverStoragePath:hover { background:%8; border-color:%9; }
+                )")
+                    .arg(c.textPrimary, c.textSecondary, c.bgSubtle, c.borderSubtle, c.bgSurface,
+                         c.accentText, c.border, c.bgHover, c.borderFocus) +
+                QStringLiteral(R"(
+                    QTableView#driverTable { border:1px solid %1; }
+                    QPushButton#returnToDriverConnection {
+                        padding:4px 12px; border:1px solid %2; border-radius:6px;
+                        background:%3; color:%4;
+                    }
+                    QPushButton#returnToDriverConnection:hover { background:%5; border-color:%6; }
+                    QPushButton#returnToDriverConnection:focus { border-color:%6; }
+                    QPushButton#returnToDriverConnection:pressed { background:%7; }
+                    QPushButton#returnToDriverConnection:disabled { background:%8; color:%9; }
+                )")
+                    .arg(c.borderSubtle, c.accentBorder, c.accentSoft, c.accentText, c.bgHover,
+                         c.borderFocus, c.bgPressed, c.bgDisabled, c.textDisabled));
+            navigation_->setStyleSheet(
+                QStringLiteral(R"(
+                    QListWidget#driverSections { background:%1; border:1px solid %2; border-radius:6px; padding:6px; color:%3; }
+                    QListWidget#driverSections::item { padding:11px 9px; border-radius:4px; }
+                    QListWidget#driverSections::item:hover { background:%4; }
+                    QListWidget#driverSections::item:selected { background:%5; color:%6; }
+                )")
+                    .arg(c.bgSubtle, c.borderSubtle, c.textPrimary, c.bgHover, c.accentSoft, c.accentText));
+        });
         storageScan_.setMaxThreadCount(1);
         connect(&extract_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) reset("无法运行系统 tar");

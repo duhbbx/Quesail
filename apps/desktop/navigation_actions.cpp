@@ -1,4 +1,5 @@
 #include <QVersionNumber>
+#include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
@@ -517,7 +518,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const quesail::Catalog
   const auto service=chroma?QString("ChromaDB"):qdrant?QString("Qdrant"):QString("Weaviate");
   const auto target=databaseToolProfile(id,node);
   if (!target || target->driver!=driver || target->readOnly) return;
-  status_->setText(QString("正在读取所选 %1 记录").arg(service));
+  status_->setText(quesail::trText(QString("正在读取所选 %1 记录")).arg(service));
   const auto select=chroma?quesail::chromaRecordRead(node):
       qdrant?quesail::qdrantRecordRead(node):quesail::weaviateRecordRead(node);
   const auto read=[select,node,chroma,qdrant](quesail::Database& database) {
@@ -656,7 +657,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const quesail::Catalog
               quesail::parseVectorServiceCommand(profile->driver,input);
           for (auto field=value.constBegin();field!=value.constEnd();++field) {
             if (!editKeys.contains(field.key()))
-              throw std::runtime_error(QString("可以编辑的字段为 %1。").arg(editKeys.join("、")).toStdString());
+              throw std::runtime_error(quesail::trText(QString("可以编辑的字段为 %1。")).arg(editKeys.join("、")).toStdString());
             if (base.value(field.key())!=field.value()) changes[field.key()]=field.value();
           }
           if (qdrant) changes=quesail::qdrantRecordPatch(base,changes);
@@ -705,7 +706,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const quesail::Catalog
       },[this,dialogGuard,status,submit,refreshed,service](std::optional<quesail::QueryResult> result,const QString& failure) {
         if (!dialogGuard) {
           if (refreshed) refreshed();
-          status_->setText(QString("请重新查询，核对 %1 记录当前状态。").arg(service));
+          status_->setText(quesail::trText(QString("请重新查询，核对 %1 记录当前状态。")).arg(service));
           return;
         }
         if (!result || result->executionUnknown || result->cancelled || !result->error.isEmpty() || result->affectedRows!=1) {
@@ -723,7 +724,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const quesail::Catalog
         }
         dialogGuard->accept();
         if (refreshed) refreshed();
-        status_->setText(QString("%1 记录变更已提交，请重新运行查询。").arg(service));
+        status_->setText(quesail::trText(QString("%1 记录变更已提交，请重新运行查询。")).arg(service));
       });
     });
     dialog.exec();
@@ -2022,17 +2023,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
-      added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view" ? "删除物化视图"
-                                 : "删除" + quesail::catalogObjectTypeName(kind),
+      added = menu.addAction(quesail::trText(quesail::isCqlFamily(driver) && kind == "view"
+                                 ? QStringLiteral("删除物化视图")
+                                 : QStringLiteral("删除") + quesail::catalogObjectTypeName(kind)),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::DropCascade:
-      added = menu.addAction(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
-        ? QString("强制删除数据库") : kind=="database" && driver==quesail::DatabaseKind::Neo4j
-        ? QString("删除数据库及其别名") : "级联删除" + quesail::catalogObjectTypeName(kind), this,
+      added = menu.addAction(quesail::trText(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
+        ? QStringLiteral("强制删除数据库") : kind=="database" && driver==quesail::DatabaseKind::Neo4j
+        ? QStringLiteral("删除数据库及其别名") : QStringLiteral("级联删除") + quesail::catalogObjectTypeName(kind)), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, quesail::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
@@ -2278,7 +2280,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         const QString folderKind = node.kind;
         if (schema.isEmpty())
           return;
-        status_->setText(QStringLiteral("正在检索 %1 下的无效对象").arg(schema));
+        status_->setText(quesail::trText(QStringLiteral("正在检索 %1 下的无效对象")).arg(schema));
         const auto cancel = quesail::cancellation();
         runDatabaseJob(this, [profile = *target, schema, folderKind, cancel] {
           struct Outcome {
@@ -2318,20 +2320,20 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           if (!outcomeOpt)
             return;
           if (outcomeOpt->invalidFound == 0) {
-            status_->setText(QStringLiteral("%1 下没有需要编译的无效对象").arg(schema));
+            status_->setText(quesail::trText(QStringLiteral("%1 下没有需要编译的无效对象")).arg(schema));
             quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
-                QStringLiteral("%1 下当前没有无效对象。").arg(schema));
+                quesail::trText(QStringLiteral("%1 下当前没有无效对象。")).arg(schema));
             return;
           }
           const auto &res = outcomeOpt->compile;
-          status_->setText(QStringLiteral("批量编译 %1：共 %2 个，成功 %3 个，失败 %4 个")
+          status_->setText(quesail::trText(QStringLiteral("批量编译 %1：共 %2 个，成功 %3 个，失败 %4 个"))
               .arg(schema).arg(res.attempted).arg(res.succeeded).arg(res.failed));
           if (res.failed == 0) {
             quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
-                QStringLiteral("已在 %1 中编译 %2 个对象，全部成功。").arg(schema).arg(res.succeeded));
+                quesail::trText(QStringLiteral("已在 %1 中编译 %2 个对象，全部成功。")).arg(schema).arg(res.succeeded));
           } else {
             quesail::ui::MessageDialog::warning(this, QStringLiteral("批量编译完成（部分失败）"),
-                QStringLiteral("共尝试 %1 个，成功 %2 个，失败 %3 个：\n%4")
+                quesail::trText(QStringLiteral("共尝试 %1 个，成功 %2 个，失败 %3 个：\n%4"))
                     .arg(res.attempted).arg(res.succeeded).arg(res.failed)
                     .arg(res.errors.mid(0, 12).join(QLatin1Char('\n'))));
           }

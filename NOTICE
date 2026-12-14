@@ -158,3 +158,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+---
+
+Qt Framework (LGPL v3 Compliance Notice)
+
+Quesail dynamically links against the open-source Qt Framework (Qt 6 on modern
+macOS, Windows 10/11, and Linux builds; Qt 5.15.2 on legacy Windows 7/8 builds),
+which is licensed under the GNU Lesser General Public License version 3
+(LGPL v3).
+
+- Corresponding official Qt source archives can be obtained from:
+  https://download.qt.io/official_releases/qt/
+- In accordance with LGPL v3, Quesail distributes Qt as dynamic shared
+  libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, etc.) alongside the
+  application rather than statically linking LGPL Qt modules into proprietary or
+  incompatible binaries. Users may modify, rebuild, or replace the dynamically
+  linked Qt shared libraries installed in the application bundle or runtime
+  directory and re-run Quesail with the replacement libraries.
+- Full LGPL v3 terms are available at:
+  https://www.gnu.org/licenses/lgpl-3.0.html

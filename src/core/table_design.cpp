@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
@@ -110,7 +111,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
     static const QRegularExpression invalidLength(R"(^\s*(?:CHAR|VARCHAR|NCHAR|NVARCHAR|VARCHAR2|NVARCHAR2|BINARY|VARBINARY)\s*\(\s*(?:[0-9]+|MAX)\s*,)",
                                                   QRegularExpression::CaseInsensitiveOption);
     if (invalidLength.match(c.type).hasMatch())
-        fail(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。").arg(c.name));
+        fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
     const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
         ? applyDamengVarcharUnitPreference(c.type.trimmed(), damengVarcharUnit)
         : c.type.trimmed();
@@ -187,7 +188,7 @@ void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, co
             const auto container = oceanBaseMaterializedContainers(db, database, cancel, key.referenceTable)
                 .value(key.referenceTable);
             if (!container.isEmpty())
-                fail(QString("外键 %1 不能引用物化视图 %2 的内部容器表 %3.%4。请选择有主键或相应索引的普通表。")
+                fail(quesail::trText(QString("外键 %1 不能引用物化视图 %2 的内部容器表 %3.%4。请选择有主键或相应索引的普通表。"))
                      .arg(key.name, container, database, key.referenceTable));
         }
         QHash<QString, QPair<QString, QString>> parentColumns;
@@ -232,7 +233,7 @@ void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, co
                         ++matched[row.value(0).toString()];
                 }
                 if (!matched.values().contains(key.referenceColumns.size()))
-                    fail(QString("外键 %1 引用 %2.%3 (%4)，父表没有按该顺序起始的完整字段索引。")
+                    fail(quesail::trText(QString("外键 %1 引用 %2.%3 (%4)，父表没有按该顺序起始的完整字段索引。"))
                          .arg(key.name, database, key.referenceTable, key.referenceColumns.join("、")));
             }
         }
@@ -242,7 +243,7 @@ void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, co
             const auto target = key.referenceColumns[i];
             const auto to = parentColumns.constFind(target.toCaseFolded());
             if (to == parentColumns.cend())
-                fail(QString("外键 %1 引用的字段不存在：%2.%3.%4").arg(key.name, database, key.referenceTable, target));
+                fail(quesail::trText(QString("外键 %1 引用的字段不存在：%2.%3.%4")).arg(key.name, database, key.referenceTable, target));
             const int localWidth = mySqlIntegerWidth(from->type);
             const int parentWidth = mySqlIntegerWidth(to->first);
             static const QRegularExpression character(R"(^(?:var)?char\b)", QRegularExpression::CaseInsensitiveOption);
@@ -251,11 +252,11 @@ void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, co
                 (localWidth && character.match(to->first).hasMatch()) ||
                 (parentWidth && character.match(from->type).hasMatch());
             if (incompatible)
-                fail(QString("外键 %1 的字段类型不匹配：%2（%3）引用 %4.%5.%6（%7）。请统一两端类型和整数符号。")
+                fail(quesail::trText(QString("外键 %1 的字段类型不匹配：%2（%3）引用 %4.%5.%6（%7）。请统一两端类型和整数符号。"))
                     .arg(key.name, from->name, from->type, database, key.referenceTable, target, to->first));
             const auto collation = from->collation.isEmpty() ? after.collation : from->collation;
             if (!collation.isEmpty() && !to->second.isEmpty() && collation.compare(to->second, Qt::CaseInsensitive) != 0)
-                fail(QString("外键 %1 的字符排序规则不匹配：%2（%3）引用 %4.%5.%6（%7）。")
+                fail(quesail::trText(QString("外键 %1 的字符排序规则不匹配：%2（%3）引用 %4.%5.%6（%7）。"))
                     .arg(key.name, from->name, collation, database, key.referenceTable, target, to->second));
         }
     }
@@ -1035,7 +1036,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if (p.driver==K::OceanBase && before.exists) {
         const auto view = before.node.tableProperties.value("oceanbaseContainerView").toString();
         if (!view.isEmpty())
-            fail(QString("此表是物化视图 %1 的内部容器。可查看结构，修改字段或约束请使用其普通基表。").arg(view));
+            fail(quesail::trText(QString("此表是物化视图 %1 的内部容器。可查看结构，修改字段或约束请使用其普通基表。")).arg(view));
     }
     if (isGenericJdbc(p.driver)) return genericJdbcTableChangeSql(before,input);
     if (usesInformixObjectCatalog(p.driver)) {
