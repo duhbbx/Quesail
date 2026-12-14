@@ -37,7 +37,7 @@ struct SqlServerIndexDdlSpec {
 QString buildSqlServerIndexSourceDdl(const SqlServerIndexDdlSpec& spec);
 QString buildSqlServerXmlSafeSelectExpr(const QString& columnName, const QString& columnType);
 QString qualifySqlServerIndexTargetTable(const QString& schemaName, const QString& tableName);
-QString formatSqlServerBitLiteral(const QVariant& val);
+QString formatSqlServerBitExportLiteral(const QVariant& val);
 QString buildSqlServerExplicitInsertSql(const QString& schema,
                                         const QString& tableName,
                                         const QStringList& columns,

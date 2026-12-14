@@ -2003,7 +2003,7 @@ QVector<ThirdPartyImportItem> parseIdeaNonStandardDataSourcesXml(const QByteArra
         item.sourceFormat = QStringLiteral("idea-datasource");
         item.profile.name = currentName.isEmpty() ? QStringLiteral("Imported IDEA Connection") : currentName;
         item.profile.driver = resolveDbeaverImportedDatabaseKind(currentDriver, currentUrl);
-        item.profile.username = currentUser;
+        item.profile.user = currentUser;
         item.profile.password.clear();
         item.profile.savePassword = false;
         item.profile.credentialSource = CredentialSource::Prompt;

@@ -1364,7 +1364,7 @@ StreamingJsonImportPlan planStreamingJsonImport(qint64 fileBytes,
                                                 qint64 memoryBudgetBytes) {
     StreamingJsonImportPlan plan;
     plan.totalBytes = qMax<qint64>(0, fileBytes);
-    const qint64 budget = qBound<qint64>(1024 * 1024, memoryBudgetBytes, 128 * 1024 * 1024);
+    const qint64 budget = qBound<qint64>(qint64(1024) * 1024, memoryBudgetBytes, qint64(128) * 1024 * 1024);
     plan.chunkBytes = budget;
     plan.requiresStreaming = (plan.totalBytes > 64LL * 1024 * 1024);
     if (plan.totalBytes > 0)

@@ -1,4 +1,5 @@
 #pragma once
+#include "quesail/database_types.hpp"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>

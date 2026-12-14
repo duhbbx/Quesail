@@ -30,8 +30,8 @@ QString buildDuckDbBulkCopyFromSql(const QString& tableName,
 QString formatDuckDbTimestamptzWithUtcOffset(const QString& rawTimestamp);
 bool shouldCloseDuckDbHandleOnDisconnect(const QString& filePath);
 QString buildDuckDbAllSchemasCatalogSql(bool includeInternal = false);
-QString buildDuckDbGeometryWktProjectionExpr(const QString& columnName,
-                                           const QString& columnType);
+QString buildDuckDbGeometryWktAliasedProjectionExpr(const QString& columnName,
+                                                  const QString& columnType);
 QString buildDuckDbImportParquetSql(const QString& targetTable,
                                     const QString& parquetFilePath,
                                     bool createNewTable = true);

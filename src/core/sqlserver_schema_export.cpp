@@ -888,7 +888,7 @@ QString qualifySqlServerIndexTargetTable(const QString& schemaName, const QStrin
     return bracket(sc) + QLatin1Char('.') + bracket(tbl);
 }
 
-QString formatSqlServerBitLiteral(const QVariant& val) {
+QString formatSqlServerBitExportLiteral(const QVariant& val) {
     if (!val.isValid() || val.isNull())
         return QStringLiteral("NULL");
     if (val.userType() == QMetaType::Bool)

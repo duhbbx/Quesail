@@ -2413,25 +2413,25 @@ QString formatUnformattedIntegerCellSafely(qint64 value) {
     return QString::number(value);
 }
 
-QVector<RecordFormField> buildSortedVerticalRecordFormFields(const QStringList& columnNames,
-                                                             const QStringList& rowValues,
-                                                             bool sortAlphabetically,
-                                                             const QString& fieldFilter) {
+QVector<VerticalRecordFormField> buildSortedVerticalRecordFormFields(const QStringList& columnNames,
+                                                                     const QStringList& rowValues,
+                                                                     bool sortAlphabetically,
+                                                                     const QString& fieldFilter) {
     const QString filter = fieldFilter.trimmed();
-    QVector<RecordFormField> fields;
+    QVector<VerticalRecordFormField> fields;
     fields.reserve(columnNames.size());
     for (int i = 0; i < columnNames.size(); ++i) {
         const QString& name = columnNames.at(i);
         if (!filter.isEmpty() && !name.contains(filter, Qt::CaseInsensitive))
             continue;
-        RecordFormField f;
+        VerticalRecordFormField f;
         f.fieldName = name;
         f.displayValue = (i < rowValues.size()) ? rowValues.at(i) : QString();
         f.originalColumnIndex = i;
         fields.append(f);
     }
     if (sortAlphabetically) {
-        std::stable_sort(fields.begin(), fields.end(), [](const RecordFormField& a, const RecordFormField& b) {
+        std::stable_sort(fields.begin(), fields.end(), [](const VerticalRecordFormField& a, const VerticalRecordFormField& b) {
             const int ci = QString::compare(a.fieldName, b.fieldName, Qt::CaseInsensitive);
             if (ci != 0)
                 return ci < 0;

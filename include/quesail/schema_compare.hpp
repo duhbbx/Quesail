@@ -168,11 +168,11 @@ QStringList buildPostgresSchemaEnsureAndOwnerDdl(const QString &schemaName,
                                                  const QString &ownerName = {});
 bool isSchemaCompareCancellationRequested(const Cancellation &cancel);
 enum class DdlDiffLineKind { Equal = 0, Added, Removed };
-struct DdlDiffLine {
+struct DdlDiffHunkLine {
     DdlDiffLineKind kind = DdlDiffLineKind::Equal;
     QString text;
 };
-QVector<DdlDiffLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl);
+QVector<DdlDiffHunkLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl);
 
 } // namespace quesail
 

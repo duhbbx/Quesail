@@ -379,8 +379,8 @@ QString buildDuckDbAllSchemasCatalogSql(bool includeInternal) {
         "ORDER BY schema_name;");
 }
 
-QString buildDuckDbGeometryWktProjectionExpr(const QString& columnName,
-                                           const QString& columnType) {
+QString buildDuckDbGeometryWktAliasedProjectionExpr(const QString& columnName,
+                                                  const QString& columnType) {
     QString col = columnName.trimmed();
     if (col.isEmpty() || col.contains(QChar::Null))
         return {};

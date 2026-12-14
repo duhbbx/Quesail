@@ -176,8 +176,8 @@ struct SshAgentSocketResolution {
     bool valid = false;
     QString warning;
 };
-SshAgentSocketResolution resolveSshAgentSocketPath(const QString& customSocketPath,
-                                                   const QString& envSshAuthSock);
+SshAgentSocketResolution resolveSshAgentSocketResolution(const QString& customSocketPath,
+                                                         const QString& envSshAuthSock);
 struct SshJumpHostHop {
     QString user;
     QString host;
@@ -193,9 +193,6 @@ QString resolveSshConfigHostnameAlias(const QString& sshConfigText,
 QString resolveSshTunnelLocalEndpointHost(const QString& configuredHost,
                                           bool preserveLiteralLocalhost = false);
 bool sshPrivateKeyRequiresPassphrasePrompt(const QString& pemText);
-QString resolveEffectiveSshUsername(const QString& storedDatasourceSshUser,
-                                    const QString& sshConfigUser,
-                                    const QString& systemUser);
 QString formatWallixBastionSshUsername(const QString& targetUser,
                                        const QString& targetHost,
                                        const QString& bastionUser);

@@ -255,15 +255,15 @@ QString elideExportTableNameMiddle(const QString& tableName, int maxChars = 48);
 QVector<QPair<QString, QString>> buildVerticalRecordViewPairs(const QStringList& columnNames,
                                                               const QStringList& rowValues);
 QString formatUnformattedIntegerCellSafely(qint64 value);
-struct RecordFormField {
+struct VerticalRecordFormField {
     QString fieldName;
     QString displayValue;
     int originalColumnIndex = -1;
 };
-QVector<RecordFormField> buildSortedVerticalRecordFormFields(const QStringList& columnNames,
-                                                             const QStringList& rowValues,
-                                                             bool sortAlphabetically = false,
-                                                             const QString& fieldFilter = {});
+QVector<VerticalRecordFormField> buildSortedVerticalRecordFormFields(const QStringList& columnNames,
+                                                                     const QStringList& rowValues,
+                                                                     bool sortAlphabetically = false,
+                                                                     const QString& fieldFilter = {});
 bool shouldShowFilterDropHint(bool hideFilterDropHintPreference, bool hasActiveFilter);
 enum class SelectAllScope { ActiveTextInput = 0, ResultGrid, None };
 SelectAllScope resolveScopedSelectAllTarget(bool textInputHasFocus, bool resultGridHasFocus);

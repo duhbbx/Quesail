@@ -1477,20 +1477,16 @@ bool sqlTableReferenceAlreadyHasAlias(const QString &tableReferenceClause) {
     const QString trimmed = tableReferenceClause.trimmed();
     if (trimmed.isEmpty())
         return false;
-    const auto tokens = sql::lex(trimmed.toStdString());
+    const auto tokens = lexAllTokens(trimmed, sql::Dialect::PostgreSQL, 65536);
     QVector<QString> upperWords;
     for (const auto &tok : tokens) {
-        if (tok.kind == sql::TokenKind::Whitespace ||
-            tok.kind == sql::TokenKind::LineComment ||
-            tok.kind == sql::TokenKind::BlockComment)
-            continue;
-        if (tok.kind == sql::TokenKind::Symbol && tok.text == ".") {
+        if (tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(".")) {
             upperWords.append(QStringLiteral("."));
             continue;
         }
         if (tok.kind == sql::TokenKind::Word ||
-            tok.kind == sql::TokenKind::QuotedIdentifier) {
-            upperWords.append(QString::fromStdString(tok.text).toUpper());
+            tok.kind == sql::TokenKind::Identifier) {
+            upperWords.append(tok.upper);
         }
     }
     if (upperWords.isEmpty())
@@ -1563,11 +1559,11 @@ QString wrapPastedTextToColumnWidth(const QString &rawText, int maxLineWidth) {
 }
 
 bool isClickHouseWithFillReadQuery(const QString &sql) {
-    const auto tokens = sql::lex(sql.trimmed().toStdString());
+    const auto tokens = lexAllTokens(sql.trimmed(), sql::Dialect::MySQL, 65536);
     QStringList words;
     for (const auto &tok : tokens) {
         if (tok.kind == sql::TokenKind::Word)
-            words.append(QString::fromStdString(tok.text).toUpper());
+            words.append(tok.upper);
     }
     if (words.isEmpty() || (words.first() != QLatin1String("SELECT") && words.first() != QLatin1String("WITH")))
         return false;

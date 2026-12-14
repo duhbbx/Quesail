@@ -651,28 +651,21 @@ void resetCustomThemes() {
         currentThemeIdStorage() = QStringLiteral("light");
 }
 
-double computeWcagContrastRatio(const QColor &fg, const QColor &bg) {
-    if (!fg.isValid() || !bg.isValid())
-        return 1.0;
-    auto channelLum = [](double c) {
+double computeWcagContrastRatioRgb(int r1, int g1, int b1, int r2, int g2, int b2) {
+    auto channelLum = [](int channel) {
+        const double c = qBound(0, channel, 255) / 255.0;
         return (c <= 0.03928) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
     };
-    auto relLum = [&](const QColor &color) {
-        return 0.2126 * channelLum(color.redF()) +
-               0.7152 * channelLum(color.greenF()) +
-               0.0722 * channelLum(color.blueF());
+    auto relLum = [&](int r, int g, int b) {
+        return 0.2126 * channelLum(r) +
+               0.7152 * channelLum(g) +
+               0.0722 * channelLum(b);
     };
-    const double l1 = relLum(fg);
-    const double l2 = relLum(bg);
+    const double l1 = relLum(r1, g1, b1);
+    const double l2 = relLum(r2, g2, b2);
     const double lighter = qMax(l1, l2);
     const double darker = qMin(l1, l2);
     return (lighter + 0.05) / (darker + 0.05);
-}
-
-bool hasSufficientChartContrast(const QColor &barColor,
-                                const QColor &backgroundColor,
-                                double minRatio) {
-    return computeWcagContrastRatio(barColor, backgroundColor) >= qMax(1.0, minRatio);
 }
 
 QString resolveEffectiveEditorThemeMode(const QString &appThemeId, bool isDarkAppTheme) {
@@ -686,12 +679,6 @@ QString resolveEffectiveEditorThemeMode(const QString &appThemeId, bool isDarkAp
     if (id.contains(QLatin1String("yellow")))
         return QStringLiteral("light-yellow");
     return QStringLiteral("light");
-}
-
-bool verifyThemeContrastAccessibility(const QColor &foreground,
-                                      const QColor &background,
-                                      double minContrastRatio) {
-    return computeWcagContrastRatio(foreground, background) >= qMax(1.0, minContrastRatio);
 }
 
 } // namespace quesail

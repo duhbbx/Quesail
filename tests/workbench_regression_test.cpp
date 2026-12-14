@@ -15042,7 +15042,7 @@ void WorkbenchRegressionTest::testSprintBNFeatures() {
             QStringLiteral("1") + QChar(0x00A0) + QStringLiteral("234") + QChar(0x202F) + QStringLiteral("567,89"));
         QCOMPARE(sanitizedNum, QStringLiteral("1 234 567,89"));
 
-        const QVector<int> fitted = quesail::computeFitToViewportColumnWidths({400, 400}, 500, 64);
+        const QVector<int> fitted = quesail::ui::computeFitToViewportColumnWidths({400, 400}, 500, 64);
         QCOMPARE(fitted.at(0) + fitted.at(1), 500);
         QCOMPARE(quesail::ui::buildVisibleColumnsProjection(
                      {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")},
@@ -15458,8 +15458,8 @@ void WorkbenchRegressionTest::testSprintBPFeatures() {
         quesail::TableDefinition td;
         td.columns = {cId, cName};
         quesail::TableObject fk; fk.kind = quesail::TableObjectKind::ForeignKey; fk.columns = {QStringLiteral("id")};
-        QVERIFY(quesail::isOneToOneForeignKeyRelationship(td, fk));
-        QCOMPARE(quesail::sanitizeErSvgExportXmlText(QStringLiteral("A & B <C>") + QChar(0x0007)),
+        QVERIFY(quesail::er::isOneToOneForeignKeyRelationship(td, fk));
+        QCOMPARE(quesail::er::sanitizeErSvgExportXmlText(QStringLiteral("A & B <C>") + QChar(0x0007)),
                  QStringLiteral("A &amp; B &lt;C&gt;"));
     }
 
@@ -15570,7 +15570,7 @@ void WorkbenchRegressionTest::testSprintBPBugFixesAndRegressions() {
         quesail::TableColumn cFkCol; cFkCol.name = QStringLiteral("other_id");
         quesail::TableDefinition td; td.columns = {cPk, cFkCol};
         quesail::TableObject fk; fk.kind = quesail::TableObjectKind::ForeignKey; fk.columns = {QStringLiteral("other_id")};
-        QVERIFY(!quesail::isOneToOneForeignKeyRelationship(td, fk));
+        QVERIFY(!quesail::er::isOneToOneForeignKeyRelationship(td, fk));
 
         QVERIFY(!quesail::shouldCloseDuckDbHandleOnDisconnect(QStringLiteral(":memory:")));
         QCOMPARE(quesail::formatDuckDbTimestamptzWithUtcOffset(QStringLiteral("2026-12-14 10:00:00+08:00")),
@@ -15852,7 +15852,7 @@ void WorkbenchRegressionTest::testSprintBRFeatures() {
 
     // Group 7: SSH Tunnel, Proxy & SSL/Reconnect
     {
-        const auto agentRes = quesail::resolveSshAgentSocketPath("/tmp/bitwarden-agent.sock", "/tmp/default.sock");
+        const auto agentRes = quesail::resolveSshAgentSocketResolution("/tmp/bitwarden-agent.sock", "/tmp/default.sock");
         QVERIFY(agentRes.valid && agentRes.isCustomOverride);
         const auto hops = quesail::parseSshProxyJumpChain("ops@bastion1.example:2222,[::1]:2200");
         QCOMPARE(hops.size(), 2);
@@ -15886,7 +15886,7 @@ void WorkbenchRegressionTest::testSprintBRFeatures() {
 
     // Group 9: DuckDB & Oracle Introspection
     QVERIFY(quesail::buildDuckDbAllSchemasCatalogSql(false).contains("NOT IN ('information_schema', 'pg_catalog')"));
-    QCOMPARE(quesail::buildDuckDbGeometryWktProjectionExpr("geom", "GEOMETRY"), QStringLiteral("ST_AsText(\"geom\") AS \"geom\""));
+    QCOMPARE(quesail::buildDuckDbGeometryWktAliasedProjectionExpr("geom", "GEOMETRY"), QStringLiteral("ST_AsText(\"geom\") AS \"geom\""));
     QVERIFY(quesail::buildDuckDbImportParquetSql("events", "/tmp/events.parquet", true).contains("read_parquet"));
     QVERIFY(quesail::isOracleSystemSchemaName("MDSYS"));
     QVERIFY(!quesail::buildOracleSchemasCatalogSql(false).isEmpty());
@@ -16078,8 +16078,9 @@ void WorkbenchRegressionTest::testSprintBSFeatures() {
         QVERIFY(quesail::isSchemaCompareCancellationRequested(cancel));
         const auto hunks = quesail::computeDdlLineDiffHunks("a\nb\n", "a\nc\n");
         QVERIFY(hunks.size() >= 3);
+        using ColPairs = QVector<QPair<int, int>>;
         QCOMPARE(quesail::mapColumnsByNameForTableCopy({"id", "email", "name"}, {"name", "id"}),
-                 QVector<QPair<int, int>>({{0, 1}, {2, 0}}));
+                 ColPairs({{0, 1}, {2, 0}}));
         QCOMPARE(quesail::formatCrossSchemaFkTargetLabel("sales", "billing", "invoices", "id"),
                  QStringLiteral("billing.invoices(id)"));
     }
@@ -16978,7 +16979,7 @@ void WorkbenchRegressionTest::testSprintBWFeatures() {
 
     // Group 2 & 3: SQL Server, Data Compare, Vitess/Batch Export, AI Gemini/DeepSeek, Connections/SSH/MasterPwd/Updater/Watchdog
     {
-        QCOMPARE(quesail::formatSqlServerBitLiteral(true), QStringLiteral("1"));
+        QCOMPARE(quesail::formatSqlServerBitExportLiteral(true), QStringLiteral("1"));
         QVERIFY(quesail::buildSqlServerExplicitInsertSql("dbo", "users", {"id", "name"}, {"1", "'Alice'"}).contains("[id], [name]"));
         QVERIFY(quesail::buildCrossDialectDataCompareSelectSql(
                     quesail::DatabaseKind::SQLServer, "dbo", "users", {"id"}, {"name"})
@@ -17043,7 +17044,7 @@ void WorkbenchRegressionTest::testSprintBWFeatures() {
                  QStringList({QStringLiteral("app_db")}));
 
         QStringList erWarn;
-        QVERIFY(quesail::validateErDiagramBuildInputs({"orders", "users"}, {{"orders", "missing_tbl"}}, &erWarn));
+        QVERIFY(quesail::er::validateErDiagramBuildInputs({"orders", "users"}, {{"orders", "missing_tbl"}}, &erWarn));
         QCOMPARE(erWarn.size(), 1);
         QCOMPARE(quesail::resolveEffectiveEditorThemeMode("dark", true), QStringLiteral("dark"));
         QVERIFY(quesail::verifyThemeContrastAccessibility(QColor(0, 0, 0), QColor(255, 255, 255), 4.5));

@@ -2888,8 +2888,8 @@ int resolveEffectiveSshPort(int explicitProfilePort,
     return (defaultPort > 0 && defaultPort <= 65535) ? defaultPort : 22;
 }
 
-SshAgentSocketResolution resolveSshAgentSocketPath(const QString& customSocketPath,
-                                                   const QString& envSshAuthSock) {
+SshAgentSocketResolution resolveSshAgentSocketResolution(const QString& customSocketPath,
+                                                         const QString& envSshAuthSock) {
     SshAgentSocketResolution res;
     QString custom = customSocketPath.trimmed();
     if (!custom.isEmpty()) {
@@ -3069,16 +3069,6 @@ bool sshPrivateKeyRequiresPassphrasePrompt(const QString& pemText) {
            pemText.contains(QLatin1String("DEK-Info:")) ||
            (pemText.contains(QLatin1String("BEGIN OPENSSH PRIVATE KEY")) &&
             pemText.contains(QLatin1String("bcrypt"), Qt::CaseSensitive));
-}
-
-QString resolveEffectiveSshUsername(const QString& storedDatasourceSshUser,
-                                    const QString& sshConfigUser,
-                                    const QString& systemUser) {
-    if (!storedDatasourceSshUser.trimmed().isEmpty())
-        return storedDatasourceSshUser.trimmed();
-    if (!sshConfigUser.trimmed().isEmpty())
-        return sshConfigUser.trimmed();
-    return systemUser.trimmed();
 }
 
 QString formatWallixBastionSshUsername(const QString& targetUser,

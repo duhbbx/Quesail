@@ -1792,7 +1792,7 @@ bool isSchemaCompareCancellationRequested(const Cancellation &cancel) {
     return cancel && cancel->load();
 }
 
-QVector<DdlDiffLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl) {
+QVector<DdlDiffHunkLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl) {
     const QStringList srcLines = sourceDdl.split(QLatin1Char('\n'));
     const QStringList tgtLines = targetDdl.split(QLatin1Char('\n'));
     const int n = srcLines.size();
@@ -1806,7 +1806,7 @@ QVector<DdlDiffLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QSt
                 lcs[i][j] = qMax(lcs[i + 1][j], lcs[i][j + 1]);
         }
     }
-    QVector<DdlDiffLine> out;
+    QVector<DdlDiffHunkLine> out;
     int i = 0, j = 0;
     while (i < n && j < m) {
         if (srcLines.at(i) == tgtLines.at(j)) {

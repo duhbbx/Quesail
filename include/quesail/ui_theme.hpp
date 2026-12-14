@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QByteArray>
-#include <QColor>
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#ifdef QT_GUI_LIB
+#include <QColor>
+#endif
 
 namespace quesail {
 
@@ -185,14 +187,26 @@ int loadExternalThemesFromDirectory(const QString &dirPath, QString *error = nul
  * Removes all registered custom themes (built-ins remain).
  */
 void resetCustomThemes();
-double computeWcagContrastRatio(const QColor &fg, const QColor &bg);
-bool hasSufficientChartContrast(const QColor &barColor,
-                                const QColor &backgroundColor,
-                                double minRatio = 3.0);
+double computeWcagContrastRatioRgb(int r1, int g1, int b1, int r2, int g2, int b2);
 QString resolveEffectiveEditorThemeMode(const QString &appThemeId, bool isDarkAppTheme);
-bool verifyThemeContrastAccessibility(const QColor &foreground,
-                                      const QColor &background,
-                                      double minContrastRatio = 4.5);
+#ifdef QT_GUI_LIB
+inline double computeWcagContrastRatio(const QColor &fg, const QColor &bg) {
+    if (!fg.isValid() || !bg.isValid())
+        return 1.0;
+    return computeWcagContrastRatioRgb(fg.red(), fg.green(), fg.blue(),
+                                       bg.red(), bg.green(), bg.blue());
+}
+inline bool hasSufficientChartContrast(const QColor &barColor,
+                                       const QColor &backgroundColor,
+                                       double minRatio = 3.0) {
+    return computeWcagContrastRatio(barColor, backgroundColor) >= qMax(1.0, minRatio);
+}
+inline bool verifyThemeContrastAccessibility(const QColor &foreground,
+                                             const QColor &background,
+                                             double minContrastRatio = 4.5) {
+    return computeWcagContrastRatio(foreground, background) >= qMax(1.0, minContrastRatio);
+}
+#endif
 
 } // namespace quesail
 
