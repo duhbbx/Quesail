@@ -18,4 +18,19 @@ QString oceanBaseSafeClobSelectExpr(const QString& columnName, DatabaseKind kind
                                     int maxChars = 4000);
 std::optional<ConnectionProfile> parseObClientCommand(const QString& commandLine,
                                                       QString* error = nullptr);
+QString buildOceanBaseOracleRoutineSearchSql(const QString& ownerSchema,
+                                             const QString& nameFilter);
+struct OceanBaseQueryDiagnosticRecord {
+    QString traceId;
+    qint64 elapsedMs = 0;
+    qint64 rowCount = 0;
+    QString statusSummary;
+};
+QString formatOceanBaseDiagnosticSummary(const OceanBaseQueryDiagnosticRecord& rec);
+bool oceanBaseSupportsDbmsOutput(const QString& serverErrorText);
+QString buildOceanBaseDatabaseSizeFallbackSql(const QString& databaseName);
+QString formatOceanBaseDecimalPreservingScale(const QString& rawDecimalText);
+QString buildOceanBaseOraclePartitionsSql(const QString& owner,
+                                          const QString& tableName,
+                                          bool fallbackToUserViews = false);
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cancellation.hpp"
 #include "er_model.hpp"
 #include "table_design.hpp"
 #include "types.hpp"
@@ -143,6 +144,35 @@ QString assembleOrderedSchemaExportScript(const SchemaExportObjectBundle &bundle
                                           bool includeIndexes = true,
                                           bool includeViews = true,
                                           bool includeTriggers = true);
+
+bool postgresRoutineChangeRequiresDropAndRecreate(const QString &oldReturnType,
+                                                  const QString &newReturnType,
+                                                  const QStringList &oldOutParams,
+                                                  const QStringList &newOutParams);
+
+struct SchemaDiffCliSpec {
+    QString sourceProfile;
+    QString targetProfile;
+    QString sourceSchema;
+    QString targetSchema;
+    QString outputSqlPath;
+    bool ignoreWhitespace = true;
+    bool includeDrops = false;
+};
+
+QStringList buildSchemaDiffCliArgs(const SchemaDiffCliSpec &spec);
+
+QString normalizePostgresSerialEquivalentType(const QString &typeName,
+                                              const QString &defaultExpr = {});
+QStringList buildPostgresSchemaEnsureAndOwnerDdl(const QString &schemaName,
+                                                 const QString &ownerName = {});
+bool isSchemaCompareCancellationRequested(const Cancellation &cancel);
+enum class DdlDiffLineKind { Equal = 0, Added, Removed };
+struct DdlDiffLine {
+    DdlDiffLineKind kind = DdlDiffLineKind::Equal;
+    QString text;
+};
+QVector<DdlDiffLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl);
 
 } // namespace quesail
 

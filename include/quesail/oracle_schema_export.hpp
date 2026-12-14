@@ -41,4 +41,67 @@ QString buildOracleObjectGrantDdl(const QString& owner,
                                   const QString& privilege,
                                   bool grantable = false,
                                   bool includeSchemaPrefix = true);
+
+struct OracleDbLinkTableRef {
+    QString schema;
+    QString table;
+    QString dbLink;
+    bool hasDbLink = false;
+    bool valid = false;
+};
+
+OracleDbLinkTableRef parseOracleDbLinkTableRef(const QString& rawIdentifier);
+QString buildOracleFastObjectsCatalogSql(const QString& owner,
+                                         const QString& objectType,
+                                         bool currentUserOnly = false);
+
+QStringList splitOracleScriptPreservingSlashBlocks(const QString& scriptSql);
+QString buildOracleCreateSequenceDdl(const QString& schema,
+                                     const QString& sequenceName,
+                                     qint64 minValue,
+                                     qint64 incrementBy,
+                                     qint64 startWith,
+                                     qint64 cacheSize = 0,
+                                     bool cycle = false);
+bool isOracleSystemSchemaName(const QString& schemaName);
+QString buildOracleSchemasCatalogSql(bool includeSystemSchemas = false);
+QVector<QStringList> splitOracleWideTableColumnsForSafeFetch(const QStringList& allColumns,
+                                                             int maxColumnsPerBatch = 128);
+QString wrapOracleProcedureCallWithSavepoint(const QString& callPlSql,
+                                             const QString& savepointName = QStringLiteral("quesail_sp_call"));
+bool isOraclePackageBodyEditable(const QString& ownerSchema,
+                                 const QString& sourceText,
+                                 bool isReadOnlyConnection);
+QString buildOracleUniqueConstraintDdl(const QString& schema,
+                                     const QString& tableName,
+                                     const QString& constraintName,
+                                     const QStringList& columns,
+                                     bool dropExisting = false);
+bool isOracle23cNativeJsonType(const QString& typeName);
+QString buildOracleJsonColumnDdl(const QString& columnName,
+                                 int oracleMajorVersion = 23,
+                                 bool strictCheckConstraint = false);
+QString formatOracleRaw16Global(const QByteArray& raw16Bytes,
+                                bool asUuidHyphenated = true,
+                                bool uppercase = false);
+QString buildOracleSafeSpatialColumnExpr(const QString& columnName, const QString& typeName);
+QString formatOracleDateTimeCopyLiteral(const QString& isoDateTime,
+                                        bool includeFractionalSeconds = false);
+QString buildOracleAnalyzeObjectSql(const QString& owner,
+                                    const QString& objectName,
+                                    bool isIndex,
+                                    bool useDbmsStats = true,
+                                    int estimatePercent = 0);
+QString buildOracleTriggersMetadataSql(const QString& owner, const QString& tableName = {});
+QString formatOracleTriggerCreateDdl(const QString& owner,
+                                     const QString& triggerName,
+                                     const QString& description,
+                                     const QString& whenClause,
+                                     const QString& triggerBody);
+QString buildOracleObjectTypeResolveSql(const QString& owner, const QString& objectName);
+QString resolveOracleDdlObjectType(const QString& reportedObjectType);
+QString formatOracleTemporalExportLiteral(const QString& typeName,
+                                          const QString& rawValue,
+                                          bool forSqlInsert = true);
+QString diagnoseOracleCharsetOrEmptyCatalog(const QString& errorOrCharset);
 }

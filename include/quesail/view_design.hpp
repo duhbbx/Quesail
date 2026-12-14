@@ -42,4 +42,6 @@ QStringList buildQuickAlterViewStatements(DatabaseKind kind,
                                           const QString& viewName,
                                           const QString& selectBody);
 QString normalizeViewSourcePreservingLiterals(const QString& viewSql);
+QStringList buildSqliteReplaceViewStatements(const QString& viewName, const QString& selectBody);
+bool isValidNewSqliteDatabasePath(const QString& filePath, QString* errorOut = nullptr);
 }

@@ -199,6 +199,17 @@ QVector<MetadataObject> extractSessionTempTablesFromSql(const QString &scriptSql
                                                         DatabaseKind kind,
                                                         const QString &database = {},
                                                         const QString &schema = {});
+bool upsertMetadataObjectIncrementally(MetadataSnapshot &snapshot,
+                                       const MetadataObject &object);
+bool removeMetadataObjectIncrementally(MetadataSnapshot &snapshot,
+                                       const QString &schema,
+                                       const QString &name,
+                                       const QString &kind = {});
+QVector<MetadataObject> deduplicatePostgresCatalogObjects(const QVector<MetadataObject> &objects);
+bool catalogObjectExistsNormalized(const QVector<MetadataObject> &objects,
+                                   const QString &schema,
+                                   const QString &name,
+                                   const QString &kind = {});
 } // namespace quesail
 Q_DECLARE_METATYPE(quesail::MetadataSnapshotPtr)
 Q_DECLARE_METATYPE(quesail::MetadataResult)

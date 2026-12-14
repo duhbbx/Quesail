@@ -78,6 +78,14 @@ bool supportsDb2TableMove(DatabaseKind, const CatalogNode&);
 Db2TableMoveState readDb2TableMove(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString db2TableMoveSql(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&);
 Db2TableMoveResult moveDb2Table(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&, const Cancellation&);
+
+QString buildOracleCreateTablespaceDdl(const QString& tablespaceName,
+                                       const QString& dataFilePath,
+                                       const QString& sizeSpec = QStringLiteral("100M"),
+                                       bool autoExtend = true);
+QString buildPostgresCreateTablespaceDdl(const QString& tablespaceName,
+                                         const QString& locationPath,
+                                         const QString& ownerRole = {});
 }
 Q_DECLARE_METATYPE(quesail::Db2TableMoveState)
 Q_DECLARE_METATYPE(quesail::Db2TableMoveResult)

@@ -561,4 +561,503 @@ QString buildOracleObjectGrantDdl(const QString& owner,
     sql += QLatin1Char(';');
     return sql;
 }
+
+OracleDbLinkTableRef parseOracleDbLinkTableRef(const QString& rawIdentifier) {
+    OracleDbLinkTableRef res;
+    const QString s = rawIdentifier.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return res;
+
+    // Locate @ outside double-quoted identifiers
+    bool inQuote = false;
+    int atIdx = -1;
+    int dotIdx = -1;
+    for (int i = 0; i < s.size(); ++i) {
+        const QChar c = s.at(i);
+        if (c == QLatin1Char('"')) {
+            if (i + 1 < s.size() && s.at(i + 1) == QLatin1Char('"')) {
+                ++i;
+            } else {
+                inQuote = !inQuote;
+            }
+            continue;
+        }
+        if (inQuote)
+            continue;
+        if (c == QLatin1Char('@') && atIdx < 0)
+            atIdx = i;
+        else if (c == QLatin1Char('.') && atIdx < 0)
+            dotIdx = i;
+    }
+
+    auto unquote = [](const QString& raw) {
+        QString t = raw.trimmed();
+        if (t.size() >= 2 && t.startsWith(QLatin1Char('"')) && t.endsWith(QLatin1Char('"'))) {
+            t = t.mid(1, t.size() - 2);
+            t.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+        }
+        return t;
+    };
+
+    const QString objPart = (atIdx >= 0) ? s.left(atIdx).trimmed() : s;
+    const QString linkPart = (atIdx >= 0) ? s.mid(atIdx + 1).trimmed() : QString();
+    if (objPart.isEmpty())
+        return res;
+    if (atIdx >= 0 && linkPart.isEmpty())
+        return res;
+
+    if (dotIdx >= 0 && dotIdx < objPart.size()) {
+        res.schema = unquote(objPart.left(dotIdx));
+        res.table = unquote(objPart.mid(dotIdx + 1));
+    } else {
+        res.table = unquote(objPart);
+    }
+
+    if (res.table.isEmpty())
+        return res;
+
+    res.dbLink = unquote(linkPart);
+    res.hasDbLink = !res.dbLink.isEmpty();
+    res.valid = true;
+    return res;
+}
+
+QString buildOracleFastObjectsCatalogSql(const QString& owner,
+                                         const QString& objectType,
+                                         bool currentUserOnly) {
+    QString type = objectType.trimmed().toUpper();
+    static const QRegularExpression kTypeRe(QStringLiteral("^[A-Z0-9_ ]{2,40}$"));
+    if (!kTypeRe.match(type).hasMatch())
+        return {};
+    type.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    if (currentUserOnly) {
+        return QStringLiteral(
+                   "SELECT OBJECT_NAME, OBJECT_TYPE, STATUS, CREATED, LAST_DDL_TIME "
+                   "FROM USER_OBJECTS "
+                   "WHERE OBJECT_TYPE = '%1' "
+                   "ORDER BY OBJECT_NAME")
+            .arg(type);
+    }
+
+    QString own = owner.trimmed();
+    if (own.isEmpty() || own.contains(QChar::Null))
+        return {};
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT OBJECT_NAME, OBJECT_TYPE, STATUS, CREATED, LAST_DDL_TIME "
+               "FROM ALL_OBJECTS "
+               "WHERE OWNER = '%1' AND OBJECT_TYPE = '%2' "
+               "ORDER BY OBJECT_NAME")
+        .arg(own, type);
+}
+
+QStringList splitOracleScriptPreservingSlashBlocks(const QString& scriptSql) {
+    QStringList out;
+    if (scriptSql.trimmed().isEmpty())
+        return out;
+
+    const QStringList lines = scriptSql.split(QLatin1Char('\n'));
+    QString buffer;
+    bool inPlSqlBlock = false;
+    bool inSingle = false;
+    bool inBlockComment = false;
+
+    auto startsPlSqlBlock = [](const QString& chunk) -> bool {
+        const QString upper = chunk.simplified().toUpper();
+        return upper.startsWith(QLatin1String("BEGIN")) ||
+               upper.startsWith(QLatin1String("DECLARE")) ||
+               upper.startsWith(QLatin1String("CREATE OR REPLACE PROCEDURE")) ||
+               upper.startsWith(QLatin1String("CREATE PROCEDURE")) ||
+               upper.startsWith(QLatin1String("CREATE OR REPLACE FUNCTION")) ||
+               upper.startsWith(QLatin1String("CREATE FUNCTION")) ||
+               upper.startsWith(QLatin1String("CREATE OR REPLACE TRIGGER")) ||
+               upper.startsWith(QLatin1String("CREATE TRIGGER")) ||
+               upper.startsWith(QLatin1String("CREATE OR REPLACE PACKAGE")) ||
+               upper.startsWith(QLatin1String("CREATE PACKAGE"));
+    };
+
+    for (const QString& rawLine : lines) {
+        const QString trimmedLine = rawLine.trimmed();
+        if (trimmedLine == QLatin1String("/")) {
+            const QString chunk = buffer.trimmed();
+            if (!chunk.isEmpty())
+                out.append(chunk);
+            buffer.clear();
+            inPlSqlBlock = false;
+            inSingle = false;
+            inBlockComment = false;
+            continue;
+        }
+
+        if (!buffer.isEmpty())
+            buffer.append(QLatin1Char('\n'));
+        buffer.append(rawLine);
+
+        if (!inPlSqlBlock && startsPlSqlBlock(buffer))
+            inPlSqlBlock = true;
+
+        // If outside PL/SQL block and we encounter a top-level ';' at end of line, flush statement(s)
+        if (!inPlSqlBlock && !inSingle && !inBlockComment && trimmedLine.endsWith(QLatin1Char(';')) &&
+            !trimmedLine.startsWith(QStringLiteral("--"))) {
+            const int n = buffer.size();
+            int stmtStart = 0;
+            bool sq = false;
+            for (int i = 0; i < n; ++i) {
+                const QChar c = buffer.at(i);
+                if (c == QLatin1Char('\'')) {
+                    if (sq && i + 1 < n && buffer.at(i + 1) == QLatin1Char('\''))
+                        ++i;
+                    else
+                        sq = !sq;
+                } else if (!sq && c == QLatin1Char(';')) {
+                    const QString stmt = buffer.mid(stmtStart, i - stmtStart).trimmed();
+                    if (!stmt.isEmpty())
+                        out.append(stmt);
+                    stmtStart = i + 1;
+                }
+            }
+            buffer = buffer.mid(stmtStart);
+        }
+    }
+
+    QString rem = buffer.trimmed();
+    while (rem.endsWith(QLatin1Char(';')))
+        rem.chop(1);
+    rem = rem.trimmed();
+    if (!rem.isEmpty())
+        out.append(rem);
+
+    return out;
+}
+
+QString buildOracleCreateSequenceDdl(const QString& schema,
+                                     const QString& sequenceName,
+                                     qint64 minValue,
+                                     qint64 incrementBy,
+                                     qint64 startWith,
+                                     qint64 cacheSize,
+                                     bool cycle) {
+    const QString seq = sequenceName.trimmed();
+    if (seq.isEmpty())
+        return {};
+    const QString s = schema.trimmed();
+    const QString target = s.isEmpty()
+                               ? quoteIdentifier(seq, DatabaseKind::Oracle)
+                               : (quoteIdentifier(s, DatabaseKind::Oracle) + QLatin1Char('.') +
+                                  quoteIdentifier(seq, DatabaseKind::Oracle));
+    const QString cacheClause = (cacheSize > 1)
+                                    ? QStringLiteral("CACHE %1").arg(cacheSize)
+                                    : QStringLiteral("NOCACHE");
+    return QStringLiteral(
+               "CREATE SEQUENCE %1 MINVALUE %2 INCREMENT BY %3 START WITH %4 %5 %6;")
+        .arg(target)
+        .arg(minValue)
+        .arg(incrementBy == 0 ? 1 : incrementBy)
+        .arg(startWith)
+        .arg(cacheClause, cycle ? QStringLiteral("CYCLE") : QStringLiteral("NOCYCLE"));
+}
+
+bool isOracleSystemSchemaName(const QString& schemaName) {
+    static const QSet<QString> kSystemSchemas = {
+        QStringLiteral("SYS"), QStringLiteral("SYSTEM"), QStringLiteral("CTXSYS"),
+        QStringLiteral("MDSYS"), QStringLiteral("XDB"), QStringLiteral("WMSYS"),
+        QStringLiteral("ORDDATA"), QStringLiteral("ORDSYS"), QStringLiteral("OUTLN"),
+        QStringLiteral("DBSNMP"), QStringLiteral("APPQOSSYS"), QStringLiteral("AUDSYS"),
+        QStringLiteral("OJVMSYS"), QStringLiteral("GSMADMIN_INTERNAL"), QStringLiteral("LBACSYS"),
+        QStringLiteral("OLAPSYS"), QStringLiteral("APEX_PUBLIC_USER"), QStringLiteral("FLOWS_FILES")
+    };
+    return kSystemSchemas.contains(schemaName.trimmed().toUpper());
+}
+
+QString buildOracleSchemasCatalogSql(bool includeSystemSchemas) {
+    if (includeSystemSchemas) {
+        return QStringLiteral("SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME");
+    }
+    return QStringLiteral(
+        "SELECT USERNAME FROM ALL_USERS "
+        "WHERE USERNAME NOT IN ('SYS', 'SYSTEM', 'CTXSYS', 'MDSYS', 'XDB', 'WMSYS', "
+        "'ORDDATA', 'ORDSYS', 'OUTLN', 'DBSNMP', 'APPQOSSYS', 'AUDSYS', 'OJVMSYS') "
+        "ORDER BY USERNAME");
+}
+
+QVector<QStringList> splitOracleWideTableColumnsForSafeFetch(const QStringList& allColumns,
+                                                             int maxColumnsPerBatch) {
+    QVector<QStringList> batches;
+    if (allColumns.isEmpty())
+        return batches;
+    const int batchSize = qBound(1, maxColumnsPerBatch, 1000);
+    for (int i = 0; i < allColumns.size(); i += batchSize) {
+        batches.append(allColumns.mid(i, batchSize));
+    }
+    return batches;
+}
+
+QString wrapOracleProcedureCallWithSavepoint(const QString& callPlSql,
+                                             const QString& savepointName) {
+    const QString call = callPlSql.trimmed();
+    if (call.isEmpty())
+        return {};
+    static const QRegularExpression safeSpRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_$#]*$"));
+    const QString sp = safeSpRe.match(savepointName.trimmed()).hasMatch()
+        ? savepointName.trimmed()
+        : QStringLiteral("quesail_sp_call");
+    return QStringLiteral(
+        "SAVEPOINT %1;\n"
+        "%2\n"
+        "-- 如需回滚本次过程调用，可执行: ROLLBACK TO SAVEPOINT %1;")
+        .arg(sp, call);
+}
+
+bool isOraclePackageBodyEditable(const QString& ownerSchema,
+                                 const QString& sourceText,
+                                 bool isReadOnlyConnection) {
+    if (isReadOnlyConnection || isOracleSystemSchemaName(ownerSchema))
+        return false;
+    const QString trimmed = sourceText.trimmed();
+    if (trimmed.isEmpty())
+        return true;
+    static const QRegularExpression wrappedRe(
+        QStringLiteral("\\bPACKAGE(?:\\s+BODY)?\\s+\\S+\\s+WRAPPED\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return !wrappedRe.match(trimmed.left(512)).hasMatch();
+}
+
+QString buildOracleUniqueConstraintDdl(const QString& schema,
+                                     const QString& tableName,
+                                     const QString& constraintName,
+                                     const QStringList& columns,
+                                     bool dropExisting) {
+    if (tableName.trimmed().isEmpty() || constraintName.trimmed().isEmpty() || columns.isEmpty())
+        return {};
+    auto qId = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + id + QLatin1Char('"');
+    };
+    const QString qualifiedTbl = schema.trimmed().isEmpty()
+        ? qId(tableName)
+        : (qId(schema) + QLatin1Char('.') + qId(tableName));
+    QStringList qCols;
+    for (const QString& c : columns) {
+        if (!c.trimmed().isEmpty())
+            qCols << qId(c);
+    }
+    if (qCols.isEmpty())
+        return {};
+    QStringList stmts;
+    if (dropExisting) {
+        stmts << QStringLiteral("ALTER TABLE %1 DROP CONSTRAINT %2;")
+                     .arg(qualifiedTbl, qId(constraintName));
+    }
+    stmts << QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 UNIQUE (%3);")
+                 .arg(qualifiedTbl, qId(constraintName), qCols.join(QStringLiteral(", ")));
+    return stmts.join(QLatin1Char('\n'));
+}
+
+bool isOracle23cNativeJsonType(const QString& typeName) {
+    const QString t = typeName.trimmed().toUpper();
+    return t == QLatin1String("JSON") || t == QLatin1String("SYS.JSON");
+}
+
+QString buildOracleJsonColumnDdl(const QString& columnName,
+                                 int oracleMajorVersion,
+                                 bool strictCheckConstraint) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString qCol = QLatin1Char('"') + col + QLatin1Char('"');
+    if (oracleMajorVersion >= 21)
+        return QStringLiteral("%1 JSON").arg(qCol);
+    if (strictCheckConstraint)
+        return QStringLiteral("%1 CLOB CHECK (%1 IS JSON FORMAT JSON STRICT)").arg(qCol);
+    return QStringLiteral("%1 CLOB CHECK (%1 IS JSON)").arg(qCol);
+}
+
+QString formatOracleRaw16Global(const QByteArray& raw16Bytes,
+                                bool asUuidHyphenated,
+                                bool uppercase) {
+    QString hex = QString::fromLatin1(uppercase ? raw16Bytes.toHex().toUpper() : raw16Bytes.toHex().toLower());
+    if (!asUuidHyphenated || raw16Bytes.size() != 16)
+        return hex;
+    return QStringLiteral("%1-%2-%3-%4-%5")
+        .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
+}
+
+QString buildOracleSafeSpatialColumnExpr(const QString& columnName, const QString& typeName) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString qCol = QLatin1Char('"') + col + QLatin1Char('"');
+    const QString t = typeName.trimmed().toUpper();
+    if (t.contains(QLatin1String("ST_GEOMETRY")))
+        return QStringLiteral("SDE.ST_ASTEXT(%1) AS %1").arg(qCol);
+    if (t.contains(QLatin1String("SDO_GEOMETRY")))
+        return QStringLiteral("SDO_UTIL.TO_WKTGEOMETRY(%1) AS %1").arg(qCol);
+    return qCol;
+}
+
+QString formatOracleDateTimeCopyLiteral(const QString& isoDateTime,
+                                        bool includeFractionalSeconds) {
+    QString s = isoDateTime.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return QStringLiteral("NULL");
+    if (s.size() >= 19 && s.at(10) == QLatin1Char('T'))
+        s[10] = QLatin1Char(' ');
+    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive) && s.size() > 11)
+        s.chop(1);
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (includeFractionalSeconds)
+        return QStringLiteral("TO_TIMESTAMP('%1', 'YYYY-MM-DD HH24:MI:SS.FF6')").arg(s);
+    return QStringLiteral("TO_DATE('%1', 'YYYY-MM-DD HH24:MI:SS')").arg(s.left(19));
+}
+
+QString buildOracleAnalyzeObjectSql(const QString& owner,
+                                    const QString& objectName,
+                                    bool isIndex,
+                                    bool useDbmsStats,
+                                    int estimatePercent) {
+    QString own = owner.trimmed().toUpper();
+    QString obj = objectName.trimmed();
+    if (obj.isEmpty() || own.contains(QChar::Null) || obj.contains(QChar::Null))
+        return {};
+    auto qDouble = [](QString id) {
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    auto escSql = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    if (useDbmsStats) {
+        const QString proc = isIndex ? QStringLiteral("GATHER_INDEX_STATS")
+                                     : QStringLiteral("GATHER_TABLE_STATS");
+        const QString indCol = isIndex ? QStringLiteral("indname") : QStringLiteral("tabname");
+        QString extra;
+        if (estimatePercent > 0 && estimatePercent <= 100)
+            extra = QStringLiteral(", estimate_percent => %1").arg(estimatePercent);
+        else
+            extra = QStringLiteral(", estimate_percent => DBMS_STATS.AUTO_SAMPLE_SIZE");
+        return QStringLiteral("BEGIN DBMS_STATS.%1(ownname => '%2', %3 => '%4'%5); END;")
+            .arg(proc, escSql(own), indCol, escSql(obj.toUpper()), extra);
+    }
+    const QString qualified = own.isEmpty() ? qDouble(obj)
+                                            : QStringLiteral("%1.%2").arg(qDouble(own), qDouble(obj));
+    return QStringLiteral("ANALYZE %1 %2 COMPUTE STATISTICS;")
+        .arg(isIndex ? QStringLiteral("INDEX") : QStringLiteral("TABLE"), qualified);
+}
+
+QString buildOracleTriggersMetadataSql(const QString& owner, const QString& tableName) {
+    QString own = owner.trimmed().toUpper();
+    if (own.isEmpty() || own.contains(QChar::Null))
+        return {};
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString tblFilter;
+    if (!tableName.trimmed().isEmpty()) {
+        QString tbl = tableName.trimmed().toUpper();
+        tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+        tblFilter = QStringLiteral(" AND TABLE_NAME = '%1'").arg(tbl);
+    }
+    return QStringLiteral(
+        "SELECT OWNER, TRIGGER_NAME, TABLE_OWNER, TABLE_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, "
+        "STATUS, DESCRIPTION, WHEN_CLAUSE, TRIGGER_BODY "
+        "FROM ALL_TRIGGERS "
+        "WHERE OWNER = '%1'%2 "
+        "ORDER BY TRIGGER_NAME;")
+        .arg(own, tblFilter);
+}
+
+QString formatOracleTriggerCreateDdl(const QString& owner,
+                                     const QString& triggerName,
+                                     const QString& description,
+                                     const QString& whenClause,
+                                     const QString& triggerBody) {
+    QString desc = description.trimmed();
+    QString body = triggerBody.trimmed();
+    if (desc.isEmpty()) {
+        QString tName = triggerName.trimmed();
+        tName.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        desc = owner.trimmed().isEmpty()
+            ? QStringLiteral("\"%1\"").arg(tName)
+            : QStringLiteral("\"%1\".\"%2\"").arg(owner.trimmed().toUpper(), tName);
+    }
+    if (desc.isEmpty() && body.isEmpty())
+        return {};
+    QString ddl = QStringLiteral("CREATE OR REPLACE TRIGGER ") + desc + QLatin1Char('\n');
+    const QString wc = whenClause.trimmed();
+    if (!wc.isEmpty())
+        ddl += QStringLiteral("WHEN (%1)\n").arg(wc);
+    ddl += body;
+    return ddl;
+}
+
+QString buildOracleObjectTypeResolveSql(const QString& owner, const QString& objectName) {
+    QString own = owner.trimmed().toUpper();
+    QString obj = objectName.trimmed().toUpper();
+    if (obj.isEmpty() || own.contains(QChar::Null) || obj.contains(QChar::Null))
+        return {};
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    obj.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (own.isEmpty()) {
+        return QStringLiteral(
+            "SELECT OBJECT_TYPE FROM USER_OBJECTS WHERE UPPER(OBJECT_NAME) = '%1' "
+            "AND OBJECT_TYPE IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SYNONYM');")
+            .arg(obj);
+    }
+    return QStringLiteral(
+        "SELECT OBJECT_TYPE FROM ALL_OBJECTS WHERE UPPER(OWNER) = '%1' AND UPPER(OBJECT_NAME) = '%2' "
+        "AND OBJECT_TYPE IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SYNONYM');")
+        .arg(own, obj);
+}
+
+QString resolveOracleDdlObjectType(const QString& reportedObjectType) {
+    const QString u = reportedObjectType.trimmed().toUpper();
+    if (u == QLatin1String("VIEW"))
+        return QStringLiteral("VIEW");
+    if (u == QLatin1String("MATERIALIZED VIEW") || u == QLatin1String("MATERIALIZED_VIEW"))
+        return QStringLiteral("MATERIALIZED_VIEW");
+    if (u == QLatin1String("SYNONYM"))
+        return QStringLiteral("SYNONYM");
+    return QStringLiteral("TABLE");
+}
+
+QString formatOracleTemporalExportLiteral(const QString& typeName,
+                                          const QString& rawValue,
+                                          bool forSqlInsert) {
+    QString s = rawValue.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    if (s.size() >= 19 && s.at(10) == QLatin1Char('T'))
+        s[10] = QLatin1Char(' ');
+    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive) && s.size() > 11)
+        s.chop(1);
+    const QString upperType = typeName.trimmed().toUpper();
+    if (!forSqlInsert)
+        return s;
+    QString escaped = s;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (upperType.contains(QLatin1String("WITH TIME ZONE")) ||
+        upperType.contains(QLatin1String("WITH LOCAL TIME ZONE"))) {
+        if (s.contains(QLatin1Char('+')) || s.lastIndexOf(QLatin1Char('-')) > 10)
+            return QStringLiteral("TO_TIMESTAMP_TZ('%1', 'YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')").arg(escaped);
+        return QStringLiteral("TO_TIMESTAMP('%1', 'YYYY-MM-DD HH24:MI:SS.FF6')").arg(escaped);
+    }
+    if (upperType.contains(QLatin1String("TIMESTAMP")) || s.contains(QLatin1Char('.')))
+        return QStringLiteral("TO_TIMESTAMP('%1', 'YYYY-MM-DD HH24:MI:SS.FF6')").arg(escaped);
+    return QStringLiteral("TO_DATE('%1', 'YYYY-MM-DD HH24:MI:SS')").arg(escaped.left(19));
+}
+
+QString diagnoseOracleCharsetOrEmptyCatalog(const QString& errorOrCharset) {
+    const QString u = errorOrCharset.trimmed().toUpper();
+    if (u.contains(QLatin1String("ZHS16GBK")) ||
+        u.contains(QLatin1String("ZHT16")) ||
+        u.contains(QLatin1String("CHARSET")) ||
+        u.contains(QLatin1String("ORAI18N")) ||
+        u.contains(QLatin1String("CHARACTER SET"))) {
+        return QStringLiteral("检测到 Oracle 扩展字符集（如 ZHS16GBK）：请在驱动配置中添加 orai18n 字符集扩展包或设置匹配的服务端 NLS_LANG。");
+    }
+    return {};
+}
 }

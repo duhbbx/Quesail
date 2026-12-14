@@ -1625,4 +1625,274 @@ QString buildPostgresMetadataLockSafePrefix(int lockTimeoutMs, int statementTime
         .arg(boundedLock)
         .arg(boundedStmt);
 }
+
+TransactionCommitMode enforceProductionDefaultCommitMode(
+    ConnectionEnvironment environment,
+    std::optional<TransactionCommitMode> explicitOverride) {
+    if (explicitOverride.has_value())
+        return *explicitOverride;
+    if (environment == ConnectionEnvironment::Production)
+        return TransactionCommitMode::ManualCommit;
+    return TransactionCommitMode::AutoCommit;
+}
+
+QVector<ServerExecutionWarning> extractServerExecutionWarnings(
+    DatabaseKind kind,
+    const QStringList& rawServerMessages) {
+    Q_UNUSED(kind);
+    QVector<ServerExecutionWarning> out;
+    for (const QString& raw : rawServerMessages) {
+        const QString msg = raw.trimmed();
+        if (msg.isEmpty())
+            continue;
+
+        if (msg.startsWith(QLatin1String("WARNING:"), Qt::CaseInsensitive) ||
+            msg.startsWith(QLatin1String("NOTICE:"), Qt::CaseInsensitive)) {
+            const int colon = msg.indexOf(QLatin1Char(':'));
+            out.append({msg.left(colon).toUpper(), msg.mid(colon + 1).trimmed(), true});
+        } else if (msg.contains(QLatin1String("ORA-24344"), Qt::CaseInsensitive)) {
+            out.append({QStringLiteral("ORA-24344"), msg, true});
+        } else if (msg.startsWith(QLatin1String("Warning"), Qt::CaseInsensitive) ||
+                   msg.startsWith(QLatin1String("Note"), Qt::CaseInsensitive) ||
+                   msg.contains(QLatin1String("Level 10"), Qt::CaseInsensitive)) {
+            out.append({QStringLiteral("WARN"), msg, true});
+        }
+    }
+    return out;
+}
+
+QString buildRollbackToSavepointSql(DatabaseKind kind, const QString& savepointName) {
+    QString sp = savepointName.trimmed();
+    if (sp.isEmpty() || sp.contains(QChar::Null))
+        return {};
+    for (const QChar ch : sp) {
+        if (!ch.isLetterOrNumber() && ch != QLatin1Char('_'))
+            return {};
+    }
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("ROLLBACK TRANSACTION [%1];").arg(sp);
+    if (isMySqlFamily(kind))
+        return QStringLiteral("ROLLBACK TO SAVEPOINT `%1`;").arg(sp);
+    return QStringLiteral("ROLLBACK TO SAVEPOINT \"%1\";").arg(sp);
+}
+
+TransactionBoundaryAction classifyTransactionControlStatement(const QString& sql) {
+    QString s = sql.trimmed();
+    // Skip leading -- line comments and /* */ block comments
+    while (!s.isEmpty()) {
+        if (s.startsWith(QStringLiteral("--"))) {
+            const int nl = s.indexOf(QLatin1Char('\n'));
+            s = (nl < 0) ? QString() : s.mid(nl + 1).trimmed();
+        } else if (s.startsWith(QStringLiteral("/*"))) {
+            const int end = s.indexOf(QStringLiteral("*/"), 2);
+            s = (end < 0) ? QString() : s.mid(end + 2).trimmed();
+        } else {
+            break;
+        }
+    }
+    while (s.endsWith(QLatin1Char(';')))
+        s.chop(1);
+    const QString upper = s.simplified().toUpper();
+    if (upper.isEmpty())
+        return TransactionBoundaryAction::None;
+
+    if (upper.startsWith(QLatin1String("ROLLBACK TO ")) ||
+        upper.startsWith(QLatin1String("ROLLBACK WORK TO ")) ||
+        upper.startsWith(QLatin1String("ROLLBACK TRANSACTION "))) {
+        return TransactionBoundaryAction::RollbackToSavepoint;
+    }
+    if (upper == QLatin1String("ROLLBACK") ||
+        upper == QLatin1String("ROLLBACK WORK") ||
+        upper == QLatin1String("ROLLBACK TRANSACTION")) {
+        return TransactionBoundaryAction::Rollback;
+    }
+    if (upper == QLatin1String("COMMIT") ||
+        upper == QLatin1String("COMMIT WORK") ||
+        upper == QLatin1String("COMMIT TRANSACTION") ||
+        upper == QLatin1String("END") ||
+        upper == QLatin1String("END TRANSACTION")) {
+        return TransactionBoundaryAction::Commit;
+    }
+    if (upper == QLatin1String("BEGIN") ||
+        upper == QLatin1String("BEGIN WORK") ||
+        upper == QLatin1String("BEGIN TRANSACTION") ||
+        upper.startsWith(QLatin1String("START TRANSACTION"))) {
+        return TransactionBoundaryAction::Begin;
+    }
+    if (upper.startsWith(QLatin1String("SAVEPOINT ")) ||
+        upper.startsWith(QLatin1String("SAVE TRANSACTION "))) {
+        return TransactionBoundaryAction::Savepoint;
+    }
+    return TransactionBoundaryAction::None;
+}
+
+bool shouldUseAutoCommitForReadOnlyTableBrowse(bool userDisabledAutoCommit,
+                                              bool isPureReadBrowse) {
+    Q_UNUSED(userDisabledAutoCommit);
+    return isPureReadBrowse;
+}
+
+bool requiresSafeModeUnlockForStatement(const QString& sql) {
+    QString s = sql.trimmed();
+    while (!s.isEmpty()) {
+        if (s.startsWith(QStringLiteral("--")) || s.startsWith(QLatin1Char('#'))) {
+            const int nl = s.indexOf(QLatin1Char('\n'));
+            s = (nl < 0) ? QString() : s.mid(nl + 1).trimmed();
+        } else if (s.startsWith(QStringLiteral("/*"))) {
+            const int end = s.indexOf(QStringLiteral("*/"), 2);
+            s = (end < 0) ? QString() : s.mid(end + 2).trimmed();
+        } else {
+            break;
+        }
+    }
+    if (s.isEmpty())
+        return false;
+
+    int sp = 0;
+    while (sp < s.size() && (s.at(sp).isLetterOrNumber() || s.at(sp) == QLatin1Char('_')))
+        ++sp;
+    const QString firstKw = s.left(sp).toUpper();
+    if (firstKw == QLatin1String("SELECT") || firstKw == QLatin1String("EXPLAIN") ||
+        firstKw == QLatin1String("SHOW") || firstKw == QLatin1String("DESCRIBE") ||
+        firstKw == QLatin1String("DESC") || firstKw == QLatin1String("PRAGMA") ||
+        firstKw == QLatin1String("VALUES")) {
+        return false;
+    }
+    if (firstKw == QLatin1String("WITH")) {
+        const QString upper = s.toUpper();
+        if (!upper.contains(QLatin1String(" INSERT ")) &&
+            !upper.contains(QLatin1String(" UPDATE ")) &&
+            !upper.contains(QLatin1String(" DELETE ")) &&
+            !upper.contains(QLatin1String(" MERGE "))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isReadOnlyPostgresCteQuery(const QString& sql) {
+    const QString s = sql.trimmed();
+    if (s.isEmpty())
+        return false;
+    static const QRegularExpression startsWithWithRe(
+        QStringLiteral("^WITH\\b"), QRegularExpression::CaseInsensitiveOption);
+    if (!startsWithWithRe.match(s).hasMatch())
+        return false;
+    static const QRegularExpression dmlKeywordRe(
+        QStringLiteral("\\b(?:INSERT|UPDATE|DELETE|MERGE)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return !dmlKeywordRe.match(s).hasMatch();
+}
+
+QString formatStableRollbackTimerLabel(qint64 elapsedMs) {
+    const qint64 safeSec = qMax<qint64>(0, elapsedMs / 1000);
+    const qint64 hours = safeSec / 3600;
+    const qint64 mins = (safeSec % 3600) / 60;
+    const qint64 secs = safeSec % 60;
+    if (hours > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hours, 2, 10, QLatin1Char('0'))
+            .arg(mins, 2, 10, QLatin1Char('0'))
+            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(secs, 2, 10, QLatin1Char('0'));
+}
+
+bool isValidPostgresDefaultPrivilegesDdl(const QString& sql) {
+    static const QRegularExpression re(
+        QStringLiteral("^\\s*ALTER\\s+DEFAULT\\s+PRIVILEGES\\b"
+                       "(?:\\s+FOR\\s+(?:ROLE|USER)\\s+.+?)?"
+                       "(?:\\s+IN\\s+SCHEMA\\s+.+?)?"
+                       "\\s+(?:GRANT|REVOKE)\\s+.+"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    return re.match(sql.trimmed()).hasMatch();
+}
+
+bool shouldSkipImplicitTransactionOpen(DatabaseKind kind, const QString& sql) {
+    if (kind != DatabaseKind::Dameng && kind != DatabaseKind::OceanBaseOracle &&
+        kind != DatabaseKind::Oracle && kind != DatabaseKind::Kingbase &&
+        kind != DatabaseKind::GaussDb && kind != DatabaseKind::OpenGauss) {
+        return false;
+    }
+    QString trimmed = sql.trimmed();
+    while (trimmed.startsWith(QLatin1String("--")) || trimmed.startsWith(QLatin1String("/*"))) {
+        if (trimmed.startsWith(QLatin1String("--"))) {
+            const int nl = trimmed.indexOf(QLatin1Char('\n'));
+            if (nl < 0)
+                return true;
+            trimmed = trimmed.mid(nl + 1).trimmed();
+        } else {
+            const int end = trimmed.indexOf(QLatin1String("*/"));
+            if (end < 0)
+                return false;
+            trimmed = trimmed.mid(end + 2).trimmed();
+        }
+    }
+    const QString upper = trimmed.toUpper();
+    if (upper.startsWith(QLatin1String("SELECT")) || upper.startsWith(QLatin1String("SHOW")) ||
+        upper.startsWith(QLatin1String("EXPLAIN")) || upper.startsWith(QLatin1String("DESCRIBE")) ||
+        upper.startsWith(QLatin1String("DESC "))) {
+        static const QRegularExpression selectIntoRe(QStringLiteral("\\bSELECT\\b.+\\bINTO\\b"),
+                                                     QRegularExpression::CaseInsensitiveOption);
+        return !selectIntoRe.match(trimmed).hasMatch();
+    }
+    if (upper.startsWith(QLatin1String("WITH")))
+        return isReadOnlyPostgresCteQuery(trimmed);
+    return false;
+}
+
+QString rewriteSelectRowLimitForDialect(DatabaseKind kind, const QString& selectSql, int limit) {
+    const QString sql = selectSql.trimmed();
+    if (sql.isEmpty() || limit <= 0)
+        return sql;
+    if (kind == DatabaseKind::Teradata || kind == DatabaseKind::SQLServer) {
+        static const QRegularExpression trailingLimitRe(
+            QStringLiteral("\\s+LIMIT\\s+\\d+(?:\\s+OFFSET\\s+\\d+)?\\s*;?\\s*$"),
+            QRegularExpression::CaseInsensitiveOption);
+        QString cleaned = sql;
+        cleaned.remove(trailingLimitRe);
+        if (cleaned.endsWith(QLatin1Char(';')))
+            cleaned.chop(1);
+        cleaned = cleaned.trimmed();
+        static const QRegularExpression selectTopRe(
+            QStringLiteral("^SELECT\\s+(?:TOP\\s+\\d+|DISTINCT|ALL)"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (selectTopRe.match(cleaned).hasMatch()) {
+            if (cleaned.startsWith(QLatin1String("SELECT DISTINCT"), Qt::CaseInsensitive)) {
+                return QStringLiteral("SELECT DISTINCT TOP %1 %2;")
+                    .arg(limit)
+                    .arg(cleaned.mid(15).trimmed());
+            }
+            return cleaned + QLatin1Char(';');
+        }
+        if (cleaned.startsWith(QLatin1String("SELECT"), Qt::CaseInsensitive))
+            return QStringLiteral("SELECT TOP %1 %2;").arg(limit).arg(cleaned.mid(6).trimmed());
+    }
+    return sql;
+}
+
+bool isQueryInterruptedByUserError(DatabaseKind kind, const QString& errorText) {
+    Q_UNUSED(kind);
+    const QString u = errorText.trimmed().toUpper();
+    return u.contains(QLatin1String("1317")) ||
+           u.contains(QLatin1String("QUERY EXECUTION WAS INTERRUPTED")) ||
+           u.contains(QLatin1String("57014")) ||
+           u.contains(QLatin1String("ORA-01013")) ||
+           u.contains(QLatin1String("USER REQUESTED CANCEL"));
+}
+
+QString deriveResultTabTitleFromStatement(const QString& sql, int fallbackIndex) {
+    static const QRegularExpression fromRe(
+        QStringLiteral("\\bFROM\\s+(?:[`\"\\[]?([A-Za-z0-9_$#]+)[`\"\\]]?\\.)?[`\"\\[]?([A-Za-z0-9_$#]+)[`\"\\]]?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = fromRe.match(sql);
+    if (m.hasMatch()) {
+        const QString tbl = m.captured(2).trimmed();
+        if (!tbl.isEmpty())
+            return tbl;
+    }
+    return QStringLiteral("Result %1").arg(qMax(1, fallbackIndex));
+}
 } // namespace quesail

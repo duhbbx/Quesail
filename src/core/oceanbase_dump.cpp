@@ -293,4 +293,93 @@ std::optional<ConnectionProfile> parseObClientCommand(const QString& commandLine
         profile.driver = DatabaseKind::OceanBaseOracle;
     return profile;
 }
+
+QString buildOceanBaseOracleRoutineSearchSql(const QString& ownerSchema,
+                                             const QString& nameFilter) {
+    QString own = ownerSchema.trimmed().toUpper();
+    QString pat = nameFilter.trimmed().toUpper();
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    pat.replace(QLatin1Char('\''), QStringLiteral("''"));
+    pat.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+    pat.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+    QString sql = QStringLiteral(
+        "SELECT OWNER, OBJECT_NAME, OBJECT_TYPE, STATUS "
+        "FROM ALL_OBJECTS "
+        "WHERE OBJECT_TYPE IN ('PROCEDURE', 'FUNCTION', 'PACKAGE') ");
+    if (!own.isEmpty())
+        sql += QStringLiteral("AND OWNER = '%1' ").arg(own);
+    if (!pat.isEmpty())
+        sql += QStringLiteral("AND UPPER(OBJECT_NAME) LIKE '%%1%' ESCAPE '\\' ").arg(pat);
+    sql += QStringLiteral("ORDER BY OWNER, OBJECT_NAME");
+    return sql;
+}
+
+QString formatOceanBaseDiagnosticSummary(const OceanBaseQueryDiagnosticRecord& rec) {
+    const QString trace = rec.traceId.trimmed().isEmpty() ? QStringLiteral("-") : rec.traceId.trimmed();
+    const QString summary = rec.statusSummary.trimmed().isEmpty() ? QStringLiteral("OK") : rec.statusSummary.trimmed();
+    return QStringLiteral("[%1] trace=%2 | rows=%3 | time=%4 ms")
+        .arg(summary, trace)
+        .arg(qMax<qint64>(0, rec.rowCount))
+        .arg(qMax<qint64>(0, rec.elapsedMs));
+}
+
+bool oceanBaseSupportsDbmsOutput(const QString& serverErrorText) {
+    const QString lower = serverErrorText.trimmed().toLower();
+    if (lower.isEmpty())
+        return true;
+    if (lower.contains(QLatin1String("dbms_output")) &&
+        (lower.contains(QLatin1String("not supported")) ||
+         lower.contains(QLatin1String("does not exist")) ||
+         lower.contains(QLatin1String("ora-00904")) ||
+         lower.contains(QLatin1String("ora-06550"))))
+        return false;
+    return true;
+}
+
+QString buildOceanBaseDatabaseSizeFallbackSql(const QString& databaseName) {
+    QString db = databaseName.trimmed();
+    db.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (db.isEmpty()) {
+        return QStringLiteral(
+            "SELECT DATABASE_NAME, SUM(DATA_SIZE) AS TOTAL_BYTES "
+            "FROM oceanbase.CDB_OB_TABLET_REPLICAS GROUP BY DATABASE_NAME;");
+    }
+    return QStringLiteral(
+        "SELECT DATABASE_NAME, SUM(DATA_SIZE) AS TOTAL_BYTES "
+        "FROM oceanbase.CDB_OB_TABLET_REPLICAS "
+        "WHERE DATABASE_NAME = '%1' GROUP BY DATABASE_NAME;")
+        .arg(db);
+}
+
+QString formatOceanBaseDecimalPreservingScale(const QString& rawDecimalText) {
+    const QString s = rawDecimalText.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    return s;
+}
+
+QString buildOceanBaseOraclePartitionsSql(const QString& owner,
+                                          const QString& tableName,
+                                          bool fallbackToUserViews) {
+    QString tbl = tableName.trimmed().toUpper();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+    tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (fallbackToUserViews || owner.trimmed().isEmpty()) {
+        return QStringLiteral(
+            "SELECT PARTITION_NAME, PARTITION_POSITION, HIGH_VALUE, TABLESPACE_NAME "
+            "FROM USER_TAB_PARTITIONS "
+            "WHERE TABLE_NAME = '%1' "
+            "ORDER BY PARTITION_POSITION;")
+            .arg(tbl);
+    }
+    QString own = owner.trimmed().toUpper();
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT PARTITION_NAME, PARTITION_POSITION, HIGH_VALUE, TABLESPACE_NAME "
+        "FROM ALL_TAB_PARTITIONS "
+        "WHERE TABLE_OWNER = '%1' AND TABLE_NAME = '%2' "
+        "ORDER BY PARTITION_POSITION;")
+        .arg(own, tbl);
+}
 }

@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -1113,5 +1114,227 @@ JinjaSqlRenderResult renderJinjaSqlTemplate(const QString& templateSql,
     res.ok = true;
     res.renderedSql = work;
     return res;
+}
+
+QStringList extractNamedQueryParamsIgnoringPgCasts(const QString& sql) {
+    QStringList out;
+    const int n = sql.size();
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    QString dollarTag;
+
+    auto isIdentStart = [](QChar ch) {
+        return ch.isLetter() || ch == QLatin1Char('_');
+    };
+    auto isIdentPart = [](QChar ch) {
+        return ch.isLetterOrNumber() || ch == QLatin1Char('_');
+    };
+
+    for (int i = 0; i < n; ++i) {
+        const QChar c = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            if (c == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (c == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (!dollarTag.isEmpty()) {
+            if (sql.mid(i, dollarTag.size()) == dollarTag) {
+                i += dollarTag.size() - 1;
+                dollarTag.clear();
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (c == QLatin1Char('\'') && next == QLatin1Char('\''))
+                ++i;
+            else if (c == QLatin1Char('\''))
+                inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (c == QLatin1Char('"') && next == QLatin1Char('"'))
+                ++i;
+            else if (c == QLatin1Char('"'))
+                inDouble = false;
+            continue;
+        }
+
+        if (c == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('\'')) {
+            inSingle = true;
+            continue;
+        }
+        if (c == QLatin1Char('"')) {
+            inDouble = true;
+            continue;
+        }
+        if (c == QLatin1Char('$')) {
+            int j = i + 1;
+            while (j < n && (sql.at(j).isLetterOrNumber() || sql.at(j) == QLatin1Char('_')))
+                ++j;
+            if (j < n && sql.at(j) == QLatin1Char('$')) {
+                dollarTag = sql.mid(i, j - i + 1);
+                i = j;
+                continue;
+            }
+        }
+
+        if (c == QLatin1Char(':')) {
+            // Skip PostgreSQL '::type' casts cleanly
+            if (next == QLatin1Char(':')) {
+                ++i;
+                continue;
+            }
+            if (i > 0 && sql.at(i - 1) == QLatin1Char(':'))
+                continue;
+            if (i + 1 < n && isIdentStart(sql.at(i + 1))) {
+                int j = i + 2;
+                while (j < n && isIdentPart(sql.at(j)))
+                    ++j;
+                const QString param = sql.mid(i + 1, j - (i + 1));
+                if (!out.contains(param))
+                    out.append(param);
+                i = j - 1;
+            }
+        }
+    }
+    return out;
+}
+
+QVector<BindParameterSpec> extractAllBindParametersForDialog(const QString& sql) {
+    QVector<BindParameterSpec> specs;
+    QSet<QString> seenNamed;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    int positionalIndex = 0;
+    const int n = sql.size();
+
+    auto isIdentStart = [](QChar c) { return c.isLetter() || c == QLatin1Char('_'); };
+    auto isIdentPart = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_'); };
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\''))
+                    ++i;
+                else
+                    inSingle = false;
+            }
+            continue;
+        }
+        if (inDouble) {
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"'))
+                    ++i;
+                else
+                    inDouble = false;
+            }
+            continue;
+        }
+
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            continue;
+        }
+        if (ch == QLatin1Char('"')) {
+            inDouble = true;
+            continue;
+        }
+
+        if (ch == QLatin1Char(':')) {
+            const QChar prev = (i > 0) ? sql.at(i - 1) : QChar();
+            if (prev != QLatin1Char(':') && next != QLatin1Char(':') &&
+                next != QLatin1Char('=') && isIdentStart(next)) {
+                int j = i + 2;
+                while (j < n && isIdentPart(sql.at(j)))
+                    ++j;
+                const QString name = sql.mid(i + 1, j - (i + 1));
+                const QString key = QStringLiteral("colon:") + name;
+                if (!seenNamed.contains(key)) {
+                    seenNamed.insert(key);
+                    specs.append({name, QStringLiteral("colon")});
+                }
+                i = j - 1;
+            }
+        } else if (ch == QLatin1Char('$')) {
+            if (next.isDigit() || isIdentStart(next)) {
+                int j = i + 2;
+                while (j < n && isIdentPart(sql.at(j)))
+                    ++j;
+                const QString name = sql.mid(i, j - i);
+                const QString key = QStringLiteral("dollar:") + name;
+                if (!seenNamed.contains(key)) {
+                    seenNamed.insert(key);
+                    specs.append({name, QStringLiteral("dollar")});
+                }
+                i = j - 1;
+            }
+        } else if (ch == QLatin1Char('@')) {
+            const QChar prev = (i > 0) ? sql.at(i - 1) : QChar();
+            if (prev != QLatin1Char('@') && next != QLatin1Char('@') && isIdentStart(next)) {
+                int j = i + 2;
+                while (j < n && isIdentPart(sql.at(j)))
+                    ++j;
+                const QString name = sql.mid(i + 1, j - (i + 1));
+                const QString key = QStringLiteral("at:") + name;
+                if (!seenNamed.contains(key)) {
+                    seenNamed.insert(key);
+                    specs.append({name, QStringLiteral("at")});
+                }
+                i = j - 1;
+            }
+        } else if (ch == QLatin1Char('?')) {
+            ++positionalIndex;
+            specs.append({QStringLiteral("?%1").arg(positionalIndex), QStringLiteral("positional")});
+        }
+    }
+    return specs;
 }
 }

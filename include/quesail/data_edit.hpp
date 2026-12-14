@@ -1,6 +1,7 @@
 #pragma once
 #include "table_design.hpp"
 #include <QSet>
+#include <QVariantList>
 #include <optional>
 namespace quesail {
 enum class DataFilter { None, Equal, NotEqual, Contains, Less, Greater, IsNull, IsNotNull, AtMost, AtLeast, StartsWith };
@@ -304,6 +305,63 @@ QString buildPrimaryKeyChangeUpdateSql(DatabaseKind kind,
                                        const QString &pkColumnType = {});
 QString formatPostgresCompositeTypeLiteral(const QStringList &fieldValues,
                                            const QString &compositeTypeName = {});
+
+QString buildClickHouseAlterUpdateSql(const QString &database,
+                                      const QString &tableName,
+                                      const QVector<QPair<QString, QString>> &assignmentsSql,
+                                      const QString &wherePredicateSql);
+bool isGridCellValueModified(const QVariant &originalValue,
+                             const QVariant &editedValue,
+                             const QString &columnTypeName = {});
+QString normalizeClickHouseDateLiteral(const QString &rawDateOrTimestamp,
+                                      const QString &clickHouseTypeName);
+
+QString formatJsonCellForGridDisplay(const QVariant &value, bool isNull);
+QString formatSqliteJsonbSqlLiteral(const QString &jsonText);
+QString stripLeadingSqlCommentsForEditCheck(const QString &sql);
+QString buildSanitizedServerSideTableFilterWhere(const QString &rawFilterClause);
+
+QString buildCompositeFkLookupWhereSql(DatabaseKind kind,
+                                       const QStringList &refColumns,
+                                       const QStringList &literalValues);
+QString formatPostgresEnumArrayLiteral(const QStringList &enumValues,
+                                       const QString &enumTypeName);
+QString preserveSmallDecimalPrecisionText(const QString &rawNumericText, int maxScale = 18);
+QString formatUuidFilterLiteralForDialect(DatabaseKind kind, const QString &rawUuid);
+QStringList filterInsertableNonGeneratedColumns(const QVector<TableColumn> &columns);
+
+QString formatOracleTimestampWithTimeZoneLiteral(const QString &isoTimestampWithTz);
+QString buildSafeTotalRowCountSql(DatabaseKind kind, const QString &baseSelectSql);
+bool canEditNotNullColumnWithNonEmptyInput(bool columnNotNull, const QVariant &newValue);
+QString defaultInsertLiteralForColumnType(DatabaseKind kind, const QString &columnType, bool nullable);
+QString formatJsonbCellUpdateLiteral(DatabaseKind kind, const QString &jsonText);
+qint64 safeBlobByteLength(const QVariant &cellValue);
+QString normalizeClickHouseTimestampInputForWrite(const QString &rawOrFormattedValue);
+QString formatSqlServerBitLiteral(const QVariant &value);
+QString formatLocaleIndependentBinaryPkLiteral(DatabaseKind kind, const QByteArray &bytes);
+struct BulkCellUpdateEntry {
+    QString rowKeyPredicateSql;
+    QString columnName;
+    QString valueLiteralSql;
+};
+QStringList buildBulkCellUpdateStatements(DatabaseKind kind,
+                                          const QString &qualifiedTableSql,
+                                          const QVector<BulkCellUpdateEntry> &entries);
+QStringList resolveEditableRowKeyColumns(DatabaseKind kind,
+                                         const QStringList &primaryKeyCols,
+                                         const QStringList &uniqueKeyCols,
+                                         const QStringList &availableResultCols);
+QString buildSetNullColumnAssignmentSql(DatabaseKind kind,
+                                        const QString &columnName,
+                                        bool columnNullable);
+QStringList resolveUpdatableColumnsForQueryResult(const QStringList &resultColumns,
+                                                  const QStringList &tableBaseColumns,
+                                                  const QSet<QString> &computedExpressionColumns);
+QString formatSqlDurationValue(const QVariant &value, const QString &columnTypeName);
+bool validateSingleRowMutationSafety(const QStringList &primaryKeyColumns,
+                                     const QVariantList &keyValues,
+                                     int expectedAffectedRows = 1,
+                                     QString *errorOut = nullptr);
 }
 Q_DECLARE_METATYPE(quesail::DataPageResult)
 Q_DECLARE_METATYPE(quesail::DataCommitResult)

@@ -1126,4 +1126,200 @@ QString buildMysqlSetDefaultRoleSql(const QString &granteeLiteral,
         .arg(cleanRoles.join(QStringLiteral(", ")), grantee);
 }
 
+QString buildPgDefaultPrivilegesCatalogSql(const QString &schema) {
+    QString s = schema.trimmed();
+    QString whereClause;
+    if (!s.isEmpty() && !s.contains(QChar::Null)) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        whereClause = QStringLiteral("WHERE n.nspname = '%1' ").arg(s);
+    }
+    return QStringLiteral(
+               "SELECT r.rolname AS grantor_role, COALESCE(n.nspname, '<ALL>') AS schema_name, "
+               "d.defaclobjtype AS object_type, d.defaclacl::text AS acl_spec "
+               "FROM pg_default_acl d "
+               "JOIN pg_roles r ON r.oid = d.defaclrole "
+               "LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+               "%1"
+               "ORDER BY r.rolname, schema_name, d.defaclobjtype;")
+        .arg(whereClause);
+}
+
+QStringList includePostgresPublicMetaRole(const QStringList &roles) {
+    QStringList out;
+    out.reserve(roles.size() + 1);
+    bool hasPublic = false;
+    for (const QString &raw : roles) {
+        const QString r = raw.trimmed();
+        if (r.isEmpty())
+            continue;
+        if (r.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0) {
+            if (!hasPublic) {
+                hasPublic = true;
+                out.append(QStringLiteral("PUBLIC"));
+            }
+        } else if (!out.contains(r)) {
+            out.append(r);
+        }
+    }
+    if (!hasPublic)
+        out.append(QStringLiteral("PUBLIC"));
+    return out;
+}
+
+QString formatPostgresPolicyRolesDisplay(const QStringList &policyRoles) {
+    QStringList cleaned;
+    for (const QString &raw : policyRoles) {
+        const QString r = raw.trimmed();
+        if (!r.isEmpty() && !cleaned.contains(r))
+            cleaned.append(r);
+    }
+    if (cleaned.isEmpty())
+        return QStringLiteral("PUBLIC");
+    return cleaned.join(QStringLiteral(", "));
+}
+
+bool shouldShowPostgresRoleMembersTab(bool isGroupOrLoginRole) {
+    Q_UNUSED(isGroupOrLoginRole);
+    return true;
+}
+
+QString buildOracleTablePrivilegesCatalogSql(const QString &owner,
+                                             const QString &tableName,
+                                             bool fallbackToUserTabPrivs) {
+    QString o = owner.trimmed();
+    QString t = tableName.trimmed();
+    if (t.isEmpty() || t.contains(QChar::Null) || o.contains(QChar::Null))
+        return {};
+    t.replace(QLatin1Char('\''), QStringLiteral("''"));
+    o.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    if (o.isEmpty() || fallbackToUserTabPrivs) {
+        return QStringLiteral(
+                   "SELECT GRANTEE, PRIVILEGE, GRANTABLE, GRANTOR "
+                   "FROM ALL_TAB_PRIVS "
+                   "WHERE TABLE_NAME = '%1'%2 "
+                   "ORDER BY GRANTEE, PRIVILEGE")
+            .arg(t, o.isEmpty() ? QString() : QStringLiteral(" AND TABLE_SCHEMA = '%1'").arg(o));
+    }
+    return QStringLiteral(
+               "SELECT GRANTEE, PRIVILEGE, GRANTABLE, GRANTOR "
+               "FROM DBA_TAB_PRIVS "
+               "WHERE OWNER = '%1' AND TABLE_NAME = '%2' "
+               "ORDER BY GRANTEE, PRIVILEGE")
+        .arg(o, t);
+}
+
+QString buildMariaDbCreateRoleSql(const QString &roleName, const QString &adminRole) {
+    QString r = roleName.trimmed();
+    if (r.isEmpty() || r.contains(QChar::Null) || r.contains(QLatin1Char(';')))
+        return {};
+    r.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString sql = QStringLiteral("CREATE ROLE IF NOT EXISTS '%1'").arg(r);
+    QString adm = adminRole.trimmed();
+    if (!adm.isEmpty() && !adm.contains(QChar::Null) && !adm.contains(QLatin1Char(';'))) {
+        adm.replace(QLatin1Char('\''), QStringLiteral("''"));
+        sql += QStringLiteral(" WITH ADMIN '%1'").arg(adm);
+    }
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+bool isForcedPasswordChangeLoginError(DatabaseKind kind, const QString &serverError) {
+    const QString err = serverError.trimmed().toLower();
+    if (err.isEmpty())
+        return false;
+    if (kind == DatabaseKind::SapHana && err.contains(QLatin1String("password must be changed")))
+        return true;
+    return err.contains(QLatin1String("1820")) ||
+           err.contains(QLatin1String("must reset your password")) ||
+           err.contains(QLatin1String("ora-28001")) ||
+           err.contains(QLatin1String("password has expired")) ||
+           err.contains(QLatin1String("password must be changed"));
+}
+
+QStringList buildOracleRolePrivilegeDiffSql(const QString &grantee,
+                                            const QStringList &beforeGrants,
+                                            const QStringList &afterGrants) {
+    QString g = grantee.trimmed();
+    if (g.isEmpty() || g.contains(QChar::Null))
+        return {};
+    g.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString quotedGrantee = QLatin1Char('"') + g + QLatin1Char('"');
+
+    QSet<QString> beforeSet;
+    for (const QString &b : beforeGrants) {
+        if (!b.trimmed().isEmpty())
+            beforeSet.insert(b.trimmed().toUpper());
+    }
+    QSet<QString> afterSet;
+    for (const QString &a : afterGrants) {
+        if (!a.trimmed().isEmpty())
+            afterSet.insert(a.trimmed().toUpper());
+    }
+
+    QStringList stmts;
+    QStringList toRevoke = beforeSet.values();
+    std::sort(toRevoke.begin(), toRevoke.end());
+    for (const QString &priv : toRevoke) {
+        if (!afterSet.contains(priv))
+            stmts << QStringLiteral("REVOKE %1 FROM %2;").arg(priv, quotedGrantee);
+    }
+    QStringList toGrant = afterSet.values();
+    std::sort(toGrant.begin(), toGrant.end());
+    for (const QString &priv : toGrant) {
+        if (!beforeSet.contains(priv))
+            stmts << QStringLiteral("GRANT %1 TO %2;").arg(priv, quotedGrantee);
+    }
+    return stmts;
+}
+
+QString buildOracleAlterUserPreviewSql(const OracleUserAlterSpec &spec) {
+    QString user = spec.username.trimmed();
+    if (user.isEmpty() || user.contains(QChar::Null))
+        return {};
+    auto qDouble = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    QStringList clauses;
+    if (!spec.defaultTablespace.trimmed().isEmpty())
+        clauses << QStringLiteral("DEFAULT TABLESPACE %1").arg(qDouble(spec.defaultTablespace));
+    if (!spec.temporaryTablespace.trimmed().isEmpty())
+        clauses << QStringLiteral("TEMPORARY TABLESPACE %1").arg(qDouble(spec.temporaryTablespace));
+    if (!spec.quotaTablespace.trimmed().isEmpty() && !spec.quotaSpec.trimmed().isEmpty()) {
+        const QString qSpec = spec.quotaSpec.trimmed().toUpper();
+        clauses << QStringLiteral("QUOTA %1 ON %2").arg(qSpec, qDouble(spec.quotaTablespace));
+    }
+    if (!spec.profile.trimmed().isEmpty())
+        clauses << QStringLiteral("PROFILE %1").arg(qDouble(spec.profile));
+    if (spec.changeAccountLock)
+        clauses << QStringLiteral("ACCOUNT %1").arg(spec.lockAccount ? QStringLiteral("LOCK") : QStringLiteral("UNLOCK"));
+    if (spec.expirePassword)
+        clauses << QStringLiteral("PASSWORD EXPIRE");
+    if (clauses.isEmpty())
+        return {};
+    return QStringLiteral("ALTER USER %1 %2;").arg(qDouble(user), clauses.join(QLatin1Char(' ')));
+}
+
+bool canManageServerConnections(const QString &userRole, bool explicitManageServersPrivilege) {
+    if (explicitManageServersPrivilege)
+        return true;
+    const QString role = userRole.trimmed().toLower();
+    return role == QLatin1String("admin") || role == QLatin1String("administrator") ||
+           role == QLatin1String("owner");
+}
+
+bool canAccessSharedServerSavedCredentials(const QString &ownerUserId,
+                                           const QString &currentUserId,
+                                           bool isSharedServer) {
+    const QString cur = currentUserId.trimmed();
+    const QString own = ownerUserId.trimmed();
+    if (cur.isEmpty())
+        return false;
+    if (!isSharedServer)
+        return own.isEmpty() || own == cur;
+    return !own.isEmpty() && own == cur;
+}
+
 } // namespace quesail

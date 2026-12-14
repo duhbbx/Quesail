@@ -955,4 +955,71 @@ bool dataCompareValuesEqual(const QVariant &left,
     return QString::compare(ls, rs, options.caseInsensitiveStrings ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
 }
 
+QVector<QPair<int, int>> mapColumnsByNameForTableCopy(const QStringList &sourceColumns,
+                                                      const QStringList &targetColumns) {
+    QHash<QString, int> targetIndex;
+    targetIndex.reserve(targetColumns.size());
+    for (int j = 0; j < targetColumns.size(); ++j) {
+        const QString key = targetColumns.at(j).trimmed().toLower();
+        if (!key.isEmpty() && !targetIndex.contains(key))
+            targetIndex.insert(key, j);
+    }
+    QVector<QPair<int, int>> mapping;
+    for (int i = 0; i < sourceColumns.size(); ++i) {
+        const QString key = sourceColumns.at(i).trimmed().toLower();
+        const auto it = targetIndex.constFind(key);
+        if (it != targetIndex.constEnd())
+            mapping.append(qMakePair(i, it.value()));
+    }
+    return mapping;
+}
+
+QString buildCrossDialectDataCompareSelectSql(DatabaseKind kind,
+                                              const QString &schema,
+                                              const QString &tableName,
+                                              const QStringList &keyColumns,
+                                              const QStringList &compareColumns) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+    auto qId = [kind](QString id) {
+        id = id.trimmed();
+        if (kind == DatabaseKind::SQLServer) {
+            id.replace(QLatin1Char(']'), QStringLiteral("]]"));
+            return QStringLiteral("[%1]").arg(id);
+        }
+        if (quesail::isMySqlFamily(kind)) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QStringLiteral("`%1`").arg(id);
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    QStringList cols;
+    QSet<QString> seen;
+    for (const QString &raw : keyColumns + compareColumns) {
+        const QString c = raw.trimmed();
+        const QString lower = c.toLower();
+        if (!c.isEmpty() && !c.contains(QChar::Null) && !seen.contains(lower)) {
+            seen.insert(lower);
+            cols << qId(c);
+        }
+    }
+    if (cols.isEmpty())
+        cols << QStringLiteral("*");
+    const QString sc = schema.trimmed();
+    const QString fromTarget = sc.isEmpty()
+        ? qId(tbl)
+        : QStringLiteral("%1.%2").arg(qId(sc), qId(tbl));
+    QStringList orderCols;
+    for (const QString &k : keyColumns) {
+        if (!k.trimmed().isEmpty())
+            orderCols << qId(k);
+    }
+    const QString orderClause = orderCols.isEmpty()
+        ? QString()
+        : QStringLiteral(" ORDER BY %1").arg(orderCols.join(QStringLiteral(", ")));
+    return QStringLiteral("SELECT %1 FROM %2%3;").arg(cols.join(QStringLiteral(", ")), fromTarget, orderClause);
+}
+
 } // namespace quesail

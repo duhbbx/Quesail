@@ -25,4 +25,11 @@ QString interSystemsCatalogDdl(Database&, const ConnectionProfile&, const Catalo
 QString exportInterSystemsStructure(const ConnectionProfile&, const CatalogNode&, const QString& path, const TaskContext&);
 QString interSystemsTableDdl(const ConnectionProfile&, const TableDefinition&, const CatalogNode& destination);
 SourceDefinition readInterSystemsView(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+struct InterSystemsServerCompat {
+    bool isCacheLegacy = false;
+    int majorVersion = 0;
+    QString versionProbeSql;
+    bool supportsOffsetFetch = true;
+};
+InterSystemsServerCompat detectInterSystemsCompatibility(const QString& bannerOrVersion);
 }

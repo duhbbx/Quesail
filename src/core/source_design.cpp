@@ -2722,4 +2722,250 @@ QString wrapMysqlRoutineWithDelimiter(const QString &ddl,
 
     return QStringLiteral("DELIMITER %1\n%2%1\nDELIMITER ;").arg(chosen, body);
 }
+
+bool hasBalancedSqlServerCaseBlocks(const QString &procSql) {
+    int depth = 0;
+    bool inSingle = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    const int n = procSql.size();
+
+    auto isWordChar = [](QChar ch) { return ch.isLetterOrNumber() || ch == QLatin1Char('_'); };
+
+    for (int i = 0; i < n;) {
+        const QChar ch = procSql.at(i);
+        if (inLineComment) {
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            ++i;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch == QLatin1Char('*') && i + 1 < n && procSql.at(i + 1) == QLatin1Char('/')) {
+                inBlockComment = false;
+                i += 2;
+                continue;
+            }
+            ++i;
+            continue;
+        }
+        if (inSingle) {
+            if (ch == QLatin1Char('\'')) {
+                if (i + 1 < n && procSql.at(i + 1) == QLatin1Char('\'')) {
+                    i += 2;
+                    continue;
+                }
+                inSingle = false;
+            }
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('-') && i + 1 < n && procSql.at(i + 1) == QLatin1Char('-')) {
+            inLineComment = true;
+            i += 2;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < n && procSql.at(i + 1) == QLatin1Char('*')) {
+            inBlockComment = true;
+            i += 2;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            ++i;
+            continue;
+        }
+        if (isWordChar(ch)) {
+            const int start = i;
+            while (i < n && isWordChar(procSql.at(i)))
+                ++i;
+            const QString word = procSql.mid(start, i - start).toUpper();
+            if (word == QLatin1String("CASE"))
+                ++depth;
+            else if (word == QLatin1String("END") && depth > 0)
+                --depth;
+            continue;
+        }
+        ++i;
+    }
+    return depth == 0 && !inSingle && !inBlockComment;
+}
+
+QString normalizeSqlServerCreateOrAlterProcDdl(const QString &procSql) {
+    QString out = procSql;
+    static const QRegularExpression createProcRe(
+        QStringLiteral("^(\\s*)CREATE\\s+(?:PROC|PROCEDURE)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (createProcRe.match(out).hasMatch()) {
+        out.replace(createProcRe, QStringLiteral("\\1CREATE OR ALTER PROCEDURE"));
+    }
+    return out;
+}
+
+QString buildSqlServerSpatialWktSelectExpr(const QString &columnName, const QString &columnType) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+    const QString quoted = QLatin1Char('[') + col + QLatin1Char(']');
+    const QString t = columnType.trimmed().toUpper();
+    if (t == QLatin1String("GEOGRAPHY") || t == QLatin1String("GEOMETRY"))
+        return QStringLiteral("%1.STAsText() AS %1").arg(quoted);
+    return quoted;
+}
+
+QString formatSqlServerGeographyWktLiteral(const QString &wkt, int srid) {
+    QString clean = wkt.trimmed();
+    if (clean.isEmpty() || clean.contains(QChar::Null))
+        return QStringLiteral("NULL");
+    clean.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const int validSrid = (srid > 0) ? srid : 4326;
+    return QStringLiteral("geography::STGeomFromText('%1', %2)").arg(clean).arg(validSrid);
+}
+
+int findSqlServerBeginEndBlockEndOffset(const QString &sql, int beginOffset) {
+    const int n = sql.size();
+    if (beginOffset < 0 || beginOffset >= n)
+        return -1;
+    int blockDepth = 0;
+    bool inSingle = false;
+    bool inLine = false;
+    bool inBlock = false;
+    auto isWordChar = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_'); };
+
+    for (int i = beginOffset; i < n;) {
+        const QChar ch = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+        if (inLine) { if (ch == QLatin1Char('\n')) inLine = false; ++i; continue; }
+        if (inBlock) {
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) { inBlock = false; i += 2; continue; }
+            ++i; continue;
+        }
+        if (inSingle) {
+            if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\'')) { i += 2; continue; }
+                inSingle = false;
+            }
+            ++i; continue;
+        }
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) { inLine = true; i += 2; continue; }
+        if (ch == QLatin1Char('/') && next == QLatin1Char('*')) { inBlock = true; i += 2; continue; }
+        if (ch == QLatin1Char('\'')) { inSingle = true; ++i; continue; }
+        if (isWordChar(ch)) {
+            const int start = i;
+            while (i < n && isWordChar(sql.at(i)))
+                ++i;
+            const QString word = sql.mid(start, i - start).toUpper();
+            if (word == QLatin1String("BEGIN") || word == QLatin1String("CASE")) {
+                ++blockDepth;
+            } else if (word == QLatin1String("END") && blockDepth > 0) {
+                --blockDepth;
+                if (blockDepth == 0)
+                    return i;
+            }
+            continue;
+        }
+        ++i;
+    }
+    return -1;
+}
+
+bool hasCompletePostgresDollarQuotedBlock(const QString &sql) {
+    static const QRegularExpression tagRe(QStringLiteral("\\$(?:[A-Za-z_][A-Za-z0-9_]*)?\\$"));
+    QString openTag;
+    bool inSingle = false;
+    bool inLine = false;
+    bool inBlock = false;
+    const int n = sql.size();
+
+    for (int i = 0; i < n;) {
+        const QChar c = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+        if (openTag.isEmpty()) {
+            if (inLine) { if (c == QLatin1Char('\n')) inLine = false; ++i; continue; }
+            if (inBlock) {
+                if (c == QLatin1Char('*') && next == QLatin1Char('/')) { inBlock = false; i += 2; continue; }
+                ++i; continue;
+            }
+            if (inSingle) {
+                if (c == QLatin1Char('\'')) {
+                    if (next == QLatin1Char('\'')) { i += 2; continue; }
+                    inSingle = false;
+                }
+                ++i; continue;
+            }
+            if (c == QLatin1Char('-') && next == QLatin1Char('-')) { inLine = true; i += 2; continue; }
+            if (c == QLatin1Char('/') && next == QLatin1Char('*')) { inBlock = true; i += 2; continue; }
+            if (c == QLatin1Char('\'')) { inSingle = true; ++i; continue; }
+            if (c == QLatin1Char('$')) {
+                const auto m = tagRe.match(sql, i, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+                if (m.hasMatch()) {
+                    openTag = m.captured(0);
+                    i += openTag.size();
+                    continue;
+                }
+            }
+        } else {
+            if (c == QLatin1Char('$') && QStringView(sql).mid(i, openTag.size()) == openTag) {
+                i += openTag.size();
+                openTag.clear();
+                continue;
+            }
+        }
+        ++i;
+    }
+    return openTag.isEmpty();
+}
+
+QString formatStoredProcedureCallSql(DatabaseKind kind,
+                                     const QString &schema,
+                                     const QString &procName,
+                                     const QStringList &argExpressions) {
+    QString proc = procName.trimmed();
+    if (proc.isEmpty() || proc.contains(QChar::Null))
+        return {};
+    const bool useBacktick = (isMySqlFamily(kind) || kind == DatabaseKind::GBase8a);
+    auto qIdent = [useBacktick](QString id) {
+        id = id.trimmed();
+        if (useBacktick) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QStringLiteral("`%1`").arg(id);
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    const QString sc = schema.trimmed();
+    const QString qualified = sc.isEmpty()
+        ? qIdent(proc)
+        : QStringLiteral("%1.%2").arg(qIdent(sc), qIdent(proc));
+    QStringList args;
+    for (const QString &a : argExpressions) {
+        if (!a.trimmed().isEmpty())
+            args << a.trimmed();
+    }
+    const QString argList = args.join(QStringLiteral(", "));
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle)
+        return QStringLiteral("BEGIN\n    %1(%2);\nEND;").arg(qualified, argList);
+    if (kind == DatabaseKind::Dameng)
+        return QStringLiteral("CALL %1(%2);").arg(qualified, argList);
+    return QStringLiteral("CALL %1(%2);").arg(qualified, argList);
+}
+
+QString buildGBase8aProceduresCatalogSql(const QString &schema) {
+    QString sc = schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (sc.isEmpty()) {
+        return QStringLiteral(
+            "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER "
+            "FROM information_schema.ROUTINES "
+            "WHERE ROUTINE_TYPE = 'PROCEDURE' "
+            "ORDER BY ROUTINE_SCHEMA, ROUTINE_NAME;");
+    }
+    return QStringLiteral(
+        "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER "
+        "FROM information_schema.ROUTINES "
+        "WHERE ROUTINE_SCHEMA = '%1' AND ROUTINE_TYPE = 'PROCEDURE' "
+        "ORDER BY ROUTINE_NAME;")
+        .arg(sc);
+}
 }

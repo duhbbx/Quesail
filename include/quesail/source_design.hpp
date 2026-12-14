@@ -98,6 +98,17 @@ PgRoutineCategory classifyPostgresRoutine(const QString &prokind, const QString 
 QString postgresRoutinesByCategorySql(const QString &schema, PgRoutineCategory category);
 QString wrapMysqlRoutineWithDelimiter(const QString &ddl,
                                       const QString &preferredDelimiter = QStringLiteral("$$"));
+bool hasBalancedSqlServerCaseBlocks(const QString &procSql);
+QString normalizeSqlServerCreateOrAlterProcDdl(const QString &procSql);
+QString buildSqlServerSpatialWktSelectExpr(const QString &columnName, const QString &columnType);
+QString formatSqlServerGeographyWktLiteral(const QString &wkt, int srid = 4326);
+int findSqlServerBeginEndBlockEndOffset(const QString &sql, int beginOffset);
+bool hasCompletePostgresDollarQuotedBlock(const QString &sql);
+QString formatStoredProcedureCallSql(DatabaseKind kind,
+                                     const QString &schema,
+                                     const QString &procName,
+                                     const QStringList &argExpressions);
+QString buildGBase8aProceduresCatalogSql(const QString &schema);
 }
 Q_DECLARE_METATYPE(quesail::SourceCompileError)
 Q_DECLARE_METATYPE(quesail::SourceDesignResult)

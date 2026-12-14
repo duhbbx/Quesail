@@ -635,4 +635,86 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
     }
 }
 
+QString formatHiveBinaryEditLiteral(const QByteArray& bytes, bool hive4UnhexStyle) {
+    const QString hex = QString::fromLatin1(bytes.toHex().toUpper());
+    if (hive4UnhexStyle)
+        return QStringLiteral("unhex('%1')").arg(hex);
+    return QStringLiteral("X'%1'").arg(hex);
+}
+
+QStringList buildHiveAndInceptorRoutineCatalogSqls(const QString& databaseName, bool isInceptor) {
+    QString db = databaseName.trimmed();
+    if (db.contains(QChar::Null))
+        return {};
+    db.replace(QLatin1Char('`'), QStringLiteral("``"));
+    QStringList sqls;
+    if (db.isEmpty()) {
+        sqls << QStringLiteral("SHOW FUNCTIONS;");
+        if (isInceptor)
+            sqls << QStringLiteral("SHOW PROCEDURES;");
+    } else {
+        sqls << QStringLiteral("SHOW FUNCTIONS IN `%1`;").arg(db);
+        if (isInceptor)
+            sqls << QStringLiteral("SHOW PROCEDURES IN `%1`;").arg(db);
+    }
+    return sqls;
+}
+
+bool isHiveJdbcUnsupportedOperationError(const QString& errorMessage) {
+    const QString lower = errorMessage.toLower();
+    return lower.contains(QLatin1String("unsupportedoperationexception")) ||
+           lower.contains(QLatin1String("method not supported")) ||
+           lower.contains(QLatin1String("uoe"));
+}
+
+QString buildSparkSql3CatalogTablesSql(const QString& catalogName, const QString& namespaceName) {
+    QString cat = catalogName.trimmed();
+    QString ns = namespaceName.trimmed();
+    if (ns.isEmpty() || cat.contains(QChar::Null) || ns.contains(QChar::Null))
+        return {};
+    ns.replace(QLatin1Char('`'), QStringLiteral("``"));
+    if (cat.isEmpty())
+        return QStringLiteral("SHOW TABLES IN `%1`;").arg(ns);
+    cat.replace(QLatin1Char('`'), QStringLiteral("``"));
+    return QStringLiteral("SHOW TABLES IN `%1`.`%2`;").arg(cat, ns);
+}
+
+QVector<QPair<QString, QString>> buildHiveKerberosJdbcOptions(
+    const QString& servicePrincipal,
+    const QString& krbRealm,
+    const QString& qop) {
+    const QString sp = servicePrincipal.trimmed();
+    if (sp.isEmpty() || sp.contains(QChar::Null))
+        return {};
+    QVector<QPair<QString, QString>> opts;
+    opts.append({QStringLiteral("principal"), sp});
+    opts.append({QStringLiteral("auth"), QStringLiteral("KERBEROS")});
+    if (!krbRealm.trimmed().isEmpty())
+        opts.append({QStringLiteral("krbRealm"), krbRealm.trimmed()});
+    const QString effQop = qop.trimmed().isEmpty() ? QStringLiteral("auth") : qop.trimmed().toLower();
+    opts.append({QStringLiteral("saslQop"), effQop});
+    return opts;
+}
+
+QString applyHiveSparkFetchLimitSql(const QString& selectSql, int fetchLimit) {
+    QString trimmed = selectSql.trimmed();
+    if (trimmed.isEmpty() || fetchLimit <= 0)
+        return selectSql;
+    const bool hasSemi = trimmed.endsWith(QLatin1Char(';'));
+    if (hasSemi)
+        trimmed.chop(1);
+    trimmed = trimmed.trimmed();
+    if (!trimmed.startsWith(QLatin1String("SELECT"), Qt::CaseInsensitive) &&
+        !trimmed.startsWith(QLatin1String("WITH"), Qt::CaseInsensitive)) {
+        return selectSql;
+    }
+    static const QRegularExpression hasLimitRe(
+        QStringLiteral("\\bLIMIT\\s+\\d+\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (hasLimitRe.match(trimmed).hasMatch())
+        return selectSql;
+    const int bounded = qBound(1, fetchLimit, 100000);
+    return QStringLiteral("%1 LIMIT %2%3").arg(trimmed).arg(bounded).arg(hasSemi ? QStringLiteral(";") : QString());
+}
+
 }

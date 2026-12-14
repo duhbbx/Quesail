@@ -1,7 +1,11 @@
 #pragma once
 #include "background_tasks.hpp"
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QJsonValue>
 #include <QSet>
+#include <QVariantList>
+#include <QVector>
 namespace quesail {
 struct TableDefinition;
 struct TableInsertProjection {
@@ -126,4 +130,154 @@ QString formatLocalizedCsvDecimal(const QString& rawDecimal,
 QString stripMysqlDefinerClauses(const QString& sqlDump);
 QStringList filterSafeMysqlDumpExtraFlags(const QStringList& rawFlags,
                                           QStringList* rejectedFlags = nullptr);
+
+QStringList appendMysqlDumpCompressionFlag(const QStringList& baseArgs,
+                                           bool enableCompression);
+enum class ExportHeaderFormat { NameOnly = 0, DescriptionOnly, NameAndDescription };
+QStringList formatExportColumnHeadersWithDescriptions(const QStringList& columnNames,
+                                                      const QStringList& columnDescriptions,
+                                                      ExportHeaderFormat format = ExportHeaderFormat::NameOnly);
+QString formatGridSelectionAsCsvSafely(const QStringList& headers,
+                                        const QVector<QStringList>& rows,
+                                        const QVector<int>& selectedRows,
+                                        const QVector<int>& selectedCols,
+                                        bool includeHeaders = false,
+                                        QChar delimiter = QLatin1Char(','));
+QString formatExportTemporalCellThreadSafe(int year,
+                                           int month,
+                                           int day,
+                                           int hour = -1,
+                                           int minute = -1,
+                                           int second = -1,
+                                           bool* valid = nullptr);
+
+QString buildExportRowLimitClause(DatabaseKind kind, qint64 maxRows);
+QString formatPostgresJsonbSqlLiteral(const QVariant& value);
+enum class CsvArrayExportStyle { CurlyBraces = 0, SquareBrackets, BareCsv };
+QString formatArrayValueForCsvExport(const QString& rawArrayLiteral,
+                                     CsvArrayExportStyle style = CsvArrayExportStyle::CurlyBraces);
+bool shouldCommitExportStagingFile(bool exportSucceeded,
+                                   qint64 bytesWritten,
+                                   bool allowEmptyResult = true);
+
+QStringList preferredMysqlFamilyDumpBinaries(DatabaseKind kind);
+QString formatBinaryCellForJsonExport(const QByteArray& bytes, bool base64Encoding = true);
+QString formatTimestampPreservingFractionalSeconds(const QString& rawTimestamp,
+                                                   int maxFractionDigits = 6);
+QString expandExportFilenameTemplate(const QString& templateStr,
+                                     const QString& table,
+                                     const QString& schema = {},
+                                     const QString& database = {},
+                                     const QString& dateStamp = {});
+int recommendedMultiRowInsertBatchSize(DatabaseKind kind, int columnCount);
+
+QString escapeSqlStringLiteralForDialect(DatabaseKind kind, const QString& rawText);
+QStringList buildMysqlDumpOptionalFlags(bool includeRoutines,
+                                        bool includeTriggers,
+                                        bool includeEvents,
+                                        bool quietProgress);
+QString preserveExportPatternExtension(const QString& previousPattern,
+                                       const QString& newBasePattern);
+QString formatCsvCellPreservingXmlAndCommas(const QString& cellText,
+                                            QChar delimiter = QLatin1Char(','));
+struct XlsxDecimalCellValue {
+    QString text;
+    bool storeAsTextToPreservePrecision = false;
+};
+XlsxDecimalCellValue formatExactDecimalCellForXlsx(const QString& rawDecimalText);
+
+QString quotePostgresColumnWithEmbeddedDoubleQuotes(const QString& columnName);
+QString escapeSnowflakeSqlStringLiteral(const QString& rawText);
+QString formatSqlInsertValueOrNull(DatabaseKind kind, const QVariant& value);
+QStringList orderPostgresSchemaDdlObjects(const QStringList& schemas,
+                                          const QStringList& typesAndEnums,
+                                          const QStringList& sequences,
+                                          const QStringList& tables,
+                                          const QStringList& constraintsAndIndexes,
+                                          const QStringList& views,
+                                          const QStringList& routinesAndTriggers);
+QString sanitizeCsvOutputLineEndings(const QString& csvText, bool useCrlf = true);
+QString resolveSqlInsertExportTableName(const QString& explicitTableName,
+                                        const QString& sourceQuerySql,
+                                        const QString& fallbackName = QStringLiteral("exported_rows"));
+QString buildPostgresDatabaseExportHeaderSql(const QString& databaseName,
+                                             bool includeCreateDatabase,
+                                             const QString& encoding = QStringLiteral("UTF8"));
+QString wrapExportDefaultFunctionExpression(DatabaseKind kind, const QString& defaultExpr);
+QStringList supportedExportCodePages();
+QString normalizeExportCodePageName(const QString& rawName);
+struct DatabaseOverviewRow {
+    QString name;
+    qint64 tableCount = 0;
+    qint64 estimatedBytes = 0;
+    QString defaultCharset;
+};
+QString exportDatabaseOverviewReport(const QString& serverLabel,
+                                     const QVector<DatabaseOverviewRow>& rows,
+                                     const QString& format = QStringLiteral("markdown"));
+struct SavedExportPreset {
+    QString name;
+    QString format;
+    QString outputDirectory;
+    QString encoding = QStringLiteral("UTF-8");
+    bool includeHeaders = true;
+    bool includeCreateDatabase = false;
+    bool singleFilePerDatabase = false;
+};
+QJsonObject serializeSavedExportPreset(const SavedExportPreset& preset);
+SavedExportPreset parseSavedExportPreset(const QJsonObject& obj);
+QString buildConsolidatedDatabaseSqlExport(const QString& databaseName,
+                                           const QStringList& ddlStatements,
+                                           const QStringList& insertStatements,
+                                           bool wrapInTransaction = true);
+QString formatHtmlExportCellText(const QString& rawText, bool useNbspForBlank = false);
+enum class CsvLineBreakPolicy { Preserve = 0, ReplaceWithSpace, EscapeBackslash };
+QString formatCsvCellWithLineBreakPolicy(const QString& rawCell,
+                                         CsvLineBreakPolicy policy,
+                                         const QString& delimiter = QStringLiteral(","));
+QString formatQueryResultForClipboard(const QStringList& columns,
+                                      const QVector<QStringList>& rows,
+                                      const QString& format = QStringLiteral("tsv"));
+QString buildPrintableDataDictionaryHtml(const QString& databaseName,
+                                         const QVector<QPair<QString, QStringList>>& tableColumns);
+QJsonObject exportRowsAsGeoJsonFeatureCollection(const QStringList& columns,
+                                                 const QVector<QStringList>& rows,
+                                                 int geometryColumnIndex);
+QJsonArray exportRowsAsJsonArray(const QStringList& columns,
+                                 const QVector<QStringList>& rows);
+QString formatColumnAsSqlInList(const QStringList& values, bool quoteAsString = true);
+struct CopyAsParameters {
+    QString delimiter = QStringLiteral("\t");
+    QChar quoteChar = QLatin1Char('"');
+    QString nullLiteral = QStringLiteral("NULL");
+    QString rowSeparator = QStringLiteral("\n");
+    bool includeHeaders = true;
+};
+QString formatRowsWithCopyAsParameters(const QStringList& columns,
+                                       const QVector<QStringList>& rows,
+                                       const CopyAsParameters& params);
+QString buildSafeOverwriteStagingPath(const QString& targetFilePath);
+struct SingleTableSqlExportOptions {
+    bool includeStructure = true;
+    bool includeData = true;
+    bool includePrimaryKey = true;
+    bool includeDropTable = false;
+};
+QString buildSingleTableSqlExport(DatabaseKind kind,
+                                  const QString& createTableDdl,
+                                  const QString& tableName,
+                                  const QStringList& columns,
+                                  const QVector<QVariantList>& rows,
+                                  const SingleTableSqlExportOptions& options);
+bool shouldPrefixSpreadsheetFormulaGuard(const QString& cellText);
+QString escapeMySqlCopyAsSqlLiteral(const QString& rawValue);
+bool verifyNonEmptyCsvExportPayload(const QString& csvPayload,
+                                    int expectedHeaderColumns,
+                                    int expectedDataRows);
+QString formatCopiedColumnNames(const QStringList& columnNames,
+                                const QString& separator = QStringLiteral(", "),
+                                bool quoteIdentifiers = false);
+QString formatRowsWithCustomRowDelimiter(const QVector<QStringList>& rows,
+                                        const QString& columnDelimiter,
+                                        const QString& rowDelimiter);
 }

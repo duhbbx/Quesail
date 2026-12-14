@@ -3,11 +3,13 @@
 
 #include "../drivers/collector.hpp"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
 #include <QUrl>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -298,6 +300,176 @@ KafkaSocksProxyResult buildKafkaSocksProxyConfig(const KafkaSocksProxySpec &spec
     if (!user.isEmpty())
         res.clientProperties.insert(QStringLiteral("socksProxyUsername"), user);
     return res;
+}
+
+QStringList normalizeKafkaBootstrapServers(const QString &rawBootstrapSpec,
+                                         QString *error) {
+    static const QRegularExpression kSepRe(QStringLiteral("[,;\\s]+"));
+    const QStringList tokens = rawBootstrapSpec.trimmed().split(kSepRe, Qt::SkipEmptyParts);
+    if (tokens.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Kafka Bootstrap Servers 不能为空。");
+        return {};
+    }
+
+    QStringList normalized;
+    for (const QString &rawTok : tokens) {
+        QString tok = rawTok.trimmed();
+        const int schemeIdx = tok.indexOf(QStringLiteral("://"));
+        if (schemeIdx >= 0)
+            tok = tok.mid(schemeIdx + 3);
+        while (tok.endsWith(QLatin1Char('/')))
+            tok.chop(1);
+
+        int colonIdx = -1;
+        if (tok.startsWith(QLatin1Char('['))) {
+            const int closeBracket = tok.indexOf(QLatin1Char(']'));
+            if (closeBracket > 0 && closeBracket + 1 < tok.size() &&
+                tok.at(closeBracket + 1) == QLatin1Char(':')) {
+                colonIdx = closeBracket + 1;
+            }
+        } else {
+            colonIdx = tok.lastIndexOf(QLatin1Char(':'));
+        }
+
+        const QString host = (colonIdx > 0) ? tok.left(colonIdx).trimmed() : tok;
+        int port = 9092;
+        if (colonIdx > 0) {
+            bool ok = false;
+            port = tok.mid(colonIdx + 1).toInt(&ok);
+            if (!ok || port < 1 || port > 65535) {
+                if (error)
+                    *error = QStringLiteral("Kafka 端口无效: %1").arg(tok);
+                return {};
+            }
+        }
+
+        if (host.isEmpty() || host.contains(QChar::Null)) {
+            if (error)
+                *error = QStringLiteral("Kafka 主机名无效: %1").arg(rawTok);
+            return {};
+        }
+
+        const QString formatted = QStringLiteral("%1:%2").arg(host).arg(port);
+        if (!normalized.contains(formatted))
+            normalized.append(formatted);
+    }
+    return normalized;
+}
+
+QMap<QString, QString> buildKafkaSslClientProperties(const KafkaTlsClientConfig &cfg,
+                                                     QString *error) {
+    auto unsafePath = [](const QString &p) {
+        return p.contains(QChar::Null) || p.contains(QLatin1Char('\r')) ||
+               p.contains(QLatin1Char('\n')) || p.contains(QStringLiteral(".."));
+    };
+
+    const QString ca = cfg.caCertPath.trimmed();
+    const QString cert = cfg.clientCertPath.trimmed();
+    const QString key = cfg.clientKeyPath.trimmed();
+    if (unsafePath(ca) || unsafePath(cert) || unsafePath(key)) {
+        if (error)
+            *error = QStringLiteral("Kafka SSL 证书路径包含非法字符或路径穿越。");
+        return {};
+    }
+    if (cert.isEmpty() != key.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Kafka 双向 TLS 需要同时指定客户端证书与私钥路径。");
+        return {};
+    }
+
+    QMap<QString, QString> props;
+    props.insert(QStringLiteral("security.protocol"), QStringLiteral("SSL"));
+    if (!ca.isEmpty())
+        props.insert(QStringLiteral("ssl.ca.location"), ca);
+    if (!cert.isEmpty()) {
+        props.insert(QStringLiteral("ssl.certificate.location"), cert);
+        props.insert(QStringLiteral("ssl.key.location"), key);
+    }
+    props.insert(QStringLiteral("ssl.endpoint.identification.algorithm"),
+                 cfg.verifyHostname ? QStringLiteral("https") : QStringLiteral("none"));
+    return props;
+}
+
+QVector<KafkaMessageRecord> sortKafkaMessagesByTimestamp(const QVector<KafkaMessageRecord> &messages,
+                                                         bool descending) {
+    QVector<KafkaMessageRecord> sorted = messages;
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [descending](const KafkaMessageRecord &a, const KafkaMessageRecord &b) {
+                         if (a.timestampUtcMs != b.timestampUtcMs) {
+                             return descending ? (a.timestampUtcMs > b.timestampUtcMs)
+                                               : (a.timestampUtcMs < b.timestampUtcMs);
+                         }
+                         if (a.partition != b.partition)
+                             return a.partition < b.partition;
+                         return descending ? (a.offset > b.offset) : (a.offset < b.offset);
+                     });
+    return sorted;
+}
+
+bool kafkaVersionUsesLegacyZookeeperDiscovery(const QString &brokerVersion) {
+    const QString v = brokerVersion.trimmed();
+    if (v.isEmpty())
+        return false;
+    const QString majorPart = v.split(QLatin1Char('.')).first();
+    bool ok = false;
+    const int major = majorPart.toInt(&ok);
+    return ok && major >= 0 && major < 3;
+}
+
+KafkaAwsMskIamConfig buildKafkaAwsMskIamConfig(const QString &region,
+                                               const QString &awsProfile,
+                                               const QString &roleArn) {
+    KafkaAwsMskIamConfig cfg;
+    cfg.region = region.trimmed();
+    cfg.awsProfile = awsProfile.trimmed();
+    cfg.roleArn = roleArn.trimmed();
+    if (cfg.region.isEmpty()) {
+        cfg.error = QStringLiteral("AWS MSK IAM 需要填写 Region（例如 us-east-1）。");
+        return cfg;
+    }
+    cfg.valid = true;
+    return cfg;
+}
+
+QVector<KafkaConsumerGroupTopicSummary> aggregateKafkaTopicConsumerGroups(
+    const QJsonArray &groupsJson,
+    const QString &topicFilter) {
+    QVector<KafkaConsumerGroupTopicSummary> out;
+    const QString filter = topicFilter.trimmed();
+    for (const QJsonValue &gv : groupsJson) {
+        if (!gv.isObject())
+            continue;
+        const QJsonObject g = gv.toObject();
+        const QString groupId = g.value(QStringLiteral("groupId")).toString().trimmed();
+        if (groupId.isEmpty())
+            continue;
+        const int members = g.value(QStringLiteral("members")).toInt(0);
+        const QJsonArray topics = g.value(QStringLiteral("topics")).toArray();
+        for (const QJsonValue &tv : topics) {
+            if (!tv.isObject())
+                continue;
+            const QJsonObject t = tv.toObject();
+            const QString topic = t.value(QStringLiteral("topic")).toString().trimmed();
+            if (topic.isEmpty())
+                continue;
+            if (!filter.isEmpty() && topic.compare(filter, Qt::CaseInsensitive) != 0)
+                continue;
+            KafkaConsumerGroupTopicSummary row;
+            row.groupId = groupId;
+            row.topic = topic;
+            row.totalLag = static_cast<qint64>(t.value(QStringLiteral("lag")).toDouble(0.0));
+            row.activeMembers = members;
+            out.append(row);
+        }
+    }
+    return out;
+}
+
+int clampKafkaBootstrapTimeoutMs(int requestedMs) {
+    if (requestedMs <= 0)
+        return 12000;
+    return qBound(3000, requestedMs, 60000);
 }
 
 }

@@ -2,8 +2,10 @@
 
 #include "catalog.hpp"
 #include "database_types.hpp"
+#include <QHash>
 #include <QString>
 #include <QVariant>
+#include <QVariantList>
 #include <QVector>
 #include <optional>
 
@@ -280,5 +282,79 @@ struct FetchBatchBudget {
 FetchBatchBudget computeSafeFetchBatchBudget(int avgRowEstimatedBytes,
                                              qint64 maxMemoryBudgetBytes = 32 * 1024 * 1024,
                                              int requestedRows = 1000);
+
+struct RowColorizationRule {
+    QString ruleId;
+    int priority = 100;
+    QString columnName;
+    QString matchValue;
+    QString semanticToken;
+};
+
+QString resolveWinningRowColorToken(const QVector<RowColorizationRule> &rules,
+                                    const QHash<QString, QString> &rowValues);
+
+struct DistinctFilterValuesPage {
+    QStringList values;
+    bool truncated = false;
+    int totalScanned = 0;
+};
+
+DistinctFilterValuesPage collectBoundedDistinctColumnValues(
+    const QStringList &columnValues,
+    const QString &searchFilter = {},
+    int maxDistinct = 500);
+
+QString sanitizeNumericGroupingSeparators(const QString &formattedNumber);
+
+struct BoundedJsonCellPreview {
+    QString previewText;
+    bool truncated = false;
+    int fullByteLength = 0;
+};
+
+BoundedJsonCellPreview formatBoundedJsonCellPreview(const QString &rawJson,
+                                                    int maxPreviewChars = 4096);
+
+QString formatNumericCellWithSeparators(const QString &rawNumericText,
+                                        QChar decimalPoint = QLatin1Char('.'),
+                                        QChar thousandSeparator = QLatin1Char(','));
+QString formatTimestampPreservingPrecision(const QString &rawIsoTimestamp,
+                                           int fractionalDigits = 6);
+QString formatUtcOffsetLabel(int offsetSeconds);
+QString formatUtf8JsonValueForInspector(const QByteArray &rawBytes,
+                                        int maxPrettyBytes = 65536);
+bool isTextCellSafelyEditableWithoutTruncation(qint64 byteLength,
+                                               qint64 maxEditableBytes = 4 * 1024 * 1024);
+QString formatLazyBlobGridPlaceholder(qint64 byteLength, const QString &mimeHint = {});
+enum class GridNullClassification { SqlNull = 0, EmptyString, LiteralNullText, NonEmptyValue };
+GridNullClassification classifyGridCellNullState(const QVariant &value);
+QString formatQueryManagerMetric(double value,
+                                 int decimals = 0,
+                                 QChar groupSep = QLatin1Char(','));
+QString formatArrayCellWithLengthBadge(const QStringList &elements, int maxPreviewChars = 120);
+QString formatExactNumericGridValue(const QVariant &cellValue);
+int compareAdaptiveOrderValues(const QVariant &left,
+                               const QVariant &right,
+                               const QString &columnType);
+QString formatConsistentGeometryPreview(const QVariant &rawGeometry,
+                                        const QString &fallbackWkt = {});
+QString formatWideBitColumnValue(const QByteArray &rawBytes, int bitWidth);
+QString previewSerializedValueText(const QByteArray &rawBytes);
+QString buildPostGisTransformToWgs84Expr(const QString &columnName, int sourceSrid);
+struct DuplicateGroupSummary {
+    QString groupKey;
+    int count = 0;
+    QVector<int> rowIndices;
+};
+QVector<DuplicateGroupSummary> findDuplicateGroupsInGrid(
+    const QVector<QVariantList> &rows,
+    const QVector<int> &groupColumnIndices);
+QVector<int> findEmptyOrNullColumnIndices(const QVector<QVariantList> &rows,
+                                          int columnCount,
+                                          bool treatEmptyStringAsNoData = true);
+bool isRightAlignedNumericColumnType(const QString &columnTypeName);
+qint64 computeResultRowDisplayNumber(qint64 zeroBasedRowIndex, qint64 pageOffset = 0);
+QString formatLocalizedDecimalNumber(double value, int decimals, const QString &localeCode);
 
 } // namespace quesail

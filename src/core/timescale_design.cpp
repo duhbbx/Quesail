@@ -1,7 +1,9 @@
 #include "quesail/timescale_design.hpp"
 #include "quesail/database_tools.hpp"
+#include <QDateTime>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTimeZone>
 #include <algorithm>
 
 namespace quesail {
@@ -200,5 +202,36 @@ QString timescaleContinuousTemplate(const CatalogNode& node) {
     return "CREATE MATERIALIZED VIEW " + relation(target) +
         " WITH (timescaledb.continuous) AS\nSELECT time_bucket(INTERVAL '1 hour', time) AS bucket, count(*) AS samples\n"
         "FROM " + ident(target.schema) + ".measurements\nGROUP BY 1\nWITH NO DATA;";
+}
+
+QString buildTimescaleHypertableSizeSql(const QString& schema, const QString& tableName) {
+    const QString t = tableName.trimmed();
+    if (t.isEmpty() || t.contains(QChar::Null))
+        return {};
+    const QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    QString regclass = ident(s) + QLatin1Char('.') + ident(t);
+    regclass.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT table_bytes, index_bytes, toast_bytes, total_bytes "
+               "FROM hypertable_detailed_size('%1');")
+        .arg(regclass);
+}
+
+QString normalizeTimescaleTimestampValue(const QVariant& rawValue) {
+    if (!rawValue.isValid() || rawValue.isNull())
+        return {};
+    const int ut = rawValue.userType();
+    if (ut == QMetaType::QDateTime) {
+        const QDateTime dt = rawValue.toDateTime().toUTC();
+        return dt.isValid() ? dt.toString(Qt::ISODateWithMs) : QString();
+    }
+    if (ut == QMetaType::LongLong || ut == QMetaType::ULongLong ||
+        ut == QMetaType::Int || ut == QMetaType::UInt) {
+        const qint64 num = rawValue.toLongLong();
+        const qint64 ms = (qAbs(num) < 100000000000LL) ? (num * 1000LL) : num;
+        const QDateTime dt = QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc());
+        return dt.isValid() ? dt.toString(Qt::ISODateWithMs) : QString::number(num);
+    }
+    return rawValue.toString().trimmed();
 }
 }

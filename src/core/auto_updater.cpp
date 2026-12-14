@@ -811,4 +811,25 @@ UpdateTransferTimeouts normalizeUpdateTransferTimeouts(const UpdateTransferTimeo
     return out;
 }
 
+QString formatManualUpdateCheckStatus(bool checkSucceeded,
+                                      bool updateAvailable,
+                                      const QString &latestVersion,
+                                      const QString &errorText) {
+    if (!checkSucceeded) {
+        const QString err = errorText.trimmed();
+        return err.isEmpty()
+            ? QStringLiteral("检查更新失败：请检查网络连接后重试。")
+            : QStringLiteral("检查更新失败：%1").arg(err);
+    }
+    if (updateAvailable) {
+        const QString ver = latestVersion.trimmed().isEmpty() ? QStringLiteral("new") : latestVersion.trimmed();
+        return QStringLiteral("发现新版本 %1，可在后台下载或稍后安装。").arg(ver);
+    }
+    return QStringLiteral("当前已是最新版本。");
+}
+
+bool shouldPresentUpdateNoticeNonModally(bool userInActiveEditor) {
+    return userInActiveEditor;
+}
+
 } // namespace quesail

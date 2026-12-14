@@ -11,6 +11,7 @@
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include <QElapsedTimer>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -712,5 +713,231 @@ QueryLimits computeLobAwareFetchLimits(const QStringList& columnTypes,
     if (estimatedAvgCellBytes > 0 && estimatedAvgCellBytes <= 256)
         return baseLimits;
     return computeAdaptiveFetchLimits(columnTypes, baseLimits);
+}
+
+QString formatBinaryCellHexPreview(const QByteArray& bytes,
+                                   int maxPreviewBytes,
+                                   bool postgresSlashXPrefix) {
+    const QString prefix = postgresSlashXPrefix ? QStringLiteral("\\x") : QStringLiteral("0x");
+    if (bytes.isEmpty())
+        return prefix;
+
+    const int cap = qBound(1, maxPreviewBytes, 4096);
+    const QByteArray slice = bytes.left(cap);
+    const QString hex = QString::fromLatin1(slice.toHex());
+    if (bytes.size() > cap)
+        return QStringLiteral("%1%2... (%3 bytes)").arg(prefix, hex).arg(bytes.size());
+    return prefix + hex;
+}
+
+QString formatArrayCellPreview(const QStringList& elements,
+                               int fullPreviewLimit,
+                               int maxChars) {
+    const int elemCap = qMax(1, fullPreviewLimit);
+    const int charCap = qMax(16, maxChars);
+
+    QString out;
+    if (elements.size() <= elemCap) {
+        out = QLatin1Char('[') + elements.join(QStringLiteral(", ")) + QLatin1Char(']');
+    } else {
+        const QStringList head = elements.mid(0, elemCap);
+        out = QStringLiteral("[%1, ... (+%2 more)]")
+                  .arg(head.join(QStringLiteral(", ")))
+                  .arg(elements.size() - elemCap);
+    }
+    if (out.size() > charCap)
+        return out.left(charCap - 3) + QStringLiteral("...");
+    return out;
+}
+
+QString buildRedisKeyFilterPattern(const QString& rawQuery, RedisKeyFilterMode mode) {
+    const QString q = rawQuery.trimmed();
+    if (q.isEmpty())
+        return QStringLiteral("*");
+    if (mode == RedisKeyFilterMode::Glob)
+        return q;
+
+    QString escaped;
+    escaped.reserve(q.size() * 2);
+    for (const QChar ch : q) {
+        if (ch == QLatin1Char('\\') || ch == QLatin1Char('*') ||
+            ch == QLatin1Char('?') || ch == QLatin1Char('[') || ch == QLatin1Char(']')) {
+            escaped.append(QLatin1Char('\\'));
+        }
+        escaped.append(ch);
+    }
+
+    switch (mode) {
+    case RedisKeyFilterMode::StartsWith:
+        return escaped + QLatin1Char('*');
+    case RedisKeyFilterMode::EndsWith:
+        return QLatin1Char('*') + escaped;
+    case RedisKeyFilterMode::Exact:
+        return escaped;
+    case RedisKeyFilterMode::Contains:
+    default:
+        return QLatin1Char('*') + escaped + QLatin1Char('*');
+    }
+}
+
+QString buildPostgresIlikeFilterPattern(const QString& rawInput) {
+    QString s = rawInput.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (!s.contains(QLatin1Char('%')) && !s.contains(QLatin1Char('_')))
+        return QLatin1Char('%') + s + QLatin1Char('%');
+    return s;
+}
+
+QJsonObject serializeNamedFilterPreset(const NamedFilterPreset& preset) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("name"), preset.name.trimmed());
+    obj.insert(QStringLiteral("tableKey"), preset.tableKey.trimmed());
+    obj.insert(QStringLiteral("whereClause"), preset.whereClause.trimmed());
+    obj.insert(QStringLiteral("orderByClause"), preset.orderByClause.trimmed());
+    return obj;
+}
+
+NamedFilterPreset parseNamedFilterPreset(const QJsonObject& obj) {
+    NamedFilterPreset p;
+    p.name = obj.value(QStringLiteral("name")).toString().trimmed();
+    p.tableKey = obj.value(QStringLiteral("tableKey")).toString().trimmed();
+    p.whereClause = obj.value(QStringLiteral("whereClause")).toString().trimmed();
+    p.orderByClause = obj.value(QStringLiteral("orderByClause")).toString().trimmed();
+    return p;
+}
+
+QString appendParenthesizedResultSetFilter(const QString& existingWhereClause,
+                                           const QString& additionalFilter) {
+    const QString a = existingWhereClause.trimmed();
+    const QString b = additionalFilter.trimmed();
+    if (a.isEmpty())
+        return b;
+    if (b.isEmpty())
+        return a;
+    return QStringLiteral("(%1) AND (%2)").arg(a, b);
+}
+
+QString buildDateBetweenFilterSql(DatabaseKind kind,
+                                  const QString& columnName,
+                                  const QString& startDateIso,
+                                  const QString& endDateIso,
+                                  bool inclusiveEndOfDay) {
+    QString col = columnName.trimmed();
+    QString start = startDateIso.trimmed();
+    QString end = endDateIso.trimmed();
+    if (col.isEmpty() || start.isEmpty() || end.isEmpty() ||
+        col.contains(QChar::Null) || start.contains(QChar::Null) || end.contains(QChar::Null))
+        return {};
+    start.replace(QLatin1Char('\''), QStringLiteral("''"));
+    end.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (inclusiveEndOfDay && end.size() == 10)
+        end += QStringLiteral(" 23:59:59.999999");
+
+    QString qCol;
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+        kind == DatabaseKind::ClickHouse) {
+        col.replace(QLatin1Char('`'), QStringLiteral("``"));
+        qCol = QLatin1Char('`') + col + QLatin1Char('`');
+    } else if (kind == DatabaseKind::SQLServer) {
+        col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        qCol = QLatin1Char('[') + col + QLatin1Char(']');
+    } else {
+        col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        qCol = QLatin1Char('"') + col + QLatin1Char('"');
+    }
+    return QStringLiteral("%1 BETWEEN '%2' AND '%3'").arg(qCol, start, end);
+}
+
+QString buildCleanFullTextSearchWhereClause(const QString& fullTextPredicate,
+                                            const QString& staleTableFilter,
+                                            bool inheritTableFilters) {
+    const QString ft = fullTextPredicate.trimmed();
+    if (!inheritTableFilters)
+        return ft;
+    return appendParenthesizedResultSetFilter(staleTableFilter, ft);
+}
+
+QStringList trimRecentFiltersHistory(const QStringList& filters,
+                                     int maxEntries,
+                                     int maxTotalBytes) {
+    const int capEntries = qBound(1, maxEntries, 500);
+    const int capBytes = qBound(256, maxTotalBytes, 1024 * 1024);
+    QStringList kept;
+    QSet<QString> seen;
+    int totalBytes = 0;
+    for (const QString& raw : filters) {
+        const QString f = raw.trimmed();
+        if (f.isEmpty() || seen.contains(f))
+            continue;
+        const int sz = f.toUtf8().size();
+        if (kept.size() >= capEntries || (totalBytes + sz > capBytes && !kept.isEmpty()))
+            break;
+        seen.insert(f);
+        kept.append(f);
+        totalBytes += sz;
+    }
+    return kept;
+}
+
+QString buildQuotedFetchLimitedSelectSql(DatabaseKind kind,
+                                         const QString& schemaName,
+                                         const QString& tableName,
+                                         int fetchSize) {
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || schemaName.contains(QChar::Null) || tbl.contains(QChar::Null))
+        return {};
+    auto qId = [kind](QString id) {
+        id = id.trimmed();
+        if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+            kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+            kind == DatabaseKind::ClickHouse) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QLatin1Char('`') + id + QLatin1Char('`');
+        }
+        if (kind == DatabaseKind::SQLServer) {
+            id.replace(QLatin1Char(']'), QStringLiteral("]]"));
+            return QLatin1Char('[') + id + QLatin1Char(']');
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + id + QLatin1Char('"');
+    };
+    const QString target = schemaName.trimmed().isEmpty()
+        ? qId(tbl)
+        : (qId(schemaName) + QLatin1Char('.') + qId(tbl));
+    const int capped = qBound(1, fetchSize, 1000000);
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("SELECT TOP %1 * FROM %2;").arg(capped).arg(target);
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Db2)
+        return QStringLiteral("SELECT * FROM %1 FETCH FIRST %2 ROWS ONLY;").arg(target).arg(capped);
+    return QStringLiteral("SELECT * FROM %1 LIMIT %2;").arg(target).arg(capped);
+}
+
+QString formatResultFilterValueLiteral(const QString& rawInput, const QString& columnTypeName) {
+    QString val = rawInput;
+    if (val.isEmpty())
+        return QStringLiteral("''");
+    const QString t = columnTypeName.trimmed().toLower();
+    const bool isStringCol =
+        t.contains(QLatin1String("char")) || t.contains(QLatin1String("text")) ||
+        t.contains(QLatin1String("clob")) || t.contains(QLatin1String("string")) ||
+        t.contains(QLatin1String("uuid"));
+    const bool hasLeadingZeroCode =
+        val.size() > 1 && val.startsWith(QLatin1Char('0')) && val.at(1).isDigit();
+    const bool isPureNumericType =
+        !t.isEmpty() && !isStringCol &&
+        (t.contains(QLatin1String("int")) || t.contains(QLatin1String("num")) ||
+         t.contains(QLatin1String("dec")) || t.contains(QLatin1String("float")) ||
+         t.contains(QLatin1String("double")) || t.contains(QLatin1String("real")));
+    if (!isStringCol && !hasLeadingZeroCode && isPureNumericType) {
+        bool ok = false;
+        (void)val.trimmed().toDouble(&ok);
+        if (ok)
+            return val.trimmed();
+    }
+    val.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("'%1'").arg(val);
 }
 }

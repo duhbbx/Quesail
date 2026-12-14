@@ -278,4 +278,151 @@ QString exportFirebirdSchemaSql(const ConnectionProfile& profile, const CatalogN
         return QString::fromUtf8(error.what());
     }
 }
+
+QString buildFirebirdDomainsCatalogSql(bool includeSystemDomains) {
+    QString sql = QStringLiteral(
+        "SELECT TRIM(RDB$FIELD_NAME) AS DOMAIN_NAME, "
+        "RDB$FIELD_TYPE, RDB$FIELD_SUB_TYPE, RDB$FIELD_LENGTH, RDB$FIELD_PRECISION, RDB$FIELD_SCALE, "
+        "RDB$NULL_FLAG, RDB$DEFAULT_SOURCE, RDB$VALIDATION_SOURCE "
+        "FROM RDB$FIELDS ");
+    if (!includeSystemDomains) {
+        sql += QStringLiteral(
+            "WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 "
+            "AND TRIM(RDB$FIELD_NAME) NOT STARTING WITH 'RDB$' ");
+    }
+    sql += QStringLiteral("ORDER BY TRIM(RDB$FIELD_NAME)");
+    return sql;
+}
+
+QString buildFirebirdViewsCatalogSql(bool includeSystemViews) {
+    QString sql = QStringLiteral(
+        "SELECT TRIM(RDB$RELATION_NAME) AS VIEW_NAME, "
+        "RDB$VIEW_SOURCE, TRIM(RDB$OWNER_NAME) AS OWNER_NAME "
+        "FROM RDB$RELATIONS "
+        "WHERE RDB$VIEW_BLR IS NOT NULL ");
+    if (!includeSystemViews)
+        sql += QStringLiteral("AND COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ");
+    sql += QStringLiteral("ORDER BY TRIM(RDB$RELATION_NAME)");
+    return sql;
+}
+
+QString buildFirebirdTriggersCatalogSql(bool includeSystemTriggers) {
+    QString sql = QStringLiteral(
+        "SELECT TRIM(RDB$TRIGGER_NAME) AS TRIGGER_NAME, "
+        "TRIM(RDB$RELATION_NAME) AS TABLE_NAME, "
+        "RDB$TRIGGER_SEQUENCE, RDB$TRIGGER_TYPE, RDB$TRIGGER_INACTIVE "
+        "FROM RDB$TRIGGERS ");
+    if (!includeSystemTriggers)
+        sql += QStringLiteral("WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ");
+    sql += QStringLiteral("ORDER BY TRIM(RDB$TRIGGER_NAME)");
+    return sql;
+}
+
+QString formatFirebirdProcedureParamType(int rdbFieldType,
+                                         int rdbFieldSubType,
+                                         int rdbFieldScale,
+                                         int rdbFieldPrecision) {
+    const int scale = (rdbFieldScale < 0) ? -rdbFieldScale : rdbFieldScale;
+    const int prec = (rdbFieldPrecision > 0) ? rdbFieldPrecision : 18;
+    if (rdbFieldScale < 0 || rdbFieldSubType == 1 || rdbFieldSubType == 2) {
+        const QString base = (rdbFieldSubType == 2) ? QStringLiteral("DECIMAL") : QStringLiteral("NUMERIC");
+        return QStringLiteral("%1(%2, %3)").arg(base).arg(qBound(1, prec, 38)).arg(qBound(0, scale, 18));
+    }
+    switch (rdbFieldType) {
+    case 7:  return QStringLiteral("SMALLINT");
+    case 8:  return QStringLiteral("INTEGER");
+    case 10: return QStringLiteral("FLOAT");
+    case 12: return QStringLiteral("DATE");
+    case 13: return QStringLiteral("TIME");
+    case 14: return QStringLiteral("CHAR");
+    case 16: return QStringLiteral("BIGINT");
+    case 27: return QStringLiteral("DOUBLE PRECISION");
+    case 35: return QStringLiteral("TIMESTAMP");
+    case 37: return QStringLiteral("VARCHAR");
+    case 261: return QStringLiteral("BLOB");
+    default: return QStringLiteral("VARCHAR(255)");
+    }
+}
+
+QString buildFirebirdExecuteBlockWithParamsSql(const QVector<QPair<QString, QString>>& paramTypes,
+                                               const QString& bodySql) {
+    const QString body = bodySql.trimmed();
+    if (body.isEmpty())
+        return {};
+    static const QRegularExpression identRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_$]*$"));
+    QStringList decls;
+    for (const auto& pair : paramTypes) {
+        const QString pName = pair.first.trimmed();
+        const QString pType = pair.second.trimmed();
+        if (identRe.match(pName).hasMatch() && !pType.isEmpty() && !pType.contains(QLatin1Char(';'))) {
+            decls << QStringLiteral("%1 %2 = ?").arg(pName, pType);
+        }
+    }
+    const QString header = decls.isEmpty()
+        ? QStringLiteral("EXECUTE BLOCK")
+        : QStringLiteral("EXECUTE BLOCK (%1)").arg(decls.join(QStringLiteral(", ")));
+    return QStringLiteral("%1\nAS\nBEGIN\n%2\nEND").arg(header, body);
+}
+
+QString buildFirebirdAlterColumnTypeDdl(const QString& tableName,
+                                       const QString& columnName,
+                                       const QString& newType) {
+    QString tbl = tableName.trimmed();
+    QString col = columnName.trimmed();
+    const QString dt = newType.trimmed();
+    if (tbl.isEmpty() || col.isEmpty() || dt.isEmpty() ||
+        tbl.contains(QChar::Null) || col.contains(QChar::Null) || dt.contains(QLatin1Char(';')))
+        return {};
+    tbl.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("ALTER TABLE \"%1\" ALTER COLUMN \"%2\" TYPE %3;").arg(tbl, col, dt);
+}
+
+FirebirdConnectionDsn buildFirebirdConnectionDsn(bool embedded,
+                                                 const QString& host,
+                                                 int port,
+                                                 const QString& databasePath) {
+    FirebirdConnectionDsn out;
+    out.embedded = embedded;
+    out.host = host.trimmed();
+    out.port = port > 0 ? port : 3050;
+    out.databasePath = databasePath.trimmed();
+    if (out.databasePath.isEmpty() || out.databasePath.contains(QChar::Null)) {
+        out.warning = QStringLiteral("Firebird 数据库文件路径不能为空。");
+        return out;
+    }
+    if (embedded) {
+        out.host.clear();
+        out.port = 0;
+        out.formattedDsn = QDir::cleanPath(out.databasePath);
+        return out;
+    }
+    const QString effectiveHost = out.host.isEmpty() ? QStringLiteral("localhost") : out.host;
+    out.host = effectiveHost;
+    // External Windows paths like C:\db\app.fdb must keep drive letters intact after host/port:.
+    out.formattedDsn = QStringLiteral("%1/%2:%3").arg(effectiveHost).arg(out.port).arg(out.databasePath);
+    return out;
+}
+
+QString applyFirebird25RowLimitGuard(const QString& selectSql,
+                                    int maxRows,
+                                    const QString& serverVersion) {
+    const QString sql = selectSql.trimmed();
+    if (sql.isEmpty() || maxRows <= 0)
+        return sql;
+    const QString v = serverVersion.trimmed();
+    const bool legacy2x = v.startsWith(QLatin1String("2.")) || v.startsWith(QLatin1String("1."));
+    if (!legacy2x)
+        return sql;
+    static const QRegularExpression hasLimitRe(
+        QStringLiteral("\\b(?:FIRST|ROWS)\\s+\\d+\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (hasLimitRe.match(sql).hasMatch())
+        return sql;
+    if (sql.startsWith(QLatin1String("SELECT DISTINCT"), Qt::CaseInsensitive))
+        return QStringLiteral("SELECT FIRST %1 DISTINCT %2").arg(maxRows).arg(sql.mid(15).trimmed());
+    if (sql.startsWith(QLatin1String("SELECT"), Qt::CaseInsensitive))
+        return QStringLiteral("SELECT FIRST %1 %2").arg(maxRows).arg(sql.mid(6).trimmed());
+    return sql;
+}
 }

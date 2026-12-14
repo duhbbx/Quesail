@@ -3,6 +3,7 @@
 #include "catalog.hpp"
 #include <QJsonObject>
 #include <QPair>
+#include <QVector>
 #include <optional>
 namespace quesail {
 enum class WorkspaceTabKind { Query, Preview, Definition, CreateTable, AlterTable, TableData, ErModel, DriverManager, Ssh, RedisBrowser, RedisConsole };
@@ -254,5 +255,173 @@ QString buildPostgresAddEnumValueSql(const QString &schema,
 bool isColumnMarkedInvisible(const QString &columnExtraOrAttributes);
 QString buildMariaDbTablesExcludingSequencesSql(const QString &schema);
 QString buildSqlServerTablesVersionSafeSql(const QString &schema, int serverMajorVersion = 15);
+
+enum class TableDesignerColumnSortKey { OriginalOrder = 0, Name, DataType };
+QVector<int> sortTableDesignerColumnIndices(const QVector<TableColumn> &columns,
+                                            TableDesignerColumnSortKey sortKey,
+                                            bool ascending = true);
+QString buildMysqlTablePartitionsMetadataSql(const QString &schema, const QString &tableName);
+struct PostgresVersionCapabilities {
+    bool supportsIdentityColumns = true;
+    bool supportsPartitionedTables = true;
+    bool supportsGeneratedStored = true;
+};
+PostgresVersionCapabilities detectPostgresDdlCapabilities(int majorVersion, int minorVersion = 0);
+QStringList buildKingbaseAddColumnStatements(const QString &schema,
+                                             const QString &tableName,
+                                             const TableColumn &column);
+
+enum class PostgresToastStorage { Plain = 0, External, Extended, Main, Default };
+QString buildPostgresAlterColumnStorageSql(const QString &schema,
+                                           const QString &tableName,
+                                           const QString &columnName,
+                                           PostgresToastStorage storage);
+
+struct SqliteForeignKeyPragmaRow {
+    int id = 0;
+    int seq = 0;
+    QString table;
+    QString fromColumn;
+    QString toColumn;
+    QString onUpdate;
+    QString onDelete;
+};
+QVector<TableObject> assembleSqliteCompositeForeignKeys(
+    const QVector<SqliteForeignKeyPragmaRow> &pragmaRows);
+
+QString buildSqliteSafePrimaryKeyClause(const QVector<TableColumn> &columns,
+                                        bool *emitInlineOnSinglePkColumn = nullptr);
+
+struct MysqlIndexColumnSpec {
+    QString columnName;
+    bool descending = false;
+};
+QString buildMysql8CreateIndexSql(const QString &schema,
+                                  const QString &tableName,
+                                  const QString &indexName,
+                                  const QVector<MysqlIndexColumnSpec> &columns,
+                                  bool unique = false);
+
+bool isMariaDbVectorColumnType(const QString &typeName, int *outDimensions = nullptr);
+bool isTableOrViewLikeObjectKind(const QString &objectKindOrRelkind);
+
+QString normalizeOracleTriggerQualifiedName(const QString &schema, const QString &rawTriggerName);
+QString formatCrossDatabaseForeignKeyTarget(DatabaseKind kind,
+                                            const QString &refDatabase,
+                                            const QString &refSchema,
+                                            const QString &refTable);
+QString buildSqlServerDropTriggerSql(const QString &schema,
+                                     const QString &triggerName,
+                                     bool databaseScoped = false);
+QString buildOracleRangePartitionClause(const QString &partitionColumn,
+                                        const QVector<QPair<QString, QString>> &partitionBounds);
+QString buildDorisAlterColumnCommentSql(const QString &database,
+                                        const QString &tableName,
+                                        const QString &columnName,
+                                        const QString &columnType,
+                                        const QString &newComment);
+QString buildDorisCreateIndexSql(const QString &database,
+                                 const QString &tableName,
+                                 const QString &indexName,
+                                 const QStringList &columns,
+                                 const QString &indexType = QStringLiteral("INVERTED"));
+QString buildInformixOrGbaseCommentSql(const QString &tableName,
+                                       const QString &columnName,
+                                       const QString &comment);
+
+QString buildMariaDbCheckConstraintsCatalogSql(const QString &schema, const QString &tableName);
+QString formatMysqlFunctionalIndexExpression(const QString &rawExpression);
+bool supportsPostgresGeneratedColumnsForEngine(DatabaseKind kind, int serverMajorVersion = 15);
+QString normalizeDamengNvarcharColumnTypeDdl(const QString &rawType, int charLength);
+QString deduplicateSqliteTablePrimaryKeyDdl(const QString &createTableSql);
+QString buildMariaDbSystemVersioningClause(bool enabled,
+                                            const QString &rowStartCol = QStringLiteral("row_start"),
+                                            const QString &rowEndCol = QStringLiteral("row_end"));
+QString buildMariaDbSystemTimeAsOfQuery(const QString &tableSql, const QString &isoTimestamp);
+QString appendMariaDbCompressedColumnAttribute(const QString &columnDdl, bool compressed);
+QString preventDuplicateMysqlPrimaryKeyDdl(const QString &createTableSql);
+QString buildScopedMariaDbCheckConstraintsSql(const QString &schema, const QString &tableName);
+QString buildPostgresPartitionsCatalogSql(const QString &schema, const QString &parentTable);
+bool isPostgresUnloggedPersistenceFlag(const QString &relPersistence);
+QString buildMysqlPartitionsCatalogSql(const QString &schema, const QString &tableName);
+bool isSafeToReplaceMysqlRoutineBody(const QString &newRoutineDdl, QString *errorOut = nullptr);
+QString stripMysqlDelimiterDirectivesForWireExec(const QString &scriptSql);
+QString appendPostgresUniqueConstraintsToCreateTableDdl(
+    const QString &createTableSql,
+    const QVector<QPair<QString, QStringList>> &uniqueConstraints);
+QString buildPostgresUniqueNullsDistinctClause(const QString &constraintName,
+                                               const QStringList &columns,
+                                               bool nullsNotDistinct = true);
+QString buildDropForeignKeyDdl(DatabaseKind kind,
+                               const QString &schema,
+                               const QString &tableName,
+                               const QString &constraintName);
+QString buildPostgresDropIndexOrConstraintDdl(const QString &schema,
+                                              const QString &tableName,
+                                              const QString &objectName,
+                                              bool isConstraintBacked);
+QString buildMariaDbVersionAwareColumnsCatalogSql(const QString &schema,
+                                                  const QString &tableName,
+                                                  int majorVersion,
+                                                  int minorVersion,
+                                                  int patchVersion = 0);
+QString buildSqlServerAlterColumnDdl(const QString &schema,
+                                     const QString &tableName,
+                                     const QString &columnName,
+                                     const QString &dataType,
+                                     bool nullable);
+QString rewriteCreateTableDdlTargetSchema(const QString &createTableDdl,
+                                          const QString &targetSchema,
+                                          DatabaseKind kind);
+QString buildCompositeIndexCreateDdl(DatabaseKind kind,
+                                     const QString &schema,
+                                     const QString &tableName,
+                                     const QString &indexName,
+                                     const QStringList &columns,
+                                     bool unique = false,
+                                     const QString &pgMethod = QStringLiteral("btree"));
+QStringList extractSqliteCheckConstraintsFromDdl(const QString &createTableSql);
+QString buildTableIndexSizesCatalogSql(DatabaseKind kind,
+                                       const QString &schema,
+                                       const QString &tableName);
+QString buildPostgresMergeIntoSql(const QString &targetTable,
+                                  const QString &targetAlias,
+                                  const QString &sourceSql,
+                                  const QString &sourceAlias,
+                                  const QString &onCondition,
+                                  const QStringList &updateAssignments);
+QString formatColumnDefaultValueDdl(DatabaseKind kind,
+                                    const QString &columnType,
+                                    const QString &rawDefault);
+QString buildObjectCommentDdl(DatabaseKind kind,
+                              const QString &objectKind,
+                              const QString &schema,
+                              const QString &objectName,
+                              const QString &comment);
+QString buildPostgresRenameConstraintDdl(const QString &schema,
+                                         const QString &tableName,
+                                         const QString &oldConstraintName,
+                                         const QString &newConstraintName);
+QString formatMySqlGeneratedColumnExpression(const QString &rawExpression, bool stored);
+QString normalizeMySqlCheckConstraintExpression(const QString &rawCheckExpr);
+QString formatFloatDefaultLiteralExact(const QString &rawDefault);
+QString buildChineseRdbmsAlterColumnSql(DatabaseKind kind,
+                                      const QString &schema,
+                                      const QString &tableName,
+                                      const QString &columnName,
+                                      const QString &newTypeExpr,
+                                      bool nullable,
+                                      const QString &defaultExpr = {});
+QStringList parseDorisMultiColumnUniqueKey(const QString &createTableDdl);
+struct SqliteInlineForeignKey {
+    QString columnName;
+    QString referencedTable;
+    QString referencedColumn;
+};
+QVector<SqliteInlineForeignKey> parseSqliteShorthandForeignKeys(const QString &createTableSql);
+QString buildSqlServerDropForeignKeySql(const QString &schema,
+                                        const QString &tableName,
+                                        const QString &fkConstraintName);
+QString mapSqlServerTypeToMySql(const QString &mssqlType);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

@@ -37,6 +37,10 @@ QString scheduledJobSql(DatabaseKind, const ScheduledJobRequest &);
 ScheduledJobResult runScheduledJobRequest(Database &, const ConnectionProfile &,
                                           const ScheduledJobRequest &, const Cancellation &);
 
+QString buildOracleSchedulerRunLogSql(const QString &owner,
+                                      const QString &jobName = {},
+                                      bool useAllViews = true);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::ScheduledJobResult)

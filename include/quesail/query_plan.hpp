@@ -22,4 +22,11 @@ QString buildDialectExplainSql(DatabaseKind kind,
 QJsonObject buildMongoExplainCommand(const QString &collection,
                                      const QJsonObject &filter,
                                      const QString &verbosity = QStringLiteral("executionStats"));
+
+bool statementSupportsExecutionPlan(DatabaseKind kind, const QString &sql);
+QStringList extractTopLevelCteNamesFromExplainOrQuery(const QString &sql);
+double computeExplainGraphZoomScale(double currentScale,
+                                    double factor,
+                                    double minScale = 0.25,
+                                    double maxScale = 3.0);
 }

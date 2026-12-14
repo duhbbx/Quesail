@@ -59,4 +59,11 @@ struct JinjaSqlRenderResult {
 JinjaSqlRenderResult renderJinjaSqlTemplate(const QString& templateSql,
                                             const QHash<QString, QVariant>& variables,
                                             int maxOutputBytes = 2 * 1024 * 1024);
+
+QStringList extractNamedQueryParamsIgnoringPgCasts(const QString& sql);
+struct BindParameterSpec {
+    QString name;
+    QString syntaxKind;
+};
+QVector<BindParameterSpec> extractAllBindParametersForDialog(const QString& sql);
 }

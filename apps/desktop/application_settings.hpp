@@ -69,8 +69,39 @@ struct ApplicationSettings {
          autofocusEditorOnNewTab = true, colorCodeTabsByConnection = true,
          confirmCloseUnsavedQueryTab = true, alwaysPrettyPrintJsonCells = false,
          disableAutoPkOrderOnPreview = false, showColumnTypeInGridHeader = false,
-         capitalizeGeneratedTableAliases = false;
+         capitalizeGeneratedTableAliases = false,
+         disableBackgroundMetadataQueries = false, autoCloseConnectionOnLastTabClose = false,
+         displayBinaryAsHex = false,
+         disableResultDataExport = false, keepOutputTabsOpenAfterExport = true,
+         skipInitialDataTypeCatalogRead = false, showMultiQueryStatisticsPane = true,
+         alwaysShowTabBar = true, quoteSnowflakeIdentifiers = false,
+         openMultiQueryResultsInSeparateTabs = true, autoCommitReadOnlyTableBrowse = true,
+         closeAllTabsOnDisconnect = false, deferPasswordPromptUntilStartupComplete = true,
+         lockProtectedConnectionEdits = false, autoUppercaseTableIdentifiers = false,
+         hideFilterDropHint = false, highContrastThemeMode = false,
+         enableAiFeatures = true, jsonViewerWordWrap = true,
+         compactDataGridHeader = false, detachResultsIntoSeparateWindow = false,
+         alternatingPropertiesRowColors = true, sqlLineCommentInsertSpace = true,
+         persistCustomKeymapAcrossSessions = true,
+         showIndentationGuides = false, showGutterExecutionStatus = true,
+         rememberWindowSize = true, compactCollapsedSidebar = true,
+         nonBlockingMqttSubscriptionEditor = true,
+         sqlEditorWordWrap = false, autoTriggerAutocomplete = true,
+         insertSpaceAfterCompletion = false, trimPastedCellWhitespace = false,
+         keepQuickLookWindowOnAppSwitch = false, showResultRowNumbers = true;
+    int navigatorRowHeightPx = 24;
+    int navigatorFontSizePt = 13;
+    QString defaultTablePropertiesTab = QStringLiteral("ddl");
+    QString defaultCopyFormat = QStringLiteral("tsv");
     int appLockIdleMinutes = 15;
+    int defaultResultFetchSize = 0;
+    int gridAlternatingRowGroupSize = 1;
+    int tableDescriptionFontSize = 12;
+    int queryHistoryRetentionDays = 90;
+    int commentEditorVisibleLines = 5;
+    QString lastFileDialogDirectory;
+    QString gridHeaderSortIconStyle = QStringLiteral("default");
+    QString connectionListSortMode = QStringLiteral("manual");
     QString appLockSaltHex;
     QString appLockHashHex;
     QString gridFontFamily;
@@ -184,3 +215,17 @@ bool verifyAppLockPasscode(const AppLockConfig &config,
 bool shouldTriggerIdleScreenLock(const AppLockConfig &config,
                                  qint64 idleSeconds,
                                  bool isLockedAlready);
+QSize clampDialogSizeToMonitor(const QSize &requestedSize,
+                               const QRect &availableMonitorGeometry,
+                               const QSize &minSize = QSize(360, 240));
+struct PreferenceSearchEntry {
+    QString key;
+    QString section;
+    QString label;
+    QStringList keywords;
+};
+QVector<PreferenceSearchEntry> filterPreferenceEntries(const QVector<PreferenceSearchEntry> &entries,
+                                                       const QString &query);
+int clampReadableUiFontSizePt(int requestedPt);
+QVector<PreferenceSearchEntry> buildBuiltinPreferenceSearchCatalog();
+QSize resolveDefaultMainWindowSize(const QRect &availableScreenGeometry);

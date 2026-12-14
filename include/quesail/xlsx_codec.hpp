@@ -47,5 +47,8 @@ struct XlsxRowChunkPlan {
 
 XlsxRowChunkPlan planXlsxRowChunking(int totalRows, int maxRowsPerSheet = 50000);
 QString formatOpenOfficeCompatibleXlsxCellRef(int rowZeroBased, int colZeroBased);
+QString formatBinaryCellForXlsxExport(const QByteArray &bytes, int maxBytes = 4096);
+QString decodeSpreadsheetImportTextSafely(const QByteArray &rawBytes,
+                                          bool *usedFallbackEncoding = nullptr);
 
 } // namespace quesail

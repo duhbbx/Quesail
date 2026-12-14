@@ -7,9 +7,12 @@
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QIODevice>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace quesail {
 namespace {
@@ -1307,5 +1310,81 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
             out<<"COMMENT ON COLUMN "+name+"."+quoteIdentifier(column.name,kind)+" IS "+design::lit(column.comment,kind);
     }
     return out;
+}
+
+QString buildExasolViewsCatalogSql(const QString& schemaName, bool includeSystemViews) {
+    QString s = schemaName.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString userBranch = QStringLiteral(
+        "SELECT VIEW_SCHEMA, VIEW_NAME, VIEW_TEXT "
+        "FROM SYS.EXA_ALL_VIEWS WHERE VIEW_SCHEMA = '%1'").arg(s);
+    if (!includeSystemViews) {
+        return QStringLiteral(
+            "SELECT VIEW_SCHEMA, VIEW_NAME, VIEW_TEXT FROM (%1) v ORDER BY v.VIEW_NAME;")
+            .arg(userBranch);
+    }
+    const QString sysBranch = QStringLiteral(
+        "SELECT OBJECT_SCHEMA AS VIEW_SCHEMA, OBJECT_NAME AS VIEW_NAME, CAST(NULL AS VARCHAR(2000000)) AS VIEW_TEXT "
+        "FROM SYS.EXA_SYSCAT WHERE OBJECT_TYPE = 'VIEW' AND OBJECT_SCHEMA = '%1'").arg(s);
+    return QStringLiteral(
+        "SELECT VIEW_SCHEMA, VIEW_NAME, VIEW_TEXT FROM (%1 UNION ALL %2) v ORDER BY v.VIEW_NAME;")
+        .arg(userBranch, sysBranch);
+}
+
+QString applyTeradataPreviewRowLimitSql(const QString& selectSql, int fetchSize) {
+    const QString trimmed = selectSql.trimmed();
+    if (trimmed.isEmpty() || fetchSize <= 0)
+        return selectSql;
+    static const QRegularExpression alreadyLimitedRe(
+        QStringLiteral("^\\s*SELECT\\s+(?:DISTINCT\\s+)?(?:TOP\\s+\\d+|.*?\\bSAMPLE\\b)"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    if (alreadyLimitedRe.match(trimmed).hasMatch())
+        return selectSql;
+    static const QRegularExpression selectDistinctRe(
+        QStringLiteral("^(\\s*SELECT\\s+(?:DISTINCT\\s+)?)(.*)$"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const auto m = selectDistinctRe.match(selectSql);
+    if (!m.hasMatch())
+        return selectSql;
+    const int bounded = qBound(1, fetchSize, 100000);
+    return m.captured(1) + QStringLiteral("TOP %1 ").arg(bounded) + m.captured(2);
+}
+
+TrinoResponseError extractTrinoJsonResponseError(const QByteArray& responseJson) {
+    TrinoResponseError out;
+    if (responseJson.trimmed().isEmpty())
+        return out;
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(responseJson, &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    const QJsonObject root = doc.object();
+    if (!root.contains(QStringLiteral("error")) || !root.value(QStringLiteral("error")).isObject())
+        return out;
+    const QJsonObject err = root.value(QStringLiteral("error")).toObject();
+    out.hasError = true;
+    out.errorCode = err.value(QStringLiteral("errorCode")).toInt(0);
+    out.errorName = err.value(QStringLiteral("errorName")).toString().trimmed();
+    out.errorType = err.value(QStringLiteral("errorType")).toString().trimmed();
+    out.message = err.value(QStringLiteral("message")).toString().trimmed();
+    if (out.message.isEmpty())
+        out.message = out.errorName.isEmpty() ? QStringLiteral("Trino 查询执行失败。") : out.errorName;
+    return out;
+}
+
+QString buildTrinoUseCatalogSchemaSql(const QString& catalog, const QString& schema) {
+    QString cat = catalog.trimmed();
+    QString sc = schema.trimmed();
+    if (cat.isEmpty() || cat.contains(QChar::Null) || sc.contains(QChar::Null))
+        return {};
+    auto qDouble = [](QString id) {
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    if (sc.isEmpty())
+        return QStringLiteral("USE %1;").arg(qDouble(cat));
+    return QStringLiteral("USE %1.%2;").arg(qDouble(cat), qDouble(sc));
 }
 }

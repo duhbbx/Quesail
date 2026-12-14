@@ -777,4 +777,211 @@ QString exportSqlServerSchemaSql(const ConnectionProfile& profile, const Catalog
         return QString::fromUtf8(error.what());
     }
 }
+
+QString buildSqlServerComputedColumnDdl(const QString& columnName,
+                                        const QString& expression,
+                                        bool persisted,
+                                        bool notNull) {
+    QString col = columnName.trimmed();
+    QString expr = expression.trimmed();
+    if (col.isEmpty() || expr.isEmpty() || col.contains(QChar::Null) || expr.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+    QString ddl = QStringLiteral("[%1] AS (%2)").arg(col, expr);
+    if (persisted) {
+        ddl += QStringLiteral(" PERSISTED");
+        if (notNull)
+            ddl += QStringLiteral(" NOT NULL");
+    }
+    return ddl;
+}
+
+QString buildSqlServerExtendedPropertyDdl(const QString& schema,
+                                          const QString& tableName,
+                                          const QString& columnName,
+                                          const QString& description) {
+    QString sc = schema.trimmed().isEmpty() ? QStringLiteral("dbo") : schema.trimmed();
+    QString tbl = tableName.trimmed();
+    QString col = columnName.trimmed();
+    QString desc = description;
+    if (tbl.isEmpty() || sc.contains(QChar::Null) || tbl.contains(QChar::Null) ||
+        col.contains(QChar::Null) || desc.contains(QChar::Null))
+        return {};
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+    desc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (col.isEmpty()) {
+        return QStringLiteral(
+            "EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'%1', "
+            "@level0type=N'SCHEMA', @level0name=N'%2', "
+            "@level1type=N'TABLE', @level1name=N'%3';")
+            .arg(desc, sc, tbl);
+    }
+    col.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'%1', "
+        "@level0type=N'SCHEMA', @level0name=N'%2', "
+        "@level1type=N'TABLE', @level1name=N'%3', "
+        "@level2type=N'COLUMN', @level2name=N'%4';")
+        .arg(desc, sc, tbl, col);
+}
+
+QString buildSqlServerIndexSourceDdl(const SqlServerIndexDdlSpec& spec) {
+    if (spec.tableName.trimmed().isEmpty() || spec.indexName.trimmed().isEmpty() ||
+        spec.keyColumns.isEmpty())
+        return {};
+    auto bracket = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QLatin1Char('[') + id + QLatin1Char(']');
+    };
+    const QString sc = spec.schema.trimmed().isEmpty() ? QStringLiteral("dbo") : spec.schema.trimmed();
+    QStringList keyCols;
+    for (const QString& c : spec.keyColumns) {
+        if (!c.trimmed().isEmpty())
+            keyCols << bracket(c);
+    }
+    if (keyCols.isEmpty())
+        return {};
+
+    QString sql = QStringLiteral("CREATE ");
+    if (spec.unique)
+        sql += QStringLiteral("UNIQUE ");
+    sql += spec.clustered ? QStringLiteral("CLUSTERED ") : QStringLiteral("NONCLUSTERED ");
+    sql += QStringLiteral("INDEX %1 ON %2.%3 (%4)")
+               .arg(bracket(spec.indexName), bracket(sc), bracket(spec.tableName), keyCols.join(QStringLiteral(", ")));
+
+    QStringList incCols;
+    for (const QString& c : spec.includeColumns) {
+        if (!c.trimmed().isEmpty())
+            incCols << bracket(c);
+    }
+    if (!incCols.isEmpty())
+        sql += QStringLiteral(" INCLUDE (%1)").arg(incCols.join(QStringLiteral(", ")));
+    if (!spec.filterPredicate.trimmed().isEmpty())
+        sql += QStringLiteral(" WHERE (%1)").arg(spec.filterPredicate.trimmed());
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString buildSqlServerXmlSafeSelectExpr(const QString& columnName, const QString& columnType) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+    const QString quoted = QLatin1Char('[') + col + QLatin1Char(']');
+    if (columnType.trimmed().compare(QLatin1String("XML"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("CAST(%1 AS NVARCHAR(MAX)) AS %1").arg(quoted);
+    return quoted;
+}
+
+QString qualifySqlServerIndexTargetTable(const QString& schemaName, const QString& tableName) {
+    auto bracket = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QLatin1Char('[') + id + QLatin1Char(']');
+    };
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+    const QString sc = schemaName.trimmed().isEmpty() ? QStringLiteral("dbo") : schemaName.trimmed();
+    return bracket(sc) + QLatin1Char('.') + bracket(tbl);
+}
+
+QString formatSqlServerBitLiteral(const QVariant& val) {
+    if (!val.isValid() || val.isNull())
+        return QStringLiteral("NULL");
+    if (val.userType() == QMetaType::Bool)
+        return val.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+    if (val.userType() == QMetaType::QByteArray) {
+        const QByteArray b = val.toByteArray();
+        return (!b.isEmpty() && b.at(0) != 0) ? QStringLiteral("1") : QStringLiteral("0");
+    }
+    const QString s = val.toString().trimmed().toLower();
+    if (s == QLatin1String("true") || s == QLatin1String("1") || s == QLatin1String("b'1'"))
+        return QStringLiteral("1");
+    return QStringLiteral("0");
+}
+
+QString buildSqlServerExplicitInsertSql(const QString& schema,
+                                        const QString& tableName,
+                                        const QStringList& columns,
+                                        const QStringList& valueLiterals) {
+    const QString target = qualifySqlServerIndexTargetTable(schema, tableName);
+    if (target.isEmpty() || columns.isEmpty() || columns.size() != valueLiterals.size())
+        return {};
+    QStringList colList;
+    colList.reserve(columns.size());
+    for (QString c : columns) {
+        c = c.trimmed();
+        if (c.isEmpty() || c.contains(QChar::Null))
+            return {};
+        c.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        colList << QStringLiteral("[%1]").arg(c);
+    }
+    return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3);")
+        .arg(target, colList.join(QStringLiteral(", ")), valueLiterals.join(QStringLiteral(", ")));
+}
+
+QString buildSqlServerFastCatalogTablesSql(const QString& schema,
+                                           bool includeExtendedDescriptions) {
+    QString sc = schema.trimmed().isEmpty() ? QStringLiteral("dbo") : schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (!includeExtendedDescriptions) {
+        return QStringLiteral(
+            "SELECT t.name AS table_name, s.name AS schema_name, t.create_date "
+            "FROM sys.tables t "
+            "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+            "WHERE s.name = '%1' AND t.is_ms_shipped = 0 "
+            "ORDER BY t.name;")
+            .arg(sc);
+    }
+    return QStringLiteral(
+        "SELECT t.name AS table_name, s.name AS schema_name, ep.value AS table_comment "
+        "FROM sys.tables t "
+        "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+        "LEFT JOIN sys.extended_properties ep ON ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = 'MS_Description' "
+        "WHERE s.name = '%1' AND t.is_ms_shipped = 0 "
+        "ORDER BY t.name;")
+        .arg(sc);
+}
+
+QString ensureSqlServerCteLeadingSemicolon(const QString& sql) {
+    const QString trimmed = sql.trimmed();
+    if (trimmed.isEmpty())
+        return sql;
+    static const QRegularExpression leadingWithRe(QStringLiteral("^WITH\\b"), QRegularExpression::CaseInsensitiveOption);
+    if (leadingWithRe.match(trimmed).hasMatch())
+        return QLatin1Char(';') + trimmed;
+    return sql;
+}
+
+bool isSqlServerDisconnectError(const QString& errorText) {
+    const QString l = errorText.trimmed().toLower();
+    return l.contains(QLatin1String("connection reset")) ||
+           l.contains(QLatin1String("broken pipe")) ||
+           l.contains(QLatin1String("closed connection")) ||
+           l.contains(QLatin1String("communication link failure"));
+}
+
+QString diagnoseSqlServerTlsOrNtlmError(const QString& errorText) {
+    const QString l = errorText.trimmed().toLower();
+    if (l.contains(QLatin1String("tls handshake eof")) || l.contains(QLatin1String("ssl")) || l.contains(QLatin1String("certificate"))) {
+        return QStringLiteral("SQL Server TLS 握手失败：旧版实例请尝试设置 Encrypt=true;TrustServerCertificate=true 或兼容 TLS 1.2。");
+    }
+    if (l.contains(QLatin1String("untrusted domain")) || l.contains(QLatin1String("ntlm"))) {
+        return QStringLiteral("SQL Server NTLM 域认证失败：请确认域前缀（DOMAIN\\user）与 authenticationScheme=NTLM 参数。");
+    }
+    return {};
+}
+
+QVector<QPair<QString, QString>> buildSqlServerNtlmAuthProperties(const QString& domain,
+                                                                  bool useIntegratedSecurity) {
+    QVector<QPair<QString, QString>> props;
+    props.append({QStringLiteral("integratedSecurity"), useIntegratedSecurity ? QStringLiteral("true") : QStringLiteral("false")});
+    props.append({QStringLiteral("authenticationScheme"), QStringLiteral("NTLM")});
+    if (!domain.trimmed().isEmpty())
+        props.append({QStringLiteral("domain"), domain.trimmed()});
+    return props;
+}
 }

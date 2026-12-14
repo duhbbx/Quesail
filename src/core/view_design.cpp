@@ -15,6 +15,7 @@
 #include "quesail/databricks_catalog.hpp"
 #include "quesail/spark_catalog.hpp"
 #include "quesail/impala_catalog.hpp"
+#include <QFileInfo>
 #include <QUuid>
 #include <QVersionNumber>
 #include <QSet>
@@ -814,5 +815,42 @@ QString normalizeViewSourcePreservingLiterals(const QString& viewSql) {
     }
     flushLine(false);
     return normalized;
+}
+
+QStringList buildSqliteReplaceViewStatements(const QString& viewName, const QString& selectBody) {
+    QString name = viewName.trimmed();
+    const QString body = selectBody.trimmed();
+    if (name.isEmpty() || body.isEmpty() || name.contains(QChar::Null))
+        return {};
+    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString qName = QLatin1Char('"') + name + QLatin1Char('"');
+    QString cleanBody = body;
+    while (cleanBody.endsWith(QLatin1Char(';')))
+        cleanBody.chop(1);
+    cleanBody = cleanBody.trimmed();
+    if (cleanBody.isEmpty())
+        return {};
+    return {
+        QStringLiteral("DROP VIEW IF EXISTS %1;").arg(qName),
+        QStringLiteral("CREATE VIEW %1 AS %2;").arg(qName, cleanBody),
+    };
+}
+
+bool isValidNewSqliteDatabasePath(const QString& filePath, QString* errorOut) {
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null)) {
+        if (errorOut) *errorOut = QStringLiteral("SQLite 数据库文件路径无效。");
+        return false;
+    }
+    const QFileInfo fi(trimmed);
+    if (fi.isDir()) {
+        if (errorOut) *errorOut = QStringLiteral("目标路径是目录而非数据库文件。");
+        return false;
+    }
+    if (fi.fileName().trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("请指定有效的 SQLite 文件名。");
+        return false;
+    }
+    return true;
 }
 }

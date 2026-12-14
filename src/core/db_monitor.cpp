@@ -1038,4 +1038,131 @@ DashboardChartZoomBounds clampDashboardChartZoom(double requestedZoom,
     return bounds;
 }
 
+QString formatSessionsAsTsvForClipboard(const QVector<DbSessionInfo> &sessions,
+                                        bool includeHeader) {
+    auto cleanField = [](QString v) {
+        v.replace(QLatin1Char('\t'), QLatin1Char(' '));
+        v.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        v.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        return v;
+    };
+
+    QStringList lines;
+    if (includeHeader) {
+        lines.append(QStringLiteral("session_id\tuser\thost\tdatabase\tstate\tduration_ms\tsql"));
+    }
+    for (const DbSessionInfo &s : sessions) {
+        const QStringList cols{
+            cleanField(s.sessionId),
+            cleanField(s.user),
+            cleanField(s.host),
+            cleanField(s.database),
+            cleanField(s.state),
+            QString::number(s.durationMs),
+            cleanField(s.sqlText)
+        };
+        lines.append(cols.join(QLatin1Char('\t')));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString buildOracleLocksAndSessionsCatalogSql() {
+    return QStringLiteral(
+        "SELECT s.SID, s.SERIAL#, s.USERNAME, s.STATUS, o.OBJECT_NAME, l.LOCKED_MODE, s.OSUSER, s.MACHINE "
+        "FROM V$LOCKED_OBJECT l "
+        "JOIN V$SESSION s ON s.SID = l.SESSION_ID "
+        "LEFT JOIN ALL_OBJECTS o ON o.OBJECT_ID = l.OBJECT_ID "
+        "ORDER BY s.SID");
+}
+
+QStringList extractPostgresRaiseNoticeMessages(const QStringList &serverOutputLines) {
+    QStringList out;
+    for (const QString &raw : serverOutputLines) {
+        const QString t = raw.trimmed();
+        if (t.startsWith(QLatin1String("NOTICE:"), Qt::CaseInsensitive) ||
+            t.startsWith(QLatin1String("INFO:"), Qt::CaseInsensitive) ||
+            t.startsWith(QLatin1String("WARNING:"), Qt::CaseInsensitive)) {
+            out.append(t);
+        }
+    }
+    return out;
+}
+
+double computeSafeNonNegativeCounterDelta(double previousValue, double currentValue) {
+    if (!std::isfinite(previousValue) || !std::isfinite(currentValue))
+        return 0.0;
+    if (currentValue < previousValue)
+        return 0.0;
+    return currentValue - previousValue;
+}
+
+QString buildOracleBlockingSessionsCatalogSql(bool includeIdleSessions) {
+    QString sql = QStringLiteral(
+        "SELECT INST_ID, SID, SERIAL#, USERNAME, STATUS, BLOCKING_SESSION, EVENT, SQL_ID "
+        "FROM GV$SESSION "
+        "WHERE USERNAME IS NOT NULL ");
+    if (!includeIdleSessions)
+        sql += QStringLiteral("AND (STATUS = 'ACTIVE' OR BLOCKING_SESSION IS NOT NULL) ");
+    sql += QStringLiteral("ORDER BY BLOCKING_SESSION NULLS LAST, INST_ID, SID");
+    return sql;
+}
+
+QString formatRunningQueryElapsedTime(qint64 elapsedMs) {
+    const qint64 ms = qMax<qint64>(0, elapsedMs);
+    if (ms < 1000)
+        return QStringLiteral("%1 ms").arg(ms);
+    if (ms < 60000)
+        return QStringLiteral("%1 s").arg(QString::number(static_cast<double>(ms) / 1000.0, 'f', 1));
+    const qint64 totalSec = ms / 1000;
+    const qint64 hrs = totalSec / 3600;
+    const qint64 mins = (totalSec % 3600) / 60;
+    const qint64 secs = totalSec % 60;
+    if (hrs > 0) {
+        return QStringLiteral("%1h %2m %3s")
+            .arg(hrs)
+            .arg(mins, 2, 10, QLatin1Char('0'))
+            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(secs, 2, 10, QLatin1Char('0'));
+}
+
+QString buildSafeSessionProcessListSql(DatabaseKind kind) {
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+        kind == DatabaseKind::OceanBase) {
+        return QStringLiteral("SHOW FULL PROCESSLIST;");
+    }
+    if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Kingbase ||
+        kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+        kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::TimescaleDb) {
+        return QStringLiteral(
+            "SELECT pid, usename, datname, state, wait_event_type, "
+            "EXTRACT(EPOCH FROM (now() - query_start))::bigint AS elapsed_s, query "
+            "FROM pg_catalog.pg_stat_activity "
+            "WHERE pid <> pg_catalog.pg_backend_pid() "
+            "ORDER BY query_start NULLS LAST LIMIT 500;");
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        return QStringLiteral(
+            "SELECT TOP 500 s.session_id, s.login_name, s.status, r.wait_type, "
+            "r.total_elapsed_time AS elapsed_ms, DB_NAME(s.database_id) AS db_name "
+            "FROM sys.dm_exec_sessions s "
+            "LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id "
+            "WHERE s.is_user_process = 1 ORDER BY s.session_id;");
+    }
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle ||
+        kind == DatabaseKind::Dameng) {
+        return QStringLiteral(
+            "SELECT INST_ID, SID, SERIAL#, USERNAME, STATUS, EVENT, SQL_ID "
+            "FROM GV$SESSION WHERE TYPE = 'USER' ORDER BY INST_ID, SID");
+    }
+    return {};
+}
+
+bool shouldAbortSessionManagerRefresh(const Cancellation &cancel) {
+    return cancel && cancel->load();
+}
+
 } // namespace quesail

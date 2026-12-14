@@ -70,4 +70,33 @@ QString previewMySqlAccountChange(DatabaseKind, const MySqlAccountChange &,
 void applyMySqlAccountChange(Database &, const ConnectionProfile &,
                              const MySqlAccountChange &, const Cancellation &);
 
+QString buildMysqlExpiredPasswordResetSql(DatabaseKind kind,
+                                          const QString &username,
+                                          const QString &host,
+                                          bool isSelfReset = true);
+QString buildMysqlCreateUserWithAuthPluginSql(const QString &username,
+                                              const QString &host,
+                                              const QString &authPlugin = QStringLiteral("mysql_native_password"));
+bool mysqlAccountExistsInCatalog(const QVector<MySqlAccountKey> &existingAccounts,
+                                 const QString &user,
+                                 const QString &host);
+QString buildMariaDbFallbackCurrentDatabaseSql(const QString &configuredDatabase = {});
+QString buildMariaDbDatabaseEventPrivilegeSql(const QString &databaseName,
+                                              const QString &user,
+                                              const QString &host,
+                                              bool grant = true);
+QString buildMysqlAccountLockDdl(const QString &user,
+                                 const QString &host,
+                                 bool lockAccount);
+QString buildMySqlObjectPrivilegesQuery(const QString &schema, const QString &objectName);
+struct MySqlParsedGrantEntry {
+    QStringList privileges;
+    QString objectType;
+    QString target;
+    QString grantee;
+    bool isRoutineGrant = false;
+};
+MySqlParsedGrantEntry parseMySqlGrantStatementSafe(const QString &grantSql);
+QString buildMariaDbCatalogPrivilegesFallbackSql(bool includeRoutines = true);
+
 } // namespace quesail

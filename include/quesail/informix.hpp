@@ -45,4 +45,5 @@ struct InformixLocaleProperties {
 InformixLocaleProperties buildInformixLocaleProperties(const QString& dbLocale,
                                                        const QString& clientLocale = {});
 QString formatInformixLocaleJdbcSuffix(const InformixLocaleProperties& props);
+QString classifyInformixObjectFolder(const QString& tabtype);
 }

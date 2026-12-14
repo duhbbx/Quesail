@@ -102,4 +102,35 @@ DuplicateLineEdit duplicateEditorLineAtCursor(const QString &text,
                                               int cursorPos,
                                               bool placeCursorOnCopy = true);
 
+QString sanitizeClipboardTextForSqlEditorPaste(const QString &rawClipboardText);
+
+int findPreviousSqlStatementOffset(const QString &sql, int cursorOffset);
+QString suggestFirstLetterTableAlias(const QString &tableName,
+                                    const QStringList &usedAliases = {});
+bool sqlTableReferenceAlreadyHasAlias(const QString &tableReferenceClause);
+QString wrapPastedTextToColumnWidth(const QString &rawText, int maxLineWidth = 80);
+bool isClickHouseWithFillReadQuery(const QString &sql);
+QString toggleSqlLineComments(const QString &selectedSql,
+                              bool insertSpaceAfterDashes = true);
+QString duplicateEditorSelectionOrLine(const QString &text,
+                                     int selectionStart,
+                                     int selectionEnd,
+                                     int *outNewStart = nullptr,
+                                     int *outNewEnd = nullptr);
+QString trimTrailingSpacesPerLine(const QString &sql);
+QString sanitizePlainTextForClipboardCopy(const QString &text);
+enum class AdvancedPasteMode { QuotedCsv, SqlInClause, MultiRowValues };
+QString transformTextForAdvancedPaste(const QString &clipboardText, AdvancedPasteMode mode);
+QString computeRoutineEditorNextLineIndent(const QString &previousLine, int indentWidth = 4);
+QString extractSelectedSqlStatementsInclusive(const QString &fullText,
+                                              int selectionStart,
+                                              int selectionEnd);
+QString normalizeMultilineEditorPaste(const QString &clipboardText);
+QString selectSqlWordIncludingTempPrefix(const QString &text,
+                                          int cursorOffset,
+                                          int *outStart = nullptr,
+                                          int *outEnd = nullptr);
+bool validateExternalEditorCommand(const QString &editorCommandPath, QString *errorOut = nullptr);
+QStringList buildSqlOpenDialogFilters(bool includeExtensionlessAllFiles = true);
+
 } // namespace quesail

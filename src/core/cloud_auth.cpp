@@ -1181,4 +1181,148 @@ QStringList buildAwsSsmPortForwardArgs(const AwsSsmPortForwardSpec &spec) {
     return args;
 }
 
+CloudAuthPromptKind resolveCloudAuthPromptKind(bool useAwsIam,
+                                               bool useOAuth,
+                                               bool useClientCert) {
+    if (useAwsIam)
+        return CloudAuthPromptKind::AwsProfileOrIam;
+    if (useOAuth)
+        return CloudAuthPromptKind::OAuthBrowser;
+    if (useClientCert)
+        return CloudAuthPromptKind::ClientCertificate;
+    return CloudAuthPromptKind::DatabasePassword;
+}
+
+QString diagnoseAwsRdsPgHbaNoEncryptionError(const QString &serverError,
+                                             const QString &host) {
+    const QString err = serverError.trimmed();
+    if (err.contains(QLatin1String("pg_hba.conf"), Qt::CaseInsensitive) &&
+        err.contains(QLatin1String("no encryption"), Qt::CaseInsensitive)) {
+        const bool isRds = host.trimmed().toLower().endsWith(QLatin1String(".rds.amazonaws.com"));
+        if (isRds) {
+            return QStringLiteral("AWS RDS PostgreSQL 要求启用 SSL/TLS 加密连接，请在连接设置中将 SSL 模式设为 require 或 verify-full。");
+        }
+        return QStringLiteral("服务端 pg_hba.conf 拒绝非加密连接，请在连接设置中启用 SSL（require 或 verify-ca）。");
+    }
+    return {};
+}
+
+QStringList parseAwsCredentialsProfileNames(const QString &iniContent) {
+    QStringList profiles;
+    QSet<QString> seen;
+    const QStringList lines = iniContent.split(QLatin1Char('\n'));
+    static const QRegularExpression sectionRe(QStringLiteral("^\\s*\\[([^\\]]+)\\]\\s*(?:#.*)?$"));
+    for (const QString &line : lines) {
+        const auto m = sectionRe.match(line);
+        if (!m.hasMatch())
+            continue;
+        QString name = m.captured(1).trimmed();
+        if (name.startsWith(QLatin1String("profile "), Qt::CaseInsensitive))
+            name = name.mid(8).trimmed();
+        if (!name.isEmpty() && !seen.contains(name)) {
+            seen.insert(name);
+            profiles.append(name);
+        }
+    }
+    return profiles;
+}
+
+QStringList buildAwsSsmPortForwardCommandArgs(const QString &targetInstanceId,
+                                              const QString &remoteHost,
+                                              int remotePort,
+                                              int localPort,
+                                              const QString &awsProfile,
+                                              const QString &region) {
+    const QString instance = targetInstanceId.trimmed();
+    const QString rHost = remoteHost.trimmed();
+    if (instance.isEmpty() || rHost.isEmpty() ||
+        remotePort <= 0 || remotePort > 65535 ||
+        localPort <= 0 || localPort > 65535)
+        return {};
+    const QString paramsJson = QStringLiteral("{\"host\":[\"%1\"],\"portNumber\":[\"%2\"],\"localPortNumber\":[\"%3\"]}")
+                                   .arg(rHost)
+                                   .arg(remotePort)
+                                   .arg(localPort);
+    QStringList args{
+        QStringLiteral("ssm"),
+        QStringLiteral("start-session"),
+        QStringLiteral("--target"), instance,
+        QStringLiteral("--document-name"), QStringLiteral("AWS-StartPortForwardingSessionToRemoteHost"),
+        QStringLiteral("--parameters"), paramsJson,
+    };
+    const QString prof = awsProfile.trimmed();
+    if (!prof.isEmpty())
+        args << QStringLiteral("--profile") << prof;
+    const QString reg = region.trimmed();
+    if (!reg.isEmpty())
+        args << QStringLiteral("--region") << reg;
+    return args;
+}
+
+CloudSqlPostgresTarget normalizeCloudSqlPostgresTarget(const QString &hostOrInstanceName,
+                                                       int port) {
+    CloudSqlPostgresTarget out;
+    const QString raw = hostOrInstanceName.trimmed();
+    if (raw.isEmpty() || raw.contains(QChar::Null))
+        return out;
+    out.port = (port > 0 && port <= 65535) ? port : 5432;
+    const QStringList parts = raw.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    if (parts.size() == 3 && !raw.contains(QLatin1Char('/'))) {
+        out.valid = true;
+        out.isInstanceConnectionName = true;
+        out.project = parts.at(0);
+        out.region = parts.at(1);
+        out.instance = parts.at(2);
+        return out;
+    }
+    out.valid = true;
+    out.host = raw;
+    return out;
+}
+
+QVector<QPair<QString, QString>> buildPostgresKerberosGssOptions(const QString &gssEncMode,
+                                                                 const QString &krbSrvName) {
+    const QString mode = gssEncMode.trimmed().toLower();
+    const QString effMode = (mode == QLatin1String("disable") || mode == QLatin1String("require"))
+        ? mode
+        : QStringLiteral("prefer");
+    const QString srv = krbSrvName.trimmed().isEmpty() ? QStringLiteral("postgres") : krbSrvName.trimmed();
+    return {
+        {QStringLiteral("gssencmode"), effMode},
+        {QStringLiteral("krbsrvname"), srv},
+    };
+}
+
+AwsSsoRoleCredentialsCheck evaluateAwsSsoGetRoleCredentialsResult(
+    int httpStatus,
+    const QString &errorText,
+    int configuredTimeoutMs) {
+    AwsSsoRoleCredentialsCheck res;
+    res.effectiveTimeoutMs = (configuredTimeoutMs <= 0)
+        ? 15000
+        : qBound(5000, configuredTimeoutMs, 60000);
+    const QString lower = errorText.trimmed().toLower();
+    if (httpStatus >= 200 && httpStatus < 300 && lower.isEmpty()) {
+        res.ok = true;
+        return res;
+    }
+    if (lower.contains(QLatin1String("timed out")) || lower.contains(QLatin1String("timeout"))) {
+        res.timedOut = true;
+        res.diagnostic = QStringLiteral("AWS IAM Identity Center GetRoleCredentials 请求超时（当前超时阈值 %1 ms），请检查网络或代理设置后重试。")
+            .arg(res.effectiveTimeoutMs);
+        return res;
+    }
+    if (httpStatus == 401 || httpStatus == 403 ||
+        lower.contains(QLatin1String("expired")) ||
+        lower.contains(QLatin1String("unauthorized"))) {
+        res.tokenExpired = true;
+        res.diagnostic = QStringLiteral("AWS SSO 访谈令牌已过期或未授权，请重新执行 SSO 登录授权。");
+        return res;
+    }
+    res.diagnostic = errorText.trimmed().isEmpty()
+        ? QStringLiteral("AWS SSO 获取角色凭据失败（HTTP %1）。").arg(httpStatus)
+        : errorText.trimmed();
+    return res;
+}
+
 } // namespace quesail

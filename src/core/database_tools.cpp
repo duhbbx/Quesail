@@ -18,6 +18,7 @@
 #include "quesail/sql.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -2631,5 +2632,530 @@ QString buildProxySqlAdminTablesCatalogSql(const QString& schema) {
     if (!kSchemaRe.match(s).hasMatch())
         return {};
     return QStringLiteral("SHOW TABLES FROM %1;").arg(quoteIdentifier(s, DatabaseKind::MySQL));
+}
+
+int defaultPortForOceanBaseMode(DatabaseKind kind, bool viaObProxy) {
+    if (kind == DatabaseKind::OceanBase || kind == DatabaseKind::OceanBaseOracle)
+        return viaObProxy ? 2883 : 2881;
+    if (kind == DatabaseKind::Oracle)
+        return 1521;
+    return 3306;
+}
+
+int adaptOceanBasePortOnModeSwitch(int currentPort,
+                                   DatabaseKind oldKind,
+                                   DatabaseKind newKind,
+                                   bool viaObProxy) {
+    const int newDefault = defaultPortForOceanBaseMode(newKind, viaObProxy);
+    if (currentPort <= 0)
+        return newDefault;
+
+    const bool isKnownDefault =
+        (currentPort == defaultPortForOceanBaseMode(oldKind, viaObProxy) ||
+         currentPort == 3306 || currentPort == 1521 ||
+         currentPort == 2881 || currentPort == 2883);
+    return isKnownDefault ? newDefault : currentPort;
+}
+
+QString wrapSqlServerExecProcWithNocount(const QString& execSql) {
+    const QString trimmed = execSql.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression kNocountRe(
+        QStringLiteral("\\bSET\\s+NOCOUNT\\s+ON\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (kNocountRe.match(trimmed).hasMatch())
+        return trimmed;
+    return QStringLiteral("SET NOCOUNT ON;\n") + trimmed;
+}
+
+QStringList postgresFallbackMaintenanceDatabases(const QString& configuredDatabase,
+                                               const QString& username) {
+    QStringList out;
+    auto appendUnique = [&out](const QString& name) {
+        const QString t = name.trimmed();
+        if (!t.isEmpty() && !out.contains(t))
+            out.append(t);
+    };
+    appendUnique(configuredDatabase);
+    appendUnique(QStringLiteral("postgres"));
+    appendUnique(QStringLiteral("template1"));
+    appendUnique(username);
+    return out;
+}
+
+SqlServerDatabaseState classifySqlServerDatabaseState(const QString& stateDesc) {
+    const QString s = stateDesc.trimmed().toUpper();
+    if (s == QLatin1String("ONLINE"))     return SqlServerDatabaseState::Online;
+    if (s == QLatin1String("OFFLINE"))    return SqlServerDatabaseState::Offline;
+    if (s == QLatin1String("RESTORING"))  return SqlServerDatabaseState::Restoring;
+    if (s == QLatin1String("RECOVERING")) return SqlServerDatabaseState::Recovering;
+    if (s == QLatin1String("SUSPECT"))    return SqlServerDatabaseState::Suspect;
+    if (s == QLatin1String("EMERGENCY"))  return SqlServerDatabaseState::Emergency;
+    return SqlServerDatabaseState::Unknown;
+}
+
+bool isSqlServerDatabaseBrowsable(SqlServerDatabaseState state) {
+    return state == SqlServerDatabaseState::Online;
+}
+
+bool isZeroDatePlaceholder(const QString& rawDateText) {
+    static const QRegularExpression kZeroDateRe(
+        QStringLiteral("^0000-00-00(?:[T ]00:00:00(?:\\.0+)?)?$"));
+    return kZeroDateRe.match(rawDateText.trimmed()).hasMatch();
+}
+
+bool canSwitchDatabaseInCurrentSession(DatabaseKind kind,
+                                       bool inActiveTransaction,
+                                       QString* reason) {
+    if (kind == DatabaseKind::SQLServer && inActiveTransaction) {
+        if (reason)
+            *reason = QStringLiteral("SQL Server 活动事务中无法切换数据库，请先提交或回滚事务。");
+        return false;
+    }
+    return true;
+}
+
+QStringList buildPostgresForceDropDatabaseSql(const QString& databaseName,
+                                              int pgMajorVersion) {
+    const QString db = databaseName.trimmed();
+    if (db.isEmpty() || db.contains(QChar::Null) ||
+        db.contains(QLatin1Char('\r')) || db.contains(QLatin1Char('\n'))) {
+        return {};
+    }
+
+    const QString quotedDb = quoteIdentifier(db, DatabaseKind::PostgreSQL);
+    if (pgMajorVersion >= 13) {
+        return {QStringLiteral("DROP DATABASE %1 WITH (FORCE);").arg(quotedDb)};
+    }
+
+    QString escapedLiteral = db;
+    escapedLiteral.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return {
+        QStringLiteral(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = '%1' AND pid <> pg_backend_pid();")
+            .arg(escapedLiteral),
+        QStringLiteral("DROP DATABASE %1;").arg(quotedDb)
+    };
+}
+
+QString resolveDatabaseNameOnReconnect(const QString& lastActiveDatabase,
+                                       const QString& configuredDefaultDatabase) {
+    const QString active = lastActiveDatabase.trimmed();
+    if (!active.isEmpty())
+        return active;
+    return configuredDefaultDatabase.trimmed();
+}
+
+QString buildPostgresDatabasesCatalogSql(bool showAllDatabases, bool showTemplates) {
+    QString sql = QStringLiteral("SELECT datname FROM pg_database WHERE datallowconn = true ");
+    if (!showTemplates)
+        sql += QStringLiteral("AND datistemplate = false ");
+    if (!showAllDatabases)
+        sql += QStringLiteral("AND datname <> 'postgres' ");
+    sql += QStringLiteral("ORDER BY datname;");
+    return sql;
+}
+
+QString resolveColumnKeyBadgeRole(bool isPrimaryKey,
+                                  bool isForeignKey,
+                                  bool isUnique) {
+    if (isPrimaryKey && isForeignKey)
+        return QStringLiteral("PK+FK");
+    if (isPrimaryKey)
+        return QStringLiteral("PK");
+    if (isForeignKey)
+        return QStringLiteral("FK");
+    if (isUnique)
+        return QStringLiteral("UQ");
+    return {};
+}
+
+bool isProxySqlHostgroupLockError(const QString& serverError) {
+    const QString err = serverError.trimmed();
+    return err.contains(QLatin1String("9006")) ||
+           err.contains(QLatin1String("locked to hostgroup"), Qt::CaseInsensitive);
+}
+
+QString buildPostgresSafePreviewCastExpr(const QString& quotedColumn,
+                                         const QString& columnType,
+                                         int maxChars) {
+    const QString col = quotedColumn.trimmed();
+    if (col.isEmpty())
+        return {};
+    const int cap = qBound(32, maxChars, 65536);
+    const QString t = columnType.trimmed().toLower();
+    if (t == QLatin1String("xml") || t == QLatin1String("json") || t == QLatin1String("jsonb") ||
+        t == QLatin1String("geometry") || t == QLatin1String("geography") ||
+        t == QLatin1String("bytea") || t == QLatin1String("tsvector") || t == QLatin1String("uuid")) {
+        return QStringLiteral("left((%1)::text, %2)").arg(col).arg(cap);
+    }
+    return QStringLiteral("left(%1::text, %2)").arg(col).arg(cap);
+}
+
+QStringList kingbaseFallbackDefaultDatabases(const QString& configuredDb) {
+    QStringList out;
+    auto addUnique = [&out](const QString& name) {
+        const QString t = name.trimmed();
+        if (!t.isEmpty() && !out.contains(t))
+            out.append(t);
+    };
+    addUnique(configuredDb);
+    addUnique(QStringLiteral("test"));
+    addUnique(QStringLiteral("kingbase"));
+    addUnique(QStringLiteral("security"));
+    addUnique(QStringLiteral("template1"));
+    return out;
+}
+
+QString buildStarRocksDropViewOrMViewSql(const QString& database,
+                                         const QString& name,
+                                         bool isMaterializedView) {
+    const QString obj = name.trimmed();
+    if (obj.isEmpty())
+        return {};
+    const QString db = database.trimmed();
+    const QString target = db.isEmpty()
+                               ? quoteIdentifier(obj, DatabaseKind::StarRocks)
+                               : (quoteIdentifier(db, DatabaseKind::StarRocks) + QLatin1Char('.') +
+                                  quoteIdentifier(obj, DatabaseKind::StarRocks));
+    return QStringLiteral("DROP %1 IF EXISTS %2;")
+        .arg(isMaterializedView ? QStringLiteral("MATERIALIZED VIEW") : QStringLiteral("VIEW"),
+             target);
+}
+
+bool starRocksTableSupportsRowUpdate(const QString& tableModel) {
+    const QString m = tableModel.trimmed().toUpper();
+    return m == QLatin1String("PRIMARY_KEYS") ||
+           m == QLatin1String("PRIMARY KEY") ||
+           m == QLatin1String("UNIQUE_KEYS") ||
+           m == QLatin1String("UNIQUE KEY");
+}
+
+QString quoteDamengObjectPreservingCase(const QString& schema,
+                                        const QString& tableName) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    auto qDm = [](const QString& id) {
+        QString s = id.trimmed();
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    const QString sch = schema.trimmed();
+    if (sch.isEmpty())
+        return qDm(tbl);
+    return qDm(sch) + QLatin1Char('.') + qDm(tbl);
+}
+
+QString appendSqlServerTableHint(const QString& tableRefSql, const QString& hint) {
+    const QString ref = tableRefSql.trimmed();
+    if (ref.isEmpty())
+        return {};
+    const QString h = hint.trimmed().toUpper();
+    if (h != QLatin1String("NOLOCK") && h != QLatin1String("READUNCOMMITTED") &&
+        h != QLatin1String("READCOMMITTED") && h != QLatin1String("READPAST") &&
+        h != QLatin1String("UPDLOCK") && h != QLatin1String("HOLDLOCK") &&
+        h != QLatin1String("ROWLOCK") && h != QLatin1String("TABLOCK")) {
+        return ref;
+    }
+    return QStringLiteral("%1 WITH (%2)").arg(ref, h);
+}
+
+bool canApplyClickHouseSessionSetting(bool readOnlySession, const QString& settingName) {
+    if (readOnlySession && !settingName.trimmed().isEmpty())
+        return false;
+    return !settingName.trimmed().isEmpty();
+}
+
+bool postgresColumnTypeNeedsTextCastForLeft(const QString& columnType) {
+    const QString t = columnType.trimmed().toLower();
+    if (t.isEmpty())
+        return false;
+    if (t.endsWith(QStringLiteral("[]")) || t.startsWith(QLatin1Char('_')))
+        return true;
+    return t == QLatin1String("xml") || t == QLatin1String("json") ||
+           t == QLatin1String("jsonb") || t == QLatin1String("geometry") ||
+           t == QLatin1String("geography") || t == QLatin1String("bytea") ||
+           t == QLatin1String("tsvector") || t == QLatin1String("uuid") ||
+           t == QLatin1String("inet") || t == QLatin1String("cidr");
+}
+
+QString diagnoseMysqlCachingSha2PasswordError(const QString& serverError) {
+    const QString e = serverError.trimmed().toLower();
+    if (e.contains(QLatin1String("caching_sha2_password")) ||
+        e.contains(QLatin1String("public key retrieval is not allowed")) ||
+        e.contains(QLatin1String("rsa public key is not available"))) {
+        return QStringLiteral("MySQL 服务端使用 caching_sha2_password 认证插件：请启用 SSL/TLS 加密连接，或在高级驱动参数中开启 allowPublicKeyRetrieval=true。");
+    }
+    return {};
+}
+
+bool isPgDumpVersionCompatible(int toolMajorVersion, int serverMajorVersion) {
+    if (toolMajorVersion <= 0 || serverMajorVersion <= 0)
+        return false;
+    return toolMajorVersion >= serverMajorVersion && serverMajorVersion >= 10;
+}
+
+int parsePgToolMajorVersion(const QString& versionOutput) {
+    static const QRegularExpression pgVerRe(QStringLiteral("(?:PostgreSQL\\)?\\s*|pg_dump\\s+)(\\d+)(?:\\.\\d+)?"));
+    const auto m = pgVerRe.match(versionOutput);
+    if (!m.hasMatch())
+        return 0;
+    bool ok = false;
+    const int ver = m.captured(1).toInt(&ok);
+    return ok ? ver : 0;
+}
+
+QString resolveRestoreTargetDatabase(const QString& selectedDatabase,
+                                     const QString& profileDefaultDatabase,
+                                     const QStringList& availableDatabases) {
+    const QString sel = selectedDatabase.trimmed();
+    if (!sel.isEmpty())
+        return sel;
+    const QString prof = profileDefaultDatabase.trimmed();
+    if (!prof.isEmpty())
+        return prof;
+    for (const QString& db : availableDatabases) {
+        const QString trimmed = db.trimmed();
+        if (!trimmed.isEmpty() &&
+            trimmed != QLatin1String("template0") &&
+            trimmed != QLatin1String("template1"))
+            return trimmed;
+    }
+    return {};
+}
+
+QStringList filterExportScopeDatabases(const QStringList& allDatabases,
+                                       const QString& activeDatabase,
+                                       bool exportAllDatabases) {
+    if (exportAllDatabases)
+        return allDatabases;
+    const QString active = activeDatabase.trimmed();
+    if (active.isEmpty())
+        return allDatabases;
+    QStringList filtered;
+    for (const QString& db : allDatabases) {
+        if (db.compare(active, Qt::CaseInsensitive) == 0)
+            filtered << db;
+    }
+    if (filtered.isEmpty())
+        filtered << active;
+    return filtered;
+}
+
+QStringList normalizeBackupFileExtensions(const QStringList& rawExtensions) {
+    QStringList out;
+    QSet<QString> seen;
+    for (const QString& raw : rawExtensions) {
+        QString ext = raw.trimmed().toLower();
+        if (ext.isEmpty())
+            continue;
+        if (!ext.startsWith(QLatin1Char('.')))
+            ext.prepend(QLatin1Char('.'));
+        if (!seen.contains(ext)) {
+            seen.insert(ext);
+            out.append(ext);
+        }
+    }
+    if (out.isEmpty()) {
+        out << QStringLiteral(".sql") << QStringLiteral(".dump")
+            << QStringLiteral(".backup") << QStringLiteral(".tar")
+            << QStringLiteral(".gz");
+    }
+    return out;
+}
+
+bool validateLocalDumpOutputPath(const QString& localFilePath, QString* errorOut) {
+    const QString path = localFilePath.trimmed();
+    if (path.isEmpty() || path.contains(QChar::Null)) {
+        if (errorOut) *errorOut = QStringLiteral("请指定有效的本地导出文件路径。");
+        return false;
+    }
+    const QFileInfo fi(path);
+    if (fi.isDir() || path.endsWith(QLatin1Char('/')) || path.endsWith(QLatin1Char('\\'))) {
+        if (errorOut) *errorOut = QStringLiteral("导出输出路径不能仅是目录，请包含文件名。");
+        return false;
+    }
+    if (fi.fileName().trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("本地导出文件名无效。");
+        return false;
+    }
+    return true;
+}
+
+BackupPreflightReport validateAndPrepareBackupTarget(DatabaseKind kind,
+                                                     const QString& outputFilePath,
+                                                     const QString& binaryPath,
+                                                     bool ensureParentDir) {
+    BackupPreflightReport report;
+    const QString outPath = outputFilePath.trimmed();
+    QString pathErr;
+    if (!validateLocalDumpOutputPath(outPath, &pathErr)) {
+        report.error = pathErr;
+        return report;
+    }
+    const QFileInfo fi(outPath);
+    QDir parentDir = fi.dir();
+    if (!parentDir.exists()) {
+        if (!ensureParentDir || !parentDir.mkpath(QStringLiteral("."))) {
+            report.error = QStringLiteral("备份输出目录不存在且无法创建：%1").arg(parentDir.absolutePath());
+            return report;
+        }
+        report.createdMissingDirectory = true;
+    }
+    if (fi.exists())
+        report.warnings << QStringLiteral("目标备份文件已存在，将被安全覆盖：%1").arg(fi.fileName());
+    const QString bin = binaryPath.trimmed();
+    if (bin.isEmpty()) {
+        report.warnings << QStringLiteral("未指定原生备份可执行文件，将回退至内置 SQL 转储引擎。");
+    } else if (!QFileInfo::exists(bin) && bin.contains(QLatin1Char('/'))) {
+        report.error = QStringLiteral("指定的备份工具路径不存在：%1").arg(bin);
+        return report;
+    }
+    const QString toolLabel = bin.isEmpty()
+        ? QStringLiteral("internal-sql-dump")
+        : QFileInfo(bin).fileName();
+    report.readableCommandSummary = QStringLiteral("[%1] %2 -> %3")
+        .arg(databaseKindName(kind), toolLabel, fi.fileName());
+    report.ready = true;
+    return report;
+}
+
+bool isBackupProcessPotentiallyStuck(qint64 idleSecondsWithoutOutput,
+                                     qint64 stallThresholdSeconds) {
+    const qint64 threshold = qMax<qint64>(30, stallThresholdSeconds);
+    return idleSecondsWithoutOutput >= threshold;
+}
+
+QStringList buildOptimizedMySqlDumpArgs(const QString& database,
+                                        const QStringList& tables,
+                                        bool singleTransaction,
+                                        bool quick,
+                                        bool skipColumnStatistics,
+                                        bool extendedInsert) {
+    const QString db = database.trimmed();
+    if (db.isEmpty() || db.contains(QChar::Null))
+        return {};
+    QStringList args;
+    if (singleTransaction)
+        args << QStringLiteral("--single-transaction");
+    if (quick)
+        args << QStringLiteral("--quick");
+    if (skipColumnStatistics)
+        args << QStringLiteral("--column-statistics=0");
+    if (extendedInsert)
+        args << QStringLiteral("--extended-insert");
+    args << QStringLiteral("--hex-blob")
+         << QStringLiteral("--default-character-set=utf8mb4")
+         << db;
+    for (const QString& t : tables) {
+        const QString clean = t.trimmed();
+        if (!clean.isEmpty() && !clean.contains(QChar::Null))
+            args << clean;
+    }
+    return args;
+}
+
+bool didDamengNativeExportSucceed(int exitCode,
+                                  const QString& stdoutText,
+                                  const QString& stderrText) {
+    if (exitCode != 0)
+        return false;
+    const QString combined = stdoutText + QLatin1Char('\n') + stderrText;
+    const QString upper = combined.toUpper();
+    if (combined.contains(QStringLiteral("成功终止导出")) ||
+        combined.contains(QStringLiteral("成功终止导入")) ||
+        combined.contains(QStringLiteral("导出成功")) ||
+        combined.contains(QStringLiteral("导入成功")) ||
+        upper.contains(QLatin1String("EXPORT TERMINATED SUCCESSFULLY")) ||
+        upper.contains(QLatin1String("IMPORT TERMINATED SUCCESSFULLY")) ||
+        upper.contains(QLatin1String("TERMINATE EXPORT WITH WARNING"))) {
+        return true;
+    }
+    return !upper.contains(QLatin1String("FAIL")) && !combined.contains(QStringLiteral("失败"));
+}
+
+bool shouldSkipSlowResultMetadataLookup(DatabaseKind kind,
+                                        int columnCount,
+                                        bool fastExecuteMode) {
+    if (!fastExecuteMode)
+        return false;
+    if (columnCount > 32)
+        return true;
+    return isMySqlFamily(kind) || kind == DatabaseKind::StarRocks || kind == DatabaseKind::Doris;
+}
+
+QString buildVitessSafeTablesCatalogSql(const QString& keyspace) {
+    QString ks = keyspace.trimmed();
+    ks.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (ks.isEmpty())
+        return QStringLiteral("SHOW FULL TABLES;");
+    return QStringLiteral(
+        "SELECT TABLE_NAME, TABLE_TYPE "
+        "FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA = '%1' "
+        "ORDER BY TABLE_NAME;")
+        .arg(ks);
+}
+
+QString formatAccurateTableSizeAndRows(qint64 exactRowCount,
+                                       qint64 estimatedRowCount,
+                                       qint64 dataBytes) {
+    const qint64 rows = (exactRowCount >= 0) ? exactRowCount : qMax<qint64>(0, estimatedRowCount);
+    const QString rowTag = (exactRowCount >= 0)
+        ? QStringLiteral("%1 rows").arg(rows)
+        : QStringLiteral("~%1 rows").arg(rows);
+    if (dataBytes < 0)
+        return rowTag;
+    if (dataBytes < 1024)
+        return QStringLiteral("%1 (%2 B)").arg(rowTag).arg(dataBytes);
+    if (dataBytes < 1024 * 1024)
+        return QStringLiteral("%1 (%2 KiB)").arg(rowTag).arg(static_cast<double>(dataBytes) / 1024.0, 0, 'f', 1);
+    return QStringLiteral("%1 (%2 MiB)").arg(rowTag).arg(static_cast<double>(dataBytes) / (1024.0 * 1024.0), 0, 'f', 2);
+}
+
+QString diagnoseMySqlRestoreExitCode(int exitCode, const QString& stderrText) {
+    if (exitCode == 0)
+        return {};
+    const QString err = stderrText.trimmed();
+    if (exitCode == 12) {
+        return QStringLiteral("MySQL/MariaDB 恢复进程返回退出码 12（客户端中断或内存/数据包超限）：请检查 max_allowed_packet 与目标字符集设置。%1")
+            .arg(err.isEmpty() ? QString() : (QLatin1Char(' ') + err));
+    }
+    return QStringLiteral("数据库恢复进程异常退出（退出码 %1）：%2").arg(exitCode).arg(err);
+}
+
+bool validateCrossDialectBackupOptions(DatabaseKind kind,
+                                       const QString& format,
+                                       bool includeSchema,
+                                       bool includeData,
+                                       QString* errorOut) {
+    if (!includeSchema && !includeData) {
+        if (errorOut) *errorOut = QStringLiteral("请至少勾选“导出结构”或“导出数据”中的一项。");
+        return false;
+    }
+    const QString fmt = format.trimmed().toLower();
+    if ((kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::MySQL ||
+         kind == DatabaseKind::MariaDB || kind == DatabaseKind::Db2) &&
+        fmt.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("请指定有效的备份输出格式。");
+        return false;
+    }
+    return true;
+}
+
+CrossDbExportBatchPlan planChunkedCrossDbExportBatches(qint64 totalRows, int requestedBatchSize) {
+    CrossDbExportBatchPlan plan;
+    plan.batchSize = (requestedBatchSize <= 0) ? 1000 : qBound(100, requestedBatchSize, 50000);
+    if (totalRows <= 0) {
+        plan.totalBatches = 0;
+        plan.useExplicitCheckpoint = false;
+        return plan;
+    }
+    plan.totalBatches = static_cast<int>((totalRows + plan.batchSize - 1) / plan.batchSize);
+    plan.useExplicitCheckpoint = (plan.totalBatches > 1);
+    return plan;
 }
 }

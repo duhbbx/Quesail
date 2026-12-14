@@ -188,4 +188,32 @@ bool isValidCqlWriteConsistency(CqlConsistencyLevel level, QString* reason) {
 QString buildCqlConsistencyCommand(CqlConsistencyLevel level) {
     return QStringLiteral("CONSISTENCY %1;").arg(formatCqlConsistencyLevel(level));
 }
+
+QString formatCqlUuidCanonicalString(const QVariant& rawValue) {
+    if (!rawValue.isValid() || rawValue.isNull())
+        return {};
+    if (rawValue.userType() == QMetaType::QUuid) {
+        return rawValue.toUuid().toString(QUuid::WithoutBraces).toLower();
+    }
+    if (rawValue.userType() == QMetaType::QByteArray) {
+        const QByteArray bytes = rawValue.toByteArray();
+        if (bytes.size() == 16)
+            return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces).toLower();
+    }
+    const QString text = rawValue.toString().trimmed();
+    const QUuid parsed(text);
+    if (!parsed.isNull())
+        return parsed.toString(QUuid::WithoutBraces).toLower();
+    QString hex = text;
+    if (hex.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+        hex = hex.mid(2);
+    hex.remove(QLatin1Char('-'));
+    static const QRegularExpression hex32Re(QStringLiteral("^[0-9a-fA-F]{32}$"));
+    if (hex32Re.match(hex).hasMatch()) {
+        const QString formatted = QStringLiteral("%1-%2-%3-%4-%5")
+            .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
+        return formatted.toLower();
+    }
+    return text;
+}
 }

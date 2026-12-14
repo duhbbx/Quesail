@@ -130,6 +130,18 @@ DashboardChartZoomBounds clampDashboardChartZoom(double requestedZoom,
                                                  double minZoom = 0.25,
                                                  double maxZoom = 16.0);
 
+QString formatSessionsAsTsvForClipboard(const QVector<DbSessionInfo> &sessions,
+                                        bool includeHeader = true);
+
+QString buildOracleLocksAndSessionsCatalogSql();
+QStringList extractPostgresRaiseNoticeMessages(const QStringList &serverOutputLines);
+
+double computeSafeNonNegativeCounterDelta(double previousValue, double currentValue);
+QString buildOracleBlockingSessionsCatalogSql(bool includeIdleSessions = false);
+QString formatRunningQueryElapsedTime(qint64 elapsedMs);
+QString buildSafeSessionProcessListSql(DatabaseKind kind);
+bool shouldAbortSessionManagerRefresh(const Cancellation &cancel);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DbMonitorSnapshot)

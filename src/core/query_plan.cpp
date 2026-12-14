@@ -359,4 +359,201 @@ QJsonObject buildMongoExplainCommand(const QString &collection,
     cmd.insert(QStringLiteral("verbosity"), verb);
     return cmd;
 }
+
+bool statementSupportsExecutionPlan(DatabaseKind kind, const QString &sql) {
+    QString s = sql.trimmed();
+    while (!s.isEmpty()) {
+        if (s.startsWith(QStringLiteral("--"))) {
+            const int nl = s.indexOf(QLatin1Char('\n'));
+            s = (nl < 0) ? QString() : s.mid(nl + 1).trimmed();
+        } else if (s.startsWith(QStringLiteral("/*"))) {
+            const int end = s.indexOf(QStringLiteral("*/"), 2);
+            s = (end < 0) ? QString() : s.mid(end + 2).trimmed();
+        } else {
+            break;
+        }
+    }
+    if (s.isEmpty())
+        return false;
+
+    int sp = 0;
+    while (sp < s.size() && (s.at(sp).isLetterOrNumber() || s.at(sp) == QLatin1Char('_')))
+        ++sp;
+    const QString first = s.left(sp).toUpper();
+    if (first == QLatin1String("SELECT") || first == QLatin1String("WITH") ||
+        first == QLatin1String("VALUES") || first == QLatin1String("TABLE")) {
+        return true;
+    }
+    if (first == QLatin1String("INSERT") || first == QLatin1String("UPDATE") ||
+        first == QLatin1String("DELETE") || first == QLatin1String("REPLACE")) {
+        return isMySqlFamily(kind) || usesNativePostgres(kind) ||
+               kind == DatabaseKind::Oracle || kind == DatabaseKind::SQLServer ||
+               kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb ||
+               kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Dameng ||
+               kind == DatabaseKind::Kingbase || kind == DatabaseKind::GaussDb ||
+               kind == DatabaseKind::OpenGauss;
+    }
+    return false;
+}
+
+QStringList extractTopLevelCteNamesFromExplainOrQuery(const QString &sql) {
+    const int n = sql.size();
+    int i = 0;
+
+    auto skipWsAndComments = [&]() {
+        while (i < n) {
+            while (i < n && sql.at(i).isSpace())
+                ++i;
+            if (i + 1 < n && sql.at(i) == QLatin1Char('-') && sql.at(i + 1) == QLatin1Char('-')) {
+                while (i < n && sql.at(i) != QLatin1Char('\n'))
+                    ++i;
+                continue;
+            }
+            if (i + 1 < n && sql.at(i) == QLatin1Char('/') && sql.at(i + 1) == QLatin1Char('*')) {
+                const int end = sql.indexOf(QStringLiteral("*/"), i + 2);
+                i = (end < 0) ? n : (end + 2);
+                continue;
+            }
+            break;
+        }
+    };
+
+    auto readWord = [&]() -> QString {
+        skipWsAndComments();
+        if (i >= n)
+            return {};
+        const int start = i;
+        while (i < n && (sql.at(i).isLetterOrNumber() || sql.at(i) == QLatin1Char('_')))
+            ++i;
+        return sql.mid(start, i - start);
+    };
+
+    QString kw = readWord().toUpper();
+    if (kw == QLatin1String("EXPLAIN")) {
+        while (i < n) {
+            skipWsAndComments();
+            if (i < n && sql.at(i) == QLatin1Char('(')) {
+                int depth = 1;
+                ++i;
+                while (i < n && depth > 0) {
+                    if (sql.at(i) == QLatin1Char('(')) ++depth;
+                    else if (sql.at(i) == QLatin1Char(')')) --depth;
+                    ++i;
+                }
+                continue;
+            }
+            const int savedPos = i;
+            const QString opt = readWord().toUpper();
+            if (opt == QLatin1String("ANALYZE") || opt == QLatin1String("VERBOSE") ||
+                opt == QLatin1String("COSTS") || opt == QLatin1String("BUFFERS") ||
+                opt == QLatin1String("EXTENDED") || opt == QLatin1String("FORMAT") ||
+                opt == QLatin1String("JSON") || opt == QLatin1String("TEXT") ||
+                opt == QLatin1String("TREE") || opt == QLatin1String("QUERY") ||
+                opt == QLatin1String("PLAN") || opt == QLatin1String("FOR")) {
+                continue;
+            }
+            i = savedPos;
+            break;
+        }
+        kw = readWord().toUpper();
+    }
+
+    if (kw != QLatin1String("WITH"))
+        return {};
+
+    const int beforeRec = i;
+    if (readWord().toUpper() != QLatin1String("RECURSIVE"))
+        i = beforeRec;
+
+    QStringList cteNames;
+    while (i < n) {
+        skipWsAndComments();
+        if (i >= n)
+            break;
+
+        QString name;
+        if (sql.at(i) == QLatin1Char('"') || sql.at(i) == QLatin1Char('`')) {
+            const QChar quote = sql.at(i++);
+            const int start = i;
+            while (i < n && sql.at(i) != quote)
+                ++i;
+            name = sql.mid(start, i - start);
+            if (i < n) ++i;
+        } else {
+            name = readWord();
+        }
+        if (name.isEmpty())
+            break;
+
+        // Optional column list: (col1, col2)
+        skipWsAndComments();
+        if (i < n && sql.at(i) == QLatin1Char('(')) {
+            int d = 1;
+            ++i;
+            while (i < n && d > 0) {
+                if (sql.at(i) == QLatin1Char('(')) ++d;
+                else if (sql.at(i) == QLatin1Char(')')) --d;
+                ++i;
+            }
+        }
+
+        const QString asKw = readWord().toUpper();
+        if (asKw != QLatin1String("AS"))
+            break;
+
+        // Optional NOT MATERIALIZED / MATERIALIZED
+        const int beforeMat = i;
+        QString nextKw = readWord().toUpper();
+        if (nextKw == QLatin1String("NOT"))
+            nextKw = readWord().toUpper();
+        if (nextKw != QLatin1String("MATERIALIZED"))
+            i = beforeMat;
+
+        skipWsAndComments();
+        if (i >= n || sql.at(i) != QLatin1Char('('))
+            break;
+
+        cteNames.append(name);
+
+        // Skip balanced CTE body respecting string literals
+        int depth = 1;
+        ++i;
+        while (i < n && depth > 0) {
+            const QChar c = sql.at(i);
+            if (c == QLatin1Char('\'') || c == QLatin1Char('"')) {
+                ++i;
+                while (i < n && sql.at(i) != c) {
+                    if (i + 1 < n && sql.at(i + 1) == c && sql.at(i) == c)
+                        ++i;
+                    ++i;
+                }
+                if (i < n) ++i;
+                continue;
+            }
+            if (c == QLatin1Char('(')) ++depth;
+            else if (c == QLatin1Char(')')) --depth;
+            ++i;
+        }
+
+        skipWsAndComments();
+        if (i < n && sql.at(i) == QLatin1Char(',')) {
+            ++i;
+            continue;
+        }
+        break;
+    }
+
+    return cteNames;
+}
+
+double computeExplainGraphZoomScale(double currentScale,
+                                    double factor,
+                                    double minScale,
+                                    double maxScale) {
+    const double lo = qMax(0.05, minScale);
+    const double hi = qMax(lo, maxScale);
+    const double safeFactor = (factor > 0.0) ? factor : 1.0;
+    const double next = currentScale * safeFactor;
+    return qBound(lo, next, hi);
+}
 } // namespace quesail

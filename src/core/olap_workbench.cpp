@@ -1101,4 +1101,74 @@ bool shouldSkipDefaultOrderByForPreview(DatabaseKind kind,
     }
     return false;
 }
+
+QString buildDorisAlterTableCommentSql(const QString& database,
+                                       const QString& tableName,
+                                       const QString& comment) {
+    QString db = database.trimmed();
+    QString tbl = tableName.trimmed();
+    QString cmt = comment;
+    if (tbl.isEmpty() || db.contains(QChar::Null) || tbl.contains(QChar::Null) || cmt.contains(QChar::Null))
+        return {};
+    tbl.replace(QLatin1Char('`'), QStringLiteral("``"));
+    cmt.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString target;
+    if (!db.isEmpty()) {
+        db.replace(QLatin1Char('`'), QStringLiteral("``"));
+        target = QStringLiteral("`%1`.`%2`").arg(db, tbl);
+    } else {
+        target = QStringLiteral("`%1`").arg(tbl);
+    }
+    return QStringLiteral("ALTER TABLE %1 MODIFY COMMENT '%2';").arg(target, cmt);
+}
+
+QString buildDorisCatalogTablesSql(const QString& catalogName, const QString& databaseName) {
+    QString cat = catalogName.trimmed();
+    QString db = databaseName.trimmed();
+    if (db.isEmpty() || cat.contains(QChar::Null) || db.contains(QChar::Null))
+        return {};
+    db.replace(QLatin1Char('`'), QStringLiteral("``"));
+    if (cat.isEmpty())
+        return QStringLiteral("SHOW TABLES FROM `%1`;").arg(db);
+    cat.replace(QLatin1Char('`'), QStringLiteral("``"));
+    return QStringLiteral("SHOW TABLES FROM `%1`.`%2`;").arg(cat, db);
+}
+
+OlapMysqlCompatProfile olapMysqlCompatProfile(DatabaseKind kind, const QString& serverVersion) {
+    OlapMysqlCompatProfile profile;
+    if (kind != DatabaseKind::Doris && kind != DatabaseKind::StarRocks)
+        return profile;
+    const QString v = serverVersion.trimmed();
+    profile.disableCompression = true;
+    profile.disablePreparedStatements = true;
+    if (kind == DatabaseKind::StarRocks && (v.startsWith(QLatin1String("1.")) || v.startsWith(QLatin1String("2.")))) {
+        profile.legacyHandshake = true;
+        profile.recommendedConnectNote = QStringLiteral("StarRocks 旧版本建议关闭服务端 Prepared Statements 与压缩握手。");
+    } else if (kind == DatabaseKind::Doris) {
+        profile.recommendedConnectNote = QStringLiteral("Doris MySQL 协议建议关闭 zlib 压缩并在握手失败时禁用多路复用连接。");
+    }
+    return profile;
+}
+
+QString buildDorisUsersAndGrantsCatalogSql() {
+    return QStringLiteral("SHOW ALL GRANTS;");
+}
+
+QString formatDorisExternalCatalogTableRef(const QString& catalogName,
+                                           const QString& databaseName,
+                                           const QString& tableName) {
+    QString cat = catalogName.trimmed();
+    QString db = databaseName.trimmed();
+    QString tbl = tableName.trimmed();
+    if (db.isEmpty() || tbl.isEmpty() || cat.contains(QChar::Null) ||
+        db.contains(QChar::Null) || tbl.contains(QChar::Null))
+        return {};
+    auto qBt = [](QString id) {
+        id.replace(QLatin1Char('`'), QStringLiteral("``"));
+        return QStringLiteral("`%1`").arg(id);
+    };
+    if (cat.isEmpty())
+        return QStringLiteral("%1.%2").arg(qBt(db), qBt(tbl));
+    return QStringLiteral("%1.%2.%3").arg(qBt(cat), qBt(db), qBt(tbl));
+}
 }

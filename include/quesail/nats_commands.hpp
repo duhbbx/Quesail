@@ -3,6 +3,8 @@
 #include "quesail/types.hpp"
 
 #include <QJsonObject>
+#include <QPair>
+#include <QVector>
 #include <optional>
 
 namespace quesail {
@@ -24,5 +26,13 @@ bool natsSubjectMatches(const QByteArray& pattern,const QByteArray& subject);
 QByteArray natsMessageGetBody(quint64 sequence,const QByteArray& nextSubject);
 std::optional<NatsStoredMessage> parseNatsStoredMessage(const QByteArray& response);
 NatsMessageCommand parseNatsMessageCommand(bool readOnly,const QJsonObject&);
+struct NatsPublishSpec {
+    QString subject;
+    QString replyTo;
+    QByteArray payload;
+    QVector<QPair<QString, QString>> headers;
+    bool jetStream = false;
+};
+QByteArray formatNatsProtocolCommand(const NatsPublishSpec& spec);
 
 }

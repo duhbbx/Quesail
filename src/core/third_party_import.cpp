@@ -1940,4 +1940,202 @@ void normalizeImportedConnectionForSecretStorage(ConnectionProfile &profile,
     }
 }
 
+DatabaseKind resolveDbeaverImportedDatabaseKind(const QString& driverId, const QString& jdbcUrl) {
+    const QString drv = driverId.trimmed().toLower();
+    const QString url = jdbcUrl.trimmed().toLower();
+    if (url.startsWith(QLatin1String("jdbc:db2:")) || drv.contains(QLatin1String("db2")) ||
+        drv.contains(QLatin1String("ibm_db")) || drv == QLatin1String("ibm"))
+        return DatabaseKind::Db2;
+    if (url.startsWith(QLatin1String("jdbc:snowflake:")) || drv.contains(QLatin1String("snowflake")))
+        return DatabaseKind::Snowflake;
+    if (url.startsWith(QLatin1String("jdbc:bigquery:")) || drv.contains(QLatin1String("bigquery")))
+        return DatabaseKind::BigQuery;
+    if (url.startsWith(QLatin1String("jdbc:redshift:")) || drv.contains(QLatin1String("redshift")))
+        return DatabaseKind::Redshift;
+    if (url.startsWith(QLatin1String("jdbc:databricks:")) || drv.contains(QLatin1String("databricks")))
+        return DatabaseKind::DatabricksSql;
+    if (url.startsWith(QLatin1String("jdbc:postgresql:")) || drv.contains(QLatin1String("postgres")))
+        return DatabaseKind::PostgreSQL;
+    if (url.startsWith(QLatin1String("jdbc:mariadb:")) || drv.contains(QLatin1String("mariadb")))
+        return DatabaseKind::MariaDB;
+    if (url.startsWith(QLatin1String("jdbc:mysql:")) || drv.contains(QLatin1String("mysql")))
+        return DatabaseKind::MySQL;
+    if (url.startsWith(QLatin1String("jdbc:sqlserver:")) || drv.contains(QLatin1String("sqlserver")) ||
+        drv.contains(QLatin1String("mssql")))
+        return DatabaseKind::SQLServer;
+    if (url.startsWith(QLatin1String("jdbc:oracle:")) || drv.contains(QLatin1String("oracle")))
+        return DatabaseKind::Oracle;
+    if (url.startsWith(QLatin1String("jdbc:clickhouse:")) || drv.contains(QLatin1String("clickhouse")))
+        return DatabaseKind::ClickHouse;
+    return DatabaseKind::PostgreSQL;
+}
+
+QVector<ThirdPartyImportItem> parseIdeaNonStandardDataSourcesXml(const QByteArray& xmlBytes,
+                                                                 QStringList* warnings) {
+    QVector<ThirdPartyImportItem> items;
+    if (xmlBytes.trimmed().isEmpty())
+        return items;
+
+    QXmlStreamReader xml(xmlBytes);
+    bool insideDataSource = false;
+    QString currentName;
+    QString currentDriver;
+    QString currentUrl;
+    QString currentUser;
+
+    auto flushEntry = [&]() {
+        if (!insideDataSource || currentUrl.isEmpty()) {
+            insideDataSource = false;
+            return;
+        }
+        const QString lowerUrl = currentUrl.toLower();
+        const bool isNonStandard =
+            lowerUrl.startsWith(QLatin1String("jdbc:snowflake:")) ||
+            lowerUrl.startsWith(QLatin1String("jdbc:bigquery:")) ||
+            lowerUrl.startsWith(QLatin1String("jdbc:redshift:")) ||
+            lowerUrl.startsWith(QLatin1String("jdbc:databricks:"));
+        if (!isNonStandard) {
+            insideDataSource = false;
+            return;
+        }
+
+        ThirdPartyImportItem item;
+        item.sourceFormat = QStringLiteral("idea-datasource");
+        item.profile.name = currentName.isEmpty() ? QStringLiteral("Imported IDEA Connection") : currentName;
+        item.profile.driver = resolveDbeaverImportedDatabaseKind(currentDriver, currentUrl);
+        item.profile.username = currentUser;
+        item.profile.password.clear();
+        item.profile.savePassword = false;
+        item.profile.credentialSource = CredentialSource::Prompt;
+
+        const QString stripped = currentUrl.mid(5); // strip "jdbc:"
+        const QUrl parsed = QUrl::fromUserInput(stripped);
+        if (parsed.isValid()) {
+            item.profile.host = parsed.host();
+            if (parsed.port() > 0)
+                item.profile.port = parsed.port();
+            QString dbPath = parsed.path();
+            if (dbPath.startsWith(QLatin1Char('/')))
+                dbPath.remove(0, 1);
+            if (!dbPath.isEmpty())
+                item.profile.database = dbPath;
+            const QUrlQuery q(parsed);
+            if (item.profile.database.isEmpty() && q.hasQueryItem(QStringLiteral("db")))
+                item.profile.database = q.queryItemValue(QStringLiteral("db"));
+            if (item.profile.database.isEmpty() && q.hasQueryItem(QStringLiteral("ProjectId")))
+                item.profile.database = q.queryItemValue(QStringLiteral("ProjectId"));
+        }
+        if (item.profile.host.isEmpty()) {
+            static const QRegularExpression hostRe(QStringLiteral("jdbc:[a-z]+://([^:/;?&]+)"));
+            const auto hm = hostRe.match(currentUrl);
+            if (hm.hasMatch())
+                item.profile.host = hm.captured(1);
+        }
+        if (item.profile.host.isEmpty() && warnings) {
+            warnings->append(QStringLiteral("连接 \"%1\" 缺少有效主机地址。").arg(item.profile.name));
+        }
+        items.append(item);
+        insideDataSource = false;
+    };
+
+    while (!xml.atEnd()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::DTD) {
+            if (warnings)
+                warnings->append(QStringLiteral("已拒绝包含 XML DTD 声明的导入内容。"));
+            return {};
+        }
+        if (token == QXmlStreamReader::StartElement) {
+            if (xml.name() == QLatin1String("data-source")) {
+                flushEntry();
+                insideDataSource = true;
+                currentName = xml.attributes().value(QLatin1String("name")).toString().trimmed();
+                currentDriver.clear();
+                currentUrl.clear();
+                currentUser.clear();
+            } else if (insideDataSource) {
+                if (xml.name() == QLatin1String("jdbc-driver"))
+                    currentDriver = xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+                else if (xml.name() == QLatin1String("jdbc-url"))
+                    currentUrl = xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+                else if (xml.name() == QLatin1String("user-name"))
+                    currentUser = xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+            }
+        } else if (token == QXmlStreamReader::EndElement && xml.name() == QLatin1String("data-source")) {
+            flushEntry();
+        }
+    }
+    flushEntry();
+    return items;
+}
+
+QString remapImportedCrossPlatformPath(const QString& rawPath,
+                                       const QString& targetHomeDir,
+                                       bool targetIsUnix) {
+    QString path = rawPath.trimmed();
+    if (path.isEmpty() || path.contains(QChar::Null))
+        return {};
+    QString home = targetHomeDir.trimmed();
+    if (home.endsWith(QLatin1Char('/')) || home.endsWith(QLatin1Char('\\')))
+        home.chop(1);
+
+    QString normalized = path;
+    normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+
+    if (!home.isEmpty()) {
+        static const QRegularExpression winUserRe(
+            QStringLiteral("^(?:[A-Za-z]:/Users/[^/]+|%USERPROFILE%)(/.*)?$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto wm = winUserRe.match(normalized);
+        if (wm.hasMatch()) {
+            normalized = home + wm.captured(1);
+        } else if (normalized == QLatin1String("~") || normalized.startsWith(QLatin1String("~/"))) {
+            normalized = home + normalized.mid(1);
+        } else if (normalized.startsWith(QLatin1String("$HOME/"))) {
+            normalized = home + normalized.mid(5);
+        }
+    }
+
+    if (targetIsUnix) {
+        normalized = QDir::cleanPath(normalized);
+        return normalized;
+    }
+    normalized.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    return normalized;
+}
+
+QByteArray normalizeNavicatConnectionFileContent(const QByteArray& rawBytes) {
+    if (rawBytes.isEmpty())
+        return {};
+    QString text;
+    if (rawBytes.startsWith("\xFF\xFE") || rawBytes.startsWith("\xFE\xFF")) {
+        const bool bigEndian = rawBytes.startsWith("\xFE\xFF");
+        const QByteArray payload = rawBytes.mid(2);
+        QString decoded;
+        decoded.reserve(payload.size() / 2);
+        for (int i = 0; i + 1 < payload.size(); i += 2) {
+            const uchar hi = static_cast<uchar>(bigEndian ? payload.at(i) : payload.at(i + 1));
+            const uchar lo = static_cast<uchar>(bigEndian ? payload.at(i + 1) : payload.at(i));
+            decoded.append(QChar((static_cast<ushort>(hi) << 8) | static_cast<ushort>(lo)));
+        }
+        text = decoded;
+    } else if (rawBytes.startsWith("\xEF\xBB\xBF")) {
+        text = QString::fromUtf8(rawBytes.mid(3));
+    } else {
+        text = QString::fromUtf8(rawBytes);
+    }
+    const int xmlIdx = text.indexOf(QLatin1String("<?xml"), 0, Qt::CaseInsensitive);
+    const int connIdx = text.indexOf(QLatin1String("<Connections"), 0, Qt::CaseInsensitive);
+    int start = -1;
+    if (xmlIdx >= 0 && connIdx >= 0)
+        start = qMin(xmlIdx, connIdx);
+    else
+        start = qMax(xmlIdx, connIdx);
+    if (start > 0)
+        text = text.mid(start);
+    else
+        text = text.trimmed();
+    return text.toUtf8();
+}
+
 } // namespace quesail

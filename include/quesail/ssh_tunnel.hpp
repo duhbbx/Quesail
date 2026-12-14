@@ -1,5 +1,6 @@
 #pragma once
 #include "types.hpp"
+#include "connection_options.hpp"
 #include <stdexcept>
 namespace quesail {
 class SshHostKeyError final:public std::runtime_error {
@@ -123,4 +124,103 @@ struct SshCliTunnelSpec {
 
 QStringList buildNativeSshCliTunnelArgs(const SshCliTunnelSpec &spec);
 bool isTailscaleSshHost(const QString &host);
+
+struct SshPrivateKeyInspection {
+    bool validPem = false;
+    bool encrypted = false;
+    QString formatName;
+    QString error;
+};
+
+SshPrivateKeyInspection inspectSshPrivateKeyPem(const QString &pemText);
+bool knownHostsContainsServerEntry(const QString &knownHostsContent,
+                                   const QString &host,
+                                   int port = 22);
+
+QStringList appendSshPkcs11ProviderArgs(const QStringList &baseArgs,
+                                        const QString &pkcs11LibraryPath,
+                                        QString *error = nullptr);
+
+bool shouldParsePrivateKeyForSshAuth(SshAuthentication authMode);
+
+struct SshConfigHostMatch {
+    QString hostName;
+    QString user;
+    int port = 0;
+    QString identityFile;
+    QString proxyJump;
+    bool matched = false;
+};
+
+SshConfigHostMatch resolveSshConfigForHostAlias(const QString &sshConfigContent,
+                                                const QString &hostAlias);
+QString resolveEffectiveSshUsername(const QString &explicitSshUser,
+                                    const QString &sshConfigUser,
+                                    const QString &osLocalUser);
+
+struct SshReconnectBackoffPlan {
+    bool shouldRetry = false;
+    int delayMs = 0;
+    int nextAttempt = 0;
+};
+
+SshReconnectBackoffPlan computeSshTunnelReconnectPlan(int attemptCount,
+                                                      int maxAttempts = 5,
+                                                      int baseDelayMs = 1000);
+int resolveEffectiveSshPort(int explicitProfilePort,
+                            int sshConfigPort,
+                            int defaultPort = 22);
+struct SshAgentSocketResolution {
+    QString socketPath;
+    bool isCustomOverride = false;
+    bool valid = false;
+    QString warning;
+};
+SshAgentSocketResolution resolveSshAgentSocketPath(const QString& customSocketPath,
+                                                   const QString& envSshAuthSock);
+struct SshJumpHostHop {
+    QString user;
+    QString host;
+    int port = 22;
+};
+QVector<SshJumpHostHop> parseSshProxyJumpChain(const QString& proxyJumpSpec);
+QStringList expandSshProxyCommandTokens(const QString& rawProxyCommand,
+                                        const QString& host,
+                                        int port,
+                                        const QString& user = {});
+QString resolveSshConfigHostnameAlias(const QString& sshConfigText,
+                                      const QString& hostAlias);
+QString resolveSshTunnelLocalEndpointHost(const QString& configuredHost,
+                                          bool preserveLiteralLocalhost = false);
+bool sshPrivateKeyRequiresPassphrasePrompt(const QString& pemText);
+QString resolveEffectiveSshUsername(const QString& storedDatasourceSshUser,
+                                    const QString& sshConfigUser,
+                                    const QString& systemUser);
+QString formatWallixBastionSshUsername(const QString& targetUser,
+                                       const QString& targetHost,
+                                       const QString& bastionUser);
+struct CliSshTunnelFlags {
+    QString sshHost;
+    int sshPort = 22;
+    QString sshUser;
+    QString sshKeyPath;
+    bool passwordFlagRedacted = false;
+};
+CliSshTunnelFlags parseCliSshTunnelFlags(const QStringList& args);
+struct SshPrivateKeyValidation {
+    bool valid = false;
+    QString format;
+    bool encrypted = false;
+    bool requiresPassphrase = false;
+    QString error;
+};
+SshPrivateKeyValidation validateSshPrivateKeyContent(const QByteArray& pemOrKeyBytes,
+                                                     bool hasPassphrase);
+bool isSshAgentSocketUsable(const QString& sshAuthSockEnv, bool isWindowsPlatform = false);
+QString normalizeSshTunnelBindHost(const QString& requestedBindHost, bool isLinuxPlatform);
+QString normalizeRemoteSqlitePathOverSsh(const QString& rawPath);
+QString diagnoseAlgorithmNegotiationFailure(const QString& errorText);
+QPair<QString, int> resolveSshTunnelTargetHostPort(DatabaseKind kind,
+                                                   const QString& targetHost,
+                                                   int targetPort);
 }

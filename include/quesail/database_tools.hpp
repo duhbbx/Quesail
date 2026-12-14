@@ -216,4 +216,109 @@ bool isProxySqlAdminEndpoint(DatabaseKind kind,
                              int port,
                              const QString& serverVersionHint = {});
 QString buildProxySqlAdminTablesCatalogSql(const QString& schema = QStringLiteral("main"));
+
+int defaultPortForOceanBaseMode(DatabaseKind kind, bool viaObProxy = false);
+int adaptOceanBasePortOnModeSwitch(int currentPort,
+                                   DatabaseKind oldKind,
+                                   DatabaseKind newKind,
+                                   bool viaObProxy = false);
+QString wrapSqlServerExecProcWithNocount(const QString& execSql);
+QStringList postgresFallbackMaintenanceDatabases(const QString& configuredDatabase,
+                                               const QString& username);
+enum class SqlServerDatabaseState {
+    Online = 0,
+    Offline,
+    Restoring,
+    Recovering,
+    Suspect,
+    Emergency,
+    Unknown
+};
+SqlServerDatabaseState classifySqlServerDatabaseState(const QString& stateDesc);
+bool isSqlServerDatabaseBrowsable(SqlServerDatabaseState state);
+bool isZeroDatePlaceholder(const QString& rawDateText);
+
+bool canSwitchDatabaseInCurrentSession(DatabaseKind kind,
+                                       bool inActiveTransaction,
+                                       QString* reason = nullptr);
+QStringList buildPostgresForceDropDatabaseSql(const QString& databaseName,
+                                              int pgMajorVersion = 15);
+QString resolveDatabaseNameOnReconnect(const QString& lastActiveDatabase,
+                                       const QString& configuredDefaultDatabase);
+QString buildPostgresDatabasesCatalogSql(bool showAllDatabases,
+                                         bool showTemplates = false);
+QString resolveColumnKeyBadgeRole(bool isPrimaryKey,
+                                  bool isForeignKey,
+                                  bool isUnique);
+
+bool isProxySqlHostgroupLockError(const QString& serverError);
+QString buildPostgresSafePreviewCastExpr(const QString& quotedColumn,
+                                         const QString& columnType,
+                                         int maxChars = 4000);
+QStringList kingbaseFallbackDefaultDatabases(const QString& configuredDb);
+QString buildStarRocksDropViewOrMViewSql(const QString& database,
+                                         const QString& name,
+                                         bool isMaterializedView);
+bool starRocksTableSupportsRowUpdate(const QString& tableModel);
+QString quoteDamengObjectPreservingCase(const QString& schema,
+                                        const QString& tableName);
+QString appendSqlServerTableHint(const QString& tableRefSql,
+                                 const QString& hint = QStringLiteral("NOLOCK"));
+bool canApplyClickHouseSessionSetting(bool readOnlySession,
+                                      const QString& settingName);
+
+bool postgresColumnTypeNeedsTextCastForLeft(const QString& columnType);
+QString diagnoseMysqlCachingSha2PasswordError(const QString& serverError);
+bool isPgDumpVersionCompatible(int toolMajorVersion, int serverMajorVersion);
+int parsePgToolMajorVersion(const QString& versionOutput);
+QString resolveRestoreTargetDatabase(const QString& selectedDatabase,
+                                     const QString& profileDefaultDatabase,
+                                     const QStringList& availableDatabases);
+QStringList filterExportScopeDatabases(const QStringList& allDatabases,
+                                       const QString& activeDatabase,
+                                       bool exportAllDatabases = false);
+QStringList normalizeBackupFileExtensions(const QStringList& rawExtensions);
+bool validateLocalDumpOutputPath(const QString& localFilePath,
+                                 QString* errorOut = nullptr);
+struct BackupPreflightReport {
+    bool ready = false;
+    bool createdMissingDirectory = false;
+    QStringList warnings;
+    QString error;
+    QString readableCommandSummary;
+};
+BackupPreflightReport validateAndPrepareBackupTarget(DatabaseKind kind,
+                                                     const QString& outputFilePath,
+                                                     const QString& binaryPath,
+                                                     bool ensureParentDir = true);
+bool isBackupProcessPotentiallyStuck(qint64 idleSecondsWithoutOutput,
+                                     qint64 stallThresholdSeconds = 180);
+QStringList buildOptimizedMySqlDumpArgs(const QString& database,
+                                        const QStringList& tables = {},
+                                        bool singleTransaction = true,
+                                        bool quick = true,
+                                        bool skipColumnStatistics = true,
+                                        bool extendedInsert = true);
+bool didDamengNativeExportSucceed(int exitCode,
+                                  const QString& stdoutText,
+                                  const QString& stderrText);
+bool shouldSkipSlowResultMetadataLookup(DatabaseKind kind,
+                                        int columnCount,
+                                        bool fastExecuteMode = true);
+QString buildVitessSafeTablesCatalogSql(const QString& keyspace);
+QString formatAccurateTableSizeAndRows(qint64 exactRowCount,
+                                       qint64 estimatedRowCount,
+                                       qint64 dataBytes);
+QString diagnoseMySqlRestoreExitCode(int exitCode, const QString& stderrText);
+bool validateCrossDialectBackupOptions(DatabaseKind kind,
+                                       const QString& format,
+                                       bool includeSchema,
+                                       bool includeData,
+                                       QString* errorOut = nullptr);
+struct CrossDbExportBatchPlan {
+    int batchSize = 1000;
+    int totalBatches = 0;
+    bool useExplicitCheckpoint = true;
+};
+CrossDbExportBatchPlan planChunkedCrossDbExportBatches(qint64 totalRows, int requestedBatchSize = 1000);
 }

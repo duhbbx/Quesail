@@ -1525,4 +1525,92 @@ QVector<MetadataObject> extractSessionTempTablesFromSql(const QString &scriptSql
   }
   return objects;
 }
+
+bool upsertMetadataObjectIncrementally(MetadataSnapshot &snapshot,
+                                       const MetadataObject &object) {
+  if (object.name.trimmed().isEmpty())
+    return false;
+  for (int i = 0; i < snapshot.objects.size(); ++i) {
+    MetadataObject &existing = snapshot.objects[i];
+    if (existing.schema.compare(object.schema, Qt::CaseInsensitive) == 0 &&
+        existing.name.compare(object.name, Qt::CaseInsensitive) == 0 &&
+        existing.kind.compare(object.kind, Qt::CaseInsensitive) == 0) {
+      existing = object;
+      snapshot.lookup.reset();
+      return true;
+    }
+  }
+  snapshot.objects.append(object);
+  snapshot.lookup.reset();
+  return true;
+}
+
+bool removeMetadataObjectIncrementally(MetadataSnapshot &snapshot,
+                                       const QString &schema,
+                                       const QString &name,
+                                       const QString &kind) {
+  bool removed = false;
+  for (int i = snapshot.objects.size() - 1; i >= 0; --i) {
+    const MetadataObject &existing = snapshot.objects.at(i);
+    if (existing.schema.compare(schema, Qt::CaseInsensitive) == 0 &&
+        existing.name.compare(name, Qt::CaseInsensitive) == 0 &&
+        (kind.isEmpty() || existing.kind.compare(kind, Qt::CaseInsensitive) == 0)) {
+      snapshot.objects.removeAt(i);
+      removed = true;
+    }
+  }
+  if (removed)
+    snapshot.lookup.reset();
+  return removed;
+}
+
+QVector<MetadataObject> deduplicatePostgresCatalogObjects(const QVector<MetadataObject> &objects) {
+  QVector<MetadataObject> out;
+  out.reserve(objects.size());
+  QHash<QString, bool> seen;
+  for (const MetadataObject &obj : objects) {
+    const QString key = obj.schema.trimmed().toLower() + QLatin1Char('\x1f') +
+                        obj.kind.trimmed().toLower() + QLatin1Char('\x1f') +
+                        obj.name.trimmed().toLower();
+    if (seen.contains(key))
+      continue;
+    seen.insert(key, true);
+    out.append(obj);
+  }
+  return out;
+}
+
+bool catalogObjectExistsNormalized(const QVector<MetadataObject> &objects,
+                                   const QString &schema,
+                                   const QString &name,
+                                   const QString &kind) {
+  auto unquoteIdent = [](QString s) {
+    s = s.trimmed();
+    if (s.size() >= 2 &&
+        ((s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) ||
+         (s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`'))))) {
+      s = s.mid(1, s.size() - 2);
+    }
+    return s;
+  };
+  QString targetSchema = unquoteIdent(schema);
+  QString targetName = unquoteIdent(name);
+  if (targetSchema.isEmpty() && targetName.contains(QLatin1Char('.'))) {
+    const int dot = targetName.lastIndexOf(QLatin1Char('.'));
+    targetSchema = unquoteIdent(targetName.left(dot));
+    targetName = unquoteIdent(targetName.mid(dot + 1));
+  }
+  const QString targetKind = kind.trimmed();
+  if (targetName.isEmpty())
+    return false;
+  for (const MetadataObject &obj : objects) {
+    if (!targetKind.isEmpty() && obj.kind.compare(targetKind, Qt::CaseInsensitive) != 0)
+      continue;
+    if (!targetSchema.isEmpty() && obj.schema.compare(targetSchema, Qt::CaseInsensitive) != 0)
+      continue;
+    if (obj.name.compare(targetName, Qt::CaseInsensitive) == 0)
+      return true;
+  }
+  return false;
+}
 } // namespace quesail

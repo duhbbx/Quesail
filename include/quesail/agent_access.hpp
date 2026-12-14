@@ -1,8 +1,11 @@
 #pragma once
 
 #include "types.hpp"
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPair>
+#include <QVector>
 
 namespace quesail {
 struct MetadataObject;
@@ -136,4 +139,32 @@ bool agentToolRequiresUserApproval(const QJsonObject &policy,
                                    const QString &toolName,
                                    DatabaseKind driver,
                                    const QString &sql = {});
+
+enum class McpConnectionPermissionLevel { Deny = 0, ReadOnly, ReadWriteWithApproval, Full };
+McpConnectionPermissionLevel resolveMcpPermissionForConnection(
+    const QHash<QString, McpConnectionPermissionLevel> &perConnectionPolicy,
+    const QString &profileId,
+    McpConnectionPermissionLevel defaultLevel = McpConnectionPermissionLevel::ReadOnly);
+QJsonObject ensureMcpToolDefinitionCompatibility(QJsonObject toolSchema,
+                                                 bool readOnlyHint = true);
+QJsonObject buildMcpToolStructuredEnvelope(const QString &toolName,
+                                           const QJsonValue &payload,
+                                           bool truncated = false);
+bool isStrictlyReadOnlyMcpQueryToolCall(const QString &sql);
+bool validateMcpQueryDatabaseScope(const QString &sql,
+                                   const QString &allowedDatabase,
+                                   QString *offendingDatabase = nullptr);
+bool mcpSilentModeMustStillRequireApproval(bool silentModeEnabled,
+                                           bool approvalRequiredForUnsafe,
+                                           const QString &sql);
+int clampMcpQueryMaxRows(int requestedRows, int defaultRows = 200, int hardMaxRows = 5000);
+QString resolveMcpTargetConnectionId(const QString &requestedConnectionRef,
+                                     const QVector<QPair<QString, QString>> &idAndNamePairs);
+struct McpAuthReadiness {
+    bool ready = false;
+    QString reason;
+};
+McpAuthReadiness evaluateMcpConnectionAuthReadiness(DatabaseKind kind,
+                                                    CredentialSource credSource,
+                                                    bool hasResolvedPassword);
 }

@@ -345,4 +345,46 @@ SnippetsSyncImportResult importSnippetsSyncBundle(QuerySnippetLibrary &target,
     }
     return result;
 }
+
+QString replaceSnippetPlaceholdersSafely(const QString &sqlTemplate,
+                                        const QHash<QString, QString> &placeholderValues) {
+    QString out;
+    out.reserve(sqlTemplate.size());
+    const int n = sqlTemplate.size();
+    for (int i = 0; i < n; ++i) {
+        if (i + 2 < n && sqlTemplate.at(i) == QLatin1Char('$') &&
+            sqlTemplate.at(i + 1) == QLatin1Char('{')) {
+            const int close = sqlTemplate.indexOf(QLatin1Char('}'), i + 2);
+            if (close > i + 2) {
+                const QString key = sqlTemplate.mid(i + 2, close - (i + 2)).trimmed();
+                if (placeholderValues.contains(key)) {
+                    out.append(placeholderValues.value(key));
+                    i = close;
+                    continue;
+                }
+            }
+        }
+        out.append(sqlTemplate.at(i));
+    }
+    return out;
+}
+
+bool upsertQuerySnippetInPlace(QuerySnippetLibrary &library,
+                               const QuerySnippet &snippet) {
+    const QString targetId = snippet.id.trimmed();
+    const QString targetName = snippet.name.trimmed();
+    if (targetId.isEmpty() && targetName.isEmpty())
+        return false;
+    for (int i = 0; i < library.snippets.size(); ++i) {
+        QuerySnippet &cur = library.snippets[i];
+        const bool sameId = !targetId.isEmpty() && cur.id == targetId;
+        const bool sameName = targetId.isEmpty() && cur.name.compare(targetName, Qt::CaseInsensitive) == 0;
+        if (sameId || sameName) {
+            cur = snippet;
+            return true;
+        }
+    }
+    library.snippets.append(snippet);
+    return true;
+}
 }

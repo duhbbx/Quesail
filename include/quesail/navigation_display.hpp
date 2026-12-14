@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QVariantMap>
 #include <QVector>
+#include <Qt>
 #include <optional>
 
 namespace quesail {
@@ -230,5 +231,119 @@ QStringList sortTablesWithPinnedFirst(const QStringList &tables,
 QStringList upsertSavedSearchPattern(const QStringList &existingPatterns,
                                      const QString &newPattern,
                                      int maxPatterns = 30);
+
+QStringList reorderConnectionIds(const QStringList &currentOrder,
+                                 const QString &movedId,
+                                 int targetIndex);
+
+struct ConnectionSidebarEntry {
+    QString id;
+    QString name;
+    QString group;
+    QString host;
+    QString kindLabel;
+    int customOrder = -1;
+};
+
+enum class ConnectionGroupSortMode { NameAsc = 0, NameDesc, CustomOrder };
+
+QVector<ConnectionSidebarEntry> groupAndSortConnections(
+    const QVector<ConnectionSidebarEntry> &entries,
+    ConnectionGroupSortMode sortMode = ConnectionGroupSortMode::NameAsc);
+
+QVector<ConnectionSidebarEntry> rankConnectionsForQuickSwitch(
+    const QVector<ConnectionSidebarEntry> &entries,
+    const QString &query,
+    const QStringList &recentIds = {},
+    int maxResults = 25);
+
+QStringList filterAndSortTableNames(const QStringList &tables,
+                                    const QString &filterQuery,
+                                    bool ascending = true);
+QStringList populateFilterColumnCandidates(const QStringList &gridColumns,
+                                         const QStringList &schemaMetadataColumns);
+QString formatNavigatorIdentifierLabel(const QString &identifier,
+                                       DatabaseKind kind,
+                                       bool showQuotesWhenNeeded = true);
+QStringList sortSchemasDeterministically(const QStringList &schemas,
+                                         const QString &activeSchema = {},
+                                         bool pinActiveFirst = true);
+struct VirtualTableGroup {
+    QString groupName;
+    QStringList tableNames;
+};
+QVector<VirtualTableGroup> assignTableToVirtualGroup(QVector<VirtualTableGroup> groups,
+                                                     const QString &groupName,
+                                                     const QString &tableName);
+struct DatabaseListWindow {
+    QStringList visibleItems;
+    int totalCount = 0;
+    int offset = 0;
+    bool hasMore = false;
+};
+DatabaseListWindow sliceNavigatorDatabaseWindow(const QStringList &allDatabases,
+                                                const QString &filterQuery,
+                                                int offset = 0,
+                                                int pageSize = 50);
+QStringList insertCatalogNodeIntoSortedList(QStringList existingNames,
+                                            const QString &newlyCreatedName,
+                                            bool ascending = true);
+struct TableOverviewSortState {
+    int sortColumn = 0;
+    Qt::SortOrder sortOrder = Qt::AscendingOrder;
+};
+TableOverviewSortState preserveTableOverviewSortOnRefresh(const TableOverviewSortState &beforeRefresh);
+std::optional<int> findNavigatorNodeIndexSafe(const QStringList &nodePaths,
+                                              const QString &targetPath);
+struct NavigatorBookmark {
+    QString id;
+    QString connectionId;
+    QString database;
+    QString schema;
+    QString objectName;
+    QString objectKind;
+    QString label;
+    bool existsInCatalog = true;
+};
+QVector<NavigatorBookmark> filterNavigatorBookmarks(const QVector<NavigatorBookmark> &bookmarks,
+                                                    const QString &searchQuery,
+                                                    bool hideStale = false);
+QVector<NavigatorBookmark> pruneStaleNavigatorBookmarks(const QVector<NavigatorBookmark> &bookmarks,
+                                                        const QSet<QString> &liveObjectKeys);
+struct VirtualTableFolder {
+    QString folderName;
+    QStringList tables;
+};
+QVector<VirtualTableFolder> groupTablesIntoVirtualFolders(const QStringList &tableNames,
+                                                          const QHash<QString, QString> &customAssignments,
+                                                          bool autoGroupByPrefix = false);
+struct ObjectOverviewRow {
+    QString name;
+    QString kind;
+    QString engineOrType;
+    qint64 estimatedRows = -1;
+    QString comment;
+};
+QVector<ObjectOverviewRow> filterObjectOverviewRows(const QVector<ObjectOverviewRow> &rows,
+                                                    const QString &query,
+                                                    const QString &kindFilter = {});
+struct CrossSchemaSearchEntry {
+    QString schema;
+    QString name;
+    QString kind;
+};
+QVector<CrossSchemaSearchEntry> searchObjectsAcrossSchemasFuzzy(
+    const QVector<CrossSchemaSearchEntry> &entries,
+    const QString &query,
+    bool includeProcedures = true,
+    int maxResults = 50);
+bool toggleNavigatorBranchExpanded(QSet<QString> &expandedPaths, const QString &nodePath);
+QVector<QStringList> sortMetadataPanelRows(QVector<QStringList> rows,
+                                           int sortColumn,
+                                           bool ascending = true);
+int computeDragAutoscrollDeltaPx(int pointerY, int viewportHeight, int edgeMarginPx = 28);
+QStringList filterDatabaseSwitcherItems(const QStringList &databases,
+                                        const QString &query,
+                                        const QString &activeDatabase);
 
 } // namespace quesail

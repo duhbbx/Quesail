@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUuid>
+#include <algorithm>
 #include <memory>
 #include <sqlite3.h>
 #include <stdexcept>
@@ -389,5 +390,23 @@ QVector<ConnectionAccountPreset> parseConnectionAccountPresets(const QJsonArray 
         *warning = QStringLiteral("账号预设中的嵌入密码或密钥字段已被自动剥离，仅保留无密账号元数据。");
     }
     return out;
+}
+
+QVector<ConnectionProfile> sortSavedConnectionsByName(QVector<ConnectionProfile> profiles,
+                                                      bool ascending,
+                                                      bool groupByFolder) {
+    std::stable_sort(profiles.begin(), profiles.end(),
+                     [ascending, groupByFolder](const ConnectionProfile &a, const ConnectionProfile &b) {
+                         if (groupByFolder) {
+                             const int gc = QString::compare(a.groupId, b.groupId, Qt::CaseInsensitive);
+                             if (gc != 0)
+                                 return gc < 0;
+                         }
+                         const int nc = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+                         if (nc != 0)
+                             return ascending ? (nc < 0) : (nc > 0);
+                         return ascending ? (a.name < b.name) : (a.name > b.name);
+                     });
+    return profiles;
 }
 } // namespace quesail

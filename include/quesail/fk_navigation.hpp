@@ -128,6 +128,10 @@ QString buildFkRelatedFieldFilterSql(DatabaseKind dialect,
                                      const QString &parentFilterColumn,
                                      const QString &searchValue,
                                      bool containsMatch = true);
+QString formatCrossSchemaFkTargetLabel(const QString &currentSchema,
+                                       const QString &targetSchema,
+                                       const QString &targetTable,
+                                       const QString &targetColumn);
 
 } // namespace quesail
 

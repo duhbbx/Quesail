@@ -131,4 +131,75 @@ QString normalizeDb2DecimalColumnType(int precision, int scale) {
     const int boundedScale = qBound(0, scale, boundedPrec);
     return QStringLiteral("DECIMAL(%1, %2)").arg(boundedPrec).arg(boundedScale);
 }
+
+QVector<QPair<QString, QString>> buildDb2ApplicationNameProperties(const QString& appName) {
+    QString clean = appName.trimmed();
+    clean.remove(QChar::Null);
+    clean.remove(QLatin1Char(';'));
+    if (clean.isEmpty())
+        clean = QStringLiteral("Quesail");
+    if (clean.size() > 255)
+        clean.truncate(255);
+    return {
+        {QStringLiteral("clientProgramName"), clean},
+        {QStringLiteral("ApplicationName"), clean},
+    };
+}
+
+QString normalizeDb2JdbcUrl(const QString& rawUrl) {
+    QString url = rawUrl.trimmed();
+    if (url.isEmpty() || url.contains(QChar::Null))
+        return {};
+    if (!url.startsWith(QLatin1String("jdbc:db2://"), Qt::CaseInsensitive))
+        return url;
+    const int authorityEnd = url.indexOf(QLatin1Char('/'), 11);
+    if (authorityEnd < 0)
+        return url;
+    const int propStart = url.indexOf(QLatin1Char(':'), authorityEnd);
+    if (propStart < 0)
+        return url;
+    const QString base = url.left(propStart);
+    QString props = url.mid(propStart + 1);
+    while (props.contains(QLatin1String(";;")))
+        props.replace(QLatin1String(";;"), QLatin1String(";"));
+    while (props.startsWith(QLatin1Char(';')))
+        props.remove(0, 1);
+    if (props.isEmpty())
+        return base;
+    if (!props.endsWith(QLatin1Char(';')))
+        props.append(QLatin1Char(';'));
+    return base + QLatin1Char(':') + props;
+}
+
+QString buildDb2DirectCatalogSearchSql(const QString& schemaPattern,
+                                       const QString& namePattern,
+                                       bool includeRoutines) {
+    QString sc = schemaPattern.trimmed().toUpper();
+    QString nm = namePattern.trimmed().toUpper();
+    if (nm.isEmpty())
+        nm = QStringLiteral("%");
+    else if (!nm.contains(QLatin1Char('%')) && !nm.contains(QLatin1Char('_')))
+        nm = QLatin1Char('%') + nm + QLatin1Char('%');
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    nm.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString scFilter = sc.isEmpty() ? QStringLiteral("1=1") : QStringLiteral("UPPER(TABSCHEMA) = '%1'").arg(sc);
+    QString sql = QStringLiteral(
+        "SELECT RTRIM(TABSCHEMA) AS SCHEMA_NAME, RTRIM(TABNAME) AS OBJECT_NAME, "
+        "CASE TYPE WHEN 'V' THEN 'VIEW' ELSE 'TABLE' END AS OBJECT_KIND "
+        "FROM SYSCAT.TABLES "
+        "WHERE %1 AND UPPER(TABNAME) LIKE '%2'")
+        .arg(scFilter, nm);
+    if (includeRoutines) {
+        const QString rScFilter = sc.isEmpty() ? QStringLiteral("1=1") : QStringLiteral("UPPER(ROUTINESCHEMA) = '%1'").arg(sc);
+        sql += QStringLiteral(
+            " UNION ALL "
+            "SELECT RTRIM(ROUTINESCHEMA) AS SCHEMA_NAME, RTRIM(ROUTINENAME) AS OBJECT_NAME, "
+            "CASE ROUTINETYPE WHEN 'P' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS OBJECT_KIND "
+            "FROM SYSCAT.ROUTINES "
+            "WHERE %1 AND UPPER(ROUTINENAME) LIKE '%2'")
+            .arg(rScFilter, nm);
+    }
+    sql += QStringLiteral(" ORDER BY SCHEMA_NAME, OBJECT_NAME;");
+    return sql;
+}
 }

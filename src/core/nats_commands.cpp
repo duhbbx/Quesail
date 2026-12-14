@@ -144,4 +144,35 @@ NatsMessageCommand parseNatsMessageCommand(bool readOnly,const QJsonObject& requ
     return out;
 }
 
+QByteArray formatNatsProtocolCommand(const NatsPublishSpec& spec) {
+    const QString subject = spec.subject.trimmed();
+    if (subject.isEmpty() || subject.contains(QLatin1Char(' ')) ||
+        subject.contains(QLatin1Char('\r')) || subject.contains(QLatin1Char('\n')))
+        return {};
+    const QString reply = spec.replyTo.trimmed();
+    if (spec.headers.isEmpty()) {
+        QByteArray headerLine = "PUB " + subject.toUtf8();
+        if (!reply.isEmpty())
+            headerLine += ' ' + reply.toUtf8();
+        headerLine += ' ' + QByteArray::number(spec.payload.size()) + "\r\n";
+        return headerLine + spec.payload + "\r\n";
+    }
+    QByteArray hdrBlock = "NATS/1.0\r\n";
+    for (const auto& kv : spec.headers) {
+        const QString k = kv.first.trimmed();
+        if (k.isEmpty() || k.contains(QLatin1Char('\r')) || k.contains(QLatin1Char('\n')))
+            continue;
+        QString v = kv.second;
+        v.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
+        hdrBlock += k.toUtf8() + ": " + v.toUtf8() + "\r\n";
+    }
+    hdrBlock += "\r\n";
+    const int totalLen = hdrBlock.size() + spec.payload.size();
+    QByteArray cmdLine = "HPUB " + subject.toUtf8();
+    if (!reply.isEmpty())
+        cmdLine += ' ' + reply.toUtf8();
+    cmdLine += ' ' + QByteArray::number(hdrBlock.size()) + ' ' + QByteArray::number(totalLen) + "\r\n";
+    return cmdLine + hdrBlock + spec.payload + "\r\n";
+}
+
 }

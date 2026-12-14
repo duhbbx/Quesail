@@ -163,4 +163,165 @@ DamengCliUserIdResult formatDamengDexpUserIdArg(const DamengCliUserIdSpec& spec)
     res.redactedPreview = QStringLiteral("USERID=%1/******@%2:%3").arg(user, host).arg(spec.port);
     return res;
 }
+
+bool isDamengSystemInternalIndex(const QString& indexName, const QString& indexType) {
+    const QString name = indexName.trimmed().toUpper();
+    const QString type = indexType.trimmed().toUpper();
+    if (name.startsWith(QLatin1String("INDEX3355")) || name.startsWith(QLatin1String("SYS_")))
+        return true;
+    return type.contains(QLatin1String("CLUSTER")) ||
+           type.contains(QLatin1String("VIRTUAL")) ||
+           type.contains(QLatin1String("INTERNAL"));
+}
+
+QString buildDamengUserIndexesCatalogSql(const QString& schema, const QString& tableName) {
+    QString s = schema.trimmed();
+    QString t = tableName.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    t.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT INDEX_NAME, INDEX_TYPE, UNIQUENESS, STATUS "
+               "FROM ALL_INDEXES "
+               "WHERE OWNER = '%1' AND TABLE_NAME = '%2' "
+               "AND INDEX_NAME NOT LIKE 'INDEX3355%' "
+               "AND INDEX_NAME NOT LIKE 'SYS_%' "
+               "AND UPPER(COALESCE(INDEX_TYPE, '')) <> 'CLUSTER' "
+               "ORDER BY INDEX_NAME")
+        .arg(s, t);
+}
+
+bool isDamengDbmsMetadataPermissionError(const QString& errorText) {
+    const QString u = errorText.trimmed().toUpper();
+    return u.contains(QStringLiteral("权限不足")) ||
+           u.contains(QStringLiteral("-5504")) ||
+           u.contains(QStringLiteral("INSUFFICIENT PRIVILEGE")) ||
+           u.contains(QStringLiteral("NO PRIVILEGE")) ||
+           (u.contains(QStringLiteral("DBMS_METADATA")) && u.contains(QStringLiteral("DENIED")));
+}
+
+QString buildDamengTriggerDictionaryFallbackSql(const QString& schema, const QString& triggerName) {
+    QString sc = schema.trimmed();
+    QString tn = triggerName.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    tn.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const bool useUser = sc.isEmpty();
+    const QString viewName = useUser ? QStringLiteral("USER_TRIGGERS") : QStringLiteral("ALL_TRIGGERS");
+    QStringList where;
+    if (!useUser)
+        where << QStringLiteral("OWNER = '%1'").arg(sc);
+    if (!tn.isEmpty())
+        where << QStringLiteral("TRIGGER_NAME = '%1'").arg(tn);
+    const QString whereSql = where.isEmpty() ? QString() : (QStringLiteral(" WHERE ") + where.join(QStringLiteral(" AND ")));
+    return QStringLiteral(
+        "SELECT TRIGGER_NAME, TABLE_OWNER, TABLE_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, "
+        "STATUS, DESCRIPTION, WHEN_CLAUSE, TRIGGER_BODY "
+        "FROM %1%2 ORDER BY TRIGGER_NAME;")
+        .arg(viewName, whereSql);
+}
+
+QString buildDamengFastTableDdlFromColumns(const QString& schema,
+                                         const QString& tableName,
+                                         const QVector<QPair<QString, QString>>& columnsWithTypes,
+                                         const QStringList& primaryKeyColumns) {
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || columnsWithTypes.isEmpty())
+        return {};
+    auto qDouble = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    const QString sc = schema.trimmed();
+    const QString target = sc.isEmpty() ? qDouble(tbl) : QStringLiteral("%1.%2").arg(qDouble(sc), qDouble(tbl));
+    QStringList defs;
+    for (const auto& col : columnsWithTypes) {
+        if (!col.first.trimmed().isEmpty() && !col.second.trimmed().isEmpty())
+            defs << QStringLiteral("  %1 %2").arg(qDouble(col.first), col.second.trimmed());
+    }
+    if (defs.isEmpty())
+        return {};
+    if (!primaryKeyColumns.isEmpty()) {
+        QStringList pkQuoted;
+        for (const QString& pk : primaryKeyColumns) {
+            if (!pk.trimmed().isEmpty())
+                pkQuoted << qDouble(pk);
+        }
+        if (!pkQuoted.isEmpty())
+            defs << QStringLiteral("  PRIMARY KEY (%1)").arg(pkQuoted.join(QStringLiteral(", ")));
+    }
+    return QStringLiteral("CREATE TABLE %1 (\n%2\n);").arg(target, defs.join(QStringLiteral(",\n")));
+}
+
+QString buildDamengAccessibleSchemasSql() {
+    return QStringLiteral(
+        "SELECT DISTINCT NAME AS SCHEMA_NAME "
+        "FROM SYSOBJECTS "
+        "WHERE TYPE$ = 'SCH' "
+        "UNION "
+        "SELECT USERNAME AS SCHEMA_NAME FROM ALL_USERS "
+        "ORDER BY SCHEMA_NAME;");
+}
+
+QString buildDamengTableAndColumnCommentsFallbackSql(const QString& schema,
+                                                   const QString& tableName,
+                                                   bool useUserViews) {
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString sc = schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (useUserViews || sc.isEmpty()) {
+        return QStringLiteral(
+            "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.DATA_LENGTH, c.NULLABLE, "
+            "tc.COMMENTS AS TABLE_COMMENT, cc.COMMENTS AS COLUMN_COMMENT "
+            "FROM USER_TAB_COLUMNS c "
+            "LEFT JOIN USER_TAB_COMMENTS tc ON tc.TABLE_NAME = c.TABLE_NAME "
+            "LEFT JOIN USER_COL_COMMENTS cc ON cc.TABLE_NAME = c.TABLE_NAME AND cc.COLUMN_NAME = c.COLUMN_NAME "
+            "WHERE c.TABLE_NAME = '%1' "
+            "ORDER BY c.COLUMN_ID;")
+            .arg(tbl);
+    }
+    return QStringLiteral(
+        "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.DATA_LENGTH, c.NULLABLE, "
+        "tc.COMMENTS AS TABLE_COMMENT, cc.COMMENTS AS COLUMN_COMMENT "
+        "FROM ALL_TAB_COLUMNS c "
+        "LEFT JOIN ALL_TAB_COMMENTS tc ON tc.OWNER = c.OWNER AND tc.TABLE_NAME = c.TABLE_NAME "
+        "LEFT JOIN ALL_COL_COMMENTS cc ON cc.OWNER = c.OWNER AND cc.TABLE_NAME = c.TABLE_NAME AND cc.COLUMN_NAME = c.COLUMN_NAME "
+        "WHERE c.OWNER = '%1' AND c.TABLE_NAME = '%2' "
+        "ORDER BY c.COLUMN_ID;")
+        .arg(sc, tbl);
+}
+
+bool isDamengLegacyV6Version(const QString& serverVersion) {
+    const QString v = serverVersion.trimmed().toUpper();
+    if (v.isEmpty())
+        return false;
+    return v.startsWith(QLatin1String("6.")) ||
+           v.contains(QLatin1String("DM6")) ||
+           v.contains(QLatin1String("V6."));
+}
+
+QString buildDamengVersionAwareTablesSql(const QString& schema, const QString& serverVersion) {
+    QString sc = schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (isDamengLegacyV6Version(serverVersion)) {
+        if (sc.isEmpty()) {
+            return QStringLiteral(
+                "SELECT NAME AS TABLE_NAME FROM SYSTABLES WHERE TYPE$ IN ('UTAB', 'SCHOBJ') ORDER BY NAME;");
+        }
+        return QStringLiteral(
+            "SELECT t.NAME AS TABLE_NAME "
+            "FROM SYSOBJECTS t "
+            "JOIN SYSOBJECTS s ON s.ID = t.SCHID "
+            "WHERE t.TYPE$ = 'SCHOBJ' AND t.SUBTYPE$ = 'UTAB' AND s.TYPE$ = 'SCH' AND s.NAME = '%1' "
+            "ORDER BY t.NAME;")
+            .arg(sc);
+    }
+    if (sc.isEmpty())
+        return QStringLiteral("SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME;");
+    return QStringLiteral("SELECT TABLE_NAME FROM ALL_TABLES WHERE OWNER = '%1' ORDER BY TABLE_NAME;").arg(sc);
+}
 }

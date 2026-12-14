@@ -1,5 +1,6 @@
 #pragma once
 #include "local_store.hpp"
+#include <QHash>
 #include <QJsonObject>
 #include <QVector>
 #include <functional>
@@ -49,4 +50,9 @@ QJsonObject exportSnippetsSyncBundle(const QuerySnippetLibrary &library,
 SnippetsSyncImportResult importSnippetsSyncBundle(QuerySnippetLibrary &target,
                                                   const QJsonObject &bundle,
                                                   bool preferNewerTimestamp = true);
+
+QString replaceSnippetPlaceholdersSafely(const QString &sqlTemplate,
+                                        const QHash<QString, QString> &placeholderValues);
+bool upsertQuerySnippetInPlace(QuerySnippetLibrary &library,
+                               const QuerySnippet &snippet);
 }

@@ -8,6 +8,7 @@
 #include "../sql/script_lines.hpp"
 
 #include <QDateTime>
+#include <QStringView>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -1055,5 +1056,705 @@ DroppedSqlImportQueue classifyDroppedSqlImportPaths(const QStringList& droppedPa
             queue.ignoredFiles.append(clean);
     }
     return queue;
+}
+
+LargeSqlScriptExecutionPlan planLargeSqlScriptExecution(qint64 scriptBytes,
+                                                        int estimatedStatements) {
+    LargeSqlScriptExecutionPlan plan;
+    const qint64 bytes = qMax<qint64>(0, scriptBytes);
+    const int stmts = qMax(0, estimatedStatements);
+
+    if (bytes >= 8LL * 1024 * 1024 || stmts >= 10000) {
+        plan.batchStatementCount = 500;
+        plan.disablePerStatementUiEcho = true;
+        plan.disableLiveEditorFolding = true;
+        plan.maxBufferedResultBytes = 8LL * 1024 * 1024;
+    } else if (bytes >= 2LL * 1024 * 1024 || stmts >= 2000) {
+        plan.batchStatementCount = 200;
+        plan.disablePerStatementUiEcho = true;
+        plan.disableLiveEditorFolding = true;
+        plan.maxBufferedResultBytes = 12LL * 1024 * 1024;
+    } else if (bytes >= 512LL * 1024 || stmts >= 500) {
+        plan.batchStatementCount = 100;
+        plan.disablePerStatementUiEcho = false;
+        plan.disableLiveEditorFolding = false;
+        plan.maxBufferedResultBytes = 16LL * 1024 * 1024;
+    }
+    return plan;
+}
+
+StatementSpan resolveCurrentStatementSpanWithTrailingSemicolon(const QString& sql,
+                                                                 int cursorOffset) {
+    StatementSpan empty;
+    if (sql.isEmpty())
+        return empty;
+
+    const int clampedCursor = qBound(0, cursorOffset, sql.size());
+    QVector<StatementSpan> spans;
+
+    int stmtStart = 0;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+
+    auto pushSpan = [&spans, &sql](int rawStart, int rawEndExclusive) {
+        int s = rawStart;
+        int e = rawEndExclusive;
+        while (s < e && sql.at(s).isSpace())
+            ++s;
+        while (e > s && sql.at(e - 1).isSpace())
+            --e;
+        if (e > s)
+            spans.append({s, e - s, true});
+    };
+
+    const int n = sql.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar c = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            if (c == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (c == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (c == QLatin1Char('\'') && next == QLatin1Char('\'')) {
+                ++i;
+            } else if (c == QLatin1Char('\\') && !next.isNull()) {
+                ++i;
+            } else if (c == QLatin1Char('\'')) {
+                inSingle = false;
+            }
+            continue;
+        }
+        if (inDouble) {
+            if (c == QLatin1Char('"') && next == QLatin1Char('"')) {
+                ++i;
+            } else if (c == QLatin1Char('"')) {
+                inDouble = false;
+            }
+            continue;
+        }
+        if (inBacktick) {
+            if (c == QLatin1Char('`'))
+                inBacktick = false;
+            continue;
+        }
+
+        if (c == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('\'')) {
+            inSingle = true;
+            continue;
+        }
+        if (c == QLatin1Char('"')) {
+            inDouble = true;
+            continue;
+        }
+        if (c == QLatin1Char('`')) {
+            inBacktick = true;
+            continue;
+        }
+        if (c == QLatin1Char(';')) {
+            pushSpan(stmtStart, i);
+            stmtStart = i + 1;
+        }
+    }
+    if (stmtStart < n)
+        pushSpan(stmtStart, n);
+
+    if (spans.isEmpty())
+        return empty;
+
+    // 1. Direct hit inside span OR on/immediately after trailing semicolon (whitespace only between span end and cursor)
+    for (int i = 0; i < spans.size(); ++i) {
+        const StatementSpan& sp = spans.at(i);
+        const int spEnd = sp.start + sp.length;
+        if (clampedCursor >= sp.start && clampedCursor <= spEnd)
+            return sp;
+
+        // Check if clampedCursor sits right after a trailing ';' separated only by whitespace/semicolon from spEnd
+        int nextBoundary = (i + 1 < spans.size()) ? spans.at(i + 1).start : n;
+        if (clampedCursor > spEnd && clampedCursor <= nextBoundary) {
+            bool onlySemiOrSpace = true;
+            for (int k = spEnd; k < clampedCursor; ++k) {
+                const QChar ch = sql.at(k);
+                if (!ch.isSpace() && ch != QLatin1Char(';')) {
+                    onlySemiOrSpace = false;
+                    break;
+                }
+            }
+            if (onlySemiOrSpace)
+                return sp;
+        }
+    }
+
+    // 2. Leading whitespace before first statement
+    if (clampedCursor <= spans.first().start)
+        return spans.first();
+
+    return spans.last();
+}
+
+QStringList splitDelimitedImportLine(const QString& line,
+                                     const QString& multiCharDelimiter,
+                                     QChar quoteChar) {
+    QStringList fields;
+    const QString delim = multiCharDelimiter.isEmpty() ? QStringLiteral(",") : multiCharDelimiter;
+    QString current;
+    bool inQuote = false;
+    const int n = line.size();
+    const int dlen = delim.size();
+    for (int i = 0; i < n;) {
+        const QChar ch = line.at(i);
+        if (ch == quoteChar) {
+            if (inQuote && i + 1 < n && line.at(i + 1) == quoteChar) {
+                current.append(quoteChar);
+                i += 2;
+                continue;
+            }
+            inQuote = !inQuote;
+            ++i;
+            continue;
+        }
+        if (!inQuote && i + dlen <= n && QStringView(line).mid(i, dlen) == delim) {
+            fields.append(current);
+            current.clear();
+            i += dlen;
+            continue;
+        }
+        current.append(ch);
+        ++i;
+    }
+    fields.append(current);
+    return fields;
+}
+
+QVector<QStringList> parseTsvImportRows(const QString& content) {
+    QVector<QStringList> rows;
+    if (content.isEmpty())
+        return rows;
+    QString normalized = content;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList rawLines = normalized.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
+    for (int i = 0; i < rawLines.size(); ++i) {
+        const QString& ln = rawLines.at(i);
+        if (ln.isEmpty() && i == rawLines.size() - 1)
+            continue;
+        rows.append(ln.split(QLatin1Char('\t'), Qt::KeepEmptyParts));
+    }
+    return rows;
+}
+
+QString buildImportUpsertSql(DatabaseKind kind,
+                             const QString& tableSql,
+                             const QStringList& columns,
+                             const QStringList& keyColumns,
+                             const QStringList& valueLiterals) {
+    if (tableSql.trimmed().isEmpty() || columns.isEmpty() || columns.size() != valueLiterals.size())
+        return {};
+    auto qIdent = [kind](QString id) {
+        id = id.trimmed();
+        if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QLatin1Char('`') + id + QLatin1Char('`');
+        }
+        if (kind == DatabaseKind::SQLServer) {
+            id.replace(QLatin1Char(']'), QStringLiteral("]]"));
+            return QLatin1Char('[') + id + QLatin1Char(']');
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + id + QLatin1Char('"');
+    };
+
+    QStringList qCols;
+    for (const QString& c : columns)
+        qCols << qIdent(c);
+    QStringList qKeys;
+    QSet<QString> keySet;
+    for (const QString& k : keyColumns) {
+        if (!k.trimmed().isEmpty()) {
+            qKeys << qIdent(k);
+            keySet.insert(k.trimmed().toLower());
+        }
+    }
+    if (qKeys.isEmpty())
+        qKeys << qCols.first();
+
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB) {
+        QStringList updates;
+        for (int i = 0; i < columns.size(); ++i) {
+            if (!keySet.contains(columns.at(i).trimmed().toLower()))
+                updates << QStringLiteral("%1 = VALUES(%1)").arg(qCols.at(i));
+        }
+        if (updates.isEmpty())
+            updates << QStringLiteral("%1 = VALUES(%1)").arg(qCols.first());
+        return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3) ON DUPLICATE KEY UPDATE %4;")
+            .arg(tableSql.trimmed(), qCols.join(QStringLiteral(", ")),
+                 valueLiterals.join(QStringLiteral(", ")), updates.join(QStringLiteral(", ")));
+    }
+
+    if (kind == DatabaseKind::SQLServer || kind == DatabaseKind::Oracle) {
+        QStringList srcSelects;
+        for (int i = 0; i < columns.size(); ++i)
+            srcSelects << QStringLiteral("%1 AS %2").arg(valueLiterals.at(i), qCols.at(i));
+        const QString fromDual = (kind == DatabaseKind::Oracle) ? QStringLiteral(" FROM DUAL") : QString();
+        QStringList onConds;
+        for (const QString& k : qKeys)
+            onConds << QStringLiteral("t.%1 = s.%1").arg(k);
+        QStringList updates;
+        QStringList srcVals;
+        for (int i = 0; i < qCols.size(); ++i) {
+            srcVals << QStringLiteral("s.%1").arg(qCols.at(i));
+            if (!keySet.contains(columns.at(i).trimmed().toLower()))
+                updates << QStringLiteral("t.%1 = s.%1").arg(qCols.at(i));
+        }
+        if (updates.isEmpty())
+            updates << QStringLiteral("t.%1 = s.%1").arg(qCols.first());
+        return QStringLiteral(
+            "MERGE INTO %1 t USING (SELECT %2%3) s ON (%4) "
+            "WHEN MATCHED THEN UPDATE SET %5 "
+            "WHEN NOT MATCHED THEN INSERT (%6) VALUES (%7);")
+            .arg(tableSql.trimmed(), srcSelects.join(QStringLiteral(", ")), fromDual,
+                 onConds.join(QStringLiteral(" AND ")), updates.join(QStringLiteral(", ")),
+                 qCols.join(QStringLiteral(", ")), srcVals.join(QStringLiteral(", ")));
+    }
+
+    QStringList updates;
+    for (int i = 0; i < columns.size(); ++i) {
+        if (!keySet.contains(columns.at(i).trimmed().toLower()))
+            updates << QStringLiteral("%1 = EXCLUDED.%1").arg(qCols.at(i));
+    }
+    const QString conflictClause = updates.isEmpty()
+        ? QStringLiteral("ON CONFLICT (%1) DO NOTHING").arg(qKeys.join(QStringLiteral(", ")))
+        : QStringLiteral("ON CONFLICT (%1) DO UPDATE SET %2")
+              .arg(qKeys.join(QStringLiteral(", ")), updates.join(QStringLiteral(", ")));
+    return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3) %4;")
+        .arg(tableSql.trimmed(), qCols.join(QStringLiteral(", ")),
+             valueLiterals.join(QStringLiteral(", ")), conflictClause);
+}
+
+QString formatSqlServerUnicodeImportLiteral(const QString& value, bool isUnicodeColumn) {
+    QString esc = value;
+    esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return isUnicodeColumn ? QStringLiteral("N'%1'").arg(esc)
+                           : QStringLiteral("'%1'").arg(esc);
+}
+
+StreamingJsonImportPlan planStreamingJsonImport(qint64 fileBytes,
+                                                qint64 memoryBudgetBytes) {
+    StreamingJsonImportPlan plan;
+    plan.totalBytes = qMax<qint64>(0, fileBytes);
+    const qint64 budget = qBound<qint64>(1024 * 1024, memoryBudgetBytes, 128 * 1024 * 1024);
+    plan.chunkBytes = budget;
+    plan.requiresStreaming = (plan.totalBytes > 64LL * 1024 * 1024);
+    if (plan.totalBytes > 0)
+        plan.estimatedChunks = static_cast<int>((plan.totalBytes + budget - 1) / budget);
+    return plan;
+}
+
+QString stripTrailingCommentsAfterSemicolon(const QString& sql) {
+    int lastSemi = -1;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLine = false;
+    bool inBlock = false;
+    const int n = sql.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+        if (inLine) {
+            if (ch == QLatin1Char('\n')) inLine = false;
+            continue;
+        }
+        if (inBlock) {
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlock = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\'')) ++i;
+                else inSingle = false;
+            }
+            continue;
+        }
+        if (inDouble) {
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) ++i;
+                else inDouble = false;
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) { inLine = true; ++i; continue; }
+        if (ch == QLatin1Char('/') && next == QLatin1Char('*')) { inBlock = true; ++i; continue; }
+        if (ch == QLatin1Char('\'')) { inSingle = true; continue; }
+        if (ch == QLatin1Char('"')) { inDouble = true; continue; }
+        if (ch == QLatin1Char(';')) lastSemi = i;
+    }
+    if (lastSemi < 0)
+        return sql;
+
+    const QString tail = sql.mid(lastSemi + 1);
+    int k = 0;
+    const int tn = tail.size();
+    while (k < tn) {
+        const QChar c = tail.at(k);
+        if (c.isSpace()) {
+            ++k;
+            continue;
+        }
+        if (c == QLatin1Char('-') && k + 1 < tn && tail.at(k + 1) == QLatin1Char('-')) {
+            while (k < tn && tail.at(k) != QLatin1Char('\n'))
+                ++k;
+            continue;
+        }
+        if (c == QLatin1Char('/') && k + 1 < tn && tail.at(k + 1) == QLatin1Char('*')) {
+            k += 2;
+            while (k + 1 < tn && !(tail.at(k) == QLatin1Char('*') && tail.at(k + 1) == QLatin1Char('/')))
+                ++k;
+            k = qMin(tn, k + 2);
+            continue;
+        }
+        // Real SQL token exists after last semicolon -> keep intact
+        return sql;
+    }
+    return sql.left(lastSemi + 1);
+}
+
+QStringList splitSqlScriptByBlankLines(const QString& sql) {
+    QString normalized = sql;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    QStringList blocks;
+    QStringList current;
+    bool inSingle = false;
+    bool inBlockComment = false;
+
+    for (const QString& line : lines) {
+        if (!inSingle && !inBlockComment && line.trimmed().isEmpty()) {
+            if (!current.isEmpty()) {
+                const QString joined = current.join(QLatin1Char('\n')).trimmed();
+                if (!joined.isEmpty())
+                    blocks.append(joined);
+                current.clear();
+            }
+            continue;
+        }
+        current.append(line);
+        const int ln = line.size();
+        for (int i = 0; i < ln; ++i) {
+            const QChar c = line.at(i);
+            const QChar next = (i + 1 < ln) ? line.at(i + 1) : QChar();
+            if (inBlockComment) {
+                if (c == QLatin1Char('*') && next == QLatin1Char('/')) {
+                    inBlockComment = false;
+                    ++i;
+                }
+            } else if (inSingle) {
+                if (c == QLatin1Char('\'')) {
+                    if (next == QLatin1Char('\'')) ++i;
+                    else inSingle = false;
+                }
+            } else {
+                if (c == QLatin1Char('-') && next == QLatin1Char('-'))
+                    break;
+                if (c == QLatin1Char('/') && next == QLatin1Char('*')) {
+                    inBlockComment = true;
+                    ++i;
+                } else if (c == QLatin1Char('\'')) {
+                    inSingle = true;
+                }
+            }
+        }
+    }
+    if (!current.isEmpty()) {
+        const QString joined = current.join(QLatin1Char('\n')).trimmed();
+        if (!joined.isEmpty())
+            blocks.append(joined);
+    }
+    return blocks;
+}
+
+QVector<CsvImportValidationIssue> validateCsvImportRowWidths(const QString& csvContent,
+                                                             const QString& delimiter) {
+    QVector<CsvImportValidationIssue> issues;
+    QString norm = csvContent;
+    norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = norm.split(QLatin1Char('\n'));
+    int expected = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString& ln = lines.at(i);
+        if (ln.trimmed().isEmpty())
+            continue;
+        const QStringList cols = splitDelimitedImportLine(ln, delimiter);
+        if (expected < 0) {
+            expected = cols.size();
+            continue;
+        }
+        if (cols.size() != expected) {
+            CsvImportValidationIssue issue;
+            issue.lineNumber = i + 1;
+            issue.expectedColumns = expected;
+            issue.actualColumns = cols.size();
+            issue.message = QStringLiteral("第 %1 行列数不一致：期望 %2 列，实际 %3 列。")
+                                .arg(i + 1)
+                                .arg(expected)
+                                .arg(cols.size());
+            issues.append(issue);
+        }
+    }
+    return issues;
+}
+
+QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
+    QString text = rawScript;
+    if (text.startsWith(QChar(0xFEFF)))
+        text.remove(0, 1);
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QStringList out;
+    QString current;
+    QString delimiter = QStringLiteral(";");
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inBlockComment = false;
+    bool inLineComment = false;
+    const int n = text.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = text.at(i);
+        const QChar next = (i + 1 < n) ? text.at(i + 1) : QChar();
+        if (!inSingle && !inDouble && !inBacktick && !inBlockComment && !inLineComment &&
+            (i == 0 || text.at(i - 1) == QLatin1Char('\n'))) {
+            const int nl = text.indexOf(QLatin1Char('\n'), i);
+            const QString line = (nl < 0 ? text.mid(i) : text.mid(i, nl - i)).trimmed();
+            if (line.startsWith(QLatin1String("DELIMITER "), Qt::CaseInsensitive)) {
+                const QString tail = current.trimmed();
+                if (!tail.isEmpty())
+                    out << tail;
+                current.clear();
+                const QString nextDelim = line.mid(10).trimmed();
+                if (!nextDelim.isEmpty())
+                    delimiter = nextDelim;
+                if (nl < 0)
+                    break;
+                i = nl;
+                continue;
+            }
+        }
+        if (inLineComment) {
+            current.append(ch);
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            current.append(ch);
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                current.append(next);
+                ++i;
+                inBlockComment = false;
+            }
+            continue;
+        }
+        if (inSingle) {
+            current.append(ch);
+            if (ch == QLatin1Char('\\') && i + 1 < n) {
+                current.append(text.at(++i));
+            } else if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\'')) {
+                    current.append(next);
+                    ++i;
+                } else {
+                    inSingle = false;
+                }
+            }
+            continue;
+        }
+        if (inDouble) {
+            current.append(ch);
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) {
+                    current.append(next);
+                    ++i;
+                } else {
+                    inDouble = false;
+                }
+            }
+            continue;
+        }
+        if (inBacktick) {
+            current.append(ch);
+            if (ch == QLatin1Char('`'))
+                inBacktick = false;
+            continue;
+        }
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('#')) {
+            inLineComment = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+            // Keep MySQL conditional executable comments /*!40101 ... */ intact as statements.
+            inBlockComment = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('"')) {
+            inDouble = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('`')) {
+            inBacktick = true;
+            current.append(ch);
+            continue;
+        }
+        if (delimiter.size() >= 1 && i + delimiter.size() <= n &&
+            QStringView(text).mid(i, delimiter.size()) == delimiter) {
+            const QString stmt = current.trimmed();
+            if (!stmt.isEmpty())
+                out << stmt;
+            current.clear();
+            i += delimiter.size() - 1;
+            continue;
+        }
+        current.append(ch);
+    }
+    const QString rem = current.trimmed();
+    if (!rem.isEmpty())
+        out << rem;
+    return out;
+}
+
+QStringList splitSqliteStatementsPreservingEscapedQuotes(const QString& sql) {
+    QStringList out;
+    QString cur;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBracket = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    const int n = sql.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+        if (inLineComment) {
+            cur.append(ch);
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            cur.append(ch);
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                cur.append(next);
+                ++i;
+                inBlockComment = false;
+            }
+            continue;
+        }
+        if (inSingle) {
+            cur.append(ch);
+            if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\'')) {
+                    cur.append(next);
+                    ++i;
+                } else {
+                    inSingle = false;
+                }
+            }
+            continue;
+        }
+        if (inDouble) {
+            cur.append(ch);
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) {
+                    cur.append(next);
+                    ++i;
+                } else {
+                    inDouble = false;
+                }
+            }
+            continue;
+        }
+        if (inBracket) {
+            cur.append(ch);
+            if (ch == QLatin1Char(']'))
+                inBracket = false;
+            continue;
+        }
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('"')) {
+            inDouble = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('[')) {
+            inBracket = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char(';')) {
+            const QString s = cur.trimmed();
+            if (!s.isEmpty())
+                out << s;
+            cur.clear();
+            continue;
+        }
+        cur.append(ch);
+    }
+    const QString rem = cur.trimmed();
+    if (!rem.isEmpty())
+        out << rem;
+    return out;
 }
 }

@@ -3,9 +3,12 @@
 #include "quesail/catalog.hpp"
 #include "quesail/database_types.hpp"
 #include <QHash>
+#include <QPair>
 #include <QSet>
 #include <QString>
 #include <QVariant>
+#include <QVariantList>
+#include <QVector>
 #include <Qt>
 #include <functional>
 #include <optional>
@@ -226,4 +229,93 @@ struct GridColumnLayoutState {
 
 GridColumnLayoutState reconcileGridColumnLayoutOnRefresh(const GridColumnLayoutState& savedLayout,
                                                          const QStringList& refreshedColumns);
+
+int computeAlternatingRowGroupBand(int rowIndex, int groupSize);
+
+QVector<int> computeFitToViewportColumnWidths(const QVector<int>& naturalWidthsPx,
+                                              int viewportWidthPx,
+                                              int minColWidthPx = 64);
+QStringList buildVisibleColumnsProjection(const QStringList& allColumns,
+                                          const QSet<QString>& selectedVisibleColumns);
+
+QString formatGridCopyWithOptionalHeader(const QStringList& headers,
+                                         const QVector<QStringList>& selectedRows,
+                                         bool includeHeaderRow = true,
+                                         QChar delimiter = QLatin1Char('\t'));
+QString formatColumnValuesForClipboard(const QStringList& values,
+                                       bool quoteAsSqlInList = false);
+
+struct DataEditorNavState {
+    QStringList historyFilters;
+    int currentIndex = -1;
+};
+DataEditorNavState navigateDataEditorHistory(const DataEditorNavState& state, int delta);
+QString elideExportTableNameMiddle(const QString& tableName, int maxChars = 48);
+
+QVector<QPair<QString, QString>> buildVerticalRecordViewPairs(const QStringList& columnNames,
+                                                              const QStringList& rowValues);
+QString formatUnformattedIntegerCellSafely(qint64 value);
+struct RecordFormField {
+    QString fieldName;
+    QString displayValue;
+    int originalColumnIndex = -1;
+};
+QVector<RecordFormField> buildSortedVerticalRecordFormFields(const QStringList& columnNames,
+                                                             const QStringList& rowValues,
+                                                             bool sortAlphabetically = false,
+                                                             const QString& fieldFilter = {});
+bool shouldShowFilterDropHint(bool hideFilterDropHintPreference, bool hasActiveFilter);
+enum class SelectAllScope { ActiveTextInput = 0, ResultGrid, None };
+SelectAllScope resolveScopedSelectAllTarget(bool textInputHasFocus, bool resultGridHasFocus);
+QString buildQuickSelectAllTableSql(DatabaseKind kind,
+                                      const QString& schemaName,
+                                      const QString& tableName,
+                                      int limit = 1000);
+int computeBindVariablesDialogMinHeightPx(int fontPointSize, int variableCount);
+QStringList preserveTableColumnOrderForFilterDialog(const QStringList& originalColumns,
+                                                    const QStringList& selectedColumns);
+Qt::SortOrder alignFilterDialogSortArrow(Qt::SortOrder gridSortOrder);
+bool shouldApplyFilterDialogOnKey(int qtKey, Qt::KeyboardModifiers modifiers);
+int recommendedFilterDebounceMs(int cachedRowCount);
+struct GridPaginationState {
+    int currentPage = 1;
+    int totalPages = 1;
+    int pageSize = 100;
+    qint64 offset = 0;
+    bool hasPrev = false;
+    bool hasNext = false;
+};
+GridPaginationState computeGridPaginationState(qint64 totalRows,
+                                               int requestedPage,
+                                               int pageSize = 100);
+bool shouldAutoOpenEnumComboOnFocus(bool isEnumColumn, bool focusedViaTabKey);
+QVector<QStringList> parseTabularClipboardTextForNewRows(const QString& clipboardText,
+                                                        QChar delimiter = QLatin1Char('\t'));
+int resolveHorizontalWheelDelta(int angleDeltaX,
+                                int angleDeltaY,
+                                Qt::KeyboardModifiers modifiers);
+int computeScaledGridHeaderHeightPx(int fontPixelHeight,
+                                    double devicePixelRatio = 1.0,
+                                    int headerLines = 1);
+QStringList preserveResultColumnDisplayOrder(const QStringList& statementProjectionOrder,
+                                            const QStringList& returnedColumns);
+QString formatBinary16AsUuidIfApplicable(const QVariant& cellValue,
+                                         const QString& columnTypeName,
+                                         bool autoFormatBinary16Uuid = true);
+struct GridFindMatch {
+    int row = -1;
+    int column = -1;
+    QString columnHeader;
+};
+QVector<GridFindMatch> findTextInResultGridByColumnIndex(const QStringList& headers,
+                                                          const QVector<QVariantList>& rows,
+                                                          const QString& needle,
+                                                          bool caseSensitive = false);
+QString preparePastedCellValue(const QString& rawClipboardText, bool trimWhitespace);
+QString resolveResultColumnThemeRole(bool isForeignKey,
+                                     bool isPrimaryKey,
+                                     const QString& columnTypeName);
+bool shouldClearCellSelectionOverlayAfterEditorClose(bool editorClosed,
+                                                   bool wasJsonOrDetailDialog);
+int resolvePaginatedTableOpenLimit(int configuredPageSize);
 }

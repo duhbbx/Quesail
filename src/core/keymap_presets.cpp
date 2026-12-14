@@ -456,4 +456,95 @@ QString normalizeShortcutSequenceInput(const QString &rawSequence) {
     return combined.join(QLatin1Char('+'));
 }
 
+QString defaultCopyCellValueShortcut(bool macOs) {
+    return macOs ? QStringLiteral("Meta+Shift+C") : QStringLiteral("Ctrl+Shift+C");
+}
+
+QString formatActionTooltipWithActiveShortcut(const QString &actionLabel,
+                                              const KeymapProfile &activeProfile,
+                                              const QString &actionId) {
+    const QString label = actionLabel.trimmed();
+    for (const ShortcutBinding &b : activeProfile.bindings) {
+        if (b.actionId == actionId) {
+            const QString seq = b.sequence.trimmed();
+            if (!seq.isEmpty())
+                return QStringLiteral("%1 (%2)").arg(label, seq);
+            break;
+        }
+    }
+    return label;
+}
+
+bool isAltGrPrintableConflictSequence(const QString &sequence) {
+    const QString norm = normalizeShortcutSequenceInput(sequence);
+    return norm == QLatin1String("Ctrl+Alt+7") ||
+           norm == QLatin1String("Ctrl+Alt+8") ||
+           norm == QLatin1String("Ctrl+Alt+9") ||
+           norm == QLatin1String("Ctrl+Alt+0") ||
+           norm == QLatin1String("Alt+7") ||
+           norm == QLatin1String("Alt+8") ||
+           norm == QLatin1String("Alt+9") ||
+           norm == QLatin1String("Alt+0");
+}
+
+bool isAllowedCustomActionShortcut(const QString &sequence,
+                                   bool allowCtrlEnter,
+                                   bool allowEscape) {
+    const QString norm = normalizeShortcutSequenceInput(sequence);
+    if (norm.isEmpty() || isAltGrPrintableConflictSequence(norm))
+        return false;
+    if ((norm == QLatin1String("Ctrl+Enter") || norm == QLatin1String("Ctrl+Return")) && !allowCtrlEnter)
+        return false;
+    if ((norm == QLatin1String("Esc") || norm == QLatin1String("Escape")) && !allowEscape)
+        return false;
+    return true;
+}
+
+QHash<QString, QString> defaultDialogAndCopyShortcuts(bool macOs,
+                                                      const QString &defaultCopyFormat) {
+    const QString mod = macOs ? QStringLiteral("Meta") : QStringLiteral("Ctrl");
+    const QString fmt = defaultCopyFormat.trimmed().isEmpty()
+        ? QStringLiteral("tsv")
+        : defaultCopyFormat.trimmed().toLower();
+    QHash<QString, QString> map;
+    map.insert(QStringLiteral("dialog.apply"), QStringLiteral("Ctrl+Return"));
+    map.insert(QStringLiteral("dialog.close"), QStringLiteral("Esc"));
+    map.insert(QStringLiteral("action.save"), mod + QStringLiteral("+S"));
+    map.insert(QStringLiteral("action.find"), mod + QStringLiteral("+F"));
+    map.insert(QStringLiteral("app.exit"), mod + QStringLiteral("+Q"));
+    map.insert(QStringLiteral("copy.default"), mod + QStringLiteral("+C"));
+    map.insert(QStringLiteral("copy.defaultFormat"), fmt);
+    return map;
+}
+
+QStringList redoShortcutsForPreset(const QString &presetId, bool isMacOs) {
+    Q_UNUSED(presetId);
+    if (isMacOs)
+        return {QStringLiteral("Cmd+Shift+Z"), QStringLiteral("Cmd+Y")};
+    return {QStringLiteral("Ctrl+Shift+Z"), QStringLiteral("Ctrl+Y")};
+}
+
+bool unbindActionShortcut(QHash<QString, QString> &shortcutMap, const QString &actionId) {
+    const QString key = actionId.trimmed();
+    if (key.isEmpty() || !shortcutMap.contains(key))
+        return false;
+    shortcutMap.remove(key);
+    return true;
+}
+
+bool shouldAllowGlobalShortcutInMode(const QString &sequence,
+                                    bool vimNormalMode,
+                                    bool inMapOrSecondaryPane) {
+    Q_UNUSED(vimNormalMode);
+    Q_UNUSED(inMapOrSecondaryPane);
+    const QString seq = sequence.trimmed();
+    if (seq.isEmpty())
+        return false;
+    return seq.contains(QLatin1String("Ctrl+"), Qt::CaseInsensitive) ||
+           seq.contains(QLatin1String("Cmd+"), Qt::CaseInsensitive) ||
+           seq.contains(QLatin1String("Meta+"), Qt::CaseInsensitive) ||
+           seq.contains(QLatin1String("Alt+"), Qt::CaseInsensitive) ||
+           seq.startsWith(QLatin1Char('F'), Qt::CaseInsensitive);
+}
+
 } // namespace quesail

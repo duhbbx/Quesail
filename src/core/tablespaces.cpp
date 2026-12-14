@@ -2270,4 +2270,41 @@ Db2TableMoveResult moveDb2Table(const ConnectionProfile& profile, const CatalogN
     }
     return result;
 }
+
+QString buildOracleCreateTablespaceDdl(const QString& tablespaceName,
+                                       const QString& dataFilePath,
+                                       const QString& sizeSpec,
+                                       bool autoExtend) {
+    const QString ts = tablespaceName.trimmed();
+    QString df = dataFilePath.trimmed();
+    if (ts.isEmpty() || df.isEmpty() || ts.contains(QChar::Null) || df.contains(QChar::Null))
+        return {};
+    df.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString size = sizeSpec.trimmed().isEmpty() ? QStringLiteral("100M") : sizeSpec.trimmed();
+
+    QString sql = QStringLiteral("CREATE TABLESPACE %1 DATAFILE '%2' SIZE %3")
+                      .arg(quoteIdentifier(ts, DatabaseKind::Oracle), df, size);
+    if (autoExtend)
+        sql += QStringLiteral(" AUTOEXTEND ON NEXT 50M MAXSIZE UNLIMITED");
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString buildPostgresCreateTablespaceDdl(const QString& tablespaceName,
+                                         const QString& locationPath,
+                                         const QString& ownerRole) {
+    const QString ts = tablespaceName.trimmed();
+    QString loc = locationPath.trimmed();
+    if (ts.isEmpty() || loc.isEmpty() || ts.contains(QChar::Null) || loc.contains(QChar::Null))
+        return {};
+    loc.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QString sql = QStringLiteral("CREATE TABLESPACE %1")
+                      .arg(quoteIdentifier(ts, DatabaseKind::PostgreSQL));
+    const QString own = ownerRole.trimmed();
+    if (!own.isEmpty())
+        sql += QStringLiteral(" OWNER %1").arg(quoteIdentifier(own, DatabaseKind::PostgreSQL));
+    sql += QStringLiteral(" LOCATION '%1';").arg(loc);
+    return sql;
+}
 }

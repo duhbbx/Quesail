@@ -17,4 +17,16 @@ SourceDefinition readDatabricksSource(Database&, const ConnectionProfile&, const
 QString databricksCallSql(const ConnectionProfile&, const SourceDefinition&);
 bool databricksManagedTable(const CatalogNode&);
 QString exportDatabricksNamespace(const ConnectionProfile&, const CatalogNode&, const QString&, const TaskContext&);
+
+struct DatabricksOAuthU2mValidation {
+    bool valid = false;
+    QString authorizationEndpoint;
+    QString error;
+};
+
+DatabricksOAuthU2mValidation validateDatabricksOAuthU2mConfig(const QString& workspaceHost,
+                                                              const QString& httpPath);
+QString buildAzureDatabricksSchemasSql(const QString& catalogName = {});
+QString resolveDatabricksSafeCatalogName(const QString& reportedCatalog,
+                                         const QString& fallbackCatalog = QStringLiteral("hive_metastore"));
 }

@@ -815,4 +815,19 @@ SourceDefinition readInterSystemsView(Database& db,const ConnectionProfile& prof
     }
     return result;
 }
+
+InterSystemsServerCompat detectInterSystemsCompatibility(const QString& bannerOrVersion) {
+    InterSystemsServerCompat compat;
+    const QString b = bannerOrVersion.trimmed();
+    compat.versionProbeSql = QStringLiteral("SELECT $ZVERSION");
+    const QString upper = b.toUpper();
+    compat.isCacheLegacy = upper.contains(QLatin1String("CACHE")) || upper.contains(QLatin1String("CACHÉ"));
+    static const QRegularExpression verRe(QStringLiteral("(\\d{4}|\\d+)\\.(\\d+)"));
+    const QRegularExpressionMatch m = verRe.match(b);
+    if (m.hasMatch())
+        compat.majorVersion = m.captured(1).toInt();
+    if (compat.isCacheLegacy && compat.majorVersion > 0 && compat.majorVersion < 2018)
+        compat.supportsOffsetFetch = false;
+    return compat;
+}
 } // namespace quesail

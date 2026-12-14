@@ -298,4 +298,40 @@ QJsonObject buildElasticsearchSearchBody(const QString& queryString,
     }
     return body;
 }
+
+QJsonObject enableElasticsearchSearchProfiling(QJsonObject searchBody) {
+    searchBody.insert(QStringLiteral("profile"), true);
+    return searchBody;
+}
+
+QVector<EsShardProfileSummary> parseElasticsearchProfileShards(const QJsonObject& responseRoot) {
+    QVector<EsShardProfileSummary> summaries;
+    const QJsonArray shards = responseRoot.value(QStringLiteral("profile")).toObject()
+                                  .value(QStringLiteral("shards")).toArray();
+    for (const QJsonValue& sv : shards) {
+        const QJsonObject shard = sv.toObject();
+        EsShardProfileSummary item;
+        item.shardId = shard.value(QStringLiteral("id")).toString();
+        const QJsonArray searches = shard.value(QStringLiteral("searches")).toArray();
+        double queryNanos = 0.0;
+        double rewriteNanos = 0.0;
+        QString topType;
+        for (const QJsonValue& qv : searches) {
+            const QJsonObject searchObj = qv.toObject();
+            rewriteNanos += searchObj.value(QStringLiteral("rewrite_time")).toDouble(0.0);
+            const QJsonArray queries = searchObj.value(QStringLiteral("query")).toArray();
+            for (const QJsonValue& nodeVal : queries) {
+                const QJsonObject nodeObj = nodeVal.toObject();
+                queryNanos += nodeObj.value(QStringLiteral("time_in_nanos")).toDouble(0.0);
+                if (topType.isEmpty())
+                    topType = nodeObj.value(QStringLiteral("type")).toString();
+            }
+        }
+        item.queryTimeMs = queryNanos / 1000000.0;
+        item.rewriteTimeMs = rewriteNanos / 1000000.0;
+        item.topQueryType = topType;
+        summaries.append(item);
+    }
+    return summaries;
+}
 }

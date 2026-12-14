@@ -835,4 +835,304 @@ RedisListRangeWindow computeRedisListRangeWindow(qint64 totalLength,
     win.stopIndex = endFromTail;
     return win;
 }
+
+bool isRedisTimeSeriesType(const QString& typeName) {
+    const QString t = typeName.trimmed().toLower();
+    return t == QLatin1String("tsdb-type") ||
+           t == QLatin1String("timeseries") ||
+           t == QLatin1String("ts");
+}
+
+QStringList buildRedisTimeSeriesRangeArgs(const QString& key,
+                                          const QString& fromTs,
+                                          const QString& toTs,
+                                          int count) {
+    const QString k = key.trimmed();
+    if (k.isEmpty())
+        return {};
+    const QString from = fromTs.trimmed().isEmpty() ? QStringLiteral("-") : fromTs.trimmed();
+    const QString to = toTs.trimmed().isEmpty() ? QStringLiteral("+") : toTs.trimmed();
+    return {
+        QStringLiteral("TS.RANGE"),
+        k,
+        from,
+        to,
+        QStringLiteral("COUNT"),
+        QString::number(qBound(1, count, 10000))
+    };
+}
+
+QString extractRedisClusterHashTag(const QString& key) {
+    const int open = key.indexOf(QLatin1Char('{'));
+    if (open < 0)
+        return {};
+    const int close = key.indexOf(QLatin1Char('}'), open + 1);
+    if (close <= open + 1)
+        return {};
+    return key.mid(open + 1, close - open - 1);
+}
+
+QStringList splitRedisKeyTreeSegmentsPreservingHashTags(const QString& key, QChar delimiter) {
+    if (key.isEmpty())
+        return {};
+
+    QStringList segments;
+    QString current;
+    int braceDepth = 0;
+    for (const QChar ch : key) {
+        if (ch == QLatin1Char('{')) {
+            ++braceDepth;
+            current.append(ch);
+        } else if (ch == QLatin1Char('}') && braceDepth > 0) {
+            --braceDepth;
+            current.append(ch);
+        } else if (ch == delimiter && braceDepth == 0) {
+            segments.append(current);
+            current.clear();
+        } else {
+            current.append(ch);
+        }
+    }
+    segments.append(current);
+    return segments;
+}
+
+bool shouldFallbackFromRedisCommandIntrospection(const QString& serverError) {
+    const QString err = serverError.trimmed().toLower();
+    if (err.isEmpty())
+        return false;
+    return err.contains(QLatin1String("wrong number of arguments for 'command'")) ||
+           err.contains(QLatin1String("unknown command")) ||
+           err.contains(QLatin1String("noperm"));
+}
+
+int clampRedisScanMaxKeysLimit(int requestedMaxKeys) {
+    if (requestedMaxKeys <= 0)
+        return 50000;
+    return qBound(100, requestedMaxKeys, 1000000);
+}
+
+bool shouldSendRedisSelectDbCommand(int dbIndex, bool isClusterMode) {
+    if (isClusterMode)
+        return false;
+    return dbIndex >= 0 && dbIndex <= 65535;
+}
+
+QStringList filterAndCollectRedisKeys(const QStringList& allKeys,
+                                       const QStringList& patternsOrKeys) {
+    QStringList collected;
+    QSet<QString> seen;
+    for (const QString& rawPat : patternsOrKeys) {
+        const QString pat = rawPat.trimmed();
+        if (pat.isEmpty())
+            continue;
+        QString regexPat = QRegularExpression::escape(pat);
+        regexPat.replace(QStringLiteral("\\*"), QStringLiteral(".*"));
+        regexPat.replace(QStringLiteral("\\?"), QStringLiteral("."));
+        const QRegularExpression re(QStringLiteral("^") + regexPat + QStringLiteral("$"));
+        for (const QString& k : allKeys) {
+            if (!seen.contains(k) && (pat == k || re.match(k).hasMatch())) {
+                seen.insert(k);
+                collected.append(k);
+            }
+        }
+    }
+    return collected;
+}
+
+ManagedRedisEndpointProfile detectManagedRedisEndpointProfile(const QString& host, int port) {
+    ManagedRedisEndpointProfile profile;
+    const QString h = host.trimmed().toLower();
+    profile.provider = QStringLiteral("generic");
+    profile.sniHost = host.trimmed();
+    profile.defaultPort = (port > 0) ? port : 6379;
+
+    if (h.endsWith(QLatin1String(".cache.amazonaws.com"))) {
+        profile.provider = QStringLiteral("aws-elasticache");
+        profile.clusterMode = h.startsWith(QLatin1String("clustercfg.")) ||
+                              h.contains(QLatin1String(".clustercfg."));
+        profile.tlsRequired = true;
+        return profile;
+    }
+    if (h.endsWith(QLatin1String(".redis.cache.windows.net")) ||
+        h.endsWith(QLatin1String(".redisenterprise.cache.azure.net"))) {
+        profile.provider = QStringLiteral("azure-cache");
+        profile.tlsRequired = true;
+        profile.defaultPort = (port > 0) ? port : 6380;
+        return profile;
+    }
+    return profile;
+}
+
+QString normalizeRedisKeySearchPattern(const QString& rawSearch, bool escapeGlobMeta) {
+    QString s = rawSearch.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return QStringLiteral("*");
+    if (escapeGlobMeta) {
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        s.replace(QLatin1Char('['), QStringLiteral("\\["));
+        s.replace(QLatin1Char(']'), QStringLiteral("\\]"));
+        s.replace(QLatin1Char('*'), QStringLiteral("\\*"));
+        s.replace(QLatin1Char('?'), QStringLiteral("\\?"));
+        return QLatin1Char('*') + s + QLatin1Char('*');
+    }
+    if (!s.contains(QLatin1Char('*')) && !s.contains(QLatin1Char('?')))
+        return QLatin1Char('*') + s + QLatin1Char('*');
+    return s;
+}
+
+QString unescapeJsonUnicodeEscapesToUtf8(const QString& rawJsonText) {
+    QString out;
+    out.reserve(rawJsonText.size());
+    const int n = rawJsonText.size();
+    for (int i = 0; i < n; ++i) {
+        if (rawJsonText.at(i) == QLatin1Char('\\') && i + 5 < n &&
+            rawJsonText.at(i + 1) == QLatin1Char('u')) {
+            bool ok = false;
+            const ushort codeUnit = rawJsonText.mid(i + 2, 4).toUShort(&ok, 16);
+            if (ok) {
+                out.append(QChar(codeUnit));
+                i += 5;
+                continue;
+            }
+        }
+        out.append(rawJsonText.at(i));
+    }
+    return out;
+}
+
+RedisHierarchicalScanPlan planRedisHierarchicalScan(const QString& prefix,
+                                                    const QString& delimiter,
+                                                    int currentDepth,
+                                                    const RedisHierarchicalScanBudget& budget) {
+    RedisHierarchicalScanPlan plan;
+    const int safeMaxDepth = qBound(1, budget.maxDepth, 16);
+    if (currentDepth >= safeMaxDepth && budget.incremental)
+        return plan;
+    plan.shouldLoadChildren = true;
+    plan.countArg = qBound(20, budget.scanCount, 2000);
+    plan.maxKeysToCollect = qBound(50, budget.maxKeysPerBatch, 50000);
+    const QString cleanPrefix = prefix.trimmed();
+    if (cleanPrefix.isEmpty())
+        plan.matchPattern = QStringLiteral("*");
+    else if (!delimiter.isEmpty() && !cleanPrefix.endsWith(delimiter))
+        plan.matchPattern = cleanPrefix + delimiter + QStringLiteral("*");
+    else
+        plan.matchPattern = cleanPrefix + QStringLiteral("*");
+    return plan;
+}
+
+bool isRedisGetRangeOutOfBoundsError(const QString& errorText) {
+    const QString l = errorText.trimmed().toLower();
+    return l.contains(QLatin1String("getrange")) ||
+           l.contains(QLatin1String("out of bounds")) ||
+           l.contains(QLatin1String("0-65536"));
+}
+
+QStringList buildRedisBoundedStringPreviewCommand(const QString& key,
+                                                  qint64 knownLength,
+                                                  qint64 maxBytes) {
+    const QString cleanKey = key;
+    if (cleanKey.isEmpty() || cleanKey.contains(QChar::Null))
+        return {};
+    if (knownLength <= 0)
+        return {QStringLiteral("GET"), cleanKey};
+    const qint64 limit = qMax<qint64>(1, maxBytes);
+    const qint64 endIdx = qMin(knownLength - 1, limit - 1);
+    return {QStringLiteral("GETRANGE"), cleanKey, QStringLiteral("0"), QString::number(endIdx)};
+}
+
+RedisHScanNextStep buildRedisHScanNextStep(const QString& key,
+                                           const QString& previousCursor,
+                                           const QString& pattern,
+                                           int count) {
+    RedisHScanNextStep step;
+    if (key.isEmpty())
+        return step;
+    const QString cur = previousCursor.trimmed().isEmpty() ? QStringLiteral("0") : previousCursor.trimmed();
+    const QString pat = pattern.trimmed().isEmpty() ? QStringLiteral("*") : pattern.trimmed();
+    const int safeCount = qBound(10, count, 5000);
+    step.nextCursor = cur;
+    step.hasMore = (cur != QLatin1String("0"));
+    step.commandArgs = {
+        QStringLiteral("HSCAN"), key, cur,
+        QStringLiteral("MATCH"), pat,
+        QStringLiteral("COUNT"), QString::number(safeCount)
+    };
+    return step;
+}
+
+RedisFuzzySearchScanPlan planRedisFuzzySearchScanStep(const QString& keyword,
+                                                      const QString& cursor,
+                                                      int collectedSoFar,
+                                                      int targetLimit,
+                                                      int scanCount) {
+    RedisFuzzySearchScanPlan plan;
+    const QString cur = cursor.trimmed().isEmpty() ? QStringLiteral("0") : cursor.trimmed();
+    const int boundedLimit = qMax(1, targetLimit);
+    if (collectedSoFar >= boundedLimit)
+        return plan;
+    if (collectedSoFar > 0 && cur == QLatin1String("0"))
+        return plan;
+    plan.shouldContinue = true;
+    const QString pat = normalizeRedisKeySearchPattern(keyword, false);
+    plan.scanCommandArgs = {
+        QStringLiteral("SCAN"), cur,
+        QStringLiteral("MATCH"), pat.isEmpty() ? QStringLiteral("*") : pat,
+        QStringLiteral("COUNT"), QString::number(qBound(50, scanCount, 5000))
+    };
+    return plan;
+}
+
+bool isRedisClientSetNameUnsupportedError(const QString& errorText) {
+    const QString l = errorText.trimmed().toLower();
+    return l.contains(QLatin1String("setname")) &&
+           (l.contains(QLatin1String("unknown command")) ||
+            l.contains(QLatin1String("not supported")) ||
+            l.contains(QLatin1String("disabled")) ||
+            l.contains(QLatin1String("noperm")));
+}
+
+QPair<QString, int> resolveRedisEffectiveEndpoint(const QString& configuredHost,
+                                                  int configuredPort,
+                                                  bool sshTunnelActive,
+                                                  const QString& tunnelLocalHost,
+                                                  int tunnelLocalPort) {
+    if (sshTunnelActive && tunnelLocalPort >= 1 && tunnelLocalPort <= 65535) {
+        const QString th = tunnelLocalHost.trimmed().isEmpty()
+            ? QStringLiteral("127.0.0.1")
+            : tunnelLocalHost.trimmed();
+        return {th, tunnelLocalPort};
+    }
+    const QString ch = configuredHost.trimmed().isEmpty()
+        ? QStringLiteral("127.0.0.1")
+        : configuredHost.trimmed();
+    const int cp = (configuredPort >= 1 && configuredPort <= 65535) ? configuredPort : 6379;
+    return {ch, cp};
+}
+
+QByteArray formatPortableRedisRestoreScript(const QVector<QPair<QString, QString>>& stringEntries) {
+    auto quoteRespToken = [](QString s) {
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        s.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        s.replace(QLatin1Char('\r'), QStringLiteral("\\r"));
+        s.replace(QLatin1Char('\n'), QStringLiteral("\\n"));
+        return QStringLiteral("\"%1\"").arg(s);
+    };
+    QStringList lines;
+    lines.reserve(stringEntries.size());
+    for (const auto& entry : stringEntries) {
+        if (entry.first.isEmpty() || entry.first.contains(QChar::Null))
+            continue;
+        lines << QStringLiteral("SET %1 %2").arg(quoteRespToken(entry.first), quoteRespToken(entry.second));
+    }
+    if (lines.isEmpty())
+        return {};
+    return (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+}
+
+bool shouldPipeFormatterPayloadViaStdin(qint64 payloadBytes, qint64 maxCommandLineBytes) {
+    const qint64 cap = qMax<qint64>(256, maxCommandLineBytes);
+    return payloadBytes > cap;
+}
 }

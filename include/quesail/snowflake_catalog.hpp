@@ -15,4 +15,19 @@ TableDefinition readSnowflakeTable(Database&, const ConnectionProfile&, const Ca
 bool snowflakeWritableTable(const CatalogNode&);
 MetadataSnapshot collectSnowflakeMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 QString exportSnowflakeNamespace(const ConnectionProfile&, const CatalogNode&, const QString&, const TaskContext&);
+QString buildSnowflakeDynamicTablesSql(const QString& databaseName, const QString& schemaName);
+QString buildSnowflakeDynamicTableDdlSql(const QString& databaseName,
+                                         const QString& schemaName,
+                                         const QString& tableName);
+struct SnowflakePatCreationSpec {
+    QString sql;
+    QString secretResultColumn;
+    bool mustNeverPersistSecret = true;
+};
+SnowflakePatCreationSpec buildSnowflakeCreatePatSql(const QString& userName,
+                                                    const QString& tokenName,
+                                                    int daysToExpiry = 30,
+                                                    const QString& roleRestriction = {});
+bool snowflakeAuthenticatorRequiresSystemBrowser(const QString& authenticator);
+bool hasBalancedSnowflakeForLoopBlocks(const QString& procSql);
 }

@@ -22,4 +22,12 @@ QJsonObject buildElasticsearchSearchBody(const QString& queryString,
                                          bool sortDescending = true,
                                          int from = 0,
                                          int size = 200);
+struct EsShardProfileSummary {
+    QString shardId;
+    double queryTimeMs = 0.0;
+    double rewriteTimeMs = 0.0;
+    QString topQueryType;
+};
+QJsonObject enableElasticsearchSearchProfiling(QJsonObject searchBody);
+QVector<EsShardProfileSummary> parseElasticsearchProfileShards(const QJsonObject& responseRoot);
 }
