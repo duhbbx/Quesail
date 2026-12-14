@@ -266,13 +266,13 @@ QIcon adaptNavigationIconForTheme(const QIcon &icon,
                             if (a <= 12)
                                 continue;
                             const QColor col = QColor::fromRgba(px).toHsl();
-                            if (col.lightnessF() < 0.56f) {
-                                const float boostedL = 0.56f + 0.34f * col.lightnessF();
+                            if (col.lightnessF() < qreal(0.56)) {
+                                const qreal boostedL = qreal(0.56) + qreal(0.34) * col.lightnessF();
                                 const QColor lifted = QColor::fromHslF(
-                                    col.hueF() < 0.0f ? 0.0f : col.hueF(),
-                                    qMax(0.25f, col.saturationF()),
-                                    qBound(0.0f, boostedL, 0.92f),
-                                    col.alphaF()).toRgb();
+                                    col.hueF() < qreal(0.0) ? qreal(0.0) : qreal(col.hueF()),
+                                    qMax(qreal(0.25), qreal(col.saturationF())),
+                                    qBound(qreal(0.0), boostedL, qreal(0.92)),
+                                    qreal(col.alphaF())).toRgb();
                                 row[x] = lifted.rgba();
                             }
                         }
