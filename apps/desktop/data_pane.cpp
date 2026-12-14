@@ -258,7 +258,7 @@ private:
     QLabel* feedback_;
     QVector<Rule> filters_, sorts_;
 
-    Rule row(const QString& field, const QStringList& fields, const char* objectName, const char* fieldLabel) {
+    Rule row(const QString& field, const QStringList& fields, const char* objectName, const QString& fieldLabel) {
         auto* widget = new QWidget;
         widget->setObjectName(objectName);
         auto* controls = new QHBoxLayout(widget);
@@ -266,7 +266,7 @@ private:
         controls->setSpacing(5);
         auto* column = new quesail::ui::Select;
         column->setObjectName("dataCriteriaField");
-        column->setAccessibleName(fieldLabel);
+        column->setAccessibleName(quesail::trText(fieldLabel));
         column->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         column->setMinimumContentsLength(12);
         for (const auto& choice : fields)
@@ -323,9 +323,9 @@ private:
     void addSort(const quesail::DataSortTerm& initial) {
         if (sortFields_.isEmpty() || sorts_.size() >= quesail::maxDataSortTerms)
             return;
-        auto sort = row(initial.column, sortFields_, "dataOrderingRow", "排序字段");
-        sort.op->setAccessibleName("排序方向");
-        sort.op->addItems({"升序", "降序"});
+        auto sort = row(initial.column, sortFields_, "dataOrderingRow", quesail::trText(QStringLiteral("排序字段")));
+        sort.op->setAccessibleName(quesail::trText(QStringLiteral("排序方向")));
+        sort.op->addItems({quesail::trText(QStringLiteral("升序")), quesail::trText(QStringLiteral("降序"))});
         sort.op->setCurrentIndex(initial.descending ? 1 : 0);
         auto* controls = static_cast<QHBoxLayout*>(sort.widget->layout());
         using Icon = quesail::ui::QuickActionIcon;
@@ -2480,18 +2480,19 @@ void DataPane::rebuildFilterOperatorItems() {
     const auto previous = filterOp->count() > 0 ? filterOp->currentData() : QVariant(int(Filter::None));
     const QSignalBlocker block(filterOp);
     filterOp->clear();
-    filterOp->addItem(QStringLiteral("不筛选"), int(Filter::None));
+    filterOp->addItem(quesail::trText(QStringLiteral("不筛选")), int(Filter::None));
     QString defaultLabel;
     const auto preferred = defaultFilterOperator();
     for (const auto& [label, op] : orderedFilterOperations()) {
-        filterOp->addItem(label, int(op));
+        const QString trLabel = quesail::trText(label);
+        filterOp->addItem(trLabel, int(op));
         if (op == preferred)
-            defaultLabel = label;
+            defaultLabel = trLabel;
     }
     const int idx = filterOp->findData(previous);
     filterOp->setCurrentIndex(idx >= 0 ? idx : 0);
     filterOp->setToolTip(defaultLabel.isEmpty()
-        ? QStringLiteral("右键可设置默认筛选条件")
+        ? quesail::trText(QStringLiteral("右键可设置默认筛选条件"))
         : quesail::trText(QStringLiteral("当前默认筛选条件：%1（右键可修改）")).arg(defaultLabel));
 }
 
@@ -2705,7 +2706,7 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
     summary->setText(quesail::trText(QString("第 %1–%2 行%3"))
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)
         .arg(result.request.offset + result.result.rows.size())
-        .arg(result.hasMore ? "，还有更多" : ""));
+        .arg(result.hasMore ? quesail::trText(QStringLiteral("，还有更多")) : QString()));
     updateActions();
 }
 void DataPane::showCell(){auto index=grid->currentIndex();if(!index.isValid())return;auto value=model->rows[index.row()].values[index.column()];quesail::ui::Dialog dialog(this);dialog.setWindowTitle(model->schema.columns[index.column()].name);dialog.resize(760,530);QVBoxLayout layout(&dialog);QPlainTextEdit text; text.setReadOnly(true);QString content;if(nullValue(value))content="NULL";else if(value.userType()==QMetaType::QByteArray)content=QString::fromLatin1(value.toByteArray().toHex(' '));else{content=value.toString();QJsonParseError error;auto json=QJsonDocument::fromJson(content.toUtf8(),&error);if(error.error==QJsonParseError::NoError)content=QString::fromUtf8(json.toJson(QJsonDocument::Indented));}text.setPlainText(content);layout.addWidget(&text);quesail::ui::PushButton close("关闭");layout.addWidget(&close);connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();}
@@ -2801,6 +2802,44 @@ void DataPane::clearFilterHistory(const QString &tableKey) {
         return;
     QSettings settings;
     settings.remove(QStringLiteral("dataPane/filterHistory/") + key);
+}
+
+void DataPane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (!event || event->type() != QEvent::LanguageChange)
+        return;
+    if (filterColumn && filterColumn->count() > 0 && filterColumn->itemData(0).toInt() == -1)
+        filterColumn->setItemText(0, quesail::trText(QStringLiteral("筛选字段")));
+    if (sortColumn && sortColumn->count() > 0 && sortColumn->itemData(0).toInt() == -1)
+        sortColumn->setItemText(0, quesail::trText(QStringLiteral("按主键排序")));
+    if (direction && direction->count() >= 2) {
+        direction->setItemText(0, quesail::trText(QStringLiteral("升序")));
+        direction->setItemText(1, quesail::trText(QStringLiteral("降序")));
+    }
+    rebuildFilterOperatorItems();
+    if (pageProgressLabel_) {
+        if (!loaded) {
+            pageProgressLabel_->setText(quesail::trText(QStringLiteral("第 1 页")));
+        } else {
+            const int sz = qMax(1, page.request.pageSize);
+            const int pageNum = page.request.offset > 0
+                ? int(page.request.offset / sz) + 1
+                : int(history_.size()) + 1;
+            const qint64 knownTotal = page.hasMore
+                ? -1
+                : (page.request.offset > 0 || !page.keyset
+                       ? page.request.offset + page.result.rows.size()
+                       : qint64(history_.size()) * sz + page.result.rows.size());
+            pageProgressLabel_->setText(formatPageProgressLabel(pageNum, sz, knownTotal));
+        }
+    }
+    if (loaded && summary) {
+        summary->setText(quesail::trText(QString("第 %1–%2 行%3"))
+            .arg(page.result.rows.isEmpty() ? 0 : page.request.offset + 1)
+            .arg(page.request.offset + page.result.rows.size())
+            .arg(page.hasMore ? quesail::trText(QStringLiteral("，还有更多")) : QString()));
+    }
+    emit tabTitleChanged(tabTitle());
 }
 
 QString DataPane::formatPageProgressLabel(int pageNumber, int pageSize, qint64 knownTotalRows) {

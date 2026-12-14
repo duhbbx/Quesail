@@ -23,6 +23,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QPlainTextEdit>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSpinBox>
 #include <QStandardItemModel>
@@ -33,7 +34,9 @@
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QVariantList>
+#include <QVector>
 #include <QWidget>
+#include <atomic>
 #include <cstring>
 
 namespace quesail::ui {
@@ -492,10 +495,21 @@ protected:
             return QObject::eventFilter(watched, event);
 
         reentrancyGuard_ = true;
-        if (type == QEvent::Show && (w->isWindow() || qobject_cast<QDialog *>(w) || qobject_cast<QMenu *>(w)))
-            retranslateWidgetTree(w);
-        else
+        if (type == QEvent::Show) {
+            const quint64 gen = currentI18nGeneration();
+            const bool staleLazyPage = gen > 0 && w->property("_qI18nGen").toULongLong() != gen &&
+                                       w->parentWidget() && w->parentWidget()->parentWidget() &&
+                                       qobject_cast<QTabWidget *>(w->parentWidget()->parentWidget()) &&
+                                       w->parentWidget()->parentWidget()->property("_quesailLazyRetranslateTabs").toBool();
+            if (staleLazyPage || w->isWindow() || qobject_cast<QDialog *>(w) || qobject_cast<QMenu *>(w)) {
+                retranslateWidgetTree(w, false);
+                w->setProperty("_qI18nGen", gen);
+            } else {
+                translateSingleWidget(w);
+            }
+        } else {
             translateSingleWidget(w);
+        }
         reentrancyGuard_ = false;
 
         return QObject::eventFilter(watched, event);
@@ -505,7 +519,20 @@ private:
     bool reentrancyGuard_ = false;
 };
 
+std::atomic<quint64> &i18nGenerationStorage() {
+    static std::atomic<quint64> gen{0};
+    return gen;
+}
+
 } // namespace
+
+quint64 currentI18nGeneration() {
+    return i18nGenerationStorage().load(std::memory_order_relaxed);
+}
+
+quint64 bumpI18nGeneration() {
+    return i18nGenerationStorage().fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 void installUiAutoTranslator(QApplication *app) {
     if (!app)
@@ -516,16 +543,30 @@ void installUiAutoTranslator(QApplication *app) {
     app->installEventFilter(new UiAutoTranslator(app));
 }
 
-void retranslateWidgetTree(QWidget *root) {
+void retranslateWidgetTree(QWidget *root, bool deferInactiveTabs) {
     if (!root)
         return;
-    translateSingleWidget(root);
-    QSet<QMenu *> visited;
+    const bool suppressPaint = root->isWindow() && root->isVisible() && root->updatesEnabled();
+    if (suppressPaint)
+        root->setUpdatesEnabled(false);
+    const auto restorePaint = qScopeGuard([root, suppressPaint] {
+        if (suppressPaint && root)
+            root->setUpdatesEnabled(true);
+    });
+
+    const quint64 gen = currentI18nGeneration();
+    QSet<QMenu *> visitedMenus;
+    QVector<QWidget *> visitedWidgets;
+    QVector<QWidget *> queue;
+    queue.reserve(128);
+    visitedWidgets.reserve(128);
+    queue.append(root);
+
     auto syncMenuBar = [&](QMenuBar *bar) {
         if (!bar)
             return;
         for (QAction *topAct : bar->actions()) {
-            translateAction(topAct, &visited);
+            translateAction(topAct, &visitedMenus);
             if (topAct) {
                 if (QMenu *sub = topAct->menu())
                     topAct->setText(sub->title());
@@ -540,24 +581,56 @@ void retranslateWidgetTree(QWidget *root) {
         syncMenuBar(mw->menuBar());
     else if (auto *bar = qobject_cast<QMenuBar *>(root))
         syncMenuBar(bar);
-    const auto actions = root->findChildren<QAction *>();
-    for (QAction *act : actions)
-        translateAction(act, &visited);
-    const auto children = root->findChildren<QWidget *>();
-    for (QWidget *child : children)
-        translateSingleWidget(child);
-    QEvent langEv(QEvent::LanguageChange);
-    if (!qobject_cast<QMenuBar *>(root) && !qobject_cast<QDialogButtonBox *>(root))
-        QCoreApplication::sendEvent(root, &langEv);
-    for (QWidget *child : children) {
-        if (child && !qobject_cast<QMenuBar *>(child) && !qobject_cast<QDialogButtonBox *>(child))
-            QCoreApplication::sendEvent(child, &langEv);
+
+    for (int qi = 0; qi < queue.size(); ++qi) {
+        QWidget *w = queue[qi];
+        if (!w)
+            continue;
+        visitedWidgets.append(w);
+        translateSingleWidget(w);
+        for (QAction *act : w->actions())
+            translateAction(act, &visitedMenus);
+        for (QObject *childObj : w->children()) {
+            if (auto *act = qobject_cast<QAction *>(childObj))
+                translateAction(act, &visitedMenus);
+        }
+
+        if (deferInactiveTabs) {
+            if (auto *tw = qobject_cast<QTabWidget *>(w);
+                tw && tw->property("_quesailLazyRetranslateTabs").toBool()) {
+                for (QObject *childObj : tw->children()) {
+                    if (auto *cw = qobject_cast<QWidget *>(childObj)) {
+                        if (cw->inherits("QStackedWidget"))
+                            continue;
+                        queue.append(cw);
+                    }
+                }
+                if (QWidget *activePage = tw->currentWidget()) {
+                    activePage->setProperty("_qI18nGen", gen);
+                    queue.append(activePage);
+                }
+                continue;
+            }
+        }
+
+        for (QObject *childObj : w->children()) {
+            if (auto *cw = qobject_cast<QWidget *>(childObj))
+                queue.append(cw);
+        }
     }
+
+    QEvent langEv(QEvent::LanguageChange);
+    for (QWidget *w : visitedWidgets) {
+        if (w && !qobject_cast<QMenuBar *>(w) && !qobject_cast<QDialogButtonBox *>(w))
+            QCoreApplication::sendEvent(w, &langEv);
+    }
+    if (!deferInactiveTabs)
+        root->setProperty("_qI18nGen", gen);
 }
 
-void retranslateAllTopLevelWidgets() {
+void retranslateAllTopLevelWidgets(bool deferInactiveTabs) {
     for (QWidget *top : QApplication::topLevelWidgets())
-        retranslateWidgetTree(top);
+        retranslateWidgetTree(top, deferInactiveTabs);
 }
 
 } // namespace quesail::ui

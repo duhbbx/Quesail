@@ -399,6 +399,9 @@ class MainWindow final : public QMainWindow {
     void formatWorkspaceEditor(SourcePane *);
     void showSettings(int category = 0, const QString &mcpConnection = {}, const QString &mcpDatabase = {});
     void rebuildThemeMenu();
+    quint64 themeGeneration_ = 0;
+    void refreshPaneTheme(QWidget *pane);
+    void syncActiveTabAppearance(QWidget *pane);
     void applyActiveTheme(const QString &themeSetting, bool persist = true);
     void applyActiveLanguage(quesail::UiLanguage lang, bool persist = true);
     void retranslateUi();

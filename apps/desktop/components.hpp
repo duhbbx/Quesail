@@ -18,6 +18,7 @@
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -1683,11 +1684,44 @@ inline void notifyThemeRefreshes() {
     notifying = false;
 }
 
-inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
-    const auto menuCss = menuStyleSheet(spec);
+inline QString themeCacheKey(const quesail::ThemeSpec &spec) {
     const auto &c = spec.colors;
     const auto &ed = spec.editor;
-    const QString css = QStringLiteral(R"(
+    QString key;
+    key.reserve(512);
+    key += spec.id;
+    key += spec.isDark ? QLatin1String("|D|") : QLatin1String("|L|");
+    for (const QString *tok : {
+             &c.bgCanvas, &c.bgSurface, &c.bgSubtle, &c.bgHover, &c.border, &c.textPrimary,
+             &c.textSecondary, &c.textMuted, &c.accent, &c.accentHover, &c.borderFocus,
+             &c.bgSelected, &c.bgToolbar, &c.textDisabled, &c.bgDisabled, &c.borderSubtle,
+             &c.accentDisabledBg, &c.accentDisabledFg, &c.textSelected, &c.accentSoft,
+             &c.accentBorder, &c.accentText, &c.danger, &c.dangerHover, &c.tabSelectedText,
+             &c.tabSelectedBorder, &c.borderToolbar, &c.bgPressed, &c.tabInactiveBg,
+             &c.bgPanelHeader, &c.scrollTrack, &c.scrollHandle, &c.menuPopupBg,
+             &c.menuPopupSelectedBg, &c.menuPopupSelectedFg, &c.toolbarPopupSelectedBg,
+             &c.toolbarPopupSelectedFg, &ed.background, &ed.foreground, &ed.selectionBg,
+             &ed.selectionFg}) {
+        key += *tok;
+        key += QLatin1Char(';');
+    }
+    return key;
+}
+
+inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
+    struct CachedThemeAssets {
+        QString css;
+        QPalette pal;
+    };
+    static QHash<QString, CachedThemeAssets> cache;
+    const QString cacheKey = themeCacheKey(spec);
+    auto it = cache.constFind(cacheKey);
+    if (it == cache.constEnd()) {
+        const auto menuCss = menuStyleSheet(spec);
+        const auto &c = spec.colors;
+        const auto &ed = spec.editor;
+        CachedThemeAssets assets;
+        assets.css = QStringLiteral(R"(
         QMainWindow, QDialog { background:%2; color:%7; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:%7; }
         QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
@@ -1836,23 +1870,29 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QScrollBar::handle:horizontal { background:%37; min-width:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
     )")
-                              .arg(menuCss, c.bgCanvas, c.bgSurface, c.bgSubtle, c.bgHover, c.border,
-                                   c.textPrimary, c.textSecondary, c.textMuted, c.accent, c.accentHover,
-                                   c.borderFocus, c.bgSelected, c.bgToolbar, c.textDisabled, c.bgDisabled,
-                                   c.borderSubtle, c.accentDisabledBg, c.accentDisabledFg, c.textSelected,
-                                   c.accentSoft, c.accentBorder, c.accentText, c.danger, c.dangerHover,
-                                   c.tabSelectedText, c.tabSelectedBorder, c.borderToolbar, c.bgPressed)
-                              .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
-                                   ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle);
-    const QPalette pal = buildThemePalette(spec);
-    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
-        app->setPalette(pal);
-        app->setStyleSheet(css);
+                                 .arg(menuCss, c.bgCanvas, c.bgSurface, c.bgSubtle, c.bgHover, c.border,
+                                      c.textPrimary, c.textSecondary, c.textMuted, c.accent, c.accentHover,
+                                      c.borderFocus, c.bgSelected, c.bgToolbar, c.textDisabled, c.bgDisabled,
+                                      c.borderSubtle, c.accentDisabledBg, c.accentDisabledFg, c.textSelected,
+                                      c.accentSoft, c.accentBorder, c.accentText, c.danger, c.dangerHover,
+                                      c.tabSelectedText, c.tabSelectedBorder, c.borderToolbar, c.bgPressed)
+                                 .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
+                                      ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle);
+        assets.pal = buildThemePalette(spec);
+        it = cache.insert(cacheKey, std::move(assets));
     }
-    if (widget) {
+    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
+        if (app->property("_quesailAppliedThemeKey").toString() != cacheKey) {
+            app->setProperty("_quesailAppliedThemeKey", cacheKey);
+            app->setPalette(it->pal);
+            app->setStyleSheet(it->css);
+        }
+    }
+    if (widget && widget->property("_quesailAppliedThemeKey").toString() != cacheKey) {
+        widget->setProperty("_quesailAppliedThemeKey", cacheKey);
         widget->setProperty("quesailThemeId", spec.id);
-        widget->setPalette(pal);
-        widget->setStyleSheet(css);
+        widget->setPalette(it->pal);
+        widget->setStyleSheet(it->css);
     }
 }
 

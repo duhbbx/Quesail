@@ -38,6 +38,7 @@ class ObjectsPane final : public WorkspacePane {
   int total_ = 0;
   void updateCount();
   void updateSelection();
+  void retranslateHeaders();
   void configureColumns();
   void updateProperties();
   void resetInspection();
@@ -46,6 +47,7 @@ class ObjectsPane final : public WorkspacePane {
 
 protected:
   void showEvent(QShowEvent *) override;
+  void changeEvent(QEvent *event) override;
 
 public:
   quesail::CatalogNode folder;

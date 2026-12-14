@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QtGlobal>
+
 class QApplication;
 class QWidget;
 
@@ -13,13 +15,21 @@ namespace quesail::ui {
 void installUiAutoTranslator(QApplication *app);
 
 /**
- * Translates or re-translates `root` and all child widgets and actions in its subtree.
+ * Monotonically increasing counter bumped on each full top-level language switch.
  */
-void retranslateWidgetTree(QWidget *root);
+quint64 currentI18nGeneration();
+quint64 bumpI18nGeneration();
+
+/**
+ * Translates or re-translates `root` and child widgets/actions in its subtree.
+ * When `deferInactiveTabs` is true, inactive pages inside lazy tab widgets
+ * are skipped and re-translated lazily when activated.
+ */
+void retranslateWidgetTree(QWidget *root, bool deferInactiveTabs = false);
 
 /**
  * Translates or re-translates every active top-level window and menu in the application.
  */
-void retranslateAllTopLevelWidgets();
+void retranslateAllTopLevelWidgets(bool deferInactiveTabs = false);
 
 } // namespace quesail::ui

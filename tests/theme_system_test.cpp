@@ -1,12 +1,14 @@
 #include "application_settings.hpp"
 #include "components.hpp"
 #include "connection_dialog.hpp"
+#include "data_pane.hpp"
 #include "database_action_form.hpp"
 #include "editor.hpp"
 #include "main_window.hpp"
 #include "message_dialog.hpp"
 #include "migration_copilot_panel.hpp"
 #include "object_dialogs.hpp"
+#include "objects_pane.hpp"
 #include "popup_surface.hpp"
 #include "preferences_widgets.hpp"
 #include "query_pane.hpp"
@@ -24,6 +26,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGroupBox>
 #include <QHeaderView>
@@ -69,6 +72,7 @@ private slots:
     void dialogButtonsAndConnectionI18nWidth();
     void darkControlsAndLayoutGuards();
     void enUsRuntimeNoUntranslatedCjk();
+    void instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes();
 };
 
 #ifndef Q_MOC_RUN
@@ -1097,6 +1101,145 @@ void ThemeSystemTest::enUsRuntimeNoUntranslatedCjk() {
     QVERIFY2(violations.isEmpty(),
              qPrintable(QStringLiteral("Found %1 untranslated CJK widget/action item(s) under en_US")
                             .arg(violations.size())));
+}
+
+void ThemeSystemTest::instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes() {
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    resetCustomThemes();
+    preloadUiLanguage(UiLanguage::EnUs);
+    preloadUiLanguage(UiLanguage::JaJp);
+
+    const auto restore = qScopeGuard([] {
+        resetCustomThemes();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    MainWindow mainWindow(tmpDir.path(), nullptr, nullptr, false);
+    auto *tabs = mainWindow.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    QVERIFY(tabs->property("_quesailLazyRetranslateTabs").toBool());
+
+    QueryService qs;
+    ConnectionProfile pgProf;
+    pgProf.id = QStringLiteral("prof-1");
+    pgProf.name = QStringLiteral("Demo");
+    pgProf.driver = DatabaseKind::PostgreSQL;
+
+    CatalogNode tableNode;
+    tableNode.kind = QStringLiteral("table");
+    tableNode.database = QStringLiteral("postgres");
+    tableNode.schema = QStringLiteral("public");
+    tableNode.object = QStringLiteral("orders");
+    tableNode.name = QStringLiteral("orders");
+
+    auto *dataPane = new DataPane(pgProf, tableNode, qs, [pgProf] { return pgProf; });
+    auto *objectsPane = new ObjectsPane;
+    auto *queryPane = new QueryPane({pgProf}, quesail::WorkspaceTabKind::Query);
+
+    const int dataIdx = tabs->addTab(dataPane, dataPane->tabTitle());
+    const int objIdx = tabs->addTab(objectsPane, trText(QStringLiteral("对象")));
+    const int queryIdx = tabs->addTab(queryPane, trText(QStringLiteral("查询 2")));
+    Q_UNUSED(dataIdx);
+    Q_UNUSED(objIdx);
+    tabs->setCurrentIndex(queryIdx);
+    mainWindow.show();
+    QCoreApplication::processEvents();
+
+    QElapsedTimer langTimer;
+    langTimer.start();
+    auto *enAct = mainWindow.findChild<QAction *>(QStringLiteral("menuEnglishUi"));
+    QVERIFY(enAct);
+    enAct->trigger();
+    const qint64 enSwitchMs = langTimer.elapsed();
+
+    // Active tab (`queryPane`) and tab bar titles update immediately; inactive tabs (`dataPane`, `objectsPane`)
+    // remain deferred until activated.
+    QCOMPARE(tabs->tabText(objIdx), trText(QStringLiteral("对象"), UiLanguage::EnUs));
+    QVERIFY(tabs->tabText(dataIdx).contains(trText(QStringLiteral("数据"), UiLanguage::EnUs)));
+    QCOMPARE(queryPane->resultTabs->tabText(0), trText(QStringLiteral("数据"), UiLanguage::EnUs));
+    QVERIFY(dataPane->property("_qI18nGen").toULongLong() != ui::currentI18nGeneration());
+    QVERIFY(objectsPane->property("_qI18nGen").toULongLong() != ui::currentI18nGeneration());
+
+    // Activating each deferred tab triggers instant lazy retranslation and dynamic LanguageChange updates.
+    tabs->setCurrentWidget(dataPane);
+    QCoreApplication::processEvents();
+    auto *filterCol = dataPane->findChild<QComboBox *>(QStringLiteral("dataFilterColumn"));
+    auto *sortCol = dataPane->findChild<QComboBox *>(QStringLiteral("dataSortColumn"));
+    QVERIFY(filterCol && sortCol);
+    QCOMPARE(filterCol->itemText(0), trText(QStringLiteral("筛选字段"), UiLanguage::EnUs));
+    QCOMPARE(sortCol->itemText(0), trText(QStringLiteral("按主键排序"), UiLanguage::EnUs));
+    QCOMPARE(dataPane->property("_qI18nGen").toULongLong(), ui::currentI18nGeneration());
+
+    tabs->setCurrentWidget(objectsPane);
+    QCoreApplication::processEvents();
+    auto *defView = objectsPane->findChild<SqlReadOnlyView *>(QStringLiteral("objectDefinitionPreview"));
+    QVERIFY(defView);
+    QCOMPARE(defView->placeholderText(), trText(QStringLiteral("选择对象查看定义"), UiLanguage::EnUs));
+    QCOMPARE(objectsPane->property("_qI18nGen").toULongLong(), ui::currentI18nGeneration());
+
+    // Switch through JaJp and back to ZhCn, verifying full round-trip and measuring timing.
+    auto *jaAct = mainWindow.findChild<QAction *>(QStringLiteral("menuLang_ja_JP"));
+    auto *zhAct = mainWindow.findChild<QAction *>(QStringLiteral("menuLang_zh_CN"));
+    QVERIFY(jaAct && zhAct);
+    langTimer.restart();
+    jaAct->trigger();
+    const qint64 jaSwitchMs = langTimer.elapsed();
+
+    langTimer.restart();
+    zhAct->trigger();
+    const qint64 zhSwitchMs = langTimer.elapsed();
+    tabs->setCurrentWidget(dataPane);
+    QCoreApplication::processEvents();
+    QCOMPARE(filterCol->itemText(0), QStringLiteral("筛选字段"));
+    QCOMPARE(sortCol->itemText(0), QStringLiteral("按主键排序"));
+    QCOMPARE(dataPane->tabTitle(), QStringLiteral("orders · 数据"));
+
+    // Theme switching across light -> dark -> light-yellow -> light-green -> light + deferred tab sync.
+    const QString initialCss = mainWindow.styleSheet();
+    ui::applyTheme(&mainWindow); // Identical theme key deduplication must keep existing stylesheet untouched cleanly.
+    QCOMPARE(mainWindow.styleSheet(), initialCss);
+
+    tabs->setCurrentWidget(objectsPane);
+    QCoreApplication::processEvents();
+
+    auto *darkAct = mainWindow.findChild<QAction *>(QStringLiteral("menuDarkTheme"));
+    QVERIFY(darkAct);
+    QElapsedTimer themeTimer;
+    themeTimer.start();
+    darkAct->trigger();
+    const qint64 darkSwitchMs = themeTimer.elapsed();
+    QCOMPARE(mainWindow.property("quesailThemeId").toString(), QStringLiteral("dark"));
+    const quint64 activeDarkGen = objectsPane->property("_quesailThemeGen").toULongLong();
+    QVERIFY(activeDarkGen > 0);
+    QVERIFY(queryPane->property("_quesailThemeGen").toULongLong() != activeDarkGen);
+
+    tabs->setCurrentWidget(queryPane);
+    QCoreApplication::processEvents();
+    QCOMPARE(queryPane->property("_quesailThemeGen").toULongLong(), activeDarkGen);
+    QCOMPARE(queryPane->editor->palette().color(QPalette::Base),
+             QColor(themeSpecById(QStringLiteral("dark")).editor.background));
+
+    themeTimer.restart();
+    for (const QString &themeId :
+         {QStringLiteral("light-yellow"), QStringLiteral("light-green"), QStringLiteral("light")}) {
+        auto *act = mainWindow.findChild<QAction *>(QStringLiteral("menuTheme_") + themeId);
+        QVERIFY(act);
+        act->trigger();
+    }
+    const qint64 multiThemeMs = themeTimer.elapsed();
+    QCOMPARE(mainWindow.property("quesailThemeId").toString(), QStringLiteral("light"));
+
+    qInfo().noquote() << QStringLiteral(
+        "Instant switch benchmarks (ms): en_US=%1, ja_JP=%2, zh_CN=%3, dark=%4, 3xThemeCycle=%5")
+                             .arg(enSwitchMs)
+                             .arg(jaSwitchMs)
+                             .arg(zhSwitchMs)
+                             .arg(darkSwitchMs)
+                             .arg(multiThemeMs);
+
+    mainWindow.close();
 }
 
 #endif

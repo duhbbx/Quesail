@@ -1,5 +1,6 @@
 #include "quesail/i18n.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +13,8 @@
 #include <QMutexLocker>
 #include <QSet>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 
 static void initQuesailI18nResource() {
     Q_INIT_RESOURCE(i18n);
@@ -168,21 +171,51 @@ QMutex &builtinCacheMutex() {
     return mutex;
 }
 
-LocalePackData builtinLocalePackCopy(UiLanguage lang) {
-    QMutexLocker locker(&builtinCacheMutex());
+QHash<UiLanguage, LocalePackData> &builtinLocaleCacheStorage() {
     static QHash<UiLanguage, LocalePackData> cache;
+    return cache;
+}
+
+void ensureBuiltinLocalePreloaded(UiLanguage lang) {
+    if (lang == UiLanguage::ZhCn)
+        return;
+    {
+        QMutexLocker locker(&builtinCacheMutex());
+        if (builtinLocaleCacheStorage().contains(lang))
+            return;
+    }
+    // Parse JSON outside the cache lock so concurrent lookups stay unblocked.
+    LocalePackData loaded = loadSingleBuiltinLocalePack(lang);
+    QMutexLocker locker(&builtinCacheMutex());
+    auto &cache = builtinLocaleCacheStorage();
+    if (!cache.contains(lang))
+        cache.insert(lang, std::move(loaded));
+}
+
+LocalePackData builtinLocalePackCopy(UiLanguage lang) {
+    if (lang != UiLanguage::ZhCn)
+        ensureBuiltinLocalePreloaded(lang);
+    QMutexLocker locker(&builtinCacheMutex());
+    auto &cache = builtinLocaleCacheStorage();
     auto it = cache.constFind(lang);
+    if (it != cache.constEnd())
+        return *it;
+    locker.unlock();
+    LocalePackData loaded = loadSingleBuiltinLocalePack(lang);
+    locker.relock();
+    it = cache.constFind(lang);
     if (it == cache.constEnd())
-        it = cache.insert(lang, loadSingleBuiltinLocalePack(lang));
+        it = cache.insert(lang, std::move(loaded));
     return *it;
 }
 
 QString lookupBuiltinForLocale(UiLanguage lang, const QString &moduleName, const QString &key) {
+    ensureBuiltinLocalePreloaded(lang);
     QMutexLocker locker(&builtinCacheMutex());
-    static QHash<UiLanguage, LocalePackData> cache;
-    auto it = cache.constFind(lang);
+    const auto &cache = builtinLocaleCacheStorage();
+    const auto it = cache.constFind(lang);
     if (it == cache.constEnd())
-        it = cache.insert(lang, loadSingleBuiltinLocalePack(lang));
+        return {};
     if (!moduleName.isEmpty()) {
         const auto modIt = it->modules.constFind(moduleName);
         if (modIt != it->modules.constEnd()) {
@@ -517,6 +550,36 @@ UiLanguage currentUiLanguage() {
 
 void setCurrentUiLanguage(UiLanguage lang) {
     currentUiLanguageStorage() = lang;
+}
+
+void preloadUiLanguage(UiLanguage lang) {
+    ensureBuiltinLocalePreloaded(lang);
+}
+
+bool isUiLanguagePreloaded(UiLanguage lang) {
+    if (lang == UiLanguage::ZhCn)
+        return true;
+    QMutexLocker locker(&builtinCacheMutex());
+    return builtinLocaleCacheStorage().contains(lang);
+}
+
+void warmupUiLanguagesAsync() {
+    static std::atomic<bool> started{false};
+    if (started.exchange(true))
+        return;
+    ensureResourcesInitialized();
+    (void)loadBuiltinModuleIds();
+    const QVector<UiLanguage> langs = supportedUiLanguages();
+    const UiLanguage active = currentUiLanguage();
+    std::thread([langs, active]() {
+        for (const UiLanguage lang : langs) {
+            if (QCoreApplication::closingDown())
+                return;
+            if (lang == UiLanguage::ZhCn || lang == active)
+                continue;
+            preloadUiLanguage(lang);
+        }
+    }).detach();
 }
 
 QStringList availableTranslationModules() {

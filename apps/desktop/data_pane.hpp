@@ -172,6 +172,9 @@ signals:
     void foreignKeyJumpRequested(const quesail::FkJumpTarget &target, const QVariant &value);
     void newTableQueryRequested(const QString &sql);
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     enum class Operation { Idle, Load, Commit };
     quesail::QueryService &service_;
