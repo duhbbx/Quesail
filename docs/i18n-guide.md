@@ -62,18 +62,32 @@ resources/i18n/
 3. **懒加载与安全回退 (`src/core/i18n.cpp`)**：
    - 仅在首次切换到对应语种时按需解析该语种的 JSON 资源包；任何空字符串 `""` 或缺失词条自动安全回退到 `zh_CN` 原文。
 
-## 4. 抽取与校验脚本
+## 4. 抽取与校验脚本（全量不中断 CI 门禁）
+
+`scripts/check-ui-standards.sh` 采用**全量收集模式**：即使前置检查失败，仍会继续跑完所有 6 项检查，并将完整清单（可选写入 `$QUESAIL_I18N_REPORT`）汇总输出，方便一次性定位全部遗漏项：
 
 ```bash
-# 1. 自动给新增的带中文 .arg(...) 模板包裹 trText
+# 1. 自动给新增的带中文 .arg(...) 模板包裹 trText（覆盖 apps/desktop、src/core、include/quesail）
 python3 scripts/wrap-i18n-arg.py --apply
 
-# 2. 从 apps/desktop/ 与 src/core/ 全量抽取更新 13 模块 × 8 语种 JSON（无损保留已有译文）
+# 2. 全量抽取更新 13 模块 × 8 语种 JSON（无损保留已有译文）
 python3 scripts/extract-i18n.py
 
-# 3. 校验全部语言包的键集完整性、%1/%2 占位符一致性并输出覆盖率统计
-python3 scripts/check-i18n.py
+# 3. 校验源码是否存在未抽取到 zh_CN 的中文文案（--check 只读校验，列出全部遗漏）
+python3 scripts/extract-i18n.py --check
+
+# 4. 校验全部 8 个语言包的键集完整性、%1/%2 占位符、100% 非空覆盖率及非汉字语种中文残留
+python3 scripts/check-i18n.py --require-complete --check-cjk-leaks
+
+# 5. 检查全仓 drawText/setHtml 未包裹文案、增量 diff 字符串 '+' 拼接，并打印全仓存量拼接审计清单
+#    （确有特殊需要放行的代码行可添加 // i18n-allow: <原因>）
+python3 scripts/check-i18n-code.py --diff --audit-legacy-concat
+
+# 6. 运行完整的 UI / i18n / 主题门禁并生成完整报告
+QUESAIL_I18N_REPORT=build/i18n-audit-report.txt bash scripts/check-ui-standards.sh
 ```
+
+运行时还会通过 `quesail-theme-system-tests` 中的 `enUsRuntimeNoUntranslatedCjk` 用例（Linux CI 以 `QT_QPA_PLATFORM=offscreen` 执行），在切换到 `en_US` 后递归遍历主窗口及核心对话框的菜单、按钮、标签、选项卡、下拉框与表头，收集并报告所有未翻译的中文文本。
 
 ## 5. 给其他 AI 的翻译 Prompt 模板
 

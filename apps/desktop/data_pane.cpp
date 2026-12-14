@@ -272,7 +272,7 @@ private:
         for (const auto& choice : fields)
             column->addItem(choice, choice);
         if (!field.isEmpty() && !fields.contains(field))
-            column->addItem(field + "（已不存在）", field);
+            column->addItem(field + quesail::trText(QStringLiteral("（已不存在）")), field);
         if (!field.isEmpty())
             column->setCurrentIndex(column->findData(field));
         controls->addWidget(column, 1);
@@ -285,7 +285,7 @@ private:
     void addFilter(const quesail::DataFilterTerm& initial) {
         if (filterFields_.isEmpty() || filters_.size() >= quesail::maxDataFilterTerms)
             return;
-        auto filter = row(initial.column, filterFields_, "dataConditionRow", "筛选字段");
+        auto filter = row(initial.column, filterFields_, "dataConditionRow", quesail::trText(QStringLiteral("筛选字段")));
         const auto operations = [this, filter](Filter preferred) {
             filter.op->clear();
             const bool partition = cqlPartition_.contains(filter.field->currentData().toString());
@@ -1412,7 +1412,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     toolbar->complete(std::move(toolbarButtons));
     layout->addWidget(toolbar);
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);quesail::ui::compactToolbarRow(controls,3,3);
-    filterColumn=new quesail::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
+    filterColumn=new quesail::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem(quesail::trText(QStringLiteral("筛选字段")),-1);controls->addWidget(filterColumn);
     filterOp=new quesail::ui::Select;filterOp->setObjectName("dataFilterOperator");
     filterOp->setContextMenuPolicy(Qt::CustomContextMenu);
     rebuildFilterOperatorItems();
@@ -1421,8 +1421,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     filterHistory_ = new quesail::ui::Button("筛选历史", "dataFilterHistory", Icon::Events);
     filterHistory_->setToolTip("查看并复用最近筛选条件");
     controls->addWidget(filterHistory_);
-    sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem("按主键排序",-1);controls->addWidget(sortColumn);
-    direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({"升序","降序"});controls->addWidget(direction);
+    sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem(quesail::trText(QStringLiteral("按主键排序")),-1);controls->addWidget(sortColumn);
+    direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({quesail::trText(QStringLiteral("升序")),quesail::trText(QStringLiteral("降序"))});controls->addWidget(direction);
     apply=new quesail::ui::Button("应用","applyDataFilter", quesail::ui::QuickActionIcon::Filter);
     controls->addWidget(apply);
     advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
@@ -2100,7 +2100,7 @@ void DataPane::preventEditingAfterConnectionChange() {
     model->canModifyCqlRow = false;
     model->canUpdateSingleRow = false;
     updateActions();
-    transaction->setText("连接配置已修改，请刷新数据后再编辑。");
+    transaction->setText(quesail::trText(QStringLiteral("连接配置已修改，请刷新数据后再编辑。")));
 }
 
 bool DataPane::matchesTable(const QString &id, const quesail::CatalogNode &table,
@@ -2111,7 +2111,7 @@ bool DataPane::matchesTable(const QString &id, const quesail::CatalogNode &table
 }
 
 QString DataPane::tabTitle() const {
-    return node.object + " · 数据" + (dirty() ? " *" : "");
+    return node.object + QStringLiteral(" · ") + quesail::trText(QStringLiteral("数据")) + (dirty() ? QStringLiteral(" *") : QString());
 }
 
 QJsonObject DataPane::viewSettings() const {
@@ -2613,7 +2613,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
         page.request.matchAny = false;
     }
     page.request.offset=0;page.request.afterKey.clear();page.request.cqlCursor.clear();pending=page.request;history_.clear();pendingHistory_.clear();
-    blocked=true;loaded=false;model->editable=false;model->canInsertSingleRow=false;model->canModifyCqlRow=false;model->canUpdateSingleRow=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
+    blocked=true;loaded=false;model->editable=false;model->canInsertSingleRow=false;model->canModifyCqlRow=false;model->canUpdateSingleRow=false;updateActions();transaction->setText(quesail::trText(node.kind=="view" || node.kind=="materializedView"?QStringLiteral("视图已变化，请刷新后继续查询。"):QStringLiteral("表已变化，请刷新后继续编辑。")));
     emit tabTitleChanged(tabTitle());
 }
 void DataPane::acceptPage(const quesail::DataPageResult& result) {
@@ -2624,9 +2624,9 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
     history_ = pendingHistory_;
     const QSignalBlocker filterBlock(filterColumn), sortBlock(sortColumn), operatorBlock(filterOp), sizeBlock(pageSize);
     filterColumn->clear();
-    filterColumn->addItem("筛选字段", -1);
+    filterColumn->addItem(quesail::trText(QStringLiteral("筛选字段")), -1);
     sortColumn->clear();
-    sortColumn->addItem("按主键排序", -1);
+    sortColumn->addItem(quesail::trText(QStringLiteral("按主键排序")), -1);
     for (int i = 0; i < result.schema.columns.size(); ++i) {
         const auto& name = result.schema.columns[i].name;
         filterColumn->addItem(name, i);

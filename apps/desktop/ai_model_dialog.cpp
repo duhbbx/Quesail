@@ -955,7 +955,7 @@ private:
             const auto &entry = working.entries.at(index);
             const auto source = aiProfileProviderLabel(entry);
             auto *row = new QTreeWidgetItem(&profiles, {entry.name, source, entry.model,
-                entry.id == working.current ? QStringLiteral("当前") : QString{}});
+                entry.id == working.current ? quesail::trText(QStringLiteral("当前")) : QString{}});
             row->setIcon(0, providerIcon(presetFor(entry)));
             if (entry.id == working.current) row->setIcon(3, quickActionIcon(Icon::Check, false));
             row->setData(0, Qt::UserRole, index);

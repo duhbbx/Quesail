@@ -36,6 +36,8 @@ jobs:
         with:
           fetch-depth: 0
       - name: Run UI, i18n, theme, and secret standards checks
+        env:
+          QUESAIL_I18N_REPORT: i18n-audit-report.txt
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
             export QUESAIL_DIFF_BASE="${{ github.event.pull_request.base.sha }}"
@@ -44,6 +46,11 @@ jobs:
           fi
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: i18n-audit-report
+          path: i18n-audit-report.txt
 
   macos:
     if: (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos'

@@ -656,7 +656,7 @@ PackageSplitPane::PackageSplitPane(SourcePane *packageSpec, SourcePane *packageB
     layout->addLayout(toolbar);
     splitter_->setObjectName("packageEditorSplitter");
     splitter_->setChildrenCollapsible(false);
-    splitter_->setHandleWidth(5);
+    splitter_->setHandleWidth(1);
     for (auto *source : {spec, body}) {
         splitter_->addWidget(source);
         source->setPackageSplitMode(true, restored);
@@ -716,7 +716,7 @@ void PackageSplitPane::restoreLayout(const QJsonObject &state) {
         splitter_->restoreState(QByteArray::fromBase64(layout.toLatin1()));
     splitter_->setOrientation(Qt::Horizontal);
     splitter_->setChildrenCollapsible(false);
-    splitter_->setHandleWidth(5);
+    splitter_->setHandleWidth(1);
     active_ = state["activeBody"].toBool() ? body : spec;
     setFocusProxy(active_->editor);
 }

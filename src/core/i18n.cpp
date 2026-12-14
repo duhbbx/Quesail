@@ -365,6 +365,11 @@ QString translateRecursive(const QString &moduleName, const QString &text, UiLan
                 return trimmedPrefix + (compactColon ? QString{} : QStringLiteral(" ")) + trRest;
             return trimmedPrefix + (compactColon ? QStringLiteral("：") : QStringLiteral(": ")) + trRest;
         }
+        if (!textContainsCjk(prefix) && textContainsCjk(rest)) {
+            const QString trRest = translateRecursive(moduleName, rest, lang, depth + 1);
+            if (trRest != rest)
+                return prefix + (colonLen == 1 ? QStringLiteral("：") : QStringLiteral(": ")) + trRest;
+        }
     }
 
     // D) Match "<action verb><catalog noun>" (e.g. "级联删除数据库").
@@ -373,6 +378,11 @@ QString translateRecursive(const QString &moduleName, const QString &text, UiLan
         QStringLiteral("级联删除"),
         QStringLiteral("强制删除"),
         QStringLiteral("批量删除"),
+        QStringLiteral("启用"),
+        QStringLiteral("禁用"),
+        QStringLiteral("重命名"),
+        QStringLiteral("设计"),
+        QStringLiteral("添加"),
         QStringLiteral("删除"),
         QStringLiteral("新建"),
         QStringLiteral("编辑"),
@@ -384,7 +394,16 @@ QString translateRecursive(const QString &moduleName, const QString &text, UiLan
         if (noun.isEmpty())
             continue;
         const QString trVerb = lookupExact(moduleName, verb, lang);
-        const QString trNoun = lookupExact(moduleName, noun, lang);
+        QString trNoun = lookupExact(moduleName, noun, lang);
+        if (trNoun.isEmpty()) {
+            if (!textContainsCjk(noun)) {
+                trNoun = noun;
+            } else {
+                const QString recNoun = translateRecursive(moduleName, noun, lang, depth + 1);
+                if (!textContainsCjk(recNoun))
+                    trNoun = recNoun;
+            }
+        }
         if (!trVerb.isEmpty() && !trNoun.isEmpty()) {
             const bool compactJoin = (lang == UiLanguage::ZhCn || lang == UiLanguage::ZhTw || lang == UiLanguage::JaJp);
             return compactJoin ? (trVerb + trNoun) : (trVerb + QLatin1Char(' ') + trNoun);

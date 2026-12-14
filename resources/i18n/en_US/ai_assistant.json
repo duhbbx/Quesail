@@ -487,6 +487,7 @@
     "每批脚本大小上限": "Max Script Size per Batch",
     "每批语句上限": "Max Statements per Batch",
     "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，": "Max statements per batch:  %1 for regular query tabs, %2 statements / %3 bytes for AI auto-execution and standard SQL review,",
+    "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，MCP 只读查询 %4 条，SQL 文件每个 %5 条。": "Statements per batch: Query tab %1, AI Auto-Execute & Regular SQL Review %2 / %3 bytes, MCP Read-Only Query %4, SQL file %5 each.",
     "每次只读查询最多执行": "Max per read-only query",
     "每次调用最多 %1 条只读 SQL。": "Up to %1 read-only SQL statements per call.",
     "没有匹配的对话": "No matching conversations",

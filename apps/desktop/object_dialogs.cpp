@@ -26,6 +26,18 @@ QString dependencyObjectKey(const CatalogDependencyObject& object) {
 QString objectTypeLabel(const CatalogDependencyObject& object) {
     return catalogObjectTypeName(object.kind);
 }
+
+QString translateSummaryDetail(const QString& raw) {
+    if (raw == QStringLiteral("表类型 (TVP)")) return quesail::trText(QStringLiteral("表类型 (TVP)"));
+    if (raw == QStringLiteral("用户自定义类型")) return quesail::trText(QStringLiteral("用户自定义类型"));
+    if (raw == QStringLiteral("已禁用")) return quesail::trText(QStringLiteral("已禁用"));
+    if (raw == QStringLiteral("已启用")) return quesail::trText(QStringLiteral("已启用"));
+    if (raw == QStringLiteral("枚举")) return quesail::trText(QStringLiteral("枚举"));
+    if (raw == QStringLiteral("范围")) return quesail::trText(QStringLiteral("范围"));
+    if (raw == QStringLiteral("多范围")) return quesail::trText(QStringLiteral("多范围"));
+    if (raw == QStringLiteral("复合类型")) return quesail::trText(QStringLiteral("复合类型"));
+    return quesail::trText(raw);
+}
 } // namespace
 
 ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const CatalogNode& node,
@@ -134,10 +146,13 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
             {"nspname", "Schema"}, {"datname", "数据库"}, {"username", "用户名"}, {"name", "名称"}};
         static const QSet<QString> identityKeys{"名称", "数据库", "schema", "schema_name", "datname", "nspname", "name", "username"};
         for (const auto& property : details.properties) {
+            const bool isType = (property.first == QStringLiteral("对象类型"));
+            const bool isSummary = (property.first == QStringLiteral("摘要说明"));
             if (!namespaceDetails_) {
                 const QString keyText = quesail::trText(property.first);
-                const QString valueText = property.first == QLatin1String("对象类型")
-                    ? quesail::trText(property.second) : property.second;
+                const QString valueText = isType ? quesail::trText(property.second)
+                                                 : isSummary ? translateSummaryDetail(property.second)
+                                                             : property.second;
                 properties_->appendRow({new QStandardItem(keyText), new QStandardItem(valueText)});
                 continue;
             }
@@ -145,8 +160,9 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
             if (identityKeys.contains(key) && (property.second == objectName_ || property.second == "—")) continue;
             auto* label = new QStandardItem(quesail::trText(labels.value(key, property.first)));
             label->setToolTip(property.first);
-            const QString valueText = property.first == QLatin1String("对象类型")
-                ? quesail::trText(property.second) : property.second;
+            const QString valueText = isType ? quesail::trText(property.second)
+                                             : isSummary ? translateSummaryDetail(property.second)
+                                                         : property.second;
             auto* value = new QStandardItem(valueText);
             value->setToolTip(valueText);
             properties_->appendRow({label, value});
@@ -545,18 +561,26 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     } dialog(parent);
     dialog.setObjectName("sourceDropDialog");
     const auto type = isCqlFamily(profile.driver) && node.kind == "view"
-        ? QString("物化视图") : catalogObjectTypeName(node.kind);
-    dialog.setWindowTitle(action + type);
+        ? QStringLiteral("物化视图") : catalogObjectTypeName(node.kind);
+    const QString actionText = quesail::trText(action);
+    const QString typeText = quesail::trText(type);
+    const QString dialogTitle = quesail::trText(action + type);
+    dialog.setWindowTitle(dialogTitle);
     dialog.resize(690, 420);
-    auto* layout = databaseActionForm::layout(dialog, action + type, profile.name + " · " + node.object, "database");
-    auto message = quesail::trText(QString("将%1 %2“%3”。")).arg(action, type, node.object);
+    auto* layout = databaseActionForm::layout(dialog, dialogTitle, profile.name + " · " + node.object, "database");
+    auto message = quesail::trText(QStringLiteral("将%1 %2“%3”。")).arg(actionText, typeText, node.object);
     if (isCqlFamily(profile.driver) && node.kind == "table")
-        message += "表及其数据将永久删除，数据库会检查物化视图依赖。";
-    if(node.kind=="package" || node.kind=="packageSpec")message+="删除包头会同时删除包体及包内所有子程序。";
-    if(node.kind=="packageBody")message+="仅删除包体，保留包头声明。";
-    if (cascade) message += profile.driver == DatabaseKind::Oracle ?
-        "数据库会同时删除引用该对象的外键约束。" :
-        "这也可能删除其他 Schema 中的依赖对象。";
+        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("表及其数据将永久删除，数据库会检查物化视图依赖。"));
+    if (node.kind == "package" || node.kind == "packageSpec")
+        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("删除包头会同时删除包体及包内所有子程序。"));
+    if (node.kind == "packageBody")
+        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("仅删除包体，保留包头声明。"));
+    if (cascade) {
+        message += QLatin1Char(' ') + quesail::trText(
+            profile.driver == DatabaseKind::Oracle
+                ? QStringLiteral("数据库会同时删除引用该对象的外键约束。")
+                : QStringLiteral("这也可能删除其他 Schema 中的依赖对象。"));
+    }
     auto* warningPanel = databaseActionForm::panel(layout, "databaseActionWarning");
     auto* summary = databaseActionForm::message(message, "databaseActionWarningText");
     warningPanel->addWidget(summary);
@@ -571,7 +595,7 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     confirmation->setPlaceholderText("输入对象完整名称");
     confirmSection->addRow("对象名称", confirmation);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    auto* remove = buttons->addButton(action, QDialogButtonBox::AcceptRole);
+    auto* remove = buttons->addButton(actionText, QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeObjectDrop");
     remove->setProperty("destructive", true);
     remove->setEnabled(false);
@@ -592,17 +616,17 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
             remove->setEnabled(!value);
         };
         setRunning(true);
-        status->setText("正在删除，等待数据库返回结果…");
+        status->setText(quesail::trText(QStringLiteral("正在删除，等待数据库返回结果…")));
         const bool started = submit([guard = QPointer<Dialog>(&dialog), setRunning, status](const CatalogObjectChangeResult& result) {
             if (!guard) return;
             setRunning(false);
             if (result.applied) guard->accept();
-            else status->setText(result.cancelled ? "删除已停止，请刷新目录核对结果" :
+            else status->setText(result.cancelled ? quesail::trText(QStringLiteral("删除已停止，请刷新目录核对结果")) :
                 result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
         });
         if (!started) {
             setRunning(false);
-            status->setText("删除未启动，请检查连接状态后重试。");
+            status->setText(quesail::trText(QStringLiteral("删除未启动，请检查连接状态后重试。")));
         }
     });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -613,7 +637,7 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node) {
     Dialog dialog(parent);
     dialog.setObjectName("objectRenameDialog");
-    const auto title = "重命名" + catalogObjectTypeName(node.kind);
+    const auto title = quesail::trText(QStringLiteral("重命名") + catalogObjectTypeName(node.kind));
     const auto currentName = node.name.isEmpty() ? node.object : node.name;
     dialog.setWindowTitle(title);
     dialog.resize(695, 390);
@@ -683,15 +707,15 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     Dialog dialog(parent);
     dialog.setObjectName("batchObjectDropDialog");
     const auto action = cascade ? QString("批量级联删除") : QString("批量删除");
-    dialog.setWindowTitle(action);
+    const QString actionText = quesail::trText(action);
+    dialog.setWindowTitle(actionText);
     dialog.resize(760, 470);
-    auto* layout = databaseActionForm::layout(dialog, action, quesail::trText(QString("%1 个对象")).arg(count), "database");
-    auto info = quesail::trText(QString("将%1 %2 个对象。")).arg(action).arg(count);
-    if(std::any_of(sql.cbegin(),sql.cend(),[](const auto& statement){return statement.startsWith("DROP PACKAGE ") && !statement.startsWith("DROP PACKAGE BODY ");}))info+="每个包的包体和所有包内子程序也会一起删除。";
-    if (cascade) info += driver==DatabaseKind::Oracle ? "引用约束将按服务器规则删除。" :
-        "依赖对象也可能被删除，范围可能跨 Schema。";
+    auto* layout = databaseActionForm::layout(dialog, actionText, quesail::trText(QString("%1 个对象")).arg(count), "database");
+    auto info = quesail::trText(QString("将%1 %2 个对象。")).arg(actionText).arg(count);
+    if(std::any_of(sql.cbegin(),sql.cend(),[](const auto& statement){return statement.startsWith("DROP PACKAGE ") && !statement.startsWith("DROP PACKAGE BODY ");}))info+=QLatin1Char(' ')+quesail::trText(QStringLiteral("每个包的包体和所有包内子程序也会一起删除。"));
+    if (cascade) info += QLatin1Char(' ') + quesail::trText(driver==DatabaseKind::Oracle ? QStringLiteral("引用约束将按服务器规则删除。") : QStringLiteral("依赖对象也可能被删除，范围可能跨 Schema。"));
     if (driver==DatabaseKind::Oracle || isMySqlFamily(driver) || usesJdbcCatalog(driver))
-        info += "数据库可能逐条提交，失败时会报告已经删除的对象。";
+        info += QLatin1Char(' ') + quesail::trText(QStringLiteral("数据库可能逐条提交，失败时会报告已经删除的对象。"));
     databaseActionForm::panel(layout, "databaseActionWarning")->addWidget(
         databaseActionForm::message(info, "databaseActionWarningText"));
     auto* preview = databaseActionForm::sqlPreview(layout, driver, "batchDropSqlPreview");
@@ -701,11 +725,11 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     input->setObjectName("confirmBatchObjectDrop");
     input->setProperty("databaseActionInput", true);
     const auto phrase = quesail::trText(QString("删除 %1")).arg(count);
-    input->setPlaceholderText("输入「"+phrase+"」确认");
+    input->setPlaceholderText(quesail::trText(QStringLiteral("输入「%1」确认")).arg(phrase));
     confirmSection->addRow("确认短语", input);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);
     buttons->button(QDialogButtonBox::Cancel)->setText("取消");
-    auto* remove = buttons->addButton(action,QDialogButtonBox::AcceptRole);
+    auto* remove = buttons->addButton(actionText,QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeBatchObjectDrop");
     remove->setProperty("destructive", true);
     remove->setEnabled(false);

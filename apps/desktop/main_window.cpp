@@ -209,6 +209,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
     aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
     aiWorkspaceSplitter_->setChildrenCollapsible(false);
+    aiWorkspaceSplitter_->setHandleWidth(1);
     auto *root = new QWidget;
     auto *rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -219,6 +220,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     auto *split = new QSplitter(Qt::Horizontal);
     split->setObjectName("workspaceSplitter");
     split->setChildrenCollapsible(false);
+    split->setHandleWidth(1);
     navigation_ = new NavigationPane(
         service_, profiles_, store_, quesail::localStorePath(dataDirectory_),
         tableSettings_,
@@ -1618,7 +1620,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
     const auto namespaceName = profile != profiles_.end() && profile->driver == quesail::DatabaseKind::Dameng
         ? pane->schema : database;
-    auto label = namespaceName.isEmpty() ? quesail::trText(QString("查询 %1")).arg(tabs_->count() + 1)
+    const int autoQueryTabIndex = namespaceName.isEmpty() ? (tabs_->count() + 1) : 0;
+    auto label = namespaceName.isEmpty() ? quesail::trText(QString("查询 %1")).arg(autoQueryTabIndex)
                                         : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));
     if (profile != profiles_.end() && quesail::isRedisFamily(profile->driver)) {
         const auto selected = database.isEmpty() ? profile->database : database;
@@ -1626,6 +1629,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     }
     auto index = addWorkspaceTab(pane, label);
     pane->setProperty("queryBaseTitle", label);
+    if (autoQueryTabIndex > 0)
+        pane->setProperty("_autoQueryTabIndex", autoQueryTabIndex);
     connect(pane, &QueryPane::openSqlRequested, this, &MainWindow::openSqlFile);
     connect(pane, &QueryPane::scriptLoaded, this, [this, pane] {
         if (metadata_)
@@ -1710,8 +1715,7 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
         qScopeGuard([this] { navigation_->setDialogOpen(false); });
     if (service_.isConnected(id) &&
         quesail::ui::MessageDialog::question(this, "关闭连接",
-                              "关闭此连接的所有会话？未提交的 SQL "
-                              "事务会回滚，查询文本和本地编辑草稿会保留。",
+                              quesail::trText(QStringLiteral("关闭此连接的所有会话？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。")),
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
         return;
@@ -1819,10 +1823,16 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                                 : quesail::WorkspaceTabKind::Preview, node.schema);
             if (quesail::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
+            const QString tabSuffix =
+                (quesail::isHttpMetadataService(p.driver) && !quesail::supportsVectorService(p.driver) &&
+                 (node.kind=="httpServiceInfo" || (!quesail::usesRemoteSqliteDialect(p.driver) &&
+                     p.driver!=quesail::DatabaseKind::Pulsar)))
+                    ? QStringLiteral("连接")
+                    : p.driver == quesail::DatabaseKind::RabbitMq
+                        ? QStringLiteral("管理指标")
+                        : definition ? QStringLiteral("定义") : QStringLiteral("数据");
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + ((quesail::isHttpMetadataService(p.driver) && !quesail::supportsVectorService(p.driver) &&
-                                  (node.kind=="httpServiceInfo" || (!quesail::usesRemoteSqliteDialect(p.driver) &&
-                                      p.driver!=quesail::DatabaseKind::Pulsar))) ? " · 连接" : p.driver == quesail::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
+                              node.name + QStringLiteral(" · ") + quesail::trText(tabSuffix));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);
@@ -2795,7 +2805,7 @@ QString MainWindow::chooseSshConnection(const QString &current) {
     actions->addStretch();
     auto *buttons = new FormButtons(&dialog);
     auto *open = buttons->button(QDialogButtonBox::Save);
-    open->setText(current.isEmpty() ? "打开连接" : "打开分屏");
+    open->setText(quesail::trText(current.isEmpty() ? QStringLiteral("打开连接") : QStringLiteral("打开分屏")));
     actions->addWidget(buttons);
     layout->addLayout(actions);
     QString selected;
@@ -2803,7 +2813,7 @@ QString MainWindow::chooseSshConnection(const QString &current) {
         const auto *item = list->currentItem();
         selected = item ? item->data(0, Qt::UserRole).toString() : QString{};
         favorite->setEnabled(!selected.isEmpty());
-        favorite->setText(favorites.contains(selected) ? "取消收藏" : "收藏");
+        favorite->setText(quesail::trText(favorites.contains(selected) ? QStringLiteral("取消收藏") : QStringLiteral("收藏")));
         open->setEnabled(!selected.isEmpty());
     };
     auto rebuild = [&](const QString &preferred) {
@@ -3635,7 +3645,9 @@ void MainWindow::updateNodeActions() {
     if (removeAction_)
         removeAction_->setEnabled(idle && connection);
     if (connectAction_) {
-        connectAction_->setText(ssh ? "新建 SSH 会话" : "打开连接");
+        const QString connectKey = ssh ? QStringLiteral("新建 SSH 会话") : QStringLiteral("打开连接");
+        connectAction_->setProperty("i18nKey", connectKey);
+        connectAction_->setText(quesail::trText(connectKey));
         connectAction_->setEnabled(connection && (ssh || infra || (idle && !connected)));
     }
     if (editConnectionAction_)
@@ -3644,7 +3656,9 @@ void MainWindow::updateNodeActions() {
             !service_.catalogBusy() && !workspaceCloseFlow_ &&
             pendingCloseTabs_.isEmpty() && pendingEditAfterClose_.isEmpty());
     if (disconnectAction_) {
-        disconnectAction_->setText(ssh ? "断开所有 SSH 会话" : "关闭连接");
+        const QString disconnectKey = ssh ? QStringLiteral("断开所有 SSH 会话") : QStringLiteral("关闭连接");
+        disconnectAction_->setProperty("i18nKey", disconnectKey);
+        disconnectAction_->setText(quesail::trText(disconnectKey));
         disconnectAction_->setEnabled((idle || ssh) && connection && connected);
     }
     if (refreshAction_)
@@ -4348,10 +4362,33 @@ void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
     }
 }
 
+void MainWindow::refreshDynamicLanguageLabels() {
+    refreshConnectionStates();
+    if (taskCenter_)
+        taskCenter_->retranslate();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i))) {
+            const int autoIdx = pane->property("_autoQueryTabIndex").toInt();
+            if (autoIdx > 0 && pane->script.path.isEmpty()) {
+                const QString nextBase = quesail::trText(QStringLiteral("查询 %1")).arg(autoIdx);
+                pane->setProperty("queryBaseTitle", nextBase);
+                tabs_->setTabText(i, nextBase + (pane->dirty() ? QStringLiteral(" *") : QString()));
+            }
+        }
+    }
+}
+
 void MainWindow::retranslateUi() {
     setWindowTitle(quesail::trText(primaryInstance_ ? QStringLiteral("Quesail — 数据库工作台")
                                                     : QStringLiteral("Quesail — 数据库工作台（新实例）")));
     quesail::ui::retranslateAllTopLevelWidgets();
+    refreshDynamicLanguageLabels();
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange)
+        refreshDynamicLanguageLabels();
 }
 
 void MainWindow::scheduleUpdateCheck() {

@@ -317,10 +317,20 @@ QLabel *helpLabel(const QString &text = {}) {
     return help;
 }
 
-QLabel *accessBadge(const QString &title, const char *foreground, const char *background) {
-    auto *badge = label(title);
+QLabel *accessBadge(const QString &title, const QString &tone) {
+    auto *badge = label(quesail::trText(title));
     badge->setWordWrap(false);
-    badge->setStyleSheet(QString("color:%1; background:%2; border-radius:4px; padding:2px 6px;").arg(foreground, background));
+    bindThemeRefresh(badge, [badge, tone] {
+        const auto &c = quesail::activeThemeSpec().colors;
+        const QString &fg = tone == QLatin1String("danger") ? c.badgeProdFg
+                          : tone == QLatin1String("write")  ? c.badgeTestFg
+                                                            : c.accentText;
+        const QString &bg = tone == QLatin1String("danger") ? c.badgeProdBg
+                          : tone == QLatin1String("write")  ? c.badgeTestBg
+                                                            : c.accentSoft;
+        badge->setStyleSheet(QStringLiteral("color:%1; background:%2; border-radius:4px; padding:2px 6px;")
+                                 .arg(fg, bg));
+    });
     return badge;
 }
 
@@ -365,7 +375,10 @@ QWidget *permissionGuide() {
     for (const auto &[name, minimum] : operations) {
         auto *line = new QFrame;
         line->setFixedHeight(1);
-        line->setStyleSheet("background:#e1e9f0; border:0;");
+        bindThemeRefresh(line, [line] {
+            line->setStyleSheet(QStringLiteral("background:%1; border:0;")
+                                    .arg(quesail::activeThemeSpec().colors.borderSubtle));
+        });
         grid->addWidget(line, row++, 0, 1, 4);
         auto *operation = label(name);
         operation->setMinimumHeight(20);
@@ -373,11 +386,14 @@ QWidget *permissionGuide() {
         for (int i = 0; i < 3; ++i) {
             const bool allowed = levels[i] >= minimum;
             auto *value = label();
-            value->setPixmap(quickActionIcon(allowed ? Icon::Check : Icon::Close, false,
-                QColor(allowed ? "#177a63" : "#7b8c9c")).pixmap(14));
+            bindThemeRefresh(value, [value, allowed] {
+                const auto &c = quesail::activeThemeSpec().colors;
+                value->setPixmap(quickActionIcon(allowed ? Icon::Check : Icon::Close, false,
+                    QColor(allowed ? c.success : c.textMuted)).pixmap(14));
+            });
             value->setAccessibleName(QString("%1 · %2 · %3").arg(name, permissionLabel(levels[i]),
                                                                   allowed ? "允许" : "禁止"));
-            value->setToolTip(allowed ? "允许" : "禁止");
+            value->setToolTip(quesail::trText(allowed ? QStringLiteral("允许") : QStringLiteral("禁止")));
             grid->addWidget(value, row, i + 1, Qt::AlignCenter);
         }
         ++row;
@@ -642,9 +658,7 @@ private:
         try {
             const auto application = loadApplicationSettings(workspace_);
             const auto ai = loadAiAssistantPreferences(workspace_);
-            sqlLimits_->setText(quesail::trText(QStringLiteral(
-                "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，"
-                "MCP 只读查询 %4 条，SQL 文件每个 %5 条。"))
+            sqlLimits_->setText(quesail::trText(QStringLiteral("每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，MCP 只读查询 %4 条，SQL 文件每个 %5 条。"))
                 .arg(application.queryStatementLimit).arg(ai.sqlStatementLimit).arg(ai.sqlByteLimit)
                 .arg(preferences_.queryStatementLimit).arg(application.sqlFileStatementLimit));
         } catch (const std::exception &) {
@@ -765,7 +779,13 @@ private:
         preview->setObjectName("mcpConfigPreview");
         preview->setReadOnly(true);
         preview->setFixedHeight(168);
-        preview->setStyleSheet(preview->styleSheet() + QStringLiteral("QPlainTextEdit#mcpConfigPreview { font-family: Menlo, Consolas, monospace; background:#f3f7fb; }"));
+        bindThemeRefresh(preview, [preview] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            preview->setStyleSheet(
+                QStringLiteral("QPlainTextEdit#mcpConfigPreview { font-family: Menlo, Consolas, monospace; "
+                               "background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:8px; }")
+                    .arg(c.bgSurface, c.textPrimary, c.border));
+        });
         auto *box = new QWidget;
         auto *boxLayout = new QVBoxLayout(box);
         boxLayout->setContentsMargins(0, 0, 0, 0);
@@ -956,11 +976,12 @@ private:
                     row->setTextAlignment(1, Qt::AlignCenter);
                     row->setTextAlignment(2, Qt::AlignCenter);
                     if (saved) {
-                        row->setBackground(0, QBrush(QColor("#e1f0fa")));
-                        row->setForeground(2, QBrush(QColor("#235f82")));
+                        const auto &c = quesail::activeThemeSpec().colors;
+                        row->setBackground(0, QBrush(QColor(c.bgSelected)));
+                        row->setForeground(2, QBrush(QColor(c.accentText)));
                     }
                     if (!unavailable.isEmpty())
-                        row->setForeground(1, QBrush(QColor("#87551a")));
+                        row->setForeground(1, QBrush(QColor(quesail::activeThemeSpec().colors.warning)));
                     for (const auto &name : supported)
                         new QTreeWidgetItem(row, {name, "支持"});
                     for (const auto &name : unavailable)
@@ -1125,11 +1146,17 @@ private:
         categories->setAccessibleName("MCP 工具分类");
         categories->setFixedWidth(126);
         categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        categories->setStyleSheet(
-            "QListWidget { background:#f2f6fa; border:1px solid #dbe5ed; border-radius:7px; padding:3px; }"
-            "QListWidget::item { padding:7px 5px; border-radius:4px; }"
-            "QListWidget::item:selected { color:#194c7c; background:#d8eafb; }"
-            "QListWidget::item:hover:!selected { background:#e8f0f7; }");
+        bindThemeRefresh(categories, [categories] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            categories->setStyleSheet(
+                QStringLiteral(
+                    "QListWidget#mcpCapabilityCategories { background:%1; color:%2; border:1px solid %3; "
+                    "border-radius:7px; padding:3px; outline:0; }"
+                    "QListWidget#mcpCapabilityCategories::item { padding:7px 5px; border-radius:4px; color:%2; }"
+                    "QListWidget#mcpCapabilityCategories::item:selected { color:%4; background:%5; }"
+                    "QListWidget#mcpCapabilityCategories::item:hover:!selected { background:%6; }")
+                    .arg(c.bgSubtle, c.textPrimary, c.border, c.textSelected, c.bgSelected, c.bgHover));
+        });
         body->addWidget(categories);
         auto *list = new QWidget;
         list->setObjectName("settingsPage");
@@ -1204,10 +1231,10 @@ private:
             int category, complete, partial;
         };
         QVector<Card> entries;
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Outline, false), "全部工具集"));
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Database, false), "数据库"));
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Key, false), "文档与服务"));
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Open, false), "桌面与远程"));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("全部工具集"))));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Database, false), quesail::trText(QStringLiteral("数据库"))));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Key, false), quesail::trText(QStringLiteral("文档与服务"))));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Open, false), quesail::trText(QStringLiteral("桌面与远程"))));
         for (const auto &set : toolSets) {
             const auto tools = catalog.value(set.id);
             if (tools.isEmpty()) continue;
@@ -1235,11 +1262,12 @@ private:
             title->addWidget(symbol);
             title->addWidget(heading(set.title));
             if (set.id != ToolSet::Connections)
-                title->addWidget(accessBadge("读", "#245771", "#e4eff7"));
+                title->addWidget(accessBadge(QStringLiteral("读"), QStringLiteral("read")));
             if (set.access >= AgentPermission::DataWrite)
-                title->addWidget(accessBadge(set.id == ToolSet::Review ? "审核" : "写", "#755116", "#f8eed9"));
+                title->addWidget(accessBadge(set.id == ToolSet::Review ? QStringLiteral("审核") : QStringLiteral("写"),
+                                             QStringLiteral("write")));
             if (set.highRisk)
-                title->addWidget(accessBadge("高权限", "#8a3944", "#fae9eb"));
+                title->addWidget(accessBadge(QStringLiteral("高权限"), QStringLiteral("danger")));
             title->addStretch();
             cardLayout->addLayout(title, 0, 0);
             auto *count = helpLabel();
@@ -1262,7 +1290,7 @@ private:
                     [this, set, tools, profiles] { showToolSet(set, tools, profiles); });
         }
         const int advancedRow = categories->count();
-        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Settings, false), "调用设置"));
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Settings, false), quesail::trText(QStringLiteral("调用设置"))));
         auto *empty = helpLabel("没有符合条件的工具集。");
         cards->addWidget(empty);
         cards->addStretch();
@@ -1371,8 +1399,8 @@ private:
         auto *databaseScopeRow = new QHBoxLayout;
         auto *databaseScope = new Select;
         databaseScope->setObjectName("mcpDefaultDatabaseScope");
-        databaseScope->addItem("所有数据库", true);
-        databaseScope->addItem("仅连接默认数据库", false);
+        databaseScope->addItem(quesail::trText(QStringLiteral("所有数据库")), true);
+        databaseScope->addItem(quesail::trText(QStringLiteral("仅连接默认数据库")), false);
         databaseScope->setCurrentIndex(agentDefaultAllDatabases(policy_) ? 0 : 1);
         auto *databaseScopeLabel = label("默认数据库范围");
         databaseScopeLabel->setBuddy(databaseScope);
@@ -1592,7 +1620,9 @@ private:
             if (!row.scopes.isEmpty())
                 grants.append(quesail::trText(QString("已指定 %1 个数据库")).arg(row.scopes.size()));
             else
-                grants.append(agentAllowsAllDatabases(policy_, row.profile) ? "所有数据库" : "连接默认数据库");
+                grants.append(quesail::trText(agentAllowsAllDatabases(policy_, row.profile)
+                                                  ? QStringLiteral("所有数据库")
+                                                  : QStringLiteral("连接默认数据库")));
         }
         if (legacyReview)
             grants.append("旧版单条写入审核");

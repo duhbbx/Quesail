@@ -10,13 +10,21 @@ import sys
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core"]
+SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core", ROOT / "include" / "quesail"]
 SKIP_REL_PATHS = {
     "src/core/i18n.cpp",
     "src/core/agent_access.cpp",
     "src/core/informix.cpp",
     "include/quesail/data_edit.hpp",
 }
+SKIP_REL_PREFIXES = (
+    "src/sql/",
+    "include/quesail/sql/",
+)
+
+
+def is_skipped_relpath(rel: str) -> bool:
+    return rel in SKIP_REL_PATHS or any(rel.startswith(prefix) for prefix in SKIP_REL_PREFIXES)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 WRAPPER_RE = re.compile(r"(QStringLiteral|QString::fromUtf8|QString)$")
 ALREADY_TR_RE = re.compile(r"(?:quesail::)?(?:trText|trModuleText\s*\([^()]*,)\s*\(?\s*$")
@@ -242,19 +250,32 @@ def apply_edits(src: str, edits: list[tuple[int, int, str]]) -> str:
     return "".join(out)
 
 
+def append_report(report_path: str | None, title: str, lines: list[str]) -> None:
+    if not report_path:
+        return
+    p = pathlib.Path(report_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n=== {title} ===\n")
+        for line in lines:
+            fh.write(line + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="Report unwrapped .arg() sites and exit non-zero if any exist.")
     mode.add_argument("--apply", action="store_true", help="Wrap unwrapped .arg() sites in-place.")
+    parser.add_argument("--report", metavar="PATH", help="Append full check findings to PATH.")
     args = parser.parse_args()
 
     total_files = 0
     total_sites = 0
+    report_lines: list[str] = []
     for scan_dir in SCAN_DIRS:
         for path in sorted(scan_dir.rglob("*.[ch]pp")):
             rel = path.relative_to(ROOT).as_posix()
-            if rel in SKIP_REL_PATHS:
+            if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8")
             edits = find_wrap_edits(src)
@@ -267,15 +288,29 @@ def main() -> int:
                 updated = ensure_i18n_include(updated)
                 path.write_text(updated, encoding="utf-8")
             else:
-                print(f"  {rel}: {len(edits)} unwrapped .arg() site(s)")
+                msg = f"  {rel}: {len(edits)} unwrapped .arg() site(s)"
+                print(msg)
+                report_lines.append(msg)
+                for start, _, _ in edits:
+                    line_no = src.count("\n", 0, start) + 1
+                    line_end = src.find("\n", start)
+                    line_start = src.rfind("\n", 0, start) + 1
+                    snippet = src[line_start : (len(src) if line_end == -1 else line_end)].strip()
+                    detail = f"    {rel}:{line_no}: {snippet}"
+                    print(detail)
+                    report_lines.append(detail)
 
     if args.apply:
         print(f"Wrapped {total_sites} dynamic .arg() translation site(s) across {total_files} file(s).")
         return 0
     if total_sites > 0:
-        print(f"Found {total_sites} unwrapped .arg() translation site(s) across {total_files} file(s).")
+        summary = f"Found {total_sites} unwrapped .arg() translation site(s) across {total_files} file(s)."
+        print(summary)
+        append_report(args.report, "wrap-i18n-arg --check (FAIL)", report_lines + [summary])
         return 1
-    print("All dynamic .arg() translation sites are already wrapped (0 remaining).")
+    ok_msg = "All dynamic .arg() translation sites are already wrapped (0 remaining)."
+    print(ok_msg)
+    append_report(args.report, "wrap-i18n-arg --check (PASS)", [ok_msg])
     return 0
 
 

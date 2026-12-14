@@ -321,7 +321,7 @@ public:
                 }
                 QLabel#databaseConsoleContext { color:%5; font-weight:600; }
                 QLabel#databaseConsoleHint { color:%6; }
-                QSplitter#databaseConsoleSplit::handle:vertical { background:%4; border-radius:3px; }
+                QSplitter#databaseConsoleSplit::handle:vertical { background:%4; height:1px; }
                 QSplitter#databaseConsoleSplit::handle:vertical:hover { background:%7; }
             )")
                               .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border,
@@ -352,7 +352,7 @@ public:
         auto *split = new QSplitter(Qt::Vertical, this);
         split->setObjectName("databaseConsoleSplit");
         split->setChildrenCollapsible(false);
-        split->setHandleWidth(8);
+        split->setHandleWidth(1);
         auto *transcript = new QFrame;
         transcript->setObjectName("databaseConsoleTranscript");
         auto *transcriptLayout = new QVBoxLayout(transcript);
@@ -890,7 +890,7 @@ public:
                         background:%1; border:0;
                     }
                     QSplitter#databaseSearchSplit::handle:horizontal {
-                        background:%4; border-left:4px solid %1; border-right:4px solid %1;
+                        background:%4; width:1px;
                     }
                     QSplitter#databaseSearchSplit::handle:horizontal:hover { background:%7; }
                     QLineEdit#databaseSearchTerm:focus, QFrame#connectionSection QComboBox:focus { border-color:%7; }
@@ -905,7 +905,7 @@ public:
         split_ = new QSplitter(Qt::Horizontal, this);
         split_->setObjectName("databaseSearchSplit");
         split_->setChildrenCollapsible(false);
-        split_->setHandleWidth(12);
+        split_->setHandleWidth(1);
         layout->addWidget(split_);
         criteriaScroll_ = new QScrollArea;
         criteriaScroll_->setObjectName("databaseSearchCriteria");

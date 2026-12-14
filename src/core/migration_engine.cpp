@@ -4287,28 +4287,28 @@ QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind ki
 
 QString migrationErrorCategoryLabel(MigrationErrorCategory category) {
     switch (category) {
-    case MigrationErrorCategory::Syntax: return QStringLiteral("语法错误");
-    case MigrationErrorCategory::Permission: return QStringLiteral("权限不足");
-    case MigrationErrorCategory::DataTypeIncompatible: return QStringLiteral("数据类型不兼容");
-    case MigrationErrorCategory::MissingDependency: return QStringLiteral("缺少依赖对象");
-    case MigrationErrorCategory::UniqueOrPkConflict: return QStringLiteral("主键/唯一约束冲突");
-    case MigrationErrorCategory::Timeout: return QStringLiteral("超时或锁等待");
-    case MigrationErrorCategory::Charset: return QStringLiteral("字符集或编码冲突");
+    case MigrationErrorCategory::Syntax: return quesail::trText(QStringLiteral("语法错误"));
+    case MigrationErrorCategory::Permission: return quesail::trText(QStringLiteral("权限不足"));
+    case MigrationErrorCategory::DataTypeIncompatible: return quesail::trText(QStringLiteral("数据类型不兼容"));
+    case MigrationErrorCategory::MissingDependency: return quesail::trText(QStringLiteral("缺少依赖对象"));
+    case MigrationErrorCategory::UniqueOrPkConflict: return quesail::trText(QStringLiteral("主键/唯一约束冲突"));
+    case MigrationErrorCategory::Timeout: return quesail::trText(QStringLiteral("超时或锁等待"));
+    case MigrationErrorCategory::Charset: return quesail::trText(QStringLiteral("字符集或编码冲突"));
     case MigrationErrorCategory::Other: break;
     }
-    return QStringLiteral("其他错误");
+    return quesail::trText(QStringLiteral("其他错误"));
 }
 
 QString migrationPhaseLabel(MigrationPhase phase) {
     switch (phase) {
-    case MigrationPhase::SchemaCreate: return QStringLiteral("结构创建");
-    case MigrationPhase::DataInsert: return QStringLiteral("数据写入");
-    case MigrationPhase::RoutineCompile: return QStringLiteral("例程编译");
-    case MigrationPhase::ConstraintAdd: return QStringLiteral("约束添加");
-    case MigrationPhase::IndexCreate: return QStringLiteral("索引创建");
-    case MigrationPhase::Verification: return QStringLiteral("结果校验");
+    case MigrationPhase::SchemaCreate: return quesail::trText(QStringLiteral("结构创建"));
+    case MigrationPhase::DataInsert: return quesail::trText(QStringLiteral("数据写入"));
+    case MigrationPhase::RoutineCompile: return quesail::trText(QStringLiteral("例程编译"));
+    case MigrationPhase::ConstraintAdd: return quesail::trText(QStringLiteral("约束添加"));
+    case MigrationPhase::IndexCreate: return quesail::trText(QStringLiteral("索引创建"));
+    case MigrationPhase::Verification: return quesail::trText(QStringLiteral("结果校验"));
     }
-    return QStringLiteral("结构创建");
+    return quesail::trText(QStringLiteral("结构创建"));
 }
 
 static QString resultDetail(const MigrationObjectResult &obj) {
@@ -4320,14 +4320,14 @@ static QString resultDetail(const MigrationObjectResult &obj) {
 
 QString ddlConversionStatusLabel(DdlConversionStatus status) {
     switch (status) {
-    case DdlConversionStatus::AutoSuccess: return QStringLiteral("等价转换");
-    case DdlConversionStatus::Warning: return QStringLiteral("兼容转换");
-    case DdlConversionStatus::Degradable: return QStringLiteral("可降级");
-    case DdlConversionStatus::Skippable: return QStringLiteral("可跳过");
-    case DdlConversionStatus::ManualRequired: return QStringLiteral("必须人工处理");
-    case DdlConversionStatus::ManuallyEdited: return QStringLiteral("已人工编辑");
+    case DdlConversionStatus::AutoSuccess: return quesail::trText(QStringLiteral("等价转换"));
+    case DdlConversionStatus::Warning: return quesail::trText(QStringLiteral("兼容转换"));
+    case DdlConversionStatus::Degradable: return quesail::trText(QStringLiteral("可降级"));
+    case DdlConversionStatus::Skippable: return quesail::trText(QStringLiteral("可跳过"));
+    case DdlConversionStatus::ManualRequired: return quesail::trText(QStringLiteral("必须人工处理"));
+    case DdlConversionStatus::ManuallyEdited: return quesail::trText(QStringLiteral("已人工编辑"));
     }
-    return QStringLiteral("等价转换");
+    return quesail::trText(QStringLiteral("等价转换"));
 }
 
 QString identifierCasePolicyKey(IdentifierCasePolicy policy) {
@@ -4342,12 +4342,12 @@ QString identifierCasePolicyKey(IdentifierCasePolicy policy) {
 
 QString identifierCasePolicyLabel(IdentifierCasePolicy policy) {
     switch (policy) {
-    case IdentifierCasePolicy::TargetDefault: return QStringLiteral("目标库默认");
-    case IdentifierCasePolicy::Preserve: return QStringLiteral("保持源大小写");
-    case IdentifierCasePolicy::LowerCase: return QStringLiteral("全部小写");
-    case IdentifierCasePolicy::UpperCase: return QStringLiteral("全部大写");
+    case IdentifierCasePolicy::TargetDefault: return quesail::trText(QStringLiteral("目标库默认"));
+    case IdentifierCasePolicy::Preserve: return quesail::trText(QStringLiteral("保持源大小写"));
+    case IdentifierCasePolicy::LowerCase: return quesail::trText(QStringLiteral("全部小写"));
+    case IdentifierCasePolicy::UpperCase: return quesail::trText(QStringLiteral("全部大写"));
     }
-    return QStringLiteral("目标库默认");
+    return quesail::trText(QStringLiteral("目标库默认"));
 }
 
 IdentifierCasePolicy identifierCasePolicyFromKey(const QString &key) {

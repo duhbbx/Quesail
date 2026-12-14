@@ -433,7 +433,7 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     if (k == "types") {
         if (d == K::SQLServer) {
             return runListQuery(db, parent,
-                "SELECT t.name, CASE WHEN t.is_table_type=1 THEN '表类型 (TVP)' ELSE '用户自定义类型' END, CAST(t.user_type_id AS NVARCHAR(64)) "
+                "SELECT t.name, CASE WHEN t.is_table_type=1 THEN N'表类型 (TVP)' ELSE N'用户自定义类型' END, CAST(t.user_type_id AS NVARCHAR(64)) "
                 "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
                 "WHERE t.is_user_defined=1 AND s.name=" + schema + " ORDER BY t.name",
                 "type", cancel);
@@ -538,14 +538,14 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
 
     if (k == "ddlTriggers") {
         return runListQuery(db, parent,
-            "SELECT name, CASE WHEN is_disabled=1 THEN '已禁用' ELSE '已启用' END, CAST(object_id AS NVARCHAR(64)) "
+            "SELECT name, CASE WHEN is_disabled=1 THEN N'已禁用' ELSE N'已启用' END, CAST(object_id AS NVARCHAR(64)) "
             "FROM sys.triggers WHERE parent_class = 0 ORDER BY name",
             "ddlTrigger", cancel);
     }
 
     if (k == "partitionFunctions") {
         return runListQuery(db, parent,
-            "SELECT name, COALESCE(type_desc, '') + CASE WHEN fanout > 0 THEN ' · ' + CAST(fanout AS NVARCHAR(16)) + ' 分区' ELSE '' END, CAST(function_id AS NVARCHAR(64)) "
+            "SELECT name, COALESCE(type_desc, '') + CASE WHEN fanout > 0 THEN N' · ' + CAST(fanout AS NVARCHAR(16)) + N' 分区' ELSE N'' END, CAST(function_id AS NVARCHAR(64)) "
             "FROM sys.partition_functions ORDER BY name",
             "partitionFunction", cancel);
     }

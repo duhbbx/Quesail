@@ -5,6 +5,7 @@
 #include "quesail/routine_design.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/trigger_design.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/iris_sources.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/database_sql.hpp"
@@ -522,7 +523,9 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                name + "\nBEFORE INSERT ON " + table + "\nFOR EACH ROW EXECUTE PROCEDURE " + fn +
                "();";
     }
-    if(k==K::Firebird)return "CREATE TRIGGER "+name+" ACTIVE\nBEFORE INSERT POSITION 0 ON "+table+"\nAS\nBEGIN\n    -- 在这里编写 NEW / OLD 触发逻辑\nEND";
+    if (k == K::Firebird)
+        return "CREATE TRIGGER " + name + " ACTIVE\nBEFORE INSERT POSITION 0 ON " + table +
+               "\nAS\nBEGIN\n    " + quesail::trText(QStringLiteral("-- 在这里编写 NEW / OLD 触发逻辑")) + "\nEND";
     if (k == K::SQLite)
         return "CREATE TRIGGER " + name + "\nAFTER INSERT ON " +
                q(n.key.isEmpty() ? QString("table_name") : n.key, k) +
@@ -530,8 +533,9 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     if(k==K::SapHana)return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+"\nREFERENCING NEW ROW new_row\nFOR EACH ROW\nBEGIN\n    DECLARE owned_value INTEGER;\n    owned_value := 0;\nEND";
     if (k == K::SQLServer)
         return "CREATE TRIGGER " + name + "\nON " + table +
-               "\nAFTER INSERT\nAS\nBEGIN\n    SET NOCOUNT ON;\n    -- 使用 inserted / deleted "
-               "逻辑表处理所有受影响的行\nEND;";
+               "\nAFTER INSERT\nAS\nBEGIN\n    SET NOCOUNT ON;\n    " +
+               quesail::trText(QStringLiteral("-- 使用 inserted / deleted 逻辑表处理所有受影响的行")) +
+               "\nEND;";
     if (usesOracleTriggers(k))
         return "CREATE OR REPLACE TRIGGER " + name + "\nBEFORE INSERT ON " + table +
                "\nFOR EACH ROW\nBEGIN\n    NULL;\nEND;";

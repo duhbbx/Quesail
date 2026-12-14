@@ -402,11 +402,13 @@ class MainWindow final : public QMainWindow {
     void applyActiveTheme(const QString &themeSetting, bool persist = true);
     void applyActiveLanguage(quesail::UiLanguage lang, bool persist = true);
     void retranslateUi();
+    void refreshDynamicLanguageLabels();
     void applyEditorSettings();
     void exportCurrent();
     QueryPane *currentPane() const;
     void refreshWorkspaceActivity();
     bool event(QEvent *) override;
+    void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *) override;
     void paintEvent(QPaintEvent *) override;
 };

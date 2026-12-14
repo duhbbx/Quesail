@@ -366,7 +366,7 @@ public:
         if (role == Qt::ForegroundRole && index.column() > 0) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
             const QString &val = (index.column() == 1) ? prop.sourceValue : prop.targetValue;
-            if (val == QLatin1String("(不存在)"))
+            if (val == QStringLiteral("(不存在)"))
                 return QColor(p.textMuted);
             if (prop.sourceValue != prop.targetValue)
                 return QColor(index.column() == 1 ? p.success : p.warning);

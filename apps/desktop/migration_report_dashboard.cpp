@@ -197,7 +197,7 @@ protected:
             p.setPen(QPen(QColor(pal.border), 14.0));
             p.drawEllipse(ringRect.adjusted(10, 10, -10, -10));
             p.setPen(QColor(pal.textMuted));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("暂无对象状态数据"));
+            p.drawText(rect(), Qt::AlignCenter, quesail::trText(QStringLiteral("暂无对象状态数据")));
             return;
         }
 
@@ -357,7 +357,7 @@ protected:
 
         if (stats_.isEmpty()) {
             p.setPen(QColor(pal.textMuted));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("暂无对象分类统计"));
+            p.drawText(rect(), Qt::AlignCenter, quesail::trText(QStringLiteral("暂无对象分类统计")));
             return;
         }
 

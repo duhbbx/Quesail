@@ -1864,7 +1864,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (op==2 && kind=="primaryKey" && driver==quesail::DatabaseKind::CockroachDb)
         text="移除显式主键（使用自动行 ID）";
       auto *childAction = menu.addAction(
-          text, this, [this, item, op] { editTableChild(item, op); });
+          quesail::trText(text), this, [this, item, op] { editTableChild(item, op); });
       childAction->setObjectName(op == 1   ? "contextNewTableChild"
                                  : op == 2 ? "contextDeleteTableChild"
                                            : "contextEditTableChild");
@@ -2225,13 +2225,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const QString toggleLabel = quesail::isExtendedObjectKind(kind)
           ? QString(action == A::EnableTrigger ? "启用" : "禁用") + quesail::catalogObjectTypeName(kind)
           : QString(action == A::EnableTrigger ? "启用触发器" : "禁用触发器");
-      added=menu.addAction(toggleLabel,this,
+      added=menu.addAction(quesail::trText(toggleLabel),this,
                            [this,id,node,change]{changeObject(id,node,change);});
       bool supported = true;
       if (driver==quesail::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
         const auto version=QVersionNumber::fromString(quesail::cockroachVersionNumber(profile->serverVersion));
         supported=version.isNull() || version>=QVersionNumber(26,2);
-        if (!supported) added->setToolTip("CockroachDB 26.2 或更高版本支持触发器启停");
+        if (!supported) added->setToolTip(quesail::trText(QStringLiteral("CockroachDB 26.2 或更高版本支持触发器启停")));
       }
       added->setEnabled(idle && sourceWritable && supported);
       added=nullptr;

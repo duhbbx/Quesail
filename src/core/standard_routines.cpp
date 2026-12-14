@@ -1,4 +1,5 @@
 #include "quesail/standard_routines.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
@@ -124,7 +125,7 @@ QString standardRoutineCallSql(const ConnectionProfile& p,const SourceDefinition
     }
     const auto call=qualified(d.node)+"("+args.join(", ")+")";
     if(d.node.kind=="function")return d.creationContext["tableFunction"].toBool()?"SELECT * FROM TABLE("+call+");":"VALUES "+call+";";
-    return (declarations.isEmpty()?QString{}:"-- 会话变量仅声明一次；重复调用可从 CALL 开始。\n"+declarations.join('\n')+"\n")+"CALL "+call+";"+(outputs.isEmpty()?QString{}:"\n"+outputs.join('\n'));
+    return (declarations.isEmpty()?QString{}:quesail::trText(QStringLiteral("-- 会话变量仅声明一次；重复调用可从 CALL 开始。")) + QLatin1Char('\n') + declarations.join('\n')+"\n")+"CALL "+call+";"+(outputs.isEmpty()?QString{}:"\n"+outputs.join('\n'));
 }
 SourceDesignResult applyStandardRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,const QString& input,bool remove,const Cancellation& c){
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,commitAttempted=false,attempted=false,changed=false;

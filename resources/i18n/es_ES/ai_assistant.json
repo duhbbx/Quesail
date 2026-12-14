@@ -487,6 +487,7 @@
     "每批脚本大小上限": "Tamaño máx. de script por lote",
     "每批语句上限": "Límite de sentencias por lote",
     "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，": "Límite de sentencias por lote:  %1 para pestañas de consulta normales, %2 sentencias / %3 bytes para ejecución automática de IA y revisión SQL estándar,",
+    "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，MCP 只读查询 %4 条，SQL 文件每个 %5 条。": "Sentencias por lote: pestaña Consulta %1, ejecución automática IA y revisión SQL %2 / %3 bytes, consulta solo lectura MCP %4, archivo SQL %5.",
     "每次只读查询最多执行": "Máx. ejecuciones por consulta de solo lectura",
     "每次调用最多 %1 条只读 SQL。": "Hasta %1 sentencias SQL de solo lectura por llamada.",
     "没有匹配的对话": "No hay conversaciones coincidentes",

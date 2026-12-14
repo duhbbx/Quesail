@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -9,22 +9,67 @@ if [[ "${1:-}" == "--staged" ]]; then
   STAGED_MODE=1
 fi
 
-echo "[1/4] Checking dynamic .arg() i18n wrapping..."
-python3 scripts/wrap-i18n-arg.py --check
+REPORT_PATH="${QUESAIL_I18N_REPORT:-}"
+REPORT_ARGS=()
+if [[ -n "$REPORT_PATH" ]]; then
+  mkdir -p "$(dirname "$REPORT_PATH")"
+  : > "$REPORT_PATH"
+  REPORT_ARGS=(--report "$REPORT_PATH")
+fi
 
-echo "[2/4] Validating 8-locale modular i18n packs..."
-python3 scripts/check-i18n.py
+OVERALL_RC=0
+SUMMARY_LINES=()
 
-echo "[3/4] Validating JSON theme packs & contrast..."
-python3 scripts/check-themes.py
+run_check() {
+  local label="$1"
+  shift
+  echo "$label"
+  if "$@"; then
+    SUMMARY_LINES+=("  PASS  $label")
+  else
+    SUMMARY_LINES+=("  FAIL  $label")
+    OVERALL_RC=1
+  fi
+}
 
-echo "[4/4] Checking incremental desktop code for hardcoded colors..."
 if [[ "$STAGED_MODE" -eq 1 ]]; then
-  python3 scripts/check-theme-hardcode.py --staged
+  DIFF_ARGS=(--staged)
 elif [[ -n "${QUESAIL_DIFF_BASE:-}" ]]; then
-  python3 scripts/check-theme-hardcode.py --diff "$QUESAIL_DIFF_BASE"
+  DIFF_ARGS=(--diff "$QUESAIL_DIFF_BASE")
 else
-  python3 scripts/check-theme-hardcode.py --diff
+  DIFF_ARGS=(--diff)
+fi
+
+run_check "[1/6] Checking dynamic .arg() i18n wrapping..." \
+  python3 scripts/wrap-i18n-arg.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
+
+run_check "[2/6] Checking C++ source strings vs zh_CN i18n packs..." \
+  python3 scripts/extract-i18n.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
+
+run_check "[3/6] Validating 8-locale modular i18n completeness & CJK leaks..." \
+  python3 scripts/check-i18n.py --require-complete --check-cjk-leaks ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
+
+run_check "[4/6] Checking drawText/setHtml, diff CJK concat & legacy audit..." \
+  python3 scripts/check-i18n-code.py "${DIFF_ARGS[@]}" --audit-legacy-concat ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
+
+run_check "[5/6] Validating JSON theme packs & contrast..." \
+  python3 scripts/check-themes.py
+
+run_check "[6/6] Checking incremental desktop code for hardcoded colors..." \
+  python3 scripts/check-theme-hardcode.py "${DIFF_ARGS[@]}"
+
+echo ""
+echo "=== UI / i18n / Theme Standards Summary ==="
+for line in "${SUMMARY_LINES[@]}"; do
+  echo "$line"
+done
+if [[ -n "$REPORT_PATH" ]]; then
+  echo "Full i18n audit report written to: $REPORT_PATH"
+fi
+
+if [[ "$OVERALL_RC" -ne 0 ]]; then
+  echo "One or more UI, i18n, or theme checks failed (see full list above)." >&2
+  exit 1
 fi
 
 echo "All UI, i18n, and theme standard checks passed."

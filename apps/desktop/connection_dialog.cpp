@@ -181,7 +181,7 @@ protected:
         p.setPen(QPen(QColor(col.border),2));p.drawLine(c-70,46,c+70,46);p.setBrush(QColor(col.border));p.drawEllipse(QPointF(c,46),3,3);
         p.setPen(QPen(QColor(col.textMuted),2));p.setBrush(QColor(col.bgSubtle));p.drawRoundedRect(QRectF(c-110,25,40,35),5,5);p.drawLine(c-100,69,c-80,69);p.drawLine(c-90,60,c-90,69);
         p.drawRect(QRectF(c+70,31,40,29));p.drawEllipse(QRectF(c+70,51,40,17));p.setBrush(QColor(col.bgHover));p.drawEllipse(QRectF(c+70,23,40,17));
-        p.setPen(QColor(col.textSecondary));p.drawText(QRect(c-130,80,80,22),Qt::AlignCenter,"Quesail");p.drawText(QRect(c+50,80,80,22),Qt::AlignCenter,"数据库");
+        p.setPen(QColor(col.textSecondary));p.drawText(QRect(c-130,80,80,22),Qt::AlignCenter,"Quesail");p.drawText(QRect(c+50,80,80,22),Qt::AlignCenter,quesail::trText(QStringLiteral("数据库")));
     }
 };
 
@@ -853,17 +853,17 @@ void ConnectionDialog::buildSettings() {
     h2Mode_->setObjectName("h2ConnectionMode");
     h2Mode_->addItems({"TCP 服务", "本地文件"});
     general_->addRow("名称", name_);
-    const QString tenantHelp = "选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，"
-                               "Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。";
+    const QString tenantHelp = quesail::trText(QStringLiteral("选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。"));
     auto* tenantLabel = new QWidget;
     auto* tenantLabelLayout = inlineRow(tenantLabel);
     tenantLabelLayout->setSpacing(5);
     auto* tenantName = new QLabel("租户模式");
     tenantName->setBuddy(oceanBaseMode_);
     auto* tenantHint = new QLabel;
+    oceanBaseTenantHint_ = tenantHint;
     tenantHint->setObjectName("oceanBaseTenantModeHelp");
     tenantHint->setPixmap(quickActionIcon(QuickActionIcon::Help, false).pixmap(QSize(15, 15)));
-    tenantHint->setToolTip(Qt::convertFromPlainText(tenantHelp, Qt::WhiteSpaceNormal));
+    tenantHint->setToolTip(Qt::convertFromPlainText(quesail::trText(tenantHelp), Qt::WhiteSpaceNormal));
     tenantHint->setAccessibleName("租户模式说明");
     tenantHint->setAccessibleDescription(tenantHelp);
     oceanBaseMode_->setAccessibleName("租户模式");
@@ -1955,11 +1955,11 @@ void ConnectionDialog::setSshDefaults(const quesail::SshSessionOptions &options)
 
 void ConnectionDialog::updateSshRouteLabel() {
     if (!editSshRoute_) return;
-    QStringList chain{QStringLiteral("本机")};
-    for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, QStringLiteral("连接已移除"));
-    chain << QStringLiteral("目标主机");
+    QStringList chain{quesail::trText(QStringLiteral("本机"))};
+    for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, quesail::trText(QStringLiteral("连接已移除")));
+    chain << quesail::trText(QStringLiteral("目标主机"));
     const auto route = chain.join("  →  ");
-    editSshRoute_->setText(sshJumpIds_.isEmpty() ? QStringLiteral("直连 · 配置跳板")
+    editSshRoute_->setText(sshJumpIds_.isEmpty() ? quesail::trText(QStringLiteral("直连 · 配置跳板"))
         : quesail::trText(QString("%1 层跳板 · 编辑链路")).arg(sshJumpIds_.size()));
     editSshRoute_->setToolTip(Qt::convertFromPlainText(route));
     editSshRoute_->setAccessibleDescription(route);
@@ -2276,4 +2276,18 @@ bool ConnectionDialog::toggleFavoriteDriver(quesail::DatabaseKind kind) {
         current.remove(kind);
     setFavoriteDrivers(current);
     return added;
+}
+
+void ConnectionDialog::changeEvent(QEvent *event) {
+    QDialog::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        updateSshRouteLabel();
+        if (oceanBaseTenantHint_) {
+            const QString tenantHelp = QStringLiteral(
+                "选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，"
+                "Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。");
+            oceanBaseTenantHint_->setToolTip(
+                Qt::convertFromPlainText(quesail::trText(tenantHelp), Qt::WhiteSpaceNormal));
+        }
+    }
 }

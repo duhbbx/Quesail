@@ -1,5 +1,9 @@
+#include "quesail/data_transfer.hpp"
 #include "quesail/fk_navigation.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/migration_assessment.hpp"
+#include "quesail/migration_memory.hpp"
+#include "quesail/trigger_design.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -13,6 +17,15 @@
 using namespace quesail;
 
 namespace {
+
+bool containsCjk(const QString &s) {
+    for (const QChar ch : s) {
+        const ushort u = ch.unicode();
+        if ((u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3400 && u <= 0x4DBF))
+            return true;
+    }
+    return false;
+}
 
 TableDefinition makeUsersTable() {
     TableDefinition def;
@@ -444,6 +457,76 @@ void I18nFkTest::compositeTranslationCoversStructuredUiStrings() {
     // User-authored Chinese names/values must remain unchanged.
     QCOMPARE(trText(QStringLiteral("我的生产库"), UiLanguage::EnUs),
              QStringLiteral("我的生产库"));
+
+    // Mixed pre-translated prefix + Chinese strategy value (e.g. migration summary).
+    const QString mixedColon = trText(QStringLiteral("Object Strategy: 覆盖重建"), UiLanguage::EnUs);
+    QVERIFY(mixedColon.startsWith(QStringLiteral("Object Strategy: ")));
+    QVERIFY(!containsCjk(mixedColon));
+
+    // Action verb "添加" + catalog noun fallback.
+    QVERIFY(!containsCjk(trText(QStringLiteral("添加字段"), UiLanguage::EnUs)));
+    QVERIFY(!containsCjk(trText(QStringLiteral("删除字段"), UiLanguage::EnUs)));
+    QVERIFY(!containsCjk(trText(QStringLiteral("索引视图"), UiLanguage::EnUs)));
+
+    // Migration label helpers follow active UI language.
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    const auto restoreLang = qScopeGuard([] { setCurrentUiLanguage(UiLanguage::ZhCn); });
+    QVERIFY(!containsCjk(migrationStageLabel(MigrationStage::TablesAndPrimaryKeys)));
+    QVERIFY(!containsCjk(migrationStageShortLabel(MigrationStage::ForeignKeysAndIndexes)));
+    QVERIFY(!containsCjk(migrationObjectKindLabel(MigrationObjectKind::TableData)));
+    QVERIFY(!containsCjk(ddlConversionStatusLabel(DdlConversionStatus::AutoSuccess)));
+    QVERIFY(!containsCjk(identifierCasePolicyLabel(IdentifierCasePolicy::Preserve)));
+    QVERIFY(!containsCjk(migrationAiAutonomyModeLabel(MigrationAiAutonomyMode::GuardedAutoHeal)));
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    QCOMPARE(migrationObjectKindLabel(MigrationObjectKind::TableData), QStringLiteral("表数据"));
+    QCOMPARE(identifierCasePolicyLabel(IdentifierCasePolicy::Preserve), QStringLiteral("保持源大小写"));
+
+    // Additional UI strings from 0.59.97 fixes.
+    QVERIFY(!containsCjk(trText(
+        QStringLiteral("每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，MCP 只读查询 %4 条，SQL 文件每个 %5 条。"),
+        UiLanguage::EnUs)));
+    QCOMPARE(trText(QStringLiteral("表类型 (TVP)"), UiLanguage::EnUs), QStringLiteral("Table Type (TVP)"));
+    QCOMPARE(trText(QStringLiteral("用户自定义类型"), UiLanguage::EnUs), QStringLiteral("User-Defined Type"));
+    QCOMPARE(trText(QStringLiteral("管理指标"), UiLanguage::EnUs), QStringLiteral("Management Metrics"));
+    QCOMPARE(trText(QStringLiteral("连接默认数据库"), UiLanguage::EnUs), QStringLiteral("Connection Default Database"));
+    QCOMPARE(trText(QStringLiteral("输入数据库名称"), UiLanguage::EnUs), QStringLiteral("Enter database name"));
+    QCOMPARE(trText(QStringLiteral("打开连接"), UiLanguage::EnUs), QStringLiteral("Open Connection"));
+    QCOMPARE(trText(QStringLiteral("检查更新"), UiLanguage::EnUs), QStringLiteral("Check for Updates"));
+    QCOMPARE(trText(QStringLiteral("当前"), UiLanguage::EnUs), QStringLiteral("Current"));
+
+    // 0.59.98 i18n coverage: Close Connection confirmation, diagnostic metadata labels, and SQL template comments.
+    const QString closeBodyEn = trText(
+        QStringLiteral("关闭此连接的所有会话？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"),
+        UiLanguage::EnUs);
+    QVERIFY(!containsCjk(closeBodyEn));
+    QCOMPARE(trText(QStringLiteral("元数据有效"), UiLanguage::EnUs), QStringLiteral("Metadata Valid"));
+    QVERIFY(!containsCjk(trText(QStringLiteral("执行失败："), UiLanguage::EnUs)));
+
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ConnectionProfile sqlSrv;
+    sqlSrv.driver = DatabaseKind::SQLServer;
+    CatalogNode trigNode;
+    trigNode.schema = QStringLiteral("sales");
+    trigNode.object = QStringLiteral("new_trigger");
+    trigNode.key = QStringLiteral("table_name");
+    const QString trigEn = triggerTemplate(sqlSrv, trigNode);
+    QVERIFY(trigEn.contains(QStringLiteral("SET NOCOUNT ON;")));
+    QVERIFY(!containsCjk(trigEn));
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    QVERIFY(containsCjk(triggerTemplate(sqlSrv, trigNode)));
+
+    // Remaining UI strings: DDL trigger toggle, cascade drop, object inspector, data pane, catalog SQL source.
+    QCOMPARE(trText(QStringLiteral("启用DDL 触发器"), UiLanguage::EnUs), QStringLiteral("Enable DDL Trigger"));
+    QCOMPARE(trText(QStringLiteral("禁用DDL 触发器"), UiLanguage::EnUs), QStringLiteral("Disable DDL Trigger"));
+    QCOMPARE(trText(QStringLiteral("级联删除"), UiLanguage::EnUs), QStringLiteral("Cascade Delete"));
+    QCOMPARE(trText(QStringLiteral("级联删除Schema"), UiLanguage::EnUs), QStringLiteral("Cascade Delete Schema"));
+    QCOMPARE(trText(QStringLiteral("级联删除表"), UiLanguage::EnUs), QStringLiteral("Cascade Delete Table"));
+    QVERIFY(!containsCjk(trText(QStringLiteral("选择对象查看定义"), UiLanguage::EnUs)));
+    QVERIFY(!containsCjk(trText(QStringLiteral("根据目录中的表结构生成"), UiLanguage::EnUs)));
+    QVERIFY(!containsCjk(trText(QStringLiteral("筛选字段"), UiLanguage::EnUs)));
+    QVERIFY(!containsCjk(trText(QStringLiteral("按主键排序"), UiLanguage::EnUs)));
+    QCOMPARE(trText(QStringLiteral("对象"), UiLanguage::EnUs), QStringLiteral("Object"));
+    QCOMPARE(trText(QStringLiteral("数据"), UiLanguage::EnUs), QStringLiteral("Data"));
 }
 
 #endif

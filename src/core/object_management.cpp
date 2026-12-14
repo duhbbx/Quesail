@@ -781,12 +781,12 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         if (profile.driver == K::TimescaleDb) {
             const auto hyper=readTimescaleHypertable(db,table,cancel);
             if (hyper.exists) {
-                add(fields,"时序对象","超表");
+                add(fields,"时序对象",quesail::trText(QStringLiteral("超表")));
                 add(fields,"分块数",QString::number(hyper.chunks));
-                add(fields,"分块存储",hyper.compressed?QString("启用列存储"):QString("行存储"));
+                add(fields,"分块存储",quesail::trText(hyper.compressed?QStringLiteral("启用列存储"):QStringLiteral("行存储")));
                 add(fields,"附加表空间",hyper.tablespaces.join("，"));
                 for (const auto& dimension:hyper.dimensions)
-                    add(fields,"分区键 "+dimension.column,dimension.partitions?QString::number(dimension.partitions)+" 个分区":dimension.interval);
+                    add(fields,"分区键 "+dimension.column,dimension.partitions?quesail::trText(QStringLiteral("%1 个分区")).arg(dimension.partitions):dimension.interval);
                 timescalePartition=timescalePartitionSql(table,hyper.dimensions,hyper.extensionSchema);
             }
         }
@@ -813,7 +813,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
             try {
                 details.sql = createTableSql(profile, definition);
-                add(fields, "SQL 来源", "根据目录中的表结构生成");
+                add(fields, "SQL 来源", quesail::trText(QStringLiteral("根据目录中的表结构生成")));
             } catch (const std::exception& error) {
                 if (profile.driver != K::Firebird || cancel->load()) throw;
                 details.warning = "此表包含需由 Firebird 原生工具导出的定义。" + QString::fromUtf8(error.what());
@@ -826,7 +826,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                                         [&](const auto& item) { return item.name == node.name; });
         if (field == definition.columns.cend()) fail("字段已变化，请刷新导航树");
         add(fields, "数据类型", field->type);
-        add(fields, "可空", field->nullable ? "是" : "否");
+        add(fields, "可空", quesail::trText(field->nullable ? QStringLiteral("是") : QStringLiteral("否")));
         add(fields, "默认值", field->defaultExpression);
         add(fields, "生成表达式", field->generatedExpression);
         add(fields, "排序规则", field->collation);
@@ -845,7 +845,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         for (const auto* column : columns) names << column->name;
         add(fields, "字段", names.join(", "));
         if (profile.driver==K::Dremio)
-            add(fields,"约束类型","Iceberg 查询规划提示，不校验数据唯一性");
+            add(fields,"约束类型",quesail::trText(QStringLiteral("Iceberg 查询规划提示，不校验数据唯一性")));
         return;
     }
     const auto object = std::find_if(definition.objects.cbegin(), definition.objects.cend(), [&](const auto& item) {
@@ -858,15 +858,15 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     add(fields, "筛选条件", object->predicate);
     add(fields, "注释", object->comment);
     if (object->kind == TableObjectKind::Index) {
-        add(fields, "唯一", object->unique ? "是" : "否");
+        add(fields, "唯一", quesail::trText(object->unique ? QStringLiteral("是") : QStringLiteral("否")));
         add(fields, "表空间", object->tablespace);
-        if (object->constraint) add(fields, "类型", "唯一约束");
+        if (object->constraint) add(fields, "类型", quesail::trText(QStringLiteral("唯一约束")));
     }
     if (object->kind == TableObjectKind::Trigger || object->kind == TableObjectKind::Check ||
         object->kind == TableObjectKind::ForeignKey)
-        add(fields, "启用", object->enabled ? "是" : "否");
+        add(fields, "启用", quesail::trText(object->enabled ? QStringLiteral("是") : QStringLiteral("否")));
     if (object->kind == TableObjectKind::ForeignKey) {
-        if (profile.driver==K::Cloudberry) add(fields,"约束执行","仅作为目录声明");
+        if (profile.driver==K::Cloudberry) add(fields,"约束执行",quesail::trText(QStringLiteral("仅作为目录声明")));
         add(fields, "引用表", object->referenceSchema.isEmpty() ? object->referenceTable :
             object->referenceSchema + "." + object->referenceTable);
         add(fields, "引用字段", formatIdentifierList(object->referenceColumns, profile.driver));

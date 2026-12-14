@@ -78,10 +78,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("决策 ID");
-        case 1: return QStringLiteral("作用域");
-        case 2: return QStringLiteral("决策内容");
-        case 3: return QStringLiteral("依据说明");
+        case 0: return quesail::trText(QStringLiteral("决策 ID"));
+        case 1: return quesail::trText(QStringLiteral("作用域"));
+        case 2: return quesail::trText(QStringLiteral("决策内容"));
+        case 3: return quesail::trText(QStringLiteral("依据说明"));
         default: return {};
         }
     }
@@ -130,11 +130,11 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("规则 ID");
-        case 1: return QStringLiteral("状态 / 命中");
-        case 2: return QStringLiteral("错误特征");
-        case 3: return QStringLiteral("源模式");
-        case 4: return QStringLiteral("目标替换");
+        case 0: return quesail::trText(QStringLiteral("规则 ID"));
+        case 1: return quesail::trText(QStringLiteral("状态 / 命中"));
+        case 2: return quesail::trText(QStringLiteral("错误特征"));
+        case 3: return quesail::trText(QStringLiteral("源模式"));
+        case 4: return quesail::trText(QStringLiteral("目标替换"));
         default: return {};
         }
     }
@@ -148,7 +148,7 @@ public:
         if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
             switch (index.column()) {
             case 0: return r.ruleId;
-            case 1: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.hitCount);
+            case 1: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(quesail::trText(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用"))).arg(r.hitCount);
             case 2: return r.errorCode.isEmpty() ? r.phase : r.errorCode;
             case 3: return r.sourcePattern;
             case 4: return r.targetPattern;
@@ -198,11 +198,11 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("对象 Key");
-        case 1: return QStringLiteral("轮次");
-        case 2: return QStringLiteral("结果");
-        case 3: return QStringLiteral("错误信息 / 排除方向");
-        case 4: return QStringLiteral("候选 SQL 摘要");
+        case 0: return quesail::trText(QStringLiteral("对象 Key"));
+        case 1: return quesail::trText(QStringLiteral("轮次"));
+        case 2: return quesail::trText(QStringLiteral("结果"));
+        case 3: return quesail::trText(QStringLiteral("错误信息 / 排除方向"));
+        case 4: return quesail::trText(QStringLiteral("候选 SQL 摘要"));
         default: return {};
         }
     }
@@ -251,12 +251,12 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("规则 ID");
-        case 1: return QStringLiteral("方言路由");
-        case 2: return QStringLiteral("状态 / 验证");
-        case 3: return QStringLiteral("源模式（脱敏）");
-        case 4: return QStringLiteral("目标替换（脱敏）");
-        case 5: return QStringLiteral("经验说明");
+        case 0: return quesail::trText(QStringLiteral("规则 ID"));
+        case 1: return quesail::trText(QStringLiteral("方言路由"));
+        case 2: return quesail::trText(QStringLiteral("状态 / 验证"));
+        case 3: return quesail::trText(QStringLiteral("源模式（脱敏）"));
+        case 4: return quesail::trText(QStringLiteral("目标替换（脱敏）"));
+        case 5: return quesail::trText(QStringLiteral("经验说明"));
         default: return {};
         }
     }
@@ -270,7 +270,7 @@ public:
             case 0: return r.kbRuleId;
             case 1: return QStringLiteral("%1 -> %2").arg(quesail::databaseKindName(r.sourceDriver),
                                                           quesail::databaseKindName(r.targetDriver));
-            case 2: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用")).arg(r.verifiedCount);
+            case 2: return quesail::trText(QStringLiteral("%1 · %2 次")).arg(quesail::trText(r.enabled ? QStringLiteral("启用") : QStringLiteral("停用"))).arg(r.verifiedCount);
             case 3: return r.sourcePattern;
             case 4: return r.targetPattern;
             case 5: return r.rationale;
@@ -307,6 +307,7 @@ void MigrationCopilotPanel::setupUi() {
     titleLabel_ = new QLabel(QStringLiteral("迁移 AI 副驾驶"), this);
     titleLabel_->setStyleSheet(QStringLiteral("font-weight:600; font-size:13px;"));
     stageBadge_ = quesail::ui::makeBadgeLabel(currentStageLabel_, QStringLiteral("neutral"), this);
+    stageBadge_->setObjectName(QStringLiteral("copilotStageBadge"));
     closeButton_ = new quesail::ui::Button(QStringLiteral("收起"), QStringLiteral("copilotCloseBtn"),
                                            quesail::ui::QuickActionIcon::Close, this);
     header->addWidget(titleLabel_);
@@ -317,9 +318,10 @@ void MigrationCopilotPanel::setupUi() {
 
     // Autonomy & rounds control card
     auto *ctrlBox = new QFrame(this);
-    ctrlBox->setStyleSheet(QStringLiteral("QFrame { background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; }"));
+    ctrlBox->setObjectName(QStringLiteral("copilotControlCard"));
+    quesail::ui::styleCardPanel(ctrlBox);
     auto *ctrlLayout = new QVBoxLayout(ctrlBox);
-    ctrlLayout->setContentsMargins(8, 6, 8, 6);
+    ctrlLayout->setContentsMargins(10, 8, 10, 8);
     ctrlLayout->setSpacing(6);
 
     auto *modeRow = new QHBoxLayout;
@@ -342,24 +344,31 @@ void MigrationCopilotPanel::setupUi() {
     maxRoundsSpin_->setObjectName(QStringLiteral("copilotMaxRoundsSpin"));
     maxRoundsSpin_->setRange(1, 3);
     maxRoundsSpin_->setValue(2);
-    maxRoundsSpin_->setSuffix(QStringLiteral(" 轮"));
-    memoryInspectorButton_ = new quesail::ui::Button(QStringLiteral("任务记忆 0 条"),
-                                                     QStringLiteral("copilotMemoryInspectorBtn"),
-                                                     quesail::ui::QuickActionIcon::Info,
-                                                     ctrlBox);
-    roundRow->addWidget(roundsLbl);
-    roundRow->addWidget(maxRoundsSpin_);
+    maxRoundsSpin_->setSuffix(quesail::trText(QStringLiteral(" 轮")));
+    maxRoundsSpin_->setMinimumWidth(78);
     auto *parallelLbl = new QLabel(QStringLiteral("多 Agent 并发"), ctrlBox);
     parallelAgentsSpin_ = new quesail::ui::NumberInput(ctrlBox);
     parallelAgentsSpin_->setObjectName(QStringLiteral("copilotParallelAgentsSpin"));
     parallelAgentsSpin_->setRange(1, 6);
     parallelAgentsSpin_->setValue(3);
-    parallelAgentsSpin_->setSuffix(QStringLiteral(" 个"));
+    parallelAgentsSpin_->setSuffix(quesail::trText(QStringLiteral(" 个")));
+    parallelAgentsSpin_->setMinimumWidth(78);
+    roundRow->addWidget(roundsLbl);
+    roundRow->addWidget(maxRoundsSpin_);
+    roundRow->addSpacing(8);
     roundRow->addWidget(parallelLbl);
     roundRow->addWidget(parallelAgentsSpin_);
     roundRow->addStretch();
-    roundRow->addWidget(memoryInspectorButton_);
     ctrlLayout->addLayout(roundRow);
+
+    auto *memoryRow = new QHBoxLayout;
+    memoryInspectorButton_ = new quesail::ui::Button(QStringLiteral("任务记忆 0 条"),
+                                                     QStringLiteral("copilotMemoryInspectorBtn"),
+                                                     quesail::ui::QuickActionIcon::Info,
+                                                     ctrlBox);
+    memoryRow->addWidget(memoryInspectorButton_);
+    memoryRow->addStretch();
+    ctrlLayout->addLayout(memoryRow);
 
     adversarialCriticCheck_ = new quesail::ui::CheckBox(
         QStringLiteral("复杂例程/包启用转换-审查对抗精修"), ctrlBox);
@@ -386,6 +395,21 @@ void MigrationCopilotPanel::setupUi() {
     ctrlLayout->addLayout(actionRow);
 
     root->addWidget(ctrlBox);
+
+    quesail::ui::bindThemeRefresh(this, [this, ctrlBox]() {
+        quesail::ui::styleCardPanel(this);
+        quesail::ui::styleCardPanel(ctrlBox);
+        if (stageBadge_) {
+            const QString kind = stageBadge_->property("badgeKind").toString();
+            applyCopilotBadgeStyle(stageBadge_, stageBadge_->text(),
+                                   kind.isEmpty() ? QStringLiteral("dev") : kind);
+        }
+        if (errorClusterBadge_) {
+            const QString kind = errorClusterBadge_->property("badgeKind").toString();
+            applyCopilotBadgeStyle(errorClusterBadge_, errorClusterBadge_->text(),
+                                   kind.isEmpty() ? QStringLiteral("neutral") : kind);
+        }
+    });
 
     // Conversation & status feed
     feedView_ = new QPlainTextEdit(this);
@@ -470,9 +494,10 @@ void MigrationCopilotPanel::setCurrentStage(const QString &stageLabel, const QSt
     currentStageLabel_ = stageLabel.trimmed().isEmpty() ? QStringLiteral("通用") : stageLabel.trimmed();
     activeObjectKey_ = objectKey.trimmed();
     if (stageBadge_) {
+        const QString trStage = quesail::trText(currentStageLabel_);
         const QString badgeText = activeObjectKey_.isEmpty()
-                                      ? currentStageLabel_
-                                      : QStringLiteral("%1 · %2").arg(currentStageLabel_, activeObjectKey_.section(QLatin1Char(':'), -1));
+                                      ? trStage
+                                      : QStringLiteral("%1 · %2").arg(trStage, activeObjectKey_.section(QLatin1Char(':'), -1));
         applyCopilotBadgeStyle(stageBadge_, badgeText, QStringLiteral("dev"));
     }
 }
@@ -530,15 +555,15 @@ void MigrationCopilotPanel::refreshDisplay() {
             for (auto it = memory_.l1Facts.schemaMappings.cbegin(); it != memory_.l1Facts.schemaMappings.cend(); ++it)
                 pairs << QStringLiteral("%1 -> %2").arg(it.key(), it.value());
             blocks << quesail::trText(QStringLiteral("[任务上下文] %1 -> %2 | Schema: %3 | L1决策 %4 · L2规则 %5 · L3对象 %6"))
-                          .arg(quesail::databaseKindName(memory_.l1Facts.sourceDriver),
-                               quesail::databaseKindName(memory_.l1Facts.targetDriver),
+                          .arg(quesail::trText(quesail::databaseKindName(memory_.l1Facts.sourceDriver)),
+                               quesail::trText(quesail::databaseKindName(memory_.l1Facts.targetDriver)),
                                pairs.join(QStringLiteral(", ")))
                           .arg(memory_.l1Facts.confirmedDecisions.size())
                           .arg(memory_.l2VerifiedRules.size())
                           .arg(memory_.l3Attempts.size());
         }
         for (const auto &msg : memory_.chatHistory) {
-            const QString prefix = (msg.role == QLatin1String("user")) ? QStringLiteral("你") : QStringLiteral("AI 副驾驶");
+            const QString prefix = quesail::trText((msg.role == QLatin1String("user")) ? QStringLiteral("你") : QStringLiteral("AI 副驾驶"));
             blocks << QStringLiteral("%1: %2").arg(prefix, msg.text);
         }
         feedView_->setPlainText(blocks.join(QStringLiteral("\n\n")));

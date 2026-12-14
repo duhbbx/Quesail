@@ -317,10 +317,12 @@ public:
         scriptPolicy_->setStyleSheet("QLabel#sqlScriptPolicy { background: palette(alternate-base); color: palette(text); }");
         scriptPolicy_->hide();
         layout->addWidget(scriptPolicy_);
-        auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);
+        auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);split->setHandleWidth(1);
         editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
-        auto* checkStatus=new QLabel("等待检查…");checkStatus_=checkStatus;checkStatus->setObjectName("sqlCheckStatus");
-        checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);
+        auto* checkStatus=new QLabel(quesail::trText(QStringLiteral("等待检查…")));checkStatus_=checkStatus;checkStatus->setObjectName("sqlCheckStatus");
+        checkStatus->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        checkStatus->setMinimumWidth(0);
+        checkStatus->setMaximumWidth(460);views->insertWidget(6,checkStatus);
         bindLiveSqlDiagnosticStatus(editor, checkStatus, true);
         viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
@@ -418,6 +420,7 @@ public:
         resultBodySplitter_ = new QSplitter(Qt::Horizontal);
         resultBodySplitter_->setObjectName("resultBodySplitter");
         resultBodySplitter_->setChildrenCollapsible(false);
+        resultBodySplitter_->setHandleWidth(1);
         inspectorDrawer_ = new quesail::ui::CellInspectorDrawer;
         inspectorDrawer_->setObjectName("cellInspectorDrawer");
         inspectorDrawer_->hide();
@@ -426,7 +429,7 @@ public:
         messages = new QueryMessages(*editor);
         messages->statusChanged = [this](const QString& status) { emit statusRequested(status); };
         analysis=new QPlainTextEdit;analysis->setObjectName("queryAnalysis");analysis->setReadOnly(true);analysis->setMaximumBlockCount(400);analysis->setPlaceholderText("运行 SQL 后查看本地方言解析结果。");
-        resultTabs->addTab(table, quesail::ui::quickActionIcon(Icon::Tables, false), "数据"); resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), "消息"); resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false),"SQL 分析");astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false),"语法树");generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false),"规范 SQL");planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false),"执行计划视图");chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false),"图表");resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+        resultTabs->addTab(table, quesail::ui::quickActionIcon(Icon::Tables, false), quesail::trText(QStringLiteral("数据"))); resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), quesail::trText(QStringLiteral("消息"))); resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false), quesail::trText(QStringLiteral("SQL 分析")));astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("语法树")));generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false), quesail::trText(QStringLiteral("规范 SQL")));planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false), quesail::trText(QStringLiteral("执行计划视图")));chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false), quesail::trText(QStringLiteral("图表")));resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
@@ -439,7 +442,7 @@ public:
             editor->ensureCursorVisible();
         };
         if (!query) {
-            resultTabs->setTabText(resultTabs->indexOf(table), definition ? "结构" : "数据");
+            resultTabs->setTabText(resultTabs->indexOf(table), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
             for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(analysis),
                                static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView),
                                static_cast<QWidget*>(chartView)})
@@ -506,6 +509,7 @@ public:
     QJsonObject sessionState() const override;
 private:
     AiEvidence aiEvidence_;
+    std::function<void()> refreshCheckStatus_;
 protected:
     void showEvent(QShowEvent *) override;
     void changeEvent(QEvent *event) override;

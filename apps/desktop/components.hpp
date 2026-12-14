@@ -719,22 +719,25 @@ class OverflowStrip : public QWidget {
         const auto margins = row_->contentsMargins();
         const int gap = row_->spacing();
         const int available = width() - margins.left() - margins.right() + gap;
-        int needed = status_ ? qMin(180, status_->sizeHint().width()) + gap : 0;
+        int fixedNeeded = 0;
         for (int i = 0; i < row_->count(); ++i) {
             auto *widget = row_->itemAt(i)->widget();
             if (widget && widget != more_ && widget != status_ && !widget->isHidden() &&
                 !buttons_.contains(qobject_cast<QToolButton *>(widget)))
-                needed += qMax(widget->sizeHint().width(), widget->minimumWidth()) + gap;
+                fixedNeeded += qMax(widget->sizeHint().width(), widget->minimumWidth()) + gap;
         }
         QList<QToolButton *> eligible;
+        int buttonsNeeded = 0;
         for (auto *button : buttons_) {
             if (button->property("overflowExcluded").toBool()) {
                 button->hide();
                 continue;
             }
             eligible.append(button);
-            needed += button->sizeHint().width() + gap;
+            buttonsNeeded += button->sizeHint().width() + gap;
         }
+        const int minStatusReserve = status_ ? qMin(180, status_->sizeHint().width()) + gap : 0;
+        int needed = fixedNeeded + buttonsNeeded + minStatusReserve;
         int visible = eligible.size();
         if (visible && needed > available) {
             needed += more_->sizeHint().width() + gap;
@@ -744,8 +747,16 @@ class OverflowStrip : public QWidget {
         for (int i = 0; i < eligible.size(); ++i)
             eligible[i]->setVisible(i < visible);
         if (status_) {
-            status_->setMaximumWidth(180);
-            status_->setVisible(needed <= available);
+            const int usedWithoutStatus = needed - minStatusReserve;
+            const int leftover = available - usedWithoutStatus - gap;
+            const int statusCap = qMin(460, qMax(120, leftover));
+            status_->setMaximumWidth(statusCap);
+            status_->setVisible(leftover >= 120);
+            if (auto *lbl = qobject_cast<QLabel *>(status_)) {
+                const QString full = lbl->property("_fullStatusText").toString();
+                if (!full.isEmpty())
+                    lbl->setText(lbl->fontMetrics().elidedText(full, Qt::ElideRight, statusCap));
+            }
         }
         more_->setVisible(visible < eligible.size());
     }
@@ -1690,6 +1701,14 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
         QComboBox[connectionPicker="true"]:enabled { background:%21; border-color:%22; color:%7; }
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:%12; }
+        QFrame[unifiedSearchBox="true"] { background:%3; border:1px solid %6; border-radius:5px; min-height:24px; }
+        QFrame[unifiedSearchBox="true"][searchFocused="true"] { border-color:%12; }
+        QFrame[unifiedSearchBox="true"][filterActive="true"] { border-color:%22; }
+        QFrame[unifiedSearchBox="true"] QLineEdit, QFrame[unifiedSearchBox="true"] QLineEdit:focus { border:0; background:transparent; color:%7; padding:2px 2px; min-height:18px; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions { border:1px solid transparent; border-radius:4px; padding:1px 5px; min-height:18px; color:%8; background:transparent; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:hover, QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:open { background:%5; border-color:%6; color:%7; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions[optionsActive="true"] { background:%21; border-color:%22; color:%23; font-weight:600; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions::menu-indicator { image:none; width:0px; height:0px; }
         QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding-right:22px; }
         QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QDateEdit::up-button, QDateEdit::down-button, QTimeEdit::up-button, QTimeEdit::down-button, QDateTimeEdit::up-button, QDateTimeEdit::down-button { subcontrol-origin:border; width:20px; border:0; background:transparent; }
         QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button, QTimeEdit::up-button, QDateTimeEdit::up-button { subcontrol-position:top right; }
@@ -1708,6 +1727,12 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QCheckBox::indicator:checked:hover { background:%11; border-color:%11; }
         QCheckBox::indicator:disabled { background:%16; border-color:%6; }
         QCheckBox::indicator:checked:disabled { background:%18; border-color:%18; image:url(:/connection/icons/check.png); }
+        QTableView::indicator, QTableWidget::indicator, QTreeView::indicator, QTreeWidget::indicator, QListView::indicator, QListWidget::indicator { width:15px; height:15px; border:1.5px solid %9; border-radius:4px; background:%3; }
+        QTableView::indicator:hover, QTableWidget::indicator:hover, QTreeView::indicator:hover, QTreeWidget::indicator:hover, QListView::indicator:hover, QListWidget::indicator:hover { border-color:%12; background:%5; }
+        QTableView::indicator:checked, QTableWidget::indicator:checked, QTreeView::indicator:checked, QTreeWidget::indicator:checked, QListView::indicator:checked, QListWidget::indicator:checked { background:%10; border-color:%10; image:url(:/connection/icons/check.png); }
+        QTableView::indicator:checked:hover, QTableWidget::indicator:checked:hover, QTreeView::indicator:checked:hover, QTreeWidget::indicator:checked:hover, QListView::indicator:checked:hover, QListWidget::indicator:checked:hover { background:%11; border-color:%11; }
+        QTableView::indicator:disabled, QTableWidget::indicator:disabled, QTreeView::indicator:disabled, QTreeWidget::indicator:disabled, QListView::indicator:disabled, QListWidget::indicator:disabled { background:%16; border-color:%6; }
+        QTableView::indicator:checked:disabled, QTableWidget::indicator:checked:disabled, QTreeView::indicator:checked:disabled, QTreeWidget::indicator:checked:disabled, QListView::indicator:checked:disabled, QListWidget::indicator:checked:disabled { background:%18; border-color:%18; image:url(:/connection/icons/check.png); }
         QRadioButton::indicator { width:15px; height:15px; border:1.5px solid %9; border-radius:8px; background:%3; }
         QRadioButton::indicator:hover, QRadioButton::indicator:focus { border-color:%12; background:%5; }
         QRadioButton::indicator:checked { border:4px solid %10; background:%3; }
@@ -1760,6 +1785,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QTimeEdit:disabled, QDateTimeEdit:disabled { background:%16; color:%15; }
         %1
         QTabWidget::pane { border:0; background:%3; }
+        QTabBar { background:transparent; border:0; }
         QTabBar::tab { background:%30; color:%8; padding:5px 12px; border-right:1px solid %17; min-width:65px; }
         QTabBar::tab:selected { background:%3; color:%26; border-top:2px solid %27; padding-top:3px; }
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
@@ -1780,7 +1806,10 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolTip { background:%3; color:%7; border:1px solid %6; padding:4px 7px; border-radius:4px; }
         QProgressBar { border:1px solid %6; border-radius:6px; background:%4; color:%7; text-align:center; min-height:14px; }
         QProgressBar::chunk { background:%10; border-radius:5px; }
-        QSplitter::handle { background:%17; height:4px; width:1px; }
+        QSplitter::handle { background:%17; width:1px; height:1px; }
+        QSplitter::handle:horizontal { width:1px; }
+        QSplitter::handle:vertical { height:1px; }
+        QSplitter::handle:hover { background:%12; }
         QStatusBar { background:%35; border-top:1px solid %6; color:%8; }
         QStatusBar::item { border:0; }
         QLabel#muted { color:%9; }

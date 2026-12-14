@@ -7488,9 +7488,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
         auto *results = window.findChild<QTreeWidget *>("cachedNavigationResults");
         auto *search = window.findChild<QLineEdit *>("connectionSearch");
-        auto *locate = window.findChild<QToolButton *>("locateNavigationItem");
+        auto *searchBar = window.findChild<QFrame *>("navigationSearchBar");
+        auto *searchOptions = window.findChild<QToolButton *>("navSearchOptions");
         auto *title = window.findChild<QLabel *>("cachedNavigationResultsTitle");
-        QVERIFY(navigation && service && tree && results && search && locate && title);
+        QVERIFY(navigation && service && tree && results && search && searchBar && searchOptions && title);
+        QVERIFY(searchBar->isAncestorOf(search) && searchBar->isAncestorOf(searchOptions));
+        QCOMPARE(window.findChild<QToolButton *>("locateNavigationItem"), nullptr);
         auto *openRoot = navigation->connectionItem(opened.id);
         auto *closedRoot = navigation->connectionItem(closed.id);
         QVERIFY(openRoot && closedRoot);
@@ -7542,10 +7545,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(!openRoot->isExpanded());
         QCOMPARE(catalog.count(), 0);
 
-        results->setCurrentItem(openOrders);
-        QVERIFY(locate->isEnabled());
-        locate->click();
-        QCOMPARE(tree->currentItem(), orders);
+        results->scrollToItem(openOrders);
+        const auto openPoint = results->visualItemRect(openOrders).center();
+        QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, openPoint);
+        QTest::mouseDClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, openPoint);
+        QTest::mouseRelease(results->viewport(), Qt::LeftButton, Qt::NoModifier, openPoint);
+        QTRY_COMPARE(tree->currentItem(), orders);
         QVERIFY(openRoot->isExpanded() && database->isExpanded() && folder->isExpanded());
         QCOMPARE(catalog.count(), 0);
 
@@ -17197,6 +17202,224 @@ a
         QCOMPARE(darkPopup, static_cast<QWidget *>(darkMenu.get()));
         QVERIFY(darkTriggered);
         QVERIFY(darkScreenshotOk);
+    }
+
+    void unifiedNavigationSearchBarAndThinSplitters() {
+        using namespace quesail;
+        {
+            NavigationPane::SearchOptions opt;
+            QVERIFY(NavigationPane::matchObjectName("orders", "order", opt).matched);
+            QVERIFY(!NavigationPane::matchObjectName("tesat", "tst", opt).matched);
+
+            opt.matchMode = NavigationPane::SearchMatchMode::Fuzzy;
+            const auto fuzzyHit = NavigationPane::matchObjectName("tesat", "tst", opt);
+            QVERIFY(fuzzyHit.matched);
+            QCOMPARE(fuzzyHit.ranges, (QVector<QPoint>{QPoint(0, 1), QPoint(2, 1), QPoint(4, 1)}));
+            opt.caseSensitive = true;
+            QVERIFY(!NavigationPane::matchObjectName("tesat", "TST", opt).matched);
+            QVERIFY(NavigationPane::matchObjectName("tesat", "tst", opt).matched);
+
+            opt = {};
+            opt.matchMode = NavigationPane::SearchMatchMode::Exact;
+            QVERIFY(NavigationPane::matchObjectName("tesat", "TESAT", opt).matched);
+            QVERIFY(!NavigationPane::matchObjectName("tesat_2", "tesat", opt).matched);
+            opt.caseSensitive = true;
+            QVERIFY(!NavigationPane::matchObjectName("tesat", "TESAT", opt).matched);
+
+            opt = {};
+            opt.matchMode = NavigationPane::SearchMatchMode::Regex;
+            QVERIFY(NavigationPane::matchObjectName("tesat", "^te.*t$", opt).matched);
+            QVERIFY(!NavigationPane::matchObjectName("orders", "^te.*t$", opt).matched);
+            QString regexErr;
+            QVERIFY(!NavigationPane::matchObjectName("tesat", "[abc", opt, &regexErr).matched);
+            QVERIFY(!regexErr.isEmpty());
+
+            opt = {};
+            opt.matchMode = NavigationPane::SearchMatchMode::Wildcard;
+            QVERIFY(NavigationPane::matchObjectName("tesat", "tes*, !*_bak", opt).matched);
+            QVERIFY(!NavigationPane::matchObjectName("tesat_bak", "tes*, !*_bak", opt).matched);
+        }
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = localStorePath(directory.path());
+        ConnectionProfile connA;
+        connA.id = "search-conn-a";
+        connA.name = "AppDB";
+        connA.driver = DatabaseKind::PostgreSQL;
+        connA.database = "app";
+        ConnectionProfile connB;
+        connB.id = "search-conn-b";
+        connB.name = "OtherDB";
+        connB.driver = DatabaseKind::PostgreSQL;
+        connB.database = "other";
+        ProfileStore(path).save({connA, connB});
+
+        {
+            MetadataStore cache(path);
+            MetadataSnapshot snapA;
+            snapA.profileId = connA.id;
+            snapA.identity = metadataIdentity(connA);
+            snapA.database = connA.database;
+            snapA.schema = "public";
+            snapA.driver = connA.driver;
+            snapA.key = metadataKey(connA, snapA.database, snapA.schema);
+            snapA.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            for (const QString &tbl : {"tesat", "tesat_bak"}) {
+                MetadataObject obj;
+                obj.key = obj.name = tbl;
+                obj.kind = "table";
+                obj.database = snapA.database;
+                obj.schema = snapA.schema;
+                snapA.objects.push_back(obj);
+            }
+            cache.replace(snapA);
+
+            MetadataSnapshot snapB;
+            snapB.profileId = connB.id;
+            snapB.identity = metadataIdentity(connB);
+            snapB.database = connB.database;
+            snapB.schema = "public";
+            snapB.driver = connB.driver;
+            snapB.key = metadataKey(connB, snapB.database, snapB.schema);
+            snapB.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            MetadataObject otherObj;
+            otherObj.key = otherObj.name = "tesat";
+            otherObj.kind = "table";
+            otherObj.database = snapB.database;
+            otherObj.schema = snapB.schema;
+            snapB.objects.push_back(otherObj);
+            cache.replace(snapB);
+        }
+
+        const auto prevTheme = quesail::ui::currentThemeId();
+        const auto prevLang = quesail::currentUiLanguage();
+        const auto restoreTheme = qScopeGuard([&] {
+            quesail::setCurrentUiLanguage(prevLang);
+            quesail::ui::setCurrentThemeId(prevTheme);
+            QWidget dummy;
+            quesail::ui::applyTheme(&dummy, quesail::activeThemeSpec());
+        });
+
+        MainWindow window(directory.path());
+        quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
+        quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+        window.resize(1120, 720);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        if (auto *wsSplit = window.findChild<QSplitter *>("workspaceSplitter"))
+            QCOMPARE(wsSplit->handleWidth(), 1);
+        if (auto *aiSplit = window.findChild<QSplitter *>("aiWorkspaceSplitter"))
+            QCOMPARE(aiSplit->handleWidth(), 1);
+        if (auto *qrSplit = window.findChild<QSplitter *>("queryResultSplitter"))
+            QCOMPARE(qrSplit->handleWidth(), 1);
+
+        auto *nav = window.findChild<NavigationPane *>();
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        auto *search = window.findChild<QLineEdit *>("connectionSearch");
+        auto *searchBar = window.findChild<QFrame *>("navigationSearchBar");
+        auto *optionsBtn = window.findChild<QToolButton *>("navSearchOptions");
+        auto *results = window.findChild<QTreeWidget *>("cachedNavigationResults");
+        auto *title = window.findChild<QLabel *>("cachedNavigationResultsTitle");
+        QVERIFY(nav && tree && search && searchBar && optionsBtn && results && title);
+        QCOMPARE(window.findChild<QToolButton *>("locateNavigationItem"), nullptr);
+        QVERIFY(searchBar->isAncestorOf(search) && searchBar->isAncestorOf(optionsBtn));
+
+        auto *actExact = optionsBtn->findChild<QAction *>("navSearchModeExact");
+        auto *actFuzzy = optionsBtn->findChild<QAction *>("navSearchModeFuzzy");
+        auto *actRegex = optionsBtn->findChild<QAction *>("navSearchModeRegex");
+        auto *actWildcard = optionsBtn->findChild<QAction *>("navSearchModeWildcard");
+        auto *actScope = optionsBtn->findChild<QAction *>("navSearchCurrentScope");
+        auto *actCase = optionsBtn->findChild<QAction *>("navSearchCaseSensitive");
+        auto *actClear = optionsBtn->findChild<QAction *>("navSearchClearOptions");
+        QVERIFY(actExact && actFuzzy && actRegex && actWildcard && actScope && actCase && actClear);
+        QVERIFY(!actClear->isEnabled());
+        QCOMPARE(optionsBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+
+        // Mutually exclusive mode switching and clearing
+        actExact->trigger();
+        QVERIFY(actExact->isChecked());
+        QCOMPARE(optionsBtn->text(), QString("1"));
+        QVERIFY(optionsBtn->toolTip().contains(QString("精确匹配")));
+        QVERIFY(actClear->isEnabled());
+
+        actFuzzy->trigger();
+        QVERIFY(actFuzzy->isChecked());
+        QVERIFY(!actExact->isChecked());
+        QCOMPARE(optionsBtn->text(), QString("1"));
+        QVERIFY(optionsBtn->toolTip().contains(QString("模糊匹配（子序列）")));
+
+        // Non-mutually-exclusive options combine freely
+        actScope->trigger();
+        actCase->trigger();
+        QVERIFY(actFuzzy->isChecked() && actScope->isChecked() && actCase->isChecked());
+        QCOMPARE(optionsBtn->text(), QString("3"));
+        QVERIFY(optionsBtn->toolTip().contains(QString("模糊匹配（子序列）")));
+        QVERIFY(optionsBtn->toolTip().contains(QString("仅当前库")));
+        QVERIFY(optionsBtn->toolTip().contains(QString("区分大小写")));
+
+        // Clicking an active mutually-exclusive mode clears only that mode
+        actFuzzy->trigger();
+        QVERIFY(!actFuzzy->isChecked() && actScope->isChecked() && actCase->isChecked());
+        QCOMPARE(optionsBtn->text(), QString("2"));
+        QVERIFY(optionsBtn->toolTip().contains(QString("仅当前库")));
+        QVERIFY(optionsBtn->toolTip().contains(QString("区分大小写")));
+
+        // Clear all options
+        actClear->trigger();
+        QVERIFY(!actExact->isChecked() && !actFuzzy->isChecked() && !actRegex->isChecked() &&
+                !actWildcard->isChecked() && !actScope->isChecked() && !actCase->isChecked());
+        QVERIFY(!actClear->isEnabled());
+        QCOMPARE(optionsBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+
+        // Default Contains: tst does NOT match tesat
+        search->setText("tst");
+        QTRY_COMPARE(title->text(), QString("缓存中没有匹配的对象"));
+        QCOMPARE(results->topLevelItemCount(), 0);
+
+        // Switch to Fuzzy: tst matches tesat in both connections
+        actFuzzy->trigger();
+        QTRY_COMPARE(results->topLevelItemCount(), 2);
+
+        // Combine with Current Database Only (select connA)
+        tree->setCurrentItem(nav->connectionItem(connA.id));
+        actScope->trigger();
+        QTRY_COMPARE(results->topLevelItemCount(), 1);
+        QVERIFY(search->width() >= 60);
+        QVERIFY(optionsBtn->width() <= 48);
+
+        // Optional real-Cocoa visual inspection screenshots
+        const auto barShot = qEnvironmentVariable("QUESAIL_NAV_SEARCH_SHOT");
+        if (!barShot.isEmpty())
+            QVERIFY(nav->grab().save(barShot));
+        const auto menuShot = qEnvironmentVariable("QUESAIL_NAV_SEARCH_MENU_SHOT");
+        if (auto *optMenu = optionsBtn->findChild<QMenu *>("navSearchOptionsMenu");
+            !menuShot.isEmpty() && optMenu) {
+            bool menuCaptured = false;
+            QTimer::singleShot(40, &window, [&] {
+                if (auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                    menuCaptured = popup->grab().save(menuShot);
+                    popup->close();
+                }
+            });
+            optMenu->exec(optionsBtn->mapToGlobal(QPoint(0, -180)));
+            QVERIFY(menuCaptured);
+        }
+
+        // Invalid regex displays diagnostic error without clearing results loop
+        actClear->trigger();
+        actRegex->trigger();
+        search->setText("[abc");
+        QTRY_VERIFY(title->text().startsWith(QString("正则表达式无效：")));
+
+        search->setText("^tes.*t$");
+        QTRY_COMPARE(results->topLevelItemCount(), 2);
+
+        actWildcard->trigger();
+        QVERIFY(!actRegex->isChecked() && actWildcard->isChecked());
+        search->setText("tes*, !*_bak");
+        QTRY_COMPARE(results->topLevelItemCount(), 2);
     }
 };
 QTEST_MAIN(UiTest)

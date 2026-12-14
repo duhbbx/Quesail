@@ -235,13 +235,13 @@ QString migrationAiAutonomyModeKey(MigrationAiAutonomyMode mode) {
 QString migrationAiAutonomyModeLabel(MigrationAiAutonomyMode mode) {
     switch (mode) {
     case MigrationAiAutonomyMode::Advisory:
-        return QStringLiteral("仅分析建议 (L0)");
+        return quesail::trText(QStringLiteral("仅分析建议 (L0)"));
     case MigrationAiAutonomyMode::Copilot:
-        return QStringLiteral("半自动确认 (L1)");
+        return quesail::trText(QStringLiteral("半自动确认 (L1)"));
     case MigrationAiAutonomyMode::GuardedAutoHeal:
-        return QStringLiteral("受控自动修复 (L2 · 默认)");
+        return quesail::trText(QStringLiteral("受控自动修复 (L2 · 默认)"));
     }
-    return QStringLiteral("受控自动修复 (L2 · 默认)");
+    return quesail::trText(QStringLiteral("受控自动修复 (L2 · 默认)"));
 }
 
 MigrationAiAutonomyMode migrationAiAutonomyModeFromKey(const QString &key) {

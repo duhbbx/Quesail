@@ -694,7 +694,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     else if (metadataIssues)
       out.status = quesail::trText(QString("%1 处元数据提示")).arg(metadataIssues);
     else if (unsupported)
-      out.status = "部分语法未覆盖";
+      out.status = quesail::trText(QStringLiteral("部分语法未覆盖"));
     else if (cursorWarnings)
       out.status = quesail::trText(QString("%1 处游标运行提示")).arg(cursorWarnings);
     else if (preparedWarnings)
@@ -702,42 +702,47 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     else if (dynamicWarnings)
       out.status = quesail::trText(QString("%1 处动态 SQL 提示")).arg(dynamicWarnings);
     else if (!scriptWarnings)
-      out.status = "已覆盖语法未发现问题";
-    if (errors && metadataIssues)
-      out.status += quesail::trText(QString(" · %1 处对象提示")).arg(metadataIssues);
-    if (cursorWarnings && (errors || metadataIssues || unsupported))
-      out.status += quesail::trText(QString(" · %1 处游标运行提示")).arg(cursorWarnings);
-    if (preparedWarnings && (errors || metadataIssues || unsupported || cursorWarnings))
-      out.status += quesail::trText(QString(" · %1 处预处理语句运行提示")).arg(preparedWarnings);
-    if (dynamicWarnings && (errors || metadataIssues || unsupported || cursorWarnings || preparedWarnings))
-      out.status += quesail::trText(QString(" · %1 处动态 SQL 提示")).arg(dynamicWarnings);
-    if (scriptWarnings) {
+      out.status = quesail::trText(QStringLiteral("已覆盖语法未发现问题"));
+    auto appendStatusPart = [&out](const QString &part) {
+      if (part.isEmpty())
+        return;
       if (!out.status.isEmpty())
-        out.status += " · ";
-      out.status += quesail::trText(QString("%1 处脚本警告")).arg(scriptWarnings);
-    }
+        out.status += QStringLiteral(" · ");
+      out.status += part;
+    };
+    if (errors && metadataIssues)
+      appendStatusPart(quesail::trText(QString("%1 处对象提示")).arg(metadataIssues));
+    if (cursorWarnings && (errors || metadataIssues || unsupported))
+      appendStatusPart(quesail::trText(QString("%1 处游标运行提示")).arg(cursorWarnings));
+    if (preparedWarnings && (errors || metadataIssues || unsupported || cursorWarnings))
+      appendStatusPart(quesail::trText(QString("%1 处预处理语句运行提示")).arg(preparedWarnings));
+    if (dynamicWarnings && (errors || metadataIssues || unsupported || cursorWarnings || preparedWarnings))
+      appendStatusPart(quesail::trText(QString("%1 处动态 SQL 提示")).arg(dynamicWarnings));
+    if (scriptWarnings)
+      appendStatusPart(quesail::trText(QString("%1 处脚本警告")).arg(scriptWarnings));
     if (limited)
-      out.status += " · 检查未完成（上限）";
+      appendStatusPart(quesail::trText(QStringLiteral("检查未完成（上限）")));
     if (!snapshot)
-      out.status += " · 元数据未同步（表/字段未校验）";
+      appendStatusPart(quesail::trText(QStringLiteral("元数据未同步（表/字段未校验）")));
     else if (!snapshot->verified)
-      out.status += " · 表/字段未校验（缓存待验证）";
+      appendStatusPart(quesail::trText(QStringLiteral("表/字段未校验（缓存待验证）")));
     else if (!snapshot->usable())
-      out.status += " · 表/字段未校验（元数据已失效）";
+      appendStatusPart(quesail::trText(QStringLiteral("表/字段未校验（元数据已失效）")));
     else if (metadataUsed)
-      out.status += snapshot->tablesComplete && snapshot->columnsComplete &&
-                            snapshot->routinesComplete
-                        ? " · 元数据有效"
-                        : " · 元数据部分完成";
+      appendStatusPart(quesail::trText(
+          snapshot->tablesComplete && snapshot->columnsComplete && snapshot->routinesComplete
+              ? QStringLiteral("元数据有效")
+              : QStringLiteral("元数据部分完成")));
     else
-      out.status += procedural     ? " · 过程作用域已检查"
-                    : declarations ? " · 脚本声明上下文已检查"
-                                   : " · 本批仅语法检查";
+      appendStatusPart(quesail::trText(
+          procedural     ? QStringLiteral("过程作用域已检查")
+          : declarations ? QStringLiteral("脚本声明上下文已检查")
+                         : QStringLiteral("本批仅语法检查")));
     if (metadataTableOnly)
-      out.status += " · 部分语句仅核对表名（中文标点待修正）";
+      appendStatusPart(quesail::trText(QStringLiteral("部分语句仅核对表名（中文标点待修正）")));
 
   } catch (const std::exception &) {
-    out.status = "本地检查未完成";
+    out.status = quesail::trText(QStringLiteral("本地检查未完成"));
   }
   return out;
 }
@@ -800,18 +805,18 @@ void SqlDiagnosticController::invalidate() {
   if (suspended_) {
     timer_.stop();
     waiting_ = false;
-    emit updated({{}, "大文件模式"});
+    emit updated({{}, quesail::trText(QStringLiteral("大文件模式"))});
     return;
   }
   if (kind_ == quesail::DatabaseKind::Unknown) {
     timer_.stop();
     waiting_ = false;
-    emit updated({{}, "未选择检查方言"});
+    emit updated({{}, quesail::trText(QStringLiteral("未选择检查方言"))});
     return;
   }
   if (!waiting_) {
     waiting_ = true;
-    emit updated({{}, "等待检查…"});
+    emit updated({{}, quesail::trText(QStringLiteral("等待检查…"))});
   }
   timer_.start(350);
 }

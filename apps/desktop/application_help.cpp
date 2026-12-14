@@ -472,13 +472,17 @@ void ApplicationHelp::checkForUpdates(bool manual) {
         return;
     }
     manualCheck_ |= manual;
-    checkAction_->setText("正在检查更新");
+    const QString checkingKey = QStringLiteral("正在检查更新");
+    checkAction_->setProperty("i18nKey", checkingKey);
+    checkAction_->setText(quesail::trText(checkingKey));
     checker_.check();
 }
 
 void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
     const bool manual = std::exchange(manualCheck_, false);
-    checkAction_->setText("检查更新");
+    const QString checkKey = QStringLiteral("检查更新");
+    checkAction_->setProperty("i18nKey", checkKey);
+    checkAction_->setText(quesail::trText(checkKey));
     if (!manual && (result.releasePage.isEmpty() || result.releasePage == lastOfferedRelease_))
         return;
 

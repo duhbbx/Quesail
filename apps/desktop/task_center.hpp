@@ -25,7 +25,11 @@ class TaskCenter final : public QObject {
 public:
     TaskCenter(BackgroundTasks&, QStatusBar&, QWidget& window);
     void show();
+    void retranslate();
     void rememberDialog(const QString&, QDialog&, bool keepFinished = false);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     BackgroundTasks& tasks_;

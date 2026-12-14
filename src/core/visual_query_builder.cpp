@@ -1,4 +1,5 @@
 #include "quesail/visual_query_builder.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 
 #include <QHash>
@@ -195,7 +196,7 @@ QVector<VisualJoinEdge> inferForeignKeyJoins(const QVector<VisualTableNode> &tab
 
 QString buildVisualQuerySql(const VisualQueryModel &model, DatabaseKind dialect) {
     if (model.tables.isEmpty())
-        return QStringLiteral("-- 请先拖入或添加数据表");
+        return quesail::trText(QStringLiteral("-- 请先拖入或添加数据表"));
 
     // Detect duplicate unaliased table names so every column qualifier remains unambiguous.
     QHash<QString, int> nameCounts;

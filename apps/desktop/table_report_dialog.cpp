@@ -1,4 +1,5 @@
 #include "table_report_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "database_action_form.hpp"
 #include "result_model.hpp"
 #include <QGraphicsView>
@@ -23,7 +24,7 @@ class DistributionChart final : public QWidget {
 public:
     explicit DistributionChart(const quesail::QueryResult& values,QWidget* parent=nullptr):QWidget(parent),values_(values){setMinimumHeight(320);}
     void paintEvent(QPaintEvent*)override {
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),Qt::white);if(values_.rows.isEmpty()){painter.drawText(rect(),Qt::AlignCenter,"没有可显示的分组");return;}
+        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),Qt::white);if(values_.rows.isEmpty()){painter.drawText(rect(),Qt::AlignCenter,quesail::trText(QStringLiteral("没有可显示的分组")));return;}
         double maximum=1;for(auto row:values_.rows)maximum=std::max(maximum,row.value(1).toDouble());
         const auto step=double(height()-30)/values_.rows.size();const int left=190,right=60;const auto available=std::max(1,width()-left-right);
         for(int i=0;i<values_.rows.size();++i){const auto& row=values_.rows[i];const auto y=15+i*step;auto label=row[0].isValid()?row[0].toString():"NULL";painter.setPen(QColor("#344255"));painter.drawText(QRectF(8,y,170,step),Qt::AlignVCenter|Qt::AlignRight,fontMetrics().elidedText(label,Qt::ElideRight,170));painter.setBrush(QColor("#2e83c5"));painter.setPen(Qt::NoPen);const double size=available*row.value(1).toDouble()/maximum;painter.drawRoundedRect(QRectF(left,y+step*.2,size,step*.6),2,2);painter.setPen(QColor("#344255"));painter.drawText(QRectF(left+size+6,y,50,step),Qt::AlignVCenter,row.value(1).toString());}

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Check C++/ObjC++ sources for un-internationalized drawText/setHtml calls and CJK string concatenation."""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCAN_SUBDIRS = ("apps/desktop", "src/core", "include/quesail")
+ALLOWED_EXTS = {".hpp", ".cpp", ".h", ".mm"}
+EXEMPT_REL_PATHS = {
+    "src/core/i18n.cpp",
+    "src/core/agent_access.cpp",
+    "src/core/informix.cpp",
+    "include/quesail/data_edit.hpp",
+}
+EXEMPT_REL_PREFIXES = (
+    "src/sql/",
+    "include/quesail/sql/",
+)
+
+ALLOW_MARKER_RE = re.compile(r"(?://|/\*)\s*i18n-allow\s*:")
+LOG_OR_PREPROC_RE = re.compile(
+    r"(?:^\s*#|\b(?:constexpr|consteval|static_assert|Q_ASSERT|qDebug|qWarning|qCritical|qInfo)\b)"
+)
+DRAW_OR_HTML_RE = re.compile(r'(?:drawText|setHtml)\s*\([^;]*\"[^\"]*[\u4e00-\u9fff][^\"]*\"')
+CONCAT_RE = re.compile(
+    r'(?:QStringLiteral|QString::fromUtf8)\s*\(\s*"[^"]*[\u4e00-\u9fff][^"]*"\s*\)\s*\+'
+    r'|\+\s*(?:QStringLiteral|QString::fromUtf8)\s*\(\s*"[^"]*[\u4e00-\u9fff][^"]*"\s*\)'
+)
+TR_WRAPPER_RE = re.compile(r'\b(?:quesail::)?(?:trText|trModuleText)\s*\(')
+
+
+def is_checked_relpath(rel: str) -> bool:
+    p = pathlib.PurePosixPath(rel)
+    if p.suffix not in ALLOWED_EXTS:
+        return False
+    if rel in EXEMPT_REL_PATHS or any(rel.startswith(prefix) for prefix in EXEMPT_REL_PREFIXES):
+        return False
+    return any(rel == sub or rel.startswith(sub + "/") for sub in SCAN_SUBDIRS)
+
+
+def strip_line_comment(line: str) -> str:
+    in_str = False
+    esc = False
+    for idx, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\":
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+        elif ch == "/" and not in_str and idx + 1 < len(line) and line[idx + 1] == "/":
+            return line[:idx]
+    return line
+
+
+def is_ignorable_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+        return True
+    if ALLOW_MARKER_RE.search(line):
+        return True
+    if LOG_OR_PREPROC_RE.search(line):
+        return True
+    return False
+
+
+def has_unwrapped_draw_or_html(line: str) -> bool:
+    if is_ignorable_line(line):
+        return False
+    code = strip_line_comment(line)
+    if TR_WRAPPER_RE.search(code):
+        return False
+    return bool(DRAW_OR_HTML_RE.search(code))
+
+
+def has_unwrapped_concat(line: str) -> bool:
+    if is_ignorable_line(line):
+        return False
+    code = strip_line_comment(line)
+    if TR_WRAPPER_RE.search(code):
+        return False
+    return bool(CONCAT_RE.search(code))
+
+
+def scan_all_files() -> tuple[list[tuple[str, int, str]], list[tuple[str, int, str]]]:
+    draw_findings: list[tuple[str, int, str]] = []
+    concat_findings: list[tuple[str, int, str]] = []
+    for sub in SCAN_SUBDIRS:
+        base_dir = ROOT / sub
+        if not base_dir.is_dir():
+            continue
+        for path in sorted(base_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if not is_checked_relpath(rel):
+                continue
+            for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if has_unwrapped_draw_or_html(line):
+                    draw_findings.append((rel, idx, line.strip()))
+                if has_unwrapped_concat(line):
+                    concat_findings.append((rel, idx, line.strip()))
+    return draw_findings, concat_findings
+
+
+def scan_diff(diff_args: list[str], include_untracked: bool) -> list[tuple[str, int, str, str]]:
+    cmd = ["git", "-C", str(ROOT), "diff", "--no-color", "-U0", *diff_args, "--", *SCAN_SUBDIRS]
+    raw = subprocess.check_output(cmd).decode("utf-8", errors="replace")
+
+    findings: list[tuple[str, int, str, str]] = []
+    current_file: str | None = None
+    cur_line = 0
+    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+    for line in raw.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip()
+            continue
+        if line.startswith("+++ "):
+            current_file = None
+            continue
+        m_hunk = hunk_re.match(line)
+        if m_hunk:
+            cur_line = int(m_hunk.group(1))
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            if current_file and is_checked_relpath(current_file):
+                content = line[1:]
+                if has_unwrapped_draw_or_html(content):
+                    findings.append((current_file, cur_line, "unwrapped drawText/setHtml CJK literal", content.strip()))
+                elif has_unwrapped_concat(content):
+                    findings.append((current_file, cur_line, "unwrapped CJK string concatenation (use quesail::trText(...) + .arg(...))", content.strip()))
+            cur_line += 1
+
+    if include_untracked:
+        untracked = subprocess.check_output(
+            ["git", "-C", str(ROOT), "ls-files", "--others", "--exclude-standard", "--", *SCAN_SUBDIRS]
+        ).decode("utf-8", errors="replace").splitlines()
+        for rel in untracked:
+            if not is_checked_relpath(rel):
+                continue
+            path = ROOT / rel
+            if not path.is_file():
+                continue
+            for idx, content in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if has_unwrapped_draw_or_html(content):
+                    findings.append((rel, idx, "unwrapped drawText/setHtml CJK literal", content.strip()))
+                elif has_unwrapped_concat(content):
+                    findings.append((rel, idx, "unwrapped CJK string concatenation (use quesail::trText(...) + .arg(...))", content.strip()))
+
+    return findings
+
+
+def append_report(report_path: str | None, title: str, lines: list[str]) -> None:
+    if not report_path:
+        return
+    p = pathlib.Path(report_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n=== {title} ===\n")
+        for line in lines:
+            fh.write(line + "\n")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diff", nargs="?", const="HEAD", metavar="BASE_REF", help="Scan added lines in git diff for CJK concat/draw issues (default BASE_REF=HEAD).")
+    mode.add_argument("--staged", action="store_true", help="Scan staged additions (git diff --cached).")
+    parser.add_argument("--no-all-draw", action="store_true", help="Skip full-repo drawText/setHtml CJK literal scan.")
+    parser.add_argument("--audit-legacy-concat", action="store_true", help="Scan entire repo and report all existing CJK '+' concatenations.")
+    parser.add_argument("--fail-on-legacy-concat", action="store_true", help="Fail if any legacy CJK '+' concatenations exist across the entire repo.")
+    parser.add_argument("--report", metavar="PATH", help="Append complete audit output to PATH.")
+    args = parser.parse_args()
+
+    errors: list[str] = []
+    report_lines: list[str] = []
+
+    all_draw, all_concat = scan_all_files()
+    if not args.no_all_draw:
+        if all_draw:
+            errors.append(f"Unwrapped drawText/setHtml CJK literal(s) across repo ({len(all_draw)}):")
+            for rel, line_no, snippet in all_draw:
+                errors.append(f"  {rel}:{line_no}: {snippet}")
+        else:
+            ok_draw = "All drawText/setHtml CJK literals across repo are wrapped (0 violations)."
+            print(ok_draw)
+            report_lines.append(ok_draw)
+
+    if args.staged:
+        diff_findings = scan_diff(["--cached"], include_untracked=False)
+    else:
+        base = args.diff or "HEAD"
+        diff_args = [f"{base}..HEAD"] if base != "HEAD" else ["HEAD"]
+        diff_findings = scan_diff(diff_args, include_untracked=(base == "HEAD"))
+
+    if diff_findings:
+        errors.append(f"Incremental diff CJK i18n violation(s) ({len(diff_findings)}):")
+        for rel, line_no, reason, snippet in diff_findings:
+            errors.append(f"  {rel}:{line_no}: {reason} -> {snippet}")
+    else:
+        ok_diff = "Incremental diff CJK i18n check passed (0 violations)."
+        print(ok_diff)
+        report_lines.append(ok_diff)
+
+    if args.audit_legacy_concat or args.fail_on_legacy_concat:
+        header = f"Legacy CJK '+' concatenation inventory across repo ({len(all_concat)} site(s)):"
+        print(header)
+        report_lines.append(header)
+        for rel, line_no, snippet in all_concat:
+            entry = f"  [AUDIT] {rel}:{line_no}: {snippet}"
+            print(entry)
+            report_lines.append(entry)
+        if args.fail_on_legacy_concat and all_concat:
+            errors.append(f"Legacy CJK '+' concatenations present ({len(all_concat)} site(s)).")
+
+    if errors:
+        print("\nCode i18n check FAILED:", file=sys.stderr)
+        for err in errors:
+            print(err, file=sys.stderr)
+        append_report(args.report, "check-i18n-code (FAIL)", report_lines + [""] + errors)
+        return 1
+
+    append_report(args.report, "check-i18n-code (PASS)", report_lines)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

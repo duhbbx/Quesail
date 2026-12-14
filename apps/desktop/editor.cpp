@@ -534,13 +534,18 @@ protected:
       }
       if (info->queryFailure) {
         const QColor red(ed.errorText);
-        const auto heading = QStringLiteral("执行失败：");
-        const auto serverPrefix = QStringLiteral("ERROR:");
+        const QString translatedHeading = quesail::trText(QStringLiteral("执行失败："));
+        const QString sourceHeading = QStringLiteral("执行失败：");
+        const QString serverPrefix = QStringLiteral("ERROR:");
         const auto text = QStringView(line);
         int marker = info->prefixLength;
-        if (info->first && text.mid(marker).startsWith(heading)) {
-          setFormat(marker, heading.size(), red);
-          marker += heading.size();
+        if (info->first) {
+          if (!translatedHeading.isEmpty() && text.mid(marker).startsWith(translatedHeading))
+            marker += translatedHeading.size();
+          else if (text.mid(marker).startsWith(sourceHeading))
+            marker += sourceHeading.size();
+          if (marker > info->prefixLength)
+            setFormat(info->prefixLength, marker - info->prefixLength, red);
         }
         while (marker < text.size() && text.at(marker).isSpace()) ++marker;
         if (text.mid(marker).startsWith(serverPrefix, Qt::CaseInsensitive))
@@ -791,7 +796,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
             diagnosticStatus_ = result.status;
             const auto sync = property("metadataSyncState").toString();
             if (!largeDocument_ && !sync.isEmpty())
-              diagnosticStatus_ += " · " + sync;
+              diagnosticStatus_ += QStringLiteral(" · ") + quesail::trText(sync);
             refreshDiagnostics();
           });
   connect(this, &QPlainTextEdit::textChanged, this, [this] { setLiveSafetyMarks({}); });
@@ -1595,8 +1600,8 @@ void SqlEditor::refreshDiagnostics() {
     if (duplicate == diagnostics_.end()) diagnostics_.push_back(mark);
     else *duplicate = mark;
   }
-  const auto status = templates ? QString("查询片段与模板参数将在执行前展开并检查") : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
-      diagnosticStatus_ + quesail::trText(QString(" · %1 处影响范围较大")).arg(liveSafetyMarks_.size());
+  const auto status = templates ? quesail::trText(QStringLiteral("查询片段与模板参数将在执行前展开并检查")) : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
+      diagnosticStatus_ + QStringLiteral(" · ") + quesail::trText(QStringLiteral("%1 处影响范围较大")).arg(liveSafetyMarks_.size());
   if (diagnosticCard_->isVisible()) {
     QToolTip::hideText();
     diagnosticCard_->hide();
@@ -2506,31 +2511,57 @@ QString computeNextLineIndentation(const QString& previousLineText,
   return previousLineText.left(len);
 }
 
+namespace {
+class StatusLanguageRefreshFilter final : public QObject {
+public:
+  StatusLanguageRefreshFilter(QObject *parent, std::function<void()> onLanguageChange)
+      : QObject(parent), onLanguageChange_(std::move(onLanguageChange)) {}
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (event && event->type() == QEvent::LanguageChange && onLanguageChange_)
+      onLanguageChange_();
+    return QObject::eventFilter(watched, event);
+  }
+private:
+  std::function<void()> onLanguageChange_;
+};
+} // namespace
+
 void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool includeInsertHint) {
   if (!editor || !statusLabel)
     return;
-  const QString baseTooltip = QStringLiteral(
-      "本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。"
-      "琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；"
-      "过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
-  statusLabel->setToolTip(baseTooltip);
-  auto updateStatus = [editor, statusLabel, baseTooltip](const QString &status) {
-    statusLabel->setText(status);
-    if (status.contains(QLatin1String("本地错误")) || status.contains(QLatin1String("处错误")) ||
-        status.contains(QLatin1String("有错误"))) {
-      statusLabel->setStyleSheet(QStringLiteral("color:#b91c1c;font-weight:600;"));
-    } else if (status.contains(QLatin1String("提示")) || status.contains(QLatin1String("警告")) ||
-               status.contains(QLatin1String("未覆盖")) || status.contains(QLatin1String("风险")) ||
-               status.contains(QLatin1String("失败")) || status.contains(QLatin1String("待修正")) ||
-               status.contains(QLatin1String("未完成"))) {
-      statusLabel->setStyleSheet(QStringLiteral("color:#a56309;"));
+  static constexpr const char *kBaseHelp =
+      "本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。";
+  statusLabel->setToolTip(quesail::trText(QString::fromUtf8(kBaseHelp)));
+  auto updateStatus = [editor, statusLabel](const QString &status) {
+    statusLabel->setProperty("_rawSqlDiagStatus", status);
+    statusLabel->setText(quesail::trText(status));
+    const auto &diags = editor->diagnostics();
+    const bool hasErrorDiag = std::any_of(diags.cbegin(), diags.cend(), [](const SqlEditorDiagnostic &d) {
+      return d.error && !d.metadata;
+    });
+    const bool hasWarnDiag = !diags.isEmpty() ||
+        status.contains(QStringLiteral("提示")) || status.contains(QStringLiteral("警告")) ||
+        status.contains(QStringLiteral("未覆盖")) || status.contains(QStringLiteral("风险")) ||
+        status.contains(QStringLiteral("失败")) || status.contains(QStringLiteral("待修正")) ||
+        status.contains(QStringLiteral("未完成"));
+    if (hasErrorDiag || status.contains(QStringLiteral("本地错误")) || status.contains(QStringLiteral("处错误")) ||
+        status.contains(QStringLiteral("有错误"))) {
+      const auto &tc = quesail::activeThemeSpec().colors;
+      statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(tc.danger));
+    } else if (hasWarnDiag) {
+      const auto &tc = quesail::activeThemeSpec().colors;
+      statusLabel->setStyleSheet(QStringLiteral("color:%1;").arg(tc.warning));
     } else {
       statusLabel->setStyleSheet(QString());
     }
-    const auto &diags = editor->diagnostics();
-    statusLabel->setToolTip(diags.isEmpty() ? baseTooltip
-                                            : diags.first().message + QStringLiteral("\n\n") + baseTooltip);
+    const QString baseTooltip = quesail::trText(QString::fromUtf8(kBaseHelp));
+    statusLabel->setToolTip(diags.isEmpty()
+                                ? baseTooltip
+                                : quesail::trText(diags.first().message) + QStringLiteral("\n\n") + baseTooltip);
   };
+  statusLabel->installEventFilter(new StatusLanguageRefreshFilter(statusLabel, [statusLabel, updateStatus] {
+    updateStatus(statusLabel->property("_rawSqlDiagStatus").toString());
+  }));
   QObject::connect(editor, &SqlEditor::diagnosticStatusChanged, statusLabel, updateStatus);
   if (includeInsertHint) {
     QObject::connect(editor, &SqlEditor::insertPairHintChanged, statusLabel,

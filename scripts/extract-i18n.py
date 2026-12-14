@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
 import re
@@ -10,10 +11,18 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 I18N_DIR = ROOT / "resources" / "i18n"
-SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core"]
+SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core", ROOT / "include" / "quesail"]
 SKIP_REL_PATHS = {
     "src/core/i18n.cpp",
 }
+SKIP_REL_PREFIXES = (
+    "src/sql/",
+    "include/quesail/sql/",
+)
+
+
+def is_skipped_relpath(rel: str) -> bool:
+    return rel in SKIP_REL_PATHS or any(rel.startswith(prefix) for prefix in SKIP_REL_PREFIXES)
 
 LOCALES = [
     ("zh_CN", "简体中文"),
@@ -47,7 +56,8 @@ LOG_OR_PREPROC_RE = re.compile(
     r"(?:^\s*#(?:include|pragma|define|if|ifdef|ifndef|elif|else|endif)\b|\b(?:qDebug|qWarning|qCritical|qInfo|Q_ASSERT|static_assert)\b)"
 )
 SQL_SAMPLE_RE = re.compile(
-    r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH|PRAGMA|EXPLAIN|BEGIN|DECLARE)\b.*\b(?:FROM|TABLE|INTO|WHERE|VALUES|JOIN|SET|INDEX|VIEW|PROCEDURE|TRIGGER)\b",
+    r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH|PRAGMA|EXPLAIN|BEGIN|DECLARE)\b.*"
+    r"(?:\b(?:FROM|TABLE|INTO|WHERE|VALUES|JOIN|SET|INDEX|VIEW|PROCEDURE|TRIGGER|CASE\s+WHEN|COALESCE|ORDER\s+BY)\b|\bCAST\s*\()",
     re.DOTALL,
 )
 
@@ -258,7 +268,73 @@ def load_existing_data() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     return key_to_module, translations
 
 
+def append_report(report_path: str | None, title: str, lines: list[str]) -> None:
+    if not report_path:
+        return
+    p = pathlib.Path(report_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n=== {title} ===\n")
+        for line in lines:
+            fh.write(line + "\n")
+
+
+def run_check(report_path: str | None) -> int:
+    existing_key_module, _ = load_existing_data()
+    missing: list[tuple[str, int, str, str]] = []
+    seen_missing: set[str] = set()
+
+    for scan_dir in SCAN_DIRS:
+        for path in sorted(scan_dir.rglob("*.[ch]pp")):
+            rel = path.relative_to(ROOT).as_posix()
+            if is_skipped_relpath(rel):
+                continue
+            src = path.read_text(encoding="utf-8", errors="ignore")
+            raw_literals = scan_cpp_string_literals(src)
+            if not raw_literals:
+                continue
+            mod = classify_module(rel)
+            for pos, raw_inner in raw_literals:
+                text = unescape_cpp_string(raw_inner)
+                if not should_include_string(text, src, pos):
+                    continue
+                if text not in existing_key_module and text not in seen_missing:
+                    seen_missing.add(text)
+                    line = src.count("\n", 0, pos) + 1
+                    missing.append((rel, line, mod, text))
+
+    if missing:
+        lines = [f"Unextracted CJK strings not in zh_CN packs ({len(missing)}):"]
+        for rel, line, mod, text in missing:
+            lines.append(f"  {rel}:{line} [{mod}] {text!r}")
+        for ln in lines:
+            print(ln, file=sys.stderr)
+        append_report(report_path, "extract-i18n --check (FAIL)", lines)
+        return 1
+
+    msg = f"All CJK UI/core literals are extracted into zh_CN packs ({len(existing_key_module)} keys indexed)."
+    print(msg)
+    append_report(report_path, "extract-i18n --check (PASS)", [msg])
+    return 0
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check for CJK literals in source files not yet present in resources/i18n/zh_CN/ without modifying files.",
+    )
+    parser.add_argument(
+        "--report",
+        metavar="PATH",
+        help="Append full audit findings to PATH.",
+    )
+    args = parser.parse_args()
+
+    if args.check:
+        return run_check(args.report)
+
     existing_key_module, existing_translations = load_existing_data()
     module_keys: dict[str, set[str]] = {m: set() for m, _ in MODULES}
     assigned_keys: dict[str, str] = {}
@@ -269,11 +345,11 @@ def main() -> int:
             module_keys[mod].add(k)
             assigned_keys[k] = mod
 
-    # 2. Extract from apps/desktop/ first (UI priority), then src/core/
+    # 2. Extract from apps/desktop/ first (UI priority), then src/core/, then include/quesail/
     for scan_dir in SCAN_DIRS:
         for path in sorted(scan_dir.rglob("*.[ch]pp")):
             rel = path.relative_to(ROOT).as_posix()
-            if rel in SKIP_REL_PATHS:
+            if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
             raw_literals = scan_cpp_string_literals(src)

@@ -172,11 +172,11 @@ void applyBadgeStyle(QLabel *label, const QString &text, const QString &kind) {
 QString preCheckSeverityLabel(const quesail::PreCheckItem &item) {
     switch (item.severity) {
     case quesail::PreCheckSeverity::Pass:
-        return QStringLiteral("通过");
+        return quesail::trText(QStringLiteral("通过"));
     case quesail::PreCheckSeverity::Warning:
-        return QStringLiteral("警告");
+        return quesail::trText(QStringLiteral("警告"));
     case quesail::PreCheckSeverity::Blocker:
-        return item.userOverridden ? QStringLiteral("已强制忽略") : QStringLiteral("阻塞");
+        return quesail::trText(item.userOverridden ? QStringLiteral("已强制忽略") : QStringLiteral("阻塞"));
     }
     return {};
 }
@@ -184,11 +184,11 @@ QString preCheckSeverityLabel(const quesail::PreCheckItem &item) {
 QString selectionModeLabel(quesail::ObjectSelectionMode mode) {
     switch (mode) {
     case quesail::ObjectSelectionMode::AllLive:
-        return QStringLiteral("全量实时迁移");
+        return quesail::trText(QStringLiteral("全量实时迁移"));
     case quesail::ObjectSelectionMode::Snapshot:
-        return QStringLiteral("快照一致性迁移");
+        return quesail::trText(QStringLiteral("快照一致性迁移"));
     case quesail::ObjectSelectionMode::Custom:
-        return QStringLiteral("自定义对象与分片");
+        return quesail::trText(QStringLiteral("自定义对象与分片"));
     }
     return {};
 }
@@ -196,11 +196,11 @@ QString selectionModeLabel(quesail::ObjectSelectionMode mode) {
 QString objectConflictLabel(quesail::ObjectConflictPolicy policy) {
     switch (policy) {
     case quesail::ObjectConflictPolicy::Skip:
-        return QStringLiteral("跳过已存在");
+        return quesail::trText(QStringLiteral("跳过已存在"));
     case quesail::ObjectConflictPolicy::Overwrite:
-        return QStringLiteral("覆盖重建");
+        return quesail::trText(QStringLiteral("覆盖重建"));
     case quesail::ObjectConflictPolicy::Rename:
-        return QStringLiteral("重命名保留");
+        return quesail::trText(QStringLiteral("重命名保留"));
     }
     return {};
 }
@@ -208,11 +208,11 @@ QString objectConflictLabel(quesail::ObjectConflictPolicy policy) {
 QString dataConflictLabel(quesail::DataConflictPolicy policy) {
     switch (policy) {
     case quesail::DataConflictPolicy::TruncateAndInsert:
-        return QStringLiteral("清空后写入");
+        return quesail::trText(QStringLiteral("清空后写入"));
     case quesail::DataConflictPolicy::Append:
-        return QStringLiteral("追加写入");
+        return quesail::trText(QStringLiteral("追加写入"));
     case quesail::DataConflictPolicy::UpsertByPrimaryKey:
-        return QStringLiteral("按主键合并 Upsert");
+        return quesail::trText(QStringLiteral("按主键合并 Upsert"));
     }
     return {};
 }
@@ -233,23 +233,23 @@ QString errorStatusDisplay(const quesail::MigrationErrorRecord &err) {
 
 QString resultStatusLabel(const QString &status) {
     if (status == QLatin1String("pending"))
-        return QStringLiteral("等待执行");
+        return quesail::trText(QStringLiteral("等待执行"));
     if (status == QLatin1String("running"))
-        return QStringLiteral("迁移中");
+        return quesail::trText(QStringLiteral("迁移中"));
     if (status == QLatin1String("paused"))
-        return QStringLiteral("已暂停");
+        return quesail::trText(QStringLiteral("已暂停"));
     if (status == QLatin1String("cancelled"))
-        return QStringLiteral("已取消");
+        return quesail::trText(QStringLiteral("已取消"));
     if (status == QLatin1String("success"))
-        return QStringLiteral("成功");
+        return quesail::trText(QStringLiteral("成功"));
     if (status == QLatin1String("warning"))
-        return QStringLiteral("警告");
+        return quesail::trText(QStringLiteral("警告"));
     if (status == QLatin1String("failed"))
-        return QStringLiteral("失败");
+        return quesail::trText(QStringLiteral("失败"));
     if (status == QLatin1String("skipped"))
-        return QStringLiteral("跳过");
+        return quesail::trText(QStringLiteral("跳过"));
     if (status == QLatin1String("resolved"))
-        return QStringLiteral("已解决");
+        return quesail::trText(QStringLiteral("已解决"));
     return status;
 }
 
@@ -964,32 +964,32 @@ public:
         if (compactPreview_) {
             switch (section) {
             case 0:
-                return QStringLiteral("对象");
+                return quesail::trText(QStringLiteral("对象"));
             case 1:
-                return QStringLiteral("阶段 · 类型");
+                return quesail::trText(QStringLiteral("阶段 · 类型"));
             case 2:
-                return QStringLiteral("状态");
+                return quesail::trText(QStringLiteral("状态"));
             default:
                 return {};
             }
         }
         switch (section) {
         case 0:
-            return QStringLiteral("迁移");
+            return quesail::trText(QStringLiteral("迁移"));
         case 1:
-            return QStringLiteral("执行阶段");
+            return quesail::trText(QStringLiteral("执行阶段"));
         case 2:
             return QStringLiteral("Schema");
         case 3:
-            return QStringLiteral("源对象名");
+            return quesail::trText(QStringLiteral("源对象名"));
         case 4:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 5:
-            return QStringLiteral("目标名称");
+            return quesail::trText(QStringLiteral("目标名称"));
         case 6:
-            return QStringLiteral("规模 / 归属 / 分片");
+            return quesail::trText(QStringLiteral("规模 / 归属 / 分片"));
         case 7:
-            return QStringLiteral("DDL 状态");
+            return quesail::trText(QStringLiteral("DDL 状态"));
         default:
             return {};
         }
@@ -1026,12 +1026,13 @@ public:
         const quesail::DdlConversionStatus convStatus =
             sub ? sub->conversionStatus
                 : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
+        const QString dataTag = QStringLiteral(" [") + quesail::trText(QStringLiteral("数据")) + QLatin1Char(']');
         const QString srcName = entry.isDataRow
-                                    ? (obj.name + QStringLiteral(" [数据]"))
+                                    ? (obj.name + dataTag)
                                     : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
         const QString effTargetObjName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
         const QString tgtName = entry.isDataRow
-                                    ? (effTargetObjName + QStringLiteral(" [数据]"))
+                                    ? (effTargetObjName + dataTag)
                                     : (sub ? (effTargetObjName + QLatin1Char('.') +
                                               (sub->targetName.trimmed().isEmpty() ? sub->name : sub->targetName.trimmed()))
                                            : effTargetObjName);
@@ -1107,7 +1108,7 @@ public:
                                  .arg(obj.rowCount)
                                  .arg(quesail::formatMigrationBytes(obj.sizeBytes));
                     if (!obj.whereFilter.trimmed().isEmpty())
-                        parts << QStringLiteral("WHERE 过滤");
+                        parts << quesail::trText(QStringLiteral("WHERE 过滤"));
                     if (obj.splitChunkCount > 1 && !obj.splitColumn.trimmed().isEmpty())
                         parts << quesail::trText(QStringLiteral("%1 分片")).arg(obj.splitChunkCount);
                     return parts.join(QStringLiteral(" · "));
@@ -1115,7 +1116,8 @@ public:
                 if (sub)
                     return quesail::trText(QStringLiteral("所属表：%1")).arg(obj.name);
                 if (obj.kind == quesail::MigrationObjectKind::Table)
-                    return obj.hasPrimaryKey ? QStringLiteral("含主键（基础结构与主键）") : QStringLiteral("无主键表");
+                    return obj.hasPrimaryKey ? quesail::trText(QStringLiteral("含主键（基础结构与主键）"))
+                                             : quesail::trText(QStringLiteral("无主键表"));
                 if (!obj.dependsOn.isEmpty())
                     return quesail::trText(QStringLiteral("依赖 %1 项")).arg(obj.dependsOn.size());
                 return QStringLiteral("-");
@@ -2210,21 +2212,21 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("执行阶段");
+            return quesail::trText(QStringLiteral("执行阶段"));
         case 1:
             return QStringLiteral("Schema");
         case 2:
-            return QStringLiteral("源对象");
+            return quesail::trText(QStringLiteral("源对象"));
         case 3:
-            return QStringLiteral("目标对象");
+            return quesail::trText(QStringLiteral("目标对象"));
         case 4:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 5:
-            return QStringLiteral("状态");
+            return quesail::trText(QStringLiteral("状态"));
         case 6:
-            return QStringLiteral("源 / 迁移 / 目标行数");
+            return quesail::trText(QStringLiteral("源 / 迁移 / 目标行数"));
         case 7:
-            return QStringLiteral("耗时 / 说明");
+            return quesail::trText(QStringLiteral("耗时 / 说明"));
         default:
             return {};
         }
@@ -2263,13 +2265,13 @@ public:
                                  .arg(item.sourceRows)
                                  .arg(item.migratedRows)
                                  .arg(item.targetRows)
-                           : (item.schemaApplied ? QStringLiteral("DDL 已应用") : QStringLiteral("-"));
+                           : (item.schemaApplied ? quesail::trText(QStringLiteral("DDL 已应用")) : QStringLiteral("-"));
             case 7: {
                 QString note;
                 if (item.status == QLatin1String("pending") && item.elapsedMs == 0)
-                    note = QStringLiteral("等待执行");
+                    note = quesail::trText(QStringLiteral("等待执行"));
                 else if (item.status == QLatin1String("running") && item.elapsedMs == 0)
-                    note = QStringLiteral("正在处理");
+                    note = quesail::trText(QStringLiteral("正在处理"));
                 else
                     note = formatDurationMs(item.elapsedMs);
                 if (!item.errorSummary.isEmpty())
@@ -6135,14 +6137,16 @@ void DataTransferPane::rebuildObjectTree() {
     rootItem->setData(0, Qt::UserRole + 2, 0);
 
     for (auto scIt = counts.cbegin(); scIt != counts.cend(); ++scIt) {
-        const QString schemaFilter = (scIt.key() == QStringLiteral("默认")) ? QString{} : scIt.key();
+        const bool isDefaultSchema = (scIt.key() == QStringLiteral("默认"));
+        const QString schemaFilter = isDefaultSchema ? QString{} : scIt.key();
+        const QString schemaLabel = isDefaultSchema ? quesail::trText(QStringLiteral("默认")) : scIt.key();
         int schemaTotal = 0;
         for (const auto &stageMap : scIt.value()) {
             for (const int cnt : stageMap)
                 schemaTotal += cnt;
         }
         auto *schemaItem = new QTreeWidgetItem(
-            rootItem, {QStringLiteral("%1 (%2)").arg(scIt.key()).arg(schemaTotal)});
+            rootItem, {QStringLiteral("%1 (%2)").arg(schemaLabel).arg(schemaTotal)});
         schemaItem->setIcon(0, quesail::ui::objectIcon(QStringLiteral("schema")));
         schemaItem->setData(0, Qt::UserRole, schemaFilter);
         schemaItem->setData(0, Qt::UserRole + 1, QString{});

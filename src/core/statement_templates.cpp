@@ -3,6 +3,7 @@
 #include "quesail/iotdb.hpp"
 #include "quesail/cnosdb.hpp"
 #include "quesail/statement_templates.hpp"
+#include "quesail/i18n.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "quesail/data_edit.hpp"
@@ -26,9 +27,9 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
             if (field.attributes=="FIELD") changes<<name+" = "+name;
         }
         const auto where=" WHERE "+keys.join(" AND ")+";\n";
-        if (kind==StatementTemplate::Delete) return "-- 填写目标时间戳和标签。\nDELETE FROM "+table+where;
-        if (kind==StatementTemplate::Update) return "-- 填写目标时间戳、标签和新值。\nUPDATE "+table+" SET "+changes.join(", ")+where;
-        return "-- 填写时间戳、标签和字段值。\nINSERT INTO "+table+" ("+all.join(", ")+") VALUES ("+
+        if (kind==StatementTemplate::Delete) return quesail::trText(QStringLiteral("-- 填写目标时间戳和标签。")) + "\nDELETE FROM "+table+where;
+        if (kind==StatementTemplate::Update) return quesail::trText(QStringLiteral("-- 填写目标时间戳、标签和新值。")) + "\nUPDATE "+table+" SET "+changes.join(", ")+where;
+        return quesail::trText(QStringLiteral("-- 填写时间戳、标签和字段值。")) + "\nINSERT INTO "+table+" ("+all.join(", ")+") VALUES ("+
             placeholders.join(", ")+");\n";
     }
     if (p.driver==DatabaseKind::IoTDb) {
@@ -44,11 +45,11 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
             else if (!p.iotdbTable) points<<table+'.'+name;
         }
         if (kind==StatementTemplate::Delete)
-            return "-- 填写时间戳及设备键后执行。\nDELETE FROM "+
+            return quesail::trText(QStringLiteral("-- 填写时间戳及设备键后执行。")) + "\nDELETE FROM "+
                 (p.iotdbTable?table:points.join(", "))+" WHERE "+keys.join(" AND ")+";\n";
-        const auto prefix=kind==StatementTemplate::Update ?
-            QString("-- 使用相同时间戳及设备键重写要修改的非空字段。\n") :
-            QString("-- 填写新记录的时间戳、设备键和数据字段。\n");
+        const auto prefix = (kind==StatementTemplate::Update ?
+            quesail::trText(QStringLiteral("-- 使用相同时间戳及设备键重写要修改的非空字段。")) :
+            quesail::trText(QStringLiteral("-- 填写新记录的时间戳、设备键和数据字段。"))) + QLatin1Char('\n');
         return prefix+"INSERT INTO "+table+" ("+fields.join(", ")+')'+
             (!p.iotdbTable && definition.node.tableProperties.value("iotdbAligned").toBool()?" ALIGNED":"")+
             " VALUES ("+values.join(", ")+");\n";
@@ -67,17 +68,17 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
         if (kind==StatementTemplate::Delete) {
             if (keys.size()!=1) throw std::runtime_error("TDengine 仅允许以唯一主时间戳生成单行删除条件");
-            return "-- 将 NULL 替换成待删除记录的主时间戳。\nDELETE FROM "+table+" WHERE "+keys.front()+";\n";
+            return quesail::trText(QStringLiteral("-- 将 NULL 替换成待删除记录的主时间戳。")) + "\nDELETE FROM "+table+" WHERE "+keys.front()+";\n";
         }
         if (definition.engine=="SUPER_TABLE")
             throw std::runtime_error("请选择一个子表生成写入 SQL。");
         const auto head="INSERT INTO "+table+" ("+writable.join(", ")+") ";
         if (kind==StatementTemplate::Insert)
-            return "-- 填写实际值和时间戳。相同主键的写入会更新记录。\n"+head+"VALUES ("+values.join(", ")+");\n";
+            return quesail::trText(QStringLiteral("-- 填写实际值和时间戳。相同主键的写入会更新记录。")) + "\n"+head+"VALUES ("+values.join(", ")+");\n";
         if (definition.node.tableProperties.value("tdengineGuardedUpdate").toBool())
-            return "-- 填写赋值和主键。\nUPDATE "+table+" SET "+assignments.join(", ")+
+            return quesail::trText(QStringLiteral("-- 填写赋值和主键。")) + "\nUPDATE "+table+" SET "+assignments.join(", ")+
                 " WHERE "+keys.join(" AND ")+";\n";
-        return "-- 将待改字段替换成表达式，并填写原记录主键。\n"+head+"SELECT "+
+        return quesail::trText(QStringLiteral("-- 将待改字段替换成表达式，并填写原记录主键。")) + "\n"+head+"SELECT "+
             writable.join(", ")+" FROM "+table+" WHERE "+keys.join(" AND ")+";\n";
     }
     if (p.driver==DatabaseKind::QuestDb) {
@@ -94,11 +95,11 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         if (kind==StatementTemplate::Delete) throw std::runtime_error("QuestDB 不支持删除单条记录");
         if (kind==StatementTemplate::Insert) {
             if (writable.isEmpty()) throw std::runtime_error("没有可写入的 QuestDB 字段");
-            return "-- 填写实际值及指定时间戳后再执行。\nINSERT INTO "+table+" ("+
+            return quesail::trText(QStringLiteral("-- 填写实际值及指定时间戳后再执行。")) + "\nINSERT INTO "+table+" ("+
                 writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
         }
         if (assignments.isEmpty()) throw std::runtime_error("没有可编辑的普通 QuestDB 字段");
-        return "-- 填写新值和实际筛选条件后再执行。\nUPDATE "+table+" SET "+
+        return quesail::trText(QStringLiteral("-- 填写新值和实际筛选条件后再执行。")) + "\nUPDATE "+table+" SET "+
             assignments.join(", ")+" WHERE false;\n";
     }
     if (p.driver==DatabaseKind::Phoenix) {
@@ -111,7 +112,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
             if (field.primaryKey) predicates<<name+" = NULL";
         }
         if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
-        const QString instructions="-- 核对完整行键并填写实际值。Phoenix 使用 UPSERT 写入同行键。\n";
+        const QString instructions = quesail::trText(QStringLiteral("-- 核对完整行键并填写实际值。Phoenix 使用 UPSERT 写入同行键。")) + QLatin1Char('\n');
         if (kind==StatementTemplate::Delete) return instructions+"DELETE FROM "+table+" WHERE "+
             (predicates.isEmpty()?QString("1 = 0"):predicates.join(" AND "))+";\n";
         if (predicates.isEmpty()) throw std::runtime_error("未读取到 Phoenix 行键。");
@@ -130,11 +131,11 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
             if (field.protectedReason.isEmpty() && field.generatedExpression.isEmpty()) writable<<name;
         }
         if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
-        if (kind==StatementTemplate::Delete) return "-- 逐项核对业务筛选条件。\nDELETE FROM "+table+" WHERE FALSE;\n";
+        if (kind==StatementTemplate::Delete) return quesail::trText(QStringLiteral("-- 逐项核对业务筛选条件。")) + "\nDELETE FROM "+table+" WHERE FALSE;\n";
         if (writable.isEmpty()) throw std::runtime_error("没有可写入字段。");
         QStringList values;
         for (const auto& field:writable) values << (kind==StatementTemplate::Update?field+" = "+field:QString("NULL"));
-        if (kind==StatementTemplate::Update) return "-- 逐项核对业务筛选条件。\nUPDATE "+table+" SET "+values.join(", ")+" WHERE FALSE;\n";
+        if (kind==StatementTemplate::Update) return quesail::trText(QStringLiteral("-- 逐项核对业务筛选条件。")) + "\nUPDATE "+table+" SET "+values.join(", ")+" WHERE FALSE;\n";
         return "INSERT INTO "+table+" ("+writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
     }
     if (p.driver==DatabaseKind::ClickHouse) {
@@ -148,7 +149,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         }
         if (kind==StatementTemplate::Select)
             return "SELECT " + all.join(", ") + " FROM " + table + " LIMIT 100;\n";
-        const QString instructions="-- 请填写实际值和业务条件。ClickHouse 排序键不保证行唯一。\n";
+        const QString instructions = quesail::trText(QStringLiteral("-- 请填写实际值和业务条件。ClickHouse 排序键不保证行唯一。")) + QLatin1Char('\n');
         if (kind==StatementTemplate::Delete)
             return instructions+"ALTER TABLE "+table+" DELETE WHERE 0;\n";
         if (kind==StatementTemplate::Update) {
@@ -176,7 +177,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     }
     for(const auto& column:definition.columns){auto name=quoteIdentifier(column.name,p.driver);all<<name;if(column.protectedReason.isEmpty() && column.generatedExpression.isEmpty() && !column.autoIncrement){writable<<name;if(!column.primaryKey)editable<<name;}}
     if(kind==StatementTemplate::Select)return "SELECT\n    "+all.join(",\n    ")+"\nFROM "+table+";\n";
-    const QString prefix="-- 按需填写值并核对条件后，再手动执行。\n";
+    const QString prefix = quesail::trText(QStringLiteral("-- 按需填写值并核对条件后，再手动执行。")) + QLatin1Char('\n');
     if(kind==StatementTemplate::Insert){
         if(writable.isEmpty()){
             if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) {

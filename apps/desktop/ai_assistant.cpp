@@ -1163,7 +1163,7 @@ public:
                           std::function<void()> acceptMention, std::function<void()> send, QLabel *status)
         : choices(this), completion(this), candidates_(std::move(candidates)), acceptMention_(std::move(acceptMention)),
           send_(std::move(send)), status_(status) {
-        setPlaceholderText(questionHint_);
+        setPlaceholderText(quesail::trText(questionHint_));
         completion.setModel(&choices);
         completion.setWidget(this);
         completion.setCaseSensitivity(Qt::CaseInsensitive);
@@ -1226,6 +1226,15 @@ protected:
         refreshMentions(true);
     }
 
+    void changeEvent(QEvent *event) override {
+        MultiLineInput::changeEvent(event);
+        if (event->type() == QEvent::LanguageChange) {
+            const auto *layout = textCursor().block().layout();
+            if (!layout || layout->preeditAreaText().isEmpty())
+                setPlaceholderText(quesail::trText(questionHint_));
+        }
+    }
+
     void inputMethodEvent(QInputMethodEvent *event) override {
         // Preedit text is drawn by Qt before it becomes part of the document.
         const bool composing = !event->preeditString().isEmpty() && !isReadOnly();
@@ -1233,14 +1242,14 @@ protected:
             setPlaceholderText({});
         MultiLineInput::inputMethodEvent(event);
         if (!composing)
-            setPlaceholderText(questionHint_);
+            setPlaceholderText(quesail::trText(questionHint_));
     }
 
     void focusOutEvent(QFocusEvent *event) override {
         MultiLineInput::focusOutEvent(event);
         const auto *layout = textCursor().block().layout();
         if (!layout || layout->preeditAreaText().isEmpty())
-            setPlaceholderText(questionHint_);
+            setPlaceholderText(quesail::trText(questionHint_));
     }
 
     void keyPressEvent(QKeyEvent *event) override {
@@ -1577,7 +1586,7 @@ void AiAssistant::refreshModelPicker() {
         const auto group = QStringLiteral("profile/") + profile.id;
         const auto catalog = discoveredModels_.value(profile.id);
         const auto caption = !catalog.status.isEmpty() ? catalog.status :
-                             models_.current == profile.id ? QStringLiteral("当前") : QString{};
+                             models_.current == profile.id ? quesail::trText(QStringLiteral("当前")) : QString{};
         modelPicker_->addTreeItem(icon, provider, provider, group, {}, caption);
 
         QStringList choices{profile.model};
@@ -1933,13 +1942,13 @@ void AiAssistant::populateContextScopes(bool schema) {
     picker->clear();
     const auto scopeIcon = schema ? objectIcon("schema") : quickActionIcon(Icon::Database, false);
     if (schema)
-        picker->addItem(scopeIcon, "默认模式", QString{});
+        picker->addItem(scopeIcon, quesail::trText(QStringLiteral("默认模式")), QString{});
     else
-        picker->addItem("连接默认数据库", QString{});
+        picker->addItem(quesail::trText(QStringLiteral("连接默认数据库")), QString{});
     for (const auto &name : names)
         picker->addItem(scopeIcon, redis ? "db" + name : name, name);
     picker->addItem(quickActionIcon(Icon::Edit, false),
-        redis ? "输入 Redis 库编号" : schema ? "输入模式名称" : "输入数据库名称");
+        quesail::trText(redis ? QStringLiteral("输入 Redis 库编号") : schema ? QStringLiteral("输入模式名称") : QStringLiteral("输入数据库名称")));
     picker->setCurrentIndex(qMax(0, picker->findData(selected)));
 }
 
@@ -1972,8 +1981,8 @@ void AiAssistant::selectContextScope(bool schema, int row) {
     auto selected = data.toString();
     if (!data.isValid()) {
         bool accepted = false;
-        const auto title = schema ? "输入模式名称" : "输入数据库名称";
-        selected = QInputDialog::getText(this, title, schema ? "模式" : "数据库", QLineEdit::Normal,
+        const auto title = quesail::trText(schema ? QStringLiteral("输入模式名称") : QStringLiteral("输入数据库名称"));
+        selected = QInputDialog::getText(this, title, quesail::trText(schema ? QStringLiteral("模式") : QStringLiteral("数据库")), QLineEdit::Normal,
             schema ? context.schema : context.database, &accepted).trimmed();
         if (!accepted || selected.isEmpty()) {
             refreshContext();

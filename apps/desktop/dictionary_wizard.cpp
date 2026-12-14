@@ -718,7 +718,7 @@ private:
             font.setPixelSize(23);
             font.setBold(true);
             painter.setFont(font);
-            painter.drawText(QPoint(19,91),"数据字典");
+            painter.drawText(QPoint(19,91),quesail::trText(QStringLiteral("数据字典")));
             painter.fillRect(QRect(19,107,119,4),colors.grid);
             painter.fillRect(QRect(19,121,81,4),colors.grid);
             painter.drawImage(QRect(16,169,180,90),dictionaryArtwork(sample));

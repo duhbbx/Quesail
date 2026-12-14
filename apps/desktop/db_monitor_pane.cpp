@@ -378,7 +378,7 @@ protected:
 
         if (samples_.isEmpty()) {
             painter.setPen(QColor(p.textMuted));
-            painter.drawText(plot, Qt::AlignCenter, QStringLiteral("暂无趋势采样"));
+            painter.drawText(plot, Qt::AlignCenter, quesail::trText(QStringLiteral("暂无趋势采样")));
             return;
         }
 

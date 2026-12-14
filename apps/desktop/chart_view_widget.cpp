@@ -215,13 +215,13 @@ void paintChart(QPainter &painter, const QRectF &bounds,
         painter.setFont(axisFont);
         painter.setPen(textMuted);
         const QRectF noteRect(bounds.right() - 180.0, bounds.top() + 10.0, 160.0, 24.0);
-        painter.drawText(noteRect, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("已按 Top-N 截断"));
+        painter.drawText(noteRect, Qt::AlignRight | Qt::AlignVCenter, quesail::trText(QStringLiteral("已按 Top-N 截断")));
     }
 
     if (data.points.isEmpty()) {
         painter.setFont(titleFont);
         painter.setPen(textMuted);
-        painter.drawText(bounds, Qt::AlignCenter, QStringLiteral("暂无可绘制数据，请调整列映射或聚合方式"));
+        painter.drawText(bounds, Qt::AlignCenter, quesail::trText(QStringLiteral("暂无可绘制数据，请调整列映射或聚合方式")));
         painter.restore();
         return;
     }
@@ -236,7 +236,7 @@ void paintChart(QPainter &painter, const QRectF &bounds,
         if (total <= 0.0) {
             painter.setFont(titleFont);
             painter.setPen(textMuted);
-            painter.drawText(bounds, Qt::AlignCenter, QStringLiteral("饼图需要正数值"));
+            painter.drawText(bounds, Qt::AlignCenter, quesail::trText(QStringLiteral("饼图需要正数值")));
             painter.restore();
             return;
         }

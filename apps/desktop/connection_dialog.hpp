@@ -59,7 +59,7 @@ private:
     QFormLayout *general_, *credentials_;
     quesail::ui::Select *sshEnvironment_=nullptr;
     quesail::ui::PushButton *editSshRoute_=nullptr,*cloudSecretButton_=nullptr;
-    QLabel *cloudSecretStatus_=nullptr;
+    QLabel *cloudSecretStatus_=nullptr,*oceanBaseTenantHint_=nullptr;
     QWidget *cloudSecretRow_=nullptr;
     quesail::CloudAuthSpec cloudAuth_;
     quesail::SecretReference secretRef_;
@@ -112,4 +112,6 @@ private:
     void applyReadOnlyView();
     void setTesting(bool);
     void setResult(const QString&, const QString& color = {});
+protected:
+    void changeEvent(QEvent *event) override;
 };

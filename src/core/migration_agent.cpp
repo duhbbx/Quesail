@@ -1847,7 +1847,7 @@ MigrationAssessmentAiAdvice analyzeMigrationAssessmentWithAi(MigrationTaskMemory
             advice.preCheckFixCommands.append(cmd);
     }
 
-    if (targetPortrait.spaceStatus == QLatin1String("不足")) {
+    if (targetPortrait.spaceStatus == QStringLiteral("不足")) {
         advice.highRiskHighlights << quesail::trText(QStringLiteral("目标实例可用空间不足（预估需 %1，当前可用 %2），必须先扩容目标表空间。"))
                                          .arg(formatMigrationBytes(targetPortrait.estimatedRequiredBytes),
                                               formatMigrationBytes(targetPortrait.availableBytes));

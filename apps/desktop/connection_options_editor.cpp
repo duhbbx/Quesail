@@ -123,8 +123,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     file(behavior, "socket", "Socket 文件");
 
     select(advancedForm, "charset", "客户端字符集", {"utf8mb4"}, true);
-    select(advancedForm, "clientTextEncoding", "文本解码覆盖", {"自动（跟随字符集）", "GBK", "GB18030", "UTF-8", "BIG5", "LATIN1"}, true)
-        ->setToolTip("当 MySQL 列（如 latin1 列）实际存储 GBK/GB18030 字节时，覆盖客户端文本读取解码编码。");
+    auto* clientTextEncodingPicker = select(advancedForm, "clientTextEncoding", "文本解码覆盖", {"自动（跟随字符集）", "GBK", "GB18030", "UTF-8", "BIG5", "LATIN1"}, true);
+    clientTextEncodingPicker->setItemData(0, QStringLiteral("__auto__"), Qt::UserRole);
+    clientTextEncodingPicker->setToolTip("当 MySQL 列（如 latin1 列）实际存储 GBK/GB18030 字节时，覆盖客户端文本读取解码编码。");
     check(advancedForm, "restrictDdl", "禁止执行 DDL 语句")
         ->setToolTip("在此连接上阻止执行 CREATE / ALTER / DROP / TRUNCATE / RENAME 语句。");
     auto* catalogLimit = number(advancedForm, "catalogObjectLimit", "单目录对象读取上限", 0, 50000);
@@ -447,7 +448,14 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
     updateKind(p.driver);select_["charset"]->setCurrentText(quesail::connectionCharset(p));
-    select_["clientTextEncoding"]->setCurrentText(a.clientTextEncoding.trimmed().isEmpty() ? QStringLiteral("自动（跟随字符集）") : a.clientTextEncoding.trimmed());
+    {
+        auto* enc = select_["clientTextEncoding"];
+        const QString saved = a.clientTextEncoding.trimmed();
+        if (saved.isEmpty())
+            enc->setCurrentIndex(0);
+        else
+            enc->setCurrentText(saved);
+    }
     check_["restrictDdl"]->setChecked(a.restrictDdl);
     number_["catalogObjectLimit"]->setValue(a.catalogObjectLimit <= 0 ? 0 : qBound(100, a.catalogObjectLimit, 50000));
     text_["databendWarehouse"]->setText(p.databendWarehouse);
@@ -514,8 +522,18 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     a.snowflakePrivateKeyFile=kind_==K::Snowflake?text_["snowflakePrivateKeyFile"]->text().trimmed():QString{};
     a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;
     {
-        const QString codec = select_["clientTextEncoding"]->currentText().trimmed();
-        a.clientTextEncoding = (codec.isEmpty() || codec == QStringLiteral("自动（跟随字符集）")) ? QString{} : codec;
+        auto* enc = select_["clientTextEncoding"];
+        if (!quesail::isMySqlFamily(kind_)) {
+            a.clientTextEncoding.clear();
+        } else {
+            const QString codec = enc->currentText().trimmed();
+            const bool isAutoItem =
+                (enc->currentIndex() == 0 && codec == enc->itemText(0).trimmed()) ||
+                enc->currentData(Qt::UserRole).toString() == QLatin1String("__auto__") ||
+                codec == QStringLiteral("自动（跟随字符集）") ||
+                codec == quesail::trText(QStringLiteral("自动（跟随字符集）"));
+            a.clientTextEncoding = (codec.isEmpty() || isAutoItem) ? QString{} : codec;
+        }
     }
     a.restrictDdl = check_["restrictDdl"]->isChecked();
     {

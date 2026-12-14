@@ -20,8 +20,8 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
   connect(pane, &ObjectsPane::scopeRequested, this, [this, pane](const quesail::CatalogNode &scope) {
     changeObjectBrowserContext(pane, pane->profileId, scope);
   });
-  const int index = addWorkspaceTab(pane, "对象", quesail::ui::objectIcon(folder.kind, true));
-  tabs_->setTabToolTip(index, profile.name + " · " + folder.name);
+  const int index = addWorkspaceTab(pane, quesail::trText(QStringLiteral("对象")), quesail::ui::objectIcon(folder.kind, true));
+  tabs_->setTabToolTip(index, profile.name + QStringLiteral(" · ") + quesail::trText(folder.name));
   connect(pane, &ObjectsPane::contextRequested, this,
           [this, pane](const quesail::CatalogNode &node, const QPoint &global) {
             if (auto *item = navigation_->catalogItem(pane->profileId, node))
@@ -34,7 +34,7 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
             const QPointer<ObjectsPane> guarded(pane);
             quesail::CatalogObjectDetails unavailable;
             if (service_.busy()) {
-              unavailable.error = "请等待当前数据库操作完成，再刷新定义。";
+              unavailable.error = quesail::trText(QStringLiteral("请等待当前数据库操作完成，再刷新定义。"));
             } else {
               const auto target = databaseToolProfile(pane->profileId, node);
               if (!guarded) return;
@@ -44,7 +44,7 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
                 refreshWorkspaceActivity();
                 return;
               } else {
-                unavailable.error = "请等待当前数据库操作完成，再刷新定义。";
+                unavailable.error = quesail::trText(QStringLiteral("请等待当前数据库操作完成，再刷新定义。"));
               }
             }
             guarded->showDetails(request, unavailable);
@@ -52,7 +52,7 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
   connect(pane, &ObjectsPane::actionRequested, this,
           [this, pane](const QString &action, const quesail::CatalogNode &node) {
             if (service_.busy()) {
-              status_->setText("请等待当前操作完成");
+              status_->setText(quesail::trText(QStringLiteral("请等待当前操作完成")));
               return;
             }
             auto *item = navigation_->catalogItem(pane->profileId, node);
@@ -196,7 +196,7 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
   pane->setContextChoices(entries, scopes, item != nullptr, showCurrent);
   pane->setBusy(service_.busy());
   if (profile != profiles_.end()) {
-    QStringList tooltip{profile->name, pane->folder.database, pane->folder.schema, pane->folder.name};
+    QStringList tooltip{profile->name, pane->folder.database, pane->folder.schema, quesail::trText(pane->folder.name)};
     tooltip.removeAll(QString{});
     tabs_->setTabToolTip(tabs_->indexOf(pane), tooltip.join(" · ").toHtmlEscaped());
   }

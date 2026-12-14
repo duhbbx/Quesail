@@ -265,6 +265,17 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     connect(openFolder_, &QPushButton::clicked, this, [this] { openArtifact(true); });
     connect(clear_, &QPushButton::clicked, &tasks_, &BackgroundTasks::clearFinished);
     connect(&tasks_, &BackgroundTasks::changed, this, [this](const QString& id) { refresh(id); });
+    dialog_->installEventFilter(this);
+    refresh({});
+}
+
+bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == dialog_ && event && event->type() == QEvent::LanguageChange)
+        retranslate();
+    return QObject::eventFilter(watched, event);
+}
+
+void TaskCenter::retranslate() {
     refresh({});
 }
 
@@ -284,8 +295,8 @@ QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex
 
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
-    entry_->setText(active ? quesail::trText(QString("任务 · %1")).arg(active) : QString("任务"));
-    entry_->setToolTip(active ? quesail::trText(QString("%1 项后台任务正在处理")).arg(active) : QString("查看后台任务"));
+    entry_->setText(active ? quesail::trText(QString("任务 · %1")).arg(active) : quesail::trText(QStringLiteral("任务")));
+    entry_->setToolTip(active ? quesail::trText(QString("%1 项后台任务正在处理")).arg(active) : quesail::trText(QStringLiteral("查看后台任务")));
 
     const auto selected = selectedId();
     const auto* task = tasks_.info(id);

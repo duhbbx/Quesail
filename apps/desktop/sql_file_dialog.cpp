@@ -354,7 +354,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
             };
             names.erase(std::remove_if(names.begin(), names.end(),
                                        [&](const auto& name) { return !showDatabase(name); }), names.end());
-            fillNames(*database, "连接默认数据库", names, suggested, showDatabase(suggested));
+            fillNames(*database, quesail::trText(QStringLiteral("连接默认数据库")), names, suggested, showDatabase(suggested));
         }
         const auto preferredSchema = isMySqlFamily(profile->driver) || profile->driver == DatabaseKind::SQLite ? QString{} : initial.schema;
         loadSchemas(preferredSchema);

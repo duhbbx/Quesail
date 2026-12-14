@@ -181,6 +181,8 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QDialog#applicationSettings QSpinBox::down-arrow, QDialog#applicationSettings QDoubleSpinBox::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
         QDialog#applicationSettings QComboBox:focus, QDialog#applicationSettings QSpinBox:focus, QDialog#applicationSettings QDoubleSpinBox:focus { border-color:%10; }
         QTabWidget#formatCategoryTabs::pane { background:%1; border:0; }
+        QTabWidget#mcpSettingsTabs::pane { background:%1; border:0; border-top:1px solid %3; }
+        QTabWidget#mcpSettingsTabs QTabBar { background:%1; border:0; }
         QTabBar#preferenceFormatTabs::tab { background:%2; color:%12; min-width:0; border:1px solid transparent; border-radius:5px; padding:6px 7px; margin-right:2px; }
         QTabBar#preferenceFormatTabs::tab:selected { background:%6; border-color:%7; color:%8; }
         QSplitter#preferencePreviewSplit::handle { background:transparent; }

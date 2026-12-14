@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -11,14 +12,44 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 I18N_DIR = ROOT / "resources" / "i18n"
 EXPECTED_LOCALES = ["zh_CN", "zh_TW", "en_US", "fr_FR", "de_DE", "ja_JP", "ko_KR", "es_ES"]
+NON_HAN_LOCALES = {"en_US", "fr_FR", "de_DE", "es_ES", "ko_KR"}
 PLACEHOLDER_RE = re.compile(r"%([1-9][0-9]*)")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def extract_placeholders(text: str) -> list[str]:
     return sorted(set(PLACEHOLDER_RE.findall(text)))
 
 
+def append_report(report_path: str | None, title: str, lines: list[str]) -> None:
+    if not report_path:
+        return
+    p = Path(report_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n=== {title} ===\n")
+        for line in lines:
+            fh.write(line + "\n")
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="Fail if any locale contains empty or whitespace-only translations (collects all).",
+    )
+    parser.add_argument(
+        "--check-cjk-leaks",
+        action="store_true",
+        help="Fail if non-Han locales (en_US, fr_FR, de_DE, es_ES, ko_KR) contain CJK characters (collects all).",
+    )
+    parser.add_argument(
+        "--report",
+        metavar="PATH",
+        help="Append complete untruncated validation findings to PATH.",
+    )
+    args = parser.parse_args()
     modules_path = I18N_DIR / "modules.json"
     if not modules_path.is_file():
         print(f"ERROR: missing {modules_path}", file=sys.stderr)
@@ -75,12 +106,16 @@ def main() -> int:
                 continue
 
             ref = source_entries.get(mod, {})
-            missing = set(ref.keys()) - set(entries.keys())
-            extra = set(entries.keys()) - set(ref.keys())
+            missing = sorted(set(ref.keys()) - set(entries.keys()))
+            extra = sorted(set(entries.keys()) - set(ref.keys()))
             if missing:
-                errors.append(f"{pack_path}: missing {len(missing)} keys (e.g. {sorted(missing)[:3]})")
+                errors.append(f"{pack_path}: missing {len(missing)} keys:")
+                for k in missing:
+                    errors.append(f"    missing key: {k!r}")
             if extra:
-                errors.append(f"{pack_path}: unexpected {len(extra)} keys (e.g. {sorted(extra)[:3]})")
+                errors.append(f"{pack_path}: unexpected {len(extra)} keys:")
+                for k in extra:
+                    errors.append(f"    unexpected key: {k!r}")
 
             for key, src_val in ref.items():
                 total_keys += 1
@@ -96,22 +131,34 @@ def main() -> int:
                         errors.append(
                             f"{pack_path}: placeholder mismatch on {key!r}: expected %{src_ph}, got %{dst_ph}"
                         )
+                    if args.check_cjk_leaks and locale in NON_HAN_LOCALES and CJK_RE.search(val):
+                        errors.append(
+                            f"{pack_path}: CJK leak in {locale} on {key!r} -> {val!r}"
+                        )
+                elif args.require_complete and locale != source_locale:
+                    errors.append(f"{pack_path}: empty translation on {key!r}")
 
         coverage_rows.append((locale, translated_keys, total_keys))
 
-    print("Locale   | Translated / Total | Coverage")
-    print("---------+--------------------+---------")
+    table_lines = [
+        "Locale   | Translated / Total | Coverage",
+        "---------+--------------------+---------",
+    ]
     for locale, done, total in coverage_rows:
         pct = (100.0 * done / total) if total else 0.0
-        print(f"{locale:<8} | {done:>8} / {total:<7} | {pct:6.1f}%")
+        table_lines.append(f"{locale:<8} | {done:>8} / {total:<7} | {pct:6.1f}%")
+    for ln in table_lines:
+        print(ln)
 
     if errors:
-        print("\nValidation FAILED:", file=sys.stderr)
+        print(f"\nValidation FAILED ({len(errors)} issue line(s)):", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
+        append_report(args.report, "check-i18n (FAIL)", table_lines + ["", f"Errors ({len(errors)}):"] + errors)
         return 1
 
     print("\nAll modular i18n packs validated successfully.")
+    append_report(args.report, "check-i18n (PASS)", table_lines)
     return 0
 
 

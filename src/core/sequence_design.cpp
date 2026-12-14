@@ -1,5 +1,6 @@
 #include "quesail/informix.hpp"
 #include "quesail/sequence_design.hpp"
+#include "quesail/i18n.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/sqlserver_dependency_drop.hpp"
@@ -1090,12 +1091,11 @@ SourceDefinition readSequenceDefinition(Database &db,
                 options(p, editParams, true);
     if (isSpanner(p.driver))
         edit = "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
-               "\n  -- 填写 SET OPTIONS (...) 或 SKIP RANGE / RESTART COUNTER "
-               "WITH 参数";
+               "\n  " + quesail::trText(QStringLiteral("-- 填写 SET OPTIONS (...) 或 SKIP RANGE / RESTART COUNTER WITH 参数"));
     // An empty option list is intentional: the user chooses a change; do
     // not infer an increment or reset a sequence from a current value.
     if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
-        edit += "\n  -- 在此填写要修改的序列参数";
+        edit += "\n  " + quesail::trText(QStringLiteral("-- 在此填写要修改的序列参数"));
     if (p.driver == K::TdSql)
         edit = "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", /* 下一值 */ , 0)";
     const bool alterSupported =

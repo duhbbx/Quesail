@@ -446,7 +446,7 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   using namespace quesail::ui;
   namespace appearance = databaseActionForm;
   const bool force=database && cascade && driver==quesail::DatabaseKind::CustomPostgres;
-  const auto command = (force ? "强制删除" : cascade ? "级联删除" : "删除") + object;
+  const auto command = quesail::trText((force ? QStringLiteral("强制删除") : cascade ? QStringLiteral("级联删除") : QStringLiteral("删除")) + object);
   setObjectName("namespaceDropDialog");
   setProperty("databaseAction", true);
   setWindowTitle(command);
@@ -467,8 +467,7 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade && driver == quesail::DatabaseKind::Db2
-                    ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。"
-            "操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
+                    ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
           : cascade && driver == quesail::DatabaseKind::SQLServer
                     ? "将删除此 Schema 及其对象。发现范围外的依赖后回滚操作。"
           : cascade && driver == quesail::DatabaseKind::DuckDb

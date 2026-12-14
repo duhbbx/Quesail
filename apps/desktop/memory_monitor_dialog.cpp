@@ -129,7 +129,7 @@ protected:
 
         if (!root_ || root_->value <= 0) {
             painter.setPen(palette().placeholderText().color());
-            painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("点击“开始采样”采集调用栈并生成火焰图"));
+            painter.drawText(rect(), Qt::AlignCenter, quesail::trText(QStringLiteral("点击“开始采样”采集调用栈并生成火焰图")));
             return;
         }
         if (!focus_)

@@ -556,7 +556,7 @@ protected:
         }
         painter.setPen(QColor("#344d64"));
         if (bars.isEmpty()) {
-            painter.drawText(rect(), Qt::AlignCenter, "所选数值列没有可绘制的数据");
+            painter.drawText(rect(), Qt::AlignCenter, quesail::trText(QStringLiteral("所选数值列没有可绘制的数据")));
             return;
         }
         const auto left = 158.0, right = double(width() - 78);

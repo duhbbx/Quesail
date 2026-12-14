@@ -625,35 +625,35 @@ QString migrationObjectKindKey(MigrationObjectKind kind) {
 QString migrationObjectKindLabel(MigrationObjectKind kind) {
     switch (kind) {
     case MigrationObjectKind::Table:
-        return QStringLiteral("表");
+        return quesail::trText(QStringLiteral("表"));
     case MigrationObjectKind::View:
-        return QStringLiteral("视图");
+        return quesail::trText(QStringLiteral("视图"));
     case MigrationObjectKind::MaterializedView:
-        return QStringLiteral("物化视图");
+        return quesail::trText(QStringLiteral("物化视图"));
     case MigrationObjectKind::Function:
-        return QStringLiteral("函数");
+        return quesail::trText(QStringLiteral("函数"));
     case MigrationObjectKind::Procedure:
-        return QStringLiteral("存储过程");
+        return quesail::trText(QStringLiteral("存储过程"));
     case MigrationObjectKind::Trigger:
-        return QStringLiteral("触发器");
+        return quesail::trText(QStringLiteral("触发器"));
     case MigrationObjectKind::Sequence:
-        return QStringLiteral("序列");
+        return quesail::trText(QStringLiteral("序列"));
     case MigrationObjectKind::Type:
-        return QStringLiteral("自定义类型");
+        return quesail::trText(QStringLiteral("自定义类型"));
     case MigrationObjectKind::Package:
-        return QStringLiteral("包");
+        return quesail::trText(QStringLiteral("包"));
     case MigrationObjectKind::DbLink:
-        return QStringLiteral("DBLink");
+        return quesail::trText(QStringLiteral("DBLink"));
     case MigrationObjectKind::TableData:
-        return QStringLiteral("表数据");
+        return quesail::trText(QStringLiteral("表数据"));
     case MigrationObjectKind::Index:
-        return QStringLiteral("二级索引");
+        return quesail::trText(QStringLiteral("二级索引"));
     case MigrationObjectKind::Constraint:
-        return QStringLiteral("表约束");
+        return quesail::trText(QStringLiteral("表约束"));
     case MigrationObjectKind::ForeignKey:
-        return QStringLiteral("外键约束");
+        return quesail::trText(QStringLiteral("外键约束"));
     }
-    return QStringLiteral("表");
+    return quesail::trText(QStringLiteral("表"));
 }
 
 MigrationObjectKind migrationObjectKindFromKey(const QString &key) {
@@ -721,41 +721,41 @@ int migrationStageOrder(MigrationObjectKind kind) {
 QString migrationStageLabel(MigrationStage stage) {
     switch (stage) {
     case MigrationStage::SequencesAndTypes:
-        return QStringLiteral("1. 序列与自定义类型");
+        return quesail::trText(QStringLiteral("1. 序列与自定义类型"));
     case MigrationStage::TablesAndPrimaryKeys:
-        return QStringLiteral("2. 基础表结构与主键");
+        return quesail::trText(QStringLiteral("2. 基础表结构与主键"));
     case MigrationStage::TableData:
-        return QStringLiteral("3. 表数据批量迁移");
+        return quesail::trText(QStringLiteral("3. 表数据批量迁移"));
     case MigrationStage::ForeignKeysAndIndexes:
-        return QStringLiteral("4. 外键约束与二级索引");
+        return quesail::trText(QStringLiteral("4. 外键约束与二级索引"));
     case MigrationStage::ViewsAndMaterialized:
-        return QStringLiteral("5. 视图与物化视图");
+        return quesail::trText(QStringLiteral("5. 视图与物化视图"));
     case MigrationStage::RoutinesAndPackages:
-        return QStringLiteral("6. 函数、存储过程与程序包");
+        return quesail::trText(QStringLiteral("6. 函数、存储过程与程序包"));
     case MigrationStage::TriggersAndDbLinks:
-        return QStringLiteral("7. 触发器与 DBLink");
+        return quesail::trText(QStringLiteral("7. 触发器与 DBLink"));
     }
-    return QStringLiteral("2. 基础表结构与主键");
+    return quesail::trText(QStringLiteral("2. 基础表结构与主键"));
 }
 
 QString migrationStageShortLabel(MigrationStage stage) {
     switch (stage) {
     case MigrationStage::SequencesAndTypes:
-        return QStringLiteral("1. 序列与类型");
+        return quesail::trText(QStringLiteral("1. 序列与类型"));
     case MigrationStage::TablesAndPrimaryKeys:
-        return QStringLiteral("2. 基础表与主键");
+        return quesail::trText(QStringLiteral("2. 基础表与主键"));
     case MigrationStage::TableData:
-        return QStringLiteral("3. 表数据迁移");
+        return quesail::trText(QStringLiteral("3. 表数据迁移"));
     case MigrationStage::ForeignKeysAndIndexes:
-        return QStringLiteral("4. 外键与索引");
+        return quesail::trText(QStringLiteral("4. 外键与索引"));
     case MigrationStage::ViewsAndMaterialized:
-        return QStringLiteral("5. 视图与物化视图");
+        return quesail::trText(QStringLiteral("5. 视图与物化视图"));
     case MigrationStage::RoutinesAndPackages:
-        return QStringLiteral("6. 例程与程序包");
+        return quesail::trText(QStringLiteral("6. 例程与程序包"));
     case MigrationStage::TriggersAndDbLinks:
-        return QStringLiteral("7. 触发器与链接");
+        return quesail::trText(QStringLiteral("7. 触发器与链接"));
     }
-    return QStringLiteral("2. 基础表与主键");
+    return quesail::trText(QStringLiteral("2. 基础表与主键"));
 }
 
 bool isTargetSqlReservedWord(const QString &identifier, DatabaseKind targetKind) {

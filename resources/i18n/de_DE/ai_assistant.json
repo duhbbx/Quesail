@@ -487,6 +487,7 @@
     "每批脚本大小上限": "Max. Skriptgröße pro Stapel",
     "每批语句上限": "Max. Anweisungen pro Stapel",
     "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，": "Max. Anweisungen pro Stapel:  %1 für reguläre Abfrage-Tabs, %2 Anweisungen / %3 Bytes für automatische KI-Ausführung und Standard-SQL-Prüfung,",
+    "每批语句上限  普通查询页 %1 条，AI 自动执行和常规 SQL 审核 %2 条 / %3 字节，MCP 只读查询 %4 条，SQL 文件每个 %5 条。": "Anweisungen pro Batch: Abfrage-Tab %1, KI-Auto-Ausführung & SQL-Prüfung %2 / %3 Bytes, schreibgeschützte MCP-Abfrage %4, SQL-Datei %5.",
     "每次只读查询最多执行": "Max. Ausführungen pro Nur-Lese-Abfrage",
     "每次调用最多 %1 条只读 SQL。": "Bis zu %1 schreibgeschützte SQL-Anweisungen pro Aufruf.",
     "没有匹配的对话": "Keine passenden Unterhaltungen",

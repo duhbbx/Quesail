@@ -166,7 +166,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
 
     auto* split = new QSplitter(Qt::Horizontal);
     split->setChildrenCollapsible(false);
-    split->setHandleWidth(5);
+    split->setHandleWidth(1);
     auto* left = new QWidget;
     left->setMinimumWidth(195);
     auto* navigation = new QVBoxLayout(left);

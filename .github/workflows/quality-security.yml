@@ -17,15 +17,30 @@ concurrency:
 
 jobs:
   secret-scan:
-    name: Secret Guard & Manifest Scripts
+    name: Secret Guard, i18n Audit & Manifest Scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Scan repository for accidental credentials
+        with:
+          fetch-depth: 0
+      - name: Scan repository for accidental credentials and i18n gaps
+        env:
+          QUESAIL_I18N_REPORT: i18n-audit-report.txt
         run: |
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
+            export QUESAIL_DIFF_BASE="${{ github.event.pull_request.base.sha }}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            export QUESAIL_DIFF_BASE="HEAD~1"
+          fi
           python3 -m py_compile scripts/check-staged-secrets.py scripts/generate-release-manifest.py
           python3 scripts/check-staged-secrets.py --all
+          bash scripts/check-ui-standards.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: quality-i18n-audit-report
+          path: i18n-audit-report.txt
 
   static-analysis:
     name: Cppcheck Static Analysis

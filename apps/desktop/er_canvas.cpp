@@ -1,4 +1,5 @@
 #include "er_canvas.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/er_routing.hpp"
 #include <QApplication>
 #include <QFontMetricsF>
@@ -189,11 +190,13 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
     }
     if (e.table.columns.size() > shown) {
         p.setPen(interactive ? accent : muted);
-        drawText(p,fieldsLink(box),QString(interactive ? "展开其余 %1 个字段" : "另有 %1 个字段")
+        drawText(p,fieldsLink(box),(interactive
+                 ? quesail::trText(QStringLiteral("展开其余 %1 个字段"))
+                 : quesail::trText(QStringLiteral("另有 %1 个字段")))
                  .arg(e.table.columns.size()-shown));
     } else if (interactive && !notes && box.height() > m::cardHeight) {
         p.setPen(accent);
-        drawText(p,fieldsLink(box),"收起字段");
+        drawText(p,fieldsLink(box),quesail::trText(QStringLiteral("收起字段")));
     }
 }
 
@@ -481,7 +484,7 @@ void Canvas::paintEvent(QPaintEvent*) {
     if (!project_ || !graph_ || graph_->active.isEmpty()) {
         painter.setFont(diagramFont(15,true));
         painter.setPen(muted);
-        painter.drawText(rect(),Qt::AlignCenter,"导入数据库结构，或新建表开始建模");
+        painter.drawText(rect(),Qt::AlignCenter,quesail::trText(QStringLiteral("导入数据库结构，或新建表开始建模")));
         return;
     }
     const QRectF screen(origin_,QSizeF(width()/scale_,height()/scale_));

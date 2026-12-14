@@ -172,19 +172,32 @@ void QueryPane::connectControls() {
     // visible and restore the most recent check when the cursor leaves it.
     checkStatus_->setTextFormat(Qt::PlainText);
     currentCheckMessage_ = checkStatus_->text();
-    const auto updateCheckStatus = [this, help = checkStatus_->toolTip()] {
-        checkStatus_->setText(insertColumnHint_.isEmpty() ? currentCheckMessage_ : insertColumnHint_);
-        checkStatus_->setToolTip(insertColumnHint_.isEmpty() ? help :
-            QStringLiteral("<qt>%1<br/>%2<br/><br/>%3</qt>").arg(insertColumnHint_.toHtmlEscaped(),
-                currentCheckMessage_.toHtmlEscaped(), help.toHtmlEscaped()));
+    refreshCheckStatus_ = [this] {
+        static constexpr const char *kHelp =
+            "本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。";
+        const QString help = quesail::trText(QString::fromUtf8(kHelp));
+        const QString translatedMsg = quesail::trText(currentCheckMessage_);
+        const QString translatedHint = quesail::trText(insertColumnHint_);
+        const QString full = translatedHint.isEmpty() ? translatedMsg : translatedHint;
+        checkStatus_->setProperty("_fullStatusText", full);
+        const int cap = checkStatus_->maximumWidth() > 0 && checkStatus_->maximumWidth() < QWIDGETSIZE_MAX
+                            ? checkStatus_->maximumWidth()
+                            : 460;
+        checkStatus_->setText(checkStatus_->fontMetrics().elidedText(full, Qt::ElideRight, cap));
+        checkStatus_->setToolTip(translatedHint.isEmpty()
+            ? (full.isEmpty() ? help : QStringLiteral("<qt>%1<br/><br/>%2</qt>").arg(full.toHtmlEscaped(), help.toHtmlEscaped()))
+            : QStringLiteral("<qt>%1<br/>%2<br/><br/>%3</qt>").arg(translatedHint.toHtmlEscaped(),
+                translatedMsg.toHtmlEscaped(), help.toHtmlEscaped()));
     };
-    connect(editor, &SqlEditor::diagnosticStatusChanged, checkStatus_, [this, updateCheckStatus](const QString &text) {
+    connect(editor, &SqlEditor::diagnosticStatusChanged, checkStatus_, [this](const QString &text) {
         currentCheckMessage_ = text;
-        updateCheckStatus();
+        if (refreshCheckStatus_)
+            refreshCheckStatus_();
     });
-    connect(editor, &SqlEditor::insertPairHintChanged, checkStatus_, [this, updateCheckStatus](const QString &hint) {
+    connect(editor, &SqlEditor::insertPairHintChanged, checkStatus_, [this](const QString &hint) {
         insertColumnHint_ = hint;
-        updateCheckStatus();
+        if (refreshCheckStatus_)
+            refreshCheckStatus_();
     });
 
     resultTabs->tabBar()->setExpanding(false);
@@ -920,16 +933,28 @@ void QueryPane::explainCurrent() {
 
 QString QueryPane::resultSummary(const quesail::QueryResult &result) {
     if (result.cancelled)
-        return "查询已停止";
-    if (!result.error.isEmpty())
-        return "执行失败：" + result.error;
+        return quesail::trText(QStringLiteral("查询已停止"));
+    if (!result.error.isEmpty()) {
+        const QString heading = quesail::trText(QStringLiteral("执行失败："));
+        const QString gap = (!heading.isEmpty() && !heading.endsWith(QLatin1Char(' ')) &&
+                             !heading.endsWith(QChar(0xFF1A)))
+                                ? QStringLiteral(" ")
+                                : QString{};
+        return heading + gap + result.error;
+    }
     if (result.columns.isEmpty())
         return quesail::trText(QString("执行成功 · 影响 %1 行 · %2 ms"))
             .arg(result.affectedRows).arg(result.elapsedMs);
+    const QString truncSuffix = result.truncated
+        ? (QStringLiteral(" · ") + quesail::trText(QStringLiteral("已到缓存上限")))
+        : QString{};
+    const QString cellSuffix = result.cellTruncated
+        ? (QStringLiteral(" · ") + quesail::trText(QStringLiteral("部分单元格已截断")))
+        : QString{};
     return quesail::trText(QString("%1 行 · %2 ms%3%4"))
         .arg(result.rows.size()).arg(result.elapsedMs)
-        .arg(result.truncated ? " · 已到缓存上限" : "")
-        .arg(result.cellTruncated ? " · 部分单元格已截断" : "");
+        .arg(truncSuffix)
+        .arg(cellSuffix);
 }
 
 bool QueryPane::hasActiveTransaction() const {
@@ -1959,8 +1984,10 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     sessionContextChanged |= outcome.sessionContextChanged;
     if (outcome.analyzedOnly) {
         showResults(outcome);
-        messages->appendPlainText(outcome.result.cancelled
-            ? "本地解析已停止；SQL 未执行" : "本地 AST 解析完成；SQL 未执行");
+        messages->appendPlainText(quesail::trText(
+            outcome.result.cancelled
+                ? QStringLiteral("本地解析已停止；SQL 未执行")
+                : QStringLiteral("本地 AST 解析完成；SQL 未执行")));
         return;
     }
 
@@ -1996,9 +2023,9 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                                 statement.sql, source, statement.begin, statement.end);
         if (outcome.explained) {
             for (const auto& command : outcome.estimatedPlan.request.commands)
-                messages->appendSql("执行计划请求", quesail::queryTraceText(command), source, 0, source.length);
+                messages->appendSql(quesail::trText(QStringLiteral("执行计划请求")), quesail::queryTraceText(command), source, 0, source.length);
             if (outcome.estimatedPlan.request.genericParameters)
-                messages->appendPlainText("执行计划使用占位符估算，参数值未发送。");
+                messages->appendPlainText(quesail::trText(QStringLiteral("执行计划使用占位符估算，参数值未发送。")));
         }
         messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty());
     } else {
@@ -2110,6 +2137,8 @@ void QueryPane::changeEvent(QEvent *event) {
         }
         if (transactionStatus)
             updateTransaction(stop && stop->isEnabled());
+        if (refreshCheckStatus_)
+            refreshCheckStatus_();
     }
 }
 

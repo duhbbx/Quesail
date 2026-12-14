@@ -3,12 +3,17 @@
 #include "connection_dialog.hpp"
 #include "database_action_form.hpp"
 #include "editor.hpp"
+#include "main_window.hpp"
 #include "message_dialog.hpp"
+#include "migration_copilot_panel.hpp"
+#include "object_dialogs.hpp"
 #include "popup_surface.hpp"
 #include "preferences_widgets.hpp"
 #include "query_pane.hpp"
 #include "quesail/ai_completion.hpp"
+#include "quesail/connection_options.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/ui_theme.hpp"
 #include "ui_i18n_filter.hpp"
@@ -21,6 +26,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -29,14 +35,17 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -59,6 +68,7 @@ private slots:
     void listSpinboxModelHeadersToolbarMenuAndAiPrompt();
     void dialogButtonsAndConnectionI18nWidth();
     void darkControlsAndLayoutGuards();
+    void enUsRuntimeNoUntranslatedCjk();
 };
 
 #ifndef Q_MOC_RUN
@@ -786,8 +796,9 @@ void ThemeSystemTest::darkControlsAndLayoutGuards() {
     profiles << p;
     QueryPane pane(profiles, quesail::WorkspaceTabKind::Query);
     pane.setSafetyReviewPending(false);
-    pane.resize(960, 760);
+    pane.resize(1680, 760);
     pane.show();
+    QCoreApplication::processEvents();
     QCoreApplication::processEvents();
     auto *resultArea = pane.findChild<QWidget *>(QStringLiteral("queryResultArea"));
     auto *resultHeader = pane.findChild<QWidget *>(QStringLiteral("resultHeader"));
@@ -798,6 +809,15 @@ void ThemeSystemTest::darkControlsAndLayoutGuards() {
     auto *formatBtn = pane.findChild<QToolButton *>(QStringLiteral("formatQuery"));
     QVERIFY(formatBtn);
     QCOMPARE(formatBtn->text(), QStringLiteral("Format SQL"));
+    auto *checkStatusLbl = pane.findChild<QLabel *>(QStringLiteral("sqlCheckStatus"));
+    QVERIFY(checkStatusLbl);
+    QVERIFY2(checkStatusLbl->maximumWidth() > 180 && checkStatusLbl->maximumWidth() <= 460,
+             qPrintable(QStringLiteral("Unexpected sqlCheckStatus maxWidth: %1").arg(checkStatusLbl->maximumWidth())));
+    QueryResult errRes;
+    errRes.error = QStringLiteral("Access denied");
+    const QString errSummary = QueryPane::resultSummary(errRes);
+    QVERIFY(errSummary.startsWith(QStringLiteral("Execution failed:")));
+    QVERIFY(errSummary.contains(QStringLiteral("Access denied")));
     pane.close();
 
     // Live LayoutRequest & WindowTitleChange interception after show().
@@ -820,6 +840,263 @@ void ThemeSystemTest::darkControlsAndLayoutGuards() {
              QStringLiteral("Failed to read options. You can enter them manually.\nToo many options; please enter the name directly"));
     QCOMPARE(dataLbl->text(), QStringLiteral("级联删除数据库"));
     liveDlg.close();
+
+    // Dark-mode item-view checkable indicator (QTableWidget / QTreeWidget / QListWidget).
+    QTableWidget checkTable(1, 1);
+    checkTable.resize(200, 80);
+    auto *checkItem = new QTableWidgetItem;
+    checkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+    checkItem->setCheckState(Qt::Checked);
+    checkTable.setItem(0, 0, checkItem);
+    ui::applyTheme(&checkTable, activeThemeSpec());
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QTableWidget::indicator:checked")));
+    checkTable.show();
+    QCoreApplication::processEvents();
+    const QRect cellRect = checkTable.visualItemRect(checkItem);
+    const QImage tableImg = checkTable.viewport()->grab().toImage();
+    int checkedBright = 0;
+    const int maxX = qMin(tableImg.width(), cellRect.left() + 36);
+    const int maxY = qMin(tableImg.height(), cellRect.bottom() + 1);
+    for (int y = qMax(0, cellRect.top()); y < maxY; ++y) {
+        for (int x = qMax(0, cellRect.left()); x < maxX; ++x) {
+            if (tableImg.pixelColor(x, y).lightness() >= 120)
+                ++checkedBright;
+        }
+    }
+    QVERIFY2(checkedBright >= 20, "Dark-mode checked item-view indicator must render visibly bright");
+    checkTable.close();
+
+    // MigrationCopilotPanel uses theme card styling (no hardcoded #f8fafc) and translates stage/context.
+    MigrationCopilotPanel copilot;
+    copilot.setCurrentStage(QStringLiteral("S4 对象与策略"), QString{});
+    copilot.show();
+    QCoreApplication::processEvents();
+    auto *ctrlCard = copilot.findChild<QFrame *>(QStringLiteral("copilotControlCard"));
+    QVERIFY(ctrlCard);
+    QVERIFY(!ctrlCard->styleSheet().contains(QStringLiteral("#f8fafc"), Qt::CaseInsensitive));
+    QVERIFY(!ctrlCard->styleSheet().contains(QStringLiteral("#e2e8f0"), Qt::CaseInsensitive));
+    auto *stageBadge = copilot.findChild<QLabel *>(QStringLiteral("copilotStageBadge"));
+    QVERIFY(stageBadge);
+    for (const QChar ch : stageBadge->text()) {
+        QVERIFY2(!(ch.unicode() >= 0x4E00 && ch.unicode() <= 0x9FFF),
+                 qPrintable(stageBadge->text()));
+    }
+    copilot.close();
+
+    // Global QTabBar rule strips light native background in dark mode.
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QTabBar { background:transparent; border:0; }")));
+
+    // ObjectDetailsDialog translates "对象类型" and "摘要说明" values (e.g. "类型", "表类型 (TVP)").
+    CatalogNode typeNode;
+    typeNode.kind = QStringLiteral("type");
+    typeNode.object = QStringLiteral("OrderItemList");
+    typeNode.name = QStringLiteral("OrderItemList");
+    ui::ObjectDetailsDialog detailsDlg(p, typeNode, nullptr);
+    CatalogObjectDetails details;
+    details.properties << qMakePair(QStringLiteral("对象类型"), QStringLiteral("类型"))
+                       << qMakePair(QStringLiteral("摘要说明"), QStringLiteral("表类型 (TVP)"));
+    detailsDlg.showDetails(details);
+    auto *detailsTable = detailsDlg.findChild<QTableView *>();
+    QVERIFY(detailsTable && detailsTable->model());
+    bool foundType = false, foundTvp = false;
+    for (int r = 0; r < detailsTable->model()->rowCount(); ++r) {
+        const QString val = detailsTable->model()->index(r, 1).data().toString();
+        if (val == QStringLiteral("Type")) foundType = true;
+        if (val == QStringLiteral("Table Type (TVP)")) foundTvp = true;
+    }
+    QVERIFY2(foundType, "ObjectDetailsDialog must translate 对象类型 -> Type");
+    QVERIFY2(foundTvp, "ObjectDetailsDialog must translate 摘要说明 -> Table Type (TVP)");
+
+    // ConnectionDialog under EnUs must keep default clientTextEncoding empty on Test/Save (SQL Server & MySQL).
+    QueryService qs;
+    ConnectionProfile sqlSrvProf;
+    sqlSrvProf.driver = DatabaseKind::SQLServer;
+    sqlSrvProf.host = QStringLiteral("127.0.0.1");
+    sqlSrvProf.port = 1433;
+    sqlSrvProf.user = QStringLiteral("sa");
+    ConnectionDialog sqlSrvDlg(sqlSrvProf, true, {}, qs, nullptr, false, false);
+    sqlSrvDlg.show();
+    QCoreApplication::processEvents();
+    const ConnectionProfile outSqlSrv = sqlSrvDlg.profile();
+    QCOMPARE(outSqlSrv.advanced.clientTextEncoding, QString());
+    quesail::validateConnectionOptions(outSqlSrv);
+    sqlSrvDlg.close();
+
+    ConnectionProfile mysqlProf;
+    mysqlProf.driver = DatabaseKind::MySQL;
+    mysqlProf.host = QStringLiteral("127.0.0.1");
+    mysqlProf.port = 3306;
+    mysqlProf.user = QStringLiteral("root");
+    ConnectionDialog mysqlDlg(mysqlProf, true, {}, qs, nullptr, false, false);
+    mysqlDlg.show();
+    QCoreApplication::processEvents();
+    const ConnectionProfile outMysql = mysqlDlg.profile();
+    QCOMPARE(outMysql.advanced.clientTextEncoding, QString());
+    quesail::validateConnectionOptions(outMysql);
+    mysqlDlg.close();
+}
+
+namespace {
+
+bool hasCjkChar(const QString &text) {
+    for (const QChar ch : text) {
+        const ushort u = ch.unicode();
+        if (u >= 0x4E00 && u <= 0x9FFF)
+            return true;
+    }
+    return false;
+}
+
+bool isAllowedNativeLanguageText(const QString &text) {
+    const QString t = text.trimmed();
+    return t == QStringLiteral("简体中文")
+        || t == QStringLiteral("繁體中文")
+        || t == QStringLiteral("日本語")
+        || t == QStringLiteral("한국어");
+}
+
+void collectCjkViolations(QWidget *root, const QString &scope, QStringList &violations) {
+    if (!root)
+        return;
+
+    QSet<const void *> seen;
+    auto record = [&](const QObject *obj, const QString &prop, const QString &text) {
+        if (!obj || text.trimmed().isEmpty() || obj->property("i18nSkip").toBool())
+            return;
+        if (isAllowedNativeLanguageText(text))
+            return;
+        if (hasCjkChar(text)) {
+            violations.append(QStringLiteral("[%1] %2(%3).%4 = %5")
+                                  .arg(scope,
+                                       QString::fromLatin1(obj->metaObject()->className()),
+                                       obj->objectName(),
+                                       prop,
+                                       text));
+        }
+    };
+
+    QList<QWidget *> widgets = root->findChildren<QWidget *>();
+    widgets.prepend(root);
+    for (QWidget *w : widgets) {
+        if (!w || w->property("i18nSkip").toBool())
+            continue;
+        if (w == root || w->isWindow())
+            record(w, QStringLiteral("windowTitle"), w->windowTitle());
+        if (auto *btn = qobject_cast<QAbstractButton *>(w)) {
+            record(w, QStringLiteral("text"), btn->text());
+            record(w, QStringLiteral("toolTip"), btn->toolTip());
+        } else if (auto *lbl = qobject_cast<QLabel *>(w)) {
+            record(w, QStringLiteral("text"), lbl->text());
+            record(w, QStringLiteral("toolTip"), lbl->toolTip());
+        } else if (auto *grp = qobject_cast<QGroupBox *>(w)) {
+            record(w, QStringLiteral("title"), grp->title());
+        } else if (auto *tabs = qobject_cast<QTabBar *>(w)) {
+            for (int i = 0; i < tabs->count(); ++i) {
+                record(w, QStringLiteral("tabText[%1]").arg(i), tabs->tabText(i));
+                record(w, QStringLiteral("tabToolTip[%1]").arg(i), tabs->tabToolTip(i));
+            }
+        } else if (auto *combo = qobject_cast<QComboBox *>(w)) {
+            for (int i = 0; i < combo->count(); ++i)
+                record(w, QStringLiteral("itemText[%1]").arg(i), combo->itemText(i));
+        } else if (auto *tree = qobject_cast<QTreeWidget *>(w)) {
+            if (auto *hdr = tree->headerItem()) {
+                for (int col = 0; col < tree->columnCount(); ++col)
+                    record(w, QStringLiteral("header[%1]").arg(col), hdr->text(col));
+            }
+        } else if (auto *tbl = qobject_cast<QTableWidget *>(w)) {
+            for (int col = 0; col < tbl->columnCount(); ++col) {
+                if (auto *hdr = tbl->horizontalHeaderItem(col))
+                    record(w, QStringLiteral("hHeader[%1]").arg(col), hdr->text());
+            }
+        } else if (auto *le = qobject_cast<QLineEdit *>(w)) {
+            record(w, QStringLiteral("placeholderText"), le->placeholderText());
+        } else if (auto *te = qobject_cast<QTextEdit *>(w)) {
+            record(w, QStringLiteral("placeholderText"), te->placeholderText());
+        } else if (auto *pte = qobject_cast<QPlainTextEdit *>(w)) {
+            record(w, QStringLiteral("placeholderText"), pte->placeholderText());
+        }
+    }
+
+    for (QAction *act : root->findChildren<QAction *>()) {
+        if (!act || act->isSeparator() || seen.contains(act))
+            continue;
+        seen.insert(act);
+        record(act, QStringLiteral("text"), act->text());
+        record(act, QStringLiteral("toolTip"), act->toolTip());
+    }
+    for (QMenu *menu : root->findChildren<QMenu *>()) {
+        if (!menu || seen.contains(menu))
+            continue;
+        seen.insert(menu);
+        record(menu, QStringLiteral("title"), menu->title());
+    }
+}
+
+} // namespace
+
+void ThemeSystemTest::enUsRuntimeNoUntranslatedCjk() {
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    const auto restore = qScopeGuard([] {
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+    });
+
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+
+    ApplicationSettings enPrefs;
+    enPrefs.uiLanguage = QStringLiteral("en_US");
+    saveApplicationSettings(localStorePath(tmpDir.path()), enPrefs);
+
+    QStringList violations;
+
+    // MainWindow constructor reads saved preferences (default zh_CN); switch live to EnUs afterwards.
+    MainWindow mainWindow(tmpDir.path(), nullptr, nullptr, false);
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::retranslateWidgetTree(&mainWindow);
+    mainWindow.show();
+    QCoreApplication::processEvents();
+    collectCjkViolations(&mainWindow, QStringLiteral("MainWindow"), violations);
+    mainWindow.close();
+
+    QueryService qs;
+    ConnectionProfile pgProf;
+    pgProf.driver = DatabaseKind::PostgreSQL;
+    pgProf.host = QStringLiteral("127.0.0.1");
+    pgProf.port = 5432;
+    pgProf.user = QStringLiteral("postgres");
+    ConnectionDialog connDlg(pgProf, true, {}, qs, nullptr, false, false);
+    connDlg.show();
+    QCoreApplication::processEvents();
+    collectCjkViolations(&connDlg, QStringLiteral("ConnectionDialog"), violations);
+    connDlg.close();
+
+    MigrationCopilotPanel copilot;
+    copilot.setCurrentStage(QStringLiteral("S4 对象与策略"), QString{});
+    copilot.show();
+    QCoreApplication::processEvents();
+    collectCjkViolations(&copilot, QStringLiteral("MigrationCopilotPanel"), violations);
+    copilot.close();
+
+    ui::MessageDialog msgDlg(QMessageBox::Information,
+                             QStringLiteral("关闭连接"),
+                             QStringLiteral("关闭此连接的所有会话？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"),
+                             QMessageBox::Ok);
+    msgDlg.show();
+    QCoreApplication::processEvents();
+    collectCjkViolations(&msgDlg, QStringLiteral("MessageDialog"), violations);
+    msgDlg.close();
+
+    if (!violations.isEmpty()) {
+        qWarning().noquote() << QStringLiteral("Runtime en_US CJK leak audit found %1 violation(s):")
+                                    .arg(violations.size());
+        for (const QString &v : violations)
+            qWarning().noquote() << " " << v;
+    }
+    QVERIFY2(violations.isEmpty(),
+             qPrintable(QStringLiteral("Found %1 untranslated CJK widget/action item(s) under en_US")
+                            .arg(violations.size())));
 }
 
 #endif

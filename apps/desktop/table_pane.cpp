@@ -785,7 +785,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     std::function<QComboBox*(QWidget*)> columnPicker;
     if (supportedCollations)
         columnPicker = [createPicker](QWidget* parent) { return createPicker(parent, "columnCollation", "排序规则"); };
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);fields->setSelectionMode(QAbstractItemView::ExtendedSelection);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);fields->setSelectionMode(QAbstractItemView::ExtendedSelection);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields,columnPicker));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,88);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,quesail::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);
     auto* fieldFilterBar = new QWidget(fieldPage_);
     fieldFilterBar->setObjectName("tableFieldFilterBar");
     auto* fieldFilterLayout = new QHBoxLayout(fieldFilterBar);
@@ -867,7 +867,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         generatedEdit->hide();
         generation->hide();
     }
-    for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
+    for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,88);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
     if (p.driver==K::Materialize) {
         fields->setColumnHidden(12,true);
         if (!existing) fields->setColumnHidden(4,false);
@@ -1807,8 +1807,10 @@ bool TablePane::matchesTable(const QString &id, const quesail::CatalogNode &tabl
 }
 
 QString TablePane::tabTitle() const {
-    return QString(baseline.exists ? "修改表 · " : "新建表 · ") +
-           (name->text().isEmpty() ? "未命名" : name->text()) + (dirty() ? " *" : "");
+    return quesail::trText(baseline.exists ? QStringLiteral("修改表") : QStringLiteral("新建表")) +
+           QStringLiteral(" · ") +
+           (name->text().isEmpty() ? quesail::trText(QStringLiteral("未命名")) : name->text()) +
+           (dirty() ? QStringLiteral(" *") : QString{});
 }
 
 bool TablePane::canSave() const {
@@ -1856,9 +1858,10 @@ void TablePane::setFeedback(const QString& text, Feedback level) {
     }
     using Icon = quesail::ui::QuickActionIcon;
     const auto icon = level == Feedback::Error ? Icon::Close : Icon::Info;
-    feedbackIcon_->setPixmap(quesail::ui::quickActionIcon(icon, false,
-                              QColor(level == Feedback::Error ? "#a33231" : level == Feedback::Warning ? "#815803" : "#416681")).pixmap(16, 16));
-    message->setText(text);
+    const auto &tc = quesail::activeThemeSpec().colors;
+    const QColor iconColor(level == Feedback::Error ? tc.danger : level == Feedback::Warning ? tc.warning : tc.accentText);
+    feedbackIcon_->setPixmap(quesail::ui::quickActionIcon(icon, false, iconColor).pixmap(16, 16));
+    message->setText(quesail::trText(text));
 }
 
 void TablePane::setDesignInProgress(bool running, const QString &status) {
@@ -2266,14 +2269,14 @@ void TablePane::updateTools() {
     const auto row=fields->currentIndex().row();
     const bool removeDraft=row>=0 && row<model->columns.size() && model->columns[row].originalName.isEmpty();
     remove->setVisible(object || column);
-    add->setText("添加" + label);
-    remove->setText(generic ? QString("移除新字段") : "删除" + label);
+    add->setText(quesail::trText(QStringLiteral("添加") + label));
+    remove->setText(quesail::trText(generic ? QStringLiteral("移除新字段") : (QStringLiteral("删除") + label)));
     const bool accessRule=profile.driver==K::Access && object && type==O::Check;
     add->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex && !existingHybridCheck &&
         (!inceptorIndex || globalIndexTable));
     remove->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex &&
         (!generic || removeDraft));
-    add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
+    add->setToolTip(immutableConstraint ? quesail::trText(QStringLiteral("DuckDB 请在新建表时定义此约束")) : QString{});
     const bool ordered = !generic && column && (!baseline.exists || profile.driver == K::SQLite || quesail::isMySqlFamily(profile.driver) ||
         (usesTranswarpWarehouse(profile.driver) && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
         (quesail::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));

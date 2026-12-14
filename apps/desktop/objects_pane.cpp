@@ -510,7 +510,7 @@ void ObjectsPane::updateProperties() {
   if (node.name.isEmpty()) {
     inspectorIcon_->clear();
     inspectorIcon_->hide();
-    inspectorName_->setText("选择对象");
+    inspectorName_->setText(quesail::trText(QStringLiteral("选择对象")));
     inspectorScope_->clear();
     return;
   }
@@ -532,7 +532,7 @@ void ObjectsPane::updateProperties() {
     text->setText(value.isEmpty() && detail!=inspectedDetails_.properties.cend() ? detail->second : value);
     text->setTextInteractionFlags(Qt::TextSelectableByMouse);
     if (title == "目录行数")
-      text->setToolTip("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。");
+      text->setToolTip(quesail::trText(QStringLiteral("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。")));
     properties_->addRow(key, text);
   };
   add("连接", connectionName_);
@@ -541,7 +541,7 @@ void ObjectsPane::updateProperties() {
   if (node.kind != "table") add("注释", node.comment);
   if (node.kind == "table") {
     auto *heading = inspectionLabel("objectPropertySection");
-    heading->setText("表统计与存储");
+    heading->setText(quesail::trText(QStringLiteral("表统计与存储")));
     properties_->addRow(heading);
     for (const auto &field : quesail::catalogTableFields())
       add(QString::fromUtf8(field.label), quesail::catalogTableValue(field, node.tableProperties.value(field.key), true));
@@ -570,10 +570,10 @@ void ObjectsPane::scheduleDefinition() {
   const bool supported = selected && quesail::supportsObjectProperties(driver_, inspectedNode_.kind);
   reloadDefinition_->setEnabled(supported && detailsRequest_.isEmpty() && !busy_);
   if (!supported) {
-    definition_->setPlaceholderText(selected ? "此对象没有可预览的定义" : "选择对象查看定义");
+    definition_->setPlaceholderText(quesail::trText(selected ? QStringLiteral("此对象没有可预览的定义") : QStringLiteral("选择对象查看定义")));
     detailsTimer_.stop();
   } else if (!detailsLoaded_ && detailsRequest_.isEmpty()) {
-    definition_->setPlaceholderText("正在准备对象定义…");
+    definition_->setPlaceholderText(quesail::trText(QStringLiteral("正在准备对象定义…")));
     if (inspector_->currentIndex() == 1 && isVisible() && !busy_ && !detailsTimer_.isActive())
       detailsTimer_.start();
   }
@@ -583,7 +583,7 @@ void ObjectsPane::requestDefinition() {
   if (inspector_->currentIndex() != 1 || !isVisible() || busy_ || detailsLoaded_ ||
       !detailsRequest_.isEmpty() || !quesail::supportsObjectProperties(driver_, inspectedNode_.kind)) return;
   detailsRequest_ = QUuid::createUuid().toString(QUuid::Id128);
-  definitionStatus_->setText("正在读取…");
+  definitionStatus_->setText(quesail::trText(QStringLiteral("正在读取…")));
   reloadDefinition_->setEnabled(false);
   const auto node = inspectedNode_;
   const auto request = detailsRequest_;
@@ -596,8 +596,8 @@ void ObjectsPane::showDetails(const QString &request, const quesail::CatalogObje
   detailsLoaded_ = true;
   inspectedDetails_ = details;
   definition_->setSourceSql(details.sql);
-  definition_->setPlaceholderText("未取得独立的 SQL 定义");
-  const auto notice = details.cancelled ? QString("读取已取消")
+  definition_->setPlaceholderText(quesail::trText(QStringLiteral("未取得独立的 SQL 定义")));
+  const auto notice = details.cancelled ? quesail::trText(QStringLiteral("读取已取消"))
                     : details.error.isEmpty() ? details.warning : details.error;
   definitionStatus_->setText(notice.left(360));
   definitionStatus_->setToolTip(notice);
@@ -618,14 +618,14 @@ QJsonObject ObjectsPane::sessionState() const {
 
 void ObjectsPane::updateCount() {
   if (!contextAvailable_) {
-    count_->setText(scope_->count() > 1 ? "请选择数据库或 Schema 下的对象目录"
-                                       : "对象目录未就绪，点击刷新读取连接或 Schema");
+    count_->setText(quesail::trText(scope_->count() > 1 ? QStringLiteral("请选择数据库或 Schema 下的对象目录")
+                                                       : QStringLiteral("对象目录未就绪，点击刷新读取连接或 Schema")));
     return;
   }
   count_->setText(!loaded_
-                      ? "目录尚未加载；点击刷新读取对象"
+                      ? quesail::trText(QStringLiteral("目录尚未加载；点击刷新读取对象"))
                       : quesail::trText(QString("显示 %1 / %2 个对象%3"))
                             .arg(proxy_->rowCount())
                             .arg(total_)
-                            .arg(truncated_ ? " · 目录已达到显示上限" : ""));
+                            .arg(truncated_ ? quesail::trText(QStringLiteral(" · 目录已达到显示上限")) : QString()));
 }

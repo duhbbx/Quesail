@@ -14,6 +14,9 @@
 #include <optional>
 #include <utility>
 
+class QAction;
+class QEvent;
+class QFrame;
 class QMenu;
 class QLabel;
 class QTreeWidgetItem;
@@ -57,6 +60,27 @@ class NavigationPane final : public QWidget {
     static bool matchesSearchScope(const QString &profileId,
                                    const quesail::CachedObjectName &match,
                                    const SearchScope &scope);
+    enum class SearchMatchMode {
+        Contains,
+        Exact,
+        Fuzzy,
+        Regex,
+        Wildcard
+    };
+    struct SearchOptions {
+        SearchMatchMode matchMode = SearchMatchMode::Contains;
+        bool currentScopeOnly = false;
+        bool caseSensitive = false;
+    };
+    struct SearchMatchResult {
+        bool matched = false;
+        int score = 0;
+        QVector<QPoint> ranges;
+    };
+    static SearchMatchResult matchObjectName(const QString &candidateName,
+                                             const QString &term,
+                                             const SearchOptions &options,
+                                             QString *regexError = nullptr);
     static bool matchesExactObjectName(const QString &candidateName, const QString &term);
     static bool matchesObjectFilterPattern(const QString &candidateName,
                                            const QString &expression,
@@ -155,11 +179,20 @@ class NavigationPane final : public QWidget {
     QVector<quesail::ConnectionGroup> groups_;
     CredentialPrompt prompt_;
     quesail::ui::ObjectTree *tree_;
+    QFrame *searchBar_ = nullptr;
     quesail::ui::TextInput *search_;
-    quesail::ui::Button *scopeCurrentDb_ = nullptr;
-    quesail::ui::Button *exactMatch_ = nullptr;
-    quesail::ui::Button *locate_;
+    quesail::ui::Button *searchOptionsBtn_ = nullptr;
+    QAction *optCurrentScope_ = nullptr;
+    QAction *optCaseSensitive_ = nullptr;
+    QAction *optModeExact_ = nullptr;
+    QAction *optModeFuzzy_ = nullptr;
+    QAction *optModeRegex_ = nullptr;
+    QAction *optModeWildcard_ = nullptr;
+    QAction *optClearAll_ = nullptr;
     SearchScope currentSearchScope() const;
+    SearchOptions currentSearchOptions() const;
+    void updateSearchOptionsUi();
+    bool eventFilter(QObject *watched, QEvent *event) override;
     const QString metadataPath_;
     QWidget *cachedResults_;
     QLabel *cachedResultsTitle_;
@@ -223,7 +256,6 @@ class NavigationPane final : public QWidget {
     void regroupTables(const QString &id, const quesail::CatalogNode &);
     void activate(QTreeWidgetItem *);
     void updateTreePresentation();
-    void updateLocateAvailability();
     void locateCachedItem(QTreeWidgetItem *);
     void advanceCachedLocation();
     void scheduleCachedSearch();
