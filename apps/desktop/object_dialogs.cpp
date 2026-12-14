@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include <algorithm>
 #include "object_dialogs.hpp"
+#include "components.hpp"
 #include "editor.hpp"
 #include "database_action_form.hpp"
 #include <QSet>
@@ -24,7 +25,24 @@ QString dependencyObjectKey(const CatalogDependencyObject& object) {
            object.object.toCaseFolded() + QChar(0x1f) + object.container.toCaseFolded();
 }
 QString objectTypeLabel(const CatalogDependencyObject& object) {
-    return catalogObjectTypeName(object.kind);
+    return quesail::trText(catalogObjectTypeName(object.kind));
+}
+
+QString translatePropertyValue(const QString& key, const QString& raw) {
+    if (key == QStringLiteral("对象类型")) return quesail::trText(raw);
+    if (key == QStringLiteral("摘要说明")) return quesail::trText(raw);
+    static const QSet<QString> textValueKeys{
+        QStringLiteral("名称"), QStringLiteral("数据库"), QStringLiteral("schema"),
+        QStringLiteral("schema_name"), QStringLiteral("datname"), QStringLiteral("nspname"),
+        QStringLiteral("name"), QStringLiteral("username"), QStringLiteral("注释"),
+        QStringLiteral("备注"), QStringLiteral("说明"), QStringLiteral("默认值")};
+    if (textValueKeys.contains(key.toLower())) return raw;
+    static const QSet<QString> enumValues{
+        QStringLiteral("是"), QStringLiteral("否"), QStringLiteral("已启用"),
+        QStringLiteral("已禁用"), QStringLiteral("有效"), QStringLiteral("无效"),
+        QStringLiteral("可用"), QStringLiteral("不可用"), QStringLiteral("未知"),
+        QStringLiteral("默认")};
+    return enumValues.contains(raw) ? quesail::trText(raw) : raw;
 }
 
 QString translateSummaryDetail(const QString& raw) {
@@ -60,7 +78,7 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     if (namespaceDetails_) {
         layout = databaseActionForm::layout(*this, node.kind == "database" ? "数据库属性" : "Schema 属性", name);
     } else {
-        layout = databaseActionForm::layout(*this, name, catalogObjectTypeName(node.kind), "database");
+        layout = databaseActionForm::layout(*this, name, quesail::trText(catalogObjectTypeName(node.kind)), "database");
         sections_ = new QTabWidget(this);
         sections_->setObjectName("objectPropertiesTabs");
         layout->addWidget(sections_, 1);
@@ -96,7 +114,7 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     sql_ = new SqlReadOnlyView;
     sql_->setObjectName("objectPropertiesSql");
     sql_->setDatabaseKind(profile.driver);
-    sql_->setPlaceholderText("正在读取对象定义…");
+    sql_->setPlaceholderText(quesail::trText(QStringLiteral("正在读取对象定义…")));
     if (namespaceDetails_) {
         sql_->hide();
         sql_->setParent(this);
@@ -146,13 +164,12 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
             {"nspname", "Schema"}, {"datname", "数据库"}, {"username", "用户名"}, {"name", "名称"}};
         static const QSet<QString> identityKeys{"名称", "数据库", "schema", "schema_name", "datname", "nspname", "name", "username"};
         for (const auto& property : details.properties) {
-            const bool isType = (property.first == QStringLiteral("对象类型"));
             const bool isSummary = (property.first == QStringLiteral("摘要说明"));
             if (!namespaceDetails_) {
                 const QString keyText = quesail::trText(property.first);
-                const QString valueText = isType ? quesail::trText(property.second)
-                                                 : isSummary ? translateSummaryDetail(property.second)
-                                                             : property.second;
+                const QString valueText = isSummary
+                    ? translateSummaryDetail(property.second)
+                    : translatePropertyValue(property.first, property.second);
                 properties_->appendRow({new QStandardItem(keyText), new QStandardItem(valueText)});
                 continue;
             }
@@ -160,18 +177,18 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
             if (identityKeys.contains(key) && (property.second == objectName_ || property.second == "—")) continue;
             auto* label = new QStandardItem(quesail::trText(labels.value(key, property.first)));
             label->setToolTip(property.first);
-            const QString valueText = isType ? quesail::trText(property.second)
-                                             : isSummary ? translateSummaryDetail(property.second)
-                                                         : property.second;
+            const QString valueText = isSummary
+                ? translateSummaryDetail(property.second)
+                : translatePropertyValue(property.first, property.second);
             auto* value = new QStandardItem(valueText);
             value->setToolTip(valueText);
             properties_->appendRow({label, value});
         }
     }
     sql_->setSourceSql(details.sql);
-    sql_->setPlaceholderText("服务器目录未提供此对象的独立 SQL 定义");
-    const auto notice = details.cancelled ? QString("读取已取消") :
-        !details.error.isEmpty() ? details.error : details.warning;
+    sql_->setPlaceholderText(quesail::trText(QStringLiteral("服务器目录未提供此对象的独立 SQL 定义")));
+    const auto notice = details.cancelled ? quesail::trText(QStringLiteral("读取已取消")) :
+        !details.error.isEmpty() ? translateErrorText(details.error) : translateErrorText(details.warning);
     status_->setText(notice.left(1200));
     status_->setToolTip(notice);
     status_->setVisible(!notice.isEmpty());
@@ -272,7 +289,7 @@ void ObjectDetailsDialog::buildDependencyTabs() {
             return;
         }
         showLocalGraph();
-        graphStatus_->setText(QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。"));
+        graphStatus_->setText(quesail::trText(QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。")));
     });
     connect(graphFull_, &QToolButton::clicked, this, [this] { startDependencyRequest(true); });
     connect(graphFit_, &QToolButton::clicked, this, [this] { if (graph_) graph_->fit(); });
@@ -306,8 +323,8 @@ void ObjectDetailsDialog::setDependencyBusy(bool busy, bool completeGraph) {
                          dependentsFullGraph_, graphLocal_, graphFull_, graphFit_})
         if (button) button->setEnabled(!busy);
     if (!busy) return;
-    const auto message = completeGraph ? QStringLiteral("正在读取完整依赖图…") :
-                                        QStringLiteral("正在读取依赖关系…");
+    const auto message = quesail::trText(completeGraph ? QStringLiteral("正在读取完整依赖图…")
+                                                       : QStringLiteral("正在读取依赖关系…"));
     if (completeGraph && graphStatus_) graphStatus_->setText(message);
     else if (dependenciesStatus_) dependenciesStatus_->setText(message);
 }
@@ -315,7 +332,7 @@ void ObjectDetailsDialog::setDependencyBusy(bool busy, bool completeGraph) {
 void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
     if (!pendingDependencyRequest_.isEmpty()) return;
     if (!requestDependencies) {
-        const auto message = QStringLiteral("当前连接不支持读取依赖关系。");
+        const auto message = quesail::trText(QStringLiteral("当前连接不支持读取依赖关系。"));
         if (dependenciesStatus_) dependenciesStatus_->setText(message);
         if (dependentsStatus_) dependentsStatus_->setText(message);
         if (graphStatus_) graphStatus_->setText(message);
@@ -329,7 +346,7 @@ void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
         pendingDependencyRequest_.clear();
         pendingCompleteGraph_ = false;
         setDependencyBusy(false, completeGraph);
-        const auto message = QStringLiteral("当前有数据库操作正在进行，请稍后重试。");
+        const auto message = quesail::trText(QStringLiteral("当前有数据库操作正在进行，请稍后重试。"));
         if (completeGraph && graphStatus_) graphStatus_->setText(message);
         else if (dependenciesStatus_) dependenciesStatus_->setText(message);
         return;
@@ -338,10 +355,10 @@ void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
 
 QString ObjectDetailsDialog::dependencyNotice(const CatalogDependencyResult& result) const {
     QStringList parts;
-    if (result.metadata) parts << QStringLiteral("来自数据库元数据");
-    else if (!result.edges.isEmpty()) parts << QStringLiteral("由对象定义解析");
-    if (result.truncated) parts << QStringLiteral("结果已截断");
-    if (!result.warning.isEmpty()) parts << result.warning;
+    if (result.metadata) parts << quesail::trText(QStringLiteral("来自数据库元数据"));
+    else if (!result.edges.isEmpty()) parts << quesail::trText(QStringLiteral("由对象定义解析"));
+    if (result.truncated) parts << quesail::trText(QStringLiteral("结果已截断"));
+    if (!result.warning.isEmpty()) parts << quesail::trText(result.warning);
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -352,28 +369,29 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     pendingCompleteGraph_ = false;
     setDependencyBusy(false, completeGraph);
     if (result.cancelled) {
-        const auto message = QStringLiteral("依赖关系读取已取消。");
+        const auto message = quesail::trText(QStringLiteral("依赖关系读取已取消。"));
         if (completeGraph && graphStatus_) graphStatus_->setText(message);
         else if (dependenciesStatus_) dependenciesStatus_->setText(message);
         return;
     }
     if (!result.error.isEmpty()) {
-        const auto message = result.error.left(1200);
+        const auto translatedError = translateErrorText(result.error);
+        const auto message = translatedError.left(1200);
         if (completeGraph && graphStatus_) {
             graphStatus_->setText(message);
-            graphStatus_->setToolTip(result.error);
+            graphStatus_->setToolTip(translatedError);
         } else {
             if (dependenciesStatus_) {
                 dependenciesStatus_->setText(message);
-                dependenciesStatus_->setToolTip(result.error);
+                dependenciesStatus_->setToolTip(translatedError);
             }
             if (dependentsStatus_) {
                 dependentsStatus_->setText(message);
-                dependentsStatus_->setToolTip(result.error);
+                dependentsStatus_->setToolTip(translatedError);
             }
             if (graphStatus_) {
                 graphStatus_->setText(message);
-                graphStatus_->setToolTip(result.error);
+                graphStatus_->setToolTip(translatedError);
             }
         }
         return;
@@ -402,7 +420,7 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     if (dependenciesStatus_) {
         auto text = dependencyCount
             ? quesail::trText(QStringLiteral("当前对象依赖 %1 个对象。")).arg(dependencyCount)
-            : QStringLiteral("未发现当前对象依赖其他对象。");
+            : quesail::trText(QStringLiteral("未发现当前对象依赖其他对象。"));
         if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
         dependenciesStatus_->setText(text);
         dependenciesStatus_->setToolTip(notice);
@@ -410,14 +428,14 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     if (dependentsStatus_) {
         auto text = dependentCount
             ? quesail::trText(QStringLiteral("%1 个对象依赖当前对象。")).arg(dependentCount)
-            : QStringLiteral("未发现依赖当前对象的其他对象。");
+            : quesail::trText(QStringLiteral("未发现依赖当前对象的其他对象。"));
         if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
         dependentsStatus_->setText(text);
         dependentsStatus_->setToolTip(notice);
     }
     if (sections_->currentWidget() == graphPage_ || !fullLoaded_) showLocalGraph();
     if (graphStatus_ && graphLocalShown_) {
-        auto text = QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。");
+        auto text = quesail::trText(QStringLiteral("局部图：当前对象及其直接依赖和被依赖对象。"));
         if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
         graphStatus_->setText(text);
         graphStatus_->setToolTip(notice);
@@ -637,7 +655,7 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node) {
     Dialog dialog(parent);
     dialog.setObjectName("objectRenameDialog");
-    const auto title = quesail::trText(QStringLiteral("重命名%1")).arg(catalogObjectTypeName(node.kind));
+    const auto title = quesail::trText(QStringLiteral("重命名%1")).arg(quesail::trText(catalogObjectTypeName(node.kind)));
     const auto currentName = node.name.isEmpty() ? node.object : node.name;
     dialog.setWindowTitle(title);
     dialog.resize(695, 390);

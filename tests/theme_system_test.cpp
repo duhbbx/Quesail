@@ -3,10 +3,13 @@
 #include "connection_dialog.hpp"
 #include "data_pane.hpp"
 #include "database_action_form.hpp"
+#include "dependency_graph_view.hpp"
 #include "dictionary_wizard.hpp"
 #include "editor.hpp"
 #include "er_pane.hpp"
 #include "main_window.hpp"
+#include "navigation_pane.hpp"
+#include "source_pane.hpp"
 #include "table_pane.hpp"
 #include "table_task_dialog.hpp"
 #include "message_dialog.hpp"
@@ -20,6 +23,7 @@
 #include "quesail/connection_options.hpp"
 #include "quesail/data_generation.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/infra_connection.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/ui_theme.hpp"
@@ -81,6 +85,7 @@ private slots:
     void instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes();
     void erPaneAndCanvasFollowAllFourThemes();
     void dictionaryWizardFollowsAllThemesAndEnUs();
+    void i18nAndDependencyGraphRegressions();
 };
 
 #ifndef Q_MOC_RUN
@@ -1469,6 +1474,189 @@ void ThemeSystemTest::dictionaryWizardFollowsAllThemesAndEnUs() {
     }
 
     wizard->close();
+}
+
+void ThemeSystemTest::i18nAndDependencyGraphRegressions() {
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    const auto restore = qScopeGuard([] {
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    const ThemeSpec darkSpec = themeSpecById(QStringLiteral("dark"));
+    const ThemeSpec lightSpec = themeSpecById(QStringLiteral("light"));
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    // 1. Standard text-edit context menu actions localize under en_US regardless of OS locale.
+    SqlEditor sqlEditor;
+    sqlEditor.setPlainText(QStringLiteral("SELECT 1;"));
+    sqlEditor.selectAll();
+    std::unique_ptr<QMenu> stdMenu(sqlEditor.createStandardContextMenu());
+    QVERIFY(stdMenu);
+    ui::setTextMenuIcons(*stdMenu);
+    int localizedStdCount = 0;
+    for (QAction *act : stdMenu->actions()) {
+        if (!act || act->isSeparator())
+            continue;
+        QVERIFY2(!hasCjkChar(act->text()), qPrintable(act->text()));
+        if (act->objectName() == QLatin1String("edit-copy")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Copy")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("edit-delete")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Delete")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("edit-undo")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Undo")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("edit-redo")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Redo")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("edit-cut")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Cut")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("edit-paste")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Paste")));
+            ++localizedStdCount;
+        } else if (act->objectName() == QLatin1String("select-all") ||
+                   act->objectName() == QLatin1String("edit-select-all")) {
+            QVERIFY(act->text().startsWith(QStringLiteral("Select All")));
+            ++localizedStdCount;
+        }
+    }
+    QVERIFY(localizedStdCount >= 6);
+
+    // 2. SourcePane translates "<type> Name" label and updates live on LanguageChange.
+    ConnectionProfile sqlServerProf;
+    sqlServerProf.id = QStringLiteral("reg-mssql");
+    sqlServerProf.name = QStringLiteral("MSSQL Demo");
+    sqlServerProf.driver = DatabaseKind::SQLServer;
+    CatalogNode seqNode;
+    seqNode.kind = QStringLiteral("sequence");
+    seqNode.database = QStringLiteral("QuesailDemo");
+    seqNode.schema = QStringLiteral("sales");
+    seqNode.object = QStringLiteral("shipment_number_seq");
+    seqNode.name = QStringLiteral("shipment_number_seq");
+    SourcePane seqPane(sqlServerProf, seqNode, true);
+    seqPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&seqPane));
+    QCoreApplication::processEvents();
+    auto *nameLbl = seqPane.findChild<QLabel *>(QStringLiteral("sourceNameLabel"));
+    QVERIFY(nameLbl);
+    QCOMPARE(nameLbl->text(), QStringLiteral("Sequence Name"));
+    QStringList seqViolations;
+    collectCjkViolations(&seqPane, QStringLiteral("SourcePaneSequence"), seqViolations);
+    QVERIFY2(seqViolations.isEmpty(), qPrintable(seqViolations.join(QLatin1Char('\n'))));
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    ui::retranslateWidgetTree(&seqPane);
+    QCoreApplication::processEvents();
+    QCOMPARE(nameLbl->text(), QStringLiteral("序列名称"));
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::retranslateWidgetTree(&seqPane);
+    QCoreApplication::processEvents();
+    QCOMPARE(nameLbl->text(), QStringLiteral("Sequence Name"));
+    seqPane.close();
+
+    // 3. ObjectDetailsDialog translates properties ("是" -> "Yes"), dependency type ("表" -> "Table"),
+    //    dependency notice ("来自数据库元数据"), and DependencyGraphView canvas follows theme palette.
+    CatalogNode trigNode;
+    trigNode.kind = QStringLiteral("trigger");
+    trigNode.database = QStringLiteral("QuesailDemo");
+    trigNode.schema = QStringLiteral("sales");
+    trigNode.object = QStringLiteral("trg_order_items_audit");
+    trigNode.name = QStringLiteral("trg_order_items_audit");
+    trigNode.key = QStringLiteral("order_items");
+    ui::ObjectDetailsDialog trigDlg(sqlServerProf, trigNode, nullptr);
+    trigDlg.requestDependencies = [](bool, const QString &) { return true; };
+    ui::applyTheme(&trigDlg, darkSpec);
+    trigDlg.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&trigDlg));
+
+    CatalogObjectDetails trigDetails;
+    trigDetails.properties << qMakePair(QStringLiteral("对象类型"), QStringLiteral("触发器"))
+                           << qMakePair(QStringLiteral("启用"), QStringLiteral("是"))
+                           << qMakePair(QStringLiteral("所属表"), QStringLiteral("sales.order_items"));
+    trigDlg.showDetails(trigDetails);
+
+    trigDlg.showSection(QStringLiteral("dependencies"));
+    CatalogDependencyResult depRes;
+    depRes.metadata = true;
+    CatalogDependencyObject depTable;
+    depTable.kind = QStringLiteral("table");
+    depTable.database = QStringLiteral("QuesailDemo");
+    depTable.schema = QStringLiteral("sales");
+    depTable.object = QStringLiteral("order_items");
+    CatalogDependencyObject anchorObj;
+    anchorObj.kind = QStringLiteral("trigger");
+    anchorObj.database = QStringLiteral("QuesailDemo");
+    anchorObj.schema = QStringLiteral("sales");
+    anchorObj.object = QStringLiteral("trg_order_items_audit");
+    anchorObj.container = QStringLiteral("order_items");
+    depRes.edges << CatalogDependencyEdge{anchorObj, depTable};
+    trigDlg.showDependencies(depRes);
+    QCoreApplication::processEvents();
+
+    auto *propsGrid = trigDlg.findChild<QTableView *>(QStringLiteral("objectPropertiesGrid"));
+    QVERIFY(propsGrid && propsGrid->model());
+    bool foundEnabledYes = false;
+    for (int r = 0; r < propsGrid->model()->rowCount(); ++r) {
+        if (propsGrid->model()->index(r, 1).data().toString() == QStringLiteral("Yes"))
+            foundEnabledYes = true;
+    }
+    QVERIFY2(foundEnabledYes, "ObjectDetailsDialog must translate boolean property value 是 -> Yes");
+
+    auto *depList = trigDlg.findChild<QTreeWidget *>(QStringLiteral("objectDependenciesList"));
+    QVERIFY(depList && depList->topLevelItemCount() == 1);
+    QCOMPARE(depList->topLevelItem(0)->text(1), QStringLiteral("Table"));
+    auto *depStatus = trigDlg.findChild<QLabel *>(QStringLiteral("objectDependenciesStatus"));
+    QVERIFY(depStatus);
+    QVERIFY(depStatus->text().contains(QStringLiteral("From database metadata")));
+    QVERIFY2(!hasCjkChar(depStatus->text()), qPrintable(depStatus->text()));
+
+    trigDlg.showSection(QStringLiteral("graph"));
+    QCoreApplication::processEvents();
+    auto *graphView = trigDlg.findChild<ui::DependencyGraphView *>(QStringLiteral("dependencyGraphView"));
+    QVERIFY(graphView);
+    const QImage darkGraphImg = graphView->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+    QCOMPARE(darkGraphImg.pixelColor(4, 4).name(), QColor(darkSpec.colors.bgCanvas).name());
+
+    ui::setCurrentThemeId(QStringLiteral("light"));
+    ui::applyTheme(&trigDlg, lightSpec);
+    QCoreApplication::processEvents();
+    const QImage lightGraphImg = graphView->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+    QCOMPARE(lightGraphImg.pixelColor(4, 4).name(), QColor(lightSpec.colors.bgCanvas).name());
+
+    QStringList dlgViolations;
+    collectCjkViolations(&trigDlg, QStringLiteral("ObjectDetailsTrigger"), dlgViolations);
+    QVERIFY2(dlgViolations.isEmpty(), qPrintable(dlgViolations.join(QLatin1Char('\n'))));
+    trigDlg.close();
+
+    // 4. DatabaseErrorDialog translates SQL Server read-only error details in QPlainTextEdit.
+    ui::DatabaseErrorDialog errDlg(nullptr);
+    const QString sqlSrvErr = QStringLiteral("SQL Server 尚未实现可靠的只读会话，请使用服务器只读账号并取消此选项。");
+    errDlg.setError(QStringLiteral("生成 SQL 失败"), sqlSrvErr);
+    auto *errDetails = errDlg.findChild<QPlainTextEdit *>(QStringLiteral("databaseErrorDetails"));
+    QVERIFY(errDetails);
+    QVERIFY2(!hasCjkChar(errDetails->toPlainText()), qPrintable(errDetails->toPlainText()));
+    QVERIFY2(!hasCjkChar(errDlg.windowTitle()), qPrintable(errDlg.windowTitle()));
+
+    // 5. SSH infra catalog child nodes are translatable and translate cleanly under en_US.
+    ConnectionProfile sshProf;
+    sshProf.id = QStringLiteral("reg-ssh");
+    sshProf.name = QStringLiteral("本机 SSH 演示");
+    sshProf.driver = DatabaseKind::Ssh;
+    CatalogNode sshConn;
+    sshConn.kind = QStringLiteral("connection");
+    const CatalogResult sshCatalog = loadInfraCatalog(sshProf, sshConn);
+    QCOMPARE(sshCatalog.nodes.size(), 8);
+    for (const CatalogNode &child : sshCatalog.nodes) {
+        QVERIFY2(NavigationPane::isTranslatableNode(child), qPrintable(child.kind));
+        const QString translated = trText(child.name);
+        QVERIFY2(!hasCjkChar(translated), qPrintable(translated));
+    }
+    QVERIFY(!NavigationPane::isTranslatableNode(sshConn));
 }
 
 #endif

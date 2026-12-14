@@ -127,7 +127,9 @@ bool isTranslatableNavigationLabel(const quesail::CatalogNode &node) {
         "rocketBrokers", "rocketQueues", "rocketOffsets",
         "types", "statistics", "indexedViews", "extensions",
         "dbLinks", "dblinks", "foreignTables", "dynamicTables",
-        "externalTables", "rules", "domains", "collations"
+        "externalTables", "rules", "domains", "collations",
+        "ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+        "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp"
     };
     return systemFolders.contains(node.kind);
 }
@@ -1396,6 +1398,10 @@ void NavigationPane::setConnectionGroups(
 
 bool NavigationPane::isConnectionGroup(const QTreeWidgetItem *item) {
     return item && !item->data(0, GroupRole).toString().isEmpty();
+}
+
+bool NavigationPane::isTranslatableNode(const quesail::CatalogNode &node) {
+    return isTranslatableNavigationLabel(node);
 }
 
 QString NavigationPane::selectedConnectionGroup() const {

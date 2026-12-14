@@ -73,11 +73,15 @@ signals:
     void formatRequested();
     void packageSplitRequested();
     void materializedViewRevisionRequested();
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     SqlEditorArea *editorArea_;
     QTabWidget* sections_;
     QHBoxLayout *toolbar_, *splitToolbar_;
     QWidget *splitToolRow_;
+    QLabel *nameLabel_ = nullptr;
     QLabel *connectionContext_;
     QLabel *checkStatus_ = nullptr;
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;

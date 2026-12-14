@@ -2264,7 +2264,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                                                   : quesail::CatalogObjectChange::DisableTrigger;
       const QString toggleLabel = quesail::isExtendedObjectKind(kind)
           ? (action == A::EnableTrigger ? quesail::trText(QStringLiteral("启用%1"))
-                                        : quesail::trText(QStringLiteral("禁用%1"))).arg(quesail::catalogObjectTypeName(kind))
+                                        : quesail::trText(QStringLiteral("禁用%1"))).arg(quesail::trText(quesail::catalogObjectTypeName(kind)))
           : quesail::trText(action == A::EnableTrigger ? QStringLiteral("启用触发器") : QStringLiteral("禁用触发器"));
       added=menu.addAction(toggleLabel,this,
                            [this,id,node,change]{changeObject(id,node,change);});
@@ -2294,15 +2294,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("下次运行时重新编译")) :
         driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? quesail::trText(QStringLiteral("重新编译包体")) :
             quesail::isPackageObject(kind) || quesail::isPackageMember(node) ?
-            quesail::trText(QStringLiteral("重新验证整个包")) : quesail::trText(QStringLiteral("重新验证%1")).arg(quesail::catalogObjectTypeName(kind))) :
+            quesail::trText(QStringLiteral("重新验证整个包")) : quesail::trText(QStringLiteral("重新验证%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)))) :
         quesail::isPackageMember(node) ? quesail::trText(QStringLiteral("编译所属包体")) :
         (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ?
-            (quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("验证%1")).arg(quesail::catalogObjectTypeName(kind)) : quesail::trText(QStringLiteral("验证定义"))) :
-        quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("编译%1")).arg(quesail::catalogObjectTypeName(kind)) :
+            (quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("验证%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))) : quesail::trText(QStringLiteral("验证定义"))) :
+        quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("编译%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))) :
         driver==quesail::DatabaseKind::PolarDbPostgres ? quesail::trText(QStringLiteral("编译或验证定义")) :
         quesail::isInterSystems(driver) ? quesail::trText(QStringLiteral("编译所属类")) :
         (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
-            quesail::trText(QStringLiteral("验证例程定义")) : quesail::trText(QStringLiteral("编译%1")).arg(quesail::catalogObjectTypeName(kind));
+            quesail::trText(QStringLiteral("验证例程定义")) : quesail::trText(QStringLiteral("编译%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)));
       added = menu.addAction(label, this,
         [this, id, node] { changeObject(id, node, quesail::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");

@@ -488,7 +488,7 @@ CatalogResult loadInfraCatalog(const ConnectionProfile &profile, const CatalogNo
                 child.kind = QStringLiteral("storage_bucket");
                 child.name = configuredBucket;
                 child.database = configuredBucket;
-                child.detail = QStringLiteral("默认桶");
+                child.detail = quesail::trText(QStringLiteral("默认桶"));
                 child.expandable = false;
                 result.nodes.append(child);
             } else {

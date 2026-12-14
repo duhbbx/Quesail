@@ -36,6 +36,9 @@ HTML_TAG_CJK_RE = re.compile(
 ITEM_WIDGET_CJK_RE = re.compile(
     r'\bnew\s+Q(?:TableWidgetItem|TreeWidgetItem|StandardItem)\s*\([^;]*\"[^\"]*[\u4e00-\u9fff][^\"]*\"'
 )
+RAW_TYPE_NAME_ARG_RE = re.compile(
+    r'\.arg\s*\(\s*(?!\s*(?:quesail::)?trText\s*\()(?:quesail::)?catalogObjectTypeName\s*\('
+)
 CONCAT_QSL_RE = re.compile(
     r'(?:QStringLiteral|QString::fromUtf8)\s*\(\s*"[^"]*[\u4e00-\u9fff][^"]*"\s*\)\s*\+'
     r'|\+\s*(?:QStringLiteral|QString::fromUtf8)\s*\(\s*"[^"]*[\u4e00-\u9fff][^"]*"\s*\)'
@@ -90,10 +93,14 @@ def classify_line_issues(line: str) -> list[tuple[str, str]]:
     if is_ignorable_line(line):
         return []
     code = strip_line_comment(line)
-    if TR_WRAPPER_RE.search(code):
-        return []
-
     found: list[tuple[str, str]] = []
+    if RAW_TYPE_NAME_ARG_RE.search(code):
+        found.append(
+            ("arg_type_name", "unwrapped catalogObjectTypeName(...) inside .arg(...) (wrap with quesail::trText(...))")
+        )
+    if TR_WRAPPER_RE.search(code):
+        return found
+
     if DRAW_OR_HTML_RE.search(code):
         found.append(("draw", "unwrapped drawText/setHtml CJK literal"))
     if HTML_TAG_CJK_RE.search(code):
@@ -111,6 +118,7 @@ def scan_all_files() -> dict[str, list[tuple[str, int, str]]]:
         "html": [],
         "item": [],
         "concat": [],
+        "arg_type_name": [],
     }
     for sub in SCAN_SUBDIRS:
         base_dir = ROOT / sub
@@ -216,6 +224,7 @@ def main() -> int:
         for key, label in (
             ("html", "Unwrapped HTML-tagged CJK literal(s) across repo"),
             ("item", "Unwrapped item-widget CJK literal(s) across repo"),
+            ("arg_type_name", "Unwrapped catalogObjectTypeName(...) inside .arg(...) across repo"),
         ):
             hits = buckets[key]
             if hits:

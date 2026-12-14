@@ -592,16 +592,48 @@ inline QMenu *addIconMenu(QMenu &menu, QuickActionIcon icon, const QString &titl
     setActionIcon(submenu->menuAction(), icon);
     return submenu;
 }
+inline QString translateErrorText(const QString &text) {
+    if (text.isEmpty())
+        return text;
+    const QString direct = quesail::trText(text);
+    if (direct != text)
+        return direct;
+    if (!text.contains(QLatin1Char('\n')))
+        return text;
+    QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString &line : lines) {
+        if (!line.isEmpty())
+            line = quesail::trText(line);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
 inline void setTextMenuIcons(QMenu &menu) {
     using Icon = QuickActionIcon;
-    static const QHash<QString, Icon> icons{{"edit-undo", Icon::Undo},       {"edit-redo", Icon::Redo},
-                                            {"edit-cut", Icon::Cut},         {"edit-copy", Icon::Copy},
-                                            {"edit-paste", Icon::Paste},     {"edit-delete", Icon::Remove},
-                                            {"select-all", Icon::SelectAll}, {"edit-select-all", Icon::SelectAll}};
+    struct StandardTextAction {
+        Icon icon;
+        const char *i18nKey;
+    };
+    static const QHash<QString, StandardTextAction> actions{
+        {"edit-undo", {Icon::Undo, "撤销"}},
+        {"edit-redo", {Icon::Redo, "重做"}},
+        {"edit-cut", {Icon::Cut, "剪切"}},
+        {"edit-copy", {Icon::Copy, "复制"}},
+        {"edit-paste", {Icon::Paste, "粘贴"}},
+        {"edit-delete", {Icon::Remove, "删除"}},
+        {"select-all", {Icon::SelectAll, "全选"}},
+        {"edit-select-all", {Icon::SelectAll, "全选"}},
+    };
     for (auto *action : menu.actions()) {
-        const auto icon = icons.constFind(action->objectName());
-        if (icon != icons.cend())
-            setActionIcon(action, *icon);
+        const auto it = actions.constFind(action->objectName());
+        if (it == actions.cend())
+            continue;
+        setActionIcon(action, it->icon);
+        const QString key = QString::fromUtf8(it->i18nKey);
+        const QString existingText = action->text();
+        const int tabPos = existingText.indexOf(QLatin1Char('\t'));
+        const QString shortcutSuffix = tabPos >= 0 ? existingText.mid(tabPos) : QString{};
+        action->setProperty("i18nKey", key);
+        action->setText(quesail::trText(key) + shortcutSuffix);
     }
 }
 inline void setButtonIcon(QToolButton *button, QuickActionIcon icon, const QColor &foreground = {}) {
@@ -1251,10 +1283,11 @@ public:
     }
 
     void setError(const QString &title, const QString &detail) {
-        setWindowTitle(title);
-        titleLabel_->setText(title);
+        const QString translatedTitle = quesail::trText(title);
+        setWindowTitle(translatedTitle);
+        titleLabel_->setText(translatedTitle);
         copiedHint_->hide();
-        details_->setPlainText(detail);
+        details_->setPlainText(translateErrorText(detail));
         details_->moveCursor(QTextCursor::Start);
     }
 };

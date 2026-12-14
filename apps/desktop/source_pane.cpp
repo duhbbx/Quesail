@@ -134,7 +134,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     splitToolbar_->addStretch();
     splitToolRow_->hide();
     layout->addWidget(splitToolRow_);
-    auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);row->addWidget(new QLabel(quesail::trText(QStringLiteral("%1名称")).arg(quesail::catalogObjectTypeName(n.kind))));name=new quesail::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();
+    auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);nameLabel_=new QLabel(quesail::trText(QStringLiteral("%1名称")).arg(quesail::trText(quesail::catalogObjectTypeName(n.kind))));nameLabel_->setObjectName("sourceNameLabel");row->addWidget(nameLabel_);name=new quesail::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();
     checkStatus_ = new QLabel(QStringLiteral("等待检查…"));
     checkStatus_->setObjectName(QStringLiteral("sourceSqlCheckStatus"));
     checkStatus_->setMaximumWidth(260);
@@ -460,10 +460,19 @@ bool SourcePane::debugging()const{return debugger && debugger->active();}
 
 QString SourcePane::tabTitle() const {
     const QString prefix = quesail::isPackageObject(node.kind)
-        ? quesail::catalogObjectTypeName(node.kind) + " · " : QString{};
+        ? quesail::trText(quesail::catalogObjectTypeName(node.kind)) + " · " : QString{};
     return (baseline.exists ? quesail::trText(QStringLiteral("设计 · %1%2"))
                             : quesail::trText(QStringLiteral("新建 · %1%2")))
         .arg(prefix, name->text()) + (dirty() ? " *" : "");
+}
+
+void SourcePane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange && nameLabel_) {
+        nameLabel_->setText(
+            quesail::trText(QStringLiteral("%1名称"))
+                .arg(quesail::trText(quesail::catalogObjectTypeName(node.kind))));
+    }
 }
 
 void SourcePane::setPackageSplitMode(bool split, bool restored) {

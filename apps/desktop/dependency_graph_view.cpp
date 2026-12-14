@@ -1,6 +1,9 @@
 #include "dependency_graph_view.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/ui_theme.hpp"
+#include <QEvent>
 #include <QFontMetrics>
 #include <QMap>
 #include <QMouseEvent>
@@ -35,29 +38,40 @@ QPointF mousePosition(const QWheelEvent *event) {
 
 QString folded(const QString &value) { return value.toCaseFolded(); }
 
-QColor kindColor(const QString &kind) {
-    if (kind == "view") return QColor("#3d8f79");
-    if (kind == "materializedView") return QColor("#2f7f8f");
+QColor kindColor(const QString &kind, const quesail::ThemeSpec &spec) {
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+    if (kind == "view") return QColor(c.success);
+    if (kind == "materializedView") return QColor(ed.identifierSchema);
     if (kind == "function" || kind == "procedure" || kind == "package" || kind == "packageBody")
-        return QColor("#a86b2d");
-    if (kind == "trigger") return QColor("#7d5aa6");
-    if (kind == "sequence") return QColor("#8a6a3f");
-    if (kind == "external") return QColor("#8b97a5");
-    if (kind == "object") return QColor("#7b8794");
-    return QColor("#3f6f9f");
+        return QColor(c.warning);
+    if (kind == "trigger") return QColor(ed.functionName);
+    if (kind == "sequence") return QColor(ed.number);
+    if (kind == "external" || kind == "object") return QColor(c.textMuted);
+    return QColor(c.accent);
+}
+
+QColor blendColor(const QColor &base, const QColor &tint, qreal ratio) {
+    QColor out = base;
+    const qreal inv = 1.0 - ratio;
+    out.setRedF(base.redF() * inv + tint.redF() * ratio);
+    out.setGreenF(base.greenF() * inv + tint.greenF() * ratio);
+    out.setBlueF(base.blueF() * inv + tint.blueF() * ratio);
+    out.setAlphaF(base.alphaF());
+    return out;
 }
 
 QString kindLabel(const QString &kind) {
-    if (kind == "view") return QStringLiteral("视图");
-    if (kind == "materializedView") return QStringLiteral("物化视图");
-    if (kind == "function") return QStringLiteral("函数");
-    if (kind == "procedure") return QStringLiteral("过程");
-    if (kind == "trigger") return QStringLiteral("触发器");
-    if (kind == "sequence") return QStringLiteral("序列");
-    if (kind == "package") return QStringLiteral("程序包");
-    if (kind == "packageBody") return QStringLiteral("包体");
-    if (kind == "external") return QStringLiteral("外部对象");
-    return QStringLiteral("表");
+    if (kind == "view") return quesail::trText(QStringLiteral("视图"));
+    if (kind == "materializedView") return quesail::trText(QStringLiteral("物化视图"));
+    if (kind == "function") return quesail::trText(QStringLiteral("函数"));
+    if (kind == "procedure") return quesail::trText(QStringLiteral("过程"));
+    if (kind == "trigger") return quesail::trText(QStringLiteral("触发器"));
+    if (kind == "sequence") return quesail::trText(QStringLiteral("序列"));
+    if (kind == "package") return quesail::trText(QStringLiteral("程序包"));
+    if (kind == "packageBody") return quesail::trText(QStringLiteral("包体"));
+    if (kind == "external") return quesail::trText(QStringLiteral("外部对象"));
+    return quesail::trText(QStringLiteral("表"));
 }
 
 QPointF boundaryPoint(const QRectF &rect, const QPointF &towards) {
@@ -271,16 +285,23 @@ int DependencyGraphView::hit(const QPointF &point) const {
 }
 
 void DependencyGraphView::paintEvent(QPaintEvent *) {
+    const auto spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const QColor canvasBg(c.bgCanvas);
+    const QColor cardBg(c.bgSurface);
+    const QColor edgeDefault(c.border);
+    const QColor edgeActive(c.accentText);
+
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), QColor("#fbfcfe"));
+    painter.fillRect(rect(), canvasBg);
     if (nodes_.isEmpty()) {
-        painter.setPen(QColor("#7b8794"));
+        painter.setPen(QColor(c.textMuted));
         auto font = painter.font();
         font.setPointSizeF(font.pointSizeF() + 1);
         painter.setFont(font);
         painter.drawText(rect().adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
-                         emptyText_);
+                         quesail::trText(emptyText_));
         return;
     }
     painter.save();
@@ -300,8 +321,8 @@ void DependencyGraphView::paintEvent(QPaintEvent *) {
         QPainterPath path(start);
         const auto dx = std::max(36.0, std::abs(end.x() - start.x()) * 0.45);
         path.cubicTo(start + QPointF(dx, 0), end - QPointF(dx, 0), end);
-        painter.setPen(QPen(relevant ? QColor("#4a7fb5") : QColor("#b4c2d1"),
-                            relevant ? 1.8 : 1.2));
+        const QColor edgeColor = relevant ? edgeActive : edgeDefault;
+        painter.setPen(QPen(edgeColor, relevant ? 1.8 : 1.2));
         painter.setBrush(Qt::NoBrush);
         painter.drawPath(path);
         const auto angle = std::atan2(end.y() - (end - QPointF(dx, 0)).y(),
@@ -311,49 +332,77 @@ void DependencyGraphView::paintEvent(QPaintEvent *) {
         arrow << end
               << end - QPointF(std::cos(angle - 0.38) * size, std::sin(angle - 0.38) * size)
               << end - QPointF(std::cos(angle + 0.38) * size, std::sin(angle + 0.38) * size);
-        painter.setBrush(relevant ? QColor("#4a7fb5") : QColor("#b4c2d1"));
+        painter.setBrush(edgeColor);
         painter.setPen(Qt::NoPen);
         painter.drawPolygon(arrow);
     }
 
     for (int i = 0; i < nodes_.size(); ++i) {
         const auto &node = nodes_[i];
-        const auto color = kindColor(node.object.kind);
+        const auto color = kindColor(node.object.kind, spec);
         const auto selected = i == selected_;
-        painter.setPen(QPen(node.focus ? QColor("#2f5d8a") :
-                           selected ? QColor("#5d7f9f") : QColor("#ccd6e1"),
-                           node.focus || selected ? 2.2 : 1.0));
-        painter.setBrush(color);
+        const QColor fill = blendColor(cardBg, color, node.focus ? 0.18 : (selected ? 0.15 : 0.10));
+        const QColor borderColor = node.focus
+            ? QColor(c.accent)
+            : (selected ? QColor(c.accentHover) : QColor(c.border));
+
+        painter.setPen(QPen(borderColor, node.focus || selected ? 2.2 : 1.0));
+        painter.setBrush(fill);
         painter.drawRoundedRect(node.rect, 9, 9);
+
+        painter.save();
+        QPainterPath clipPath;
+        clipPath.addRoundedRect(node.rect, 9, 9);
+        painter.setClipPath(clipPath);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawRect(QRectF(node.rect.left(), node.rect.top(), 4.5, node.rect.height()));
+        painter.restore();
+
         auto font = painter.font();
         font.setBold(true);
         font.setPointSizeF(10.5);
         painter.setFont(font);
-        painter.setPen(Qt::white);
+        painter.setPen(QColor(c.textPrimary));
         const auto label = QFontMetrics(font).elidedText(
             quesail::catalogDependencyObjectLabel(node.object), Qt::ElideMiddle,
-            int(node.rect.width() - 20));
-        painter.drawText(node.rect.adjusted(10, 8, -10, -28), Qt::AlignLeft | Qt::AlignVCenter, label);
+            int(node.rect.width() - 22));
+        painter.drawText(node.rect.adjusted(12, 8, -10, -28), Qt::AlignLeft | Qt::AlignVCenter, label);
         font.setBold(false);
         font.setPointSizeF(8.5);
         painter.setFont(font);
-        painter.setPen(QColor(255, 255, 255, 210));
+        painter.setPen(QColor(c.textSecondary));
         auto sub = kindLabel(node.object.kind);
         if (!node.object.schema.isEmpty() && node.object.schema.compare(node.object.database, Qt::CaseInsensitive) != 0)
             sub += QStringLiteral(" · ") + node.object.schema;
-        painter.drawText(node.rect.adjusted(10, 32, -10, -7), Qt::AlignLeft | Qt::AlignVCenter,
+        painter.drawText(node.rect.adjusted(12, 32, -10, -7), Qt::AlignLeft | Qt::AlignVCenter,
                          QFontMetrics(font).elidedText(sub, Qt::ElideRight,
-                                                       int(node.rect.width() - 20)));
+                                                       int(node.rect.width() - 22)));
         if (node.focus) {
             font.setBold(true);
             font.setPointSizeF(8);
             painter.setFont(font);
-            painter.setPen(QColor("#2f5d8a"));
+            painter.setPen(QColor(c.accentText));
             painter.drawText(node.rect.adjusted(0, -15, 0, 0), Qt::AlignHCenter | Qt::AlignBottom,
-                             QStringLiteral("当前对象"));
+                             quesail::trText(QStringLiteral("当前对象")));
         }
     }
     painter.restore();
+}
+
+void DependencyGraphView::changeEvent(QEvent *event) {
+    QWidget::changeEvent(event);
+    if (!event) return;
+    switch (event->type()) {
+    case QEvent::PaletteChange:
+    case QEvent::ApplicationPaletteChange:
+    case QEvent::StyleChange:
+    case QEvent::LanguageChange:
+        update();
+        break;
+    default:
+        break;
+    }
 }
 
 void DependencyGraphView::resizeEvent(QResizeEvent *event) {

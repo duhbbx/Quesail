@@ -100,6 +100,7 @@ class NavigationPane final : public QWidget {
     const QVector<quesail::ConnectionGroup> &connectionGroups() const;
     void setConnectionGroups(QVector<quesail::ConnectionGroup> groups);
     static bool isConnectionGroup(const QTreeWidgetItem *);
+    static bool isTranslatableNode(const quesail::CatalogNode &node);
     QString selectedConnectionGroup() const;
     QString selectedObjectCategory() const;
     void addConnectionGroup();

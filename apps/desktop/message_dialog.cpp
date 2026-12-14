@@ -274,7 +274,7 @@ void MessageDialog::setInformativeText(const QString& text) {
 }
 
 void MessageDialog::setDetailedText(const QString& text) {
-    details_->setPlainText(text);
+    details_->setPlainText(translateErrorText(text));
     reveal_->setVisible(!text.isEmpty());
 }
 

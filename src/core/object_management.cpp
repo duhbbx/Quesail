@@ -1375,7 +1375,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                 fail("请选择可写连接中的 Firebird 用户例程、包或触发器。");
             if (isPackageMember(node)) return packageCompileSql(original,packageMemberBody(node));
             if (isPackageObject(node.kind)) return packageCompileSql(original,node);
-            return quesail::trText(QStringLiteral("-- 从目录读取并原位重新编译 Firebird %1 %2")).arg(catalogObjectTypeName(node.kind), quoteIdentifier(node.object,K::Firebird));
+            return quesail::trText(QStringLiteral("-- 从目录读取并原位重新编译 Firebird %1 %2")).arg(quesail::trText(catalogObjectTypeName(node.kind)), quoteIdentifier(node.object,K::Firebird));
         }
         if (original.driver==K::Teradata) {
             if (node.kind!="procedure" || isSystemCatalogNode(original.driver,node))
