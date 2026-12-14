@@ -227,4 +227,129 @@ QVector<FkJumpTarget> findIncomingFkReferences(const QVector<TableDefinition> &a
     return targets;
 }
 
+QString buildCompositeFkJumpFilterSql(const QStringList &targetColumns,
+                                      const QVector<QVariant> &cellValues,
+                                      DatabaseKind dialect) {
+    if (targetColumns.isEmpty() || targetColumns.size() != cellValues.size())
+        return {};
+    QStringList predicates;
+    predicates.reserve(targetColumns.size());
+    for (int i = 0; i < targetColumns.size(); ++i) {
+        const QString col = targetColumns.at(i).trimmed();
+        if (col.isEmpty())
+            continue;
+        const QVariant &val = cellValues.at(i);
+        const QuickFilterOp op = (!val.isValid() || val.isNull())
+            ? QuickFilterOp::IsNull
+            : QuickFilterOp::Equals;
+        const QString clause = buildQuickFilterSql(col, val, op, dialect);
+        if (!clause.isEmpty())
+            predicates.append(clause);
+    }
+    return predicates.join(QStringLiteral(" AND "));
+}
+
+QString buildTypedCompositeFkJumpFilterSql(const QStringList &targetColumns,
+                                           const QStringList &columnTypes,
+                                           const QVector<QVariant> &cellValues,
+                                           DatabaseKind dialect) {
+    const int count = qMin(targetColumns.size(), cellValues.size());
+    QStringList predicates;
+    predicates.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const QString col = targetColumns.at(i).trimmed();
+        if (col.isEmpty())
+            continue;
+        const QVariant &val = cellValues.at(i);
+        const QString colType = i < columnTypes.size() ? columnTypes.at(i).trimmed() : QString();
+        if (val.isValid() && !val.isNull() && usesPostgresCompatibleSql(dialect) &&
+            colType.contains(QLatin1String("UUID"), Qt::CaseInsensitive)) {
+            const QString escaped = val.toString().trimmed().replace(QLatin1Char('\''), QStringLiteral("''"));
+            predicates.append(QStringLiteral("%1 = '%2'::uuid").arg(quoteIdentifier(col, dialect), escaped));
+            continue;
+        }
+        const QuickFilterOp op = (!val.isValid() || val.isNull())
+            ? QuickFilterOp::IsNull
+            : QuickFilterOp::Equals;
+        const QString clause = buildQuickFilterSql(col, val, op, dialect);
+        if (!clause.isEmpty())
+            predicates.append(clause);
+    }
+    return predicates.join(QStringLiteral(" AND "));
+}
+
+QVector<TableRelationEdge> collectBidirectionalTableRelations(const QVector<TableDefinition> &allTables,
+                                                              const QString &tableName) {
+    QVector<TableRelationEdge> edges;
+    const QString target = tableName.trimmed();
+    if (target.isEmpty())
+        return edges;
+
+    for (const TableDefinition &tbl : allTables) {
+        const QString srcName = tbl.node.object.trimmed();
+        const bool isSelfTable = srcName.compare(target, Qt::CaseInsensitive) == 0;
+        for (const TableObject &obj : tbl.objects) {
+            if (obj.kind != TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
+                continue;
+            const QString refName = obj.referenceTable.trimmed();
+            if (isSelfTable) {
+                edges.push_back({true, obj.name, srcName, obj.columns, refName, obj.referenceColumns});
+            } else if (refName.compare(target, Qt::CaseInsensitive) == 0) {
+                edges.push_back({false, obj.name, srcName, obj.columns, refName, obj.referenceColumns});
+            }
+        }
+    }
+    return edges;
+}
+
+QString buildMultiValueFkInPredicate(const QString &targetColumn,
+                                     const QStringList &rawValues,
+                                     DatabaseKind dialect,
+                                     bool numericValues,
+                                     int maxValues) {
+    const QString col = targetColumn.trimmed();
+    if (col.isEmpty() || rawValues.isEmpty())
+        return {};
+    const int cap = qBound(1, maxValues, 2000);
+    static const QRegularExpression numRe(QStringLiteral("\\A[+-]?\\d+(?:\\.\\d+)?\\z"));
+
+    QStringList formatted;
+    QSet<QString> seen;
+    for (const QString &raw : rawValues) {
+        if (formatted.size() >= cap)
+            break;
+        const QString val = raw.trimmed();
+        if (val.isEmpty() || seen.contains(val))
+            continue;
+        seen.insert(val);
+        if (numericValues && numRe.match(val).hasMatch()) {
+            formatted.append(val);
+        } else {
+            const QString escaped = QString(val).replace(QLatin1Char('\''), QStringLiteral("''"));
+            formatted.append(QLatin1Char('\'') + escaped + QLatin1Char('\''));
+        }
+    }
+    if (formatted.isEmpty())
+        return {};
+    const QString quotedCol = quoteIdentifier(col, dialect);
+    if (formatted.size() == 1)
+        return QStringLiteral("%1 = %2").arg(quotedCol, formatted.first());
+    return QStringLiteral("%1 IN (%2)").arg(quotedCol, formatted.join(QStringLiteral(", ")));
+}
+
+QString formatFkCellWithDisplayLabel(const QVariant &rawKeyValue,
+                                      const QString &displayLabel,
+                                      int maxLabelChars) {
+    if (!rawKeyValue.isValid() || rawKeyValue.isNull())
+        return {};
+    const QString keyText = rawKeyValue.toString();
+    QString label = displayLabel.trimmed();
+    if (label.isEmpty())
+        return keyText;
+    const int cap = qBound(8, maxLabelChars, 256);
+    if (label.size() > cap)
+        label = label.left(cap - 3) + QStringLiteral("...");
+    return QStringLiteral("%1 (%2)").arg(keyText, label);
+}
+
 } // namespace quesail

@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QSslConfiguration>
+#include <QSslSocket>
 #include <QUrl>
 #include <functional>
 
@@ -27,11 +28,15 @@ public:
     QNetworkProxy proxy() const;
     QString peerVerifyName() const { return peerName_; }
     QByteArray hostHeader() const { return virtualHostHeader_; }
+    bool verifiesPeer() const { return verifyPeer_; }
+    static QSslSocket::PeerVerifyMode effectiveHttpPeerVerifyMode(SslVerification verification);
+    static QString formatHttpRedirectError(int status, const QByteArray &locationHeader);
     static QByteArray basicAuth(const QString &user, const QString &password);
 private:
     QNetworkAccessManager network_;
     QUrl origin_;
     QSslConfiguration tls_;
+    bool verifyPeer_ = true;
     QString peerName_;
     QByteArray virtualHostHeader_;
 };

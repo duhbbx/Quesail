@@ -110,4 +110,23 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                              const ConnectionProfile *runtime = nullptr, const AgentScope *discoveryScope = nullptr);
 QJsonObject agentMetadataObject(const MetadataObject &object, bool includeColumns);
 QJsonObject agentResultData(const QueryResult &result, const PiiMaskingConfig *masking = nullptr);
+bool validateAgentConnectionCredentials(const ConnectionProfile &profile, QString *errorReason = nullptr);
+QJsonObject buildMcpQueryStructuredContent(const QueryResult &result,
+                                             const QString &nextCursor = {},
+                                             int maxPreviewRows = 500);
+struct EditorAssistantContext {
+    QString activeSql;
+    QString selectedSql;
+    QString database;
+    QString schema;
+    QString terminalExcerpt;
+    bool truncated = false;
+};
+EditorAssistantContext buildBoundedEditorAssistantContext(const QString &fullSql,
+                                                          const QString &selectedSql,
+                                                          const QString &database,
+                                                          const QString &schema,
+                                                          const QString &terminalOutput = {},
+                                                          int maxSqlChars = 16000,
+                                                          int maxTerminalChars = 4000);
 }

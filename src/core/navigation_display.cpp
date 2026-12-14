@@ -2,6 +2,8 @@
 
 #include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
+#include <QUrlQuery>
 #include <algorithm>
 
 namespace quesail {
@@ -383,6 +385,164 @@ FuzzyMatchResult fuzzyMatchObjectName(const QString &query, const QString &candi
 
     const int fallbackScore = std::clamp(1000 + m * 10 - std::min(n - m, 500), 500, 9999);
     return {true, fallbackScore, mergeHighlightPositions(greedyPositions)};
+}
+
+QString buildQuesailDeepLink(const DeepLinkTarget &target) {
+    QUrl url;
+    url.setScheme(QStringLiteral("quesail"));
+    const QString action = target.action.trimmed().toLower();
+    url.setHost(action.isEmpty() ? QStringLiteral("open") : action);
+
+    QUrlQuery query;
+    const auto addParam = [&](const QString &key, const QString &val) {
+        const QString trimmed = val.trimmed();
+        if (!trimmed.isEmpty())
+            query.addQueryItem(key, trimmed);
+    };
+    addParam(QStringLiteral("connection"), target.connection);
+    addParam(QStringLiteral("database"), target.database);
+    addParam(QStringLiteral("schema"), target.schema);
+    addParam(QStringLiteral("table"), target.table);
+    addParam(QStringLiteral("filter"), target.filter);
+    addParam(QStringLiteral("pk"), target.primaryKey);
+    if (!query.isEmpty())
+        url.setQuery(query);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+std::optional<DeepLinkTarget> parseQuesailDeepLink(const QString &uri, QString *error) {
+    if (error)
+        error->clear();
+    const QString trimmed = uri.trimmed();
+    if (trimmed.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("深链 URI 不能为空");
+        return std::nullopt;
+    }
+
+    const QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.scheme().compare(QLatin1String("quesail"), Qt::CaseInsensitive) != 0) {
+        if (error)
+            *error = QStringLiteral("仅支持 quesail:// 协议深链");
+        return std::nullopt;
+    }
+
+    if (!url.userName().isEmpty() || !url.password().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("深链 URL 禁止包含密码或凭据");
+        return std::nullopt;
+    }
+
+    const QUrlQuery query(url);
+    for (const auto &pair : query.queryItems(QUrl::FullyDecoded)) {
+        const QString k = pair.first.trimmed().toLower();
+        if (k == QLatin1String("password") || k == QLatin1String("passwd") ||
+            k == QLatin1String("pwd") || k == QLatin1String("secret") ||
+            k == QLatin1String("token")) {
+            if (error)
+                *error = QStringLiteral("深链 URL 禁止包含密码或凭据");
+            return std::nullopt;
+        }
+    }
+
+    DeepLinkTarget out;
+    QString action = url.host().trimmed().toLower();
+    if (action.isEmpty())
+        action = url.path().trimmed().remove(QLatin1Char('/')).toLower();
+    out.action = action.isEmpty() ? QStringLiteral("open") : action;
+    out.connection = query.queryItemValue(QStringLiteral("connection"), QUrl::FullyDecoded).trimmed();
+    out.database = query.queryItemValue(QStringLiteral("database"), QUrl::FullyDecoded).trimmed();
+    out.schema = query.queryItemValue(QStringLiteral("schema"), QUrl::FullyDecoded).trimmed();
+    out.table = query.queryItemValue(QStringLiteral("table"), QUrl::FullyDecoded).trimmed();
+    out.filter = query.queryItemValue(QStringLiteral("filter"), QUrl::FullyDecoded).trimmed();
+    out.primaryKey = query.queryItemValue(QStringLiteral("pk"), QUrl::FullyDecoded).trimmed();
+
+    if (out.connection.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("深链缺少必需的 connection 参数");
+        return std::nullopt;
+    }
+    return out;
+}
+
+QString resolveRestoredTabConnectionId(const QString &savedProfileId,
+                                       const QString &savedProfileName,
+                                       const QVector<ConnectionProfile> &availableProfiles) {
+    const QString targetId = savedProfileId.trimmed();
+    if (!targetId.isEmpty()) {
+        for (const ConnectionProfile &p : availableProfiles) {
+            if (p.id == targetId)
+                return p.id;
+        }
+    }
+    const QString targetName = savedProfileName.trimmed();
+    if (!targetName.isEmpty()) {
+        for (const ConnectionProfile &p : availableProfiles) {
+            if (p.name.trimmed().compare(targetName, Qt::CaseInsensitive) == 0)
+                return p.id;
+        }
+    }
+    return {};
+}
+
+PartitionGroupResult groupPartitionedTables(const QStringList &tableNames,
+                                            const QHash<QString, QString> &explicitParentByTable) {
+    PartitionGroupResult res;
+    QHash<QString, QString> canonicalByFolded;
+    canonicalByFolded.reserve(tableNames.size());
+    for (const QString &t : tableNames) {
+        const QString trimmed = t.trimmed();
+        if (!trimmed.isEmpty() && !canonicalByFolded.contains(trimmed.toCaseFolded()))
+            canonicalByFolded.insert(trimmed.toCaseFolded(), trimmed);
+    }
+
+    QHash<QString, QString> explicitFolded;
+    for (auto it = explicitParentByTable.cbegin(); it != explicitParentByTable.cend(); ++it) {
+        explicitFolded.insert(it.key().trimmed().toCaseFolded(), it.value().trimmed());
+    }
+
+    static const QRegularExpression suffixRe(
+        QStringLiteral("^(.+?)(?:_p\\d{4}(?:_?\\d{2}){0,2}|_p\\d+|_\\d{4}_\\d{2}(?:_\\d{2})?|_\\d{6,8}|_part_?\\d+|_default)$"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    for (const QString &rawTable : tableNames) {
+        const QString t = rawTable.trimmed();
+        if (t.isEmpty())
+            continue;
+        const QString tFold = t.toCaseFolded();
+
+        QString parentCanonical;
+        if (explicitFolded.contains(tFold)) {
+            const QString candidate = explicitFolded.value(tFold);
+            const QString cFold = candidate.toCaseFolded();
+            if (cFold != tFold && canonicalByFolded.contains(cFold))
+                parentCanonical = canonicalByFolded.value(cFold);
+        }
+        if (parentCanonical.isEmpty()) {
+            const auto match = suffixRe.match(t);
+            if (match.hasMatch()) {
+                const QString baseFold = match.captured(1).toCaseFolded();
+                if (baseFold != tFold && canonicalByFolded.contains(baseFold))
+                    parentCanonical = canonicalByFolded.value(baseFold);
+            }
+        }
+
+        if (!parentCanonical.isEmpty()) {
+            res.partitionsByParent[parentCanonical].append(t);
+        } else {
+            res.topLevelTables.append(t);
+        }
+    }
+    return res;
+}
+
+NavigatorAutoExpandDecision evaluateNavigatorFilterAutoExpand(const QString &filterQuery,
+                                                              int matchedNodeCount,
+                                                              int maxAutoExpandNodes) {
+    if (filterQuery.trimmed().isEmpty() || matchedNodeCount <= 0)
+        return {false, 0};
+    const int cap = qBound(10, maxAutoExpandNodes, 2000);
+    return {matchedNodeCount <= cap, qMin(matchedNodeCount, cap)};
 }
 
 } // namespace quesail

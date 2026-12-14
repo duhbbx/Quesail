@@ -4,6 +4,8 @@
 #include <QCursor>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSet>
@@ -20,6 +22,7 @@ constexpr auto pinnedProperty = "workspaceTabPinned";
 constexpr auto titleProperty = "workspacePinnedTitle";
 constexpr auto baseTitleProperty = "workspaceBaseTitle";
 constexpr auto recentProperty = "workspaceTabRecency";
+constexpr auto accentColorProperty = "workspaceTabAccentColor";
 constexpr auto unsavedSuffix = " *";
 
 class WorkspaceTabStyle final : public QProxyStyle {
@@ -149,6 +152,32 @@ protected:
     void wheelEvent(QWheelEvent* event) override {
         if (!handleTabBarWheelEvent(this, event))
             QTabBar::wheelEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        QTabBar::paintEvent(event);
+        auto* tabsWidget = qobject_cast<QTabWidget*>(parentWidget());
+        if (!tabsWidget)
+            return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        for (int i = 0; i < count(); ++i) {
+            if (!isTabVisible(i))
+                continue;
+            const QWidget* page = tabsWidget->widget(i);
+            if (!page)
+                continue;
+            const QColor accent = page->property(accentColorProperty).value<QColor>();
+            if (!accent.isValid())
+                continue;
+            const QRect rect = tabRect(i);
+            if (rect.width() < 12)
+                continue;
+            const QRectF stripe(rect.left() + 6.0, rect.top() + 1.5, rect.width() - 12.0, 2.5);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(accent);
+            painter.drawRoundedRect(stripe, 1.25, 1.25);
+        }
     }
 
 private:
@@ -528,6 +557,36 @@ bool WorkspaceTabs::matchesTabFilter(const QString& tabTitle, const QString& fil
     return true;
 }
 
+QColor tabAccentColorForEnvironment(quesail::ConnectionEnvironment env, bool darkTheme) {
+    switch (env) {
+    case quesail::ConnectionEnvironment::Production:
+        return QColor(darkTheme ? QStringLiteral("#f87171") : QStringLiteral("#dc2626"));
+    case quesail::ConnectionEnvironment::Staging:
+        return QColor(darkTheme ? QStringLiteral("#fb923c") : QStringLiteral("#d97706"));
+    case quesail::ConnectionEnvironment::Test:
+        return QColor(darkTheme ? QStringLiteral("#facc15") : QStringLiteral("#ca8a04"));
+    case quesail::ConnectionEnvironment::Development:
+        return QColor(darkTheme ? QStringLiteral("#4ade80") : QStringLiteral("#16a34a"));
+    case quesail::ConnectionEnvironment::Unspecified:
+        return {};
+    }
+    return {};
+}
+
+void WorkspaceTabs::setTabAccentColor(int index, const QColor& color) {
+    QWidget* page = widget(index);
+    if (!page)
+        return;
+    page->setProperty(accentColorProperty, color);
+    if (auto* bar = tabBar())
+        bar->update(bar->tabRect(index));
+}
+
+QColor WorkspaceTabs::tabAccentColor(int index) const {
+    const QWidget* page = widget(index);
+    return page ? page->property(accentColorProperty).value<QColor>() : QColor{};
+}
+
 void WorkspaceTabs::fitTabs() {
     if (restoring_)
         return;
@@ -751,6 +810,14 @@ void WorkspaceTabs::choosePickerRow(bool close) {
     }
     picker_->close();
     setCurrentIndex(index);
+}
+
+bool canCloseWorkspaceTabAt(int index, int totalTabs, bool allowClosingLastTab) {
+    if (totalTabs <= 0 || index < 0 || index >= totalTabs)
+        return false;
+    if (!allowClosingLastTab && totalTabs <= 1)
+        return false;
+    return true;
 }
 
 } // namespace quesail::ui

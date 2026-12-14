@@ -17,6 +17,9 @@ struct SchemaCompareOptions {
     bool ignoreAutoIncrement = true;
     bool caseInsensitiveNames = true;
     bool detectRenames = true;
+    bool includeTables = true;
+    bool includeViews = true;
+    QString nameFilter;
 };
 
 enum class SchemaDiffKind { Identical, OnlyInSource, OnlyInTarget, Modified };
@@ -60,6 +63,10 @@ struct SchemaSyncApplyResult {
 SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::Project &target,
                                           const SchemaCompareOptions &options = {},
                                           const Cancellation &cancel = cancellation());
+
+bool matchesSchemaCompareFilter(const TableDefinition &table, const SchemaCompareOptions &options);
+QString adaptDdlForTargetVersion(const QString &ddl, DatabaseKind targetKind,
+                                 DatabaseVersion targetVersion, QStringList *notes = nullptr);
 
 SchemaCompareResult compareSchemas(const ConnectionProfile &source, const QString &sourceSchema,
                                    const ConnectionProfile &target, const QString &targetSchema,

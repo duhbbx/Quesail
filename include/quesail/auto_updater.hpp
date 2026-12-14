@@ -139,6 +139,12 @@ QString currentUpdatePlatform();
  */
 QString currentUpdateArch();
 
+/**
+ * @brief Selects the highest-version manifest matching the requested release channel.
+ */
+std::optional<ReleaseManifest> selectLatestReleaseManifest(const QVector<ReleaseManifest> &manifests,
+                                                           UpdateChannel channel);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::UpdateChannel)

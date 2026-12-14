@@ -1652,4 +1652,87 @@ QString sequenceParameterSql(const ConnectionProfile &p,
     }
     return sequenceChangeSql(p, before, n, sql + ";");
 }
+
+QStringList buildSequenceCreateOrSyncSql(DatabaseKind kind, const SequenceSyncSpec &spec) {
+    const QString seqName = spec.name.trimmed();
+    if (seqName.isEmpty() || spec.incrementBy == 0)
+        return {};
+
+    QString qualified = quoteIdentifier(seqName, kind);
+    const QString schemaName = spec.schema.trimmed();
+    if (!schemaName.isEmpty())
+        qualified = quoteIdentifier(schemaName, kind) + QLatin1Char('.') + qualified;
+
+    QStringList parts;
+    parts << QStringLiteral("CREATE SEQUENCE IF NOT EXISTS") << qualified
+          << QStringLiteral("INCREMENT BY") << QString::number(spec.incrementBy);
+    if (spec.minValue.has_value())
+        parts << QStringLiteral("MINVALUE") << QString::number(*spec.minValue);
+    if (spec.maxValue.has_value())
+        parts << QStringLiteral("MAXVALUE") << QString::number(*spec.maxValue);
+    parts << QStringLiteral("START WITH") << QString::number(spec.startValue)
+          << QStringLiteral("CACHE") << QString::number(std::max<qint64>(1, spec.cacheSize))
+          << (spec.cycle ? QStringLiteral("CYCLE") : QStringLiteral("NO CYCLE"));
+
+    QStringList statements;
+    statements << parts.join(QLatin1Char(' ')) + QLatin1Char(';');
+
+    const bool pgFamily = usesPostgresCompatibleSql(kind) || kind == DatabaseKind::OpenGauss ||
+                          kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase ||
+                          kind == DatabaseKind::Vastbase || kind == DatabaseKind::MogDb ||
+                          kind == DatabaseKind::HighGo || kind == DatabaseKind::IvorySql;
+    if (pgFamily && spec.lastValue.has_value()) {
+        QString escapedQualified = qualified;
+        escapedQualified.replace(QLatin1Char('\''), QStringLiteral("''"));
+        statements << QStringLiteral("SELECT setval('%1', %2, %3);")
+                          .arg(escapedQualified)
+                          .arg(*spec.lastValue)
+                          .arg(spec.isCalled ? QStringLiteral("true") : QStringLiteral("false"));
+    }
+    return statements;
+}
+
+QString buildPostgresSequenceSetValueSql(const QString &schema,
+                                         const QString &sequenceName,
+                                         qint64 value,
+                                         bool isCalled) {
+    const QString seq = sequenceName.trimmed();
+    if (seq.isEmpty())
+        return {};
+    const QString sch = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    const auto qId = [](const QString &id) {
+        return QLatin1Char('"') + QString(id).replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"');
+    };
+    QString qualified = qId(sch) + QLatin1Char('.') + qId(seq);
+    qualified.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("SELECT setval('%1', %2, %3);")
+        .arg(qualified)
+        .arg(value)
+        .arg(isCalled ? QStringLiteral("true") : QStringLiteral("false"));
+}
+
+QString buildPostgresPostImportSequenceResyncSql(const QString &schema,
+                                                 const QString &tableName,
+                                                 const QString &serialColumn) {
+    const QString tbl = tableName.trimmed();
+    const QString col = serialColumn.trimmed();
+    if (tbl.isEmpty() || col.isEmpty())
+        return {};
+    const QString sch = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    const auto qId = [](const QString &id) {
+        return QLatin1Char('"') + QString(id).replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"');
+    };
+    const QString qualifiedTable = qId(sch) + QLatin1Char('.') + qId(tbl);
+    QString litTable = qualifiedTable;
+    litTable.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString litCol = col;
+    litCol.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString qCol = qId(col);
+
+    return QStringLiteral(
+               "SELECT setval(pg_get_serial_sequence('%1', '%2'), "
+               "COALESCE((SELECT MAX(%3) FROM %4), 1), "
+               "(SELECT COUNT(*) > 0 FROM %4));")
+        .arg(litTable, litCol, qCol, qualifiedTable);
+}
 } // namespace quesail

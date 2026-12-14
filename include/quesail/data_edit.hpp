@@ -16,6 +16,46 @@ struct DataSortTerm {
     QString column;
     bool descending = false;
 };
+enum class TablePkSortPolicy { None, Ascending, Descending };
+QVector<DataSortTerm> defaultPrimaryKeyOrder(const TableDefinition &schema, TablePkSortPolicy policy);
+QVector<DataSortTerm> normalizeDataSortTerms(const QVector<DataSortTerm> &terms,
+                                             int maxTerms = maxDataSortTerms);
+QString buildRevertRowUpdateSql(DatabaseKind kind, const TableDefinition &schema,
+                                const DataRowChange &savedChange);
+QString formatQualifiedPreviewTableName(DatabaseKind kind, const CatalogNode &node);
+bool containsScriptVariableDeclarations(DatabaseKind kind, const QString &sql);
+bool canInlineEditQueryResult(DatabaseKind kind, const QString &sql, int resultSetCount,
+                              QString *reason = nullptr);
+QString formatSqlServerDateTimeKeyPredicate(const QString &quotedColumn,
+                                          const QString &isoTimestamp,
+                                          const QString &columnType = QStringLiteral("DATETIME"));
+QString diagnoseQueryResultNotEditableReason(bool hasSingleSourceTable,
+                                             bool hasPrimaryKeyOrRowId,
+                                             bool isReadOnlyConnection,
+                                             bool hasAggregatesOrJoins);
+QString buildPartitionedTablePreviewSql(DatabaseKind kind,
+                                        const CatalogNode &table,
+                                        const QString &initialWhereFilter,
+                                        int limit = 100);
+QStringList extractNamedBindParameters(DatabaseKind kind, const QString &sql);
+QStringList buildRowEditSuggestions(const QString &columnType,
+                                    const QStringList &foreignKeySampleValues,
+                                    const QString &filterPrefix = {},
+                                    int maxSuggestions = 50);
+struct CellEditValueSpec {
+    QVariant value;
+    bool isRawSqlExpression = false;
+};
+QString formatDataEditCellRhsSql(DatabaseKind kind,
+                                 const CellEditValueSpec &spec,
+                                 QString *errorReason = nullptr);
+QString buildTablePartitionDataQuerySql(DatabaseKind kind,
+                                        const CatalogNode &table,
+                                        const QString &partitionName,
+                                        int limit = 100);
+QString buildSafeSelectRowCountSql(DatabaseKind kind,
+                                   const QString &selectSql,
+                                   QString *blockedReason = nullptr);
 inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12, maxCqlDeleteRows = 25;
 struct DataPageRequest {
     CatalogNode node;
@@ -57,6 +97,9 @@ struct DataCommitResult {
 bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
 QString bindDataColumn(QVector<QVariant>&, const QVariant&, DatabaseKind, const TableColumn&);
+QString formatBinaryUuidWhereLiteral(const QVariant &value, const QString &columnType, DatabaseKind kind);
+bool isUuidColumnType(const QString &columnType);
+QString formatUuidPrimaryKeyPredicate(const TableColumn &column, const QVariant &value, DatabaseKind kind);
 QString clickHouseTypedFilterExpression(const QString& columnType,
                                         const QString& placeholderSql,
                                         const QString& typePlaceholderSql);

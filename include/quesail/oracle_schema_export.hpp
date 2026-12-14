@@ -18,4 +18,20 @@ QStringList buildOracleExpdpArguments(const QString& schema,
                                       int parallel = 1,
                                       bool compressAll = true,
                                       const QString& flashbackTime = {});
+
+struct OracleDdlDisplayOptions {
+    bool includeStorage = true;
+    bool includeTablespace = true;
+    bool includeSegmentAttributes = true;
+    bool includeSchemaPrefix = true;
+};
+QString formatOracleDdlForDisplay(const QString& rawDdl,
+                                  const OracleDdlDisplayOptions& options = {});
+QString oracleViewSourceFallbackSql(const QString& owner, const QString& viewName);
+QString oracleDbmsOutputEnableSql(int bufferBytes = 1000000);
+QString oracleDbmsOutputFetchSql(int maxLines = 200);
+QString oracleSequencesCatalogSql(const QString& owner, bool fallbackToUserSequences = true);
+QString oracleSafeSelectColumnExpr(const QString& quotedColumn,
+                                   const QString& columnType,
+                                   int maxPreviewChars = 4000);
 }

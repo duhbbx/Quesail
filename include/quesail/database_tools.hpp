@@ -84,4 +84,16 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile&, const QStri
                                            bool canRefresh, const Cancellation&, const DatabaseSearchHitSink& = {});
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile&, const QString& schema, const Cancellation&);
 QString databaseDictionaryHtml(const DatabaseDictionary&, const Cancellation&);
+QString diagnoseDatabaseDumpError(DatabaseKind kind, const QString& rawStderr);
+QStringList sanitizeMysqlDumpArguments(DatabaseKind kind, const QStringList& args);
+QStringList buildMySqlBatchedColumnsIntrospectionSql(const QString& schema,
+                                                     const QStringList& tableNames,
+                                                     int batchSize = 200);
+struct RowCountEstimateQuery {
+    QString sql;
+    bool approximate = false;
+};
+RowCountEstimateQuery buildFastRowCountQuerySql(DatabaseKind kind, const CatalogNode& table);
+QString diagnoseCliSharedLibraryError(const QString& stderrText);
+QString buildTableLastModifiedQuerySql(DatabaseKind kind, const CatalogNode& table);
 }

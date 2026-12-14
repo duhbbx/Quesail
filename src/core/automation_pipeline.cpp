@@ -773,4 +773,90 @@ QString formatAutomationReportMarkdown(const AutomationRunReport &report) {
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
+namespace {
+void collectSensitiveCredentialKeys(const QJsonValue &val, QStringList &foundKeys) {
+    if (val.isObject()) {
+        const QJsonObject obj = val.toObject();
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+            const QString lower = it.key().trimmed().toLower();
+            if (lower == QLatin1String("password") || lower == QLatin1String("passwd") ||
+                lower == QLatin1String("secret") || lower == QLatin1String("token") ||
+                lower == QLatin1String("apikey") || lower == QLatin1String("api_key") ||
+                lower == QLatin1String("accesskey") || lower == QLatin1String("privatekey")) {
+                if (!foundKeys.contains(it.key()))
+                    foundKeys.append(it.key());
+            }
+            collectSensitiveCredentialKeys(it.value(), foundKeys);
+        }
+    } else if (val.isArray()) {
+        const QJsonArray arr = val.toArray();
+        for (const QJsonValue &elem : arr)
+            collectSensitiveCredentialKeys(elem, foundKeys);
+    }
+}
+} // namespace
+
+QJsonObject exportAutomationPipelinesBundle(const QVector<AutomationPipeline> &pipelines) {
+    QJsonArray arr;
+    for (const AutomationPipeline &pipeline : pipelines)
+        arr.append(serializeAutomationPipeline(pipeline));
+    QJsonObject root;
+    root.insert(QStringLiteral("formatVersion"), 1);
+    root.insert(QStringLiteral("kind"), QStringLiteral("quesail.automation.bundle"));
+    root.insert(QStringLiteral("pipelines"), arr);
+    return root;
+}
+
+QVector<AutomationPipeline> importAutomationPipelinesBundle(const QJsonObject &bundle,
+                                                            QStringList *warnings) {
+    if (warnings)
+        warnings->clear();
+
+    QStringList sensitiveKeys;
+    collectSensitiveCredentialKeys(bundle, sensitiveKeys);
+    if (warnings && !sensitiveKeys.isEmpty()) {
+        warnings->append(QStringLiteral("已忽略导入 JSON 中的敏感凭证字段：%1")
+                             .arg(sensitiveKeys.join(QStringLiteral(", "))));
+    }
+
+    QVector<AutomationPipeline> out;
+    auto ingestPipelineObj = [&](const QJsonObject &obj, int idx) {
+        AutomationPipeline p = parseAutomationPipeline(obj);
+        if (p.id.trimmed().isEmpty())
+            p.id = QStringLiteral("pipeline_%1").arg(idx + 1);
+        QSet<QString> seenStepIds;
+        for (int s = 0; s < p.steps.size(); ++s) {
+            AutomationStep &step = p.steps[s];
+            if (step.id.trimmed().isEmpty()) {
+                step.id = QStringLiteral("step_%1").arg(s + 1);
+            } else if (seenStepIds.contains(step.id)) {
+                const QString origId = step.id;
+                step.id = QStringLiteral("%1_%2").arg(origId).arg(s + 1);
+                if (warnings)
+                    warnings->append(QStringLiteral("流水线「%1」存在重复步骤 ID「%2」，已重命名为「%3」")
+                                         .arg(p.name.isEmpty() ? p.id : p.name, origId, step.id));
+            }
+            seenStepIds.insert(step.id);
+            if (step.connectionId.trimmed().isEmpty() && warnings) {
+                warnings->append(QStringLiteral("流水线「%1」的步骤「%2」缺少连接 ID")
+                                     .arg(p.name.isEmpty() ? p.id : p.name,
+                                          step.name.isEmpty() ? step.id : step.name));
+            }
+        }
+        out.append(std::move(p));
+    };
+
+    if (bundle.value(QStringLiteral("pipelines")).isArray()) {
+        const QJsonArray arr = bundle.value(QStringLiteral("pipelines")).toArray();
+        out.reserve(arr.size());
+        for (int i = 0; i < arr.size(); ++i) {
+            if (arr.at(i).isObject())
+                ingestPipelineObj(arr.at(i).toObject(), i);
+        }
+    } else if (bundle.value(QStringLiteral("steps")).isArray()) {
+        ingestPipelineObj(bundle, 0);
+    }
+    return out;
+}
+
 } // namespace quesail

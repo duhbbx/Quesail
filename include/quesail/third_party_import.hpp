@@ -38,4 +38,9 @@ WorkspaceProfiles applyThirdPartyImport(WorkspaceProfiles current,
                                           const ThirdPartyImportPlan &plan,
                                           ImportConflictPolicy policy);
 
+QVector<ThirdPartyImportItem> parseSqlarkConnectionsJson(const QByteArray &jsonBytes,
+                                                         QStringList *warnings = nullptr);
+void normalizeImportedConnectionForSecretStorage(ConnectionProfile &profile,
+                                                 bool wantsSavedPassword = false);
+
 } // namespace quesail

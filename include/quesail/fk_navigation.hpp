@@ -58,6 +58,34 @@ QVector<FkJumpTarget> findIncomingFkReferences(const QVector<TableDefinition> &a
                                                const QVariant &cellValue,
                                                DatabaseKind dialect);
 
+QString buildCompositeFkJumpFilterSql(const QStringList &targetColumns,
+                                      const QVector<QVariant> &cellValues,
+                                      DatabaseKind dialect);
+
+QString buildTypedCompositeFkJumpFilterSql(const QStringList &targetColumns,
+                                           const QStringList &columnTypes,
+                                           const QVector<QVariant> &cellValues,
+                                           DatabaseKind dialect);
+
+struct TableRelationEdge {
+    bool outgoing = true;
+    QString constraintName;
+    QString sourceTable;
+    QStringList sourceColumns;
+    QString targetTable;
+    QStringList targetColumns;
+};
+QVector<TableRelationEdge> collectBidirectionalTableRelations(const QVector<TableDefinition> &allTables,
+                                                              const QString &tableName);
+QString buildMultiValueFkInPredicate(const QString &targetColumn,
+                                     const QStringList &rawValues,
+                                     DatabaseKind dialect,
+                                     bool numericValues = false,
+                                     int maxValues = 500);
+QString formatFkCellWithDisplayLabel(const QVariant &rawKeyValue,
+                                      const QString &displayLabel,
+                                      int maxLabelChars = 64);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::FkJumpTarget)

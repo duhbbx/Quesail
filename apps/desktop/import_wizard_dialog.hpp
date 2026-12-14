@@ -30,6 +30,20 @@ public:
                        const quesail::TableDefinition &tableDef,
                        QWidget *parent = nullptr);
     static QString formatImportSourceBanner(const QString &filePath);
+    static QString formatImportBatchBanner(const QStringList &filePaths);
+    QStringList selectedSourceFiles() const { return batchSourceFiles_; }
+
+    struct CsvParsedCell {
+        QString text;
+        bool quoted = false;
+    };
+    static QVector<CsvParsedCell> parseCsvLineWithQuotes(const QString &line, QChar delimiter = QLatin1Char(','));
+    static QVariant resolveImportedCellValue(const CsvParsedCell &cell,
+                                             bool unquotedEmptyAsNull = true,
+                                             bool allEmptyAsNull = true);
+    static QVariant normalizeEuropeanDecimal(const QVariant &value,
+                                             const QString &targetColumnType,
+                                             bool enabled);
     ~ImportWizardDialog() override;
 
     void reject() override;
@@ -90,6 +104,7 @@ private:
     quesail::TableDefinition tableDef_;
 
     quesail::ui::TextInput *filePath_ = nullptr;
+    QStringList batchSourceFiles_;
     QLabel *globalSourceBanner_ = nullptr;
     quesail::ui::PushButton *browseButton_ = nullptr;
     QLabel *sheetLabel_ = nullptr;
@@ -98,6 +113,7 @@ private:
     quesail::ui::Select *delimiterSelect_ = nullptr;
     quesail::ui::CheckBox *firstRowHeader_ = nullptr;
     quesail::ui::CheckBox *emptyAsNull_ = nullptr;
+    quesail::ui::CheckBox *commaDecimal_ = nullptr;
     quesail::ui::CheckBox *useTransaction_ = nullptr;
     quesail::ui::CheckBox *stopOnError_ = nullptr;
     quesail::ui::CheckBox *ignoreDuplicates_ = nullptr;

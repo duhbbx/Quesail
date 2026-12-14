@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUuid>
 #include <memory>
 #include <sqlite3.h>
 #include <stdexcept>
@@ -278,5 +279,65 @@ void ProfileStore::saveWorkspace(const WorkspaceProfiles &workspace) const {
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     if (file.write(bytes) != bytes.size() || !file.commit())
         throw std::runtime_error("连接配置保存失败");
+}
+
+QString ensureConnectionGroup(WorkspaceProfiles &workspace, const QString &groupName) {
+    const QString cleaned = groupName.trimmed();
+    if (cleaned.isEmpty())
+        return {};
+    for (const auto &g : workspace.groups) {
+        if (g.name.trimmed().compare(cleaned, Qt::CaseInsensitive) == 0)
+            return g.id;
+    }
+    ConnectionGroup created;
+    created.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    created.name = cleaned;
+    workspace.groups.push_back(created);
+    return created.id;
+}
+
+bool moveConnectionToGroup(WorkspaceProfiles &workspace, const QString &connectionId, const QString &targetGroupId) {
+    if (!targetGroupId.trimmed().isEmpty()) {
+        const bool groupExists = std::any_of(workspace.groups.cbegin(), workspace.groups.cend(), [&](const auto &g) {
+            return g.id == targetGroupId;
+        });
+        if (!groupExists)
+            return false;
+    }
+    for (auto &conn : workspace.connections) {
+        if (conn.id == connectionId) {
+            conn.groupId = targetGroupId.trimmed();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool renameConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId, const QString &newName) {
+    const QString cleaned = newName.trimmed();
+    if (groupId.trimmed().isEmpty() || cleaned.isEmpty())
+        return false;
+    for (auto &g : workspace.groups) {
+        if (g.id == groupId) {
+            g.name = cleaned;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool removeConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId) {
+    const int before = workspace.groups.size();
+    workspace.groups.erase(
+        std::remove_if(workspace.groups.begin(), workspace.groups.end(),
+                       [&](const ConnectionGroup &g) { return g.id == groupId; }),
+        workspace.groups.end());
+    if (workspace.groups.size() == before)
+        return false;
+    for (auto &conn : workspace.connections) {
+        if (conn.groupId == groupId)
+            conn.groupId.clear();
+    }
+    return true;
 }
 } // namespace quesail

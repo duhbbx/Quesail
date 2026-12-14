@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QSaveFile>
 #include <algorithm>
 #include <cmath>
@@ -75,8 +76,15 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     const auto themeMode = root.value("themeMode");
     if (!themeMode.isUndefined() && !themeMode.isString())
         throw std::runtime_error("界面主题设置无效");
-    s.themeMode = themeMode.toString(QStringLiteral("light")).trimmed().toLower() == QLatin1String("dark")
-        ? QStringLiteral("dark") : QStringLiteral("light");
+    {
+        const QString themeStr = themeMode.toString(QStringLiteral("light")).trimmed().toLower();
+        if (themeStr == QLatin1String("dark"))
+            s.themeMode = QStringLiteral("dark");
+        else if (themeStr == QLatin1String("system") || themeStr == QLatin1String("auto"))
+            s.themeMode = QStringLiteral("system");
+        else
+            s.themeMode = QStringLiteral("light");
+    }
     s.uiLanguage = root.value("uiLanguage").toString(QStringLiteral("zh_CN"));
     s.keymapPreset = root.value("keymapPreset").toString(QStringLiteral("default"));
     s.recordQueryHistory = flag("recordQueryHistory", true);
@@ -99,11 +107,29 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.hoverDdlPreview = flag("hoverDdlPreview", true);
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
+    s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
+    s.confirmBeforeExit = flag("confirmBeforeExit", false);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
     if (damengUnit == QLatin1String("CHAR") || damengUnit == QLatin1String("BYTE"))
         s.damengVarcharUnit = damengUnit;
     else
         s.damengVarcharUnit = QStringLiteral("auto");
+    const QString initialFocus = root.value("dataEditorInitialFocus").toString(QStringLiteral("grid")).trimmed().toLower();
+    s.dataEditorInitialFocus = initialFocus == QLatin1String("filter") ? QStringLiteral("filter") : QStringLiteral("grid");
+    const QString multiLayout = root.value("multiResultLayout").toString(QStringLiteral("tabs")).trimmed().toLower();
+    s.multiResultLayout = multiLayout == QLatin1String("vertical") ? QStringLiteral("vertical") : QStringLiteral("tabs");
+    const QString splitLayout = root.value("querySplitLayout").toString(QStringLiteral("vertical")).trimmed().toLower();
+    s.querySplitLayout = splitLayout == QLatin1String("horizontal") ? QStringLiteral("horizontal") : QStringLiteral("vertical");
+    {
+        const QJsonObject assoc = root.value("fileAssociations").toObject();
+        if (!assoc.isEmpty()) {
+            s.fileAssociations.associateSql = assoc.value("sql").toBool(s.fileAssociations.associateSql);
+            s.fileAssociations.associateSqlite = assoc.value("sqlite").toBool(s.fileAssociations.associateSqlite);
+            s.fileAssociations.associateDuckDb = assoc.value("duckdb").toBool(s.fileAssociations.associateDuckDb);
+            s.fileAssociations.associateCsv = assoc.value("csv").toBool(s.fileAssociations.associateCsv);
+            s.fileAssociations.associateParquet = assoc.value("parquet").toBool(s.fileAssociations.associateParquet);
+        }
+    }
     s.restoreWorkspace = flag("restoreWorkspace", true);
     auto &workspaceTabs = s.workspaceTabs;
     using Insertion = WorkspaceTabSettings::Insertion;
@@ -272,12 +298,24 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"hoverDdlPreview", s.hoverDdlPreview},
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
+                     {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
+                     {"confirmBeforeExit", s.confirmBeforeExit},
                      {"damengVarcharUnit", s.damengVarcharUnit},
+                     {"dataEditorInitialFocus", s.dataEditorInitialFocus},
+                     {"multiResultLayout", s.multiResultLayout},
+                     {"querySplitLayout", s.querySplitLayout},
+                     {"fileAssociations", QJsonObject{
+                         {"sql", s.fileAssociations.associateSql},
+                         {"sqlite", s.fileAssociations.associateSqlite},
+                         {"duckdb", s.fileAssociations.associateDuckDb},
+                         {"csv", s.fileAssociations.associateCsv},
+                         {"parquet", s.fileAssociations.associateParquet},
+                     }},
                      {"sshDefaults", quesail::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},
                      {"exportDirectory", s.exportDirectory},
-                     {"themeMode", s.themeMode == QLatin1String("dark") ? QStringLiteral("dark") : QStringLiteral("light")},
+                     {"themeMode", (s.themeMode == QLatin1String("dark") || s.themeMode == QLatin1String("system")) ? s.themeMode : QStringLiteral("light")},
                      {"uiLanguage", s.uiLanguage},
                      {"keymapPreset", s.keymapPreset},
                      {"recordQueryHistory", s.recordQueryHistory},
@@ -343,4 +381,138 @@ quesail::sql::optimizer::PlannerOptions optimizationOptions(const ApplicationSet
     options.joinAssociation = s.optimizerJoinAssociate;
     options.heuristic.enabled = s.optimizerHep;
     return options;
+}
+
+QRect clampWindowGeometryToScreens(const QRect &savedRect,
+                                   const QVector<QRect> &availableScreens,
+                                   const QSize &minSize) {
+    const int safeMinW = qMax(320, minSize.width());
+    const int safeMinH = qMax(240, minSize.height());
+    if (availableScreens.isEmpty()) {
+        return savedRect.isValid() ? savedRect : QRect(100, 100, safeMinW, safeMinH);
+    }
+
+    QRect target = availableScreens.first();
+    qint64 bestOverlapArea = 0;
+    if (savedRect.isValid()) {
+        for (const QRect &screen : availableScreens) {
+            if (!screen.isValid())
+                continue;
+            const QRect overlap = savedRect.intersected(screen);
+            if (overlap.width() >= 100 && overlap.height() >= 60) {
+                const qint64 area = static_cast<qint64>(overlap.width()) * overlap.height();
+                if (area > bestOverlapArea) {
+                    bestOverlapArea = area;
+                    target = screen;
+                }
+            }
+        }
+    }
+
+    const int clampedMinW = qMin(safeMinW, target.width());
+    const int clampedMinH = qMin(safeMinH, target.height());
+    const int w = savedRect.isValid()
+        ? qBound(clampedMinW, savedRect.width(), target.width())
+        : qMin(target.width(), qMax(safeMinW, (target.width() * 4) / 5));
+    const int h = savedRect.isValid()
+        ? qBound(clampedMinH, savedRect.height(), target.height())
+        : qMin(target.height(), qMax(safeMinH, (target.height() * 4) / 5));
+
+    if (bestOverlapArea == 0) {
+        const int x = target.left() + qMax(0, (target.width() - w) / 2);
+        const int y = target.top() + qMax(0, (target.height() - h) / 2);
+        return QRect(x, y, w, h);
+    }
+
+    const int x = qBound(target.left(), savedRect.left(), qMax(target.left(), target.right() - w + 1));
+    const int y = qBound(target.top(), savedRect.top(), qMax(target.top(), target.bottom() - h + 1));
+    return QRect(x, y, w, h);
+}
+
+QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("version"), 1);
+    obj.insert(QStringLiteral("theme"), settings.theme);
+    obj.insert(QStringLiteral("editorFontSize"), settings.editorFontSize);
+    obj.insert(QStringLiteral("editorIndentWidth"), settings.editorIndentWidth);
+    obj.insert(QStringLiteral("editorLineSpacing"), settings.editorLineSpacing);
+    obj.insert(QStringLiteral("queryRowLimit"), settings.queryRowLimit);
+    obj.insert(QStringLiteral("defaultQueryRunCurrent"), settings.defaultQueryRunCurrent);
+    obj.insert(QStringLiteral("confirmBeforeExit"), settings.confirmBeforeExit);
+    obj.insert(QStringLiteral("dataEditorInitialFocus"), settings.dataEditorInitialFocus);
+    obj.insert(QStringLiteral("multiResultLayout"), settings.multiResultLayout);
+    obj.insert(QStringLiteral("querySplitLayout"), settings.querySplitLayout);
+    obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
+    obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
+    obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    return QJsonDocument(obj).toJson(QJsonDocument::Indented);
+}
+
+bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
+                                   ApplicationSettings &target,
+                                   QString *errorReason) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorReason)
+            *errorReason = QStringLiteral("Settings bundle must be a valid JSON object.");
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    if (obj.contains(QStringLiteral("version")) && obj.value(QStringLiteral("version")).toInt(0) != 1) {
+        if (errorReason)
+            *errorReason = QStringLiteral("Unsupported settings bundle version.");
+        return false;
+    }
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        const QString k = it.key().toLower();
+        if (k.contains(QStringLiteral("password")) || k.contains(QStringLiteral("secret")) ||
+            k.contains(QStringLiteral("apikey")) || k.contains(QStringLiteral("token"))) {
+            if (errorReason)
+                *errorReason = QStringLiteral("Settings bundle must not contain credentials or tokens.");
+            return false;
+        }
+    }
+
+    if (obj.contains(QStringLiteral("theme"))) {
+        const QString t = obj.value(QStringLiteral("theme")).toString().trimmed().toLower();
+        if (t == QLatin1String("light") || t == QLatin1String("dark") || t == QLatin1String("system"))
+            target.theme = t;
+    }
+    if (obj.contains(QStringLiteral("editorFontSize")))
+        target.editorFontSize = qBound(8, obj.value(QStringLiteral("editorFontSize")).toInt(target.editorFontSize), 32);
+    if (obj.contains(QStringLiteral("editorIndentWidth")))
+        target.editorIndentWidth = qBound(1, obj.value(QStringLiteral("editorIndentWidth")).toInt(target.editorIndentWidth), 16);
+    if (obj.contains(QStringLiteral("editorLineSpacing"))) {
+        const double sp = obj.value(QStringLiteral("editorLineSpacing")).toDouble(target.editorLineSpacing);
+        if (std::isfinite(sp))
+            target.editorLineSpacing = qBound(0.8, sp, 2.5);
+    }
+    if (obj.contains(QStringLiteral("queryRowLimit")))
+        target.queryRowLimit = qBound(10, obj.value(QStringLiteral("queryRowLimit")).toInt(target.queryRowLimit), 100000);
+    if (obj.contains(QStringLiteral("defaultQueryRunCurrent")))
+        target.defaultQueryRunCurrent = obj.value(QStringLiteral("defaultQueryRunCurrent")).toBool(target.defaultQueryRunCurrent);
+    if (obj.contains(QStringLiteral("confirmBeforeExit")))
+        target.confirmBeforeExit = obj.value(QStringLiteral("confirmBeforeExit")).toBool(target.confirmBeforeExit);
+    if (obj.contains(QStringLiteral("dataEditorInitialFocus"))) {
+        const QString f = obj.value(QStringLiteral("dataEditorInitialFocus")).toString().trimmed().toLower();
+        target.dataEditorInitialFocus = (f == QLatin1String("filter")) ? QStringLiteral("filter") : QStringLiteral("grid");
+    }
+    if (obj.contains(QStringLiteral("multiResultLayout"))) {
+        const QString m = obj.value(QStringLiteral("multiResultLayout")).toString().trimmed().toLower();
+        target.multiResultLayout = (m == QLatin1String("vertical")) ? QStringLiteral("vertical") : QStringLiteral("tabs");
+    }
+    if (obj.contains(QStringLiteral("querySplitLayout"))) {
+        const QString q = obj.value(QStringLiteral("querySplitLayout")).toString().trimmed().toLower();
+        target.querySplitLayout = (q == QLatin1String("horizontal")) ? QStringLiteral("horizontal") : QStringLiteral("vertical");
+    }
+    if (obj.contains(QStringLiteral("minimalSqlIdentifierQuoting")))
+        target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
+    if (obj.contains(QStringLiteral("showGridColumnComments")))
+        target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    return true;
+}
+
+Qt::WindowStates normalizeRestoredWindowState(Qt::WindowStates savedState) {
+    return savedState & ~Qt::WindowMinimized;
 }

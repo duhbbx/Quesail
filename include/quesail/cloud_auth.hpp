@@ -129,4 +129,24 @@ SecretResolutionResult resolveExternalSecret(const SecretReference &ref,
                                              const Cancellation &cancel = cancellation(),
                                              int timeoutMs = 10000);
 
+struct GcpAdcDiscoveryResult {
+    bool found = false;
+    QString resolvedPath;
+    QString credentialType;
+    QString projectId;
+    QString clientEmail;
+    QString error;
+};
+GcpAdcDiscoveryResult discoverGcpAdcCredentials(const QString &overridePath = {});
+
+struct AwsRdsIamValidation {
+    bool valid = false;
+    QString inferredRegion;
+    QString error;
+};
+AwsRdsIamValidation validateAwsRdsIamTarget(const QString &host,
+                                            int port,
+                                            const QString &username,
+                                            const QString &region = {});
+
 } // namespace quesail

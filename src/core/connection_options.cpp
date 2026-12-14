@@ -795,4 +795,252 @@ void validateConnectionProxy(const ConnectionProfile& p) {
         fail("代理认证凭据包含无效字符");
 }
 
+bool inspectJdbcUrlSecurity(const QString &jdbcUrl, QStringList *findings) {
+    if (findings)
+        findings->clear();
+    const QString decoded = QUrl::fromPercentEncoding(jdbcUrl.toUtf8());
+    const QString lower = decoded.toLower();
+
+    struct DangerousToken {
+        const char *needle;
+        const char *label;
+    };
+    static constexpr DangerousToken kForbidden[] = {
+        {"allowloadlocalinfile=true", "allowLoadLocalInfile=true"},
+        {"allowurlinlocalinfile=true", "allowUrlInLocalInfile=true"},
+        {"autodeserialize=true", "autoDeserialize=true"},
+        {"queryinterceptors=", "queryInterceptors"},
+        {"statementinterceptors=", "statementInterceptors"},
+        {"socketfactory=", "socketFactory"},
+        {"socketfactoryarg=", "socketFactoryArg"},
+        {"init=runscript", "INIT=RUNSCRIPT"},
+        {"loggerfile=", "loggerFile"},
+        {"authenticationpluginclassname=", "authenticationPluginClassName"}
+    };
+
+    QStringList hits;
+    for (const auto &entry : kForbidden) {
+        if (lower.contains(QLatin1String(entry.needle)))
+            hits.append(QString::fromLatin1(entry.label));
+    }
+    if (findings)
+        *findings = hits;
+    return hits.isEmpty();
+}
+
+QString effectiveTlsSniHost(const QString &host, const QString &configuredSni) {
+    QString candidate = configuredSni.trimmed().isEmpty() ? host.trimmed() : configuredSni.trimmed();
+    if (candidate.startsWith(QLatin1Char('[')) && candidate.endsWith(QLatin1Char(']')) && candidate.size() > 2)
+        candidate = candidate.mid(1, candidate.size() - 2).trimmed();
+    if (candidate.isEmpty())
+        return {};
+    for (const QChar ch : candidate) {
+        if (ch.isSpace() || ch.unicode() < 32)
+            return {};
+    }
+    QHostAddress addr;
+    if (addr.setAddress(candidate))
+        return {};
+    return candidate;
+}
+
+int effectiveConnectionMaxSessions(const ConnectionProfile &profile, int hardCap) {
+    const int boundedCap = qBound(1, hardCap, 256);
+    if (profile.driver == DatabaseKind::SQLite)
+        return 1;
+    if (profile.advanced.maxSessions <= 0)
+        return qMin(8, boundedCap);
+    return qBound(1, profile.advanced.maxSessions, boundedCap);
+}
+
+bool allowsConcurrentReadOnlyQueries(const ConnectionProfile &profile, int activeSessions) {
+    if (profile.driver == DatabaseKind::SQLite)
+        return false;
+    const int cap = effectiveConnectionMaxSessions(profile);
+    return activeSessions < cap;
+}
+
+bool validateAthenaQueryResultsConfig(const AthenaQueryResultsConfig &config, QString *errorReason) {
+    const QString s3 = config.s3OutputLocation.trimmed();
+    const QString wg = config.workgroup.trimmed();
+    auto hasBadChars = [](const QString &s) {
+        for (const QChar ch : s) {
+            if (ch.isSpace() || ch.unicode() < 32)
+                return true;
+        }
+        return false;
+    };
+
+    if (config.managedQueryResults) {
+        if (wg.isEmpty()) {
+            if (errorReason)
+                *errorReason = QStringLiteral("Athena Managed Query Results requires a workgroup name.");
+            return false;
+        }
+        if (!s3.isEmpty() && (!s3.startsWith(QLatin1String("s3://"), Qt::CaseInsensitive) || hasBadChars(s3) || s3.size() <= 5)) {
+            if (errorReason)
+                *errorReason = QStringLiteral("Optional S3 output location must be a valid s3://bucket/ path.");
+            return false;
+        }
+        return true;
+    }
+
+    if (s3.isEmpty() || !s3.startsWith(QLatin1String("s3://"), Qt::CaseInsensitive) ||
+        hasBadChars(s3) || s3.size() <= 5) {
+        if (errorReason) {
+            *errorReason = QStringLiteral(
+                "Athena S3 output location (s3://bucket/prefix/) is required when Managed Query Results is disabled.");
+        }
+        return false;
+    }
+    return true;
+}
+
+QVector<PgServiceEntry> parsePgServiceConfigText(const QString &iniText) {
+    QVector<PgServiceEntry> entries;
+    int currentIdx = -1;
+    const QStringList lines = iniText.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+        const QString trimmed = rawLine.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')) || trimmed.startsWith(QLatin1Char(';')))
+            continue;
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+            const QString name = trimmed.mid(1, trimmed.size() - 2).trimmed();
+            if (name.isEmpty() || entries.size() >= 512) {
+                currentIdx = -1;
+                continue;
+            }
+            PgServiceEntry entry;
+            entry.serviceName = name;
+            currentIdx = entries.size();
+            entries.push_back(std::move(entry));
+            continue;
+        }
+        if (currentIdx < 0)
+            continue;
+        const int eq = trimmed.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        const QString key = trimmed.left(eq).trimmed().toLower();
+        const QString val = trimmed.mid(eq + 1).trimmed();
+        if (val.isEmpty() || key == QLatin1String("password"))
+            continue;
+
+        auto &e = entries[currentIdx];
+        if (key == QLatin1String("host"))
+            e.host = val;
+        else if (key == QLatin1String("port")) {
+            bool ok = false;
+            const int parsed = val.toInt(&ok);
+            if (ok && parsed >= 1 && parsed <= 65535)
+                e.port = parsed;
+        } else if (key == QLatin1String("dbname"))
+            e.dbname = val;
+        else if (key == QLatin1String("user"))
+            e.user = val;
+        else if (key == QLatin1String("sslmode"))
+            e.sslMode = val;
+        else if (key == QLatin1String("sslnegotiation"))
+            e.sslNegotiation = val;
+    }
+    return entries;
+}
+
+QString formatPostgresSslNegotiationOption(bool directSslNegotiation, int serverMajorVersion) {
+    if (directSslNegotiation && (serverMajorVersion <= 0 || serverMajorVersion >= 17))
+        return QStringLiteral("sslnegotiation=direct");
+    return QStringLiteral("sslnegotiation=postgres");
+}
+
+int recommendedIdleDisconnectSeconds(DatabaseKind kind, int configuredIdleSeconds) {
+    if (configuredIdleSeconds > 0)
+        return qBound(10, configuredIdleSeconds, 86400);
+    if (kind == DatabaseKind::DuckDB)
+        return 120;
+    if (kind == DatabaseKind::SQLite)
+        return 300;
+    return 0;
+}
+
+WindowsDomainCredential splitWindowsDomainUser(const QString &rawUser) {
+    const QString trimmed = rawUser.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const int slashIdx = trimmed.indexOf(QLatin1Char('\\'));
+    if (slashIdx > 0 && slashIdx + 1 < trimmed.size()) {
+        return {trimmed.left(slashIdx).trimmed(), trimmed.mid(slashIdx + 1).trimmed()};
+    }
+    const int atIdx = trimmed.indexOf(QLatin1Char('@'));
+    if (atIdx > 0 && atIdx + 1 < trimmed.size()) {
+        return {trimmed.mid(atIdx + 1).trimmed(), trimmed.left(atIdx).trimmed()};
+    }
+    return {{}, trimmed};
+}
+
+bool isSqlServerUntrustedDomainError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("untrusted domain"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("18452")) ||
+           s.contains(QStringLiteral("Cannot generate SSPI context"), Qt::CaseInsensitive);
+}
+
+bool allowsPasswordlessIntegratedAuth(const ConnectionProfile &profile, QString *hint) {
+    if (profile.driver != DatabaseKind::SQLServer)
+        return false;
+    const auto mode = profile.advanced.sqlServerAuthMode;
+    if (mode == SqlServerAuthMode::WindowsIntegrated ||
+        mode == SqlServerAuthMode::AzureEntraDefault ||
+        mode == SqlServerAuthMode::AzureEntraInteractive) {
+        if (hint) {
+            *hint = QStringLiteral(
+                "Using OS/SSO integrated pass-through authentication; manual password entry is not required.");
+        }
+        return true;
+    }
+    return false;
+}
+
+MysqlCleartextAuthCheck validateMysqlCleartextAuth(const ConnectionProfile &profile,
+                                                   bool enableCleartextPlugin) {
+    if (!enableCleartextPlugin)
+        return {true, {}};
+    if (!isMySqlFamily(profile.driver)) {
+        return {false, QStringLiteral("mysql_clear_password plugin applies only to MySQL-compatible connections.")};
+    }
+    if (!profile.tls && !profile.ssh.enabled) {
+        return {false, QStringLiteral("Cleartext authentication (IAM/PAM/LDAP) requires TLS or an SSH tunnel.")};
+    }
+    return {true, {}};
+}
+
+bool validateSqlServerAzureEntraAuth(const ConnectionProfile &profile, QString *errorReason) {
+    if (profile.driver != DatabaseKind::SQLServer)
+        return true;
+    const auto mode = profile.advanced.sqlServerAuthMode;
+    if (mode != SqlServerAuthMode::AzureEntraPassword &&
+        mode != SqlServerAuthMode::AzureEntraInteractive &&
+        mode != SqlServerAuthMode::AzureEntraDefault) {
+        return true;
+    }
+    if (!profile.tls) {
+        if (errorReason)
+            *errorReason = QStringLiteral("Azure Entra ID authentication requires TLS encryption enabled.");
+        return false;
+    }
+    if (mode == SqlServerAuthMode::AzureEntraPassword) {
+        const QString u = profile.user.trimmed();
+        if (u.isEmpty() || !u.contains(QLatin1Char('@'))) {
+            if (errorReason)
+                *errorReason = QStringLiteral("Azure Entra Password authentication requires a UPN username (user@domain).");
+            return false;
+        }
+        if (profile.password.isEmpty()) {
+            if (errorReason)
+                *errorReason = QStringLiteral("Azure Entra Password authentication requires a non-empty password.");
+            return false;
+        }
+    }
+    return true;
+}
+
 }

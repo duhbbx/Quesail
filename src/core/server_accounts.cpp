@@ -666,4 +666,52 @@ QJsonObject mongoResponse(Database &db, const QString &command, const Cancellati
 }
 
 } // namespace accounts
+
+bool isAccountPasswordExpiredError(DatabaseKind kind, const QString &errorMessage) {
+    const QString trimmed = errorMessage.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    Q_UNUSED(kind);
+    return trimmed.contains(QStringLiteral("ORA-28001"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("1820"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("18487"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("18488"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("password has expired"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("password of the account has expired"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("reset your password"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("must change password"), Qt::CaseInsensitive);
+}
+
+QString buildPasswordChangePreviewSql(DatabaseKind kind, const QString &userName,
+                                      const QString &host) {
+    const QString user = userName.trimmed();
+    if (user.isEmpty())
+        return {};
+    if (isMySqlFamily(kind) || kind == DatabaseKind::TiDB || kind == DatabaseKind::OceanBase ||
+        kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks) {
+        QString escUser = user;
+        QString escHost = host.trimmed().isEmpty() ? QStringLiteral("%") : host.trimmed();
+        escUser.replace(QLatin1Char('\''), QStringLiteral("''"));
+        escHost.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("ALTER USER '%1'@'%2' IDENTIFIED BY '<new_password>';")
+            .arg(escUser, escHost);
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        QString escUser = user;
+        escUser.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QStringLiteral("ALTER LOGIN [%1] WITH PASSWORD = N'<new_password>';").arg(escUser);
+    }
+    const QString quotedUser = quoteIdentifier(user, kind);
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb ||
+        kind == DatabaseKind::OceanBaseOracle) {
+        return QStringLiteral("ALTER USER %1 IDENTIFIED BY \"<new_password>\";").arg(quotedUser);
+    }
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::OpenGauss ||
+        kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase ||
+        kind == DatabaseKind::Vastbase || kind == DatabaseKind::MogDb) {
+        return QStringLiteral("ALTER USER %1 WITH PASSWORD '<new_password>';").arg(quotedUser);
+    }
+    return QStringLiteral("ALTER USER %1 IDENTIFIED BY '<new_password>';").arg(quotedUser);
+}
+
 } // namespace quesail

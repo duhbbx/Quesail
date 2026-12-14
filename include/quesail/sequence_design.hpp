@@ -54,4 +54,25 @@ SourceDesignResult applySequenceChanges(const ConnectionProfile &,
                                         const SourceDefinition &,
                                         const CatalogNode &, const QString &,
                                         bool, const Cancellation &);
+
+struct SequenceSyncSpec {
+    QString schema;
+    QString name;
+    qint64 startValue = 1;
+    qint64 incrementBy = 1;
+    std::optional<qint64> minValue;
+    std::optional<qint64> maxValue;
+    qint64 cacheSize = 1;
+    bool cycle = false;
+    std::optional<qint64> lastValue;
+    bool isCalled = true;
+};
+QStringList buildSequenceCreateOrSyncSql(DatabaseKind kind, const SequenceSyncSpec &spec);
+QString buildPostgresSequenceSetValueSql(const QString &schema,
+                                         const QString &sequenceName,
+                                         qint64 value,
+                                         bool isCalled = true);
+QString buildPostgresPostImportSequenceResyncSql(const QString &schema,
+                                                 const QString &tableName,
+                                                 const QString &serialColumn);
 } // namespace quesail

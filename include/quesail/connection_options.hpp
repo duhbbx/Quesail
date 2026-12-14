@@ -201,4 +201,41 @@ QVector<QPair<QString, QString>> buildSnowflakeJdbcAuthProperties(const Connecti
 bool supportsConnectionProxy(DatabaseKind kind);
 void validateConnectionProxy(const ConnectionProfile &profile);
 QString normalizeSqliteDatabasePath(const QString &rawPath);
+bool inspectJdbcUrlSecurity(const QString &jdbcUrl, QStringList *findings = nullptr);
+QString effectiveTlsSniHost(const QString &host, const QString &configuredSni = {});
+int effectiveConnectionMaxSessions(const ConnectionProfile &profile, int hardCap = 32);
+bool allowsConcurrentReadOnlyQueries(const ConnectionProfile &profile, int activeSessions = 0);
+struct AthenaQueryResultsConfig {
+    bool managedQueryResults = false;
+    QString workgroup;
+    QString s3OutputLocation;
+};
+bool validateAthenaQueryResultsConfig(const AthenaQueryResultsConfig &config,
+                                      QString *errorReason = nullptr);
+struct PgServiceEntry {
+    QString serviceName;
+    QString host;
+    int port = 5432;
+    QString dbname;
+    QString user;
+    QString sslMode;
+    QString sslNegotiation;
+};
+QVector<PgServiceEntry> parsePgServiceConfigText(const QString &iniText);
+QString formatPostgresSslNegotiationOption(bool directSslNegotiation, int serverMajorVersion = 17);
+int recommendedIdleDisconnectSeconds(DatabaseKind kind, int configuredIdleSeconds = 0);
+struct WindowsDomainCredential {
+    QString domain;
+    QString username;
+};
+WindowsDomainCredential splitWindowsDomainUser(const QString &rawUser);
+bool isSqlServerUntrustedDomainError(const QString &errorMessage);
+bool allowsPasswordlessIntegratedAuth(const ConnectionProfile &profile, QString *hint = nullptr);
+struct MysqlCleartextAuthCheck {
+    bool allowed = false;
+    QString warning;
+};
+MysqlCleartextAuthCheck validateMysqlCleartextAuth(const ConnectionProfile &profile,
+                                                   bool enableCleartextPlugin);
+bool validateSqlServerAzureEntraAuth(const ConnectionProfile &profile, QString *errorReason = nullptr);
 }

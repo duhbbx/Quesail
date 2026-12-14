@@ -2,6 +2,7 @@
 #include "quesail/database_tools.hpp"
 
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 
 namespace quesail {
@@ -39,5 +40,66 @@ QString exportDb2SchemaSql(const ConnectionProfile& profile, const CatalogNode& 
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QString db2UserFunctionsCatalogSql(const QString& schema) {
+    QString cleanSchema = schema.trimmed();
+    cleanSchema.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT ROUTINENAME, SPECIFICNAME, FUNCTIONTYPE, TEXT "
+               "FROM SYSCAT.ROUTINES "
+               "WHERE ROUTINESCHEMA = '%1' AND ROUTINETYPE = 'F' "
+               "AND ORIGIN IN ('Q', 'E', 'U') "
+               "ORDER BY ROUTINENAME, SPECIFICNAME")
+        .arg(cleanSchema);
+}
+
+Db2AuthErrorHint diagnoseDb2SecurityServiceError(const QString& errorMessage) {
+    Db2AuthErrorHint hint;
+    const QString s = errorMessage.trimmed();
+    if (s.isEmpty())
+        return hint;
+    const bool matched =
+        s.contains(QStringLiteral("-4214"), Qt::CaseInsensitive) ||
+        s.contains(QStringLiteral("local security service non-retryable error"), Qt::CaseInsensitive) ||
+        s.contains(QStringLiteral("security mechanism"), Qt::CaseInsensitive) ||
+        s.contains(QStringLiteral("SECMEC"), Qt::CaseInsensitive);
+    if (!matched)
+        return hint;
+
+    hint.nonRetryable = true;
+    hint.suggestedSecurityMechanism = s.contains(QStringLiteral("TLS"), Qt::CaseInsensitive) ||
+                                      s.contains(QStringLiteral("SSL"), Qt::CaseInsensitive)
+        ? QStringLiteral("securityMechanism=3 (CLEAR_TEXT_PASSWORD_SECURITY over TLS)")
+        : QStringLiteral("securityMechanism=9 (ENCRYPTED_USER_AND_PASSWORD_SECURITY)");
+    hint.remediation = QStringLiteral(
+        "Db2 z/OS rejected authentication security mechanism negotiation (SQLCODE=-4214). "
+        "Configure JDBC connection property %1 or check RACF/keyring permissions rather than retrying blindly.")
+        .arg(hint.suggestedSecurityMechanism);
+    return hint;
+}
+
+QString formatDb2TimestampValue(const QString& rawTimestamp, int fractionalScale) {
+    const QString trimmed = rawTimestamp.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression tsRe(
+        QStringLiteral("\\A(\\d{4}-\\d{2}-\\d{2})[-T ](\\d{2})[:.](\\d{2})[:.](\\d{2})(?:\\.(\\d+))?\\z"));
+    const auto m = tsRe.match(trimmed);
+    if (!m.hasMatch())
+        return trimmed;
+
+    const int scale = qBound(0, fractionalScale, 12);
+    const QString base = QStringLiteral("%1 %2:%3:%4")
+                             .arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
+    if (scale == 0)
+        return base;
+
+    QString frac = m.captured(5);
+    if (frac.size() < scale)
+        frac.append(QString(scale - frac.size(), QLatin1Char('0')));
+    else if (frac.size() > scale)
+        frac = frac.left(scale);
+    return base + QLatin1Char('.') + frac;
 }
 }

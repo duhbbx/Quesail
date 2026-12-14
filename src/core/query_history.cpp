@@ -4,6 +4,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <chrono>
 #include <memory>
@@ -456,6 +459,70 @@ int QueryHistoryStore::count() const {
     auto handle = openHistoryDb(dbPath_, false);
     Statement s(handle.get(), "SELECT COUNT(*) FROM query_history");
     return s.stepRow() ? s.columnInt(0) : 0;
+}
+
+namespace {
+QString historyStatusKey(QueryHistoryStatus status) {
+    switch (status) {
+    case QueryHistoryStatus::Succeeded: return QStringLiteral("succeeded");
+    case QueryHistoryStatus::Failed: return QStringLiteral("failed");
+    case QueryHistoryStatus::Cancelled: return QStringLiteral("cancelled");
+    }
+    return QStringLiteral("succeeded");
+}
+} // namespace
+
+QString exportQueryHistorySql(const QVector<QueryHistoryEntry> &entries) {
+    QStringList blocks;
+    blocks.reserve(entries.size());
+    for (const auto &entry : entries) {
+        const QString utcIso = entry.executedAtUtcMs > 0
+            ? QDateTime::fromMSecsSinceEpoch(entry.executedAtUtcMs, Qt::UTC).toString(Qt::ISODate)
+            : QStringLiteral("unknown-time");
+        QString target = entry.connectionName.trimmed();
+        if (!entry.database.trimmed().isEmpty())
+            target += (target.isEmpty() ? QString() : QStringLiteral(" / ")) + entry.database.trimmed();
+        if (target.isEmpty())
+            target = QStringLiteral("default");
+        QString sql = sanitizeHistorySql(entry.sql).trimmed();
+        if (sql.isEmpty())
+            continue;
+        if (!sql.endsWith(QLatin1Char(';')))
+            sql += QLatin1Char(';');
+        blocks << QStringLiteral("-- [%1] %2 (%3, %4 ms)\n%5")
+                      .arg(utcIso, target, historyStatusKey(entry.status))
+                      .arg(entry.durationMs)
+                      .arg(sql);
+    }
+    return blocks.join(QStringLiteral("\n\n")) + (blocks.isEmpty() ? QString() : QStringLiteral("\n"));
+}
+
+QByteArray exportQueryHistoryJson(const QVector<QueryHistoryEntry> &entries) {
+    QJsonArray arr;
+    for (const auto &entry : entries) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("executedAtUtc"),
+                   entry.executedAtUtcMs > 0
+                       ? QDateTime::fromMSecsSinceEpoch(entry.executedAtUtcMs, Qt::UTC).toString(Qt::ISODate)
+                       : QString());
+        obj.insert(QStringLiteral("profileId"), entry.profileId);
+        obj.insert(QStringLiteral("connectionName"), entry.connectionName);
+        obj.insert(QStringLiteral("driver"), databaseKindKey(entry.driver));
+        obj.insert(QStringLiteral("database"), entry.database);
+        obj.insert(QStringLiteral("schema"), entry.schema);
+        obj.insert(QStringLiteral("status"), historyStatusKey(entry.status));
+        obj.insert(QStringLiteral("durationMs"), entry.durationMs);
+        obj.insert(QStringLiteral("affectedRows"), entry.affectedRows);
+        obj.insert(QStringLiteral("returnedRows"), entry.returnedRows);
+        obj.insert(QStringLiteral("sql"), sanitizeHistorySql(entry.sql));
+        if (!entry.errorSummary.isEmpty())
+            obj.insert(QStringLiteral("errorSummary"), entry.errorSummary);
+        arr.append(obj);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("formatVersion"), 1);
+    root.insert(QStringLiteral("entries"), arr);
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
 } // namespace quesail

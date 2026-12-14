@@ -26,4 +26,15 @@ QString readClickHouseViewIdentity(Database&, const ConnectionProfile&,
 QString clickHouseMaterializedViewAlterSql(const ConnectionProfile&, const CatalogNode&,
                                           const QString& definition, const QString& baseline);
 QString materializedViewRefreshSql(const ConnectionProfile&, const CatalogNode&);
+struct ViewRewriteCompatibility {
+    bool compatibleWithCreateOrReplace = true;
+    bool requiresDropAndRecreate = false;
+    QStringList removedOrRenamedColumns;
+    QStringList existingColumns;
+    QStringList candidateColumns;
+    QString reason;
+};
+ViewRewriteCompatibility analyzePostgresViewReplacement(const QString& currentViewSql,
+                                                        const QString& candidateViewSql);
+bool viewDefinitionHasTopLevelOrderBy(const QString& viewSql);
 }

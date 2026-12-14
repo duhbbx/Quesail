@@ -73,4 +73,8 @@ QString previewServerAccountChange(const ConnectionProfile &, const ServerAccoun
 void applyServerAccountChange(Database &, const ConnectionProfile &, const ServerAccountChange &, const Cancellation &,
                               QString* issuedCredential = nullptr);
 
+bool isAccountPasswordExpiredError(DatabaseKind kind, const QString &errorMessage);
+QString buildPasswordChangePreviewSql(DatabaseKind kind, const QString &userName,
+                                      const QString &host = {});
+
 } // namespace quesail

@@ -117,4 +117,31 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());
     if(result.cancelled || token->load())throw std::runtime_error("Schema 切换已停止");
 }
+
+SessionContextDrift detectSessionContextDrift(const SessionContextState &expected,
+                                              const SessionContextState &actual,
+                                              DatabaseKind kind) {
+    SessionContextDrift drift;
+    const bool caseInsensitive = isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
+                                 kind == DatabaseKind::SQLite || usesRemoteSqliteDialect(kind);
+    const Qt::CaseSensitivity cs = caseInsensitive ? Qt::CaseInsensitive : Qt::CaseSensitive;
+
+    const QString expDb = expected.database.trimmed();
+    const QString actDb = actual.database.trimmed();
+    if (!expDb.isEmpty() && !actDb.isEmpty() && expDb.compare(actDb, cs) != 0)
+        drift.databaseChanged = true;
+
+    const QString expSchema = expected.schema.trimmed();
+    const QString actSchema = actual.schema.trimmed();
+    if (!expSchema.isEmpty() && !actSchema.isEmpty() && expSchema.compare(actSchema, cs) != 0)
+        drift.schemaChanged = true;
+
+    QStringList parts;
+    if (drift.databaseChanged)
+        parts << QStringLiteral("当前库已从 %1 变更为 %2").arg(expDb, actDb);
+    if (drift.schemaChanged)
+        parts << QStringLiteral("当前 Schema 已从 %1 变更为 %2").arg(expSchema, actSchema);
+    drift.summary = parts.join(QStringLiteral("；"));
+    return drift;
+}
 }

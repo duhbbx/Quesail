@@ -24,6 +24,7 @@
 #include <QFile>
 #include <QHostInfo>
 #include <QHostAddress>
+#include <QRegularExpression>
 #include <sqlite3.h>
 #include <algorithm>
 #include <chrono>
@@ -1587,6 +1588,507 @@ void seedCachedHostAddressForTest(const QString& hostname, const QStringList& ad
     auto& cache = hostDnsCache();
     std::lock_guard<std::mutex> lock(cache.mutex);
     cache.entries.insert(key, HostDnsCacheEntry{addresses, expiry});
+}
+
+bool isTransientDisconnectError(const QString& errorMessage) {
+    const QString lower = errorMessage.trimmed().toLower();
+    if (lower.isEmpty())
+        return false;
+    static const QStringList hardErrors{
+        QStringLiteral("syntax error"),
+        QStringLiteral("access denied"),
+        QStringLiteral("permission denied"),
+        QStringLiteral("authentication failed"),
+        QStringLiteral("duplicate key"),
+        QStringLiteral("unique constraint"),
+        QStringLiteral("does not exist"),
+        QStringLiteral("unknown column")
+    };
+    for (const auto& hard : hardErrors) {
+        if (lower.contains(hard))
+            return false;
+    }
+    static const QStringList disconnectSignals{
+        QStringLiteral("server closed the connection"),
+        QStringLiteral("connection closed"),
+        QStringLiteral("broken pipe"),
+        QStringLiteral("connection reset"),
+        QStringLiteral("mysql server has gone away"),
+        QStringLiteral("lost connection to"),
+        QStringLiteral("ora-03113"),
+        QStringLiteral("ora-03114"),
+        QStringLiteral("ora-03135"),
+        QStringLiteral("ora-12571"),
+        QStringLiteral("communication link failure"),
+        QStringLiteral("unexpected eof"),
+        QStringLiteral("eof on connection"),
+        QStringLiteral("connection timed out"),
+        QStringLiteral("socket closed"),
+        QStringLiteral("terminating connection due to")
+    };
+    for (const auto& sig : disconnectSignals) {
+        if (lower.contains(sig))
+            return true;
+    }
+    return false;
+}
+
+int computeReconnectBackoffMs(int attempt, int baseMs, int maxMs) {
+    const int safeBase = qBound(50, baseMs, 60000);
+    const int safeMax = qMax(safeBase, qMin(maxMs, 300000));
+    const int clampedAttempt = qBound(1, attempt, 16);
+    qint64 delay = safeBase;
+    for (int i = 1; i < clampedAttempt; ++i) {
+        if (delay >= safeMax)
+            return safeMax;
+        delay = qMin<qint64>(safeMax, delay * 2);
+    }
+    return int(delay);
+}
+
+QString normalizeIndentedInListSql(const QString& sql) {
+    if (!sql.contains(QLatin1Char('\n')) && !sql.contains(QLatin1Char('\r')))
+        return sql;
+
+    QString out;
+    out.reserve(sql.size());
+    const int n = sql.size();
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    int inListParenDepth = 0;
+
+    auto isInKeywordAt = [&](int i) -> bool {
+        if (i < 1)
+            return false;
+        const int start = i - 1;
+        // Walk backwards across optional spaces to find "IN"
+        int p = i;
+        while (p > 0 && sql.at(p - 1).isSpace())
+            --p;
+        if (p < 2)
+            return false;
+        const QChar c1 = sql.at(p - 2);
+        const QChar c2 = sql.at(p - 1);
+        if (!((c1 == QLatin1Char('I') || c1 == QLatin1Char('i')) &&
+              (c2 == QLatin1Char('N') || c2 == QLatin1Char('n')))) {
+            return false;
+        }
+        if (p >= 3) {
+            const QChar before = sql.at(p - 3);
+            if (before.isLetterOrNumber() || before == QLatin1Char('_'))
+                return false;
+        }
+        Q_UNUSED(start);
+        return true;
+    };
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            out.append(ch);
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            out.append(ch);
+            if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                out.append(next);
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            out.append(ch);
+            if (ch == QLatin1Char('\'')) {
+                if (next == QLatin1Char('\'')) {
+                    out.append(next);
+                    ++i;
+                } else {
+                    inSingle = false;
+                }
+            }
+            continue;
+        }
+        if (inDouble) {
+            out.append(ch);
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) {
+                    out.append(next);
+                    ++i;
+                } else {
+                    inDouble = false;
+                }
+            }
+            continue;
+        }
+        if (inBacktick) {
+            out.append(ch);
+            if (ch == QLatin1Char('`')) {
+                if (next == QLatin1Char('`')) {
+                    out.append(next);
+                    ++i;
+                } else {
+                    inBacktick = false;
+                }
+            }
+            continue;
+        }
+
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            out.append(ch);
+        } else if (ch == QLatin1Char('"')) {
+            inDouble = true;
+            out.append(ch);
+        } else if (ch == QLatin1Char('`')) {
+            inBacktick = true;
+            out.append(ch);
+        } else if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            out.append(ch);
+            out.append(next);
+            ++i;
+        } else if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            out.append(ch);
+            out.append(next);
+            ++i;
+        } else if (ch == QLatin1Char('(')) {
+            if (inListParenDepth > 0 || isInKeywordAt(i))
+                ++inListParenDepth;
+            out.append(ch);
+        } else if (ch == QLatin1Char(')')) {
+            if (inListParenDepth > 0)
+                --inListParenDepth;
+            out.append(ch);
+        } else if (inListParenDepth > 0 && ch.isSpace()) {
+            if (!out.isEmpty() && out.at(out.size() - 1) != QLatin1Char(' ') &&
+                out.at(out.size() - 1) != QLatin1Char('(')) {
+                out.append(QLatin1Char(' '));
+            }
+        } else {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
+QString normalizeIanaTimeZone(const QString &timeZone) {
+    const QString trimmed = timeZone.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QHash<QString, QString> kAliases{
+        {QStringLiteral("asia/calcutta"), QStringLiteral("Asia/Kolkata")},
+        {QStringLiteral("europe/kiev"), QStringLiteral("Europe/Kyiv")},
+        {QStringLiteral("asia/saigon"), QStringLiteral("Asia/Ho_Chi_Minh")},
+        {QStringLiteral("asia/katmandu"), QStringLiteral("Asia/Kathmandu")},
+        {QStringLiteral("asia/rangoon"), QStringLiteral("Asia/Yangon")},
+        {QStringLiteral("asia/ulan_bator"), QStringLiteral("Asia/Ulaanbaatar")},
+        {QStringLiteral("asia/chungking"), QStringLiteral("Asia/Shanghai")},
+        {QStringLiteral("asia/harbin"), QStringLiteral("Asia/Shanghai")},
+        {QStringLiteral("asia/chongqing"), QStringLiteral("Asia/Shanghai")},
+        {QStringLiteral("asia/kashgar"), QStringLiteral("Asia/Urumqi")},
+        {QStringLiteral("asia/macao"), QStringLiteral("Asia/Macau")},
+        {QStringLiteral("asia/thimbu"), QStringLiteral("Asia/Thimphu")},
+        {QStringLiteral("america/buenos_aires"), QStringLiteral("America/Argentina/Buenos_Aires")},
+        {QStringLiteral("america/godthab"), QStringLiteral("America/Nuuk")},
+        {QStringLiteral("pacific/ponape"), QStringLiteral("Pacific/Pohnpei")},
+        {QStringLiteral("us/eastern"), QStringLiteral("America/New_York")},
+        {QStringLiteral("us/central"), QStringLiteral("America/Chicago")},
+        {QStringLiteral("us/mountain"), QStringLiteral("America/Denver")},
+        {QStringLiteral("us/pacific"), QStringLiteral("America/Los_Angeles")},
+        {QStringLiteral("prc"), QStringLiteral("Asia/Shanghai")},
+        {QStringLiteral("z"), QStringLiteral("UTC")},
+        {QStringLiteral("gmt+0"), QStringLiteral("UTC")},
+        {QStringLiteral("etc/gmt+0"), QStringLiteral("UTC")},
+        {QStringLiteral("etc/utc"), QStringLiteral("UTC")},
+    };
+    const auto it = kAliases.constFind(trimmed.toLower());
+    return it != kAliases.cend() ? *it : trimmed;
+}
+
+bool isUnknownDatabaseError(const QString &errorMessage, QString *missingDatabaseOut) {
+    if (missingDatabaseOut)
+        missingDatabaseOut->clear();
+    const QString trimmed = errorMessage.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+
+    static const QRegularExpression mysqlRe(
+        QStringLiteral("Unknown database\\s+'([^']*)'"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = mysqlRe.match(trimmed); m.hasMatch()) {
+        if (missingDatabaseOut)
+            *missingDatabaseOut = m.captured(1);
+        return true;
+    }
+
+    static const QRegularExpression pgRe(
+        QStringLiteral("database\\s+\"([^\"]+)\"\\s+does not exist"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = pgRe.match(trimmed); m.hasMatch()) {
+        if (missingDatabaseOut)
+            *missingDatabaseOut = m.captured(1);
+        return true;
+    }
+
+    static const QRegularExpression mssqlRe(
+        QStringLiteral("Cannot open database\\s+\"([^\"]+)\""),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = mssqlRe.match(trimmed); m.hasMatch()) {
+        if (missingDatabaseOut)
+            *missingDatabaseOut = m.captured(1);
+        return true;
+    }
+
+    return trimmed.contains(QStringLiteral("ERROR 1049"), Qt::CaseInsensitive);
+}
+
+DuckDbVersionMismatchHint diagnoseDuckDbVersionMismatch(const QString &errorMessage) {
+    DuckDbVersionMismatchHint hint;
+    const QString trimmed = errorMessage.trimmed();
+    if (trimmed.isEmpty())
+        return hint;
+
+    static const QRegularExpression pairRe(
+        QStringLiteral("version\\s+number\\s+(\\d+)[^\\n]*?(?:only\\s+(?:read|supports?)\\s+version(?:\\s+number)?\\s+(\\d+))?"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression storageRe(
+        QStringLiteral("(?:storage|serialization)\\s+version\\s+(\\d+)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const auto pairMatch = pairRe.match(trimmed);
+    const auto storageMatch = storageRe.match(trimmed);
+    const bool hasKeywords = pairMatch.hasMatch() || storageMatch.hasMatch() ||
+        trimmed.contains(QStringLiteral("newer version of DuckDB"), Qt::CaseInsensitive) ||
+        trimmed.contains(QStringLiteral("incompatible DuckDB"), Qt::CaseInsensitive);
+    if (!hasKeywords)
+        return hint;
+
+    hint.detected = true;
+    if (pairMatch.hasMatch()) {
+        hint.fileStorageVersion = pairMatch.captured(1);
+        hint.supportedVersion = pairMatch.captured(2);
+    } else if (storageMatch.hasMatch()) {
+        hint.fileStorageVersion = storageMatch.captured(1);
+    }
+    hint.remediation = QStringLiteral(
+        "DuckDB database file uses a newer storage format than this bundled engine supports; "
+        "upgrade DuckDB or export tables via Parquet with a newer CLI before opening.");
+    return hint;
+}
+
+bool isPostgresScramAuthError(const QString &errorMessage) {
+    const QString trimmed = errorMessage.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    return trimmed.contains(QStringLiteral("scram-sha-256"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("authentication method 10 not supported"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("SASL authentication"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("does not support scram"), Qt::CaseInsensitive);
+}
+
+bool parseMysqlOkPacketTolerant(const QByteArray &payload,
+                                quint64 *affectedRows,
+                                quint64 *lastInsertId,
+                                QString *infoOut) {
+    if (payload.size() < 7 || static_cast<quint8>(payload.at(0)) != 0x00)
+        return false;
+
+    int pos = 1;
+    auto readLenEncInt = [&payload, &pos](quint64 &out) -> bool {
+        if (pos >= payload.size())
+            return false;
+        const quint8 first = static_cast<quint8>(payload.at(pos++));
+        if (first < 0xFB) {
+            out = first;
+            return true;
+        }
+        if (first == 0xFC) {
+            if (pos + 2 > payload.size())
+                return false;
+            out = static_cast<quint64>(static_cast<quint8>(payload.at(pos))) |
+                  (static_cast<quint64>(static_cast<quint8>(payload.at(pos + 1))) << 8);
+            pos += 2;
+            return true;
+        }
+        if (first == 0xFD) {
+            if (pos + 3 > payload.size())
+                return false;
+            out = static_cast<quint64>(static_cast<quint8>(payload.at(pos))) |
+                  (static_cast<quint64>(static_cast<quint8>(payload.at(pos + 1))) << 8) |
+                  (static_cast<quint64>(static_cast<quint8>(payload.at(pos + 2))) << 16);
+            pos += 3;
+            return true;
+        }
+        if (first == 0xFE) {
+            if (pos + 8 > payload.size())
+                return false;
+            out = 0;
+            for (int i = 0; i < 8; ++i)
+                out |= static_cast<quint64>(static_cast<quint8>(payload.at(pos + i))) << (i * 8);
+            pos += 8;
+            return true;
+        }
+        return false;
+    };
+
+    quint64 rows = 0;
+    quint64 insertId = 0;
+    if (!readLenEncInt(rows) || !readLenEncInt(insertId))
+        return false;
+    // Require 2-byte status_flags + 2-byte warnings
+    if (pos + 4 > payload.size())
+        return false;
+    pos += 4;
+
+    QByteArray infoBytes = payload.mid(pos);
+    while (infoBytes.endsWith('\0'))
+        infoBytes.chop(1);
+
+    if (affectedRows)
+        *affectedRows = rows;
+    if (lastInsertId)
+        *lastInsertId = insertId;
+    if (infoOut)
+        *infoOut = QString::fromUtf8(infoBytes);
+    return true;
+}
+
+bool isMacOsLocalNetworkBlockedError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("no route to host"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("EHOSTUNREACH"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("errno 65"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("local network privacy"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("local network permission"), Qt::CaseInsensitive) ||
+           (s.contains(QStringLiteral("ECONNREFUSED"), Qt::CaseInsensitive) &&
+            s.contains(QStringLiteral("local"), Qt::CaseInsensitive));
+}
+
+bool isTlsCertificateTrustError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("PKIX path building failed"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("SunCertPathBuilderException"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unable to get local issuer certificate"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("self signed certificate"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("certificate verify failed"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unable to find valid certification path"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("certificate_unknown"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("certificate signed by unknown authority"), Qt::CaseInsensitive);
+}
+
+bool isOracleUncleanShutdownError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("uncleanShutdown"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-03113"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-03114"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-03135"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-12537"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("end-of-file on communication channel"), Qt::CaseInsensitive);
+}
+
+QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding) {
+    const QString trimmed = encoding.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression safeCharsetRe(QStringLiteral("\\A[A-Za-z0-9_-]{2,32}\\z"));
+    if (!safeCharsetRe.match(trimmed).hasMatch())
+        return {};
+    if (usesPostgresCompatibleSql(kind)) {
+        const QString normalized = normalizePostgresClientEncoding(trimmed);
+        return QStringLiteral("SET client_encoding TO '%1'").arg(normalized.isEmpty() ? trimmed : normalized);
+    }
+    if (isMySqlFamily(kind)) {
+        return QStringLiteral("SET NAMES '%1'").arg(trimmed);
+    }
+    return {};
+}
+
+bool requiresSessionReconnectBeforeRetry(const QString &errorMessage) {
+    if (isTransientDisconnectError(errorMessage) || isOracleUncleanShutdownError(errorMessage))
+        return true;
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("connection is closed"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("session has been closed"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("terminating connection due to administrator command"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("server closed the connection unexpectedly"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("MySQL server has gone away"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("broken pipe"), Qt::CaseInsensitive);
+}
+
+QString normalizeAzureSqlLoginUser(const QString &host, const QString &username) {
+    const QString h = host.trimmed();
+    const QString u = username.trimmed();
+    if (h.isEmpty() || u.isEmpty() || u.contains(QLatin1Char('@')))
+        return u;
+
+    const bool isAzureHost =
+        h.endsWith(QStringLiteral(".database.windows.net"), Qt::CaseInsensitive) ||
+        h.endsWith(QStringLiteral(".database.chinacloudapi.cn"), Qt::CaseInsensitive) ||
+        h.endsWith(QStringLiteral(".database.usgovcloudapi.net"), Qt::CaseInsensitive);
+    if (!isAzureHost)
+        return u;
+
+    const int dot = h.indexOf(QLatin1Char('.'));
+    if (dot <= 0)
+        return u;
+    return u + QLatin1Char('@') + h.left(dot);
+}
+
+bool isAzureSqlServerNameMismatchError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("40532")) ||
+           (s.contains(QStringLiteral("Cannot open server"), Qt::CaseInsensitive) &&
+            s.contains(QStringLiteral("requested by the login"), Qt::CaseInsensitive));
+}
+
+bool isExternalBrowserSsoUnavailableError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("BROWSE action is not supported"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("Desktop.Action.BROWSE"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unable to open browser"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("no X11 DISPLAY"), Qt::CaseInsensitive) ||
+           (s.contains(QStringLiteral("externalbrowser"), Qt::CaseInsensitive) &&
+            s.contains(QStringLiteral("not supported"), Qt::CaseInsensitive));
+}
+
+bool isPostQuantumTlsUnsupportedError(const QString &errorMessage) {
+    const QString s = errorMessage.trimmed();
+    return s.contains(QStringLiteral("ML-DSA"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("SLH-DSA"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unsupported signature algorithm"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unknown public key algorithm"), Qt::CaseInsensitive);
+}
+
+QString decodeLegacySingleByteText(const QByteArray &bytes, const QString &charsetName) {
+    const QString enc = charsetName.trimmed().toUpper();
+    if (enc == QLatin1String("WINDOWS-1251") || enc == QLatin1String("CP1251") ||
+        enc == QLatin1String("WIN1251")) {
+        static const ushort kCp1251High[128] = {
+            0x0402,0x0403,0x201A,0x0453,0x201E,0x2026,0x2020,0x2021,0x20AC,0x2030,0x0409,0x2039,0x040A,0x040C,0x040B,0x040F,
+            0x0452,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x0098,0x2122,0x0459,0x203A,0x045A,0x045C,0x045B,0x045F,
+            0x00A0,0x040E,0x045E,0x0408,0x00A4,0x0490,0x00A6,0x00A7,0x0401,0x00A9,0x0404,0x00AB,0x00AC,0x00AD,0x00AE,0x0407,
+            0x00B0,0x00B1,0x0406,0x0456,0x0491,0x00B5,0x00B6,0x00B7,0x0451,0x2116,0x0454,0x00BB,0x0458,0x0405,0x0455,0x0457,
+            0x0410,0x0411,0x0412,0x0413,0x0414,0x0415,0x0416,0x0417,0x0418,0x0419,0x041A,0x041B,0x041C,0x041D,0x041E,0x041F,
+            0x0420,0x0421,0x0422,0x0423,0x0424,0x0425,0x0426,0x0427,0x0428,0x0429,0x042A,0x042B,0x042C,0x042D,0x042E,0x042F,
+            0x0430,0x0431,0x0432,0x0433,0x0434,0x0435,0x0436,0x0437,0x0438,0x0439,0x043A,0x043B,0x043C,0x043D,0x043E,0x043F,
+            0x0440,0x0441,0x0442,0x0443,0x0444,0x0445,0x0446,0x0447,0x0448,0x0449,0x044A,0x044B,0x044C,0x044D,0x044E,0x044F
+        };
+        QString out;
+        out.reserve(bytes.size());
+        for (uchar b : bytes)
+            out.append(b < 0x80 ? QChar(b) : QChar(kCp1251High[b - 0x80]));
+        return out;
+    }
+    return decodeClientText(charsetName, bytes);
 }
 
 }

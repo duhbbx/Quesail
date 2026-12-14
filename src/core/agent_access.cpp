@@ -31,6 +31,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -1890,5 +1891,111 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
             return failure("CATALOG_ERROR", "数据库连接已建立，对象目录读取失败。");
         return failure("DATABASE_ERROR", databaseError(error));
     }
+}
+
+bool validateAgentConnectionCredentials(const ConnectionProfile &profile, QString *errorReason) {
+    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDB ||
+        profile.credentialSource == CredentialSource::Passwordless) {
+        return true;
+    }
+    const bool expectsStoredSecret = profile.savePassword ||
+        profile.credentialSource == CredentialSource::SystemStore ||
+        profile.credentialSource == CredentialSource::LocalEncrypted;
+    if (expectsStoredSecret && profile.password.isEmpty()) {
+        if (errorReason) {
+            *errorReason = QStringLiteral(
+                "Saved credentials were not loaded into the runtime session; refusing to connect with an empty password.");
+        }
+        return false;
+    }
+    return true;
+}
+
+QJsonObject buildMcpQueryStructuredContent(const QueryResult &result,
+                                             const QString &nextCursor,
+                                             int maxPreviewRows) {
+    const int cappedLimit = qBound(1, maxPreviewRows, 10000);
+    QJsonArray colsJson;
+    for (const QString &c : result.columns)
+        colsJson.append(c);
+    QJsonArray typesJson;
+    for (const QString &t : result.columnTypes)
+        typesJson.append(t);
+
+    const int totalRows = result.rows.size();
+    const int previewCount = qMin(totalRows, cappedLimit);
+    QJsonArray rowsJson;
+    for (int r = 0; r < previewCount; ++r) {
+        QJsonArray rowArr;
+        for (const QVariant &cell : result.rows.at(r)) {
+            if (!cell.isValid() || cell.isNull())
+                rowArr.append(QJsonValue::Null);
+            else if (cell.userType() == QMetaType::QByteArray)
+                rowArr.append(QStringLiteral("0x") + QString::fromLatin1(cell.toByteArray().left(256).toHex()));
+            else
+                rowArr.append(QJsonValue::fromVariant(cell));
+        }
+        rowsJson.append(rowArr);
+    }
+
+    const QString trimmedCursor = nextCursor.trimmed();
+    const bool truncated = result.truncated || totalRows > previewCount;
+    const bool hasMore = truncated || !trimmedCursor.isEmpty();
+
+    QJsonObject out;
+    out.insert(QStringLiteral("columns"), colsJson);
+    out.insert(QStringLiteral("columnTypes"), typesJson);
+    out.insert(QStringLiteral("rows"), rowsJson);
+    out.insert(QStringLiteral("rowCount"), totalRows);
+    out.insert(QStringLiteral("returnedRows"), previewCount);
+    out.insert(QStringLiteral("affectedRows"), static_cast<double>(result.affectedRows));
+    out.insert(QStringLiteral("elapsedMs"), static_cast<double>(result.elapsedMs));
+    out.insert(QStringLiteral("truncated"), truncated);
+    out.insert(QStringLiteral("hasMore"), hasMore);
+    if (!trimmedCursor.isEmpty())
+        out.insert(QStringLiteral("nextCursor"), trimmedCursor);
+    if (!result.error.isEmpty())
+        out.insert(QStringLiteral("error"), result.error);
+    return out;
+}
+
+EditorAssistantContext buildBoundedEditorAssistantContext(const QString &fullSql,
+                                                          const QString &selectedSql,
+                                                          const QString &database,
+                                                          const QString &schema,
+                                                          const QString &terminalOutput,
+                                                          int maxSqlChars,
+                                                          int maxTerminalChars) {
+    EditorAssistantContext ctx;
+    ctx.database = database.trimmed();
+    ctx.schema = schema.trimmed();
+
+    const int sqlCap = qBound(256, maxSqlChars, 65536);
+    const int termCap = qBound(256, maxTerminalChars, 32768);
+
+    if (fullSql.size() > sqlCap) {
+        ctx.activeSql = fullSql.left(sqlCap);
+        ctx.truncated = true;
+    } else {
+        ctx.activeSql = fullSql;
+    }
+
+    if (selectedSql.size() > sqlCap) {
+        ctx.selectedSql = selectedSql.left(sqlCap);
+        ctx.truncated = true;
+    } else {
+        ctx.selectedSql = selectedSql;
+    }
+
+    QString cleanedTerm = terminalOutput;
+    static const QRegularExpression ansiRe(QStringLiteral("\\x1B\\[[0-9;?]*[A-Za-z]"));
+    cleanedTerm.remove(ansiRe);
+    if (cleanedTerm.size() > termCap) {
+        ctx.terminalExcerpt = cleanedTerm.right(termCap);
+        ctx.truncated = true;
+    } else {
+        ctx.terminalExcerpt = cleanedTerm;
+    }
+    return ctx;
 }
 }

@@ -48,4 +48,12 @@ QString queryRiskMessage(QueryRisk);
 QString queryImpactMessage(const QueryImpact&);
 bool largeQueryImpact(const QueryImpact&, const QuerySafetyPolicy&);
 bool requiresQueryConfirmation(const QuerySafetyFinding&, const QuerySafetyPolicy&);
+struct DmlDryRunPreview {
+    bool supported = false;
+    QString operation;
+    QString countSql;
+    QString sampleRowsSql;
+    QString reason;
+};
+DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSql, int previewLimit = 100);
 }

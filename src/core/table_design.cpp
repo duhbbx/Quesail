@@ -2345,4 +2345,561 @@ void normalizeTableCharsetCollation(TableDefinition& definition, const QString& 
     definition.charset = nextCharset;
 }
 
+QVector<CheckConstraintSummary> extractCheckConstraintSummaries(
+    const ConnectionProfile &profile, const TableDefinition &table) {
+    QVector<CheckConstraintSummary> out;
+    const QString target = tableQualifiedName(profile, table.node);
+    for (const auto &obj : table.objects) {
+        if (obj.kind != TableObjectKind::Check)
+            continue;
+        const QString expr = obj.expression.trimmed();
+        if (expr.isEmpty())
+            continue;
+        CheckConstraintSummary item;
+        item.name = obj.name.trimmed();
+        item.expression = expr;
+        item.enabled = obj.enabled;
+        if (!item.name.isEmpty()) {
+            item.alterAddSql = QStringLiteral("ALTER TABLE %1 ADD CONSTRAINT %2 CHECK (%3)")
+                                   .arg(target, quoteIdentifier(item.name, profile.driver), expr);
+        } else {
+            item.alterAddSql = QStringLiteral("ALTER TABLE %1 ADD CHECK (%2)").arg(target, expr);
+        }
+        if (!item.enabled && isMySqlFamily(profile.driver))
+            item.alterAddSql += QStringLiteral(" NOT ENFORCED");
+        out.append(std::move(item));
+    }
+    return out;
+}
+
+QString oracleCommentDdl(const ConnectionProfile &profile, const CatalogNode &tableNode,
+                         const QString &columnName, const QString &comment) {
+    const QString target = tableQualifiedName(profile, tableNode);
+    QString escaped = comment;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString col = columnName.trimmed();
+    if (col.isEmpty())
+        return QStringLiteral("COMMENT ON TABLE %1 IS '%2'").arg(target, escaped);
+    return QStringLiteral("COMMENT ON COLUMN %1.%2 IS '%3'")
+        .arg(target, quoteIdentifier(col, profile.driver), escaped);
+}
+
+QString formatOracleCharacterType(const QString &baseType, int length, const QString &charUsed) {
+    const QString base = baseType.trimmed().toUpper();
+    if (base.isEmpty() || length <= 0)
+        return base;
+    if (base == QLatin1String("NVARCHAR2") || base == QLatin1String("NCHAR"))
+        return QStringLiteral("%1(%2)").arg(base).arg(length);
+    if (base == QLatin1String("VARCHAR2") || base == QLatin1String("CHAR") ||
+        base == QLatin1String("VARCHAR")) {
+        const QString u = charUsed.trimmed().toUpper();
+        QString unit;
+        if (u == QLatin1String("C") || u == QLatin1String("CHAR"))
+            unit = QStringLiteral("CHAR");
+        else if (u == QLatin1String("B") || u == QLatin1String("BYTE"))
+            unit = QStringLiteral("BYTE");
+        if (!unit.isEmpty())
+            return QStringLiteral("%1(%2 %3)").arg(base).arg(length).arg(unit);
+    }
+    return QStringLiteral("%1(%2)").arg(base).arg(length);
+}
+
+bool reorderTableColumns(TableDefinition &table, int fromIndex, int toIndex) {
+    const int n = table.columns.size();
+    if (fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return false;
+    table.columns.move(fromIndex, toIndex);
+    return true;
+}
+
+ColumnReorderPlan buildColumnReorderSql(const ConnectionProfile &profile,
+                                        const TableDefinition &table,
+                                        int fromIndex, int toIndex) {
+    ColumnReorderPlan plan;
+    const int n = table.columns.size();
+    if (fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex) {
+        plan.notice = QStringLiteral("无效的列移动范围");
+        return plan;
+    }
+    if (!isMySqlFamily(profile.driver)) {
+        plan.supportedInPlace = false;
+        plan.requiresTableRebuild = true;
+        plan.notice = QStringLiteral("当前数据库不支持原地调整列顺序，需要重建表以变更列位置");
+        return plan;
+    }
+
+    QVector<TableColumn> cols = table.columns;
+    cols.move(fromIndex, toIndex);
+    const TableColumn &moved = cols.at(toIndex);
+    QStringList defParts;
+    defParts << quoteIdentifier(moved.name, profile.driver)
+             << moved.type.trimmed()
+             << (moved.nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+    if (!moved.defaultExpression.trimmed().isEmpty())
+        defParts << QStringLiteral("DEFAULT ") + moved.defaultExpression.trimmed();
+    if (!moved.comment.trimmed().isEmpty()) {
+        QString c = moved.comment.trimmed();
+        c.replace(QLatin1Char('\''), QStringLiteral("''"));
+        defParts << QStringLiteral("COMMENT '") + c + QLatin1Char('\'');
+    }
+    const QString posClause = toIndex == 0
+        ? QStringLiteral("FIRST")
+        : QStringLiteral("AFTER ") + quoteIdentifier(cols.at(toIndex - 1).name, profile.driver);
+    plan.supportedInPlace = true;
+    plan.requiresTableRebuild = false;
+    plan.sql = QStringLiteral("ALTER TABLE %1 MODIFY COLUMN %2 %3")
+                   .arg(tableQualifiedName(profile, table.node), defParts.join(QLatin1Char(' ')), posClause);
+    return plan;
+}
+
+TableDefinition relaxTextNotNullForOracle(const TableDefinition &source, QStringList *relaxedColumns) {
+    if (relaxedColumns)
+        relaxedColumns->clear();
+    static const QSet<QString> kStringBaseTypes{
+        QStringLiteral("VARCHAR"), QStringLiteral("NVARCHAR"),
+        QStringLiteral("VARCHAR2"), QStringLiteral("NVARCHAR2"),
+        QStringLiteral("CHAR"), QStringLiteral("NCHAR"),
+        QStringLiteral("TEXT"), QStringLiteral("TINYTEXT"),
+        QStringLiteral("MEDIUMTEXT"), QStringLiteral("LONGTEXT"),
+        QStringLiteral("CLOB"), QStringLiteral("NCLOB"),
+        QStringLiteral("STRING"), QStringLiteral("CHARACTER VARYING"),
+        QStringLiteral("CHARACTER")
+    };
+    TableDefinition out = source;
+    for (TableColumn &col : out.columns) {
+        if (col.nullable || col.primaryKey > 0)
+            continue;
+        const QString base = col.type.trimmed().section(QLatin1Char('('), 0, 0).trimmed().toUpper();
+        if (kStringBaseTypes.contains(base)) {
+            col.nullable = true;
+            if (relaxedColumns)
+                relaxedColumns->append(col.name);
+        }
+    }
+    return out;
+}
+
+QString formatGeneratedColumnClause(DatabaseKind kind, const QString &expression,
+                                    GeneratedColumnStorage storage) {
+    const QString expr = expression.trimmed();
+    if (expr.isEmpty())
+        return {};
+    if (kind == DatabaseKind::SQLServer) {
+        return storage == GeneratedColumnStorage::Stored
+            ? QStringLiteral("AS (%1) PERSISTED").arg(expr)
+            : QStringLiteral("AS (%1)").arg(expr);
+    }
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::OpenGauss ||
+        kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase ||
+        kind == DatabaseKind::DuckDb) {
+        return QStringLiteral("GENERATED ALWAYS AS (%1) STORED").arg(expr);
+    }
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb)
+        return QStringLiteral("GENERATED ALWAYS AS (%1) VIRTUAL").arg(expr);
+    return QStringLiteral("GENERATED ALWAYS AS (%1) %2")
+        .arg(expr, storage == GeneratedColumnStorage::Stored ? QStringLiteral("STORED") : QStringLiteral("VIRTUAL"));
+}
+
+QString autoIncrementValueQuerySql(DatabaseKind kind, const CatalogNode &table) {
+    const QString tbl = table.object.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    const auto escapeLit = [](const QString &s) {
+        return QString(s).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+    if (isMySqlFamily(kind)) {
+        const QString schemaName =
+            !table.schema.trimmed().isEmpty() ? table.schema.trimmed() : table.database.trimmed();
+        const QString schemaExpr = schemaName.isEmpty()
+            ? QStringLiteral("DATABASE()")
+            : (QLatin1Char('\'') + escapeLit(schemaName) + QLatin1Char('\''));
+        return QStringLiteral(
+                   "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = '%2'")
+            .arg(schemaExpr, escapeLit(tbl));
+    }
+    if (kind == DatabaseKind::SQLite) {
+        return QStringLiteral("SELECT seq FROM sqlite_sequence WHERE name = '%1'").arg(escapeLit(tbl));
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        const QString qualified = table.schema.trimmed().isEmpty()
+            ? tbl
+            : (table.schema.trimmed() + QLatin1Char('.') + tbl);
+        return QStringLiteral("SELECT IDENT_CURRENT('%1')").arg(escapeLit(qualified));
+    }
+    if (usesPostgresCompatibleSql(kind)) {
+        const QString schemaName =
+            table.schema.trimmed().isEmpty() ? QStringLiteral("public") : table.schema.trimmed();
+        return QStringLiteral(
+                   "SELECT column_name, pg_get_serial_sequence('%1.%2', column_name) AS sequence_name "
+                   "FROM information_schema.columns "
+                   "WHERE table_schema = '%1' AND table_name = '%2' "
+                   "AND (column_default LIKE 'nextval(%' OR is_identity = 'YES')")
+            .arg(escapeLit(schemaName), escapeLit(tbl));
+    }
+    return {};
+}
+
+QString adaptNationalVarcharType(DatabaseKind, DatabaseKind targetKind, const QString &columnType) {
+    const QString trimmed = columnType.trimmed();
+    static const QRegularExpression nationalRe(
+        QStringLiteral("^\\s*(NVARCHAR2|NVARCHAR|NCHAR)\\s*(?:\\(\\s*(\\d+|MAX)\\s*(?:CHAR|BYTE)?\\s*\\))?\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = nationalRe.match(trimmed);
+    if (!match.hasMatch())
+        return trimmed;
+
+    const QString base = match.captured(1).toUpper();
+    const QString lenCap = match.captured(2).toUpper();
+    const bool isFixed = (base == QLatin1String("NCHAR"));
+    const bool isMax = (lenCap == QLatin1String("MAX"));
+    bool ok = false;
+    int len = lenCap.isEmpty() ? (isFixed ? 1 : 255) : (isMax ? 0 : lenCap.toInt(&ok));
+    if (!isMax && !lenCap.isEmpty() && (!ok || len < 1))
+        len = 255;
+
+    if (usesOracleSql(targetKind)) {
+        if (isMax || len > 2000)
+            return QStringLiteral("NCLOB");
+        if (isFixed)
+            return len > 1000 ? QStringLiteral("NCLOB") : QStringLiteral("NCHAR(%1)").arg(len);
+        return QStringLiteral("NVARCHAR2(%1)").arg(len);
+    }
+    if (targetKind == DatabaseKind::SQLServer) {
+        if (isMax || len > 4000)
+            return QStringLiteral("NVARCHAR(MAX)");
+        return isFixed ? QStringLiteral("NCHAR(%1)").arg(len) : QStringLiteral("NVARCHAR(%1)").arg(len);
+    }
+    if (usesPostgresCompatibleSql(targetKind)) {
+        if (isMax)
+            return QStringLiteral("TEXT");
+        return isFixed ? QStringLiteral("CHAR(%1)").arg(len) : QStringLiteral("VARCHAR(%1)").arg(len);
+    }
+    if (isMySqlFamily(targetKind)) {
+        if (isMax || len > 16383)
+            return QStringLiteral("LONGTEXT");
+        return isFixed ? QStringLiteral("CHAR(%1)").arg(len) : QStringLiteral("VARCHAR(%1)").arg(len);
+    }
+    if (isMax)
+        return QStringLiteral("TEXT");
+    return QStringLiteral("VARCHAR(%1)").arg(len);
+}
+
+QString sqliteSafeRebuildTempTableName(const QString &baseTable, const QStringList &existingTables) {
+    QString cleanBase = baseTable.trimmed();
+    cleanBase.remove(QLatin1Char('"'));
+    if (cleanBase.isEmpty())
+        cleanBase = QStringLiteral("table");
+
+    QSet<QString> used;
+    used.reserve(existingTables.size());
+    for (const QString &name : existingTables)
+        used.insert(name.trimmed().toCaseFolded());
+
+    for (int idx = 1; idx < 10000; ++idx) {
+        const QString candidate = QStringLiteral("__quesail_rebuild_%1_%2").arg(cleanBase).arg(idx);
+        if (!used.contains(candidate.toCaseFolded()))
+            return candidate;
+    }
+    return QStringLiteral("__quesail_rebuild_%1_fallback").arg(cleanBase);
+}
+
+QString sqliteRebuildCleanupSql(const QString &tempTableName) {
+    const QString trimmed = tempTableName.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QString escaped = QString(trimmed).replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("DROP TABLE IF EXISTS \"%1\";").arg(escaped);
+}
+
+QString formatIdentifierWithQuotingPolicy(DatabaseKind kind, const QString &identifier, bool quoteIdentifiers) {
+    const QString trimmed = identifier.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    if (quoteIdentifiers)
+        return quoteIdentifier(trimmed, kind);
+
+    static const QRegularExpression simpleIdentRe(QStringLiteral("\\A[A-Za-z_][A-Za-z0-9_$]*\\z"));
+    if (!simpleIdentRe.match(trimmed).hasMatch())
+        return quoteIdentifier(trimmed, kind);
+
+    if (kind == DatabaseKind::Dameng || usesOracleSql(kind) || kind == DatabaseKind::YashanDb)
+        return trimmed.toUpper();
+    return trimmed;
+}
+
+QString formatDdlObjectName(DatabaseKind kind, const CatalogNode &node, DdlQualificationMode mode) {
+    const QString obj = node.object.trimmed();
+    if (obj.isEmpty())
+        return {};
+    const QString quotedObj = quoteIdentifier(obj, kind);
+    if (mode == DdlQualificationMode::Unqualified)
+        return quotedObj;
+
+    const QString sch = node.schema.trimmed();
+    const QString db = node.database.trimmed();
+    if (mode == DdlQualificationMode::SchemaOnly) {
+        if (!sch.isEmpty())
+            return quoteIdentifier(sch, kind) + QLatin1Char('.') + quotedObj;
+        return quotedObj;
+    }
+
+    QStringList parts;
+    if (!db.isEmpty())
+        parts << quoteIdentifier(db, kind);
+    if (!sch.isEmpty() && (!isMySqlFamily(kind) || sch.compare(db, Qt::CaseInsensitive) != 0))
+        parts << quoteIdentifier(sch, kind);
+    parts << quotedObj;
+    return parts.join(QLatin1Char('.'));
+}
+
+QString formatIndexKeyItem(DatabaseKind kind, const QString &rawKeyExpr) {
+    QString s = rawKeyExpr.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    QString orderSuffix;
+    static const QRegularExpression orderRe(QStringLiteral("\\A([\\s\\S]+?)\\s+(ASC|DESC)\\z"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = orderRe.match(s); m.hasMatch()) {
+        s = m.captured(1).trimmed();
+        orderSuffix = QLatin1Char(' ') + m.captured(2).toUpper();
+    }
+
+    if (isFunctionalIndexExpression(s)) {
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLite) &&
+            !(s.startsWith(QLatin1Char('(')) && s.endsWith(QLatin1Char(')')))) {
+            return QStringLiteral("(%1)").arg(s) + orderSuffix;
+        }
+        return s + orderSuffix;
+    }
+    return quoteIdentifier(s, kind) + orderSuffix;
+}
+
+bool isFunctionalIndexExpression(const QString &rawKeyExpr) {
+    const QString s = rawKeyExpr.trimmed();
+    if (s.isEmpty())
+        return false;
+    static const QRegularExpression caseKwRe(QStringLiteral("\\bCASE\\b"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    return s.contains(QLatin1Char('(')) || s.contains(QLatin1Char(')')) ||
+           s.contains(QLatin1Char('+')) || s.contains(QLatin1Char('-')) ||
+           s.contains(QLatin1Char('*')) || s.contains(QLatin1Char('/')) ||
+           s.contains(QStringLiteral("||")) || s.contains(QStringLiteral("::")) ||
+           caseKwRe.match(s).hasMatch();
+}
+
+QString buildToggleConstraintSql(DatabaseKind kind,
+                                 const CatalogNode &table,
+                                 const QString &constraintName,
+                                 TableObjectKind constraintKind,
+                                 bool enable) {
+    const QString tbl = formatDdlObjectName(kind, table, DdlQualificationMode::SchemaOnly);
+    const QString con = constraintName.trimmed();
+    if (tbl.isEmpty() || con.isEmpty())
+        return {};
+    if (constraintKind != TableObjectKind::Check && constraintKind != TableObjectKind::ForeignKey)
+        return {};
+    const QString qCon = quoteIdentifier(con, kind);
+
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng) {
+        return QStringLiteral("ALTER TABLE %1 %2 CONSTRAINT %3;")
+            .arg(tbl, enable ? QStringLiteral("ENABLE") : QStringLiteral("DISABLE"), qCon);
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        return QStringLiteral("ALTER TABLE %1 %2 CONSTRAINT %3;")
+            .arg(tbl, enable ? QStringLiteral("WITH CHECK CHECK") : QStringLiteral("NOCHECK"), qCon);
+    }
+    if (isMySqlFamily(kind)) {
+        if (constraintKind != TableObjectKind::Check)
+            return {};
+        return QStringLiteral("ALTER TABLE %1 ALTER CHECK %2 %3;")
+            .arg(tbl, qCon, enable ? QStringLiteral("ENFORCED") : QStringLiteral("NOT ENFORCED"));
+    }
+    if (usesPostgresCompatibleSql(kind)) {
+        if (!enable)
+            return {};
+        return QStringLiteral("ALTER TABLE %1 VALIDATE CONSTRAINT %2;").arg(tbl, qCon);
+    }
+    return {};
+}
+
+QStringList parseEnumOrSetColumnValues(const QString &columnType) {
+    const QString trimmed = columnType.trimmed();
+    static const QRegularExpression enumRe(
+        QStringLiteral("\\A(?:ENUM|SET)\\s*\\(([\\s\\S]*)\\)\\s*\\z"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = enumRe.match(trimmed);
+    if (!m.hasMatch())
+        return {};
+
+    const QString inner = m.captured(1);
+    QStringList values;
+    const int n = inner.size();
+    bool inQuote = false;
+    QString current;
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = inner.at(i);
+        const QChar next = (i + 1 < n) ? inner.at(i + 1) : QChar();
+        if (!inQuote) {
+            if (ch == QLatin1Char('\'')) {
+                inQuote = true;
+                current.clear();
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('\\') && i + 1 < n) {
+            current.append(next);
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            if (next == QLatin1Char('\'')) {
+                current.append(QLatin1Char('\''));
+                ++i;
+            } else {
+                values.append(current);
+                inQuote = false;
+            }
+            continue;
+        }
+        current.append(ch);
+    }
+    return values;
+}
+
+QString formatBoundedEnumTypePreview(const QString &columnType,
+                                     int maxPreviewValues,
+                                     int maxChars) {
+    const QString trimmed = columnType.trimmed();
+    const QStringList vals = parseEnumOrSetColumnValues(trimmed);
+    if (vals.isEmpty())
+        return trimmed;
+
+    const int valCap = qBound(1, maxPreviewValues, 64);
+    const int charCap = qBound(24, maxChars, 512);
+    if (vals.size() <= valCap && trimmed.size() <= charCap)
+        return trimmed;
+
+    const bool isSet = trimmed.startsWith(QLatin1String("SET"), Qt::CaseInsensitive);
+    const QString prefix = isSet ? QStringLiteral("SET(") : QStringLiteral("ENUM(");
+    QStringList shown;
+    shown.reserve(valCap);
+    for (int i = 0; i < qMin(vals.size(), valCap); ++i) {
+        QString escaped = vals.at(i);
+        escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+        shown.append(QLatin1Char('\'') + escaped + QLatin1Char('\''));
+    }
+    const int remaining = vals.size() - shown.size();
+    QString out = prefix + shown.join(QStringLiteral(", "));
+    if (remaining > 0)
+        out += QStringLiteral(", ... +%1 more").arg(remaining);
+    out += QLatin1Char(')');
+    if (out.size() > charCap)
+        out = out.left(charCap - 4) + QStringLiteral("...)");
+    return out;
+}
+
+bool moveTableColumnByOffset(QVector<TableColumn> &columns, int fromIndex, int delta) {
+    if (fromIndex < 0 || fromIndex >= columns.size() || delta == 0)
+        return false;
+    const int targetIndex = qBound(0, fromIndex + delta, columns.size() - 1);
+    if (targetIndex == fromIndex)
+        return false;
+    const TableColumn col = columns.takeAt(fromIndex);
+    columns.insert(targetIndex, col);
+    return true;
+}
+
+bool isMysqlIndexUniqueFromNonUniqueFlag(const QVariant &nonUniqueColumnValue) {
+    if (!nonUniqueColumnValue.isValid() || nonUniqueColumnValue.isNull())
+        return false;
+    const int typeId = nonUniqueColumnValue.userType();
+    if (typeId == QMetaType::Bool)
+        return !nonUniqueColumnValue.toBool();
+    if (typeId == QMetaType::Int || typeId == QMetaType::LongLong ||
+        typeId == QMetaType::UInt || typeId == QMetaType::ULongLong) {
+        return nonUniqueColumnValue.toLongLong() == 0;
+    }
+    const QString s = nonUniqueColumnValue.toString().trimmed().toLower();
+    if (s == QLatin1String("0") || s == QLatin1String("false") || s == QLatin1String("no"))
+        return true;
+    if (s == QLatin1String("1") || s == QLatin1String("true") || s == QLatin1String("yes"))
+        return false;
+    bool ok = false;
+    const qint64 num = s.toLongLong(&ok);
+    return ok && num == 0;
+}
+
+QString buildCreateIndexDdl(DatabaseKind kind,
+                            const CatalogNode &table,
+                            const QString &indexName,
+                            const QStringList &keyItems,
+                            bool unique,
+                            DdlQualificationMode mode) {
+    const QString qualifiedTable = formatDdlObjectName(kind, table, mode);
+    const QString idxTrim = indexName.trimmed();
+    if (qualifiedTable.isEmpty() || idxTrim.isEmpty())
+        return {};
+
+    QStringList formattedKeys;
+    formattedKeys.reserve(keyItems.size());
+    for (const QString &raw : keyItems) {
+        const QString item = formatIndexKeyItem(kind, raw);
+        if (!item.isEmpty())
+            formattedKeys.append(item);
+    }
+    if (formattedKeys.isEmpty())
+        return {};
+
+    const QString quotedIndex = quoteIdentifier(idxTrim, kind);
+    return QStringLiteral("CREATE %1INDEX %2 ON %3 (%4);")
+        .arg(unique ? QStringLiteral("UNIQUE ") : QString(),
+             quotedIndex,
+             qualifiedTable,
+             formattedKeys.join(QStringLiteral(", ")));
+}
+
+QStringList validateMysqlAutoIncrementDefinition(DatabaseKind kind, const TableDefinition &table) {
+    QStringList findings;
+    if (!isMySqlFamily(kind))
+        return findings;
+
+    QStringList autoCols;
+    for (const TableColumn &col : table.columns) {
+        if (!col.autoIncrement)
+            continue;
+        autoCols.append(col.name.trimmed());
+
+        const bool inPrimaryKey = col.primaryKey > 0;
+        bool isLeadingIndexCol = false;
+        for (const TableObject &obj : table.objects) {
+            if (obj.kind != TableObjectKind::Index || !obj.enabled || obj.columns.isEmpty())
+                continue;
+            QString firstKey = obj.columns.first().trimmed();
+            const int sp = firstKey.indexOf(QLatin1Char(' '));
+            if (sp > 0)
+                firstKey = firstKey.left(sp);
+            const int paren = firstKey.indexOf(QLatin1Char('('));
+            if (paren > 0)
+                firstKey = firstKey.left(paren);
+            if (firstKey.compare(col.name.trimmed(), Qt::CaseInsensitive) == 0) {
+                isLeadingIndexCol = true;
+                break;
+            }
+        }
+        if (!inPrimaryKey && !isLeadingIndexCol) {
+            findings.append(QStringLiteral(
+                "AUTO_INCREMENT column '%1' must be defined as a PRIMARY KEY or leading column of an index in MySQL/MariaDB.")
+                .arg(col.name));
+        }
+    }
+
+    if (autoCols.size() > 1) {
+        findings.append(QStringLiteral(
+            "MySQL/MariaDB allows only one AUTO_INCREMENT column per table (found: %1).")
+            .arg(autoCols.join(QStringLiteral(", "))));
+    }
+    return findings;
+}
+
 }

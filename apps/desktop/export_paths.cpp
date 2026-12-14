@@ -11,6 +11,7 @@
 #include <QInputDialog>
 #include "message_dialog.hpp"
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QVariant>
 #include <QStringList>
@@ -146,20 +147,38 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
   return path;
 }
 
+QString loadLastResultExportFilter(const QString &availableFilters) {
+  const QStringList choices = availableFilters.split(QStringLiteral(";;"), Qt::SkipEmptyParts);
+  QSettings settings(QStringLiteral("Quesail"), QStringLiteral("Quesail"));
+  const QString saved = settings.value(QStringLiteral("exports/lastResultFormatFilter")).toString().trimmed();
+  if (!saved.isEmpty() && choices.contains(saved))
+    return saved;
+  return choices.isEmpty() ? QStringLiteral("CSV (*.csv)") : choices.first();
+}
+
+void saveLastResultExportFilter(const QString &selectedFilter) {
+  const QString clean = selectedFilter.trimmed();
+  if (clean.isEmpty())
+    return;
+  QSettings settings(QStringLiteral("Quesail"), QStringLiteral("Quesail"));
+  settings.setValue(QStringLiteral("exports/lastResultFormatFilter"), clean);
+}
+
 QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
-  QString filter = "CSV (*.csv)";
   const bool generic = isGenericJdbc(kind);
   const QString extra = QStringLiteral(";;Excel (*.xlsx);;Markdown (*.md);;HTML (*.html);;NDJSON (*.ndjson)");
   const QString filters=(kind==DatabaseKind::Phoenix ? QStringLiteral("CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)")
       : isRedisFamily(kind) || (generic && cachedSqlDialect(kind,result)==DatabaseKind::Unknown)
       ? QStringLiteral("CSV (*.csv);;JSON (*.json)")
       : QStringLiteral("CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)")) + extra;
+  QString filter = loadLastResultExportFilter(filters);
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      filters, &filter);
   if (path.isEmpty())
     return {};
+  saveLastResultExportFilter(filter);
   const auto format = filter.startsWith("Excel") ? ResultExportFormat::Xlsx
                     : filter.startsWith("Markdown") ? ResultExportFormat::Markdown
                     : filter.startsWith("HTML") ? ResultExportFormat::Html

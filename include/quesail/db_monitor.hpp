@@ -94,6 +94,18 @@ DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile,
 QString terminateDbSession(const ConnectionProfile &profile, const QString &sessionId,
                            bool queryOnly = true, const Cancellation &cancel = cancellation());
 
+struct AutoRefreshPreset {
+    int intervalMs = 0;
+    QString label;
+};
+QVector<AutoRefreshPreset> autoRefreshIntervalPresets();
+int clampAutoRefreshIntervalMs(int requestedMs, int minActiveMs = 1000, int maxMs = 3600000);
+QString buildCancelQuerySql(DatabaseKind kind, const QString &sessionId, bool queryOnly = true);
+bool shouldPauseMonitorAutoRefresh(bool connectionOpen,
+                                   const QString &lastError,
+                                   int consecutiveErrors,
+                                   int maxConsecutiveErrors = 3);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DbMonitorSnapshot)

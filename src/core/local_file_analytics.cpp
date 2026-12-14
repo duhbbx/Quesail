@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QDate>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -964,8 +965,75 @@ bool loadTableIntoSqlite(Database &db, const QString &alias, const ParsedTable &
 
 } // namespace
 
+LocalFileFormat detectLocalFileFormatFromHeader(const QByteArray &headerBytes, const QString &fallbackPath) {
+    if (headerBytes.startsWith("PAR1"))
+        return LocalFileFormat::Parquet;
+    if (headerBytes.startsWith(QByteArray("\x50\x4b\x03\x04", 4)))
+        return LocalFileFormat::Xlsx;
+
+    QByteArray trimmed = headerBytes;
+    if (trimmed.startsWith(QByteArray("\xef\xbb\xbf", 3)))
+        trimmed.remove(0, 3);
+    int lead = 0;
+    while (lead < trimmed.size() &&
+           (trimmed.at(lead) == ' ' || trimmed.at(lead) == '\t' ||
+            trimmed.at(lead) == '\r' || trimmed.at(lead) == '\n')) {
+        ++lead;
+    }
+    if (lead > 0)
+        trimmed.remove(0, lead);
+
+    if (trimmed.startsWith('['))
+        return LocalFileFormat::Json;
+    if (trimmed.startsWith('{')) {
+        const QList<QByteArray> rawLines = trimmed.split('\n');
+        QList<QByteArray> nonEmptyLines;
+        for (const QByteArray &raw : rawLines) {
+            const QByteArray cleaned = raw.trimmed();
+            if (!cleaned.isEmpty())
+                nonEmptyLines.append(cleaned);
+        }
+        if (nonEmptyLines.size() >= 2 && nonEmptyLines.at(1).startsWith('{')) {
+            QJsonParseError err;
+            const auto doc1 = QJsonDocument::fromJson(nonEmptyLines.at(0), &err);
+            if (err.error == QJsonParseError::NoError && doc1.isObject())
+                return LocalFileFormat::Ndjson;
+        }
+        return LocalFileFormat::Json;
+    }
+
+    if (!trimmed.isEmpty()) {
+        const int nlPos = trimmed.indexOf('\n');
+        const QByteArray firstLine = (nlPos >= 0 ? trimmed.left(nlPos) : trimmed).trimmed();
+        const int tabCount = firstLine.count('\t');
+        const int commaCount = firstLine.count(',');
+        if (tabCount > 0 && (commaCount == 0 || tabCount > commaCount))
+            return LocalFileFormat::Tsv;
+        if (commaCount > 0)
+            return LocalFileFormat::Csv;
+    }
+
+    if (!fallbackPath.trimmed().isEmpty()) {
+        const QString ext = QFileInfo(fallbackPath.trimmed()).suffix().toLower();
+        if (ext == QLatin1String("parquet"))
+            return LocalFileFormat::Parquet;
+        if (ext == QLatin1String("csv"))
+            return LocalFileFormat::Csv;
+        if (ext == QLatin1String("tsv"))
+            return LocalFileFormat::Tsv;
+        if (ext == QLatin1String("json"))
+            return LocalFileFormat::Json;
+        if (ext == QLatin1String("ndjson") || ext == QLatin1String("jsonl"))
+            return LocalFileFormat::Ndjson;
+        if (ext == QLatin1String("xlsx"))
+            return LocalFileFormat::Xlsx;
+    }
+    return LocalFileFormat::Auto;
+}
+
 LocalFileFormat detectLocalFileFormat(const QString &path) {
-    const QString ext = QFileInfo(path.trimmed()).suffix().toLower();
+    const QString trimmed = path.trimmed();
+    const QString ext = QFileInfo(trimmed).suffix().toLower();
     if (ext == QLatin1String("parquet"))
         return LocalFileFormat::Parquet;
     if (ext == QLatin1String("csv"))
@@ -978,7 +1046,40 @@ LocalFileFormat detectLocalFileFormat(const QString &path) {
         return LocalFileFormat::Ndjson;
     if (ext == QLatin1String("xlsx"))
         return LocalFileFormat::Xlsx;
+
+    QFileInfo info(trimmed);
+    if (info.exists() && info.isFile()) {
+        QFile file(trimmed);
+        if (file.open(QIODevice::ReadOnly))
+            return detectLocalFileFormatFromHeader(file.read(2048), trimmed);
+    }
     return LocalFileFormat::Auto;
+}
+
+DatabaseKind detectLocalDatabaseFileKind(const QString &path) {
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty())
+        return DatabaseKind::Unknown;
+
+    QFileInfo info(trimmed);
+    if (info.exists() && info.isFile()) {
+        QFile file(trimmed);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QByteArray head = file.read(64);
+            static const QByteArray kSqliteMagic("SQLite format 3\0", 16);
+            if (head.startsWith(kSqliteMagic))
+                return DatabaseKind::SQLite;
+            if (head.size() >= 12 && head.mid(8, 4) == QByteArrayLiteral("DUCK"))
+                return DatabaseKind::DuckDb;
+        }
+    }
+
+    const QString ext = info.suffix().toLower();
+    if (ext == QLatin1String("sqlite") || ext == QLatin1String("sqlite3") || ext == QLatin1String("db"))
+        return DatabaseKind::SQLite;
+    if (ext == QLatin1String("duckdb"))
+        return DatabaseKind::DuckDb;
+    return DatabaseKind::Unknown;
 }
 
 QString localFileFormatLabel(LocalFileFormat format) {
@@ -1050,6 +1151,30 @@ QString duckDbReadExpression(const LocalFileSource &source) {
         return {};
     }
     return {};
+}
+
+QString buildDuckDbCopyToParquetSql(const QString &selectSql,
+                                    const QString &outputPath,
+                                    ParquetCompression compression) {
+    QString cleanSql = selectSql.trimmed();
+    while (cleanSql.endsWith(QLatin1Char(';')))
+        cleanSql.chop(1);
+    cleanSql = cleanSql.trimmed();
+    QString cleanPath = outputPath.trimmed();
+    cleanPath.remove(QChar(0));
+    if (cleanSql.isEmpty() || cleanPath.isEmpty())
+        return {};
+    cleanPath.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QString codec;
+    switch (compression) {
+    case ParquetCompression::Zstd: codec = QStringLiteral("ZSTD"); break;
+    case ParquetCompression::Snappy: codec = QStringLiteral("SNAPPY"); break;
+    case ParquetCompression::Gzip: codec = QStringLiteral("GZIP"); break;
+    case ParquetCompression::Uncompressed: codec = QStringLiteral("UNCOMPRESSED"); break;
+    }
+    return QStringLiteral("COPY (%1) TO '%2' (FORMAT PARQUET, COMPRESSION %3)")
+        .arg(cleanSql, cleanPath, codec);
 }
 
 LocalFileSource inspectLocalFile(const QString &path, int previewRows, const Cancellation &cancel) {
@@ -1326,6 +1451,121 @@ LocalFileQueryResult queryLocalFiles(const QVector<LocalFileSource> &sources,
         out.result.elapsedMs = timer.elapsed();
     }
     return out;
+}
+
+DetectedTextEncoding detectTextEncoding(const QByteArray &sampleBytes) {
+    DetectedTextEncoding out{QStringLiteral("UTF-8"), false, 0};
+    if (sampleBytes.size() >= 3 &&
+        static_cast<quint8>(sampleBytes.at(0)) == 0xEF &&
+        static_cast<quint8>(sampleBytes.at(1)) == 0xBB &&
+        static_cast<quint8>(sampleBytes.at(2)) == 0xBF) {
+        out.codecName = QStringLiteral("UTF-8");
+        out.hasBom = true;
+        out.bomLength = 3;
+        return out;
+    }
+    if (sampleBytes.size() >= 2) {
+        const quint8 b0 = static_cast<quint8>(sampleBytes.at(0));
+        const quint8 b1 = static_cast<quint8>(sampleBytes.at(1));
+        if (b0 == 0xFF && b1 == 0xFE) {
+            out.codecName = QStringLiteral("UTF-16LE");
+            out.hasBom = true;
+            out.bomLength = 2;
+            return out;
+        }
+        if (b0 == 0xFE && b1 == 0xFF) {
+            out.codecName = QStringLiteral("UTF-16BE");
+            out.hasBom = true;
+            out.bomLength = 2;
+            return out;
+        }
+    }
+
+    int i = 0;
+    const int n = sampleBytes.size();
+    while (i < n) {
+        const quint8 c = static_cast<quint8>(sampleBytes.at(i));
+        if (c <= 0x7F) {
+            ++i;
+            continue;
+        }
+        int seqLen = 0;
+        quint32 cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            seqLen = 2;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            seqLen = 3;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            seqLen = 4;
+            cp = c & 0x07;
+        } else {
+            out.codecName = QStringLiteral("GB18030");
+            return out;
+        }
+        if (i + seqLen > n) {
+            if (n >= 4096)
+                return out;
+            out.codecName = QStringLiteral("GB18030");
+            return out;
+        }
+        for (int k = 1; k < seqLen; ++k) {
+            const quint8 cont = static_cast<quint8>(sampleBytes.at(i + k));
+            if ((cont & 0xC0) != 0x80) {
+                out.codecName = QStringLiteral("GB18030");
+                return out;
+            }
+            cp = (cp << 6) | (cont & 0x3F);
+        }
+        if ((seqLen == 2 && cp < 0x80) || (seqLen == 3 && cp < 0x800) ||
+            (seqLen == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            out.codecName = QStringLiteral("GB18030");
+            return out;
+        }
+        i += seqLen;
+    }
+    return out;
+}
+
+QString buildDuckDbSearchPathSql(const QString &directoryPath) {
+    const QString trimmed = directoryPath.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    for (const QChar ch : trimmed) {
+        if (ch.unicode() < 32)
+            return {};
+    }
+    const QString normalized = QDir::cleanPath(QString(trimmed).replace(QLatin1Char('\\'), QLatin1Char('/')));
+    const QString escaped = QString(normalized).replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("SET file_search_path = '%1';").arg(escaped);
+}
+
+bool isMotherDuckConnectionTarget(const QString &hostOrPath) {
+    const QString s = hostOrPath.trimmed().toLower();
+    return s.startsWith(QLatin1String("md:")) ||
+           s.contains(QLatin1String("motherduck.com"));
+}
+
+QString buildMotherDuckTablesCatalogSql(const QString &database, const QString &schema) {
+    const QString db = database.trimmed();
+    const QString sch = schema.trimmed();
+    const auto escLit = [](const QString &v) {
+        return QString(v).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+    QStringList whereParts;
+    if (!db.isEmpty())
+        whereParts << QStringLiteral("table_catalog = '%1'").arg(escLit(db));
+    if (!sch.isEmpty())
+        whereParts << QStringLiteral("table_schema = '%1'").arg(escLit(sch));
+    const QString whereClause = whereParts.isEmpty()
+        ? QString()
+        : QStringLiteral(" WHERE %1").arg(whereParts.join(QStringLiteral(" AND ")));
+    return QStringLiteral(
+               "SELECT table_catalog, table_schema, table_name, table_type "
+               "FROM information_schema.tables%1 ORDER BY table_schema, table_name")
+        .arg(whereClause);
 }
 
 } // namespace quesail

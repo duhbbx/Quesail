@@ -65,6 +65,15 @@ QStringList generateDataSyncSql(const ConnectionProfile &target, const CatalogNo
 DataSyncApplyResult applyDataSyncSql(const ConnectionProfile &target, const QStringList &statements,
                                      int batchSize = 200, const Cancellation &cancel = cancellation());
 
+QString formatDataCompareReportMarkdown(const DataCompareResult &result,
+                                        const QString &sourceLabel = {},
+                                        const QString &targetLabel = {},
+                                        int maxDiffRows = 200);
+
+QString formatDataCompareBatchSql(DatabaseKind kind,
+                                    const QStringList &statements,
+                                    bool wrapInTransaction = true);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DataCompareOptions)

@@ -1006,4 +1006,174 @@ bool requiresQueryConfirmation(const QuerySafetyFinding& finding, const QuerySaf
         (policy.previewBeforeRun && policy.confirmUnmeasured &&
          finding.impact.status != ImpactStatus::Measured));
 }
+
+DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSql, int previewLimit) {
+    DmlDryRunPreview out;
+    const QByteArray bytes = dmlSql.toUtf8();
+    if (bytes.trimmed().isEmpty()) {
+        out.reason = QStringLiteral("Empty SQL statement.");
+        return out;
+    }
+
+    const auto lexed = sql::lex(bytes.toStdString(), scriptDialect(kind));
+    if (!lexed.diagnostics.empty()) {
+        out.reason = QStringLiteral("SQL contains lexical errors; cannot rewrite safely.");
+        return out;
+    }
+
+    QVector<sql::Token> ts;
+    ts.reserve(static_cast<int>(lexed.tokens.size()));
+    for (const auto& t : lexed.tokens) {
+        if (t.kind != sql::TokenKind::Comment)
+            ts.push_back(t);
+    }
+    while (!ts.isEmpty() && ts.last().kind == sql::TokenKind::Punctuation &&
+           bytes.mid(ts.last().begin, ts.last().end - ts.last().begin) == ";") {
+        ts.pop_back();
+    }
+    if (ts.isEmpty()) {
+        out.reason = QStringLiteral("Empty SQL statement.");
+        return out;
+    }
+
+    auto wordAt = [&](int idx) {
+        return QString::fromUtf8(bytes.mid(ts[idx].begin, ts[idx].end - ts[idx].begin));
+    };
+    auto isWord = [&](int idx, const QLatin1String kw) {
+        return ts[idx].kind == sql::TokenKind::Word && wordAt(idx).compare(kw, Qt::CaseInsensitive) == 0;
+    };
+
+    int depth = 0;
+    for (int i = 0; i < ts.size(); ++i) {
+        const QString w = wordAt(i);
+        if (w == QLatin1String("("))
+            ++depth;
+        else if (w == QLatin1String(")") && depth > 0)
+            --depth;
+        else if (depth == 0 && w == QLatin1String(";")) {
+            out.reason = QStringLiteral("Only single DML statements can be dry-run previewed.");
+            return out;
+        }
+    }
+
+    if (isWord(0, QLatin1String("WITH"))) {
+        out.reason = QStringLiteral("CTE DML statements are not supported for automatic dry-run preview.");
+        return out;
+    }
+
+    int targetStart = -1;
+    int targetEnd = ts.size();
+    int whereKw = -1;
+    bool isDelete = false;
+    bool isUpdate = false;
+    if (isWord(0, QLatin1String("DELETE"))) {
+        isDelete = true;
+        out.operation = QStringLiteral("DELETE");
+        targetStart = (ts.size() > 1 && isWord(1, QLatin1String("FROM"))) ? 2 : 1;
+    } else if (isWord(0, QLatin1String("UPDATE"))) {
+        isUpdate = true;
+        out.operation = QStringLiteral("UPDATE");
+        targetStart = 1;
+    } else {
+        out.reason = QStringLiteral("Dry-run SELECT preview supports UPDATE and DELETE statements only.");
+        return out;
+    }
+
+    if (targetStart >= ts.size()) {
+        out.reason = QStringLiteral("Missing target table in DML statement.");
+        return out;
+    }
+
+    depth = 0;
+    for (int i = targetStart; i < ts.size(); ++i) {
+        const QString w = wordAt(i);
+        if (w == QLatin1String("(")) {
+            ++depth;
+            continue;
+        }
+        if (w == QLatin1String(")") && depth > 0) {
+            --depth;
+            continue;
+        }
+        if (depth != 0)
+            continue;
+        if (isUpdate && (isWord(i, QLatin1String("JOIN")) || isWord(i, QLatin1String("FROM")) || w == QLatin1String(","))) {
+            out.reason = QStringLiteral("Multi-table UPDATE cannot be safely rewritten to single-table dry-run SELECT.");
+            return out;
+        }
+        if (isUpdate && isWord(i, QLatin1String("SET"))) {
+            targetEnd = i;
+            break;
+        }
+        if (isDelete && isWord(i, QLatin1String("WHERE"))) {
+            targetEnd = i;
+            whereKw = i;
+            break;
+        }
+        if (isDelete && (isWord(i, QLatin1String("USING")) || isWord(i, QLatin1String("JOIN")) || w == QLatin1String(","))) {
+            out.reason = QStringLiteral("Multi-table DELETE cannot be safely rewritten to single-table dry-run SELECT.");
+            return out;
+        }
+        if (isWord(i, QLatin1String("RETURNING")) || isWord(i, QLatin1String("OUTPUT")) ||
+            isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT"))) {
+            targetEnd = i;
+            break;
+        }
+    }
+
+    if (targetEnd <= targetStart) {
+        out.reason = QStringLiteral("Could not locate target table clause.");
+        return out;
+    }
+
+    if (isUpdate) {
+        depth = 0;
+        for (int i = targetEnd + 1; i < ts.size(); ++i) {
+            const QString w = wordAt(i);
+            if (w == QLatin1String("(")) ++depth;
+            else if (w == QLatin1String(")") && depth > 0) --depth;
+            else if (depth == 0 && isWord(i, QLatin1String("WHERE"))) {
+                whereKw = i;
+                break;
+            }
+        }
+    }
+
+    const QString targetClause = QString::fromUtf8(
+        bytes.mid(ts[targetStart].begin, ts[targetEnd - 1].end - ts[targetStart].begin)).trimmed();
+    QString whereClause;
+    if (whereKw >= 0 && whereKw + 1 < ts.size()) {
+        int whereEnd = ts.size();
+        depth = 0;
+        for (int i = whereKw + 1; i < ts.size(); ++i) {
+            const QString w = wordAt(i);
+            if (w == QLatin1String("(")) ++depth;
+            else if (w == QLatin1String(")") && depth > 0) --depth;
+            else if (depth == 0 && (isWord(i, QLatin1String("RETURNING")) || isWord(i, QLatin1String("OUTPUT")) ||
+                                    isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT")))) {
+                whereEnd = i;
+                break;
+            }
+        }
+        if (whereEnd > whereKw + 1) {
+            whereClause = QString::fromUtf8(
+                bytes.mid(ts[whereKw + 1].begin, ts[whereEnd - 1].end - ts[whereKw + 1].begin)).trimmed();
+        }
+    }
+
+    const QString fromAndWhere = whereClause.isEmpty()
+        ? QStringLiteral("FROM %1").arg(targetClause)
+        : QStringLiteral("FROM %1 WHERE %2").arg(targetClause, whereClause);
+
+    const int capped = qBound(1, previewLimit, 5000);
+    out.supported = true;
+    out.countSql = QStringLiteral("SELECT COUNT(*) AS affected_rows %1").arg(fromAndWhere);
+    if (kind == DatabaseKind::SQLServer)
+        out.sampleRowsSql = QStringLiteral("SELECT TOP %1 * %2").arg(capped).arg(fromAndWhere);
+    else if (usesOracleSql(kind))
+        out.sampleRowsSql = QStringLiteral("SELECT * %1 FETCH FIRST %2 ROWS ONLY").arg(fromAndWhere).arg(capped);
+    else
+        out.sampleRowsSql = QStringLiteral("SELECT * %1 LIMIT %2").arg(fromAndWhere).arg(capped);
+    return out;
+}
 } // namespace quesail

@@ -11,6 +11,7 @@
 #include "quesail/warehouse_data_edit.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "quesail/vector_service.hpp"
 #include "jdbc_catalog.hpp"
@@ -785,9 +786,14 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 const auto& value = row[column];
                 if (format == ResultExportFormat::Csv) {
                     const QString colType = result.columnTypes.value(column);
-                    fields << (!value.isValid() || value.isNull()
-                                   ? (options.csvNullText.isEmpty() ? QString{} : csv(options.csvNullText))
-                                   : csv(isBitColumnType(colType) ? formatBitCellValue(value, colType) : text(value)));
+                    if (!value.isValid() || value.isNull()) {
+                        fields << (options.csvNullText.isEmpty() ? QString{} : csv(options.csvNullText));
+                    } else {
+                        QString raw = isBitColumnType(colType) ? formatBitCellValue(value, colType) : text(value);
+                        if (options.escapeSpreadsheetFormulas)
+                            raw = escapeSpreadsheetFormulaCell(raw);
+                        fields << csv(raw);
+                    }
                 }
                 else if (kind==DatabaseKind::ManticoreSearch) {
                     TableColumn field;
@@ -1195,5 +1201,678 @@ QString formatBitCellValue(const QVariant& value, const QString& /*columnType*/)
     if (s.compare(QLatin1String("false"), Qt::CaseInsensitive) == 0)
         return QStringLiteral("0");
     return s;
+}
+
+namespace {
+QString dictQualifiedTableName(const TableDefinition& table) {
+    if (!table.node.schema.trimmed().isEmpty())
+        return table.node.schema.trimmed() + QLatin1Char('.') + table.node.object.trimmed();
+    if (!table.node.database.trimmed().isEmpty())
+        return table.node.database.trimmed() + QLatin1Char('.') + table.node.object.trimmed();
+    return table.node.object.trimmed();
+}
+
+QString dictEscMd(QString text) {
+    text.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+    text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+    text.replace(QLatin1Char('\n'), QStringLiteral(" "));
+    return text.trimmed();
+}
+} // namespace
+
+QString formatDataDictionaryMarkdown(const QVector<TableDefinition>& tables, const QString& title) {
+    const QString heading = title.trimmed().isEmpty() ? QStringLiteral("Quesail 数据字典") : title.trimmed();
+    QStringList out;
+    out << QStringLiteral("# ") + heading << QString{};
+    out << QStringLiteral("- 表数量：**%1**").arg(tables.size()) << QString{};
+
+    if (!tables.isEmpty()) {
+        out << QStringLiteral("## 目录") << QString{};
+        out << QStringLiteral("| # | 表名 | 引擎 | 字段数 | 表注释 |");
+        out << QStringLiteral("|---:|---|---|---:|---|");
+        for (int i = 0; i < tables.size(); ++i) {
+            const auto& t = tables.at(i);
+            out << QStringLiteral("| %1 | %2 | %3 | %4 | %5 |")
+                       .arg(i + 1)
+                       .arg(dictEscMd(dictQualifiedTableName(t)),
+                            dictEscMd(t.engine.isEmpty() ? QStringLiteral("-") : t.engine))
+                       .arg(t.columns.size())
+                       .arg(dictEscMd(t.comment));
+        }
+        out << QString{};
+    }
+
+    for (const auto& t : tables) {
+        out << QStringLiteral("## ") + dictQualifiedTableName(t) << QString{};
+        if (!t.comment.trimmed().isEmpty())
+            out << QStringLiteral("> ") + dictEscMd(t.comment) << QString{};
+        out << QStringLiteral("| 列名 | 类型 | 可空 | 主键 | 自增 | 默认值 | 注释 |");
+        out << QStringLiteral("|---|---|---:|---:|---:|---|---|");
+        for (const auto& col : t.columns) {
+            out << QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 | %7 |")
+                       .arg(dictEscMd(col.name),
+                            dictEscMd(col.type),
+                            col.nullable ? QStringLiteral("YES") : QStringLiteral("NO"),
+                            col.primaryKey > 0 ? QStringLiteral("PK%1").arg(col.primaryKey) : QStringLiteral("-"),
+                            col.autoIncrement ? QStringLiteral("YES") : QStringLiteral("-"),
+                            dictEscMd(col.defaultExpression),
+                            dictEscMd(col.comment));
+        }
+        out << QString{};
+        if (!t.objects.isEmpty()) {
+            out << QStringLiteral("### 索引与约束") << QString{};
+            for (const auto& obj : t.objects) {
+                const QString kindLabel = obj.kind == TableObjectKind::ForeignKey ? QStringLiteral("FK")
+                                        : obj.kind == TableObjectKind::Check ? QStringLiteral("CHECK")
+                                        : obj.kind == TableObjectKind::Trigger ? QStringLiteral("TRIGGER")
+                                        : (obj.unique ? QStringLiteral("UNIQUE INDEX") : QStringLiteral("INDEX"));
+                const QString detail = obj.columns.isEmpty() ? obj.expression : obj.columns.join(QStringLiteral(", "));
+                out << QStringLiteral("- `%1` [%2] %3").arg(obj.name, kindLabel, dictEscMd(detail));
+            }
+            out << QString{};
+        }
+        if (!t.partitions.isEmpty()) {
+            out << QStringLiteral("### 分区信息") << QString{};
+            for (const auto& part : t.partitions) {
+                out << QStringLiteral("- `%1` (%2) %3").arg(part.name, part.partitioningType, dictEscMd(part.highValue));
+            }
+            out << QString{};
+        }
+    }
+    return out.join(QLatin1Char('\n'));
+}
+
+QString formatDataDictionaryHtml(const QVector<TableDefinition>& tables, const QString& title) {
+    const QString heading = title.trimmed().isEmpty() ? QStringLiteral("Quesail 数据字典") : title.trimmed();
+    QStringList out;
+    out << QStringLiteral("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
+        << QStringLiteral("<title>") + heading.toHtmlEscaped() + QStringLiteral("</title>")
+        << QStringLiteral("<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;color:#1f2937;}"
+                          "table{border-collapse:collapse;width:100%;margin:12px 0 24px;}"
+                          "th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left;font-size:13px;}"
+                          "th{background:#f3f4f6;}h2{margin-top:28px;border-bottom:1px solid #e5e7eb;padding-bottom:4px;}</style>")
+        << QStringLiteral("</head><body><h1>") + heading.toHtmlEscaped() + QStringLiteral("</h1>")
+        << QStringLiteral("<p>共 %1 张表</p>").arg(tables.size());
+
+    for (const auto& t : tables) {
+        out << QStringLiteral("<h2>") + dictQualifiedTableName(t).toHtmlEscaped() + QStringLiteral("</h2>");
+        if (!t.comment.trimmed().isEmpty())
+            out << QStringLiteral("<p>") + t.comment.trimmed().toHtmlEscaped() + QStringLiteral("</p>");
+        out << QStringLiteral("<table><thead><tr><th>列名</th><th>类型</th><th>可空</th><th>主键</th><th>自增</th><th>默认值</th><th>注释</th></tr></thead><tbody>");
+        for (const auto& col : t.columns) {
+            out << QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
+                       .arg(col.name.toHtmlEscaped(),
+                            col.type.toHtmlEscaped(),
+                            col.nullable ? QStringLiteral("YES") : QStringLiteral("NO"),
+                            col.primaryKey > 0 ? QStringLiteral("PK%1").arg(col.primaryKey) : QStringLiteral("-"),
+                            col.autoIncrement ? QStringLiteral("YES") : QStringLiteral("-"),
+                            col.defaultExpression.toHtmlEscaped(),
+                            col.comment.toHtmlEscaped());
+        }
+        out << QStringLiteral("</tbody></table>");
+    }
+    out << QStringLiteral("</body></html>");
+    return out.join(QLatin1Char('\n'));
+}
+
+QString formatBatchObjectsDdl(const QVector<QPair<QString, QString>>& namedDdls, bool includeHeaderComments) {
+    QStringList blocks;
+    blocks.reserve(namedDdls.size());
+    for (const auto& entry : namedDdls) {
+        const QString name = entry.first.trimmed();
+        QString ddl = entry.second.trimmed();
+        if (ddl.isEmpty())
+            continue;
+        if (!ddl.endsWith(QLatin1Char(';')))
+            ddl += QLatin1Char(';');
+        if (includeHeaderComments && !name.isEmpty())
+            blocks.append(QStringLiteral("-- Object: %1\n%2").arg(name, ddl));
+        else
+            blocks.append(ddl);
+    }
+    return blocks.join(QStringLiteral("\n\n"));
+}
+
+QString formatExactDecimalText(const QString& rawNumeric) {
+    const QString trimmed = rawNumeric.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression sciRe(
+        QStringLiteral("\\A([+-]?)(\\d+)(?:\\.(\\d+))?[eE]([+-]?\\d+)\\z"));
+    const auto m = sciRe.match(trimmed);
+    if (m.hasMatch()) {
+        const QString sign = m.captured(1);
+        const QString intDigits = m.captured(2);
+        const QString fracDigits = m.captured(3);
+        bool ok = false;
+        const int exp = m.captured(4).toInt(&ok);
+        QString digits = intDigits + fracDigits;
+        if (ok && std::abs(exp) <= 1024 && !digits.isEmpty()) {
+            int pointPos = intDigits.size() + exp;
+            QString plain;
+            if (pointPos <= 0) {
+                plain = QStringLiteral("0.") + QString(-pointPos, QLatin1Char('0')) + digits;
+            } else if (pointPos >= digits.size()) {
+                plain = digits + QString(pointPos - digits.size(), QLatin1Char('0'));
+            } else {
+                plain = digits.left(pointPos) + QLatin1Char('.') + digits.mid(pointPos);
+            }
+            if (plain.contains(QLatin1Char('.'))) {
+                while (plain.endsWith(QLatin1Char('0')))
+                    plain.chop(1);
+                if (plain.endsWith(QLatin1Char('.')))
+                    plain.chop(1);
+            }
+            int nz = 0;
+            while (nz + 1 < plain.size() && plain.at(nz) == QLatin1Char('0') &&
+                   plain.at(nz + 1) != QLatin1Char('.')) {
+                ++nz;
+            }
+            plain = plain.mid(nz);
+            if (plain == QLatin1String("0"))
+                return QStringLiteral("0");
+            return (sign == QLatin1String("-") ? QStringLiteral("-") : QString()) + plain;
+        }
+    }
+    return trimmed;
+}
+
+TableExportOrder orderTablesForSqlExport(const QVector<TableDefinition>& tables) {
+    TableExportOrder order;
+    const int n = tables.size();
+    if (n == 0)
+        return order;
+
+    QHash<QString, int> nameToIndex;
+    nameToIndex.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const QString key = tables.at(i).node.object.trimmed().toCaseFolded();
+        if (!key.isEmpty() && !nameToIndex.contains(key))
+            nameToIndex.insert(key, i);
+    }
+
+    QVector<int> inDegree(n, 0);
+    QVector<QVector<int>> dependents(n);
+    for (int i = 0; i < n; ++i) {
+        QSet<int> uniqueParents;
+        for (const auto& obj : tables.at(i).objects) {
+            if (obj.kind != TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
+                continue;
+            const int parentIdx = nameToIndex.value(obj.referenceTable.trimmed().toCaseFolded(), -1);
+            if (parentIdx >= 0 && parentIdx != i && !uniqueParents.contains(parentIdx)) {
+                uniqueParents.insert(parentIdx);
+                dependents[parentIdx].push_back(i);
+                ++inDegree[i];
+            }
+        }
+    }
+
+    const auto byName = [&](int a, int b) {
+        const QString na = tables.at(a).node.object.toCaseFolded();
+        const QString nb = tables.at(b).node.object.toCaseFolded();
+        return na == nb ? a < b : na < nb;
+    };
+
+    QVector<int> ready;
+    ready.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        if (inDegree[i] == 0)
+            ready.push_back(i);
+    }
+    std::sort(ready.begin(), ready.end(), byName);
+
+    QVector<bool> visited(n, false);
+    order.orderedIndices.reserve(n);
+    while (!ready.isEmpty()) {
+        const int u = ready.front();
+        ready.removeFirst();
+        if (visited[u])
+            continue;
+        visited[u] = true;
+        order.orderedIndices.push_back(u);
+        for (int v : dependents[u]) {
+            if (--inDegree[v] == 0) {
+                ready.push_back(v);
+                std::sort(ready.begin(), ready.end(), byName);
+            }
+        }
+    }
+
+    if (order.orderedIndices.size() < n) {
+        order.hasCycles = true;
+        QVector<int> remaining;
+        remaining.reserve(n - order.orderedIndices.size());
+        for (int i = 0; i < n; ++i) {
+            if (!visited[i])
+                remaining.push_back(i);
+        }
+        std::sort(remaining.begin(), remaining.end(), byName);
+        for (int u : remaining) {
+            order.orderedIndices.push_back(u);
+            order.cycleTables.append(tables.at(u).node.object);
+        }
+    }
+
+    order.dropOrderIndices = order.orderedIndices;
+    std::reverse(order.dropOrderIndices.begin(), order.dropOrderIndices.end());
+    return order;
+}
+
+QString escapeSpreadsheetFormulaCell(const QString& cellText) {
+    if (cellText.isEmpty())
+        return cellText;
+    const QChar first = cellText.at(0);
+    if (first == QLatin1Char('=') || first == QLatin1Char('+') || first == QLatin1Char('-') ||
+        first == QLatin1Char('@') || first == QLatin1Char('\t') || first == QLatin1Char('\r')) {
+        if (first == QLatin1Char('-') || first == QLatin1Char('+')) {
+            static const QRegularExpression pureNumRe(QStringLiteral("\\A[+-]?\\d+(?:\\.\\d+)?\\z"));
+            if (pureNumRe.match(cellText.trimmed()).hasMatch())
+                return cellText;
+        }
+        return QLatin1Char('\'') + cellText;
+    }
+    return cellText;
+}
+
+TableExportOrder selectTablesForExport(const QVector<TableDefinition>& tables,
+                                         const QStringList& rootTableNames,
+                                         bool includeReferencedParents,
+                                         bool includeDependentChildren) {
+    const int n = tables.size();
+    if (n == 0 || rootTableNames.isEmpty())
+        return {};
+
+    QHash<QString, int> nameToIndex;
+    nameToIndex.reserve(n * 2);
+    for (int i = 0; i < n; ++i) {
+        const QString obj = tables.at(i).node.object.trimmed().toCaseFolded();
+        if (!obj.isEmpty() && !nameToIndex.contains(obj))
+            nameToIndex.insert(obj, i);
+        const QString schema = tables.at(i).node.schema.trimmed().toCaseFolded();
+        if (!schema.isEmpty() && !obj.isEmpty()) {
+            const QString qualified = schema + QLatin1Char('.') + obj;
+            if (!nameToIndex.contains(qualified))
+                nameToIndex.insert(qualified, i);
+        }
+    }
+
+    QVector<QVector<int>> parents(n);
+    QVector<QVector<int>> children(n);
+    for (int i = 0; i < n; ++i) {
+        for (const auto& obj : tables.at(i).objects) {
+            if (obj.kind != TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
+                continue;
+            const int parentIdx = nameToIndex.value(obj.referenceTable.trimmed().toCaseFolded(), -1);
+            if (parentIdx >= 0 && parentIdx != i) {
+                parents[i].push_back(parentIdx);
+                children[parentIdx].push_back(i);
+            }
+        }
+    }
+
+    QVector<bool> selected(n, false);
+    QVector<int> queue;
+    for (const QString& rawRoot : rootTableNames) {
+        const int idx = nameToIndex.value(rawRoot.trimmed().toCaseFolded(), -1);
+        if (idx >= 0 && !selected[idx]) {
+            selected[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+
+    for (int head = 0; head < queue.size(); ++head) {
+        const int u = queue.at(head);
+        if (includeReferencedParents) {
+            for (int p : parents.at(u)) {
+                if (!selected[p]) {
+                    selected[p] = true;
+                    queue.push_back(p);
+                }
+            }
+        }
+        if (includeDependentChildren) {
+            for (int c : children.at(u)) {
+                if (!selected[c]) {
+                    selected[c] = true;
+                    queue.push_back(c);
+                }
+            }
+        }
+    }
+
+    QVector<TableDefinition> subset;
+    QVector<int> originalIndices;
+    for (int i = 0; i < n; ++i) {
+        if (selected[i]) {
+            originalIndices.push_back(i);
+            subset.push_back(tables.at(i));
+        }
+    }
+
+    TableExportOrder subOrder = orderTablesForSqlExport(subset);
+    TableExportOrder result;
+    result.hasCycles = subOrder.hasCycles;
+    result.cycleTables = subOrder.cycleTables;
+    result.orderedIndices.reserve(subOrder.orderedIndices.size());
+    for (int subIdx : subOrder.orderedIndices)
+        result.orderedIndices.push_back(originalIndices.at(subIdx));
+    result.dropOrderIndices.reserve(subOrder.dropOrderIndices.size());
+    for (int subIdx : subOrder.dropOrderIndices)
+        result.dropOrderIndices.push_back(originalIndices.at(subIdx));
+    return result;
+}
+
+QString dialectDumpStartTransactionSql(DatabaseKind kind) {
+    if (kind == DatabaseKind::YashanDb || usesOracleSql(kind))
+        return QStringLiteral("SET TRANSACTION READ ONLY");
+    if (kind == DatabaseKind::SQLServer || kind == DatabaseKind::SQLite)
+        return QStringLiteral("BEGIN TRANSACTION");
+    if (isMySqlFamily(kind))
+        return QStringLiteral("START TRANSACTION");
+    return QStringLiteral("BEGIN");
+}
+
+QString dialectDropTableIfExistsSql(DatabaseKind kind, const QString& qualifiedTableName) {
+    const QString trimmed = qualifiedTableName.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    if (usesOracleSql(kind) && kind != DatabaseKind::YashanDb) {
+        const QString esc = QString(trimmed).replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral(
+                   "BEGIN EXECUTE IMMEDIATE 'DROP TABLE %1'; "
+                   "EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;")
+            .arg(esc);
+    }
+    return QStringLiteral("DROP TABLE IF EXISTS %1;").arg(trimmed);
+}
+
+ExportCompletionCheck evaluateExportCompletion(bool queryTimedOut,
+                                               const QString& queryError,
+                                               qint64 bytesWritten,
+                                               bool expectNonEmptyHeader) {
+    if (queryTimedOut) {
+        return {false, true, QStringLiteral("Export aborted due to query timeout; partial output removed.")};
+    }
+    const QString trimmedErr = queryError.trimmed();
+    if (!trimmedErr.isEmpty()) {
+        return {false, true, QStringLiteral("Export aborted: %1").arg(trimmedErr)};
+    }
+    if (expectNonEmptyHeader && bytesWritten <= 0) {
+        return {false, true, QStringLiteral("Export produced 0 bytes; aborting instead of saving an empty file.")};
+    }
+    return {true, false, {}};
+}
+
+QString formatSelectionAsMarkdownTable(const QStringList& columnHeaders,
+                                       const QVector<QStringList>& rows,
+                                       bool includeHeaders) {
+    int colCount = columnHeaders.size();
+    for (const QStringList& row : rows)
+        colCount = qMax(colCount, row.size());
+    if (colCount == 0)
+        return {};
+
+    auto escapeMdCell = [](QString raw) {
+        raw.replace(QStringLiteral("\r\n"), QStringLiteral("<br>"));
+        raw.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+        raw.replace(QLatin1Char('\r'), QStringLiteral("<br>"));
+        raw.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+        return raw;
+    };
+
+    QStringList lines;
+    if (includeHeaders) {
+        QStringList hdrs;
+        QStringList sep;
+        hdrs.reserve(colCount);
+        sep.reserve(colCount);
+        for (int c = 0; c < colCount; ++c) {
+            const QString h = (c < columnHeaders.size() && !columnHeaders.at(c).isEmpty())
+                ? columnHeaders.at(c)
+                : QStringLiteral("col_%1").arg(c + 1);
+            hdrs << escapeMdCell(h);
+            sep << QStringLiteral("---");
+        }
+        lines << (QStringLiteral("| ") + hdrs.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+        lines << (QStringLiteral("| ") + sep.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+    }
+
+    for (const QStringList& row : rows) {
+        QStringList cells;
+        cells.reserve(colCount);
+        for (int c = 0; c < colCount; ++c)
+            cells << escapeMdCell(c < row.size() ? row.at(c) : QString());
+        lines << (QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QJsonValue exportJsonCellValue(const QVariant& cell,
+                               const QString& columnType,
+                               bool unwrapJsonStrings) {
+    if (!cell.isValid() || cell.isNull())
+        return QJsonValue::Null;
+    if (cell.userType() == QMetaType::QByteArray)
+        return QStringLiteral("0x") + QString::fromLatin1(cell.toByteArray().toHex());
+
+    if (unwrapJsonStrings && cell.userType() == QMetaType::QString) {
+        const QString str = cell.toString().trimmed();
+        const bool jsonTypeHint = columnType.contains(QLatin1String("JSON"), Qt::CaseInsensitive);
+        if ((jsonTypeHint || str.startsWith(QLatin1Char('{')) || str.startsWith(QLatin1Char('['))) &&
+            !str.isEmpty()) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(str.toUtf8(), &err);
+            if (err.error == QJsonParseError::NoError) {
+                if (doc.isObject())
+                    return doc.object();
+                if (doc.isArray())
+                    return doc.array();
+            }
+        }
+    }
+    return QJsonValue::fromVariant(cell);
+}
+
+QByteArray encodeExportText(const QString& text,
+                            const QString& encodingName,
+                            bool includeBom) {
+    QString enc = encodingName.trimmed().toUpper();
+    if (enc == QLatin1String("UTF-8-BOM")) {
+        enc = QStringLiteral("UTF-8");
+        includeBom = true;
+    }
+    if (enc.isEmpty() || enc == QLatin1String("UTF-8") || enc == QLatin1String("UTF8")) {
+        QByteArray out = text.toUtf8();
+        if (includeBom)
+            out.prepend("\xEF\xBB\xBF", 3);
+        return out;
+    }
+    if (enc == QLatin1String("UTF-16LE")) {
+        QByteArray out;
+        if (includeBom) {
+            out.append('\xFF');
+            out.append('\xFE');
+        }
+        const ushort* utf16 = text.utf16();
+        const int len = text.size();
+        out.reserve(out.size() + len * 2);
+        for (int i = 0; i < len; ++i) {
+            out.append(static_cast<char>(utf16[i] & 0xFF));
+            out.append(static_cast<char>((utf16[i] >> 8) & 0xFF));
+        }
+        return out;
+    }
+    if (enc == QLatin1String("UTF-16BE")) {
+        QByteArray out;
+        if (includeBom) {
+            out.append('\xFE');
+            out.append('\xFF');
+        }
+        const ushort* utf16 = text.utf16();
+        const int len = text.size();
+        out.reserve(out.size() + len * 2);
+        for (int i = 0; i < len; ++i) {
+            out.append(static_cast<char>((utf16[i] >> 8) & 0xFF));
+            out.append(static_cast<char>(utf16[i] & 0xFF));
+        }
+        return out;
+    }
+    if (enc == QLatin1String("LATIN1") || enc == QLatin1String("ISO-8859-1")) {
+        return text.toLatin1();
+    }
+    return encodeClientText(encodingName, text);
+}
+
+QString applyExportCellTransform(const QString& rawValue, const CellTransformRule& rule) {
+    switch (rule.kind) {
+    case CellTransformKind::None:
+        return rawValue;
+    case CellTransformKind::Trim:
+        return rawValue.trimmed();
+    case CellTransformKind::Upper:
+        return rawValue.toUpper();
+    case CellTransformKind::Lower:
+        return rawValue.toLower();
+    case CellTransformKind::Prefix:
+        return rule.arg1 + rawValue;
+    case CellTransformKind::Suffix:
+        return rawValue + rule.arg1;
+    case CellTransformKind::Replace:
+        return rule.arg1.isEmpty() ? rawValue : QString(rawValue).replace(rule.arg1, rule.arg2);
+    case CellTransformKind::MaskEmail: {
+        const QString s = rawValue.trimmed();
+        const int at = s.indexOf(QLatin1Char('@'));
+        if (at <= 0 || at + 1 >= s.size())
+            return s;
+        return s.left(1) + QStringLiteral("***") + s.mid(at);
+    }
+    }
+    return rawValue;
+}
+
+QString buildSqlInsertRowSkippingNulls(DatabaseKind kind,
+                                         const QString& qualifiedTable,
+                                         const QStringList& columns,
+                                         const QVector<QVariant>& row,
+                                         bool omitNullColumns) {
+    const QString tbl = qualifiedTable.trimmed();
+    const int n = qMin(columns.size(), row.size());
+    if (tbl.isEmpty() || n == 0)
+        return {};
+
+    QStringList insertCols;
+    QStringList insertVals;
+    insertCols.reserve(n);
+    insertVals.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const QString colName = columns.at(i).trimmed();
+        if (colName.isEmpty())
+            continue;
+        const QVariant& val = row.at(i);
+        const bool isNull = !val.isValid() || val.isNull();
+        if (omitNullColumns && isNull)
+            continue;
+        insertCols.append(quoteIdentifier(colName, kind));
+        insertVals.append(literal(val, kind));
+    }
+
+    if (insertCols.isEmpty()) {
+        if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::SQLite || kind == DatabaseKind::SQLServer)
+            return QStringLiteral("INSERT INTO %1 DEFAULT VALUES;").arg(tbl);
+        return {};
+    }
+    return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3);")
+        .arg(tbl, insertCols.join(QStringLiteral(", ")), insertVals.join(QStringLiteral(", ")));
+}
+
+QString formatExcelSafeTsvCell(const QString& cellText, bool escapeFormulas) {
+    QString val = escapeFormulas ? escapeSpreadsheetFormulaCell(cellText) : cellText;
+    val.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    const bool needsQuotes = val.contains(QLatin1Char('\n')) ||
+                             val.contains(QLatin1Char('\r')) ||
+                             val.contains(QLatin1Char('\t')) ||
+                             val.contains(QLatin1Char('"'));
+    if (!needsQuotes)
+        return val;
+    val.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + val + QLatin1Char('"');
+}
+
+QString sanitizeXmlElementName(const QString& rawName) {
+    const QString trimmed = rawName.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("col");
+    QString out;
+    out.reserve(trimmed.size() + 1);
+    for (int i = 0; i < trimmed.size(); ++i) {
+        const QChar ch = trimmed.at(i);
+        const bool okChar = ch.isLetterOrNumber() || ch == QLatin1Char('_') ||
+                            ch == QLatin1Char('-') || ch == QLatin1Char('.');
+        out.append(okChar ? ch : QLatin1Char('_'));
+    }
+    const QChar first = out.at(0);
+    if (!first.isLetter() && first != QLatin1Char('_'))
+        out.prepend(QLatin1Char('_'));
+    if (out.startsWith(QLatin1String("xml"), Qt::CaseInsensitive))
+        out.prepend(QLatin1Char('_'));
+    return out;
+}
+
+QString escapeXmlTextContent(const QString& rawText) {
+    QString out;
+    out.reserve(rawText.size());
+    for (const QChar ch : rawText) {
+        const ushort u = ch.unicode();
+        if (u < 0x20 && u != 0x09 && u != 0x0A && u != 0x0D)
+            continue;
+        if (ch == QLatin1Char('&'))
+            out.append(QStringLiteral("&amp;"));
+        else if (ch == QLatin1Char('<'))
+            out.append(QStringLiteral("&lt;"));
+        else if (ch == QLatin1Char('>'))
+            out.append(QStringLiteral("&gt;"));
+        else if (ch == QLatin1Char('"'))
+            out.append(QStringLiteral("&quot;"));
+        else if (ch == QLatin1Char('\''))
+            out.append(QStringLiteral("&apos;"));
+        else
+            out.append(ch);
+    }
+    return out;
+}
+
+QString exportQueryResultAsXml(const QueryResult& result,
+                               const QString& rootTag,
+                               const QString& rowTag) {
+    const QString safeRoot = sanitizeXmlElementName(rootTag.isEmpty() ? QStringLiteral("rows") : rootTag);
+    const QString safeRow = sanitizeXmlElementName(rowTag.isEmpty() ? QStringLiteral("row") : rowTag);
+
+    QStringList safeCols;
+    safeCols.reserve(result.columns.size());
+    for (int c = 0; c < result.columns.size(); ++c) {
+        const QString colName = result.columns.at(c).trimmed();
+        safeCols.append(sanitizeXmlElementName(
+            colName.isEmpty() ? QStringLiteral("column_%1").arg(c + 1) : colName));
+    }
+
+    QString out;
+    out += QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out += QStringLiteral("<%1>\n").arg(safeRoot);
+    for (const QVector<QVariant>& row : result.rows) {
+        out += QStringLiteral("  <%1>\n").arg(safeRow);
+        for (int c = 0; c < safeCols.size(); ++c) {
+            const QString& tag = safeCols.at(c);
+            const QVariant val = (c < row.size()) ? row.at(c) : QVariant();
+            if (!val.isValid() || val.isNull()) {
+                out += QStringLiteral("    <%1 nil=\"true\"/>\n").arg(tag);
+            } else {
+                out += QStringLiteral("    <%1>%2</%1>\n")
+                           .arg(tag, escapeXmlTextContent(text(val)));
+            }
+        }
+        out += QStringLiteral("  </%1>\n").arg(safeRow);
+    }
+    out += QStringLiteral("</%1>\n").arg(safeRoot);
+    return out;
 }
 }

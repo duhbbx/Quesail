@@ -30,4 +30,7 @@ void exportErProjectSvgFile(const QString &filePath, const Project &project,
                             const ErSvgOptions &options = {},
                             const Cancellation &cancel = cancellation());
 
+QString renderErProjectMermaid(const Project &project, const Graph &graph, int maxEntities = 400);
+QString renderErProjectDot(const Project &project, const Graph &graph, int maxEntities = 400);
+
 } // namespace quesail::er

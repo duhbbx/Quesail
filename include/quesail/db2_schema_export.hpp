@@ -6,4 +6,12 @@
 namespace quesail {
 QString exportDb2SchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
                            const TaskContext&);
+QString db2UserFunctionsCatalogSql(const QString& schema);
+struct Db2AuthErrorHint {
+    bool nonRetryable = false;
+    QString suggestedSecurityMechanism;
+    QString remediation;
+};
+Db2AuthErrorHint diagnoseDb2SecurityServiceError(const QString& errorMessage);
+QString formatDb2TimestampValue(const QString& rawTimestamp, int fractionalScale = 6);
 }

@@ -2617,4 +2617,69 @@ BatchCompileResult batchCompileInvalidObjects(Database& db, const ConnectionProf
     }
     return out;
 }
+
+QString sqlServerRoutineDefinitionSql(const QString &schema, const QString &routineName) {
+    const QString nameTrimmed = routineName.trimmed();
+    if (nameTrimmed.isEmpty())
+        return {};
+    const QString schemaTrimmed = schema.trimmed().isEmpty() ? QStringLiteral("dbo") : schema.trimmed();
+    const auto escapeLit = [](const QString &s) {
+        return QString(s).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+    return QStringLiteral(
+               "SELECT m.definition "
+               "FROM sys.sql_modules m "
+               "INNER JOIN sys.objects o ON o.object_id = m.object_id "
+               "INNER JOIN sys.schemas s ON s.schema_id = o.schema_id "
+               "WHERE s.name = N'%1' AND o.name = N'%2'")
+        .arg(escapeLit(schemaTrimmed), escapeLit(nameTrimmed));
+}
+
+PgRoutineCategory classifyPostgresRoutine(const QString &prokind, const QString &returnTypeName) {
+    const QString k = prokind.trimmed().toLower();
+    if (k == QLatin1String("p"))
+        return PgRoutineCategory::Procedure;
+    if (k == QLatin1String("a"))
+        return PgRoutineCategory::Aggregate;
+    if (k == QLatin1String("w"))
+        return PgRoutineCategory::Window;
+    const QString rt = returnTypeName.trimmed().toLower();
+    if (rt == QLatin1String("trigger") || rt == QLatin1String("event_trigger"))
+        return PgRoutineCategory::TriggerFunction;
+    return PgRoutineCategory::Function;
+}
+
+QString postgresRoutinesByCategorySql(const QString &schema, PgRoutineCategory category) {
+    const QString sch = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    const QString escSch = QString(sch).replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QString filterClause;
+    switch (category) {
+    case PgRoutineCategory::Procedure:
+        filterClause = QStringLiteral("p.prokind = 'p'");
+        break;
+    case PgRoutineCategory::TriggerFunction:
+        filterClause = QStringLiteral("p.prokind = 'f' AND t.typname IN ('trigger', 'event_trigger')");
+        break;
+    case PgRoutineCategory::Aggregate:
+        filterClause = QStringLiteral("p.prokind = 'a'");
+        break;
+    case PgRoutineCategory::Window:
+        filterClause = QStringLiteral("p.prokind = 'w'");
+        break;
+    case PgRoutineCategory::Function:
+    default:
+        filterClause = QStringLiteral("p.prokind = 'f' AND t.typname NOT IN ('trigger', 'event_trigger')");
+        break;
+    }
+
+    return QStringLiteral(
+               "SELECT p.proname, p.prokind::text, t.typname AS return_type "
+               "FROM pg_proc p "
+               "JOIN pg_namespace n ON n.oid = p.pronamespace "
+               "JOIN pg_type t ON t.oid = p.prorettype "
+               "WHERE n.nspname = '%1' AND %2 "
+               "ORDER BY p.proname")
+        .arg(escSch, filterClause);
+}
 }

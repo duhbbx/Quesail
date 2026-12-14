@@ -254,4 +254,55 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     return document(checked(*db, "EXPLAIN FORMAT=JSON " + statement, limits, cancel,trace,binding));
   fail("当前数据库尚不支持执行计划");
 }
+
+TrinoExplainAnalyzeSummary parseTrinoExplainAnalyzeSummary(const QString &planText) {
+  TrinoExplainAnalyzeSummary summary;
+  const QString trimmed = planText.trimmed();
+  if (trimmed.isEmpty())
+    return summary;
+
+  int fragments = 0;
+  const QStringList lines = trimmed.split(QLatin1Char('\n'));
+  for (const QString &rawLine : lines) {
+    const QString line = rawLine.trimmed();
+    if (line.isEmpty())
+      continue;
+    if (line.startsWith(QLatin1String("Fragment "), Qt::CaseInsensitive)) {
+      ++fragments;
+      summary.valid = true;
+    }
+    auto pickField = [&line](const QString &prefix) -> QString {
+      const int idx = line.indexOf(prefix, 0, Qt::CaseInsensitive);
+      if (idx < 0)
+        return {};
+      QString rest = line.mid(idx + prefix.size()).trimmed();
+      const int comma = rest.indexOf(QLatin1Char(','));
+      const int semi = rest.indexOf(QLatin1Char(';'));
+      int stop = rest.size();
+      if (comma >= 0) stop = qMin(stop, comma);
+      if (semi >= 0) stop = qMin(stop, semi);
+      return rest.left(stop).trimmed();
+    };
+
+    if (summary.cpuTime.isEmpty()) {
+      const QString v = pickField(QStringLiteral("CPU:"));
+      if (!v.isEmpty()) { summary.cpuTime = v; summary.valid = true; }
+    }
+    if (summary.wallTime.isEmpty()) {
+      QString v = pickField(QStringLiteral("Elapsed:"));
+      if (v.isEmpty())
+        v = pickField(QStringLiteral("Wall:"));
+      if (!v.isEmpty()) { summary.wallTime = v; summary.valid = true; }
+    }
+    if (summary.outputRows.isEmpty()) {
+      QString v = pickField(QStringLiteral("Output:"));
+      if (v.isEmpty())
+        v = pickField(QStringLiteral("rows="));
+      if (!v.isEmpty()) { summary.outputRows = v; summary.valid = true; }
+    }
+  }
+  if (fragments > 0)
+    summary.fragmentCount = QString::number(fragments);
+  return summary;
+}
 } // namespace quesail

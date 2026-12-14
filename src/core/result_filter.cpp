@@ -498,4 +498,219 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     std::sort(rows.begin(), rows.end());
     return rows;
 }
+
+namespace {
+QStringList splitQuickSearchTokens(const QString& query) {
+    QStringList tokens;
+    QString current;
+    bool inQuotes = false;
+    for (int i = 0; i < query.size(); ++i) {
+        const QChar ch = query.at(i);
+        if (ch == QLatin1Char('"')) {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (!inQuotes && ch.isSpace()) {
+            if (!current.isEmpty()) {
+                tokens << current;
+                current.clear();
+            }
+            continue;
+        }
+        current.append(ch);
+    }
+    if (!current.isEmpty())
+        tokens << current;
+    return tokens;
+}
+
+QString quickCellString(const QVariant& val) {
+    if (!val.isValid() || val.isNull())
+        return {};
+    if (val.userType() == QMetaType::QByteArray)
+        return QString::fromLatin1(val.toByteArray().toHex());
+    return val.toString();
+}
+} // namespace
+
+QVector<int> filterCachedResultQuickSearch(const QueryResult& result,
+                                           const QString& query,
+                                           bool caseSensitive) {
+    const QStringList tokens = splitQuickSearchTokens(query.trimmed());
+    QVector<int> matchingRows;
+    if (tokens.isEmpty()) {
+        matchingRows.reserve(result.rows.size());
+        for (int r = 0; r < result.rows.size(); ++r)
+            matchingRows.push_back(r);
+        return matchingRows;
+    }
+
+    QHash<QString, int> colLookup;
+    colLookup.reserve(result.columns.size());
+    for (int c = 0; c < result.columns.size(); ++c) {
+        const QString key = result.columns.at(c).trimmed().toLower();
+        if (!key.isEmpty() && !colLookup.contains(key))
+            colLookup.insert(key, c);
+    }
+
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    for (int r = 0; r < result.rows.size(); ++r) {
+        const auto& row = result.rows.at(r);
+        bool rowMatches = true;
+        for (QString tok : tokens) {
+            bool negate = false;
+            if (tok.size() > 1 && (tok.startsWith(QLatin1Char('!')) || tok.startsWith(QLatin1Char('-')))) {
+                negate = true;
+                tok = tok.mid(1);
+            }
+
+            bool termMatched = false;
+            const int colonPos = tok.indexOf(QLatin1Char(':'));
+            const int colIdx = colonPos > 0 ? colLookup.value(tok.left(colonPos).trimmed().toLower(), -1) : -1;
+            if (colIdx >= 0 && colIdx < row.size()) {
+                const QString expr = tok.mid(colonPos + 1);
+                const QVariant& cell = row.at(colIdx);
+                const bool cellNull = !cell.isValid() || cell.isNull();
+                if (expr.compare(QLatin1String("null"), Qt::CaseInsensitive) == 0) {
+                    termMatched = cellNull;
+                } else if (expr.compare(QLatin1String("!null"), Qt::CaseInsensitive) == 0) {
+                    termMatched = !cellNull;
+                } else {
+                    const auto compareNum = [&](int opKind, int prefixLen) -> std::optional<bool> {
+                        bool rhsOk = false;
+                        const double rhs = expr.mid(prefixLen).toDouble(&rhsOk);
+                        bool lhsOk = false;
+                        const double lhs = cellNull ? 0.0 : cell.toString().toDouble(&lhsOk);
+                        if (!rhsOk || !lhsOk || cellNull)
+                            return std::nullopt;
+                        if (opKind == 0) return lhs >= rhs;
+                        if (opKind == 1) return lhs <= rhs;
+                        if (opKind == 2) return lhs > rhs;
+                        return lhs < rhs;
+                    };
+                    std::optional<bool> numRes;
+                    if (expr.startsWith(QStringLiteral(">="))) numRes = compareNum(0, 2);
+                    else if (expr.startsWith(QStringLiteral("<="))) numRes = compareNum(1, 2);
+                    else if (expr.startsWith(QLatin1Char('>'))) numRes = compareNum(2, 1);
+                    else if (expr.startsWith(QLatin1Char('<'))) numRes = compareNum(3, 1);
+
+                    if (numRes.has_value())
+                        termMatched = *numRes;
+                    else if (!cellNull)
+                        termMatched = quickCellString(cell).contains(expr, cs);
+                }
+            } else {
+                for (int c = 0; c < row.size(); ++c) {
+                    const QVariant& cell = row.at(c);
+                    if (cell.isValid() && !cell.isNull() && quickCellString(cell).contains(tok, cs)) {
+                        termMatched = true;
+                        break;
+                    }
+                }
+            }
+
+            if (negate)
+                termMatched = !termMatched;
+            if (!termMatched) {
+                rowMatches = false;
+                break;
+            }
+        }
+        if (rowMatches)
+            matchingRows.push_back(r);
+    }
+    return matchingRows;
+}
+
+QString encodeQueryPaginationCursor(const QueryPaginationCursor& cursor) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), 1);
+    obj.insert(QStringLiteral("fp"), cursor.queryFingerprint);
+    obj.insert(QStringLiteral("off"), static_cast<double>(qMax<qint64>(0, cursor.offset)));
+    obj.insert(QStringLiteral("ps"), qBound(1, cursor.pageSize, 100000));
+    if (!cursor.sortKey.isEmpty())
+        obj.insert(QStringLiteral("sk"), cursor.sortKey);
+    if (!cursor.lastKeyValue.isEmpty())
+        obj.insert(QStringLiteral("lv"), cursor.lastKeyValue);
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    const QByteArray b64 = payload.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    return QStringLiteral("qcur_v1_") + QString::fromLatin1(b64);
+}
+
+std::optional<QueryPaginationCursor> decodeQueryPaginationCursor(const QString& token) {
+    const QString trimmed = token.trimmed();
+    const QLatin1String prefix("qcur_v1_");
+    if (!trimmed.startsWith(prefix) || trimmed.size() > 4096)
+        return std::nullopt;
+    const QByteArray b64 = trimmed.mid(prefix.size()).toLatin1();
+    if (b64.isEmpty())
+        return std::nullopt;
+    const QByteArray jsonBytes = QByteArray::fromBase64(b64, QByteArray::Base64UrlEncoding);
+    if (jsonBytes.isEmpty())
+        return std::nullopt;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return std::nullopt;
+    const QJsonObject obj = doc.object();
+    if (obj.value(QStringLiteral("v")).toInt(-1) != 1)
+        return std::nullopt;
+    const QString fp = obj.value(QStringLiteral("fp")).toString();
+    const qint64 off = obj.value(QStringLiteral("off")).toVariant().toLongLong();
+    const int ps = obj.value(QStringLiteral("ps")).toInt(-1);
+    if (fp.isEmpty() || off < 0 || ps < 1 || ps > 100000)
+        return std::nullopt;
+    QueryPaginationCursor out;
+    out.queryFingerprint = fp;
+    out.offset = off;
+    out.pageSize = ps;
+    out.sortKey = obj.value(QStringLiteral("sk")).toString();
+    out.lastKeyValue = obj.value(QStringLiteral("lv")).toString();
+    return out;
+}
+
+QueryLimits computeAdaptiveFetchLimits(const QStringList& columnTypes, const QueryLimits& baseLimits) {
+    int wideCount = 0;
+    for (const QString& rawType : columnTypes) {
+        const QString up = rawType.trimmed().toUpper();
+        if (up.contains(QLatin1String("LONGTEXT")) ||
+            up.contains(QLatin1String("MEDIUMTEXT")) ||
+            up.contains(QLatin1String("LONGBLOB")) ||
+            up.contains(QLatin1String("MEDIUMBLOB")) ||
+            up.contains(QLatin1String("JSONB")) ||
+            up.contains(QLatin1String("JSON")) ||
+            up.contains(QLatin1String("CLOB")) ||
+            up.contains(QLatin1String("NCLOB")) ||
+            up.contains(QLatin1String("BLOB")) ||
+            up.contains(QLatin1String("XMLTYPE")) ||
+            up.contains(QLatin1String("BYTEA")) ||
+            up.contains(QLatin1String("NVARCHAR(MAX)")) ||
+            up.contains(QLatin1String("VARCHAR(MAX)")) ||
+            up == QLatin1String("TEXT")) {
+            ++wideCount;
+        }
+    }
+    if (wideCount == 0)
+        return baseLimits;
+
+    QueryLimits out = baseLimits;
+    if (wideCount >= 3) {
+        out.maxRows = qMax(1, qMin(out.maxRows, 100));
+        out.maxCellBytes = qMax(1024, qMin(out.maxCellBytes, 32 * 1024));
+    } else if (wideCount == 2) {
+        out.maxRows = qMax(1, qMin(out.maxRows, 250));
+        out.maxCellBytes = qMax(1024, qMin(out.maxCellBytes, 32 * 1024));
+    } else {
+        out.maxRows = qMax(1, qMin(out.maxRows, 500));
+    }
+    return out;
+}
+
+QueryLimits computeLobAwareFetchLimits(const QStringList& columnTypes,
+                                       qint64 estimatedAvgCellBytes,
+                                       const QueryLimits& baseLimits) {
+    if (estimatedAvgCellBytes > 0 && estimatedAvgCellBytes <= 256)
+        return baseLimits;
+    return computeAdaptiveFetchLimits(columnTypes, baseLimits);
+}
 }

@@ -143,10 +143,24 @@ void QuerySessionController::runAuthorizedSql(QueryPane &pane, const QString &sq
 }
 
 void QuerySessionController::runEditor(QueryPane &pane) {
-    if (pane.allowSqlAction()) {
-        const auto cursor = pane.editor->textCursor();
-        run(pane, pane.editor->selectedSqlOrAll(), cursor.hasSelection() ? cursor.selectionStart() : 0);
+    if (!pane.allowSqlAction())
+        return;
+    const auto cursor = pane.editor->textCursor();
+    if (!cursor.hasSelection() && pane.defaultQueryRunCurrent() &&
+        pane.kind == quesail::WorkspaceTabKind::Query) {
+        try {
+            int begin = 0;
+            const auto statement = pane.statementAtCursor(&begin);
+            if (statement.isEmpty())
+                emit statusChanged("当前位置没有可运行的 SQL");
+            else
+                run(pane, statement, begin);
+        } catch (const std::exception &error) {
+            emit errorOccurred("SQL 无法执行", QString::fromUtf8(error.what()));
+        }
+        return;
     }
+    run(pane, pane.editor->selectedSqlOrAll(), cursor.hasSelection() ? cursor.selectionStart() : 0);
 }
 
 void QuerySessionController::analyzeEditor(QueryPane &pane) {

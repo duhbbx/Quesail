@@ -3,6 +3,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QSslKey>
+#include <QSslError>
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QRegularExpression>
@@ -17,6 +18,21 @@ QByteArray HttpResponse::header(const QByteArray &name) const {
     for (const auto &header : headers)
         if (header.first.compare(name, Qt::CaseInsensitive) == 0) return header.second;
     return {};
+}
+
+QSslSocket::PeerVerifyMode HttpJsonTransport::effectiveHttpPeerVerifyMode(SslVerification verification) {
+    return verification == SslVerification::Encryption
+        ? QSslSocket::VerifyNone
+        : QSslSocket::VerifyPeer;
+}
+
+QString HttpJsonTransport::formatHttpRedirectError(int status, const QByteArray &locationHeader) {
+    const QString location = QString::fromUtf8(locationHeader).trimmed();
+    if (location.isEmpty())
+        return QStringLiteral("服务端返回 %1 重定向，请确认协议（HTTP/HTTPS）并直接填写服务端点").arg(status);
+    return QStringLiteral("服务端返回 %1 重定向至 %2，请直接填写最终端点（如切换为 HTTPS 或补全完整路径）")
+        .arg(status)
+        .arg(location.left(256));
 }
 
 HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
@@ -61,7 +77,9 @@ HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
             peerName_ = origin_.host();
         if (peerName_.startsWith('[') && peerName_.endsWith(']')) peerName_ = peerName_.mid(1, peerName_.size() - 2);
         tls_ = QSslConfiguration::defaultConfiguration();
-        tls_.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        const auto verifyMode = effectiveHttpPeerVerifyMode(profile.ssl.verification);
+        verifyPeer_ = (verifyMode != QSslSocket::VerifyNone);
+        tls_.setPeerVerifyMode(verifyMode);
         tls_.setProtocol(QSsl::TlsV1_2OrLater);
         if (!profile.ssl.certificateFile.isEmpty()) {
             const auto certificates = QSslCertificate::fromPath(profile.ssl.certificateFile, QSsl::Pem);
@@ -145,6 +163,10 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     }
     std::unique_ptr<QNetworkReply> reply(method == "GET" ? network_.get(request) :
         method == "POST" ? network_.post(request, body) : network_.sendCustomRequest(request, method, body));
+    if (origin_.scheme() == "https" && !verifyPeer_) {
+        QObject::connect(reply.get(), &QNetworkReply::sslErrors, reply.get(),
+                         [r = reply.get()](const QList<QSslError> &) { r->ignoreSslErrors(); });
+    }
     reply->setReadBufferSize(64 * 1024);
     QEventLoop loop;
     QTimer poll, deadline;
@@ -181,7 +203,8 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     if (callbackError) std::rethrow_exception(callbackError);
     if (oversized) fail("HTTP 响应超过 8 MiB");
     if (!deadline.isActive()) fail("HTTP 请求超时");
-    if (out.status >= 300 && out.status < 400) fail("服务端返回重定向，请直接填写服务端点");
+    if (out.status >= 300 && out.status < 400)
+        fail(formatHttpRedirectError(out.status, out.header("Location")));
     if (!stopped && reply->error() != QNetworkReply::NoError && out.status < 400)
         fail("HTTP 请求失败：" + reply->errorString());
     return out;

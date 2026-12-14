@@ -25,6 +25,8 @@ QString exportStem(const ExportContext &, const QString &purpose,
 QString chooseExportFile(QWidget *, const QString &title, const ExportContext &,
                          const QString &purpose, const QString &filters,
                          QString *selectedFilter = nullptr, QFileDialog::Options = {});
+QString loadLastResultExportFilter(const QString &availableFilters);
+void saveLastResultExportFilter(const QString &selectedFilter);
 QString exportCachedResult(QWidget *, const QueryResult &, const ExportContext &,
                            const QString &purpose, DatabaseKind, QString tableName,
                            const TableDefinition *tableDefinition = nullptr);

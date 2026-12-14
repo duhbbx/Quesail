@@ -7,7 +7,11 @@
 #include "quesail/sql_file_task.hpp"
 #include "workspace_tab_settings.hpp"
 #include <QHash>
+#include <QRect>
+#include <QSize>
 #include <QString>
+#include <QVector>
+#include <Qt>
 #include <functional>
 #include <memory>
 class QWidget;
@@ -42,8 +46,19 @@ struct ApplicationSettings {
          editorCompletion = true, automaticUpdateCheck = true, recordQueryHistory = true,
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
-         minimalSqlIdentifierQuoting = false, showGridColumnComments = true;
+         minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
+         defaultQueryRunCurrent = false, confirmBeforeExit = false;
     QString damengVarcharUnit = QStringLiteral("auto");
+    QString dataEditorInitialFocus = QStringLiteral("grid");
+    QString multiResultLayout = QStringLiteral("tabs");
+    QString querySplitLayout = QStringLiteral("vertical");
+    struct FileAssociationSettings {
+        bool associateSql = true;
+        bool associateSqlite = true;
+        bool associateDuckDb = true;
+        bool associateCsv = false;
+        bool associateParquet = false;
+    } fileAssociations;
     int completionMinPrefix = 1;
     int completionTriggerDelayMs = 150;
     double editorLineSpacing = 1.0;
@@ -102,3 +117,13 @@ bool editApplicationSettings(QWidget *, const QString &path, quesail::sql::compi
                              AgentMcpRuntime *mcpRuntime = nullptr,
                              const QVector<quesail::ConnectionProfile> &profiles = {},
                              const QString &mcpConnection = {}, const QString &mcpDatabase = {});
+
+QRect clampWindowGeometryToScreens(const QRect &savedRect,
+                                   const QVector<QRect> &availableScreens,
+                                   const QSize &minSize = QSize(800, 560));
+
+QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings);
+bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
+                                   ApplicationSettings &target,
+                                   QString *errorReason = nullptr);
+Qt::WindowStates normalizeRestoredWindowState(Qt::WindowStates savedState);

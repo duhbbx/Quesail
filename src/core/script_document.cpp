@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QCryptographicHash>
 #include <QTextCodec>
@@ -109,5 +110,135 @@ ScriptDocument writeScriptDocument(const ScriptDocument& original,const QString&
     if(bytes.size()>maxBytes)fail("SQL 文本超过 "+limitLabel(maxBytes));
     const bool exists=QFileInfo::exists(document.path);if(!allowChanged){if(original.path!=document.path){if(exists)throw ScriptConflict();}else if(!exists || original.fingerprint.isEmpty() || fileDigest(document.path,maxBytes)!=original.fingerprint)throw ScriptConflict();}
     QSaveFile file(document.path);if(!file.open(QIODevice::WriteOnly))fail("无法保存 SQL 文件："+file.errorString());if(!exists)file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);if(file.write(bytes)!=bytes.size() || !file.commit())fail("SQL 保存失败："+file.errorString());document.byteSize=bytes.size();document.fingerprint=digest(bytes);return document;
+}
+
+QString normalizeScriptBindingPath(const QString& path) {
+    QString cleaned = path.trimmed();
+    if (cleaned.isEmpty())
+        return {};
+    cleaned.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    cleaned = QDir::cleanPath(cleaned);
+    while (cleaned.size() > 1 && cleaned.endsWith(QLatin1Char('/')))
+        cleaned.chop(1);
+    return cleaned;
+}
+
+std::optional<ScriptFolderBinding> resolveScriptFolderBinding(
+    const QString& scriptOrFolderPath,
+    const QVector<ScriptFolderBinding>& bindings) {
+    const QString normTarget = normalizeScriptBindingPath(scriptOrFolderPath);
+    if (normTarget.isEmpty())
+        return std::nullopt;
+
+    std::optional<ScriptFolderBinding> bestMatch;
+    int bestLength = -1;
+    for (const auto& raw : bindings) {
+        const QString normFolder = normalizeScriptBindingPath(raw.folderPath);
+        if (normFolder.isEmpty() || raw.profileId.trimmed().isEmpty())
+            continue;
+        bool matched = false;
+        if (normTarget == normFolder) {
+            matched = true;
+        } else if (normFolder == QLatin1String("/")) {
+            matched = normTarget.startsWith(QLatin1Char('/'));
+        } else if (normTarget.startsWith(normFolder + QLatin1Char('/'))) {
+            matched = true;
+        }
+        if (matched && normFolder.size() > bestLength) {
+            bestLength = normFolder.size();
+            ScriptFolderBinding normalized = raw;
+            normalized.folderPath = normFolder;
+            bestMatch = std::move(normalized);
+        }
+    }
+    return bestMatch;
+}
+
+QJsonArray serializeScriptFolderBindings(const QVector<ScriptFolderBinding>& bindings) {
+    QJsonArray out;
+    for (const auto& b : bindings) {
+        const QString normFolder = normalizeScriptBindingPath(b.folderPath);
+        if (normFolder.isEmpty() || b.profileId.trimmed().isEmpty())
+            continue;
+        QJsonObject obj;
+        obj.insert(QStringLiteral("folderPath"), normFolder);
+        obj.insert(QStringLiteral("profileId"), b.profileId.trimmed());
+        obj.insert(QStringLiteral("database"), b.database);
+        obj.insert(QStringLiteral("schema"), b.schema);
+        out.append(obj);
+    }
+    return out;
+}
+
+QVector<ScriptFolderBinding> parseScriptFolderBindings(const QJsonArray& array) {
+    QVector<ScriptFolderBinding> out;
+    out.reserve(array.size());
+    for (const auto& val : array) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        ScriptFolderBinding b;
+        b.folderPath = normalizeScriptBindingPath(obj.value(QStringLiteral("folderPath")).toString());
+        b.profileId = obj.value(QStringLiteral("profileId")).toString().trimmed();
+        b.database = obj.value(QStringLiteral("database")).toString();
+        b.schema = obj.value(QStringLiteral("schema")).toString();
+        if (!b.folderPath.isEmpty() && !b.profileId.isEmpty())
+            out.append(std::move(b));
+    }
+    return out;
+}
+
+QByteArray computeScriptContentHash(const QString& text) {
+    return QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256);
+}
+
+bool isScriptContentModified(const QByteArray& savedBaselineHash, const QString& currentText) {
+    if (savedBaselineHash.isEmpty())
+        return !currentText.isEmpty();
+    return computeScriptContentHash(currentText) != savedBaselineHash;
+}
+
+QStringList updateRecentScriptFiles(const QStringList& existingPaths,
+                                    const QString& openedPath,
+                                    int maxEntries) {
+    const int cap = qBound(1, maxEntries, 100);
+    const QString normOpened = normalizeScriptBindingPath(openedPath);
+    QStringList out;
+    if (!normOpened.isEmpty())
+        out.append(normOpened);
+    QSet<QString> seen;
+    if (!normOpened.isEmpty())
+        seen.insert(normOpened.toCaseFolded());
+
+    for (const QString& raw : existingPaths) {
+        if (out.size() >= cap)
+            break;
+        const QString norm = normalizeScriptBindingPath(raw);
+        if (norm.isEmpty())
+            continue;
+        const QString fold = norm.toCaseFolded();
+        if (seen.contains(fold))
+            continue;
+        seen.insert(fold);
+        out.append(norm);
+    }
+    return out;
+}
+
+QStringList filterRecentScriptFiles(const QStringList& paths, const QString& query) {
+    const QString q = query.trimmed();
+    if (q.isEmpty())
+        return paths;
+    QStringList nameHits;
+    QStringList pathHits;
+    for (const QString& p : paths) {
+        const QString base = QFileInfo(p).fileName();
+        if (base.contains(q, Qt::CaseInsensitive))
+            nameHits.append(p);
+        else if (p.contains(q, Qt::CaseInsensitive))
+            pathHits.append(p);
+    }
+    nameHits.append(pathHits);
+    return nameHits;
 }
 }

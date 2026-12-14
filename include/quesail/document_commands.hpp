@@ -32,4 +32,28 @@ QString formatMongoResultJson(const QueryResult& result,
                               int maxBytes = 4 * 1024 * 1024,
                               bool* truncated = nullptr);
 QueryResult flattenMongoResultTable(const QueryResult& result, int maxColumns = 256);
+bool isValidMongoCollectionName(const QString& name);
+QJsonObject mongoListCollectionsCommand(bool nameOnly = true, bool excludeSystem = true);
+
+struct MongoReplicaSetConfig {
+    bool srv = false;
+    bool tls = false;
+    QStringList hosts;
+    QString username;
+    QString database;
+    QString authSource;
+    QString replicaSet;
+    bool hadEmbeddedPassword = false;
+    QString error;
+};
+MongoReplicaSetConfig parseMongoConnectionUri(const QString& uri);
+
+struct MongoFormAuthOptions {
+    QString authSource;
+    QString authMechanism;
+    QString replicaSet;
+    bool directConnection = false;
+    bool tls = false;
+};
+QString buildMongoAuthQueryString(const MongoFormAuthOptions& options);
 }

@@ -765,4 +765,24 @@ QString currentUpdateArch() {
     return normalizeArchKey(QSysInfo::currentCpuArchitecture());
 }
 
+std::optional<ReleaseManifest> selectLatestReleaseManifest(const QVector<ReleaseManifest> &manifests,
+                                                           UpdateChannel channel) {
+    std::optional<ReleaseManifest> best;
+    for (const ReleaseManifest &candidate : manifests) {
+        if (candidate.channel != channel || candidate.version.trimmed().isEmpty())
+            continue;
+        if (!best.has_value()) {
+            best = candidate;
+            continue;
+        }
+        const int cmp = compareSemVer(candidate.version, best->version);
+        if (cmp > 0 ||
+            (cmp == 0 && !candidate.publishedAtIso.trimmed().isEmpty() &&
+             candidate.publishedAtIso > best->publishedAtIso)) {
+            best = candidate;
+        }
+    }
+    return best;
+}
+
 } // namespace quesail

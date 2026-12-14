@@ -4,7 +4,11 @@
 #include "result_model.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
+#include "quesail/result_export.hpp"
 #include <QAbstractTableModel>
+#include <QCheckBox>
+#include <QTextBrowser>
+#include <QStackedWidget>
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -27,6 +31,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QVector>
 #include <algorithm>
@@ -228,6 +233,12 @@ QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
             tableName = QStringLiteral("table_name");
         const auto dialect = gridDialect(grid);
         const auto quoting = gridQuoting(grid);
+        const auto* resultModel = grid ? dynamic_cast<const ResultModel*>(grid->model()) : nullptr;
+        auto colTypeAt = [&](int snapColIdx) -> QString {
+            if (!resultModel || snapColIdx < 0 || snapColIdx >= snapshot.columns.size())
+                return {};
+            return resultModel->result().columnTypes.value(snapshot.columns.at(snapColIdx));
+        };
         const QString quotedTable = quesail::quoteIdentifier(tableName, dialect, quoting);
         QStringList cols;
         cols.reserve(snapshot.headers.size());
@@ -242,20 +253,31 @@ QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
         for (const auto& row : snapshot.rows) {
             QStringList vals;
             vals.reserve(row.size());
-            for (const auto& cell : row)
-                vals << (cell.has_value() ? sqlLiteral(*cell) : QStringLiteral("NULL"));
+            for (int c = 0; c < row.size(); ++c) {
+                const auto& cell = row.at(c);
+                vals << (cell.has_value() ? formatGridSqlLiteral(*cell, dialect, colTypeAt(c))
+                                          : QStringLiteral("NULL"));
+            }
             append(prefix + vals.join(QStringLiteral(", ")) + QStringLiteral(");\n"));
         }
         return out;
     }
     case CopyAsFormat::InList: {
+        const auto dialect = gridDialect(grid);
+        const auto* resultModel = grid ? dynamic_cast<const ResultModel*>(grid->model()) : nullptr;
+        auto colTypeAt = [&](int snapColIdx) -> QString {
+            if (!resultModel || snapColIdx < 0 || snapColIdx >= snapshot.columns.size())
+                return {};
+            return resultModel->result().columnTypes.value(snapshot.columns.at(snapColIdx));
+        };
         QStringList items;
         QSet<QString> seen;
         for (const auto& row : snapshot.rows) {
-            for (const auto& cell : row) {
+            for (int c = 0; c < row.size(); ++c) {
+                const auto& cell = row.at(c);
                 if (!cell.has_value())
                     continue;
-                const QString lit = sqlLiteral(*cell);
+                const QString lit = formatGridSqlLiteral(*cell, dialect, colTypeAt(c));
                 if (!seen.contains(lit)) {
                     seen.insert(lit);
                     items << lit;
@@ -548,6 +570,37 @@ QString resultSelectionSqlInsert(QTableView* grid) {
     return formatSelectionAs(grid, CopyAsFormat::SqlInsert);
 }
 
+QString formatGridSqlLiteral(const QVariant& value, quesail::DatabaseKind dialect,
+                             const QString& columnType) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+
+    if (!columnType.trimmed().isEmpty() && quesail::isBitColumnType(columnType)) {
+        if (quesail::isMySqlFamily(dialect) && value.userType() == QMetaType::QByteArray) {
+            const QByteArray bytes = value.toByteArray();
+            return bytes.isEmpty()
+                ? QStringLiteral("b'0'")
+                : (QStringLiteral("0x") + QString::fromLatin1(bytes.toHex()));
+        }
+        const QString bitText = quesail::formatBitCellValue(value, columnType);
+        if (!bitText.isEmpty())
+            return bitText;
+    }
+
+    if (value.userType() == QMetaType::QByteArray) {
+        const QString hex = QString::fromLatin1(value.toByteArray().toHex());
+        if (quesail::usesPostgresResultValues(dialect))
+            return QStringLiteral("'\\x") + hex + QStringLiteral("'::bytea");
+        if (dialect == quesail::DatabaseKind::SQLServer || dialect == quesail::DatabaseKind::Dameng)
+            return QStringLiteral("0x") + hex;
+        if (quesail::usesOracleSql(dialect) || dialect == quesail::DatabaseKind::YashanDb)
+            return QStringLiteral("HEXTORAW('") + hex + QStringLiteral("')");
+        return QStringLiteral("X'") + hex + QLatin1Char('\'');
+    }
+
+    return sqlLiteral(value);
+}
+
 namespace {
 class TransposedResultTableModel final : public QAbstractTableModel {
 public:
@@ -781,6 +834,9 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addIconAction(menu, Icon::Tables, "转置视图", grid, [grid] {
                 showTransposedResultDialog(grid);
             })->setObjectName(QStringLiteral("resultViewTransposed"));
+            addIconAction(menu, Icon::Views, "表单视图", grid, [grid, index] {
+                showRecordFormDialog(grid, index.row());
+            })->setObjectName(QStringLiteral("resultRecordForm"));
             menu.addSeparator();
             addIconAction(menu, Icon::Unfold, "自动调整行高", grid, [grid, index] {
                 for (int row : targetRowsForRowHeight(grid, index))
@@ -1058,5 +1114,405 @@ void showColumnValueFrequencyDialog(QTableView* grid, int column,
     }
     QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
     dialog.exec();
+}
+
+QVector<RecordFormField> extractRecordFormFields(const QAbstractItemModel* model, int row) {
+    QVector<RecordFormField> fields;
+    if (!model || row < 0 || row >= model->rowCount())
+        return fields;
+    const int cols = model->columnCount();
+    fields.reserve(cols);
+    for (int c = 0; c < cols; ++c) {
+        RecordFormField f;
+        f.name = model->headerData(c, Qt::Horizontal, Qt::UserRole).toString().trimmed();
+        if (f.name.isEmpty())
+            f.name = model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
+        f.type = model->headerData(c, Qt::Horizontal, Qt::UserRole + 2).toString().trimmed();
+        f.comment = model->headerData(c, Qt::Horizontal, kColumnCommentRole).toString().trimmed();
+        const QModelIndex idx = model->index(row, c);
+        const QVariant raw = model->data(idx, Qt::UserRole);
+        f.isNull = !raw.isValid() || raw.isNull();
+        f.displayValue = model->data(idx, Qt::DisplayRole).toString();
+        f.rawText = f.isNull ? QString()
+                             : (raw.userType() == QMetaType::QByteArray
+                                    ? QString::fromUtf8(raw.toByteArray())
+                                    : raw.toString());
+        const QString trimmed = f.rawText.trimmed();
+        if (!f.isNull && !trimmed.isEmpty()) {
+            const QString lower = trimmed.left(512).toLower();
+            f.isHtml = (lower.startsWith(QLatin1String("<!doctype html")) ||
+                        lower.startsWith(QLatin1String("<html")) ||
+                        (trimmed.startsWith(QLatin1Char('<')) && trimmed.contains(QLatin1Char('>')) &&
+                         (lower.contains(QLatin1String("</div")) || lower.contains(QLatin1String("</p")) ||
+                          lower.contains(QLatin1String("</span")) || lower.contains(QLatin1String("</table")) ||
+                          lower.contains(QLatin1String("</body")))));
+            if (!f.isHtml && (trimmed.startsWith(QLatin1Char('{')) || trimmed.startsWith(QLatin1Char('[')))) {
+                QJsonParseError err;
+                const auto doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+                if (err.error == QJsonParseError::NoError && (doc.isObject() || doc.isArray())) {
+                    f.isJson = true;
+                    f.rawText = QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
+                }
+            }
+        }
+        fields.push_back(std::move(f));
+    }
+    return fields;
+}
+
+void showRecordFormDialog(QTableView* grid, int initialRow) {
+    if (!grid || !grid->model() || grid->model()->rowCount() <= 0)
+        return;
+    const auto* model = grid->model();
+    int currentRow = initialRow >= 0 ? initialRow : qMax(0, grid->currentIndex().row());
+    currentRow = qBound(0, currentRow, model->rowCount() - 1);
+
+    Dialog dialog(grid);
+    dialog.setWindowTitle(QStringLiteral("单行表单视图"));
+    dialog.resize(840, 560);
+    auto* root = new QVBoxLayout(&dialog);
+
+    auto* nav = new QHBoxLayout;
+    auto* prevBtn = new PushButton(QStringLiteral("上一条"), &dialog);
+    auto* nextBtn = new PushButton(QStringLiteral("下一条"), &dialog);
+    auto* rowPos = new QLabel(&dialog);
+    auto* richToggle = new QCheckBox(QStringLiteral("富文本预览 HTML"), &dialog);
+    richToggle->setChecked(true);
+    nav->addWidget(prevBtn);
+    nav->addWidget(nextBtn);
+    nav->addWidget(rowPos);
+    nav->addStretch();
+    nav->addWidget(richToggle);
+    root->addLayout(nav);
+
+    auto* splitter = new QHBoxLayout;
+    auto* table = new QTableWidget(&dialog);
+    table->setColumnCount(4);
+    table->setHorizontalHeaderLabels({QStringLiteral("字段名"), QStringLiteral("类型"), QStringLiteral("注释"), QStringLiteral("值摘要")});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    splitter->addWidget(table, 3);
+
+    auto* previewBox = new QStackedWidget(&dialog);
+    auto* plainView = new QPlainTextEdit(&dialog);
+    plainView->setReadOnly(true);
+    auto* htmlView = new QTextBrowser(&dialog);
+    htmlView->setOpenExternalLinks(false);
+    previewBox->addWidget(plainView);
+    previewBox->addWidget(htmlView);
+    splitter->addWidget(previewBox, 2);
+    root->addLayout(splitter, 1);
+
+    QVector<RecordFormField> activeFields;
+    const auto updatePreview = [&](int fieldRow) {
+        if (fieldRow < 0 || fieldRow >= activeFields.size()) {
+            plainView->clear();
+            htmlView->clear();
+            previewBox->setCurrentWidget(plainView);
+            return;
+        }
+        const auto& f = activeFields.at(fieldRow);
+        if (f.isNull) {
+            plainView->setPlainText(QStringLiteral("<NULL>"));
+            previewBox->setCurrentWidget(plainView);
+        } else if (f.isHtml && richToggle->isChecked()) {
+            htmlView->setHtml(f.rawText);
+            previewBox->setCurrentWidget(htmlView);
+        } else {
+            plainView->setPlainText(f.rawText.isEmpty() ? f.displayValue : f.rawText);
+            previewBox->setCurrentWidget(plainView);
+        }
+    };
+
+    const auto loadRow = [&](int targetRow) {
+        currentRow = qBound(0, targetRow, model->rowCount() - 1);
+        activeFields = extractRecordFormFields(model, currentRow);
+        rowPos->setText(QStringLiteral("第 %1 / %2 行").arg(currentRow + 1).arg(model->rowCount()));
+        prevBtn->setEnabled(currentRow > 0);
+        nextBtn->setEnabled(currentRow + 1 < model->rowCount());
+
+        table->setRowCount(activeFields.size());
+        for (int r = 0; r < activeFields.size(); ++r) {
+            const auto& f = activeFields.at(r);
+            table->setItem(r, 0, new QTableWidgetItem(f.name));
+            table->setItem(r, 1, new QTableWidgetItem(f.type));
+            table->setItem(r, 2, new QTableWidgetItem(f.comment));
+            table->setItem(r, 3, new QTableWidgetItem(f.isNull ? QStringLiteral("NULL") : f.displayValue.left(240)));
+        }
+        table->resizeColumnsToContents();
+        if (!activeFields.isEmpty()) {
+            table->setCurrentCell(0, 0);
+            updatePreview(0);
+        } else {
+            updatePreview(-1);
+        }
+    };
+
+    QObject::connect(table, &QTableWidget::currentCellChanged, &dialog,
+                     [&](int row, int, int, int) { updatePreview(row); });
+    QObject::connect(richToggle, &QCheckBox::toggled, &dialog,
+                     [&] { updatePreview(table->currentRow()); });
+    QObject::connect(prevBtn, &QPushButton::clicked, &dialog, [&] { loadRow(currentRow - 1); });
+    QObject::connect(nextBtn, &QPushButton::clicked, &dialog, [&] { loadRow(currentRow + 1); });
+
+    auto* footer = new QHBoxLayout;
+    auto* copyFieldBtn = new PushButton(QStringLiteral("复制字段值"), &dialog);
+    auto* closeBtn = new PushButton(QStringLiteral("关闭"), &dialog);
+    footer->addWidget(copyFieldBtn);
+    footer->addStretch();
+    footer->addWidget(closeBtn);
+    root->addLayout(footer);
+    QObject::connect(copyFieldBtn, &QPushButton::clicked, &dialog, [&] {
+        const int r = table->currentRow();
+        if (r >= 0 && r < activeFields.size())
+            QApplication::clipboard()->setText(activeFields.at(r).rawText);
+    });
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+
+    loadRow(currentRow);
+    dialog.exec();
+}
+
+QVector<GridSearchMatch> findGridMatches(const QAbstractItemModel* model,
+                                         const QString& query,
+                                         bool caseSensitive,
+                                         bool wholeCell,
+                                         int maxMatches) {
+    QVector<GridSearchMatch> matches;
+    const QString needle = query;
+    if (!model || needle.isEmpty())
+        return matches;
+    const int cap = qBound(1, maxMatches, 50000);
+    const int rows = model->rowCount();
+    const int cols = model->columnCount();
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const QString cell = model->data(model->index(r, c), Qt::DisplayRole).toString();
+            const bool matched = wholeCell ? (QString::compare(cell, needle, cs) == 0)
+                                           : cell.contains(needle, cs);
+            if (matched) {
+                matches.push_back({r, c});
+                if (matches.size() >= cap)
+                    return matches;
+            }
+        }
+    }
+    return matches;
+}
+
+TreeScrollAnchor captureTreeScrollAnchor(const QTreeWidget& tree, int keyRole) {
+    TreeScrollAnchor anchor;
+    if (const auto* sb = tree.verticalScrollBar())
+        anchor.scrollValue = sb->value();
+    if (const auto* item = tree.currentItem())
+        anchor.currentItemKey = item->data(0, keyRole).toString();
+    return anchor;
+}
+
+void restoreTreeScrollAnchor(QTreeWidget& tree, const TreeScrollAnchor& anchor, int keyRole) {
+    if (!anchor.currentItemKey.isEmpty()) {
+        QTreeWidgetItemIterator it(&tree);
+        while (*it) {
+            if ((*it)->data(0, keyRole).toString() == anchor.currentItemKey) {
+                const QSignalBlocker blocker(&tree);
+                tree.setCurrentItem(*it);
+                break;
+            }
+            ++it;
+        }
+    }
+    if (auto* sb = tree.verticalScrollBar())
+        sb->setValue(qBound(sb->minimum(), anchor.scrollValue, sb->maximum()));
+}
+
+ResultViewStateSnapshot captureResultViewState(const ResultModel& model, const QTableView& grid) {
+    ResultViewStateSnapshot snapshot;
+    snapshot.filter = model.filter();
+    snapshot.whereFilter = model.whereFilter();
+    snapshot.sortColumns = model.sortColumns();
+    if (const auto* vsb = grid.verticalScrollBar())
+        snapshot.verticalScroll = vsb->value();
+    if (const auto* hsb = grid.horizontalScrollBar())
+        snapshot.horizontalScroll = hsb->value();
+    const QModelIndex current = grid.currentIndex();
+    if (current.isValid()) {
+        snapshot.currentRow = current.row();
+        snapshot.currentColumn = current.column();
+    }
+    return snapshot;
+}
+
+void restoreResultViewState(ResultModel& model, QTableView& grid,
+                            const ResultViewStateSnapshot& snapshot,
+                            const QVector<int>& matchedWhereRows) {
+    if (!snapshot.whereFilter.isEmpty())
+        model.setWhereFilter(snapshot.whereFilter, matchedWhereRows);
+    else if (snapshot.filter.has_value())
+        model.setFilter(snapshot.filter);
+    else
+        model.setFilter(std::nullopt);
+
+    model.setSortColumn(-1, Qt::AscendingOrder, false);
+    for (int i = 0; i < snapshot.sortColumns.size(); ++i)
+        model.setSortColumn(snapshot.sortColumns.at(i).column, snapshot.sortColumns.at(i).order, i > 0);
+
+    if (snapshot.currentRow >= 0 && snapshot.currentColumn >= 0 &&
+        snapshot.currentRow < model.rowCount() && snapshot.currentColumn < model.columnCount()) {
+        const QModelIndex idx = model.index(snapshot.currentRow, snapshot.currentColumn);
+        if (idx.isValid())
+            grid.setCurrentIndex(idx);
+    }
+    if (auto* vsb = grid.verticalScrollBar())
+        vsb->setValue(qBound(vsb->minimum(), snapshot.verticalScroll, vsb->maximum()));
+    if (auto* hsb = grid.horizontalScrollBar())
+        hsb->setValue(qBound(hsb->minimum(), snapshot.horizontalScroll, hsb->maximum()));
+}
+
+int computeTrailingColumnExtraWidth(int contentWidth, int headerWidth, int padding, int maxExtra) {
+    const int safeContent = qMax(0, contentWidth);
+    const int safeHeader = qMax(0, headerWidth);
+    const int safePad = qBound(0, padding, 64);
+    const int safeMax = qMax(0, maxExtra);
+    const int target = qMax(safeContent, safeHeader) + safePad;
+    return qBound(0, target - safeContent, safeMax);
+}
+
+void saveTableViewPreferences(const QString& tableKey, const TableViewPreferences& prefs) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("grid/viewPrefs/") + trimmed);
+    settings.setValue(QStringLiteral("sortColumn"), prefs.sortColumn);
+    settings.setValue(QStringLiteral("sortOrder"),
+                      prefs.sortOrder == Qt::DescendingOrder ? QStringLiteral("desc") : QStringLiteral("asc"));
+    settings.setValue(QStringLiteral("valuePanelWordWrap"), prefs.valuePanelWordWrap);
+    settings.endGroup();
+}
+
+TableViewPreferences loadTableViewPreferences(const QString& tableKey) {
+    TableViewPreferences prefs;
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return prefs;
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("grid/viewPrefs/") + trimmed);
+    prefs.sortColumn = settings.value(QStringLiteral("sortColumn"), -1).toInt();
+    const QString orderStr = settings.value(QStringLiteral("sortOrder"), QStringLiteral("asc")).toString();
+    prefs.sortOrder = (orderStr == QLatin1String("desc")) ? Qt::DescendingOrder : Qt::AscendingOrder;
+    prefs.valuePanelWordWrap = settings.value(QStringLiteral("valuePanelWordWrap"), true).toBool();
+    settings.endGroup();
+    return prefs;
+}
+
+void resetTableViewPreferences(const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    QSettings settings;
+    settings.remove(QStringLiteral("grid/viewPrefs/") + trimmed);
+}
+
+int computeBoundedHeaderColumnWidth(int nameWidthPx, int commentWidthPx, int sampleDataWidthPx,
+                                    bool showComments, int minWidthPx, int maxWidthPx) {
+    const int lo = qMax(32, minWidthPx);
+    const int hi = qMax(lo, maxWidthPx);
+    const int base = qMax(qMax(0, nameWidthPx), qMax(0, sampleDataWidthPx));
+    int width = base;
+    if (showComments) {
+        const int cappedComment = qMin(qMax(0, commentWidthPx), qMax(base, 180));
+        width = qMax(width, cappedComment);
+    }
+    return qBound(lo, width, hi);
+}
+
+QStringList loadTableFilterHistory(const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QSettings settings;
+    return settings.value(QStringLiteral("grid/filterHistory/") + trimmed).toStringList();
+}
+
+void recordTableFilterHistory(const QString& tableKey, const QString& filterExpr, int maxEntries) {
+    const QString trimmedKey = tableKey.trimmed();
+    const QString trimmedExpr = filterExpr.trimmed();
+    if (trimmedKey.isEmpty() || trimmedExpr.isEmpty())
+        return;
+    const int cap = qBound(1, maxEntries, 100);
+    QSettings settings;
+    const QString key = QStringLiteral("grid/filterHistory/") + trimmedKey;
+    QStringList list = settings.value(key).toStringList();
+    list.removeAll(trimmedExpr);
+    list.prepend(trimmedExpr);
+    while (list.size() > cap)
+        list.removeLast();
+    settings.setValue(key, list);
+}
+
+void clearTableFilterHistory(const QString& tableKey) {
+    const QString trimmed = tableKey.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    QSettings settings;
+    settings.remove(QStringLiteral("grid/filterHistory/") + trimmed);
+}
+
+Qt::SortOrder nextGridColumnSortOrder(int currentSortColumn,
+                                      Qt::SortOrder currentOrder,
+                                      int clickedColumn,
+                                      Qt::SortOrder defaultInitialOrder) {
+    if (clickedColumn == currentSortColumn && clickedColumn >= 0) {
+        return (currentOrder == Qt::AscendingOrder)
+            ? Qt::DescendingOrder
+            : Qt::AscendingOrder;
+    }
+    return defaultInitialOrder;
+}
+
+GridVisibleRowRange computeVirtualGridRowRange(int totalRows,
+                                               int scrollOffsetPx,
+                                               int viewportHeightPx,
+                                               int rowHeightPx,
+                                               int overscanRows) {
+    if (totalRows <= 0)
+        return {0, -1, true};
+    const int safeRowH = qMax(1, rowHeightPx);
+    const int safeScroll = qMax(0, scrollOffsetPx);
+    const int safeViewH = qMax(safeRowH, viewportHeightPx);
+    const int safeOverscan = qBound(0, overscanRows, 100);
+
+    const int visibleTop = qMin(totalRows - 1, safeScroll / safeRowH);
+    const int visibleBottom = qMin(totalRows - 1, (safeScroll + safeViewH + safeRowH - 1) / safeRowH);
+    const bool atBottom = (visibleBottom >= totalRows - 1) ||
+                          (static_cast<qint64>(safeScroll) + safeViewH >= static_cast<qint64>(totalRows) * safeRowH);
+
+    const int firstRow = qMax(0, visibleTop - safeOverscan);
+    const int lastRow = qMin(totalRows - 1, visibleBottom + safeOverscan);
+    return {firstRow, lastRow, atBottom};
+}
+
+CopySelectionBudgetCheck checkGridCopySelectionBudget(int selectedCellCount,
+                                                      qint64 accumulatedBytes,
+                                                      int maxCells,
+                                                      qint64 maxBytes) {
+    const int cellCap = qBound(1, maxCells, 1000000);
+    const qint64 byteCap = qBound<qint64>(1024, maxBytes, 128LL * 1024 * 1024);
+    const qint64 safeBytes = qMax<qint64>(0, accumulatedBytes);
+    if (selectedCellCount > cellCap) {
+        return {false, safeBytes,
+                QStringLiteral("Selection of %1 cells exceeds copy limit (%2 cells).")
+                    .arg(selectedCellCount)
+                    .arg(cellCap)};
+    }
+    if (safeBytes > byteCap) {
+        return {false, safeBytes,
+                QStringLiteral("Selection payload (%1 bytes) exceeds clipboard size cap (%2 bytes).")
+                    .arg(safeBytes)
+                    .arg(byteCap)};
+    }
+    return {true, safeBytes, {}};
 }
 }

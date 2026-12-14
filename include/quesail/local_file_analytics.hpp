@@ -28,9 +28,25 @@ struct LocalFileQueryResult {
 };
 
 LocalFileFormat detectLocalFileFormat(const QString &path);
+LocalFileFormat detectLocalFileFormatFromHeader(const QByteArray &headerBytes,
+                                                const QString &fallbackPath = {});
+DatabaseKind detectLocalDatabaseFileKind(const QString &path);
 QString localFileFormatLabel(LocalFileFormat format);
 QString sanitizeFileAlias(const QString &fileName);
 QString duckDbReadExpression(const LocalFileSource &source);
+enum class ParquetCompression { Zstd, Snappy, Gzip, Uncompressed };
+QString buildDuckDbCopyToParquetSql(const QString &selectSql,
+                                    const QString &outputPath,
+                                    ParquetCompression compression = ParquetCompression::Zstd);
+struct DetectedTextEncoding {
+    QString codecName;
+    bool hasBom = false;
+    int bomLength = 0;
+};
+DetectedTextEncoding detectTextEncoding(const QByteArray &sampleBytes);
+QString buildDuckDbSearchPathSql(const QString &directoryPath);
+bool isMotherDuckConnectionTarget(const QString &hostOrPath);
+QString buildMotherDuckTablesCatalogSql(const QString &database, const QString &schema = {});
 LocalFileSource inspectLocalFile(const QString &path, int previewRows = 100,
                                  const Cancellation &cancel = cancellation());
 LocalFileQueryResult queryLocalFiles(const QVector<LocalFileSource> &sources,

@@ -1477,6 +1477,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
     pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
     if (kind == quesail::WorkspaceTabKind::Query) {
@@ -3488,6 +3489,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
                 query->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
                 query->setShowColumnComments(preferences_.showGridColumnComments);
+                query->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
             } else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) {
                 data->setShowColumnComments(preferences_.showGridColumnComments);
             }
@@ -4184,6 +4186,14 @@ void MainWindow::closeEvent(QCloseEvent *event) {
                               "数据页或查询结果中仍有未提交修改。丢弃这些修改并退出？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard) {
+        event->ignore();
+        return;
+    }
+    if (!dirty && !activeTransaction && preferences_.confirmBeforeExit &&
+        quesail::ui::MessageDialog::question(this, "确认退出",
+                              "确定要退出 Quesail？当前工作区和标签会话将被保留。",
+                              QMessageBox::Yes | QMessageBox::Cancel,
+                              QMessageBox::Cancel) != QMessageBox::Yes) {
         event->ignore();
         return;
     }

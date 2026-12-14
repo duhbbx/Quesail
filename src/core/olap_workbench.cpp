@@ -2,9 +2,12 @@
 #include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QThread>
 #include <QSet>
+#include <cmath>
+#include <limits>
 
 namespace quesail {
 namespace {
@@ -495,5 +498,144 @@ QString exportOlapDatabase(const ConnectionProfile& p,const CatalogNode& node,co
     } catch(const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QString dorisTableSizesCatalogSql(const QString& database) {
+    const QString db = database.trimmed();
+    if (db.isEmpty())
+        return {};
+    const QString escaped = QString(db).replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT TABLE_NAME, COALESCE(DATA_LENGTH, 0) AS data_bytes, "
+               "COALESCE(INDEX_LENGTH, 0) AS index_bytes, COALESCE(TABLE_ROWS, 0) AS row_count "
+               "FROM information_schema.TABLES WHERE TABLE_SCHEMA = '%1' "
+               "AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME")
+        .arg(escaped);
+}
+
+std::optional<qint64> parseDorisTableSizeBytes(const QString& humanSizeText) {
+    static const QRegularExpression sizeRe(
+        QStringLiteral("^\\s*(\\d+(?:\\.\\d+)?)\\s*(B|KB|K|MB|M|GB|G|TB|T|PB|P)?\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = sizeRe.match(humanSizeText);
+    if (!match.hasMatch())
+        return std::nullopt;
+    bool ok = false;
+    const double number = match.captured(1).toDouble(&ok);
+    if (!ok || !std::isfinite(number) || number < 0.0)
+        return std::nullopt;
+    const QString unit = match.captured(2).toUpper();
+    double multiplier = 1.0;
+    if (unit == QLatin1String("K") || unit == QLatin1String("KB"))
+        multiplier = 1024.0;
+    else if (unit == QLatin1String("M") || unit == QLatin1String("MB"))
+        multiplier = 1024.0 * 1024.0;
+    else if (unit == QLatin1String("G") || unit == QLatin1String("GB"))
+        multiplier = 1024.0 * 1024.0 * 1024.0;
+    else if (unit == QLatin1String("T") || unit == QLatin1String("TB"))
+        multiplier = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    else if (unit == QLatin1String("P") || unit == QLatin1String("PB"))
+        multiplier = 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    const double rawBytes = number * multiplier;
+    if (!std::isfinite(rawBytes) || rawBytes > static_cast<double>(std::numeric_limits<qint64>::max()))
+        return std::nullopt;
+    return static_cast<qint64>(std::llround(rawBytes));
+}
+
+QVector<ClickHouseNestedField> expandClickHouseNestedColumn(const QString& columnName,
+                                                            const QString& columnType) {
+    QVector<ClickHouseNestedField> fields;
+    const QString baseCol = columnName.trimmed();
+    const QString typeTrimmed = columnType.trimmed();
+    if (baseCol.isEmpty() || !typeTrimmed.startsWith(QLatin1String("Nested("), Qt::CaseInsensitive) ||
+        !typeTrimmed.endsWith(QLatin1Char(')'))) {
+        return fields;
+    }
+    const QString inner = typeTrimmed.mid(7, typeTrimmed.size() - 8).trimmed();
+    if (inner.isEmpty())
+        return fields;
+
+    QStringList rawEntries;
+    int depth = 0;
+    int start = 0;
+    for (int i = 0; i < inner.size(); ++i) {
+        const QChar ch = inner.at(i);
+        if (ch == QLatin1Char('('))
+            ++depth;
+        else if (ch == QLatin1Char(')') && depth > 0)
+            --depth;
+        else if (ch == QLatin1Char(',') && depth == 0) {
+            rawEntries.append(inner.mid(start, i - start).trimmed());
+            start = i + 1;
+        }
+    }
+    rawEntries.append(inner.mid(start).trimmed());
+
+    for (const QString& entry : rawEntries) {
+        if (entry.isEmpty())
+            continue;
+        int spaceIdx = -1;
+        for (int i = 0; i < entry.size(); ++i) {
+            if (entry.at(i).isSpace()) {
+                spaceIdx = i;
+                break;
+            }
+        }
+        if (spaceIdx <= 0)
+            continue;
+        QString fieldName = entry.left(spaceIdx).trimmed();
+        if ((fieldName.startsWith(QLatin1Char('`')) && fieldName.endsWith(QLatin1Char('`'))) ||
+            (fieldName.startsWith(QLatin1Char('"')) && fieldName.endsWith(QLatin1Char('"')))) {
+            if (fieldName.size() >= 2)
+                fieldName = fieldName.mid(1, fieldName.size() - 2);
+        }
+        const QString subType = entry.mid(spaceIdx + 1).trimmed();
+        if (!fieldName.isEmpty() && !subType.isEmpty()) {
+            fields.push_back({baseCol + QLatin1Char('.') + fieldName,
+                              QStringLiteral("Array(%1)").arg(subType)});
+        }
+    }
+    return fields;
+}
+
+QString formatClickHouseMapPreview(const QVector<QPair<QString, QString>>& entries, int maxEntries) {
+    if (entries.isEmpty())
+        return QStringLiteral("{}");
+    const int cap = qBound(1, maxEntries, 5000);
+    const int shown = qMin(entries.size(), cap);
+    auto esc = [](const QString& s) {
+        return QString(s).replace(QLatin1Char('\\'), QStringLiteral("\\\\"))
+            .replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    };
+    QStringList parts;
+    parts.reserve(shown + 1);
+    for (int i = 0; i < shown; ++i) {
+        parts.append(QStringLiteral("'%1':'%2'").arg(esc(entries.at(i).first), esc(entries.at(i).second)));
+    }
+    if (entries.size() > shown)
+        parts.append(QStringLiteral("... (+%1 more)").arg(entries.size() - shown));
+    return QLatin1Char('{') + parts.join(QStringLiteral(", ")) + QLatin1Char('}');
+}
+
+bool isClickHouseExternalMetadataEngine(const QString& engineName) {
+    const QString e = engineName.trimmed().toLower();
+    static const QSet<QString> externalEngines{
+        QStringLiteral("jdbc"),
+        QStringLiteral("odbc"),
+        QStringLiteral("mysql"),
+        QStringLiteral("postgresql"),
+        QStringLiteral("materializedpostgresql"),
+        QStringLiteral("s3"),
+        QStringLiteral("s3queue"),
+        QStringLiteral("url"),
+        QStringLiteral("hdfs"),
+        QStringLiteral("kafka"),
+        QStringLiteral("rabbitmq"),
+        QStringLiteral("mongodb"),
+        QStringLiteral("redis"),
+        QStringLiteral("sqlite"),
+        QStringLiteral("externaldistributed"),
+    };
+    return externalEngines.contains(e);
 }
 }

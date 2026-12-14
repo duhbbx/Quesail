@@ -1,6 +1,7 @@
 #include "quesail/er_svg_export.hpp"
 
 #include <QHash>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QXmlStreamWriter>
@@ -744,6 +745,153 @@ void exportErProjectSvgFile(const QString &filePath, const Project &project,
         throw std::runtime_error(file.errorString().toStdString());
     if (file.write(svg) != svg.size() || !file.commit())
         throw std::runtime_error(file.errorString().toStdString());
+}
+
+namespace {
+QString sanitizeMermaidId(const QString &raw) {
+    QString out = raw.trimmed();
+    static const QRegularExpression nonWordRe(QStringLiteral("[^A-Za-z0-9_]"));
+    out.replace(nonWordRe, QStringLiteral("_"));
+    if (out.isEmpty() || out.at(0).isDigit())
+        out.prepend(QStringLiteral("t_"));
+    return out;
+}
+
+QString sanitizeMermaidType(const QString &rawType) {
+    QString out = rawType.simplified();
+    out.replace(QLatin1Char(' '), QLatin1Char('_'));
+    out.remove(QLatin1Char('"'));
+    out.remove(QLatin1Char('{'));
+    out.remove(QLatin1Char('}'));
+    if (out.isEmpty())
+        return QStringLiteral("unknown");
+    return out;
+}
+
+QString escapeDotLabel(QString text) {
+    text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    text.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    text.replace(QLatin1Char('<'), QStringLiteral("\\<"));
+    text.replace(QLatin1Char('>'), QStringLiteral("\\>"));
+    text.replace(QLatin1Char('{'), QStringLiteral("\\{"));
+    text.replace(QLatin1Char('}'), QStringLiteral("\\}"));
+    text.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    return text;
+}
+} // namespace
+
+QString renderErProjectMermaid(const Project &project, const Graph &graph, int maxEntities) {
+    const QVector<int> included = collectIncludedEntities(project, graph, maxEntities);
+    const QSet<int> includedSet(included.begin(), included.end());
+
+    QStringList lines;
+    lines << QStringLiteral("erDiagram");
+
+    QHash<int, QString> nodeIds;
+    nodeIds.reserve(included.size());
+    for (int idx : included) {
+        const auto &table = project.entities[idx].table;
+        QString nodeId = sanitizeMermaidId(table.node.object);
+        nodeIds.insert(idx, nodeId);
+        const QSet<QString> fkCols = foreignKeyColumnSet(table);
+        lines << QStringLiteral("    %1 {").arg(nodeId);
+        for (const auto &col : table.columns) {
+            const QString colType = sanitizeMermaidType(col.type);
+            const QString colName = sanitizeMermaidId(col.name);
+            QStringList tags;
+            if (col.primaryKey > 0)
+                tags << QStringLiteral("PK");
+            if (fkCols.contains(col.name.toCaseFolded()))
+                tags << QStringLiteral("FK");
+            QString entry = QStringLiteral("        %1 %2").arg(colType, colName);
+            if (!tags.isEmpty())
+                entry += QLatin1Char(' ') + tags.join(QLatin1Char(','));
+            const QString comment = col.comment.simplified().replace(QLatin1Char('"'), QLatin1Char('\''));
+            if (!comment.isEmpty())
+                entry += QStringLiteral(" \"%1\"").arg(comment);
+            lines << entry;
+        }
+        lines << QStringLiteral("    }");
+    }
+
+    for (const auto &edge : graph.edges) {
+        if (!includedSet.contains(edge.from) || !includedSet.contains(edge.to))
+            continue;
+        const QString fromId = nodeIds.value(edge.from);
+        const QString toId = nodeIds.value(edge.to);
+        if (fromId.isEmpty() || toId.isEmpty())
+            continue;
+        QString label = QStringLiteral("fk");
+        const auto &fromTable = project.entities[edge.from].table;
+        if (edge.constraint >= 0 && edge.constraint < fromTable.objects.size()) {
+            const QString fkName = fromTable.objects[edge.constraint].name.trimmed();
+            if (!fkName.isEmpty())
+                label = fkName;
+        }
+        label.replace(QLatin1Char('"'), QLatin1Char('\''));
+        const QString connector = edge.uniqueSource ? QStringLiteral("||--o|") : QStringLiteral("||--o{");
+        lines << QStringLiteral("    %1 %2 %3 : \"%4\"").arg(toId, connector, fromId, label);
+    }
+
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString renderErProjectDot(const Project &project, const Graph &graph, int maxEntities) {
+    const QVector<int> included = collectIncludedEntities(project, graph, maxEntities);
+    const QSet<int> includedSet(included.begin(), included.end());
+
+    QString title = project.title.trimmed().isEmpty() ? QStringLiteral("ERDiagram") : project.title.trimmed();
+    QStringList lines;
+    lines << QStringLiteral("digraph \"%1\" {").arg(escapeDotLabel(title));
+    lines << QStringLiteral("  rankdir=LR;");
+    lines << QStringLiteral("  node [shape=record, fontname=\"Helvetica\"];");
+
+    QHash<int, QString> nodeIds;
+    nodeIds.reserve(included.size());
+    for (int idx : included) {
+        const auto &table = project.entities[idx].table;
+        const QString nodeId = sanitizeMermaidId(table.node.object);
+        nodeIds.insert(idx, nodeId);
+        const QSet<QString> fkCols = foreignKeyColumnSet(table);
+        QStringList fieldRows;
+        fieldRows.reserve(table.columns.size());
+        for (const auto &col : table.columns) {
+            QStringList tags;
+            if (col.primaryKey > 0)
+                tags << QStringLiteral("PK");
+            if (fkCols.contains(col.name.toCaseFolded()))
+                tags << QStringLiteral("FK");
+            QString row = escapeDotLabel(col.name) + QStringLiteral(" : ") + escapeDotLabel(col.type);
+            if (!tags.isEmpty())
+                row += QStringLiteral(" [") + tags.join(QLatin1Char(',')) + QLatin1Char(']');
+            fieldRows << row;
+        }
+        const QString body = fieldRows.join(QStringLiteral("\\l")) + (fieldRows.isEmpty() ? QString() : QStringLiteral("\\l"));
+        lines << QStringLiteral("  %1 [label=\"{%2|%3}\"];")
+                     .arg(nodeId, escapeDotLabel(table.node.object), body);
+    }
+
+    for (const auto &edge : graph.edges) {
+        if (!includedSet.contains(edge.from) || !includedSet.contains(edge.to))
+            continue;
+        const QString fromId = nodeIds.value(edge.from);
+        const QString toId = nodeIds.value(edge.to);
+        if (fromId.isEmpty() || toId.isEmpty())
+            continue;
+        QString label = QStringLiteral("fk");
+        const auto &fromTable = project.entities[edge.from].table;
+        if (edge.constraint >= 0 && edge.constraint < fromTable.objects.size()) {
+            const QString fkName = fromTable.objects[edge.constraint].name.trimmed();
+            if (!fkName.isEmpty())
+                label = fkName;
+        }
+        lines << QStringLiteral("  %1 -> %2 [label=\"%3\"];").arg(fromId, toId, escapeDotLabel(label));
+    }
+
+    lines << QStringLiteral("}");
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
 } // namespace quesail::er

@@ -124,5 +124,61 @@ QString ensureMySqlPartitionClauseInDdl(const QString &ddl, const QString &rawSh
                                         const QVector<TablePartitionInfo> &partitions,
                                         const QString &expression = {});
 void parseIndexDefinition(TableObject &object, const QString &ddl, DatabaseKind kind);
+
+struct CheckConstraintSummary {
+    QString name;
+    QString expression;
+    bool enabled = true;
+    QString alterAddSql;
+};
+QVector<CheckConstraintSummary> extractCheckConstraintSummaries(
+    const ConnectionProfile &profile, const TableDefinition &table);
+QString oracleCommentDdl(const ConnectionProfile &profile, const CatalogNode &tableNode,
+                         const QString &columnName, const QString &comment);
+QString formatOracleCharacterType(const QString &baseType, int length, const QString &charUsed);
+struct ColumnReorderPlan {
+    bool supportedInPlace = false;
+    bool requiresTableRebuild = false;
+    QString sql;
+    QString notice;
+};
+bool reorderTableColumns(TableDefinition &table, int fromIndex, int toIndex);
+ColumnReorderPlan buildColumnReorderSql(const ConnectionProfile &profile,
+                                        const TableDefinition &table,
+                                        int fromIndex, int toIndex);
+TableDefinition relaxTextNotNullForOracle(const TableDefinition &source,
+                                          QStringList *relaxedColumns = nullptr);
+enum class GeneratedColumnStorage { Virtual, Stored };
+QString formatGeneratedColumnClause(DatabaseKind kind, const QString &expression,
+                                    GeneratedColumnStorage storage = GeneratedColumnStorage::Virtual);
+QString autoIncrementValueQuerySql(DatabaseKind kind, const CatalogNode &table);
+QString adaptNationalVarcharType(DatabaseKind sourceKind, DatabaseKind targetKind,
+                                 const QString &columnType);
+QString sqliteSafeRebuildTempTableName(const QString &baseTable, const QStringList &existingTables = {});
+QString sqliteRebuildCleanupSql(const QString &tempTableName);
+QString formatIdentifierWithQuotingPolicy(DatabaseKind kind, const QString &identifier, bool quoteIdentifiers);
+enum class DdlQualificationMode { Unqualified, SchemaOnly, Full };
+QString formatDdlObjectName(DatabaseKind kind, const CatalogNode &node,
+                            DdlQualificationMode mode = DdlQualificationMode::SchemaOnly);
+QString formatIndexKeyItem(DatabaseKind kind, const QString &rawKeyExpr);
+QString buildToggleConstraintSql(DatabaseKind kind,
+                                 const CatalogNode &table,
+                                 const QString &constraintName,
+                                 TableObjectKind constraintKind,
+                                 bool enable);
+QStringList parseEnumOrSetColumnValues(const QString &columnType);
+QString formatBoundedEnumTypePreview(const QString &columnType,
+                                     int maxPreviewValues = 8,
+                                     int maxChars = 120);
+bool moveTableColumnByOffset(QVector<TableColumn> &columns, int fromIndex, int delta);
+bool isMysqlIndexUniqueFromNonUniqueFlag(const QVariant &nonUniqueColumnValue);
+QString buildCreateIndexDdl(DatabaseKind kind,
+                            const CatalogNode &table,
+                            const QString &indexName,
+                            const QStringList &keyItems,
+                            bool unique = false,
+                            DdlQualificationMode mode = DdlQualificationMode::SchemaOnly);
+bool isFunctionalIndexExpression(const QString &rawKeyExpr);
+QStringList validateMysqlAutoIncrementDefinition(DatabaseKind kind, const TableDefinition &table);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

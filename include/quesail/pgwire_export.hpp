@@ -21,4 +21,15 @@ QString exportPgwireSql(const ConnectionProfile&, const CatalogNode&, const QStr
                         const TaskContext&, bool withData);
 QString exportTimescaleSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
                             const TaskContext&, bool withData);
+QString sanitizePgDumpForOpenGauss(const QString& pgDumpSql, QStringList* notes = nullptr);
+bool isTdsqlPgServerVersion(const QString& serverVersion);
+QString pgwirePrimaryKeyColumnsQuerySql(const QString& schema,
+                                         const QString& table,
+                                         bool pg10Compatible = true);
+struct DumpBinaryCheck {
+    bool executable = false;
+    QString resolvedPath;
+    QString error;
+};
+DumpBinaryCheck validateDumpExecutablePath(const QString& binaryPath);
 }

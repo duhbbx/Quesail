@@ -59,6 +59,9 @@ private:
     QString dbPath_;
 };
 
+QString exportQueryHistorySql(const QVector<QueryHistoryEntry> &entries);
+QByteArray exportQueryHistoryJson(const QVector<QueryHistoryEntry> &entries);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::QueryHistoryStatus)

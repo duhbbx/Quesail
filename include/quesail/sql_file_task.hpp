@@ -52,8 +52,80 @@ struct SqlFileExpansionResult {
 SqlFileExpansionResult expandSqlFileIncludes(const QString& rootFilePath,
                                              std::optional<ScriptEncoding> encoding = std::nullopt,
                                              const SqlFileIncludeOptions& options = {});
+
+struct MultiTargetScriptTask {
+    QString sql;
+    QStringList targetDatabases;
+    bool transaction = false;
+    bool continueOnError = true;
+    bool expandReferences = false;
+    int statementLimit = defaultSqlFileStatements;
+};
+
+struct MultiTargetDatabaseOutcome {
+    QString database;
+    bool succeeded = false;
+    int statementsAttempted = 0;
+    int statementsSucceeded = 0;
+    qint64 elapsedMs = 0;
+    QString error;
+};
+
+struct MultiTargetScriptReport {
+    QVector<MultiTargetDatabaseOutcome> outcomes;
+    int totalTargets = 0;
+    int succeededTargets = 0;
+    int failedTargets = 0;
+    bool cancelled = false;
+};
+
+MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& baseProfile,
+                                                    const MultiTargetScriptTask& task,
+                                                    const TaskContext& context);
+
+struct ParallelQueryBatchPlan {
+    QStringList statements;
+    bool eligibleForParallel = false;
+    int recommendedWorkers = 1;
+    QString fallbackReason;
+};
+ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
+                                                 const QString& script,
+                                                 int maxConcurrency = 4);
+
+struct SqlFilePreflightSummary {
+    QString filePath;
+    qint64 byteSize = 0;
+    ScriptEncoding encoding = ScriptEncoding::Utf8;
+    int statementCount = 0;
+    bool hasWriteOrDdl = false;
+    bool hasClientDirectives = false;
+    QStringList previewStatements;
+    QString error;
+};
+SqlFilePreflightSummary inspectSqlFilePreflight(const QString& filePath,
+                                                DatabaseKind kind,
+                                                int maxPreviewStatements = 5);
+
+struct SqlFileScanStats {
+    qint64 totalBytes = 0;
+    qint64 lineCount = 0;
+    qint64 statementCount = 0;
+    bool cancelled = false;
+    QString error;
+};
+SqlFileScanStats scanSqlFileStats(const QString& filePath,
+                                  const Cancellation& cancel = cancellation());
+
 bool supportsSqlFileTransaction(const ConnectionProfile&);
 bool supportsSqlFileForeignKeys(const ConnectionProfile&);
 TaskResult executeSqlFileTask(const ConnectionProfile&, const SqlFileTask&, const TaskContext&);
+
+struct QueryPreflightWarning {
+    bool hasRisk = false;
+    QString code;
+    QString message;
+};
+QueryPreflightWarning inspectSelectPerformanceRisk(const QString& sql);
 
 }

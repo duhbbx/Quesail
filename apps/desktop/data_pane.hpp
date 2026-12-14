@@ -139,6 +139,9 @@ public:
     void stopAutomaticRefresh();
     void setDefaultPkSortDescending(bool descending);
     void setShowColumnComments(bool show);
+    void setInitialFocusMode(const QString &mode);
+    QString initialFocusMode() const { return initialFocusMode_; }
+    QWidget *preferredInitialFocusWidget() const;
     bool hasActiveFilter() const;
     static quesail::DataFilter defaultFilterOperator();
     static void setDefaultFilterOperator(quesail::DataFilter op);
@@ -147,6 +150,7 @@ public:
     static void recordFilterHistory(const QString &tableKey, const FilterHistoryEntry &entry);
     static void clearFilterHistory(const QString &tableKey);
     static QString formatPageProgressLabel(int pageNumber, int pageSize, qint64 knownTotalRows);
+    QString buildPreviewSelectSql() const;
     void linkColumnToFilterBar(int column, const QVariant &initialValue = {});
     void applyInitialFilter(const QString &columnName, quesail::DataFilter op, const QVariant &value);
     void openSavedView(const QJsonObject &);
@@ -185,6 +189,7 @@ private:
     QAction *autoRefreshOff_;
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QToolButton *filterHistory_ = nullptr;
+    QToolButton *viewSqlButton_ = nullptr;
     QVector<QToolButton*> objectButtons_;
     QToolButton* genericTableStructure_ = nullptr;
     QToolButton* cqlTableStructure_ = nullptr;
@@ -200,6 +205,8 @@ private:
     QLineEdit *filterValue;
     QLabel *pageProgressLabel_ = nullptr;
     QLabel *summary, *transaction;
+    QString initialFocusMode_ = QStringLiteral("grid");
+    bool initialFocusApplied_ = false;
 
     std::optional<quesail::ConnectionProfile> targetProfile();
     bool loadPage(bool automatic = false);

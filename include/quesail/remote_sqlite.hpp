@@ -10,6 +10,7 @@ struct SqliteHttpRequest {
 bool isSqliteHttpInfoCommand(const QString&);
 bool validateSqliteHttpStatement(const QString&, qsizetype parameterCount, bool readOnly, bool definition);
 
+QString buildRqliteEndpointUrl(const ConnectionProfile &profile, const QByteArray &path);
 SqliteHttpRequest rqliteSqlRequest(const QString&, const QVector<QVariant>&, bool readOnly, int seconds,
                                    bool definition = false);
 QueryResult decodeRqliteResult(const QByteArray&, QueryLimits, const Cancellation&);

@@ -2,11 +2,15 @@
 
 #include <QDateTime>
 #include <QDeadlineTimer>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <cstdio>
@@ -957,6 +961,93 @@ SecretResolutionResult resolveExternalSecret(const SecretReference &ref, const C
 
     result.error = QStringLiteral("不支持的外部密钥管理器类型。");
     return result;
+}
+
+GcpAdcDiscoveryResult discoverGcpAdcCredentials(const QString &overridePath) {
+    GcpAdcDiscoveryResult out;
+    QString path = overridePath.trimmed();
+    if (path.isEmpty())
+        path = qEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS").trimmed();
+    if (path.isEmpty())
+        path = QDir::home().filePath(QStringLiteral(".config/gcloud/application_default_credentials.json"));
+
+    out.resolvedPath = path;
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) {
+        out.error = QStringLiteral("未找到 GCP ADC 凭据文件");
+        return out;
+    }
+    if (info.size() <= 0 || info.size() > 1024 * 1024) {
+        out.error = QStringLiteral("GCP ADC 凭据文件大小无效");
+        return out;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        out.error = QStringLiteral("无法读取 GCP ADC 凭据文件：%1").arg(file.errorString());
+        return out;
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        out.error = QStringLiteral("GCP ADC 凭据文件 JSON 格式无效");
+        return out;
+    }
+
+    const QJsonObject obj = doc.object();
+    out.credentialType = obj.value(QStringLiteral("type")).toString().trimmed();
+    if (out.credentialType.isEmpty()) {
+        out.error = QStringLiteral("GCP ADC 文件缺少 type 字段");
+        return out;
+    }
+    out.projectId = obj.value(QStringLiteral("quota_project_id")).toString().trimmed();
+    if (out.projectId.isEmpty())
+        out.projectId = obj.value(QStringLiteral("project_id")).toString().trimmed();
+    out.clientEmail = obj.value(QStringLiteral("client_email")).toString().trimmed();
+    out.found = true;
+    return out;
+}
+
+AwsRdsIamValidation validateAwsRdsIamTarget(const QString &host,
+                                            int port,
+                                            const QString &username,
+                                            const QString &region) {
+    AwsRdsIamValidation out;
+    const QString h = host.trimmed();
+    const QString u = username.trimmed();
+    if (h.isEmpty()) {
+        out.error = QStringLiteral("RDS endpoint host must not be empty.");
+        return out;
+    }
+    if (port < 1 || port > 65535) {
+        out.error = QStringLiteral("RDS port must be between 1 and 65535.");
+        return out;
+    }
+    if (u.isEmpty()) {
+        out.error = QStringLiteral("IAM database username must not be empty.");
+        return out;
+    }
+
+    QString resolvedRegion = region.trimmed().toLower();
+    if (resolvedRegion.isEmpty()) {
+        static const QRegularExpression rdsHostRe(
+            QStringLiteral("\\.([a-z]{2}(?:-[a-z]+)+-\\d+)\\.rds\\.amazonaws\\.com(?:\\.cn)?\\z"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto m = rdsHostRe.match(h);
+        if (m.hasMatch())
+            resolvedRegion = m.captured(1).toLower();
+    }
+
+    static const QRegularExpression regionRe(QStringLiteral("\\A[a-z]{2}(?:-[a-z]+)+-\\d+\\z"));
+    if (resolvedRegion.isEmpty() || !regionRe.match(resolvedRegion).hasMatch()) {
+        out.error = QStringLiteral("Valid AWS region is required (could not infer from hostname).");
+        return out;
+    }
+
+    out.valid = true;
+    out.inferredRegion = resolvedRegion;
+    return out;
 }
 
 } // namespace quesail

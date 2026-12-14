@@ -32,7 +32,7 @@ class HttpDatabase final:public Database {
         auto* reply=manager_.post(request,bytes);bytes.fill('\0');QEventLoop loop;QTimer poll,timeout;poll.setInterval(20);timeout.setSingleShot(true);QByteArray response;bool oversized=false,timedOut=false;
         QObject::connect(reply,&QNetworkReply::readyRead,&loop,[&]{response+=reply->readAll();if(response.size()>48*1024*1024){oversized=true;reply->abort();}});
         QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);QObject::connect(&poll,&QTimer::timeout,&loop,[&]{if(cancel->load())reply->abort();});
-        QObject::connect(&timeout,&QTimer::timeout,&loop,[&]{timedOut=true;reply->abort();});poll.start();timeout.start((p.advanced.readTimeout?p.advanced.readTimeout:300)*1000);if(!reply->isFinished())loop.exec();response+=reply->readAll();
+        QObject::connect(&timeout,&QTimer::timeout,&loop,[&]{timedOut=true;reply->abort();});poll.start();timeout.start(effectiveHttpTunnelTimeoutMs(p));if(!reply->isFinished())loop.exec();response+=reply->readAll();
         const auto error=reply->error();const auto errorText=reply->errorString();const int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();delete reply;
         if(cancel->load())fail("操作已停止");if(timedOut)fail("HTTP 隧道请求超时；写操作是否提交需重新查询确认");if(oversized || response.size()>48*1024*1024)fail("HTTP 隧道响应超出缓存上限");
         QJsonParseError parse;auto document=QJsonDocument::fromJson(response,&parse);if(parse.error!=QJsonParseError::NoError || !document.isObject())fail("隧道未返回有效的 Quesail JSON 响应（HTTP "+QString::number(status)+"）");auto object=document.object();
@@ -72,4 +72,16 @@ public:
 }
 std::unique_ptr<Database> connectHttpTunnel(const ConnectionProfile& p){return std::make_unique<HttpDatabase>(p);}
 QByteArray httpTunnelScript(){initTunnelResource();QFile file(":/quesail/quesail-tunnel.php");if(!file.open(QIODevice::ReadOnly))throw std::runtime_error("无法读取 HTTP 隧道脚本");return file.readAll();}
+int effectiveHttpTunnelTimeoutMs(const ConnectionProfile& p, int defaultSeconds, int maxSeconds){
+    const int cap = qBound(1, maxSeconds, 86400);
+    const int fallback = qBound(1, defaultSeconds, cap);
+    const int raw = p.advanced.readTimeout > 0 ? p.advanced.readTimeout : fallback;
+    return qBound(1, raw, cap) * 1000;
+}
+HttpTunnelModeCheck evaluateHttpTunnelSessionMode(bool autoCommit, bool hasPersistentTransaction){
+    if (!autoCommit || hasPersistentTransaction) {
+        return {false, QStringLiteral("HTTP tunnel runs stateless per-request over CGI/FastCGI; multi-request open transactions are not preserved across requests.")};
+    }
+    return {true, {}};
+}
 }

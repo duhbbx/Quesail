@@ -4,6 +4,8 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QVariant>
 #include <cmath>
 
@@ -367,5 +369,123 @@ QueryResult flattenMongoResultTable(const QueryResult &result, int maxColumns) {
         flat.rows.append(std::move(rowOut));
     }
     return flat;
+}
+
+bool isValidMongoCollectionName(const QString& name) {
+    if (name.isEmpty() || name.trimmed() != name)
+        return false;
+    const QByteArray utf8 = name.toUtf8();
+    if (utf8.isEmpty() || utf8.size() > 255)
+        return false;
+    if (name.contains(QChar(0)) || name.contains(QLatin1Char('$')))
+        return false;
+    if (name.startsWith(QStringLiteral("system.")))
+        return false;
+    return true;
+}
+
+QJsonObject mongoListCollectionsCommand(bool nameOnly, bool excludeSystem) {
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("listCollections"), 1);
+    if (nameOnly)
+        cmd.insert(QStringLiteral("nameOnly"), true);
+    if (excludeSystem) {
+        cmd.insert(QStringLiteral("filter"),
+                   QJsonObject{{QStringLiteral("name"),
+                                QJsonObject{{QStringLiteral("$not"),
+                                             QJsonObject{{QStringLiteral("$regex"), QStringLiteral("^system\\.")}}}}}});
+    }
+    return cmd;
+}
+
+MongoReplicaSetConfig parseMongoConnectionUri(const QString& uri) {
+    MongoReplicaSetConfig cfg;
+    QString trimmed = uri.trimmed();
+    if (trimmed.startsWith(QStringLiteral("mongodb+srv://"), Qt::CaseInsensitive)) {
+        cfg.srv = true;
+        cfg.tls = true;
+        trimmed = trimmed.mid(14);
+    } else if (trimmed.startsWith(QStringLiteral("mongodb://"), Qt::CaseInsensitive)) {
+        trimmed = trimmed.mid(10);
+    } else {
+        cfg.error = QStringLiteral("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头");
+        return cfg;
+    }
+
+    QString queryPart;
+    const int qPos = trimmed.indexOf(QLatin1Char('?'));
+    if (qPos >= 0) {
+        queryPart = trimmed.mid(qPos + 1);
+        trimmed = trimmed.left(qPos);
+    }
+
+    const int slashPos = trimmed.indexOf(QLatin1Char('/'));
+    QString authority = slashPos >= 0 ? trimmed.left(slashPos) : trimmed;
+    if (slashPos >= 0)
+        cfg.database = QUrl::fromPercentEncoding(trimmed.mid(slashPos + 1).toUtf8()).trimmed();
+
+    const int atPos = authority.lastIndexOf(QLatin1Char('@'));
+    if (atPos >= 0) {
+        const QString userInfo = authority.left(atPos);
+        authority = authority.mid(atPos + 1);
+        const int colonPos = userInfo.indexOf(QLatin1Char(':'));
+        if (colonPos >= 0) {
+            cfg.username = QUrl::fromPercentEncoding(userInfo.left(colonPos).toUtf8());
+            if (!userInfo.mid(colonPos + 1).isEmpty())
+                cfg.hadEmbeddedPassword = true;
+        } else {
+            cfg.username = QUrl::fromPercentEncoding(userInfo.toUtf8());
+        }
+    }
+
+    for (const QString& hostEntry : authority.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const QString h = hostEntry.trimmed();
+        if (!h.isEmpty())
+            cfg.hosts.append(h);
+    }
+    if (cfg.hosts.isEmpty()) {
+        cfg.error = QStringLiteral("MongoDB URI 缺少服务器主机地址");
+        return cfg;
+    }
+
+    if (!queryPart.isEmpty()) {
+        const QUrlQuery q(queryPart);
+        cfg.replicaSet = q.queryItemValue(QStringLiteral("replicaSet"), QUrl::FullyDecoded).trimmed();
+        cfg.authSource = q.queryItemValue(QStringLiteral("authSource"), QUrl::FullyDecoded).trimmed();
+        const QString tlsVal = q.queryItemValue(QStringLiteral("tls")).isEmpty()
+            ? q.queryItemValue(QStringLiteral("ssl"))
+            : q.queryItemValue(QStringLiteral("tls"));
+        if (tlsVal.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0 || tlsVal == QLatin1String("1"))
+            cfg.tls = true;
+    }
+    return cfg;
+}
+
+QString buildMongoAuthQueryString(const MongoFormAuthOptions& options) {
+    QUrlQuery query;
+    const QString authSource = options.authSource.trimmed();
+    if (!authSource.isEmpty())
+        query.addQueryItem(QStringLiteral("authSource"), authSource);
+
+    static const QSet<QString> kAllowedMechanisms{
+        QStringLiteral("SCRAM-SHA-256"),
+        QStringLiteral("SCRAM-SHA-1"),
+        QStringLiteral("MONGODB-X509"),
+        QStringLiteral("PLAIN"),
+        QStringLiteral("GSSAPI"),
+        QStringLiteral("MONGODB-AWS")
+    };
+    const QString mech = options.authMechanism.trimmed().toUpper();
+    if (kAllowedMechanisms.contains(mech))
+        query.addQueryItem(QStringLiteral("authMechanism"), mech);
+
+    const QString rs = options.replicaSet.trimmed();
+    if (!rs.isEmpty())
+        query.addQueryItem(QStringLiteral("replicaSet"), rs);
+    if (options.directConnection)
+        query.addQueryItem(QStringLiteral("directConnection"), QStringLiteral("true"));
+    if (options.tls)
+        query.addQueryItem(QStringLiteral("tls"), QStringLiteral("true"));
+    return query.toString(QUrl::FullyEncoded);
 }
 }

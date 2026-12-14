@@ -1,4 +1,5 @@
 #include "quesail/oceanbase_dump.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/mysql_event_design.hpp"
 #include <QMap>
@@ -143,5 +144,152 @@ OceanBaseDumpObjects readOceanBaseDumpObjects(Database& db, const ConnectionProf
     dump.definitions += "SET character_set_client=@quesail_saved_view_charset, "
                         "collation_connection=@quesail_saved_view_collation;\n";
     return dump;
+}
+
+QString oceanBaseOracleSourceSql(const QString& owner, const QString& objectName,
+                                 const QString& objectType) {
+    static const QSet<QString> kAllowedTypes{
+        QStringLiteral("PROCEDURE"), QStringLiteral("FUNCTION"),
+        QStringLiteral("PACKAGE"), QStringLiteral("PACKAGE BODY"),
+        QStringLiteral("TRIGGER"), QStringLiteral("TYPE"), QStringLiteral("TYPE BODY")
+    };
+    QString typeUpper = objectType.simplified().toUpper();
+    if (!kAllowedTypes.contains(typeUpper))
+        typeUpper = QStringLiteral("PROCEDURE");
+
+    QString cleanOwner = owner.trimmed().toUpper();
+    QString cleanName = objectName.trimmed().toUpper();
+    cleanOwner.replace(QLatin1Char('\''), QStringLiteral("''"));
+    cleanName.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("SELECT TEXT FROM ALL_SOURCE WHERE OWNER = '%1' AND NAME = '%2' AND TYPE = '%3' ORDER BY LINE")
+        .arg(cleanOwner, cleanName, typeUpper);
+}
+
+QString oceanBaseSafeClobSelectExpr(const QString& columnName, DatabaseKind kind, int maxChars) {
+    const QString quoted = quoteIdentifier(columnName, kind);
+    const int clamped = qBound(64, maxChars, 32767);
+    if (kind == DatabaseKind::OceanBaseOracle)
+        return QStringLiteral("DBMS_LOB.SUBSTR(%1, %2, 1) AS %1").arg(quoted).arg(clamped);
+    if (kind == DatabaseKind::OceanBase)
+        return QStringLiteral("LEFT(%1, %2) AS %1").arg(quoted).arg(clamped);
+    return quoted;
+}
+
+std::optional<ConnectionProfile> parseObClientCommand(const QString& commandLine, QString* error) {
+    if (error)
+        error->clear();
+    const QString trimmed = commandLine.trimmed();
+    if (trimmed.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("obclient 连接命令不能为空");
+        return std::nullopt;
+    }
+
+    QStringList tokens;
+    QString cur;
+    QChar quote;
+    for (int i = 0; i < trimmed.size(); ++i) {
+        const QChar ch = trimmed.at(i);
+        if (!quote.isNull()) {
+            if (ch == quote)
+                quote = QChar();
+            else
+                cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"')) {
+            quote = ch;
+            continue;
+        }
+        if (ch.isSpace()) {
+            if (!cur.isEmpty()) {
+                tokens.append(cur);
+                cur.clear();
+            }
+            continue;
+        }
+        cur.append(ch);
+    }
+    if (!cur.isEmpty())
+        tokens.append(cur);
+
+    if (tokens.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("未识别到有效连接参数");
+        return std::nullopt;
+    }
+
+    int startIdx = 0;
+    const QString firstLower = tokens.first().toLower();
+    if (firstLower.endsWith(QStringLiteral("obclient")) ||
+        firstLower.endsWith(QStringLiteral("obclient.exe")) ||
+        firstLower.endsWith(QStringLiteral("mysql")) ||
+        firstLower.endsWith(QStringLiteral("mysql.exe"))) {
+        startIdx = 1;
+    }
+
+    ConnectionProfile profile;
+    profile.driver = DatabaseKind::OceanBase;
+    profile.port = 2881;
+
+    for (int i = startIdx; i < tokens.size(); ++i) {
+        const QString& tok = tokens.at(i);
+        auto takeVal = [&](const QString& inlineVal) -> QString {
+            if (!inlineVal.isEmpty())
+                return inlineVal;
+            if (i + 1 < tokens.size())
+                return tokens.at(++i);
+            return {};
+        };
+        if (tok.startsWith(QStringLiteral("--host="))) {
+            profile.host = tok.mid(7).trimmed();
+        } else if (tok == QLatin1String("--host") && i + 1 < tokens.size()) {
+            profile.host = tokens.at(++i).trimmed();
+        } else if (tok.startsWith(QStringLiteral("-h"))) {
+            profile.host = takeVal(tok.mid(2)).trimmed();
+        } else if (tok.startsWith(QStringLiteral("--port=")) || tok == QLatin1String("--port") ||
+                   tok.startsWith(QStringLiteral("-P"))) {
+            const QString pStr = tok.startsWith(QStringLiteral("--port="))
+                ? tok.mid(7)
+                : (tok == QLatin1String("--port") ? takeVal({}) : takeVal(tok.mid(2)));
+            bool ok = false;
+            const int port = pStr.trimmed().toInt(&ok);
+            if (!ok || port < 1 || port > 65535) {
+                if (error)
+                    *error = QStringLiteral("obclient 端口号无效：%1").arg(pStr);
+                return std::nullopt;
+            }
+            profile.port = port;
+        } else if (tok.startsWith(QStringLiteral("--user="))) {
+            profile.user = tok.mid(7).trimmed();
+        } else if (tok == QLatin1String("--user") && i + 1 < tokens.size()) {
+            profile.user = tokens.at(++i).trimmed();
+        } else if (tok.startsWith(QStringLiteral("-u"))) {
+            profile.user = takeVal(tok.mid(2)).trimmed();
+        } else if (tok.startsWith(QStringLiteral("--database="))) {
+            profile.database = tok.mid(11).trimmed();
+        } else if (tok == QLatin1String("--database") && i + 1 < tokens.size()) {
+            profile.database = tokens.at(++i).trimmed();
+        } else if (tok.startsWith(QStringLiteral("-D"))) {
+            profile.database = takeVal(tok.mid(2)).trimmed();
+        } else if (tok.startsWith(QStringLiteral("--ssl-mode="), Qt::CaseInsensitive)) {
+            const QString mode = tok.mid(11).trimmed().toUpper();
+            if (mode == QLatin1String("REQUIRED") || mode == QLatin1String("VERIFY_CA") ||
+                mode == QLatin1String("VERIFY_IDENTITY")) {
+                profile.tls = true;
+            }
+        } else if (tok == QLatin1String("--ssl")) {
+            profile.tls = true;
+        }
+    }
+
+    if (profile.host.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("obclient 命令缺少 -h 主机地址参数");
+        return std::nullopt;
+    }
+    if (profile.user.contains(QStringLiteral("@oracle"), Qt::CaseInsensitive))
+        profile.driver = DatabaseKind::OceanBaseOracle;
+    return profile;
 }
 }

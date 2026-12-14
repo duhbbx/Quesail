@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
 
@@ -512,5 +513,389 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         result.failedSqlExport = formatFailedSqlExport(failedStatements, startedStr, finishedStr);
     result.payload = attempted > 0;
     return result;
+}
+
+MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& baseProfile,
+                                                    const MultiTargetScriptTask& task,
+                                                    const TaskContext& context) {
+    MultiTargetScriptReport report;
+    QStringList targets;
+    targets.reserve(task.targetDatabases.size());
+    for (const QString& raw : task.targetDatabases) {
+        const QString cleaned = raw.trimmed();
+        if (!cleaned.isEmpty() && !targets.contains(cleaned))
+            targets.append(cleaned);
+    }
+    report.totalTargets = targets.size();
+    const QString script = task.sql.trimmed();
+    if (targets.isEmpty() || script.isEmpty())
+        return report;
+
+    const auto dialect = connectionScriptDialect(baseProfile);
+    const QByteArray bytes = script.toUtf8();
+    const auto spans = sql::splitStatements(bytes.toStdString(), dialect,
+        {sql::ScriptLimits{}.bytes, std::size_t(std::clamp(task.statementLimit, 1, maxSqlFileStatements))});
+
+    for (int i = 0; i < targets.size(); ++i) {
+        if (context.cancel && context.cancel->load()) {
+            report.cancelled = true;
+            break;
+        }
+        const QString dbTarget = targets.at(i);
+        if (context.report)
+            context.report((i * 100) / targets.size(), QStringLiteral("正在执行目标库：%1").arg(dbTarget));
+
+        MultiTargetDatabaseOutcome item;
+        item.database = dbTarget;
+        QElapsedTimer timer;
+        timer.start();
+
+        ConnectionProfile targetProfile = baseProfile;
+        targetProfile.database = dbTarget;
+        try {
+            auto db = connectDatabase(targetProfile);
+            bool txOpen = false;
+            if (task.transaction && supportsSqlFileTransaction(targetProfile)) {
+                check(db->transaction(TransactionAction::Begin, context.cancel));
+                txOpen = true;
+            }
+            bool dbFailed = false;
+            for (const auto& span : spans) {
+                if (context.cancel && context.cancel->load()) {
+                    report.cancelled = true;
+                    dbFailed = true;
+                    break;
+                }
+                const auto sourceSql = sql::statementSource(bytes.toStdString(), span, dialect);
+                const QString statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size())).trimmed();
+                if (statement.isEmpty())
+                    continue;
+                ++item.statementsAttempted;
+                const auto outcome = span.compound ? db->executeDefinition(statement, resultLimits, context.cancel)
+                                                  : db->execute(statement, resultLimits, context.cancel);
+                if (outcome.cancelled || (context.cancel && context.cancel->load())) {
+                    report.cancelled = true;
+                    dbFailed = true;
+                    break;
+                }
+                if (!outcome.error.isEmpty()) {
+                    item.error = outcome.error;
+                    dbFailed = true;
+                    break;
+                }
+                ++item.statementsSucceeded;
+            }
+            if (txOpen) {
+                try {
+                    db->transaction(dbFailed ? TransactionAction::Rollback : TransactionAction::Commit,
+                                    dbFailed ? cancellation() : context.cancel);
+                } catch (const std::exception& txErr) {
+                    if (item.error.isEmpty())
+                        item.error = QString::fromUtf8(txErr.what());
+                    dbFailed = true;
+                }
+            }
+            item.succeeded = !dbFailed;
+        } catch (const std::exception& err) {
+            item.error = QString::fromUtf8(err.what());
+            item.succeeded = false;
+        }
+        item.elapsedMs = timer.elapsed();
+        if (item.succeeded)
+            ++report.succeededTargets;
+        else
+            ++report.failedTargets;
+        report.outcomes.append(std::move(item));
+        if (report.cancelled || (!task.continueOnError && report.failedTargets > 0))
+            break;
+    }
+    if (context.report)
+        context.report(100, QStringLiteral("多库脚本执行完成：%1/%2 成功")
+                                .arg(report.succeededTargets)
+                                .arg(report.totalTargets));
+    return report;
+}
+
+namespace {
+bool isStrictlyReadOnlyStatement(std::string_view stmt, sql::Dialect dialect) {
+    const auto tokens = sql::lex(stmt, dialect).tokens;
+    QVector<QByteArray> words;
+    bool hasEqualsSymbol = false;
+    for (const auto& tok : tokens) {
+        if (tok.kind == sql::TokenKind::Comment)
+            continue;
+        const QByteArray raw(stmt.data() + tok.begin, int(tok.end - tok.begin));
+        if (tok.kind == sql::TokenKind::Symbol && raw == "=")
+            hasEqualsSymbol = true;
+        if (tok.kind == sql::TokenKind::Word)
+            words.push_back(raw.toUpper());
+    }
+    if (words.isEmpty())
+        return false;
+
+    static const QSet<QByteArray> readOnlyHeads{
+        "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "VALUES", "PRAGMA"
+    };
+    const QByteArray& head = words.first();
+    if (!readOnlyHeads.contains(head))
+        return false;
+
+    if (head == "PRAGMA" && hasEqualsSymbol)
+        return false;
+
+    static const QSet<QByteArray> unsafeKeywords{
+        "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "DROP", "ALTER",
+        "CREATE", "TRUNCATE", "GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "INTO"
+    };
+    for (int i = 1; i < words.size(); ++i) {
+        if (unsafeKeywords.contains(words.at(i)))
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
+                                                 const QString& script,
+                                                 int maxConcurrency) {
+    ParallelQueryBatchPlan plan;
+    const QString trimmed = script.trimmed();
+    if (trimmed.isEmpty()) {
+        plan.fallbackReason = QStringLiteral("脚本为空");
+        return plan;
+    }
+
+    const sql::Dialect dialect = scriptDialect(kind);
+    const QByteArray bytes = script.toUtf8();
+    const auto spans = sql::splitStatements(bytes.toStdString(), dialect, sql::ScriptLimits{});
+
+    plan.statements.reserve(int(spans.size()));
+    for (const auto& span : spans) {
+        const auto view = sql::statementSource(bytes.toStdString(), span, dialect);
+        const QString stmt = QString::fromUtf8(view.data(), int(view.size())).trimmed();
+        if (!stmt.isEmpty())
+            plan.statements.append(stmt);
+    }
+
+    if (plan.statements.size() < 2) {
+        plan.recommendedWorkers = 1;
+        plan.fallbackReason = QStringLiteral("仅包含单条语句，无需并行执行");
+        return plan;
+    }
+
+    for (int i = 0; i < plan.statements.size(); ++i) {
+        const QByteArray stmtBytes = plan.statements.at(i).toUtf8();
+        if (!isStrictlyReadOnlyStatement(stmtBytes.toStdString(), dialect)) {
+            plan.eligibleForParallel = false;
+            plan.recommendedWorkers = 1;
+            plan.fallbackReason = QStringLiteral("第 %1 条语句包含写入、DDL 或会话状态变更，需按顺序执行").arg(i + 1);
+            return plan;
+        }
+    }
+
+    plan.eligibleForParallel = true;
+    const int cappedConcurrency = std::clamp(maxConcurrency, 1, 8);
+    plan.recommendedWorkers = std::clamp(int(plan.statements.size()), 1, cappedConcurrency);
+    return plan;
+}
+
+SqlFilePreflightSummary inspectSqlFilePreflight(const QString& filePath,
+                                                DatabaseKind kind,
+                                                int maxPreviewStatements) {
+    SqlFilePreflightSummary summary;
+    summary.filePath = filePath;
+    try {
+        const ScriptDocument doc = readScriptDocument(filePath, maxSqlTaskFileBytes);
+        summary.filePath = doc.path;
+        summary.byteSize = doc.byteSize;
+        summary.encoding = doc.encoding;
+
+        const sql::Dialect dialect = scriptDialect(kind);
+        const QByteArray bytes = doc.text.toUtf8();
+        const auto spans = sql::splitStatements(bytes.toStdString(), dialect, sql::ScriptLimits{});
+        const int previewLimit = std::clamp(maxPreviewStatements, 0, 20);
+        for (const auto& span : spans) {
+            const auto view = sql::statementSource(bytes.toStdString(), span, dialect);
+            const QString stmt = QString::fromUtf8(view.data(), int(view.size())).trimmed();
+            if (stmt.isEmpty())
+                continue;
+            ++summary.statementCount;
+            if (summary.previewStatements.size() < previewLimit)
+                summary.previewStatements.append(stmt.left(240));
+
+            const QByteArray stmtBytes = stmt.toUtf8();
+            const std::string_view stmtView(stmtBytes.constData(), size_t(stmtBytes.size()));
+            const auto tokens = sql::lex(stmtView, dialect).tokens;
+            const auto first = std::find_if(tokens.cbegin(), tokens.cend(), [](const auto& t) {
+                return t.kind != sql::TokenKind::Comment;
+            });
+            if (first != tokens.cend()) {
+                const QByteArray cmd = QByteArray(stmtView.data() + first->begin, int(first->end - first->begin)).toUpper();
+                if (cmd == "\\" || cmd == "SOURCE" || cmd == "@" || cmd == ":")
+                    summary.hasClientDirectives = true;
+            }
+            if (!isStrictlyReadOnlyStatement(stmtView, dialect))
+                summary.hasWriteOrDdl = true;
+        }
+    } catch (const std::exception& e) {
+        summary.error = QString::fromUtf8(e.what());
+    }
+    return summary;
+}
+
+SqlFileScanStats scanSqlFileStats(const QString& filePath, const Cancellation& cancel) {
+    SqlFileScanStats stats;
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile()) {
+        stats.error = QStringLiteral("找不到 SQL 文件：%1").arg(filePath);
+        return stats;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        stats.error = QStringLiteral("无法读取 SQL 文件：%1").arg(file.errorString());
+        return stats;
+    }
+
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    bool pendingDash = false;
+    bool pendingSlash = false;
+    bool pendingStar = false;
+    bool escapeNext = false;
+    bool hasTokenInStmt = false;
+    unsigned char lastByte = '\n';
+
+    while (!file.atEnd()) {
+        if (cancel && cancel->load()) {
+            stats.cancelled = true;
+            return stats;
+        }
+        const QByteArray chunk = file.read(64 * 1024);
+        if (chunk.isEmpty())
+            break;
+        stats.totalBytes += chunk.size();
+        for (int i = 0; i < chunk.size(); ++i) {
+            const unsigned char ch = static_cast<unsigned char>(chunk.at(i));
+            lastByte = ch;
+            if (ch == '\n')
+                ++stats.lineCount;
+
+            if (inLineComment) {
+                if (ch == '\n')
+                    inLineComment = false;
+                continue;
+            }
+            if (inBlockComment) {
+                if (pendingStar && ch == '/') {
+                    inBlockComment = false;
+                    pendingStar = false;
+                } else {
+                    pendingStar = (ch == '*');
+                }
+                continue;
+            }
+            if (inSingle) {
+                if (escapeNext) {
+                    escapeNext = false;
+                } else if (ch == '\\') {
+                    escapeNext = true;
+                } else if (ch == '\'') {
+                    inSingle = false;
+                }
+                continue;
+            }
+            if (inDouble) {
+                if (ch == '"')
+                    inDouble = false;
+                continue;
+            }
+            if (inBacktick) {
+                if (ch == '`')
+                    inBacktick = false;
+                continue;
+            }
+
+            if (pendingDash) {
+                pendingDash = false;
+                if (ch == '-') {
+                    inLineComment = true;
+                    continue;
+                }
+                hasTokenInStmt = true;
+            }
+            if (pendingSlash) {
+                pendingSlash = false;
+                if (ch == '*') {
+                    inBlockComment = true;
+                    pendingStar = false;
+                    continue;
+                }
+                hasTokenInStmt = true;
+            }
+
+            if (ch == '-') {
+                pendingDash = true;
+            } else if (ch == '/') {
+                pendingSlash = true;
+            } else if (ch == '\'') {
+                inSingle = true;
+                hasTokenInStmt = true;
+            } else if (ch == '"') {
+                inDouble = true;
+                hasTokenInStmt = true;
+            } else if (ch == '`') {
+                inBacktick = true;
+                hasTokenInStmt = true;
+            } else if (ch == ';') {
+                if (hasTokenInStmt) {
+                    ++stats.statementCount;
+                    hasTokenInStmt = false;
+                }
+            } else if (ch > ' ') {
+                hasTokenInStmt = true;
+            }
+        }
+    }
+
+    if (stats.totalBytes > 0 && lastByte != '\n')
+        ++stats.lineCount;
+    if (pendingDash || pendingSlash)
+        hasTokenInStmt = true;
+    if (hasTokenInStmt)
+        ++stats.statementCount;
+    return stats;
+}
+
+QueryPreflightWarning inspectSelectPerformanceRisk(const QString& sql) {
+    const QString trimmed = sql.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression selectStartRe(QStringLiteral("\\A\\s*SELECT\\b"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+    if (!selectStartRe.match(trimmed).hasMatch())
+        return {};
+
+    static const QRegularExpression limitRe(
+        QStringLiteral("\\b(?:LIMIT\\s+\\d+|FETCH\\s+(?:FIRST|NEXT)\\b|ROWNUM\\s*<=?)\\b|\\bSELECT\\s+TOP\\s+\\d+\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (limitRe.match(trimmed).hasMatch())
+        return {};
+
+    static const QRegularExpression crossJoinRe(QStringLiteral("\\bCROSS\\s+JOIN\\b"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression anyJoinRe(QStringLiteral("\\bJOIN\\b"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression whereRe(QStringLiteral("\\bWHERE\\b"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    if (crossJoinRe.match(trimmed).hasMatch() ||
+        (anyJoinRe.match(trimmed).hasMatch() && !whereRe.match(trimmed).hasMatch())) {
+        return {true,
+                QStringLiteral("UNBOUNDED_JOIN"),
+                QStringLiteral("Query joins tables without a WHERE predicate or row limit and may take excessive time.")};
+    }
+    return {};
 }
 }

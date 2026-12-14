@@ -141,4 +141,93 @@ QString formatKafkaBrokerEndpoint(const QString &host, int port, int brokerId) {
     return {};
 }
 
+QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines, QString *error) {
+    if (error)
+        error->clear();
+    QMap<QString, QString> out;
+    static const QRegularExpression keyRe(QStringLiteral("^[A-Za-z0-9._-]{1,128}$"));
+    const QStringList lines = rawLines.split(QLatin1Char('\n'));
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString line = lines.at(i).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            if (error)
+                *error = QStringLiteral("第 %1 行主题配置缺少 key=value 格式").arg(i + 1);
+            return {};
+        }
+        const QString k = line.left(eq).trimmed();
+        const QString v = line.mid(eq + 1).trimmed();
+        if (!keyRe.match(k).hasMatch() || v.isEmpty() || v.contains(QChar(0))) {
+            if (error)
+                *error = QStringLiteral("第 %1 行主题配置键或值无效：%2").arg(i + 1).arg(k);
+            return {};
+        }
+
+        const QString kl = k.toLower();
+        if (kl == QLatin1String("retention.ms") || kl == QLatin1String("segment.bytes") ||
+            kl == QLatin1String("max.message.bytes") || kl == QLatin1String("min.insync.replicas")) {
+            bool ok = false;
+            const qint64 num = v.toLongLong(&ok);
+            const qint64 minVal = kl == QLatin1String("retention.ms")
+                ? -1
+                : (kl == QLatin1String("segment.bytes") ? 1024 : 1);
+            if (!ok || num < minVal) {
+                if (error)
+                    *error = QStringLiteral("配置项 %1 数值无效：%2").arg(k, v);
+                return {};
+            }
+        } else if (kl == QLatin1String("cleanup.policy")) {
+            const QString vl = v.toLower();
+            if (vl != QLatin1String("delete") && vl != QLatin1String("compact") &&
+                vl != QLatin1String("compact,delete") && vl != QLatin1String("delete,compact")) {
+                if (error)
+                    *error = QStringLiteral("cleanup.policy 仅支持 delete 或 compact：%1").arg(v);
+                return {};
+            }
+        } else if (kl == QLatin1String("compression.type")) {
+            const QString vl = v.toLower();
+            if (vl != QLatin1String("uncompressed") && vl != QLatin1String("gzip") &&
+                vl != QLatin1String("snappy") && vl != QLatin1String("lz4") &&
+                vl != QLatin1String("zstd") && vl != QLatin1String("producer")) {
+                if (error)
+                    *error = QStringLiteral("compression.type 不支持：%1").arg(v);
+                return {};
+            }
+        }
+        out.insert(k, v);
+    }
+    return out;
+}
+
+bool validateKafkaTimeWindow(const KafkaTimeWindow &window, QString *error) {
+    if (error)
+        error->clear();
+    if (window.startUtcMs && *window.startUtcMs < 0) {
+        if (error)
+            *error = QStringLiteral("起始时间戳不能为负数");
+        return false;
+    }
+    if (window.endUtcMs && *window.endUtcMs < 0) {
+        if (error)
+            *error = QStringLiteral("结束时间戳不能为负数");
+        return false;
+    }
+    if (window.startUtcMs && window.endUtcMs && *window.startUtcMs > *window.endUtcMs) {
+        if (error)
+            *error = QStringLiteral("起始时间不能晚于结束时间");
+        return false;
+    }
+    return true;
+}
+
+bool kafkaTimestampInWindow(qint64 messageUtcMs, const KafkaTimeWindow &window) {
+    if (window.startUtcMs && messageUtcMs < *window.startUtcMs)
+        return false;
+    if (window.endUtcMs && messageUtcMs > *window.endUtcMs)
+        return false;
+    return true;
+}
+
 }

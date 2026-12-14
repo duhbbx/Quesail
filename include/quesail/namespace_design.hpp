@@ -53,6 +53,13 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile&,NamespaceKind,con
 // Independent connection: never commits a query tab's transaction.
 NamespaceResult createNamespace(const ConnectionProfile&,const NamespaceDraft&,const Cancellation&);
 NamespaceResult dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,const Cancellation&,bool cascade=false,const QString& expectedIdentity={});
+
+struct DefaultCharsetCollation {
+    QString charset;
+    QString collation;
+};
+DefaultCharsetCollation defaultCharsetAndCollationForVersion(DatabaseKind kind,
+                                                             DatabaseVersion version = DatabaseVersion::Auto);
 }
 Q_DECLARE_METATYPE(quesail::NamespaceOptions)
 Q_DECLARE_METATYPE(quesail::NamespaceResult)

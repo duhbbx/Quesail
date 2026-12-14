@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QUrl>
 #include <cmath>
 #include <limits>
 
@@ -120,5 +121,34 @@ QueryResult decodeRqliteResult(const QByteArray& bytes, QueryLimits limits, cons
         if (!out.add(std::move(decoded))) break;
     }
     return out.result;
+}
+
+QString buildRqliteEndpointUrl(const ConnectionProfile& profile, const QByteArray& path) {
+    QString rawHost = profile.host.trimmed();
+    QString relPath = QString::fromUtf8(path).trimmed();
+    if (!relPath.isEmpty() && !relPath.startsWith(QLatin1Char('/')))
+        relPath.prepend(QLatin1Char('/'));
+
+    QUrl url;
+    if (rawHost.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) ||
+        rawHost.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        url = QUrl(rawHost, QUrl::TolerantMode);
+        if (profile.tls && url.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0)
+            url.setScheme(QStringLiteral("https"));
+        if (url.port() <= 0)
+            url.setPort(profile.port > 0 ? profile.port : 4001);
+        QString basePath = url.path();
+        while (basePath.endsWith(QLatin1Char('/')))
+            basePath.chop(1);
+        url.setPath(basePath + relPath);
+    } else {
+        if (rawHost.startsWith(QLatin1Char('[')) && rawHost.endsWith(QLatin1Char(']')) && rawHost.size() > 2)
+            rawHost = rawHost.mid(1, rawHost.size() - 2);
+        url.setScheme(profile.tls ? QStringLiteral("https") : QStringLiteral("http"));
+        url.setHost(rawHost.isEmpty() ? QStringLiteral("127.0.0.1") : rawHost);
+        url.setPort(profile.port > 0 ? profile.port : 4001);
+        url.setPath(relPath.isEmpty() ? QStringLiteral("/") : relPath);
+    }
+    return url.toString(QUrl::FullyEncoded);
 }
 }

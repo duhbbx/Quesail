@@ -2,6 +2,7 @@
 
 #include "table_design.hpp"
 #include <QJsonObject>
+#include <QVector>
 #include <functional>
 
 namespace quesail {
@@ -22,5 +23,8 @@ QJsonObject suggestedGenerationRules(const TableDefinition&, DatabaseKind);
 QStringList generationRuleLabels();
 QStringList generationRuleKeys();
 QString generationRuleExample(const QString& kind, const TableColumn& column);
+
+QString clampGeneratedTextForColumn(const QString& text, const TableColumn& column, DatabaseKind kind);
+QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables);
 
 }

@@ -616,4 +616,109 @@ QString exportPostgresSchemaObjectsSql(Database& db, const QString& schema,
     }
     return blocks.join(QStringLiteral("\n\n")) + (blocks.isEmpty() ? QString{} : QStringLiteral("\n"));
 }
+
+QString sanitizePgDumpForOpenGauss(const QString& pgDumpSql, QStringList* notes) {
+    if (notes)
+        notes->clear();
+    QString normalized = pgDumpSql;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+
+    static const QRegularExpression unsupportedSetRe(
+        QStringLiteral("^\\s*SET\\s+(?:default_table_access_method|idle_in_transaction_session_timeout|row_security|transaction_timeout|default_toast_compression)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bigintIdentityRe(
+        QStringLiteral("\\bBIGINT\\s+GENERATED\\s+(?:ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression intIdentityRe(
+        QStringLiteral("\\b(?:INTEGER|INT)\\s+GENERATED\\s+(?:ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    auto addNote = [&](const QString& msg) {
+        if (notes && !notes->contains(msg))
+            notes->append(msg);
+    };
+
+    QStringList out;
+    out.reserve(lines.size());
+    for (QString line : lines) {
+        if (unsupportedSetRe.match(line).hasMatch()) {
+            line = QStringLiteral("-- [openGauss-compat] ") + line;
+            addNote(QStringLiteral("已注释 openGauss 不支持的 PostgreSQL 会话参数 SET 语句"));
+        } else {
+            if (bigintIdentityRe.match(line).hasMatch()) {
+                line.replace(bigintIdentityRe, QStringLiteral("BIGSERIAL"));
+                addNote(QStringLiteral("已将 BIGINT GENERATED AS IDENTITY 转换为 BIGSERIAL"));
+            }
+            if (intIdentityRe.match(line).hasMatch()) {
+                line.replace(intIdentityRe, QStringLiteral("SERIAL"));
+                addNote(QStringLiteral("已将 INTEGER GENERATED AS IDENTITY 转换为 SERIAL"));
+            }
+        }
+        out.append(line);
+    }
+    return out.join(QLatin1Char('\n'));
+}
+
+bool isTdsqlPgServerVersion(const QString& serverVersion) {
+    const QString lower = serverVersion.trimmed().toLower();
+    return lower.contains(QLatin1String("tbase")) ||
+           lower.contains(QLatin1String("tdsql-pg")) ||
+           lower.contains(QLatin1String("tdsql_pg")) ||
+           lower.contains(QLatin1String("opentenbase"));
+}
+
+QString pgwirePrimaryKeyColumnsQuerySql(const QString& schema,
+                                         const QString& table,
+                                         bool) {
+    const QString tbl = table.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    const QString sch = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    const auto escapeLit = [](const QString& s) {
+        return QString(s).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+    return QStringLiteral(
+               "SELECT a.attname AS column_name "
+               "FROM pg_index i "
+               "JOIN pg_class c ON c.oid = i.indrelid "
+               "JOIN pg_namespace n ON n.oid = c.relnamespace "
+               "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) "
+               "WHERE n.nspname = '%1' AND c.relname = '%2' AND i.indisprimary "
+               "ORDER BY array_position(i.indkey, a.attnum)")
+        .arg(escapeLit(sch), escapeLit(tbl));
+}
+
+DumpBinaryCheck validateDumpExecutablePath(const QString& binaryPath) {
+    DumpBinaryCheck out;
+    const QString trimmed = binaryPath.trimmed();
+    if (trimmed.isEmpty()) {
+        out.error = QStringLiteral("Dump executable path is empty.");
+        return out;
+    }
+    for (const QChar ch : trimmed) {
+        if (ch.unicode() < 32) {
+            out.error = QStringLiteral("Dump executable path contains control characters.");
+            return out;
+        }
+    }
+    const QFileInfo info(trimmed);
+    if (!info.exists()) {
+        out.error = QStringLiteral("Dump executable does not exist: %1").arg(trimmed);
+        return out;
+    }
+    if (info.isDir()) {
+        out.error = QStringLiteral("Configured dump path is a directory, not an executable file: %1").arg(trimmed);
+        return out;
+    }
+    if (!info.isExecutable()) {
+        out.error = QStringLiteral("Dump binary lacks executable permission: %1").arg(trimmed);
+        return out;
+    }
+    out.executable = true;
+    const QString canonical = info.canonicalFilePath();
+    out.resolvedPath = canonical.isEmpty() ? info.absoluteFilePath() : canonical;
+    return out;
+}
 }

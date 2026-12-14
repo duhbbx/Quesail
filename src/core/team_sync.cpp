@@ -13,6 +13,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSet>
 #ifndef QT_NO_SSL
 #include <QSslConfiguration>
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <tuple>
 
@@ -1378,6 +1380,137 @@ TeamSyncRemoteResult pullTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
 
     return executeRemoteHttp(request, QByteArrayLiteral("GET"), QByteArray(),
                              cfg.verifyTls, cancel, timeoutMs);
+}
+
+QString formatTeamDiffSummaryMarkdown(const QVector<TeamDiffItem> &diffs) {
+    int onlyLocal = 0;
+    int onlyRemote = 0;
+    int modified = 0;
+    int identical = 0;
+    QVector<const TeamDiffItem *> changed;
+    for (const auto &d : diffs) {
+        switch (d.kind) {
+        case TeamDiffKind::OnlyLocal:
+            ++onlyLocal;
+            changed.push_back(&d);
+            break;
+        case TeamDiffKind::OnlyRemote:
+            ++onlyRemote;
+            changed.push_back(&d);
+            break;
+        case TeamDiffKind::Modified:
+            ++modified;
+            changed.push_back(&d);
+            break;
+        case TeamDiffKind::Identical:
+            ++identical;
+            break;
+        }
+    }
+
+    auto escCell = [](QString s) {
+        s.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+        s.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+        s.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        s.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        return s.trimmed();
+    };
+
+    QStringList lines;
+    lines << QStringLiteral("# 团队工作区同步差异预览");
+    lines << QString();
+    lines << QStringLiteral("- **汇总**：一致 %1 项 · 仅本地 %2 项 · 仅远端 %3 项 · 冲突变更 %4 项")
+                 .arg(identical)
+                 .arg(onlyLocal)
+                 .arg(onlyRemote)
+                 .arg(modified);
+    lines << QString();
+    if (changed.isEmpty()) {
+        lines << QStringLiteral("本地与远端工作区完全一致。");
+        return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+    }
+
+    lines << QStringLiteral("| 类别 | 名称 | 状态 | 本地 | 远端 |");
+    lines << QStringLiteral("| --- | --- | --- | --- | --- |");
+    for (const TeamDiffItem *d : changed) {
+        const QString status = d->kind == TeamDiffKind::OnlyLocal
+            ? QStringLiteral("仅本地")
+            : (d->kind == TeamDiffKind::OnlyRemote ? QStringLiteral("仅远端") : QStringLiteral("已修改"));
+        const QString title = d->label.trimmed().isEmpty() ? d->key : d->label;
+        lines << QStringLiteral("| %1 | %2 | %3 | %4 | %5 |")
+                     .arg(escCell(d->category), escCell(title), status,
+                          escCell(d->localSummary), escCell(d->remoteSummary));
+    }
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+namespace {
+QString sanitizeBackupSegment(const QString &raw, const QString &fallback) {
+    QString clean = raw.trimmed();
+    static const QRegularExpression badCharsRe(QStringLiteral("[^A-Za-z0-9._-]+"));
+    clean.replace(badCharsRe, QStringLiteral("_"));
+    clean.replace(QStringLiteral(".."), QStringLiteral("_"));
+    while (clean.startsWith(QLatin1Char('.')) || clean.startsWith(QLatin1Char('_')))
+        clean.remove(0, 1);
+    while (clean.endsWith(QLatin1Char('.')))
+        clean.chop(1);
+    return clean.isEmpty() ? fallback : clean;
+}
+} // namespace
+
+QString buildRemoteBackupObjectKey(const QString &prefix,
+                                   const QString &connectionName,
+                                   const QString &databaseName,
+                                   const QString &extension,
+                                   const QDateTime &utcTimestamp) {
+    QStringList prefixSegments;
+    const QString normalizedPrefix = QString(prefix).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    for (const QString &seg : normalizedPrefix.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (seg == QLatin1String(".") || seg == QLatin1String(".."))
+            continue;
+        prefixSegments << sanitizeBackupSegment(seg, QStringLiteral("backups"));
+    }
+
+    const QString connSeg = sanitizeBackupSegment(connectionName, QStringLiteral("connection"));
+    const QString dbSeg = sanitizeBackupSegment(databaseName, QStringLiteral("database"));
+    QString extSeg = extension.trimmed();
+    while (extSeg.startsWith(QLatin1Char('.')))
+        extSeg.remove(0, 1);
+    if (extSeg.isEmpty())
+        extSeg = QStringLiteral("sql.gz");
+
+    const QDateTime ts = utcTimestamp.isValid() ? utcTimestamp.toUTC() : QDateTime::currentDateTimeUtc();
+    const QString stamp = ts.toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'"));
+    const QString leaf = QStringLiteral("%1_%2.%3").arg(dbSeg, stamp, extSeg);
+
+    QStringList fullSegments = prefixSegments;
+    fullSegments << connSeg << leaf;
+    return fullSegments.join(QLatin1Char('/'));
+}
+
+QStringList selectExpiredBackupKeys(const QVector<QPair<QString, qint64>> &keyAndUtcMs,
+                                    const BackupRetentionPolicy &policy,
+                                    qint64 nowUtcMs) {
+    if (keyAndUtcMs.isEmpty())
+        return {};
+    QVector<QPair<QString, qint64>> sorted = keyAndUtcMs;
+    std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) {
+        return a.second == b.second ? a.first < b.first : a.second > b.second;
+    });
+
+    const qint64 cutoffMs = policy.maxAgeDays > 0
+        ? nowUtcMs - qint64(policy.maxAgeDays) * 86400000LL
+        : std::numeric_limits<qint64>::min();
+
+    QStringList expired;
+    for (int i = 0; i < sorted.size(); ++i) {
+        const bool overCount = policy.maxKeepCount > 0 && i >= policy.maxKeepCount;
+        const bool tooOld = policy.maxAgeDays > 0 && sorted.at(i).second < cutoffMs;
+        if (overCount || tooOld)
+            expired.append(sorted.at(i).first);
+    }
+    std::sort(expired.begin(), expired.end());
+    return expired;
 }
 
 } // namespace quesail

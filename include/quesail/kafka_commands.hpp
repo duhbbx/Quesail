@@ -21,5 +21,14 @@ struct KafkaCommand {
 
 KafkaCommand parseKafkaCommand(const ConnectionProfile&, const QString&);
 QString formatKafkaBrokerEndpoint(const QString &host, int port, int brokerId = -1);
+QMap<QString, QString> parseAndValidateKafkaTopicConfigs(const QString &rawLines,
+                                                         QString *error = nullptr);
+
+struct KafkaTimeWindow {
+    std::optional<qint64> startUtcMs;
+    std::optional<qint64> endUtcMs;
+};
+bool validateKafkaTimeWindow(const KafkaTimeWindow &window, QString *error = nullptr);
+bool kafkaTimestampInWindow(qint64 messageUtcMs, const KafkaTimeWindow &window);
 
 }

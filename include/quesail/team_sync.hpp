@@ -78,6 +78,7 @@ QByteArray exportTeamBundleJson(const TeamWorkspaceBundle &bundle);
 TeamWorkspaceBundle importTeamBundleJson(const QByteArray &jsonBytes, QString *error = nullptr);
 
 QVector<TeamDiffItem> diffTeamBundles(const TeamWorkspaceBundle &local, const TeamWorkspaceBundle &remote);
+QString formatTeamDiffSummaryMarkdown(const QVector<TeamDiffItem> &diffs);
 
 TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
                                      const TeamWorkspaceBundle &remote,
@@ -138,6 +139,19 @@ TeamSyncRemoteResult pullTeamBundleRemote(const TeamSyncRemoteConfig &cfg,
                                           const TeamSyncCredentials &creds,
                                           const Cancellation &cancel = cancellation(),
                                           int timeoutMs = 15000);
+
+struct BackupRetentionPolicy {
+    int maxKeepCount = 14;
+    int maxAgeDays = 30;
+};
+QString buildRemoteBackupObjectKey(const QString &prefix,
+                                   const QString &connectionName,
+                                   const QString &databaseName,
+                                   const QString &extension = QStringLiteral("sql.gz"),
+                                   const QDateTime &utcTimestamp = QDateTime::currentDateTimeUtc());
+QStringList selectExpiredBackupKeys(const QVector<QPair<QString, qint64>> &keyAndUtcMs,
+                                    const BackupRetentionPolicy &policy,
+                                    qint64 nowUtcMs);
 
 } // namespace quesail
 

@@ -18,6 +18,7 @@
 #include <QNetworkInterface>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QtEndian>
@@ -1936,6 +1937,439 @@ std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &p
     Q_UNUSED(p);
     fail("此构建未包含 SQLite SSH Worker 支持");
 #endif
+}
+
+namespace {
+QString normalizeOpenSshPath(QString raw) {
+    raw = raw.trimmed();
+    if (raw.size() >= 2 &&
+        ((raw.startsWith(QLatin1Char('"')) && raw.endsWith(QLatin1Char('"'))) ||
+         (raw.startsWith(QLatin1Char('\'')) && raw.endsWith(QLatin1Char('\''))))) {
+        raw = raw.mid(1, raw.size() - 2).trimmed();
+    }
+    if (raw == QLatin1String("~"))
+        return QDir::homePath();
+    if (raw.startsWith(QStringLiteral("~/")))
+        return QDir::home().filePath(raw.mid(2));
+    return raw;
+}
+
+void parseOpenSshConfigRecursive(const QString &text, const QString &baseDir, int depth,
+                                 QSet<QString> &visitedFiles, QVector<OpenSshHostEntry> &entries) {
+    if (depth > 8)
+        return;
+
+    QVector<OpenSshHostEntry> currentHosts;
+    const auto flushCurrent = [&] {
+        for (auto &h : currentHosts) {
+            if (h.hostName.trimmed().isEmpty())
+                h.hostName = h.alias;
+            entries.push_back(std::move(h));
+        }
+        currentHosts.clear();
+    };
+
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+        QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        bool inQuotes = false;
+        for (int i = 0; i < line.size(); ++i) {
+            if (line.at(i) == QLatin1Char('"'))
+                inQuotes = !inQuotes;
+            else if (!inQuotes && line.at(i) == QLatin1Char('#')) {
+                line = line.left(i).trimmed();
+                break;
+            }
+        }
+        if (line.isEmpty())
+            continue;
+
+        static const QRegularExpression kvRe(QStringLiteral("\\A(\\S+)(?:\\s*=\\s*|\\s+)(.+)\\z"));
+        const auto m = kvRe.match(line);
+        if (!m.hasMatch())
+            continue;
+        const QString key = m.captured(1).trimmed().toLower();
+        const QString val = m.captured(2).trimmed();
+
+        if (key == QLatin1String("include") && currentHosts.isEmpty()) {
+            const QStringList patterns = val.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            const QString rootDir = baseDir.isEmpty() ? QDir::home().filePath(QStringLiteral(".ssh")) : baseDir;
+            for (const QString &pat : patterns) {
+                QString resolved = normalizeOpenSshPath(pat);
+                if (!QFileInfo(resolved).isAbsolute())
+                    resolved = QDir(rootDir).filePath(resolved);
+                const QFileInfo fi(resolved);
+                const QDir dir = fi.dir();
+                QStringList matches;
+                if (resolved.contains(QLatin1Char('*')) || resolved.contains(QLatin1Char('?'))) {
+                    const auto infos = dir.entryInfoList({fi.fileName()}, QDir::Files | QDir::Readable, QDir::Name);
+                    for (const auto &info : infos)
+                        matches << info.absoluteFilePath();
+                } else if (fi.exists() && fi.isFile()) {
+                    matches << fi.absoluteFilePath();
+                }
+                for (const QString &filePath : matches) {
+                    const QString canonical = QFileInfo(filePath).canonicalFilePath();
+                    const QString visitKey = canonical.isEmpty() ? filePath : canonical;
+                    if (visitedFiles.contains(visitKey))
+                        continue;
+                    visitedFiles.insert(visitKey);
+                    QFile incFile(filePath);
+                    if (incFile.open(QIODevice::ReadOnly | QIODevice::Text) && incFile.size() <= 1024 * 1024) {
+                        parseOpenSshConfigRecursive(QString::fromUtf8(incFile.readAll()),
+                                                    QFileInfo(filePath).dir().absolutePath(),
+                                                    depth + 1, visitedFiles, entries);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (key == QLatin1String("host")) {
+            flushCurrent();
+            const QStringList aliases = val.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            for (const QString &alias : aliases) {
+                if (alias.contains(QLatin1Char('*')) || alias.contains(QLatin1Char('?')) ||
+                    alias.startsWith(QLatin1Char('!'))) {
+                    continue;
+                }
+                OpenSshHostEntry entry;
+                entry.alias = alias;
+                currentHosts.push_back(std::move(entry));
+            }
+            continue;
+        }
+
+        if (key == QLatin1String("match")) {
+            flushCurrent();
+            continue;
+        }
+
+        for (auto &h : currentHosts) {
+            if (key == QLatin1String("hostname") && h.hostName.isEmpty()) {
+                h.hostName = normalizeOpenSshPath(val);
+            } else if (key == QLatin1String("user") && h.user.isEmpty()) {
+                h.user = normalizeOpenSshPath(val);
+            } else if (key == QLatin1String("port")) {
+                bool ok = false;
+                const int port = val.toInt(&ok);
+                if (ok && port >= 1 && port <= 65535)
+                    h.port = port;
+            } else if (key == QLatin1String("identityfile") && h.identityFile.isEmpty()) {
+                h.identityFile = normalizeOpenSshPath(val);
+            } else if (key == QLatin1String("proxyjump") && h.proxyJump.isEmpty()) {
+                h.proxyJump = val.trimmed();
+            }
+        }
+    }
+    flushCurrent();
+}
+} // namespace
+
+QVector<OpenSshHostEntry> parseOpenSshConfigHosts(const QString &configText, const QString &baseDir) {
+    QSet<QString> visited;
+    QVector<OpenSshHostEntry> entries;
+    parseOpenSshConfigRecursive(configText, baseDir, 0, visited, entries);
+    return entries;
+}
+
+QVector<OpenSshHostEntry> listOpenSshConfigHosts(const QString &configPath) {
+    const QString target = configPath.trimmed().isEmpty()
+        ? QDir::home().filePath(QStringLiteral(".ssh/config"))
+        : configPath.trimmed();
+    QFile file(target);
+    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text) || file.size() > 2 * 1024 * 1024)
+        return {};
+    const QFileInfo fi(target);
+    QSet<QString> visited;
+    if (!fi.canonicalFilePath().isEmpty())
+        visited.insert(fi.canonicalFilePath());
+    QVector<OpenSshHostEntry> entries;
+    parseOpenSshConfigRecursive(QString::fromUtf8(file.readAll()), fi.dir().absolutePath(), 0, visited, entries);
+    return entries;
+}
+
+SshKeyDiagnostic diagnoseSshPrivateKeyFile(const QString &keyPath, bool hasPassphrase) {
+    const QString expanded = normalizeOpenSshPath(keyPath);
+    if (expanded.isEmpty())
+        return {SshKeyDiagnosticCode::EmptyPath, false, QStringLiteral("请先选择 SSH 私钥文件路径")};
+
+    const QFileInfo info(expanded);
+    if (!info.exists())
+        return {SshKeyDiagnosticCode::NotFound, false, QStringLiteral("找不到指定的 SSH 私钥文件")};
+    if (!info.isFile())
+        return {SshKeyDiagnosticCode::NotAFile, false, QStringLiteral("指定的 SSH 私钥路径不是普通文件")};
+    if (info.size() <= 0)
+        return {SshKeyDiagnosticCode::EmptyFile, false, QStringLiteral("SSH 私钥文件为空")};
+
+    QFile file(expanded);
+    if (!file.open(QIODevice::ReadOnly))
+        return {SshKeyDiagnosticCode::NotFound, false, QStringLiteral("无法读取 SSH 私钥文件：%1").arg(file.errorString())};
+
+    const QByteArray head = file.read(8192);
+    if (head.contains("PuTTY-User-Key-File")) {
+        return {SshKeyDiagnosticCode::PuttyPpkUnsupported, false,
+                QStringLiteral("检测到 PuTTY (.ppk) 格式私钥，请先通过 PuTTYgen / ssh-keygen 转换为 OpenSSH/PEM 格式")};
+    }
+
+    const bool hasOpenSsh = head.contains("BEGIN OPENSSH PRIVATE KEY");
+    const bool hasPem = head.contains("BEGIN RSA PRIVATE KEY") ||
+                        head.contains("BEGIN EC PRIVATE KEY") ||
+                        head.contains("BEGIN DSA PRIVATE KEY") ||
+                        head.contains("BEGIN PRIVATE KEY") ||
+                        head.contains("BEGIN ENCRYPTED PRIVATE KEY");
+    if (!hasOpenSsh && !hasPem) {
+        return {SshKeyDiagnosticCode::UnrecognizedFormat, false,
+                QStringLiteral("未识别的 SSH 私钥格式（请提供 OpenSSH 或标准 PEM 私钥）")};
+    }
+
+    bool encrypted = head.contains("BEGIN ENCRYPTED PRIVATE KEY") ||
+                     head.contains("Proc-Type: 4,ENCRYPTED");
+    if (!encrypted && hasOpenSsh) {
+        const int firstNl = head.indexOf('\n');
+        const int endPos = head.indexOf("-----END OPENSSH PRIVATE KEY");
+        if (firstNl >= 0) {
+            QByteArray body = endPos > firstNl ? head.mid(firstNl + 1, endPos - firstNl - 1) : head.mid(firstNl + 1);
+            body.replace('\r', "");
+            body.replace('\n', "");
+            const QByteArray decoded = QByteArray::fromBase64(body);
+            if (decoded.contains("openssh-key-v1") && decoded.contains("bcrypt") &&
+                !decoded.contains(QByteArray("\x00\x00\x00\x04none\x00\x00\x00\x04none", 16))) {
+                encrypted = true;
+            }
+        }
+    }
+
+    if (encrypted && !hasPassphrase) {
+        return {SshKeyDiagnosticCode::PassphraseRequired, false,
+                QStringLiteral("该 SSH 私钥受口令保护，请填写私钥密码 (Passphrase)")};
+    }
+
+#ifndef Q_OS_WIN
+    const QFile::Permissions perms = info.permissions();
+    if (perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                 QFileDevice::ReadOther | QFileDevice::WriteOther)) {
+        return {SshKeyDiagnosticCode::WeakPermissions, true,
+                QStringLiteral("警告：SSH 私钥权限过于宽松，建议执行 chmod 600 收紧为仅当前用户可读")};
+    }
+#endif
+
+    return {SshKeyDiagnosticCode::Ok, true, QStringLiteral("私钥格式校验通过")};
+}
+
+SshKeyDiagnostic validateInlineSshPrivateKeyText(const QString &keyText,
+                                                 bool hasPassphrase,
+                                                 QString *normalizedOut) {
+    QString normalized = keyText;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    normalized = normalized.trimmed();
+    if (normalized.isEmpty())
+        return {SshKeyDiagnosticCode::EmptyFile, false, QStringLiteral("粘贴的 SSH 私钥内容为空")};
+
+    const QByteArray head = normalized.toUtf8();
+    if (head.contains("PuTTY-User-Key-File")) {
+        return {SshKeyDiagnosticCode::PuttyPpkUnsupported, false,
+                QStringLiteral("检测到 PuTTY (.ppk) 格式私钥，请先转换为 OpenSSH/PEM 格式")};
+    }
+
+    const bool hasOpenSsh = head.contains("-----BEGIN OPENSSH PRIVATE KEY-----") &&
+                            head.contains("-----END OPENSSH PRIVATE KEY-----");
+    const bool hasPem = (head.contains("-----BEGIN RSA PRIVATE KEY-----") && head.contains("-----END RSA PRIVATE KEY-----")) ||
+                        (head.contains("-----BEGIN EC PRIVATE KEY-----") && head.contains("-----END EC PRIVATE KEY-----")) ||
+                        (head.contains("-----BEGIN DSA PRIVATE KEY-----") && head.contains("-----END DSA PRIVATE KEY-----")) ||
+                        (head.contains("-----BEGIN PRIVATE KEY-----") && head.contains("-----END PRIVATE KEY-----")) ||
+                        (head.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") && head.contains("-----END ENCRYPTED PRIVATE KEY-----"));
+    if (!hasOpenSsh && !hasPem) {
+        return {SshKeyDiagnosticCode::UnrecognizedFormat, false,
+                QStringLiteral("未检测到完整的 OpenSSH 或 PEM 私钥起止标记")};
+    }
+
+    bool encrypted = head.contains("BEGIN ENCRYPTED PRIVATE KEY") ||
+                     head.contains("Proc-Type: 4,ENCRYPTED");
+    if (!encrypted && hasOpenSsh) {
+        const int firstNl = head.indexOf('\n');
+        const int endPos = head.indexOf("-----END OPENSSH PRIVATE KEY");
+        if (firstNl >= 0 && endPos > firstNl) {
+            QByteArray body = head.mid(firstNl + 1, endPos - firstNl - 1);
+            body.replace('\n', "");
+            const QByteArray decoded = QByteArray::fromBase64(body);
+            if (decoded.contains("openssh-key-v1") && decoded.contains("bcrypt") &&
+                !decoded.contains(QByteArray("\x00\x00\x00\x04none\x00\x00\x00\x04none", 16))) {
+                encrypted = true;
+            }
+        }
+    }
+    if (encrypted && !hasPassphrase) {
+        return {SshKeyDiagnosticCode::PassphraseRequired, false,
+                QStringLiteral("该 SSH 私钥受口令保护，请填写私钥密码 (Passphrase)")};
+    }
+    if (normalizedOut)
+        *normalizedOut = normalized + QLatin1Char('\n');
+    return {SshKeyDiagnosticCode::Ok, true, QStringLiteral("私钥内容校验通过")};
+}
+
+QVector<SshConfigHostEntry> parseOpenSshConfigText(const QString &configText) {
+    QVector<SshConfigHostEntry> entries;
+    QVector<int> currentIndices;
+    const QString home = QDir::homePath();
+
+    auto expandHome = [&home](QString path) {
+        if ((path.startsWith(QLatin1Char('"')) && path.endsWith(QLatin1Char('"'))) ||
+            (path.startsWith(QLatin1Char('\'')) && path.endsWith(QLatin1Char('\'')))) {
+            if (path.size() >= 2)
+                path = path.mid(1, path.size() - 2);
+        }
+        if (path == QLatin1String("~"))
+            return home;
+        if (path.startsWith(QLatin1String("~/")))
+            return home + path.mid(1);
+        return path;
+    };
+
+    const QStringList lines = configText.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+        QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        // Strip inline comments not inside quotes (simple scan)
+        bool inQuotes = false;
+        for (int i = 0; i < line.size(); ++i) {
+            const QChar ch = line.at(i);
+            if (ch == QLatin1Char('"'))
+                inQuotes = !inQuotes;
+            else if (ch == QLatin1Char('#') && !inQuotes) {
+                line = line.left(i).trimmed();
+                break;
+            }
+        }
+        if (line.isEmpty())
+            continue;
+
+        int sepIdx = -1;
+        for (int i = 0; i < line.size(); ++i) {
+            const QChar ch = line.at(i);
+            if (ch.isSpace() || ch == QLatin1Char('=')) {
+                sepIdx = i;
+                break;
+            }
+        }
+        if (sepIdx <= 0)
+            continue;
+        const QString key = line.left(sepIdx).trimmed().toLower();
+        QString val = line.mid(sepIdx + 1).trimmed();
+        if (val.startsWith(QLatin1Char('=')))
+            val = val.mid(1).trimmed();
+        if (val.isEmpty())
+            continue;
+
+        if (key == QLatin1String("host")) {
+            currentIndices.clear();
+            static const QRegularExpression wsRe(QStringLiteral("\\s+"));
+            for (const QString &pattern : val.split(wsRe, Qt::SkipEmptyParts)) {
+                if (pattern.contains(QLatin1Char('*')) || pattern.contains(QLatin1Char('?')) ||
+                    pattern.startsWith(QLatin1Char('!'))) {
+                    continue;
+                }
+                if (entries.size() >= 512)
+                    break;
+                SshConfigHostEntry entry;
+                entry.alias = pattern;
+                currentIndices.push_back(entries.size());
+                entries.push_back(std::move(entry));
+            }
+            continue;
+        }
+        if (currentIndices.isEmpty())
+            continue;
+
+        for (int idx : currentIndices) {
+            auto &e = entries[idx];
+            if (key == QLatin1String("hostname") && e.hostName.isEmpty()) {
+                e.hostName = val;
+            } else if (key == QLatin1String("user") && e.user.isEmpty()) {
+                e.user = val;
+            } else if (key == QLatin1String("port")) {
+                bool ok = false;
+                const int parsed = val.toInt(&ok);
+                if (ok && parsed >= 1 && parsed <= 65535)
+                    e.port = parsed;
+            } else if (key == QLatin1String("identityfile") && e.identityFile.isEmpty()) {
+                e.identityFile = expandHome(val);
+            } else if (key == QLatin1String("proxyjump") && e.proxyJump.isEmpty()) {
+                e.proxyJump = val;
+            }
+        }
+    }
+    return entries;
+}
+
+QString resolveSshAgentSocketPath(const QString &configuredSocketPath,
+                                  const QString &envSshAuthSock) {
+    auto sanitize = [](QString raw) -> QString {
+        raw = raw.trimmed();
+        if (raw.isEmpty())
+            return {};
+        for (const QChar ch : raw) {
+            if (ch.unicode() < 32)
+                return {};
+        }
+        if (raw == QLatin1String("~"))
+            return QDir::homePath();
+        if (raw.startsWith(QLatin1String("~/")))
+            return QDir::homePath() + raw.mid(1);
+        return raw;
+    };
+    const QString configured = sanitize(configuredSocketPath);
+    if (!configured.isEmpty())
+        return configured;
+    return sanitize(envSshAuthSock);
+}
+
+QString normalizeSshTunnelTargetHost(const QString &dbHost, bool preferIpv4Loopback) {
+    const QString trimmed = dbHost.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("127.0.0.1");
+    if (preferIpv4Loopback &&
+        (trimmed.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0 ||
+         trimmed == QLatin1String("::1") ||
+         trimmed == QLatin1String("[::1]"))) {
+        return QStringLiteral("127.0.0.1");
+    }
+    return trimmed;
+}
+
+ResolvedCliEndpoint resolveDumpRestoreEndpoint(const ConnectionProfile &profile,
+                                               const QString &localTunnelBindHost,
+                                               int localTunnelPort) {
+    if (profile.ssh.enabled && localTunnelPort >= 1 && localTunnelPort <= 65535) {
+        return {normalizeSshTunnelTargetHost(localTunnelBindHost, true), localTunnelPort, true};
+    }
+    return {profile.host.trimmed(), profile.port, false};
+}
+
+bool isSafeSshTunnelLocalPort(int localPort,
+                              int remoteDbPort,
+                              const QString &remoteDbHost,
+                              QString *warning) {
+    if (localPort < 1024 || localPort > 65535) {
+        if (warning) {
+            *warning = QStringLiteral("SSH tunnel local bind port must be between 1024 and 65535.");
+        }
+        return false;
+    }
+    if (remoteDbPort > 0 && localPort == remoteDbPort) {
+        if (warning) {
+            *warning = QStringLiteral(
+                           "Local tunnel port %1 matches remote DB port (%2:%1) and may collide with a local service.")
+                           .arg(localPort)
+                           .arg(remoteDbHost.trimmed());
+        }
+        return false;
+    }
+    return true;
 }
 
 }

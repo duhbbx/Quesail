@@ -1,11 +1,13 @@
 #include "quesail/local_store.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QTemporaryFile>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <chrono>
 #include <sqlite3.h>
@@ -66,6 +68,7 @@ struct Statement {
 };
 } // namespace
 struct LocalStore::Impl {
+  QString path;
   sqlite3 *db = nullptr;
   ~Impl() {
     if (db)
@@ -160,6 +163,7 @@ void migrateLocalWorkspace(const QString &directory) {
   copy.setAutoRemove(false);
 }
 LocalStore::LocalStore(const QString &path) : d(std::make_unique<Impl>()) {
+  d->path = path;
   if (QFileInfo(path).isSymLink())
     throw std::runtime_error("本地配置数据库不能是符号链接");
   if (!QDir().mkpath(QFileInfo(path).absolutePath()))
@@ -332,5 +336,225 @@ std::optional<QByteArray> localDocument(const QString &database,
       store.putDocument(key, bytes);
   });
   return store.document(key);
+}
+
+bool LocalStore::checkpointWal(qint64 *walBytesAfter) {
+  if (!d || !d->db)
+    return false;
+  char *err = nullptr;
+  sqlite3_exec(d->db, "PRAGMA journal_size_limit = 16777216;", nullptr, nullptr, &err);
+  sqlite3_free(err);
+  int logFrames = 0;
+  int ckptFrames = 0;
+  const int rc = sqlite3_wal_checkpoint_v2(
+      d->db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &ckptFrames);
+  if (walBytesAfter) {
+    const QFileInfo walInfo(d->path + QStringLiteral("-wal"));
+    *walBytesAfter = (walInfo.exists() && walInfo.isFile()) ? walInfo.size() : 0;
+  }
+  return rc == SQLITE_OK;
+}
+
+SqliteWalHealth checkSqliteWalHealth(const QString &dbPath, qint64 warnThresholdBytes) {
+  SqliteWalHealth health;
+  const QFileInfo dbInfo(dbPath);
+  if (dbInfo.exists() && dbInfo.isFile())
+    health.dbBytes = dbInfo.size();
+  const QFileInfo walInfo(dbPath + QStringLiteral("-wal"));
+  if (walInfo.exists() && walInfo.isFile())
+    health.walBytes = walInfo.size();
+  health.exceedsThreshold = (warnThresholdBytes > 0 && health.walBytes >= warnThresholdBytes);
+  return health;
+}
+
+LocalStoreIntegrityReport checkLocalStoreIntegrity(const QString &dbPath) {
+  LocalStoreIntegrityReport report;
+  const QFileInfo info(dbPath);
+  if (!info.exists()) {
+    report.healthy = true;
+    report.exists = false;
+    report.detail = QStringLiteral("数据库尚未创建");
+    return report;
+  }
+  report.exists = true;
+  if (!info.isFile() || info.size() == 0) {
+    report.healthy = false;
+    report.detail = QStringLiteral("本地库文件无效或为空");
+    return report;
+  }
+  sqlite3 *raw = nullptr;
+  const QByteArray encoded = QFile::encodeName(dbPath);
+  const int openRc = sqlite3_open_v2(
+      encoded.constData(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
+  SqliteHandle handle(raw, &sqlite3_close);
+  if (openRc != SQLITE_OK || !handle) {
+    report.healthy = false;
+    report.detail = handle ? QString::fromUtf8(sqlite3_errmsg(handle.get()))
+                           : QStringLiteral("无法打开 SQLite 文件");
+    return report;
+  }
+  sqlite3_stmt *stmt = nullptr;
+  const int prepRc = sqlite3_prepare_v2(handle.get(), "PRAGMA quick_check(1);", -1, &stmt, nullptr);
+  if (prepRc != SQLITE_OK || !stmt) {
+    report.healthy = false;
+    report.detail = QString::fromUtf8(sqlite3_errmsg(handle.get()));
+    return report;
+  }
+  const int stepRc = sqlite3_step(stmt);
+  if (stepRc == SQLITE_ROW) {
+    const QString result = QString::fromUtf8(
+        reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))).trimmed();
+    report.healthy = (result.compare(QLatin1String("ok"), Qt::CaseInsensitive) == 0);
+    report.detail = result;
+  } else {
+    report.healthy = false;
+    report.detail = QString::fromUtf8(sqlite3_errmsg(handle.get()));
+  }
+  sqlite3_finalize(stmt);
+  return report;
+}
+
+QString quarantineCorruptLocalStore(const QString &dbPath, const QString &stamp) {
+  if (!QFileInfo::exists(dbPath))
+    return {};
+  const QString suffix = QStringLiteral(".corrupt.") +
+      (stamp.trimmed().isEmpty()
+           ? QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddHHmmss"))
+           : stamp.trimmed());
+  const QString movedMain = dbPath + suffix;
+  if (!QFile::rename(dbPath, movedMain))
+    return {};
+  for (const QString &side : {QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+    const QString sidePath = dbPath + side;
+    if (QFileInfo::exists(sidePath))
+      QFile::rename(sidePath, sidePath + suffix);
+  }
+  return movedMain;
+}
+
+SqliteMissingModuleHint diagnoseSqliteMissingModuleError(const QString &errorText) {
+  SqliteMissingModuleHint hint;
+  static const QRegularExpression moduleRe(
+      QStringLiteral("no\\s+such\\s+module\\s*:\\s*([A-Za-z0-9_.-]+)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = moduleRe.match(errorText);
+  if (!match.hasMatch())
+    return hint;
+
+  hint.detected = true;
+  hint.moduleName = match.captured(1);
+  const QString lower = hint.moduleName.toLower();
+  if (lower == QLatin1String("vec0")) {
+    hint.suggestedExtension = QStringLiteral("sqlite-vec");
+  } else if (lower == QLatin1String("spatialite") ||
+             lower == QLatin1String("virtualspatialindex")) {
+    hint.suggestedExtension = QStringLiteral("mod_spatialite");
+  } else if (lower == QLatin1String("fts5")) {
+    hint.suggestedExtension = QStringLiteral("sqlite3-fts5");
+  } else if (lower == QLatin1String("rtree")) {
+    hint.suggestedExtension = QStringLiteral("sqlite3-rtree");
+  } else if (lower == QLatin1String("spellfix1")) {
+    hint.suggestedExtension = QStringLiteral("spellfix");
+  } else {
+    hint.suggestedExtension = hint.moduleName;
+  }
+  hint.remediation = QStringLiteral(
+      "SQLite virtual table module '%1' requires loading the '%2' extension before querying.")
+      .arg(hint.moduleName, hint.suggestedExtension);
+  return hint;
+}
+
+bool validateSqliteExtensionPath(const QString &path, QString *reason) {
+  const QString trimmed = path.trimmed();
+  if (trimmed.isEmpty()) {
+    if (reason) *reason = QStringLiteral("Extension path is empty.");
+    return false;
+  }
+  for (const QChar ch : trimmed) {
+    if (ch.unicode() < 32) {
+      if (reason) *reason = QStringLiteral("Extension path contains control characters.");
+      return false;
+    }
+  }
+  const QString slashed = QString(trimmed).replace(QLatin1Char('\\'), QLatin1Char('/'));
+  if (slashed.split(QLatin1Char('/'), Qt::SkipEmptyParts).contains(QStringLiteral(".."))) {
+    if (reason) *reason = QStringLiteral("Extension path must not contain '..' traversal segments.");
+    return false;
+  }
+  const QString normalized = QDir::cleanPath(slashed);
+  const QString lower = normalized.toLower();
+  if (!lower.endsWith(QLatin1String(".dylib")) &&
+      !lower.endsWith(QLatin1String(".so")) &&
+      !lower.endsWith(QLatin1String(".dll"))) {
+    if (reason) *reason = QStringLiteral("SQLite extension must use .dylib, .so, or .dll.");
+    return false;
+  }
+  return true;
+}
+
+QString inferSqliteColumnTypeFromSamples(const QStringList &sampleValues) {
+  static const QRegularExpression strictIntRe(
+      QStringLiteral("\\A[+-]?(?:0|[1-9]\\d*)\\z"));
+  static const QRegularExpression strictRealRe(
+      QStringLiteral("\\A[+-]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?\\z"));
+  bool sawValue = false;
+  bool allInt = true;
+  bool allReal = true;
+
+  for (const QString &raw : sampleValues) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty())
+      continue;
+    sawValue = true;
+    if (allInt && !strictIntRe.match(s).hasMatch())
+      allInt = false;
+    if (allReal && !strictRealRe.match(s).hasMatch())
+      allReal = false;
+    if (!allInt && !allReal)
+      return QStringLiteral("TEXT");
+  }
+  if (!sawValue)
+    return QStringLiteral("TEXT");
+  if (allInt)
+    return QStringLiteral("INTEGER");
+  if (allReal)
+    return QStringLiteral("REAL");
+  return QStringLiteral("TEXT");
+}
+
+QString buildSqliteCsvCreateTableSql(const QString &tableName,
+                                     const QStringList &headers,
+                                     const QVector<QStringList> &sampleRows) {
+  const QString tbl = tableName.trimmed();
+  if (tbl.isEmpty() || headers.isEmpty())
+    return {};
+  auto qIdent = [](const QString &id) {
+    return QLatin1Char('"') + QString(id).replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"');
+  };
+
+  QSet<QString> usedCols;
+  QStringList colDefs;
+  colDefs.reserve(headers.size());
+  for (int c = 0; c < headers.size(); ++c) {
+    QString colName = headers.at(c).trimmed();
+    if (colName.isEmpty())
+      colName = QStringLiteral("column_%1").arg(c + 1);
+    QString candidate = colName;
+    int suffix = 2;
+    while (usedCols.contains(candidate.toCaseFolded())) {
+      candidate = QStringLiteral("%1_%2").arg(colName).arg(suffix++);
+    }
+    usedCols.insert(candidate.toCaseFolded());
+
+    QStringList samples;
+    samples.reserve(sampleRows.size());
+    for (const QStringList &row : sampleRows) {
+      if (c < row.size())
+        samples.append(row.at(c));
+    }
+    colDefs.append(QStringLiteral("%1 %2").arg(qIdent(candidate), inferSqliteColumnTypeFromSamples(samples)));
+  }
+  return QStringLiteral("CREATE TABLE IF NOT EXISTS %1 (%2);")
+      .arg(qIdent(tbl), colDefs.join(QStringLiteral(", ")));
 }
 } // namespace quesail

@@ -1,6 +1,7 @@
 #include "quesail/third_party_import.hpp"
 
 #include "quesail/database.hpp"
+#include "quesail/document_commands.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -823,6 +824,42 @@ void parseNavicat(const QByteArray &bytes, ThirdPartyImportPlan &plan) {
                     profile.oracle.addressKind = OracleAddressKind::SID;
 
                 profile.user = attr(attrs, {"UserName", "User", "Username"}).trimmed();
+
+                if (profile.driver == DatabaseKind::MongoDb || profile.driver == DatabaseKind::DocumentDb) {
+                    const QString mongoUri = attr(attrs, {"Uri", "MongoUri", "URI", "ConnectionString"}).trimmed();
+                    if (!mongoUri.isEmpty()) {
+                        const MongoReplicaSetConfig parsed = parseMongoConnectionUri(mongoUri);
+                        if (parsed.error.isEmpty()) {
+                            if (profile.host.isEmpty() && !parsed.hosts.isEmpty()) {
+                                const QString firstHost = parsed.hosts.first();
+                                const int cPos = firstHost.lastIndexOf(QLatin1Char(':'));
+                                if (cPos > 0 && !firstHost.startsWith(QLatin1Char('['))) {
+                                    profile.host = firstHost.left(cPos);
+                                    const int p = parsePortNumber(firstHost.mid(cPos + 1));
+                                    if (p > 0)
+                                        profile.port = p;
+                                } else {
+                                    profile.host = firstHost;
+                                }
+                            }
+                            if (profile.user.isEmpty() && !parsed.username.isEmpty())
+                                profile.user = parsed.username;
+                            if (profile.database.isEmpty() && !parsed.database.isEmpty())
+                                profile.database = parsed.database;
+                            profile.tls = profile.tls || parsed.tls;
+                            if (!parsed.replicaSet.isEmpty())
+                                profile.advanced.extraOptions += (profile.advanced.extraOptions.isEmpty() ? QString() : QStringLiteral(";")) + QStringLiteral("replicaSet=") + parsed.replicaSet;
+                            if (!parsed.authSource.isEmpty())
+                                profile.advanced.extraOptions += (profile.advanced.extraOptions.isEmpty() ? QString() : QStringLiteral(";")) + QStringLiteral("authSource=") + parsed.authSource;
+                        }
+                    }
+                    const QString xmlReplicaSet = attr(attrs, {"ReplicaSet", "ReplicaSetName"}).trimmed();
+                    if (!xmlReplicaSet.isEmpty() && !profile.advanced.extraOptions.contains(QStringLiteral("replicaSet=")))
+                        profile.advanced.extraOptions += (profile.advanced.extraOptions.isEmpty() ? QString() : QStringLiteral(";")) + QStringLiteral("replicaSet=") + xmlReplicaSet;
+                    const QString xmlAuthDb = attr(attrs, {"AuthDatabase", "AuthSource"}).trimmed();
+                    if (!xmlAuthDb.isEmpty() && !profile.advanced.extraOptions.contains(QStringLiteral("authSource=")))
+                        profile.advanced.extraOptions += (profile.advanced.extraOptions.isEmpty() ? QString() : QStringLiteral(";")) + QStringLiteral("authSource=") + xmlAuthDb;
+                }
 
                 const auto envRaw = attr(attrs, {"Environment", "Enviroment"});
                 if (!envRaw.isEmpty())
@@ -1742,6 +1779,164 @@ WorkspaceProfiles applyThirdPartyImport(WorkspaceProfiles current,
     }
 
     return current;
+}
+
+namespace {
+
+DatabaseKind mapSqlarkDriverKind(const QString &rawType) {
+    const QString t = rawType.trimmed().toLower();
+    if (t == QLatin1String("mysql") || t == QLatin1String("mariadb"))
+        return DatabaseKind::MySQL;
+    if (t == QLatin1String("postgresql") || t == QLatin1String("postgres") || t == QLatin1String("pg"))
+        return DatabaseKind::PostgreSQL;
+    if (t == QLatin1String("oracle"))
+        return DatabaseKind::Oracle;
+    if (t == QLatin1String("dm") || t == QLatin1String("dameng"))
+        return DatabaseKind::Dameng;
+    if (t == QLatin1String("kingbase") || t == QLatin1String("kingbasees"))
+        return DatabaseKind::Kingbase;
+    if (t == QLatin1String("oceanbase"))
+        return DatabaseKind::OceanBase;
+    if (t == QLatin1String("sqlserver") || t == QLatin1String("mssql"))
+        return DatabaseKind::SQLServer;
+    if (t == QLatin1String("sqlite"))
+        return DatabaseKind::SQLite;
+    if (t == QLatin1String("redis"))
+        return DatabaseKind::Redis;
+    return DatabaseKind::MySQL;
+}
+
+int defaultPortForSqlarkKind(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::PostgreSQL:
+    case DatabaseKind::Kingbase:
+        return 5432;
+    case DatabaseKind::Oracle:
+        return 1521;
+    case DatabaseKind::Dameng:
+        return 5236;
+    case DatabaseKind::OceanBase:
+        return 2881;
+    case DatabaseKind::SQLServer:
+        return 1433;
+    case DatabaseKind::Redis:
+        return 6379;
+    case DatabaseKind::SQLite:
+        return 0;
+    default:
+        return 3306;
+    }
+}
+
+} // namespace
+
+QVector<ThirdPartyImportItem> parseSqlarkConnectionsJson(const QByteArray &jsonBytes,
+                                                         QStringList *warnings) {
+    QVector<ThirdPartyImportItem> items;
+    if (jsonBytes.trimmed().isEmpty()) {
+        if (warnings) warnings->append(QStringLiteral("SQLark JSON payload is empty."));
+        return items;
+    }
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError) {
+        if (warnings) warnings->append(QStringLiteral("Invalid SQLark JSON: %1").arg(err.errorString()));
+        return items;
+    }
+
+    QJsonArray array;
+    if (doc.isArray()) {
+        array = doc.array();
+    } else if (doc.isObject()) {
+        const QJsonObject root = doc.object();
+        for (const QString &key : {QStringLiteral("connections"), QStringLiteral("dataSources"), QStringLiteral("list")}) {
+            if (root.value(key).isArray()) {
+                array = root.value(key).toArray();
+                break;
+            }
+        }
+    }
+    if (array.isEmpty()) {
+        if (warnings) warnings->append(QStringLiteral("No connections array found in SQLark JSON."));
+        return items;
+    }
+
+    for (const QJsonValue &val : array) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        auto pickStr = [&obj](std::initializer_list<const char *> keys) {
+            for (const char *k : keys) {
+                const QString v = obj.value(QLatin1String(k)).toString().trimmed();
+                if (!v.isEmpty())
+                    return v;
+            }
+            return QString();
+        };
+
+        const QString typeStr = pickStr({"type", "dbType", "driver"});
+        const DatabaseKind kind = mapSqlarkDriverKind(typeStr);
+
+        ConnectionProfile p;
+        p.driver = kind;
+        p.name = pickStr({"name", "connName", "title"});
+        p.host = pickStr({"host", "ip", "server"});
+        if (p.host.isEmpty() && kind != DatabaseKind::SQLite)
+            p.host = QStringLiteral("localhost");
+        const int parsedPort = obj.value(QStringLiteral("port")).toInt(0);
+        p.port = parsedPort > 0 ? parsedPort : defaultPortForSqlarkKind(kind);
+        p.database = pickStr({"database", "dbName", "serviceName", "schema", "filePath"});
+        p.user = pickStr({"user", "username"});
+        p.password.clear();
+        p.savePassword = false;
+        p.credentialSource = CredentialSource::Prompt;
+
+        if (kind == DatabaseKind::SQLite && p.database.isEmpty()) {
+            if (warnings) warnings->append(QStringLiteral("Skipped SQLark SQLite entry missing file/database path."));
+            continue;
+        }
+        if (p.name.isEmpty())
+            p.name = (kind == DatabaseKind::SQLite) ? QFileInfo(p.database).fileName() : QStringLiteral("%1@%2").arg(p.database, p.host);
+
+        ThirdPartyImportItem item;
+        item.profile = std::move(p);
+        item.groupName = pickStr({"group", "folderName", "groupName"});
+        item.sourceFormat = QStringLiteral("SQLark");
+        if (!pickStr({"password", "pwd"}).isEmpty()) {
+            item.warning = QStringLiteral("Imported passwords are excluded for security; re-enter credentials in connection settings.");
+            if (warnings) warnings->append(QStringLiteral("%1: %2").arg(item.profile.name, item.warning));
+        }
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+void normalizeImportedConnectionForSecretStorage(ConnectionProfile &profile,
+                                                 bool wantsSavedPassword) {
+    if (profile.id.trimmed().isEmpty())
+        profile.id = QUuid::createUuid().toString(QUuid::Id128);
+
+    if (profile.driver == DatabaseKind::SQLite || profile.driver == DatabaseKind::DuckDB) {
+        profile.password.clear();
+        profile.savePassword = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        return;
+    }
+
+    if (wantsSavedPassword) {
+        profile.savePassword = true;
+        if (profile.credentialSource == CredentialSource::Prompt ||
+            profile.credentialSource == CredentialSource::LocalDocker) {
+            profile.credentialSource = CredentialSource::SystemStore;
+        }
+    } else {
+        profile.password.clear();
+        profile.savePassword = false;
+        if (profile.credentialSource == CredentialSource::SystemStore ||
+            profile.credentialSource == CredentialSource::LocalEncrypted) {
+            profile.credentialSource = CredentialSource::Prompt;
+        }
+    }
 }
 
 } // namespace quesail

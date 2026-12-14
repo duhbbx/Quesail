@@ -92,6 +92,10 @@ BatchCompileResult batchCompileInvalidObjects(Database &db, const ConnectionProf
                                               const Cancellation &cancel = cancellation());
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);
+QString sqlServerRoutineDefinitionSql(const QString &schema, const QString &routineName);
+enum class PgRoutineCategory { Function, Procedure, TriggerFunction, Aggregate, Window };
+PgRoutineCategory classifyPostgresRoutine(const QString &prokind, const QString &returnTypeName);
+QString postgresRoutinesByCategorySql(const QString &schema, PgRoutineCategory category);
 }
 Q_DECLARE_METATYPE(quesail::SourceCompileError)
 Q_DECLARE_METATYPE(quesail::SourceDesignResult)

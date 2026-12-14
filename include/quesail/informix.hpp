@@ -27,4 +27,22 @@ SourceDefinition readInformixSource(Database&, const CatalogNode&, const Cancell
 SourceDesignResult applyInformixSource(const ConnectionProfile&, const SourceDefinition&, const CatalogNode&,
                                       const QString&, bool, const Cancellation&);
 CatalogResult loadInformixObjects(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+
+struct InformixQualifiedRef {
+    QString database;
+    QString owner;
+    QString object;
+};
+InformixQualifiedRef parseInformixQualifiedRef(const QString& raw);
+QString formatInformixQualifiedRef(const InformixQualifiedRef& ref);
+
+struct InformixLocaleProperties {
+    QString dbLocale;
+    QString clientLocale;
+    QString newCodeset;
+    bool enableGlu = false;
+};
+InformixLocaleProperties buildInformixLocaleProperties(const QString& dbLocale,
+                                                       const QString& clientLocale = {});
+QString formatInformixLocaleJdbcSuffix(const InformixLocaleProperties& props);
 }

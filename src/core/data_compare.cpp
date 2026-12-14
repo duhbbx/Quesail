@@ -768,4 +768,152 @@ DataSyncApplyResult applyDataSyncSql(const ConnectionProfile &target, const QStr
     return out;
 }
 
+namespace {
+QString dataCompareMarkdownCell(QString text) {
+    text.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+    text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    return text.trimmed();
+}
+
+QString formatCompareValueText(const QVariant &v) {
+    if (!v.isValid() || v.isNull())
+        return QStringLiteral("NULL");
+    if (v.userType() == QMetaType::QByteArray)
+        return QStringLiteral("0x") + QString::fromLatin1(v.toByteArray().toHex());
+    return v.toString();
+}
+} // namespace
+
+QString formatDataCompareReportMarkdown(const DataCompareResult &result,
+                                        const QString &sourceLabel,
+                                        const QString &targetLabel,
+                                        int maxDiffRows) {
+    const QString srcName = sourceLabel.trimmed().isEmpty() ? QStringLiteral("源表") : sourceLabel.trimmed();
+    const QString dstName = targetLabel.trimmed().isEmpty() ? QStringLiteral("目标表") : targetLabel.trimmed();
+
+    QStringList lines;
+    lines << QStringLiteral("# 数据对比报告");
+    lines << QString();
+    lines << QStringLiteral("- **源表**：%1").arg(dataCompareMarkdownCell(srcName));
+    lines << QStringLiteral("- **目标表**：%1").arg(dataCompareMarkdownCell(dstName));
+    lines << QStringLiteral("- **统计摘要**：相同 %1 行 · 仅源表 %2 行 · 仅目标表 %3 行 · 字段差异 %4 行")
+                 .arg(result.identicalCount)
+                 .arg(result.onlyInSourceCount)
+                 .arg(result.onlyInTargetCount)
+                 .arg(result.differentCount);
+    if (result.truncated)
+        lines << QStringLiteral("- **提示**：源或目标结果集已达到行数上限，本报告为截断后对比结果。");
+    lines << QString();
+
+    QVector<const DataRowDiff *> nonIdentical;
+    nonIdentical.reserve(result.diffs.size());
+    for (const DataRowDiff &d : result.diffs) {
+        if (d.kind != DataRowDiffKind::Identical)
+            nonIdentical.push_back(&d);
+    }
+    if (nonIdentical.isEmpty()) {
+        lines << QStringLiteral("未发现数据差异。");
+        return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+    }
+
+    const int limit = std::clamp(maxDiffRows, 1, 2000);
+    const int shown = qMin(nonIdentical.size(), limit);
+    lines << QStringLiteral("| # | 主键值 | 差异类型 | 字段差异明细 |");
+    lines << QStringLiteral("| --- | --- | --- | --- |");
+
+    for (int i = 0; i < shown; ++i) {
+        const DataRowDiff &d = *nonIdentical.at(i);
+        QStringList keyParts;
+        for (int k = 0; k < d.keyValues.size(); ++k) {
+            const QString kName = result.keyColumns.value(k);
+            const QString kVal = formatCompareValueText(d.keyValues.at(k));
+            keyParts << (kName.isEmpty() ? kVal : QStringLiteral("%1=%2").arg(kName, kVal));
+        }
+        const QString keyText = keyParts.isEmpty() ? QStringLiteral("-") : keyParts.join(QStringLiteral(", "));
+
+        QString kindLabel;
+        QString detailText;
+        switch (d.kind) {
+        case DataRowDiffKind::OnlyInSource:
+            kindLabel = QStringLiteral("仅源表");
+            detailText = QStringLiteral("目标表缺失此行");
+            break;
+        case DataRowDiffKind::OnlyInTarget:
+            kindLabel = QStringLiteral("仅目标表");
+            detailText = QStringLiteral("源表缺失此行");
+            break;
+        case DataRowDiffKind::Different: {
+            kindLabel = QStringLiteral("字段差异");
+            QStringList colChanges;
+            for (int colIdx : d.changedColumns) {
+                const QString colName = result.columns.value(colIdx, QStringLiteral("col_%1").arg(colIdx + 1));
+                const QString sv = formatCompareValueText(d.sourceValues.value(colIdx));
+                const QString tv = formatCompareValueText(d.targetValues.value(colIdx));
+                colChanges << QStringLiteral("%1: %2 -> %3").arg(colName, sv, tv);
+            }
+            detailText = colChanges.join(QStringLiteral("; "));
+            break;
+        }
+        case DataRowDiffKind::Identical:
+            kindLabel = QStringLiteral("相同");
+            break;
+        }
+
+        lines << QStringLiteral("| %1 | %2 | %3 | %4 |")
+                     .arg(i + 1)
+                     .arg(dataCompareMarkdownCell(keyText),
+                          kindLabel,
+                          dataCompareMarkdownCell(detailText));
+    }
+    if (nonIdentical.size() > shown)
+        lines << QStringLiteral("\n*其余 %1 条差异已省略（显示上限 %2 行）。*").arg(nonIdentical.size() - shown).arg(shown);
+
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString formatDataCompareBatchSql(DatabaseKind kind,
+                                    const QStringList &statements,
+                                    bool wrapInTransaction) {
+    QStringList cleaned;
+    cleaned.reserve(statements.size());
+    for (const QString &raw : statements) {
+        QString s = raw.trimmed();
+        while (s.endsWith(QLatin1Char(';')))
+            s.chop(1);
+        s = s.trimmed();
+        if (!s.isEmpty())
+            cleaned.push_back(s);
+    }
+    if (cleaned.isEmpty())
+        return {};
+
+    if (!wrapInTransaction)
+        return cleaned.join(QStringLiteral(";\n")) + QLatin1Char(';');
+
+    if (usesOracleSql(kind)) {
+        const bool hasBlock = std::any_of(cleaned.cbegin(), cleaned.cend(), [](const QString &s) {
+            return s.startsWith(QLatin1String("BEGIN"), Qt::CaseInsensitive) ||
+                   s.startsWith(QLatin1String("DECLARE"), Qt::CaseInsensitive);
+        });
+        if (hasBlock)
+            return cleaned.join(QStringLiteral(";\n")) + QStringLiteral(";\nCOMMIT;");
+        QStringList body;
+        body.reserve(cleaned.size() + 3);
+        body << QStringLiteral("BEGIN");
+        for (const QString &s : cleaned)
+            body << QStringLiteral("  %1;").arg(s);
+        body << QStringLiteral("  COMMIT;") << QStringLiteral("END;");
+        return body.join(QLatin1Char('\n'));
+    }
+
+    const QString joined = cleaned.join(QStringLiteral(";\n")) + QLatin1Char(';');
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("BEGIN TRANSACTION;\n%1\nCOMMIT TRANSACTION;").arg(joined);
+    if (isMySqlFamily(kind))
+        return QStringLiteral("START TRANSACTION;\n%1\nCOMMIT;").arg(joined);
+    return QStringLiteral("BEGIN;\n%1\nCOMMIT;").arg(joined);
+}
+
 } // namespace quesail

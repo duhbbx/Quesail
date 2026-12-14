@@ -93,4 +93,29 @@ QString exportNeo4jStructure(const ConnectionProfile& profile,const CatalogNode&
         return QString::fromUtf8(error.what());
     }
 }
+
+bool cypherReturnsOnlyNodesHint(const QString& cypher) {
+    const QString text = cypher.simplified();
+    if (text.isEmpty())
+        return false;
+    if (text.contains(QStringLiteral("-[")) || text.contains(QStringLiteral("->")) ||
+        text.contains(QStringLiteral("<-"))) {
+        return false;
+    }
+    static const QRegularExpression matchReturnRe(
+        QStringLiteral("\\bMATCH\\s*\\([^)]*\\)\\s+RETURN\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return matchReturnRe.match(text).hasMatch();
+}
+
+QString buildNeo4jGraphPreviewCypher(const QString& label, int limit) {
+    const int capped = qBound(1, limit, 1000);
+    const QString trimmed = label.trimmed();
+    const QString nodePattern = trimmed.isEmpty()
+        ? QStringLiteral("(n)")
+        : QStringLiteral("(n:%1)").arg(neo4jIdentifier(trimmed));
+    return QStringLiteral("MATCH %1 OPTIONAL MATCH (n)-[r]-(m) RETURN n, r, m LIMIT %2")
+        .arg(nodePattern)
+        .arg(capped);
+}
 }

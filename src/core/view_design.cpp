@@ -441,4 +441,270 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     const bool incremental = usesGaussCatalog(p.driver) && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }
+
+namespace {
+
+QString unquotePgIdentifier(const QString& rawToken) {
+    const QString s = rawToken.trimmed();
+    if (s.size() >= 2 && s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) {
+        QString inner = s.mid(1, s.size() - 2);
+        inner.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+        return inner;
+    }
+    return s.toLower();
+}
+
+struct ExtractedViewColumns {
+    QStringList columns;
+    bool reliable = false;
+};
+
+ExtractedViewColumns extractPostgresViewProjectionNames(const QString& sqlText) {
+    ExtractedViewColumns out;
+    const QByteArray bytes = sqlText.toUtf8();
+    const auto lexed = sql::lex(bytes.toStdString(), scriptDialect(DatabaseKind::PostgreSQL));
+    QVector<sql::Token> ts;
+    ts.reserve(static_cast<int>(lexed.tokens.size()));
+    for (const auto& t : lexed.tokens) {
+        if (t.kind != sql::TokenKind::Comment)
+            ts.push_back(t);
+    }
+    auto textOf = [&](int idx) -> QString {
+        return QString::fromUtf8(bytes.mid(ts[idx].begin, ts[idx].end - ts[idx].begin));
+    };
+
+    int asIdx = -1;
+    int depth = 0;
+    bool sawView = false;
+    int parenColStart = -1;
+    int parenColEnd = -1;
+    for (int i = 0; i < ts.size(); ++i) {
+        const QString w = textOf(i);
+        const QString up = w.toUpper();
+        if (ts[i].kind == sql::TokenKind::Word && up == QLatin1String("VIEW") && depth == 0) {
+            sawView = true;
+            continue;
+        }
+        if (w == QLatin1String("(")) {
+            if (sawView && depth == 0 && parenColStart < 0 && asIdx < 0)
+                parenColStart = i;
+            ++depth;
+            continue;
+        }
+        if (w == QLatin1String(")")) {
+            --depth;
+            if (sawView && depth == 0 && parenColStart >= 0 && parenColEnd < 0 && asIdx < 0)
+                parenColEnd = i;
+            continue;
+        }
+        if (depth == 0 && ts[i].kind == sql::TokenKind::Word && up == QLatin1String("AS")) {
+            asIdx = i;
+            break;
+        }
+    }
+
+    if (parenColStart >= 0 && parenColEnd > parenColStart + 1) {
+        for (int i = parenColStart + 1; i < parenColEnd; ++i) {
+            const QString w = textOf(i);
+            if (w == QLatin1String(","))
+                continue;
+            if (ts[i].kind == sql::TokenKind::Word || ts[i].kind == sql::TokenKind::QuotedIdentifier)
+                out.columns.push_back(unquotePgIdentifier(w));
+        }
+        out.reliable = !out.columns.isEmpty();
+        return out;
+    }
+
+    int selectIdx = -1;
+    depth = 0;
+    const int searchFrom = asIdx >= 0 ? asIdx + 1 : 0;
+    for (int i = searchFrom; i < ts.size(); ++i) {
+        const QString w = textOf(i);
+        if (w == QLatin1String("("))
+            ++depth;
+        else if (w == QLatin1String(")") && depth > 0)
+            --depth;
+        else if (depth == 0 && ts[i].kind == sql::TokenKind::Word &&
+                 w.compare(QLatin1String("SELECT"), Qt::CaseInsensitive) == 0) {
+            selectIdx = i;
+            break;
+        }
+    }
+    if (selectIdx < 0)
+        return out;
+
+    int projStart = selectIdx + 1;
+    if (projStart < ts.size() && ts[projStart].kind == sql::TokenKind::Word) {
+        const QString kw = textOf(projStart).toUpper();
+        if (kw == QLatin1String("ALL")) {
+            ++projStart;
+        } else if (kw == QLatin1String("DISTINCT")) {
+            ++projStart;
+            if (projStart < ts.size() && ts[projStart].kind == sql::TokenKind::Word &&
+                textOf(projStart).compare(QLatin1String("ON"), Qt::CaseInsensitive) == 0 &&
+                projStart + 1 < ts.size() && textOf(projStart + 1) == QLatin1String("(")) {
+                int onDepth = 0;
+                for (int j = projStart + 1; j < ts.size(); ++j) {
+                    const QString t = textOf(j);
+                    if (t == QLatin1String("("))
+                        ++onDepth;
+                    else if (t == QLatin1String(")") && --onDepth == 0) {
+                        projStart = j + 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    int projEnd = ts.size();
+    depth = 0;
+    for (int i = projStart; i < ts.size(); ++i) {
+        const QString w = textOf(i);
+        if (w == QLatin1String("("))
+            ++depth;
+        else if (w == QLatin1String(")") && depth > 0)
+            --depth;
+        else if (depth == 0) {
+            if (w == QLatin1String(";")) {
+                projEnd = i;
+                break;
+            }
+            if (ts[i].kind == sql::TokenKind::Word) {
+                const QString up = w.toUpper();
+                if (up == QLatin1String("FROM") || up == QLatin1String("INTO") ||
+                    up == QLatin1String("WHERE") || up == QLatin1String("GROUP") ||
+                    up == QLatin1String("HAVING") || up == QLatin1String("UNION") ||
+                    up == QLatin1String("INTERSECT") || up == QLatin1String("EXCEPT") ||
+                    up == QLatin1String("ORDER") || up == QLatin1String("LIMIT")) {
+                    projEnd = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    QVector<QPair<int, int>> items;
+    depth = 0;
+    int itemStart = projStart;
+    for (int i = projStart; i < projEnd; ++i) {
+        const QString w = textOf(i);
+        if (w == QLatin1String("("))
+            ++depth;
+        else if (w == QLatin1String(")") && depth > 0)
+            --depth;
+        else if (depth == 0 && w == QLatin1String(",")) {
+            items.push_back({itemStart, i});
+            itemStart = i + 1;
+        }
+    }
+    if (itemStart < projEnd)
+        items.push_back({itemStart, projEnd});
+
+    if (items.isEmpty())
+        return out;
+
+    for (const auto& span : items) {
+        if (span.first >= span.second)
+            return ExtractedViewColumns{};
+        int itemDepth = 0;
+        int asAliasIdx = -1;
+        for (int i = span.first; i < span.second; ++i) {
+            const QString w = textOf(i);
+            if (w == QLatin1String("("))
+                ++itemDepth;
+            else if (w == QLatin1String(")") && itemDepth > 0)
+                --itemDepth;
+            else if (itemDepth == 0 && ts[i].kind == sql::TokenKind::Word &&
+                     w.compare(QLatin1String("AS"), Qt::CaseInsensitive) == 0) {
+                asAliasIdx = i;
+            }
+        }
+        if (asAliasIdx >= 0 && asAliasIdx + 1 < span.second) {
+            out.columns.push_back(unquotePgIdentifier(textOf(span.second - 1)));
+            continue;
+        }
+        const int lastIdx = span.second - 1;
+        const QString lastText = textOf(lastIdx);
+        if (lastText == QLatin1String("*")) {
+            return ExtractedViewColumns{};
+        }
+        if (ts[lastIdx].kind == sql::TokenKind::Word || ts[lastIdx].kind == sql::TokenKind::QuotedIdentifier) {
+            out.columns.push_back(unquotePgIdentifier(lastText));
+        } else {
+            out.columns.push_back(QStringLiteral("?column?"));
+        }
+    }
+
+    out.reliable = !out.columns.isEmpty();
+    return out;
+}
+
+} // namespace
+
+ViewRewriteCompatibility analyzePostgresViewReplacement(const QString& currentViewSql,
+                                                        const QString& candidateViewSql) {
+    ViewRewriteCompatibility result;
+    const auto existing = extractPostgresViewProjectionNames(currentViewSql);
+    const auto candidate = extractPostgresViewProjectionNames(candidateViewSql);
+    result.existingColumns = existing.columns;
+    result.candidateColumns = candidate.columns;
+    if (!existing.reliable || !candidate.reliable)
+        return result;
+
+    if (candidate.columns.size() < existing.columns.size()) {
+        for (int i = candidate.columns.size(); i < existing.columns.size(); ++i)
+            result.removedOrRenamedColumns.push_back(existing.columns.at(i));
+    }
+
+    const int shared = qMin(existing.columns.size(), candidate.columns.size());
+    for (int i = 0; i < shared; ++i) {
+        if (existing.columns.at(i) != candidate.columns.at(i)) {
+            result.removedOrRenamedColumns.push_back(
+                QStringLiteral("%1 -> %2").arg(existing.columns.at(i), candidate.columns.at(i)));
+        }
+    }
+
+    if (!result.removedOrRenamedColumns.isEmpty()) {
+        result.compatibleWithCreateOrReplace = false;
+        result.requiresDropAndRecreate = true;
+        result.reason = QStringLiteral(
+            "PostgreSQL CREATE OR REPLACE VIEW cannot drop, reorder, or rename existing columns; DROP VIEW and recreate required.");
+    }
+    return result;
+}
+
+bool viewDefinitionHasTopLevelOrderBy(const QString& viewSql) {
+    const QByteArray bytes = viewSql.toUtf8();
+    const auto lexed = sql::lex(bytes.toStdString(), scriptDialect(DatabaseKind::PostgreSQL));
+    QVector<sql::Token> ts;
+    ts.reserve(static_cast<int>(lexed.tokens.size()));
+    for (const auto& t : lexed.tokens) {
+        if (t.kind != sql::TokenKind::Comment)
+            ts.push_back(t);
+    }
+    auto textOf = [&](int i) {
+        return QString::fromUtf8(bytes.mid(ts[i].begin, ts[i].end - ts[i].begin));
+    };
+
+    int depth = 0;
+    for (int i = 0; i < ts.size(); ++i) {
+        const QString w = textOf(i);
+        if (w == QLatin1String("(")) {
+            ++depth;
+            continue;
+        }
+        if (w == QLatin1String(")") && depth > 0) {
+            --depth;
+            continue;
+        }
+        if (depth == 0 && ts[i].kind == sql::TokenKind::Word &&
+            w.compare(QLatin1String("ORDER"), Qt::CaseInsensitive) == 0 &&
+            i + 1 < ts.size() && ts[i + 1].kind == sql::TokenKind::Word &&
+            textOf(i + 1).compare(QLatin1String("BY"), Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 }

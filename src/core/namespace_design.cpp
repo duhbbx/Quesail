@@ -1049,4 +1049,29 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
     if(usesOracleSql(p.driver) && !d.password.isEmpty())result.error.replace(d.password,"[redacted]");
     return result;
 }
+
+DefaultCharsetCollation defaultCharsetAndCollationForVersion(DatabaseKind kind,
+                                                             DatabaseVersion version) {
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::GreatSql ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+        kind == DatabaseKind::PolarDbXStandard) {
+        if (version == DatabaseVersion::MySQL5_7 || version == DatabaseVersion::PolarMySql5)
+            return {QStringLiteral("utf8mb4"), QStringLiteral("utf8mb4_general_ci")};
+        return {QStringLiteral("utf8mb4"), QStringLiteral("utf8mb4_0900_ai_ci")};
+    }
+    if (kind == DatabaseKind::MariaDB || kind == DatabaseKind::TiDB ||
+        kind == DatabaseKind::OceanBase || kind == DatabaseKind::Doris ||
+        kind == DatabaseKind::StarRocks) {
+        return {QStringLiteral("utf8mb4"), QStringLiteral("utf8mb4_general_ci")};
+    }
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::OpenGauss ||
+        kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase ||
+        kind == DatabaseKind::Vastbase || kind == DatabaseKind::MogDb ||
+        kind == DatabaseKind::CockroachDb) {
+        return {QStringLiteral("UTF8"), QString()};
+    }
+    if (kind == DatabaseKind::SQLServer)
+        return {QString(), QStringLiteral("SQL_Latin1_General_CP1_CI_AS")};
+    return {QStringLiteral("utf8mb4"), QString()};
+}
 }

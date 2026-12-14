@@ -60,6 +60,7 @@ struct ImportRequest {
     QChar csvDelimiter = QLatin1Char(',');
     bool firstRowHeader = true;
     bool emptyAsNull = true;
+    bool commaDecimal = false;
     bool useTransaction = true;
     bool stopOnError = true;
     ImportWizardDialog::ImportConflictMode conflictMode =
@@ -732,6 +733,10 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     emptyAsNull_ = new quesail::ui::CheckBox(QStringLiteral("空文本视为 NULL"), sourceCard);
     emptyAsNull_->setChecked(true);
     optionsRow->addWidget(emptyAsNull_);
+    commaDecimal_ = new quesail::ui::CheckBox(QStringLiteral("欧式逗号小数 (12,34 → 12.34)"), sourceCard);
+    commaDecimal_->setObjectName(QStringLiteral("importCommaDecimalCheck"));
+    commaDecimal_->setChecked(false);
+    optionsRow->addWidget(commaDecimal_);
     optionsRow->addStretch();
     sourceLayout->addLayout(optionsRow);
 
@@ -961,18 +966,20 @@ void ImportWizardDialog::reject() {
 }
 
 void ImportWizardDialog::chooseFile() {
-    const QString path = QFileDialog::getOpenFileName(
+    const QStringList paths = QFileDialog::getOpenFileNames(
         this,
-        QStringLiteral("选择导入文件"),
+        QStringLiteral("选择导入文件（可多选 CSV/TSV）"),
         QDir::homePath(),
         QStringLiteral("数据文件 (*.xlsx *.csv *.tsv);;Excel 工作簿 (*.xlsx);;CSV 文件 (*.csv);;TSV 文件 (*.tsv);;所有文件 (*)"));
-    if (path.isEmpty())
+    if (paths.isEmpty())
         return;
 
+    batchSourceFiles_ = paths;
+    const QString path = paths.front();
     filePath_->setText(path);
     if (globalSourceBanner_) {
-        globalSourceBanner_->setText(formatImportSourceBanner(path));
-        globalSourceBanner_->setToolTip(QDir::toNativeSeparators(path));
+        globalSourceBanner_->setText(formatImportBatchBanner(batchSourceFiles_));
+        globalSourceBanner_->setToolTip(QDir::toNativeSeparators(paths.join(QLatin1Char('\n'))));
     }
     isXlsx_ = path.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive);
     {
@@ -982,6 +989,102 @@ void ImportWizardDialog::chooseFile() {
     errorLog_->clear();
     errorLog_->hide();
     reloadPreview();
+}
+
+QString ImportWizardDialog::formatImportBatchBanner(const QStringList &filePaths) {
+    if (filePaths.isEmpty())
+        return QStringLiteral("当前数据源：尚未选择导入文件");
+    if (filePaths.size() == 1)
+        return formatImportSourceBanner(filePaths.front());
+    const QFileInfo firstInfo(filePaths.front());
+    return QStringLiteral("已选 %1 个文件（首个：%2）")
+        .arg(filePaths.size())
+        .arg(firstInfo.fileName());
+}
+
+QVector<ImportWizardDialog::CsvParsedCell> ImportWizardDialog::parseCsvLineWithQuotes(const QString &line,
+                                                                                        QChar delimiter) {
+    QVector<CsvParsedCell> cells;
+    QString field;
+    bool inQuotes = false;
+    bool fieldWasQuoted = false;
+    bool atFieldStart = true;
+
+    const int n = line.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = line.at(i);
+        if (inQuotes) {
+            if (ch == QLatin1Char('"')) {
+                if (i + 1 < n && line.at(i + 1) == QLatin1Char('"')) {
+                    field.append(QLatin1Char('"'));
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                field.append(ch);
+            }
+            continue;
+        }
+        if (atFieldStart && ch == QLatin1Char('"')) {
+            inQuotes = true;
+            fieldWasQuoted = true;
+            atFieldStart = false;
+        } else if (ch == delimiter) {
+            cells.push_back({field, fieldWasQuoted});
+            field.clear();
+            fieldWasQuoted = false;
+            atFieldStart = true;
+        } else if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
+            break;
+        } else {
+            field.append(ch);
+            atFieldStart = false;
+        }
+    }
+    cells.push_back({field, fieldWasQuoted});
+    return cells;
+}
+
+QVariant ImportWizardDialog::resolveImportedCellValue(const CsvParsedCell &cell,
+                                                      bool unquotedEmptyAsNull,
+                                                      bool allEmptyAsNull) {
+    if (cell.text.isEmpty()) {
+        if (allEmptyAsNull)
+            return QVariant{};
+        if (unquotedEmptyAsNull && !cell.quoted)
+            return QVariant{};
+        return QStringLiteral("");
+    }
+    if (!cell.quoted && cell.text.compare(QStringLiteral("NULL"), Qt::CaseInsensitive) == 0)
+        return QVariant{};
+    return cell.text;
+}
+
+QVariant ImportWizardDialog::normalizeEuropeanDecimal(const QVariant &value,
+                                                      const QString &targetColumnType,
+                                                      bool enabled) {
+    if (!enabled || !value.isValid() || value.isNull())
+        return value;
+    const QString upperType = targetColumnType.trimmed().section(QLatin1Char('('), 0, 0).trimmed().toUpper();
+    const bool numericTarget =
+        upperType == QLatin1String("DECIMAL") || upperType == QLatin1String("NUMERIC") ||
+        upperType == QLatin1String("NUMBER") || upperType == QLatin1String("FLOAT") ||
+        upperType == QLatin1String("DOUBLE") || upperType == QLatin1String("DOUBLE PRECISION") ||
+        upperType == QLatin1String("REAL") || upperType == QLatin1String("MONEY");
+    if (!numericTarget)
+        return value;
+
+    const QString raw = value.toString().trimmed();
+    // Accept optional sign, optional dot/space thousands groups, and single decimal comma: e.g. "1.234,56" or "-12,5"
+    static const QRegularExpression euRe(
+        QStringLiteral("\\A([+-]?(?:\\d{1,3}(?:\\.\\d{3})+|\\d+)),(\\d+)\\z"));
+    const auto m = euRe.match(raw);
+    if (!m.hasMatch())
+        return value;
+    QString intPart = m.captured(1);
+    intPart.remove(QLatin1Char('.'));
+    return intPart + QLatin1Char('.') + m.captured(2);
 }
 
 void ImportWizardDialog::reloadPreview() {
@@ -1347,6 +1450,7 @@ void ImportWizardDialog::startImport() {
         : (delimKey.isEmpty() ? QLatin1Char(',') : delimKey.at(0));
     req.firstRowHeader = firstRowHeader_->isChecked();
     req.emptyAsNull = emptyAsNull_->isChecked();
+    req.commaDecimal = commaDecimal_ && commaDecimal_->isChecked();
     req.useTransaction = useTransaction_->isChecked();
     req.stopOnError = stopOnError_->isChecked();
     req.conflictMode = static_cast<ImportConflictMode>(conflictModeSelect_->currentData().toInt());
@@ -1378,11 +1482,15 @@ void ImportWizardDialog::startImport() {
     statusLabel_->setText(QStringLiteral("正在连接数据库并导入数据"));
     updateControls();
 
+    QStringList filesToImport = batchSourceFiles_;
+    if (filesToImport.isEmpty() || filesToImport.front().trimmed() != req.filePath)
+        filesToImport = QStringList{req.filePath};
+
     auto cancel = quesail::cancellation();
     importCancel_ = cancel;
 
     QPointer<ImportWizardDialog> self(this);
-    importThread_ = QThread::create([self, req, cancel] {
+    importThread_ = QThread::create([self, req, filesToImport, delimKey, cancel] {
         qint64 imported = 0;
         qint64 failed = 0;
         QStringList errors;
@@ -1426,7 +1534,9 @@ void ImportWizardDialog::startImport() {
                 placeholders.reserve(req.mappings.size());
 
                 for (const auto &m : req.mappings) {
-                    const QVariant val = normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull);
+                    const QVariant val = ImportWizardDialog::normalizeEuropeanDecimal(
+                        normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull),
+                        m.targetColumn.type, req.commaDecimal);
                     if (useFallbackLiterals) {
                         placeholders << quotedFallbackLiteral(val, req.profile.driver);
                     } else {
@@ -1457,7 +1567,9 @@ void ImportWizardDialog::startImport() {
                         QStringList literalVals;
                         literalVals.reserve(req.mappings.size());
                         for (const auto &m : req.mappings) {
-                            const QVariant val = normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull);
+                            const QVariant val = ImportWizardDialog::normalizeEuropeanDecimal(
+                                normalizeImportValue(rawRow.value(m.sourceIndex), req.emptyAsNull),
+                                m.targetColumn.type, req.commaDecimal);
                             literalVals << quotedFallbackLiteral(val, req.profile.driver);
                         }
                         const QString fallbackSql = insertTmpl.prefix + literalVals.join(QStringLiteral(", ")) + insertTmpl.suffix;
@@ -1588,26 +1700,49 @@ void ImportWizardDialog::startImport() {
                 return true;
             };
 
-            qint64 rawIndex = 0;
-            auto onRow = [&](const QVector<QVariant> &rawRow) -> bool {
-                if (cancel->load())
-                    return false;
-                ++rawIndex;
-                if (req.firstRowHeader && rawIndex == 1)
+            for (int fi = 0; fi < filesToImport.size(); ++fi) {
+                if (stoppedEarly || cancel->load())
+                    break;
+                const QString currentPath = filesToImport.at(fi).trimmed();
+                if (currentPath.isEmpty())
+                    continue;
+                if (filesToImport.size() > 1 && self) {
+                    const QString fileMsg = QStringLiteral("正在导入第 %1/%2 个文件：%3")
+                                                .arg(fi + 1)
+                                                .arg(filesToImport.size())
+                                                .arg(QFileInfo(currentPath).fileName());
+                    QMetaObject::invokeMethod(self, [self, fileMsg] {
+                        if (self)
+                            self->statusLabel_->setText(fileMsg);
+                    }, Qt::QueuedConnection);
+                }
+
+                qint64 rawIndex = 0;
+                auto onRow = [&](const QVector<QVariant> &rawRow) -> bool {
+                    if (cancel->load())
+                        return false;
+                    ++rawIndex;
+                    if (req.firstRowHeader && rawIndex == 1)
+                        return true;
+                    batch.push_back({rawIndex, rawRow});
+                    if (batch.size() >= kImportBatchSize)
+                        return flushBatch();
                     return true;
-                batch.push_back({rawIndex, rawRow});
-                if (batch.size() >= kImportBatchSize)
-                    return flushBatch();
-                return true;
-            };
+                };
 
-            if (req.isXlsx)
-                quesail::streamXlsxRows(req.filePath, req.sheetIndex, onRow, cancel);
-            else
-                streamCsvRows(req.filePath, req.csvDelimiter, onRow, cancel);
+                const bool fileIsXlsx = currentPath.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive);
+                if (fileIsXlsx) {
+                    quesail::streamXlsxRows(currentPath, req.sheetIndex, onRow, cancel);
+                } else {
+                    const QChar fileDelim = delimKey == QLatin1String("auto")
+                        ? detectCsvDelimiter(currentPath)
+                        : (delimKey.isEmpty() ? QLatin1Char(',') : delimKey.at(0));
+                    streamCsvRows(currentPath, fileDelim, onRow, cancel);
+                }
 
-            if (!stoppedEarly && !cancel->load())
-                flushBatch();
+                if (!stoppedEarly && !cancel->load())
+                    flushBatch();
+            }
 
             if (outerTxOpen) {
                 if (stoppedEarly || cancel->load()) {

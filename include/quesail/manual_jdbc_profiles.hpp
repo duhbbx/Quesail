@@ -1,5 +1,7 @@
 #pragma once
 #include "quesail/database_types.hpp"
+#include <QByteArray>
+#include <QStringList>
 #include <QUrl>
 
 namespace quesail {
@@ -16,4 +18,5 @@ const QVector<ManualJdbcProfile> &manualJdbcProfiles();
 const ManualJdbcProfile *manualJdbcProfile(DatabaseKind kind);
 void validateManualJdbc(const ConnectionProfile &profile);
 QUrl mogDbJdbcAddress(const ConnectionProfile &profile);
+QStringList parseJdbcDriverServiceManifest(const QByteArray &serviceFileBytes);
 }

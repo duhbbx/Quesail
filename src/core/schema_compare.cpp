@@ -7,6 +7,7 @@
 
 #include <QHash>
 #include <QQueue>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <set>
@@ -654,6 +655,30 @@ QVector<int> topologicalOrderTables(const QVector<int> &indices,
 
 } // namespace
 
+bool matchesSchemaCompareFilter(const TableDefinition &table, const SchemaCompareOptions &options) {
+    const QString kind = table.node.kind.isEmpty() ? QStringLiteral("table") : table.node.kind.toLower();
+    if (kind == QLatin1String("view")) {
+        if (!options.includeViews)
+            return false;
+    } else if (!options.includeTables) {
+        return false;
+    }
+
+    const QString pat = options.nameFilter.trimmed();
+    if (pat.isEmpty())
+        return true;
+
+    const Qt::CaseSensitivity cs = options.caseInsensitiveNames ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    if (pat.contains(QLatin1Char('*')) || pat.contains(QLatin1Char('?'))) {
+        const QRegularExpression re(
+            QRegularExpression::wildcardToRegularExpression(pat),
+            options.caseInsensitiveNames ? QRegularExpression::CaseInsensitiveOption
+                                         : QRegularExpression::NoPatternOption);
+        return re.match(table.node.object).hasMatch();
+    }
+    return table.node.object.contains(pat, cs);
+}
+
 SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::Project &target,
                                           const SchemaCompareOptions &options,
                                           const Cancellation &cancel) {
@@ -681,7 +706,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
     QVector<int> sourceActive, targetActive;
     for (int i = 0; i < source.entities.size(); ++i) {
         const auto &e = source.entities[i];
-        if (e.removed)
+        if (e.removed || !matchesSchemaCompareFilter(e.table, options))
             continue;
         const QString key = makeKey(e.table);
         if (!sourceMap.contains(key)) {
@@ -691,7 +716,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
     }
     for (int i = 0; i < target.entities.size(); ++i) {
         const auto &e = target.entities[i];
-        if (e.removed)
+        if (e.removed || !matchesSchemaCompareFilter(e.table, options))
             continue;
         const QString key = makeKey(e.table);
         if (!targetMap.contains(key)) {
@@ -1240,6 +1265,60 @@ SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const 
     }
 
     return result;
+}
+
+QString adaptDdlForTargetVersion(const QString &ddl, DatabaseKind targetKind,
+                                 DatabaseVersion targetVersion, QStringList *notes) {
+    if (notes)
+        notes->clear();
+    QString out = ddl;
+    if (out.trimmed().isEmpty())
+        return out;
+
+    const auto appendNote = [&](const QString &note) {
+        if (notes && !notes->contains(note))
+            notes->append(note);
+    };
+
+    if (isMySqlFamily(targetKind) &&
+        (targetVersion == DatabaseVersion::MySQL5_7 || targetVersion == DatabaseVersion::PolarMySql5)) {
+        static const QRegularExpression aiCiRe(QStringLiteral("\\butf8mb4_0900_ai_ci\\b"),
+                                               QRegularExpression::CaseInsensitiveOption);
+        if (aiCiRe.match(out).hasMatch()) {
+            out.replace(aiCiRe, QStringLiteral("utf8mb4_general_ci"));
+            appendNote(QStringLiteral("已将 MySQL 8 排序规则 utf8mb4_0900_ai_ci 降级为 utf8mb4_general_ci"));
+        }
+        static const QRegularExpression binRe(QStringLiteral("\\butf8mb4_0900_as_(?:cs|ci)\\b"),
+                                              QRegularExpression::CaseInsensitiveOption);
+        if (binRe.match(out).hasMatch()) {
+            out.replace(binRe, QStringLiteral("utf8mb4_bin"));
+            appendNote(QStringLiteral("已将 MySQL 8 严格区分大小写排序规则降级为 utf8mb4_bin"));
+        }
+        static const QRegularExpression invisibleRe(QStringLiteral("\\s+\\bINVISIBLE\\b"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+        if (invisibleRe.match(out).hasMatch()) {
+            out.replace(invisibleRe, QString());
+            appendNote(QStringLiteral("MySQL 5.7 不支持 INVISIBLE 列/索引修饰符，已移除"));
+        }
+        static const QRegularExpression notEnforcedRe(QStringLiteral("\\s+\\bNOT\\s+ENFORCED\\b"),
+                                                      QRegularExpression::CaseInsensitiveOption);
+        if (notEnforcedRe.match(out).hasMatch()) {
+            out.replace(notEnforcedRe, QString());
+            appendNote(QStringLiteral("MySQL 5.7 不支持 NOT ENFORCED 检查约束修饰符，已移除"));
+        }
+    } else if (targetKind == DatabaseKind::PostgreSQL &&
+               (targetVersion == DatabaseVersion::PostgreSQL12 ||
+                targetVersion == DatabaseVersion::PostgreSQL13)) {
+        static const QRegularExpression orReplaceTrigRe(
+            QStringLiteral("\\bCREATE\\s+OR\\s+REPLACE\\s+TRIGGER\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (orReplaceTrigRe.match(out).hasMatch()) {
+            out.replace(orReplaceTrigRe, QStringLiteral("CREATE TRIGGER"));
+            appendNote(QStringLiteral("PostgreSQL 14 以下不支持 CREATE OR REPLACE TRIGGER，已改为 CREATE TRIGGER"));
+        }
+    }
+
+    return out;
 }
 
 } // namespace quesail

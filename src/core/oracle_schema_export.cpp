@@ -5,6 +5,7 @@
 #include <set>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QScopeGuard>
 #include <QTemporaryFile>
@@ -372,5 +373,124 @@ QStringList buildOracleExpdpArguments(const QString& schema,
         args << QStringLiteral("FLASHBACK_TIME=") + fb;
     }
     return args;
+}
+
+QString formatOracleDdlForDisplay(const QString& rawDdl, const OracleDdlDisplayOptions& options) {
+    QString out = rawDdl;
+    out.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    out.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (out.trimmed().isEmpty())
+        return {};
+
+    if (!options.includeStorage) {
+        static const QRegularExpression storageRe(QStringLiteral("\\bSTORAGE\\s*\\([^)]*\\)"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+        out.replace(storageRe, QString());
+    }
+    if (!options.includeTablespace) {
+        static const QRegularExpression tsRe(QStringLiteral("\\bTABLESPACE\\s+(?:\"[^\"]+\"|[A-Za-z0-9_$#]+)"),
+                                             QRegularExpression::CaseInsensitiveOption);
+        out.replace(tsRe, QString());
+    }
+    if (!options.includeSegmentAttributes) {
+        static const QRegularExpression segRe(
+            QStringLiteral("\\b(?:SEGMENT\\s+CREATION\\s+(?:IMMEDIATE|DEFERRED)|PCTFREE\\s+\\d+|PCTUSED\\s+\\d+|INITRANS\\s+\\d+|MAXTRANS\\s+\\d+|NOCOMPRESS|LOGGING|NOLOGGING)\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        out.replace(segRe, QString());
+    }
+    if (!options.includeSchemaPrefix) {
+        static const QRegularExpression prefixRe(
+            QStringLiteral("\\b(CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:TABLE|VIEW|INDEX|UNIQUE\\s+INDEX)\\s+)(?:\"[^\"]+\"|[A-Za-z0-9_$#]+)\\."),
+            QRegularExpression::CaseInsensitiveOption);
+        out.replace(prefixRe, QStringLiteral("\\1"));
+    }
+
+    QStringList cleanedLines;
+    const QStringList lines = out.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        static const QRegularExpression multiSpaceRe(QStringLiteral("[ \\t]{2,}"));
+        while (line.endsWith(QLatin1Char(' ')) || line.endsWith(QLatin1Char('\t')))
+            line.chop(1);
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const int leadingSpaces = line.size() - trimmed.size();
+        const QString indent = line.left(leadingSpaces);
+        QString collapsed = trimmed;
+        collapsed.replace(multiSpaceRe, QStringLiteral(" "));
+        cleanedLines.append(indent + collapsed);
+    }
+    return cleanedLines.join(QLatin1Char('\n'));
+}
+
+QString oracleViewSourceFallbackSql(const QString& owner, const QString& viewName) {
+    QString cleanOwner = owner.trimmed().toUpper();
+    QString cleanView = viewName.trimmed().toUpper();
+    cleanOwner.replace(QLatin1Char('\''), QStringLiteral("''"));
+    cleanView.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("SELECT TEXT FROM ALL_VIEWS WHERE OWNER = '%1' AND VIEW_NAME = '%2'")
+        .arg(cleanOwner, cleanView);
+}
+
+QString oracleDbmsOutputEnableSql(int bufferBytes) {
+    const int clamped = qBound(2000, bufferBytes, 1000000);
+    return QStringLiteral("BEGIN DBMS_OUTPUT.ENABLE(%1); END;").arg(clamped);
+}
+
+QString oracleDbmsOutputFetchSql(int maxLines) {
+    const int capped = qBound(1, maxLines, 2000);
+    return QStringLiteral(
+               "DECLARE\n"
+               "  l_line VARCHAR2(32767);\n"
+               "  l_status INTEGER := 0;\n"
+               "  l_count INTEGER := 0;\n"
+               "  l_buf CLOB;\n"
+               "BEGIN\n"
+               "  DBMS_LOB.CREATETEMPORARY(l_buf, TRUE);\n"
+               "  WHILE l_count < %1 LOOP\n"
+               "    DBMS_OUTPUT.GET_LINE(l_line, l_status);\n"
+               "    EXIT WHEN l_status <> 0;\n"
+               "    IF l_count > 0 THEN DBMS_LOB.WRITEAPPEND(l_buf, 1, CHR(10)); END IF;\n"
+               "    IF l_line IS NOT NULL THEN DBMS_LOB.WRITEAPPEND(l_buf, LENGTH(l_line), l_line); END IF;\n"
+               "    l_count := l_count + 1;\n"
+               "  END LOOP;\n"
+               "  ? := l_buf;\n"
+               "END;")
+        .arg(capped);
+}
+
+QString oracleSequencesCatalogSql(const QString& owner, bool fallbackToUserSequences) {
+    const QString trimmed = owner.trimmed();
+    if (trimmed.isEmpty()) {
+        if (!fallbackToUserSequences)
+            return {};
+        return QStringLiteral(
+            "SELECT sequence_name, min_value, max_value, increment_by, last_number, "
+            "cache_size, cycle_flag, order_flag "
+            "FROM USER_SEQUENCES ORDER BY sequence_name");
+    }
+    const QString escaped = QString(trimmed).replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT sequence_name, min_value, max_value, increment_by, last_number, "
+               "cache_size, cycle_flag, order_flag "
+               "FROM ALL_SEQUENCES WHERE UPPER(sequence_owner) = UPPER('%1') ORDER BY sequence_name")
+        .arg(escaped);
+}
+
+QString oracleSafeSelectColumnExpr(const QString& quotedColumn,
+                                   const QString& columnType,
+                                   int maxPreviewChars) {
+    const QString col = quotedColumn.trimmed();
+    if (col.isEmpty())
+        return {};
+    const int limit = qBound(64, maxPreviewChars, 32767);
+    const QString upType = columnType.trimmed().toUpper();
+    if (upType.contains(QLatin1String("XMLTYPE"))) {
+        return QStringLiteral("SUBSTR(XMLSERIALIZE(CONTENT %1 AS CLOB), 1, %2)").arg(col).arg(limit);
+    }
+    if (upType.startsWith(QLatin1String("CLOB")) || upType.startsWith(QLatin1String("NCLOB"))) {
+        return QStringLiteral("DBMS_LOB.SUBSTR(%1, %2, 1)").arg(col).arg(limit);
+    }
+    return col;
 }
 }

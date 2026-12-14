@@ -15,6 +15,7 @@
 #include "generation_rules.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/manticore.hpp"
+#include "quesail/result_export.hpp"
 #include "quesail/access.hpp"
 #include <QUuid>
 #include <QDate>
@@ -1075,5 +1076,48 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     }
     flush();
 }
+}
+
+QString clampGeneratedTextForColumn(const QString& text, const TableColumn& column, DatabaseKind kind) {
+    const auto type = generation::fieldType(column, kind);
+    if (type.width <= 0)
+        return text;
+
+    if (type.widthInBytes) {
+        int bytes = 0;
+        int pos = 0;
+        const int n = text.size();
+        while (pos < n) {
+            const QChar ch = text.at(pos);
+            const bool isSurrogate = ch.isHighSurrogate() && pos + 1 < n && text.at(pos + 1).isLowSurrogate();
+            const int step = isSurrogate ? 2 : 1;
+            const int charBytes = isSurrogate ? 4 : (ch.unicode() < 0x80 ? 1 : (ch.unicode() < 0x800 ? 2 : 3));
+            if (bytes + charBytes > type.width)
+                break;
+            bytes += charBytes;
+            pos += step;
+        }
+        return text.left(pos);
+    }
+
+    int codePoints = 0;
+    int pos = 0;
+    const int n = text.size();
+    while (pos < n && codePoints < type.width) {
+        const QChar ch = text.at(pos);
+        const bool isSurrogate = ch.isHighSurrogate() && pos + 1 < n && text.at(pos + 1).isLowSurrogate();
+        pos += isSurrogate ? 2 : 1;
+        ++codePoints;
+    }
+    return text.left(pos);
+}
+
+QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables) {
+    const auto order = orderTablesForSqlExport(tables);
+    QStringList names;
+    names.reserve(order.orderedIndices.size());
+    for (int idx : order.orderedIndices)
+        names.append(tables.at(idx).node.object);
+    return names;
 }
 }

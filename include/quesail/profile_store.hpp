@@ -18,4 +18,9 @@ public:
 private:
     QString path_;
 };
+
+QString ensureConnectionGroup(WorkspaceProfiles &workspace, const QString &groupName);
+bool moveConnectionToGroup(WorkspaceProfiles &workspace, const QString &connectionId, const QString &targetGroupId);
+bool renameConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId, const QString &newName);
+bool removeConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId);
 }

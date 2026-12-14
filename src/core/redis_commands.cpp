@@ -1,7 +1,11 @@
 #include "quesail/redis_commands.hpp"
 #include "quesail/types.hpp"
+#include <QHostAddress>
+#include <QMap>
+#include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
+#include <algorithm>
 
 namespace quesail {
 RedisCommand parseRedisCommand(const QString& line) {
@@ -146,5 +150,172 @@ int redisScanCountHint(const RedisScanRequest& request) {
 
 int redisScanMaxEmptyPages(const RedisScanRequest& request) {
     return hasActiveRedisScanFilter(request) ? 32 : 4;
+}
+
+RedisClusterRedirect parseRedisClusterRedirect(const QString& errorMessage) {
+    static const QRegularExpression re(
+        QStringLiteral("\\A\\s*(?:-\\s*)?(?:ERR\\s+)?(MOVED|ASK)\\s+(\\d+)\\s+(\\[[^\\]]+\\]|[^\\s:]+):(\\d+)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = re.match(errorMessage);
+    if (!match.hasMatch())
+        return {};
+
+    bool slotOk = false;
+    bool portOk = false;
+    const int slot = match.captured(2).toInt(&slotOk);
+    const int port = match.captured(4).toInt(&portOk);
+    QString host = match.captured(3).trimmed();
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')) && host.size() > 2)
+        host = host.mid(1, host.size() - 2).trimmed();
+
+    if (!slotOk || !portOk || slot < 0 || slot >= 16384 || port <= 0 || port > 65535 || host.isEmpty())
+        return {};
+
+    RedisClusterRedirect out;
+    out.kind = match.captured(1).compare(QLatin1String("ASK"), Qt::CaseInsensitive) == 0
+        ? RedisClusterRedirectKind::Ask
+        : RedisClusterRedirectKind::Moved;
+    out.slot = slot;
+    out.host = host;
+    out.port = port;
+    return out;
+}
+
+bool shouldFollowRedisRedirect(int hopCount, int maxHops) {
+    const int clampedMax = std::clamp(maxHops, 1, 16);
+    return hopCount >= 0 && hopCount < clampedMax;
+}
+
+QVector<RedisKeyspaceDbStats> parseRedisKeyspaceInfo(const QString& infoOutput) {
+    static const QRegularExpression lineRe(
+        QStringLiteral("^db(\\d+):keys=(\\d+),expires=(\\d+)(?:,avg_ttl=(\\d+))?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    QMap<int, RedisKeyspaceDbStats> byDb;
+    const QStringList lines = infoOutput.split(QLatin1Char('\n'));
+    for (const QString& raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const auto m = lineRe.match(line);
+        if (!m.hasMatch())
+            continue;
+        RedisKeyspaceDbStats stats;
+        stats.dbIndex = m.captured(1).toInt();
+        stats.keys = m.captured(2).toLongLong();
+        stats.expires = m.captured(3).toLongLong();
+        stats.avgTtlMs = m.captured(4).isEmpty() ? 0 : m.captured(4).toLongLong();
+        byDb.insert(stats.dbIndex, stats);
+    }
+    return byDb.values().toVector();
+}
+
+RedisClusterKeySummary aggregateRedisClusterKeyCounts(const QStringList& masterNodeInfoOutputs) {
+    RedisClusterKeySummary summary;
+    summary.nodeCount = masterNodeInfoOutputs.size();
+    QMap<int, RedisKeyspaceDbStats> merged;
+    for (const QString& info : masterNodeInfoOutputs) {
+        const auto dbs = parseRedisKeyspaceInfo(info);
+        for (const auto& db : dbs) {
+            auto& acc = merged[db.dbIndex];
+            acc.dbIndex = db.dbIndex;
+            acc.keys += db.keys;
+            acc.expires += db.expires;
+            summary.totalKeys += db.keys;
+            summary.totalExpires += db.expires;
+        }
+    }
+    summary.databases = merged.values().toVector();
+    return summary;
+}
+
+QString encodeRedisClusterScanCursor(const RedisClusterScanCursor& state) {
+    if (state.completed)
+        return QStringLiteral("0");
+    const QByteArray cur = state.nodeCursor.trimmed().isEmpty() ? QByteArrayLiteral("0") : state.nodeCursor.trimmed();
+    return QStringLiteral("%1:%2").arg(std::max(0, state.nodeIndex)).arg(QString::fromLatin1(cur));
+}
+
+RedisClusterScanCursor decodeRedisClusterScanCursor(const QString& encoded) {
+    RedisClusterScanCursor state;
+    const QString trimmed = encoded.trimmed();
+    if (trimmed.isEmpty() || trimmed == QLatin1String("0"))
+        return state;
+    const int colon = trimmed.indexOf(QLatin1Char(':'));
+    if (colon <= 0)
+        return state;
+    bool ok = false;
+    const int nodeIdx = trimmed.left(colon).toInt(&ok);
+    const QByteArray cur = trimmed.mid(colon + 1).toLatin1().trimmed();
+    if (!ok || nodeIdx < 0)
+        return state;
+    state.nodeIndex = nodeIdx;
+    state.nodeCursor = cur.isEmpty() ? QByteArrayLiteral("0") : cur;
+    return state;
+}
+
+RedisClusterScanCursor advanceRedisClusterScanCursor(const RedisClusterScanCursor& current,
+                                                     const QByteArray& nextNodeCursor,
+                                                     int totalMasterNodes) {
+    if (totalMasterNodes <= 0)
+        return {0, QByteArrayLiteral("0"), true};
+    const QByteArray cleanNext = nextNodeCursor.trimmed();
+    if (!cleanNext.isEmpty() && cleanNext != QByteArrayLiteral("0"))
+        return {std::max(0, current.nodeIndex), cleanNext, false};
+    const int nextNode = std::max(0, current.nodeIndex) + 1;
+    if (nextNode < totalMasterNodes)
+        return {nextNode, QByteArrayLiteral("0"), false};
+    return {0, QByteArrayLiteral("0"), true};
+}
+
+QString remapRedisClusterRedirectHost(const QString& redirectHost, const QString& configuredSeedHost) {
+    const QString redir = redirectHost.trimmed();
+    const QString seed = configuredSeedHost.trimmed();
+    auto isLoopback = [](const QString& h) {
+        return h.isEmpty() ||
+               h == QLatin1String("127.0.0.1") ||
+               h == QLatin1String("0.0.0.0") ||
+               h.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0 ||
+               h == QLatin1String("::1") ||
+               h == QLatin1String("[::1]");
+    };
+    if (isLoopback(redir) && !isLoopback(seed))
+        return seed;
+    return redir;
+}
+
+QStringList buildRedisSafeScanCommand(const QByteArray& cursor, const QString& pattern, int count) {
+    QStringList cmd;
+    const QString cur = QString::fromUtf8(cursor).trimmed();
+    cmd << QStringLiteral("SCAN") << (cur.isEmpty() ? QStringLiteral("0") : cur);
+    const QString pat = pattern.trimmed();
+    if (!pat.isEmpty())
+        cmd << QStringLiteral("MATCH") << pat;
+    cmd << QStringLiteral("COUNT") << QString::number(std::clamp(count, 10, 5000));
+    return cmd;
+}
+
+RedisTlsEndpointConfig resolveRedisTlsEndpoint(const QString& host, bool tlsEnabled,
+                                               const QString& overrideSni) {
+    RedisTlsEndpointConfig cfg;
+    cfg.useTls = tlsEnabled;
+    const QString h = host.trimmed();
+    const QString lower = h.toLower();
+    cfg.requiresServerNameIndication =
+        lower.endsWith(QLatin1String(".cache.amazonaws.com")) ||
+        lower.endsWith(QLatin1String(".cache.amazonaws.com.cn")) ||
+        lower.endsWith(QLatin1String(".redis.cache.windows.net")) ||
+        lower.endsWith(QLatin1String(".upstash.io"));
+
+    const QString sni = overrideSni.trimmed();
+    if (!sni.isEmpty()) {
+        cfg.sniHost = sni;
+    } else if (!h.isEmpty()) {
+        QHostAddress addr;
+        if (!addr.setAddress(h))
+            cfg.sniHost = h;
+    }
+    if (cfg.requiresServerNameIndication)
+        cfg.useTls = true;
+    return cfg;
 }
 }

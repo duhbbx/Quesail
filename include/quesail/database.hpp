@@ -152,6 +152,33 @@ bool isMdnsLocalHostname(const QString &hostname);
 QStringList cachedHostAddressLookup(const QString &hostname, int ttlMs = 30000);
 void invalidateCachedHostAddress(const QString &hostname = {});
 void seedCachedHostAddressForTest(const QString &hostname, const QStringList &addresses, int ttlMs = 30000);
+bool isTransientDisconnectError(const QString &errorMessage);
+int computeReconnectBackoffMs(int attempt, int baseMs = 500, int maxMs = 15000);
+QString normalizeIndentedInListSql(const QString &sql);
+QString normalizeIanaTimeZone(const QString &timeZone);
+bool isUnknownDatabaseError(const QString &errorMessage, QString *missingDatabaseOut = nullptr);
+struct DuckDbVersionMismatchHint {
+    bool detected = false;
+    QString fileStorageVersion;
+    QString supportedVersion;
+    QString remediation;
+};
+DuckDbVersionMismatchHint diagnoseDuckDbVersionMismatch(const QString &errorMessage);
+bool isPostgresScramAuthError(const QString &errorMessage);
+bool parseMysqlOkPacketTolerant(const QByteArray &payload,
+                                quint64 *affectedRows = nullptr,
+                                quint64 *lastInsertId = nullptr,
+                                QString *infoOut = nullptr);
+bool isMacOsLocalNetworkBlockedError(const QString &errorMessage);
+bool isTlsCertificateTrustError(const QString &errorMessage);
+bool isOracleUncleanShutdownError(const QString &errorMessage);
+QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding);
+bool requiresSessionReconnectBeforeRetry(const QString &errorMessage);
+QString normalizeAzureSqlLoginUser(const QString &host, const QString &username);
+bool isAzureSqlServerNameMismatchError(const QString &errorMessage);
+bool isExternalBrowserSsoUnavailableError(const QString &errorMessage);
+bool isPostQuantumTlsUnsupportedError(const QString &errorMessage);
+QString decodeLegacySingleByteText(const QByteArray &bytes, const QString &charsetName);
 QVector<DriverInfo> driverRegistry();
 QVector<DatabaseKind> availableDrivers();
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);

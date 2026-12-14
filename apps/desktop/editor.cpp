@@ -1068,6 +1068,32 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
       return;
     }
   }
+  if (event->key() == Qt::Key_0 &&
+      event->modifiers().testFlag(Qt::ControlModifier) &&
+      !event->modifiers().testFlag(Qt::AltModifier)) {
+    resetFontZoom();
+    event->accept();
+    return;
+  }
+  if (!event->modifiers().testFlag(Qt::ControlModifier) &&
+      !event->modifiers().testFlag(Qt::MetaModifier) &&
+      !event->modifiers().testFlag(Qt::AltModifier)) {
+    if (event->key() == Qt::Key_Home) {
+      moveCursorSmartHome(event->modifiers().testFlag(Qt::ShiftModifier));
+      event->accept();
+      return;
+    }
+    if (event->key() == Qt::Key_End) {
+      auto cursor = textCursor();
+      cursor.movePosition(QTextCursor::EndOfBlock,
+                          event->modifiers().testFlag(Qt::ShiftModifier)
+                              ? QTextCursor::KeepAnchor
+                              : QTextCursor::MoveAnchor);
+      setTextCursor(cursor);
+      event->accept();
+      return;
+    }
+  }
   if (isReadOnly()) {
     QPlainTextEdit::keyPressEvent(event);
     return;
@@ -1862,17 +1888,48 @@ void SqlEditor::applyPreferences(int size, int indent, bool wrap,
   completionController_->setAutoTriggerDelayMs(completionDelayMs);
   completionController_->invalidate();
   indentWidth_ = qBound(1, indent, 8);
+  baseFontSize_ = qBound(8, size, 24);
+  currentFontSize_ = baseFontSize_;
+  applyFontPointSize(currentFontSize_);
+  setLineSpacingFactor(lineSpacing);
+  setLineWrapMode(wrap && !largeDocument_ ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+}
+
+void SqlEditor::applyFontPointSize(int pt) {
+  const int bounded = qBound(8, pt, 32);
+  currentFontSize_ = bounded;
   auto fallback = property(sqlLocalFont).value<QFont>();
-  fallback.setPointSize(qBound(8, size, 24));
+  fallback.setPointSize(bounded);
   setProperty(sqlLocalFont, fallback);
   setProperty(sqlLocalIndent, indentWidth_);
   refreshSqlTextAppearance(*this);
-  setLineSpacingFactor(lineSpacing);
   if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
     popup->setSqlFont(font());
-  setLineWrapMode(wrap && !largeDocument_ ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
   updateMargins();
   viewport()->update();
+}
+
+int SqlEditor::zoomFontBySteps(int steps) {
+  if (steps == 0)
+    return currentFontSize_;
+  applyFontPointSize(currentFontSize_ + steps);
+  return currentFontSize_;
+}
+
+void SqlEditor::resetFontZoom() {
+  applyFontPointSize(baseFontSize_);
+}
+
+void SqlEditor::wheelEvent(QWheelEvent *event) {
+  if (event->modifiers().testFlag(Qt::ControlModifier)) {
+    const int delta = event->angleDelta().y();
+    if (delta != 0) {
+      zoomFontBySteps(delta > 0 ? 1 : -1);
+      event->accept();
+      return;
+    }
+  }
+  SqlTextView::wheelEvent(event);
 }
 
 void SqlEditor::setCompletionTriggerDelayMs(int ms) {
@@ -2134,3 +2191,94 @@ void SqlEditor::setDebugBreakpoints(const QMap<int, QPair<bool, QString>> &marke
 }
 void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);if(debugLine_)revealSqlLine(document()->findBlockByNumber(debugLine_-1));debugError_=error;updateEditorSelections();sqlGutter()->update();viewport()->update();}
 int SqlEditor::debugLineAt(int y) const { return lineAtViewportY(y); }
+
+int SqlEditor::computeSmartHomeColumn(const QString &lineText, int currentColumn) {
+  int firstNonSpace = 0;
+  while (firstNonSpace < lineText.size() && lineText.at(firstNonSpace).isSpace())
+    ++firstNonSpace;
+  if (firstNonSpace >= lineText.size())
+    return 0;
+  return currentColumn == firstNonSpace ? 0 : firstNonSpace;
+}
+
+void SqlEditor::moveCursorSmartHome(bool select) {
+  auto cursor = textCursor();
+  const auto block = cursor.block();
+  const int targetCol = computeSmartHomeColumn(block.text(), cursor.positionInBlock());
+  cursor.setPosition(block.position() + targetCol,
+                     select ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+  setTextCursor(cursor);
+}
+
+QString SqlEditor::transformSelectedLines(const QString &text, LineTransformMode mode) {
+  QString normalized = text;
+  normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  QStringList lines = normalized.split(QLatin1Char('\n'));
+
+  switch (mode) {
+  case LineTransformMode::QuoteSingle:
+    for (QString &line : lines) {
+      if (line.trimmed().isEmpty()) {
+        line.clear();
+        continue;
+      }
+      QString escaped = line;
+      escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+      line = QLatin1Char('\'') + escaped + QLatin1Char('\'');
+    }
+    break;
+  case LineTransformMode::QuoteDouble:
+    for (QString &line : lines) {
+      if (line.trimmed().isEmpty()) {
+        line.clear();
+        continue;
+      }
+      QString escaped = line;
+      escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+      line = QLatin1Char('"') + escaped + QLatin1Char('"');
+    }
+    break;
+  case LineTransformMode::WrapParens:
+    for (QString &line : lines) {
+      const QString trimmed = line.trimmed();
+      if (!trimmed.isEmpty())
+        line = QLatin1Char('(') + trimmed + QLatin1Char(')');
+    }
+    break;
+  case LineTransformMode::TrimLines:
+    for (QString &line : lines)
+      line = line.trimmed();
+    break;
+  case LineTransformMode::SortAscending:
+    std::sort(lines.begin(), lines.end(), [](const QString &a, const QString &b) {
+      const int cmp = QString::compare(a, b, Qt::CaseInsensitive);
+      return cmp != 0 ? cmp < 0 : a < b;
+    });
+    break;
+  case LineTransformMode::DeduplicateLines: {
+    QSet<QString> seen;
+    QStringList deduped;
+    deduped.reserve(lines.size());
+    for (const QString &line : lines) {
+      if (!seen.contains(line)) {
+        seen.insert(line);
+        deduped.append(line);
+      }
+    }
+    lines = std::move(deduped);
+    break;
+  }
+  case LineTransformMode::RemoveEmptyLines: {
+    QStringList kept;
+    kept.reserve(lines.size());
+    for (const QString &line : lines) {
+      if (!line.trimmed().isEmpty())
+        kept.append(line);
+    }
+    lines = std::move(kept);
+    break;
+  }
+  }
+  return lines.join(QLatin1Char('\n'));
+}

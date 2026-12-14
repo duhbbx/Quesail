@@ -156,7 +156,8 @@ public:
     bool committingResultEdits() const;
     void finishResultCellEditing();
     quesail::ScriptDocument script;
-    bool dirty()const;
+    bool dirty() const;
+    bool defaultQueryRunCurrent_ = false;
     bool savingScript() const { return savingScript_; }
     bool hasQueryPreview() const { return previewing_; }
     void showQueryPreview(const quesail::QueryResult &);
@@ -165,6 +166,8 @@ public:
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
     void setMinimalIdentifierQuoting(bool minimal);
     void setShowColumnComments(bool show);
+    void setDefaultQueryRunCurrent(bool enabled) { defaultQueryRunCurrent_ = enabled; }
+    bool defaultQueryRunCurrent() const { return defaultQueryRunCurrent_; }
     const std::optional<quesail::QueryDataSource> &dataSource() const { return dataSource_; }
     qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }

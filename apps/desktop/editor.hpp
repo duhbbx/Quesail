@@ -100,6 +100,9 @@ public:
                           int completionDelayMs=150, double lineSpacing=1.0);
     void setCompletionTriggerDelayMs(int ms);
     int completionTriggerDelayMs() const;
+    int zoomFontBySteps(int steps);
+    void resetFontZoom();
+    int currentFontPointSize() const { return currentFontSize_; }
     void setLineSpacingFactor(double factor);
     double lineSpacingFactor() const { return lineSpacingFactor_; }
     quesail::DatabaseKind databaseKind() const { return diagnosticKind_; }
@@ -123,6 +126,18 @@ public:
     void replaceAll();
     void indentLines(bool remove=false);
     void toggleLineComment();
+    static int computeSmartHomeColumn(const QString &lineText, int currentColumn);
+    void moveCursorSmartHome(bool select = false);
+    enum class LineTransformMode {
+        QuoteSingle,
+        QuoteDouble,
+        WrapParens,
+        TrimLines,
+        SortAscending,
+        DeduplicateLines,
+        RemoveEmptyLines
+    };
+    static QString transformSelectedLines(const QString &text, LineTransformMode mode);
     bool convertSelectionToInList(bool quoteAllStrings = true);
     bool renameSqlAliasAtCursor(const QString &newAlias = {});
     void goToLine();
@@ -182,6 +197,7 @@ protected:
     void resizeEvent(QResizeEvent*) override;
     void hideEvent(QHideEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
     bool handleCompletionKey(QKeyEvent*);
     int markerWidth() const override { return debugGutter_ ? 20 : 4; }
@@ -209,6 +225,9 @@ private:
     bool highlightInvalidated_ = true;
     quesail::sql::compiler::Dialect highlightDialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
     int indentWidth_=4;
+    int baseFontSize_ = 12;
+    int currentFontSize_ = 12;
+    void applyFontPointSize(int pt);
     bool completionEnabled_=true;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;

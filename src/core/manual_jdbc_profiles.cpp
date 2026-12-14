@@ -3,6 +3,7 @@
 #include "quesail/types.hpp"
 
 #include <QRegularExpression>
+#include <QSet>
 #include <QUrl>
 #include <algorithm>
 #include <stdexcept>
@@ -176,6 +177,26 @@ sql::Dialect connectionScriptDialect(const ConnectionProfile &profile) {
         if (protocol=="firebirdsql") return sql::Dialect::Firebird;
     }
     return scriptDialect(kind);
+}
+
+QStringList parseJdbcDriverServiceManifest(const QByteArray &serviceFileBytes) {
+    static const QRegularExpression qualifiedClassRe(
+        QStringLiteral("\\A[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)+\\z"));
+    QStringList classes;
+    QSet<QString> seen;
+    const QString text = QString::fromUtf8(serviceFileBytes);
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+        const int commentIdx = rawLine.indexOf(QLatin1Char('#'));
+        const QString entry = (commentIdx >= 0 ? rawLine.left(commentIdx) : rawLine).trimmed();
+        if (entry.isEmpty() || seen.contains(entry))
+            continue;
+        if (!qualifiedClassRe.match(entry).hasMatch())
+            continue;
+        seen.insert(entry);
+        classes.append(entry);
+    }
+    return classes;
 }
 
 }

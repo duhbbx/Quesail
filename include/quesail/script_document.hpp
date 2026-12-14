@@ -1,6 +1,8 @@
 #pragma once
+#include <QJsonArray>
 #include <QString>
 #include <QByteArray>
+#include <QVector>
 #include <optional>
 #include <stdexcept>
 namespace quesail {
@@ -25,4 +27,28 @@ QString readScriptPrefix(const QString &path);
 // Atomic save; existing associated files require their original fingerprint.
 // allowChanged is used only after a user chooses overwrite / Save As.
 ScriptDocument writeScriptDocument(const ScriptDocument&,const QString& path,const QString& text,bool allowChanged=false, int maxBytes = defaultScriptBytes);
+
+struct ScriptFolderBinding {
+    QString folderPath;
+    QString profileId;
+    QString database;
+    QString schema;
+    bool operator==(const ScriptFolderBinding& other) const {
+        return folderPath == other.folderPath && profileId == other.profileId &&
+               database == other.database && schema == other.schema;
+    }
+    bool operator!=(const ScriptFolderBinding& other) const { return !(*this == other); }
+};
+QString normalizeScriptBindingPath(const QString& path);
+std::optional<ScriptFolderBinding> resolveScriptFolderBinding(
+    const QString& scriptOrFolderPath,
+    const QVector<ScriptFolderBinding>& bindings);
+QJsonArray serializeScriptFolderBindings(const QVector<ScriptFolderBinding>& bindings);
+QVector<ScriptFolderBinding> parseScriptFolderBindings(const QJsonArray& array);
+QByteArray computeScriptContentHash(const QString& text);
+bool isScriptContentModified(const QByteArray& savedBaselineHash, const QString& currentText);
+QStringList updateRecentScriptFiles(const QStringList& existingPaths,
+                                    const QString& openedPath,
+                                    int maxEntries = 20);
+QStringList filterRecentScriptFiles(const QStringList& paths, const QString& query);
 }

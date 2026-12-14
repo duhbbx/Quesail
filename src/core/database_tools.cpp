@@ -1460,4 +1460,242 @@ QString databaseDictionaryHtml(const DatabaseDictionary& dictionary, const Cance
     }
     return html + "</body></html>";
 }
+
+QString diagnoseDatabaseDumpError(DatabaseKind kind, const QString& rawStderr) {
+    const QString trimmed = rawStderr.trimmed();
+    if (trimmed.contains(QStringLiteral("KEY_PROVIDER_UNAVAILABLE"), Qt::CaseInsensitive) ||
+        (trimmed.contains(QStringLiteral("encryption"), Qt::CaseInsensitive) &&
+         trimmed.contains(QStringLiteral("plugin"), Qt::CaseInsensitive))) {
+        return QStringLiteral("检测到 MariaDB/MySQL 表空间加密插件不可用 (KEY_PROVIDER_UNAVAILABLE)："
+                              "请确认目标实例已加载 keyring/file_key_management 插件，或改用逻辑 SQL INSERT 导出。");
+    }
+    if (trimmed.contains(QStringLiteral("COLUMN_STATISTICS"), Qt::CaseInsensitive)) {
+        return QStringLiteral("目标实例不支持 MySQL 8 COLUMN_STATISTICS 查询，请在导出参数中添加 --column-statistics=0。");
+    }
+    if (trimmed.contains(QStringLiteral("GTID_PURGED"), Qt::CaseInsensitive) ||
+        (trimmed.contains(QStringLiteral("Access denied"), Qt::CaseInsensitive) &&
+         trimmed.contains(QStringLiteral("TABLESPACE"), Qt::CaseInsensitive))) {
+        return QStringLiteral("当前备份账号权限受限，建议关闭 GTID_PURGED 写入 (--set-gtid-purged=OFF) 或跳过表空间定义 (--no-tablespaces)。");
+    }
+    Q_UNUSED(kind);
+    return trimmed;
+}
+
+QStringList sanitizeMysqlDumpArguments(DatabaseKind kind, const QStringList& args) {
+    if (kind != DatabaseKind::MariaDB)
+        return args;
+    QStringList out;
+    out.reserve(args.size());
+    for (const QString& arg : args) {
+        const QString lower = arg.trimmed().toLower();
+        if (lower.startsWith(QStringLiteral("--column-statistics")) ||
+            lower.startsWith(QStringLiteral("--set-gtid-purged"))) {
+            continue;
+        }
+        out.append(arg);
+    }
+    return out;
+}
+
+QStringList buildMySqlBatchedColumnsIntrospectionSql(const QString& schema,
+                                                     const QStringList& tableNames,
+                                                     int batchSize) {
+    QString escSchema = schema.trimmed();
+    if (escSchema.isEmpty())
+        return {};
+    escSchema.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QStringList uniqueTables;
+    QSet<QString> seen;
+    for (const QString& raw : tableNames) {
+        const QString t = raw.trimmed();
+        if (t.isEmpty() || seen.contains(t))
+            continue;
+        seen.insert(t);
+        QString esc = t;
+        esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+        uniqueTables.append(QLatin1Char('\'') + esc + QLatin1Char('\''));
+    }
+    if (uniqueTables.isEmpty())
+        return {};
+
+    const int step = qBound(1, batchSize, 500);
+    QStringList queries;
+    for (int i = 0; i < uniqueTables.size(); i += step) {
+        const QStringList slice = uniqueTables.mid(i, step);
+        queries.append(
+            QStringLiteral("SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, "
+                           "COLUMN_KEY, EXTRA, COLUMN_COMMENT "
+                           "FROM INFORMATION_SCHEMA.COLUMNS "
+                           "WHERE TABLE_SCHEMA = '%1' AND TABLE_NAME IN (%2) "
+                           "ORDER BY TABLE_NAME, ORDINAL_POSITION")
+                .arg(escSchema, slice.join(QStringLiteral(", "))));
+    }
+    return queries;
+}
+
+RowCountEstimateQuery buildFastRowCountQuerySql(DatabaseKind kind, const CatalogNode& table) {
+    RowCountEstimateQuery out;
+    const QString tbl = table.object.trimmed();
+    if (tbl.isEmpty())
+        return out;
+    const auto escapeLit = [](const QString& s) {
+        return QString(s).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+
+    if (isMySqlFamily(kind)) {
+        const QString schemaName =
+            !table.schema.trimmed().isEmpty() ? table.schema.trimmed() : table.database.trimmed();
+        const QString schemaExpr = schemaName.isEmpty()
+            ? QStringLiteral("DATABASE()")
+            : (QLatin1Char('\'') + escapeLit(schemaName) + QLatin1Char('\''));
+        out.approximate = true;
+        out.sql = QStringLiteral(
+                      "SELECT TABLE_ROWS AS estimated_rows FROM information_schema.TABLES "
+                      "WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = '%2'")
+                      .arg(schemaExpr, escapeLit(tbl));
+        return out;
+    }
+    if (usesPostgresCompatibleSql(kind)) {
+        const QString schemaName =
+            table.schema.trimmed().isEmpty() ? QStringLiteral("public") : table.schema.trimmed();
+        out.approximate = true;
+        out.sql = QStringLiteral(
+                      "SELECT GREATEST(c.reltuples::bigint, 0) AS estimated_rows "
+                      "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                      "WHERE n.nspname = '%1' AND c.relname = '%2'")
+                      .arg(escapeLit(schemaName), escapeLit(tbl));
+        return out;
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        const QString schemaName =
+            table.schema.trimmed().isEmpty() ? QStringLiteral("dbo") : table.schema.trimmed();
+        out.approximate = true;
+        out.sql = QStringLiteral(
+                      "SELECT SUM(p.rows) AS estimated_rows "
+                      "FROM sys.partitions p "
+                      "JOIN sys.objects o ON o.object_id = p.object_id "
+                      "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+                      "WHERE s.name = N'%1' AND o.name = N'%2' AND p.index_id IN (0, 1)")
+                      .arg(escapeLit(schemaName), escapeLit(tbl));
+        return out;
+    }
+    if (usesOracleSql(kind)) {
+        out.approximate = true;
+        const QString owner = table.schema.trimmed();
+        if (owner.isEmpty()) {
+            out.sql = QStringLiteral("SELECT num_rows AS estimated_rows FROM USER_TABLES WHERE table_name = '%1'")
+                          .arg(escapeLit(tbl.toUpper()));
+        } else {
+            out.sql = QStringLiteral(
+                          "SELECT num_rows AS estimated_rows FROM ALL_TABLES "
+                          "WHERE UPPER(owner) = UPPER('%1') AND UPPER(table_name) = UPPER('%2')")
+                          .arg(escapeLit(owner), escapeLit(tbl));
+        }
+        return out;
+    }
+    if (kind == DatabaseKind::SQLite) {
+        out.approximate = false;
+        const QString escapedId = QString(tbl).replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        out.sql = QStringLiteral("SELECT COUNT(*) AS estimated_rows FROM \"%1\"").arg(escapedId);
+        return out;
+    }
+    if (kind == DatabaseKind::ClickHouse) {
+        out.approximate = false;
+        const QString dbName =
+            !table.database.trimmed().isEmpty() ? table.database.trimmed() : table.schema.trimmed();
+        const QString dbExpr = dbName.isEmpty()
+            ? QStringLiteral("currentDatabase()")
+            : (QLatin1Char('\'') + escapeLit(dbName) + QLatin1Char('\''));
+        out.sql = QStringLiteral(
+                      "SELECT COALESCE(SUM(rows), 0) AS estimated_rows FROM system.parts "
+                      "WHERE active = 1 AND database = %1 AND table = '%2'")
+                      .arg(dbExpr, escapeLit(tbl));
+        return out;
+    }
+    return out;
+}
+
+QString diagnoseCliSharedLibraryError(const QString& stderrText) {
+    const QString trimmed = stderrText.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    static const QRegularExpression linuxLibRe(
+        QStringLiteral("error while loading shared libraries:\\s*([^:\\s]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = linuxLibRe.match(trimmed); m.hasMatch()) {
+        return QStringLiteral(
+                   "Native CLI tool cannot start because shared library '%1' is missing; "
+                   "install the runtime dependency or switch to a non-sandboxed native binary.")
+            .arg(m.captured(1));
+    }
+    static const QRegularExpression macLibRe(
+        QStringLiteral("Library not loaded:\\s*([^\\r\\n]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = macLibRe.match(trimmed); m.hasMatch()) {
+        return QStringLiteral(
+                   "Native CLI tool cannot start because dynamic library '%1' failed to load; "
+                   "check library installation paths or switch to a matching local binary.")
+            .arg(m.captured(1).trimmed());
+    }
+    if (trimmed.contains(QStringLiteral("cannot open shared object file"), Qt::CaseInsensitive)) {
+        return QStringLiteral(
+            "Native CLI tool failed to load a required shared object dependency; verify LD_LIBRARY_PATH or native package installation.");
+    }
+    return {};
+}
+
+QString buildTableLastModifiedQuerySql(DatabaseKind kind, const CatalogNode& table) {
+    const QString tbl = table.object.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    const auto escapeLit = [](const QString& s) {
+        return QString(s).replace(QLatin1Char('\''), QStringLiteral("''"));
+    };
+
+    if (isMySqlFamily(kind)) {
+        const QString schemaName =
+            !table.schema.trimmed().isEmpty() ? table.schema.trimmed() : table.database.trimmed();
+        const QString schemaExpr = schemaName.isEmpty()
+            ? QStringLiteral("DATABASE()")
+            : (QLatin1Char('\'') + escapeLit(schemaName) + QLatin1Char('\''));
+        return QStringLiteral(
+                   "SELECT UPDATE_TIME AS last_modified "
+                   "FROM information_schema.TABLES WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = '%2'")
+            .arg(schemaExpr, escapeLit(tbl));
+    }
+    if (usesPostgresCompatibleSql(kind)) {
+        const QString schemaName =
+            table.schema.trimmed().isEmpty() ? QStringLiteral("public") : table.schema.trimmed();
+        return QStringLiteral(
+                   "SELECT GREATEST(last_vacuum, last_autovacuum, last_analyze, last_autoanalyze) AS last_stat_time, "
+                   "(n_tup_ins + n_tup_upd + n_tup_del) AS total_writes "
+                   "FROM pg_stat_user_tables WHERE schemaname = '%1' AND relname = '%2'")
+            .arg(escapeLit(schemaName), escapeLit(tbl));
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        const QString schemaName =
+            table.schema.trimmed().isEmpty() ? QStringLiteral("dbo") : table.schema.trimmed();
+        return QStringLiteral(
+                   "SELECT t.modify_date AS last_modified FROM sys.tables t "
+                   "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+                   "WHERE s.name = N'%1' AND t.name = N'%2'")
+            .arg(escapeLit(schemaName), escapeLit(tbl));
+    }
+    if (usesOracleSql(kind)) {
+        const QString owner = table.schema.trimmed();
+        if (owner.isEmpty()) {
+            return QStringLiteral(
+                       "SELECT timestamp AS last_modified FROM USER_TAB_MODIFICATIONS "
+                       "WHERE table_name = '%1'")
+                .arg(escapeLit(tbl.toUpper()));
+        }
+        return QStringLiteral(
+                   "SELECT timestamp AS last_modified FROM ALL_TAB_MODIFICATIONS "
+                   "WHERE UPPER(table_owner) = UPPER('%1') AND UPPER(table_name) = UPPER('%2')")
+            .arg(escapeLit(owner), escapeLit(tbl));
+    }
+    return {};
+}
 }

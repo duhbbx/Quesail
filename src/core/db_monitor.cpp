@@ -886,4 +886,78 @@ QString terminateDbSession(const ConnectionProfile &profile, const QString &sess
     return {};
 }
 
+QVector<AutoRefreshPreset> autoRefreshIntervalPresets() {
+    return {
+        {0, QStringLiteral("关闭")},
+        {2000, QStringLiteral("2 秒")},
+        {5000, QStringLiteral("5 秒")},
+        {10000, QStringLiteral("10 秒")},
+        {30000, QStringLiteral("30 秒")},
+        {60000, QStringLiteral("1 分钟")},
+        {300000, QStringLiteral("5 分钟")}
+    };
+}
+
+int clampAutoRefreshIntervalMs(int requestedMs, int minActiveMs, int maxMs) {
+    if (requestedMs <= 0)
+        return 0;
+    const int effectiveMin = std::max(500, minActiveMs);
+    const int effectiveMax = std::max(effectiveMin, maxMs);
+    return std::clamp(requestedMs, effectiveMin, effectiveMax);
+}
+
+QString buildCancelQuerySql(DatabaseKind kind, const QString &sessionId, bool queryOnly) {
+    const QString sid = sessionId.trimmed();
+    if (sid.isEmpty())
+        return {};
+    auto allDigits = [](const QString &s) {
+        if (s.isEmpty()) return false;
+        for (const QChar ch : s) {
+            if (!ch.isDigit()) return false;
+        }
+        return true;
+    };
+
+    if (usesOracleSql(kind)) {
+        const QStringList parts = sid.split(QLatin1Char(','));
+        if (parts.size() != 2 || !allDigits(parts.at(0).trimmed()) || !allDigits(parts.at(1).trimmed()))
+            return {};
+        const QString cleanPair = parts.at(0).trimmed() + QLatin1Char(',') + parts.at(1).trimmed();
+        return queryOnly
+            ? QStringLiteral("ALTER SYSTEM CANCEL SQL '%1'").arg(cleanPair)
+            : QStringLiteral("ALTER SYSTEM KILL SESSION '%1' IMMEDIATE").arg(cleanPair);
+    }
+
+    if (!allDigits(sid))
+        return {};
+    if (isMySqlFamily(kind)) {
+        return QStringLiteral("%1 %2").arg(queryOnly ? QStringLiteral("KILL QUERY") : QStringLiteral("KILL CONNECTION"), sid);
+    }
+    if (usesPostgresCompatibleSql(kind)) {
+        return QStringLiteral("SELECT %1(%2)").arg(
+            queryOnly ? QStringLiteral("pg_cancel_backend") : QStringLiteral("pg_terminate_backend"), sid);
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        return QStringLiteral("KILL %1").arg(sid);
+    }
+    return {};
+}
+
+bool shouldPauseMonitorAutoRefresh(bool connectionOpen,
+                                   const QString &lastError,
+                                   int consecutiveErrors,
+                                   int maxConsecutiveErrors) {
+    if (!connectionOpen)
+        return true;
+    const int errCap = std::max(1, maxConsecutiveErrors);
+    if (consecutiveErrors >= errCap)
+        return true;
+    const QString trimmed = lastError.trimmed();
+    return trimmed.contains(QStringLiteral("connection is closed"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("not connected"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("server closed"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("gone away"), Qt::CaseInsensitive) ||
+           trimmed.contains(QStringLiteral("ORA-03114"), Qt::CaseInsensitive);
+}
+
 } // namespace quesail

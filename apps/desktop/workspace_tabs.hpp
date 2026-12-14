@@ -1,6 +1,8 @@
 #pragma once
 
+#include "quesail/types.hpp"
 #include "workspace_tab_settings.hpp"
+#include <QColor>
 #include <QList>
 #include <QPointer>
 #include <QTabWidget>
@@ -17,6 +19,7 @@ class QWheelEvent;
 namespace quesail::ui {
 
 bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event);
+QColor tabAccentColorForEnvironment(quesail::ConnectionEnvironment env, bool darkTheme = false);
 
 class WorkspaceTabs final : public QTabWidget {
     Q_OBJECT
@@ -40,6 +43,8 @@ public:
     void setTabFilterText(const QString& text);
     QString tabFilterText() const;
     static bool matchesTabFilter(const QString& tabTitle, const QString& filterText);
+    void setTabAccentColor(int index, const QColor& color);
+    QColor tabAccentColor(int index) const;
 
 signals:
     void newQueryRequested();
@@ -77,5 +82,7 @@ private:
     bool restoring_ = false;
     bool pickerAllTabs_ = true;
 };
+
+bool canCloseWorkspaceTabAt(int index, int totalTabs, bool allowClosingLastTab = true);
 
 } // namespace quesail::ui

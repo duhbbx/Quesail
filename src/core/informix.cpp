@@ -496,7 +496,6 @@ SourceDesignResult applyGbaseOracleSource(const ConnectionProfile& p, const Sour
     }
     return out;
 }
-}
 
 SourceDesignResult applyInformixSource(const ConnectionProfile& p, const SourceDefinition& before,
                                       const CatalogNode& requested, const QString& input, bool remove,
@@ -671,5 +670,103 @@ CatalogResult loadInformixObjects(Database& db, const ConnectionProfile& p, cons
         if (!out.cancelled) out.error = QString::fromUtf8(e.what());
     }
     return out;
+}
+
+InformixQualifiedRef parseInformixQualifiedRef(const QString& raw) {
+    InformixQualifiedRef ref;
+    QString s = raw.trimmed();
+    if (s.isEmpty())
+        return ref;
+
+    auto unquoteSeg = [](QString seg) {
+        seg = seg.trimmed();
+        if (seg.size() >= 2 &&
+            ((seg.startsWith(QLatin1Char('"')) && seg.endsWith(QLatin1Char('"'))) ||
+             (seg.startsWith(QLatin1Char('\'')) && seg.endsWith(QLatin1Char('\''))))) {
+            seg = seg.mid(1, seg.size() - 2);
+        }
+        return seg.trimmed();
+    };
+
+    const int colon = s.indexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        ref.database = unquoteSeg(s.left(colon));
+        s = s.mid(colon + 1).trimmed();
+    }
+    const int dot = s.indexOf(QLatin1Char('.'));
+    if (dot >= 0) {
+        ref.owner = unquoteSeg(s.left(dot));
+        ref.object = unquoteSeg(s.mid(dot + 1));
+    } else {
+        ref.object = unquoteSeg(s);
+    }
+    return ref;
+}
+
+QString formatInformixQualifiedRef(const InformixQualifiedRef& ref) {
+    const QString obj = ref.object.trimmed();
+    if (obj.isEmpty())
+        return {};
+    auto formatPart = [](const QString& part) -> QString {
+        const QString t = part.trimmed();
+        if (t.isEmpty())
+            return {};
+        static const QRegularExpression simpleId(QStringLiteral("^[A-Za-z_][A-Za-z0-9_$]*$"));
+        return simpleId.match(t).hasMatch() ? t : quoteIdentifier(t, DatabaseKind::Informix);
+    };
+
+    QString out;
+    if (!ref.database.trimmed().isEmpty())
+        out += formatPart(ref.database) + QLatin1Char(':');
+    if (!ref.owner.trimmed().isEmpty())
+        out += formatPart(ref.owner) + QLatin1Char('.');
+    out += formatPart(obj);
+    return out;
+}
+
+InformixLocaleProperties buildInformixLocaleProperties(const QString& dbLocale,
+                                                       const QString& clientLocale) {
+    auto cleanToken = [](const QString& raw) {
+        QString out;
+        out.reserve(raw.size());
+        for (const QChar ch : raw.trimmed()) {
+            if (ch.unicode() >= 32 && ch != QLatin1Char(';'))
+                out.append(ch);
+        }
+        return out;
+    };
+    InformixLocaleProperties props;
+    props.dbLocale = cleanToken(dbLocale);
+    if (props.dbLocale.isEmpty())
+        props.dbLocale = QStringLiteral("en_US.819");
+    props.clientLocale = cleanToken(clientLocale);
+    if (props.clientLocale.isEmpty())
+        props.clientLocale = props.dbLocale;
+
+    const auto isUtf8Locale = [](const QString& loc) {
+        const QString lower = loc.toLower();
+        return lower.endsWith(QLatin1String(".57372")) ||
+               lower.contains(QLatin1String("utf8")) ||
+               lower.contains(QLatin1String("utf-8"));
+    };
+    if (isUtf8Locale(props.dbLocale) || isUtf8Locale(props.clientLocale)) {
+        props.enableGlu = true;
+        props.newCodeset = QStringLiteral("UTF8,8859-1,819");
+    }
+    return props;
+}
+
+QString formatInformixLocaleJdbcSuffix(const InformixLocaleProperties& props) {
+    const InformixLocaleProperties normalized =
+        buildInformixLocaleProperties(props.dbLocale, props.clientLocale);
+    QString suffix = QStringLiteral(";DB_LOCALE=%1;CLIENT_LOCALE=%2")
+                         .arg(normalized.dbLocale, normalized.clientLocale);
+    if (props.enableGlu || normalized.enableGlu) {
+        const QString codeset = props.newCodeset.trimmed().isEmpty()
+            ? QStringLiteral("UTF8,8859-1,819")
+            : QString(props.newCodeset.trimmed()).remove(QLatin1Char(';'));
+        suffix += QStringLiteral(";GL_USEGLU=1;NEWCODESET=%1").arg(codeset);
+    }
+    return suffix;
 }
 }

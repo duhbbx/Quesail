@@ -85,6 +85,10 @@ AutomationPipeline parseAutomationPipeline(const QJsonObject &obj);
 bool loadAutomationPipelineFile(const QString &path, AutomationPipeline &out, QString *error = nullptr);
 bool saveAutomationPipelineFile(const QString &path, const AutomationPipeline &pipeline, QString *error = nullptr);
 
+QJsonObject exportAutomationPipelinesBundle(const QVector<AutomationPipeline> &pipelines);
+QVector<AutomationPipeline> importAutomationPipelinesBundle(const QJsonObject &bundle,
+                                                            QStringList *warnings = nullptr);
+
 AutomationRunReport runAutomationPipeline(
     const AutomationPipeline &pipeline,
     const ProfileResolver &resolver,

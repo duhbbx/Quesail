@@ -6,6 +6,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
 #include "components.hpp"
+#include "editor.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/operation_timing.hpp"
@@ -1425,6 +1426,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     controls->addWidget(apply);
     advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
+    viewSqlButton_ = new quesail::ui::Button("查看 SQL", "dataViewSql", Icon::Sql);
+    viewSqlButton_->setToolTip("查看当前表格浏览、筛选与排序对应的 SELECT 查询语句");
+    controls->addWidget(viewSqlButton_);
     if (quesail::isCqlFamily(driver_)) {
         for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, filterHistory_, sortColumn, direction, apply})
             basic->hide();
@@ -1432,6 +1436,38 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         controls->addStretch();
     }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
+    connect(viewSqlButton_, &QToolButton::clicked, this, [this] {
+        const QString previewSql = buildPreviewSelectSql();
+        if (previewSql.isEmpty())
+            return;
+        quesail::ui::Dialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("当前浏览 SQL"));
+        dialog.resize(680, 360);
+        auto* box = new QVBoxLayout(&dialog);
+        auto* view = new SqlReadOnlyView(&dialog);
+        view->setDatabaseKind(driver_);
+        view->setSourceSql(previewSql);
+        box->addWidget(view, 1);
+        auto* actions = new QHBoxLayout;
+        auto* copyBtn = new quesail::ui::PushButton(QStringLiteral("复制 SQL"));
+        auto* openBtn = new quesail::ui::PushButton(QStringLiteral("在新查询中打开"));
+        auto* closeBtn = new quesail::ui::PushButton(QStringLiteral("关闭"));
+        actions->addWidget(copyBtn);
+        actions->addWidget(openBtn);
+        actions->addStretch();
+        actions->addWidget(closeBtn);
+        box->addLayout(actions);
+        connect(copyBtn, &QPushButton::clicked, &dialog, [previewSql] {
+            if (auto* cb = QApplication::clipboard())
+                cb->setText(previewSql);
+        });
+        connect(openBtn, &QPushButton::clicked, &dialog, [this, &dialog, previewSql] {
+            emit newTableQueryRequested(previewSql);
+            dialog.accept();
+        });
+        connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+    });
     layout->addWidget(filter);
     grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);layout->addWidget(grid,1);
     grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
@@ -2265,6 +2301,93 @@ quesail::DataPageRequest DataPane::controlsRequest() const {
     }
     return request;
 }
+
+QString DataPane::buildPreviewSelectSql() const {
+    const auto req = controlsRequest();
+    const auto escapeLiteral = [](QString raw) {
+        return QLatin1Char('\'') + raw.replace(QLatin1Char('\''), QStringLiteral("''")) + QLatin1Char('\'');
+    };
+    QString filterExpr = req.filterExpression.trimmed();
+    if (filterExpr.isEmpty() && req.filter != quesail::DataFilter::None &&
+        req.filterColumn >= 0 && req.filterColumn < page.schema.columns.size()) {
+        const QString colExpr = quesail::quoteIdentifier(page.schema.columns.at(req.filterColumn).name, driver_);
+        const QString rawVal = req.filterValue.toString();
+        switch (req.filter) {
+        case quesail::DataFilter::Equals:
+            filterExpr = colExpr + QStringLiteral(" = ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::NotEquals:
+            filterExpr = colExpr + QStringLiteral(" <> ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::Contains:
+            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal + QLatin1Char('%'));
+            break;
+        case quesail::DataFilter::NotContains:
+            filterExpr = colExpr + QStringLiteral(" NOT LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal + QLatin1Char('%'));
+            break;
+        case quesail::DataFilter::StartsWith:
+            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(rawVal + QLatin1Char('%'));
+            break;
+        case quesail::DataFilter::EndsWith:
+            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal);
+            break;
+        case quesail::DataFilter::Greater:
+            filterExpr = colExpr + QStringLiteral(" > ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::GreaterOrEqual:
+            filterExpr = colExpr + QStringLiteral(" >= ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::Less:
+            filterExpr = colExpr + QStringLiteral(" < ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::LessOrEqual:
+            filterExpr = colExpr + QStringLiteral(" <= ") + escapeLiteral(rawVal);
+            break;
+        case quesail::DataFilter::Null:
+            filterExpr = colExpr + QStringLiteral(" IS NULL");
+            break;
+        case quesail::DataFilter::NotNull:
+            filterExpr = colExpr + QStringLiteral(" IS NOT NULL");
+            break;
+        case quesail::DataFilter::Empty:
+            filterExpr = colExpr + QStringLiteral(" = ''");
+            break;
+        case quesail::DataFilter::NotEmpty:
+            filterExpr = colExpr + QStringLiteral(" <> ''");
+            break;
+        default:
+            break;
+        }
+    }
+
+    const int limit = req.pageSize > 0 ? req.pageSize : 100;
+    QString sql = quesail::buildTableSelectQuerySql(driver_, node, filterExpr, limit);
+
+    QStringList orderTerms;
+    for (const auto& term : req.order) {
+        if (term.column >= 0 && term.column < page.schema.columns.size()) {
+            orderTerms.append(quesail::quoteIdentifier(page.schema.columns.at(term.column).name, driver_) +
+                              (term.descending ? QStringLiteral(" DESC") : QStringLiteral(" ASC")));
+        }
+    }
+    if (orderTerms.isEmpty() && req.sortColumn >= 0 && req.sortColumn < page.schema.columns.size()) {
+        orderTerms.append(quesail::quoteIdentifier(page.schema.columns.at(req.sortColumn).name, driver_) +
+                          (req.descending ? QStringLiteral(" DESC") : QStringLiteral(" ASC")));
+    }
+    if (!orderTerms.isEmpty()) {
+        const QString orderClause = QStringLiteral(" ORDER BY ") + orderTerms.join(QStringLiteral(", "));
+        const int limitPos = sql.lastIndexOf(QStringLiteral(" LIMIT "), -1, Qt::CaseInsensitive);
+        const int fetchPos = sql.lastIndexOf(QStringLiteral(" FETCH FIRST "), -1, Qt::CaseInsensitive);
+        const int insertAt = limitPos >= 0 ? limitPos : fetchPos;
+        if (insertAt >= 0)
+            sql.insert(insertAt, orderClause);
+        else
+            sql += orderClause;
+    }
+    if (req.offset > 0 && sql.contains(QStringLiteral(" LIMIT "), Qt::CaseInsensitive))
+        sql += QStringLiteral(" OFFSET %1").arg(req.offset);
+    return sql;
+}
 void DataPane::queue(const quesail::DataPageRequest &request,
                      QVector<quesail::DataPageRequest> history) {
     if (busy_)
@@ -2332,6 +2455,18 @@ void DataPane::setDefaultPkSortDescending(bool descending) {
 }
 void DataPane::setShowColumnComments(bool show) {
     model->setShowColumnComments(show);
+}
+
+void DataPane::setInitialFocusMode(const QString &mode) {
+    initialFocusMode_ = mode.trimmed().compare(QStringLiteral("filter"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("filter")
+        : QStringLiteral("grid");
+}
+
+QWidget *DataPane::preferredInitialFocusWidget() const {
+    if (initialFocusMode_ == QLatin1String("filter") && filterValue && !quesail::isCqlFamily(driver_))
+        return filterValue;
+    return grid;
 }
 bool DataPane::hasActiveFilter() const {
     return page.request.filter != Filter::None ||
@@ -2558,6 +2693,13 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
         }
     }
     updateSortIndicator();
+    if (!initialFocusApplied_) {
+        initialFocusApplied_ = true;
+        if (auto *targetFocus = preferredInitialFocusWidget()) {
+            if (isVisible())
+                targetFocus->setFocus();
+        }
+    }
     if (pageProgressLabel_) {
         const int sz = qMax(1, result.request.pageSize);
         const int pageNum = result.request.offset > 0
