@@ -298,4 +298,162 @@ KeymapProfile keymapProfileFromJson(const QJsonObject &obj) {
     return profile;
 }
 
+VimKeyOutcome applyVimNormalKey(const QString &text,
+                                int cursorPos,
+                                VimMode currentMode,
+                                const QString &keyText,
+                                bool escapePressed) {
+    VimKeyOutcome out;
+    const int n = text.size();
+    const int pos = qBound(0, cursorPos, n);
+    out.newText = text;
+    out.newCursorPos = pos;
+    out.nextMode = currentMode;
+
+    if (escapePressed) {
+        out.handled = true;
+        out.nextMode = VimMode::Normal;
+        if (currentMode == VimMode::Insert && pos > 0 && text.at(pos - 1) != QLatin1Char('\n'))
+            out.newCursorPos = pos - 1;
+        return out;
+    }
+
+    if (currentMode == VimMode::Insert)
+        return out;
+
+    int lineStart = pos;
+    while (lineStart > 0 && text.at(lineStart - 1) != QLatin1Char('\n'))
+        --lineStart;
+    int lineEnd = pos;
+    while (lineEnd < n && text.at(lineEnd) != QLatin1Char('\n'))
+        ++lineEnd;
+
+    if (currentMode == VimMode::PendingReplace) {
+        out.handled = true;
+        out.nextMode = VimMode::Normal;
+        if (keyText.size() == 1 && !keyText.at(0).isNull() &&
+            keyText.at(0) != QLatin1Char('\r') && keyText.at(0) != QLatin1Char('\n')) {
+            if (pos < n && out.newText.at(pos) != QLatin1Char('\n'))
+                out.newText[pos] = keyText.at(0);
+        }
+        return out;
+    }
+
+    if (keyText == QLatin1String("i")) {
+        out.handled = true;
+        out.nextMode = VimMode::Insert;
+    } else if (keyText == QLatin1String("a")) {
+        out.handled = true;
+        out.nextMode = VimMode::Insert;
+        out.newCursorPos = (pos < lineEnd) ? (pos + 1) : pos;
+    } else if (keyText == QLatin1String("h")) {
+        out.handled = true;
+        out.newCursorPos = (pos > lineStart) ? (pos - 1) : pos;
+    } else if (keyText == QLatin1String("l")) {
+        out.handled = true;
+        out.newCursorPos = (pos + 1 < lineEnd) ? (pos + 1) : pos;
+    } else if (keyText == QLatin1String("0")) {
+        out.handled = true;
+        out.newCursorPos = lineStart;
+    } else if (keyText == QLatin1String("$")) {
+        out.handled = true;
+        out.newCursorPos = (lineEnd > lineStart) ? (lineEnd - 1) : lineStart;
+    } else if (keyText == QLatin1String("x")) {
+        out.handled = true;
+        if (pos < lineEnd) {
+            out.newText.remove(pos, 1);
+            const int newLineEnd = lineEnd - 1;
+            out.newCursorPos = (pos >= newLineEnd && newLineEnd > lineStart) ? (newLineEnd - 1) : pos;
+        }
+    } else if (keyText == QLatin1String("r")) {
+        out.handled = true;
+        out.nextMode = VimMode::PendingReplace;
+    }
+    return out;
+}
+
+ShortcutAssignmentResult assignShortcutResolvingConflict(KeymapProfile &profile,
+                                                         const QString &actionId,
+                                                         const QString &newSequence,
+                                                         bool clearConflicts) {
+    ShortcutAssignmentResult result;
+    const QString id = actionId.trimmed();
+    const QString seq = newSequence.trimmed();
+    if (id.isEmpty())
+        return result;
+
+    int targetIdx = -1;
+    for (int i = 0; i < profile.bindings.size(); ++i) {
+        if (profile.bindings.at(i).actionId == id) {
+            targetIdx = i;
+            break;
+        }
+    }
+    if (targetIdx < 0)
+        return result;
+
+    if (clearConflicts && !seq.isEmpty()) {
+        for (int i = 0; i < profile.bindings.size(); ++i) {
+            if (i == targetIdx)
+                continue;
+            if (QString::compare(profile.bindings.at(i).sequence.trimmed(), seq, Qt::CaseInsensitive) == 0) {
+                result.clearedConflictingActions.append(profile.bindings.at(i).actionId);
+                profile.bindings[i].sequence.clear();
+            }
+        }
+    }
+
+    profile.bindings[targetIdx].sequence = seq;
+    result.updated = true;
+    return result;
+}
+
+QString normalizeShortcutSequenceInput(const QString &rawSequence) {
+    const QString trimmed = rawSequence.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    const QStringList parts = trimmed.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+    QStringList mods;
+    QString key;
+
+    auto appendUniqueMod = [&](const QString &m) {
+        if (!mods.contains(m))
+            mods.append(m);
+    };
+
+    for (QString tok : parts) {
+        tok = tok.trimmed();
+        if (tok.isEmpty())
+            continue;
+        const QString low = tok.toLower();
+        if (low == QLatin1String("ctrl") || low == QLatin1String("control"))
+            appendUniqueMod(QStringLiteral("Ctrl"));
+        else if (low == QLatin1String("alt") || low == QLatin1String("option"))
+            appendUniqueMod(QStringLiteral("Alt"));
+        else if (low == QLatin1String("shift"))
+            appendUniqueMod(QStringLiteral("Shift"));
+        else if (low == QLatin1String("meta") || low == QLatin1String("cmd") ||
+                 low == QLatin1String("command") || low == QLatin1String("super"))
+            appendUniqueMod(QStringLiteral("Meta"));
+        else if (low == QLatin1String("tab"))
+            key = QStringLiteral("Tab");
+        else if (low == QLatin1String("enter") || low == QLatin1String("return"))
+            key = QStringLiteral("Return");
+        else if (low == QLatin1String("esc") || low == QLatin1String("escape"))
+            key = QStringLiteral("Esc");
+        else if (low == QLatin1String("space"))
+            key = QStringLiteral("Space");
+        else if (tok.size() == 1)
+            key = tok.toUpper();
+        else
+            key = tok;
+    }
+
+    QStringList combined = mods;
+    if (!key.isEmpty())
+        combined.append(key);
+    return combined.join(QLatin1Char('+'));
+}
+
 } // namespace quesail

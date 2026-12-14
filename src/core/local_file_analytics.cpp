@@ -16,6 +16,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QtEndian>
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QRegularExpression>
@@ -1566,6 +1567,604 @@ QString buildMotherDuckTablesCatalogSql(const QString &database, const QString &
                "SELECT table_catalog, table_schema, table_name, table_type "
                "FROM information_schema.tables%1 ORDER BY table_schema, table_name")
         .arg(whereClause);
+}
+
+QStringList buildDuckDbIcebergSetupSql(bool allowUnsignedExtensions) {
+    QStringList stmts;
+    if (allowUnsignedExtensions)
+        stmts << QStringLiteral("SET allow_unsigned_extensions = true;");
+    stmts << QStringLiteral("INSTALL iceberg;")
+          << QStringLiteral("LOAD iceberg;");
+    return stmts;
+}
+
+QString buildDuckDbIcebergQuerySql(const QString &icebergPathOrUri,
+                                   DuckDbIcebergQueryKind queryKind,
+                                   int limit,
+                                   QString *error) {
+    const QString target = icebergPathOrUri.trimmed();
+    if (target.isEmpty()) {
+        if (error) *error = QStringLiteral("Iceberg 表路径或对象存储 URI 不能为空。");
+        return {};
+    }
+    for (const QChar ch : target) {
+        if (ch.unicode() < 32) {
+            if (error) *error = QStringLiteral("Iceberg 路径包含无效控制字符。");
+            return {};
+        }
+    }
+    const QString slashed = QString(target).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (slashed.split(QLatin1Char('/'), Qt::SkipEmptyParts).contains(QStringLiteral(".."))) {
+        if (error) *error = QStringLiteral("Iceberg 路径禁止包含 '..' 目录穿越片段。");
+        return {};
+    }
+
+    QString escaped = target;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const int cappedLimit = qBound(1, limit, 100000);
+
+    switch (queryKind) {
+    case DuckDbIcebergQueryKind::Snapshots:
+        return QStringLiteral("SELECT * FROM iceberg_snapshots('%1') LIMIT %2;")
+            .arg(escaped)
+            .arg(cappedLimit);
+    case DuckDbIcebergQueryKind::Metadata:
+        return QStringLiteral("SELECT * FROM iceberg_metadata('%1') LIMIT %2;")
+            .arg(escaped)
+            .arg(cappedLimit);
+    case DuckDbIcebergQueryKind::ScanData:
+    default:
+        return QStringLiteral("SELECT * FROM iceberg_scan('%1') LIMIT %2;")
+            .arg(escaped)
+            .arg(cappedLimit);
+    }
+}
+
+JsonBulkImportPreview parseJsonBulkImportPreview(const QByteArray &jsonBytes,
+                                                 int maxRows,
+                                                 int maxColumns) {
+    JsonBulkImportPreview out;
+    const QByteArray trimmed = jsonBytes.trimmed();
+    if (trimmed.isEmpty()) {
+        out.error = QStringLiteral("JSON 导入内容为空。");
+        return out;
+    }
+
+    const int rowCap = qBound(1, maxRows, 50000);
+    const int colCap = qBound(1, maxColumns, 1024);
+
+    QVector<QJsonObject> objects;
+    if (trimmed.startsWith('[')) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isArray()) {
+            out.error = QStringLiteral("JSON 数组解析失败：%1").arg(err.errorString());
+            return out;
+        }
+        const QJsonArray arr = doc.array();
+        for (const QJsonValue &v : arr) {
+            if (!v.isObject())
+                continue;
+            if (objects.size() >= rowCap) {
+                out.truncated = true;
+                break;
+            }
+            objects.append(v.toObject());
+        }
+    } else {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            objects.append(doc.object());
+        } else {
+            out.isNdjson = true;
+            const QList<QByteArray> lines = trimmed.split('\n');
+            for (const QByteArray &rawLine : lines) {
+                const QByteArray line = rawLine.trimmed();
+                if (line.isEmpty())
+                    continue;
+                QJsonParseError lineErr;
+                const QJsonDocument lineDoc = QJsonDocument::fromJson(line, &lineErr);
+                if (lineErr.error != QJsonParseError::NoError || !lineDoc.isObject()) {
+                    out.error = QStringLiteral("NDJSON 行解析失败：%1").arg(lineErr.errorString());
+                    return out;
+                }
+                if (objects.size() >= rowCap) {
+                    out.truncated = true;
+                    break;
+                }
+                objects.append(lineDoc.object());
+            }
+        }
+    }
+
+    if (objects.isEmpty()) {
+        out.error = QStringLiteral("未在 JSON 中检测到有效的对象记录。");
+        return out;
+    }
+
+    QSet<QString> colSet;
+    for (const QJsonObject &obj : objects) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (colSet.contains(it.key()))
+                continue;
+            if (out.columns.size() >= colCap) {
+                out.truncated = true;
+                break;
+            }
+            colSet.insert(it.key());
+            out.columns.append(it.key());
+        }
+    }
+
+    QStringList types(out.columns.size(), QString());
+    auto mergeType = [](const QString &cur, const QString &next) -> QString {
+        if (next.isEmpty())
+            return cur;
+        if (cur.isEmpty())
+            return next;
+        if (cur == next)
+            return cur;
+        if ((cur == QLatin1String("INTEGER") && next == QLatin1String("DOUBLE")) ||
+            (cur == QLatin1String("DOUBLE") && next == QLatin1String("INTEGER"))) {
+            return QStringLiteral("DOUBLE");
+        }
+        return QStringLiteral("TEXT");
+    };
+
+    out.rows.reserve(objects.size());
+    for (const QJsonObject &obj : objects) {
+        QVector<QVariant> row;
+        row.reserve(out.columns.size());
+        for (int c = 0; c < out.columns.size(); ++c) {
+            const QJsonValue v = obj.value(out.columns.at(c));
+            if (v.isUndefined() || v.isNull()) {
+                row.append(QVariant());
+            } else if (v.isBool()) {
+                types[c] = mergeType(types[c], QStringLiteral("BOOLEAN"));
+                row.append(v.toBool());
+            } else if (v.isDouble()) {
+                const double d = v.toDouble();
+                const bool isInt = std::isfinite(d) && std::floor(d) == d &&
+                                   d >= -9007199254740991.0 && d <= 9007199254740991.0;
+                types[c] = mergeType(types[c], isInt ? QStringLiteral("INTEGER") : QStringLiteral("DOUBLE"));
+                row.append(isInt ? QVariant(static_cast<qint64>(d)) : QVariant(d));
+            } else if (v.isObject() || v.isArray()) {
+                types[c] = mergeType(types[c], QStringLiteral("JSON"));
+                const QByteArray compact = v.isArray()
+                    ? QJsonDocument(v.toArray()).toJson(QJsonDocument::Compact)
+                    : QJsonDocument(v.toObject()).toJson(QJsonDocument::Compact);
+                row.append(QString::fromUtf8(compact));
+            } else {
+                types[c] = mergeType(types[c], QStringLiteral("TEXT"));
+                row.append(v.toString());
+            }
+        }
+        out.rows.append(std::move(row));
+    }
+
+    for (QString &t : types) {
+        if (t.isEmpty())
+            t = QStringLiteral("TEXT");
+    }
+    out.inferredTypes = types;
+    out.valid = true;
+    return out;
+}
+
+DbfTablePreview parseDbfPreview(const QByteArray &dbfBytes, int maxRows, int maxFields) {
+    DbfTablePreview out;
+    if (dbfBytes.size() < 32) {
+        out.error = QStringLiteral("DBF 文件头长度不足 32 字节。");
+        return out;
+    }
+
+    const int ver = static_cast<unsigned char>(dbfBytes.at(0));
+    static const QSet<int> kValidVersions{
+        0x02, 0x03, 0x04, 0x05, 0x30, 0x31, 0x32, 0x43, 0x83, 0x8B, 0xCB, 0xF5, 0xFB
+    };
+    if (!kValidVersions.contains(ver)) {
+        out.error = QStringLiteral("无法识别的 dBase/xBase 版本标识。");
+        return out;
+    }
+
+    const quint32 declaredRecords = qFromLittleEndian<quint32>(
+        reinterpret_cast<const uchar *>(dbfBytes.constData() + 4));
+    const quint16 headerBytes = qFromLittleEndian<quint16>(
+        reinterpret_cast<const uchar *>(dbfBytes.constData() + 8));
+    const quint16 recordBytes = qFromLittleEndian<quint16>(
+        reinterpret_cast<const uchar *>(dbfBytes.constData() + 10));
+
+    if (headerBytes < 33 || headerBytes > dbfBytes.size() || recordBytes < 1) {
+        out.error = QStringLiteral("DBF 文件头大小或记录长度无效。");
+        return out;
+    }
+
+    out.version = ver;
+    out.declaredRecordCount = int(qMin<quint32>(declaredRecords, 10000000U));
+    out.headerBytes = int(headerBytes);
+    out.recordBytes = int(recordBytes);
+
+    const int boundedMaxFields = qBound(1, maxFields, 512);
+    int offset = 32;
+    while (offset < int(headerBytes)) {
+        if (static_cast<unsigned char>(dbfBytes.at(offset)) == 0x0D)
+            break;
+        if (offset + 32 > int(headerBytes)) {
+            out.error = QStringLiteral("DBF 字段描述符截断。");
+            return out;
+        }
+        if (out.fields.size() >= boundedMaxFields) {
+            out.truncated = true;
+            break;
+        }
+        const char *f = dbfBytes.constData() + offset;
+        int nameLen = 0;
+        while (nameLen < 11 && f[nameLen] != '\0')
+            ++nameLen;
+        DbfFieldDescriptor desc;
+        desc.name = QString::fromUtf8(f, nameLen).trimmed();
+        desc.typeCode = QLatin1Char(f[11]);
+        desc.length = static_cast<unsigned char>(f[16]);
+        desc.decimalCount = static_cast<unsigned char>(f[17]);
+        if (desc.length <= 0) {
+            out.error = QStringLiteral("DBF 字段长度无效。");
+            return out;
+        }
+        out.fields.append(desc);
+        offset += 32;
+    }
+
+    if (out.fields.isEmpty()) {
+        out.error = QStringLiteral("DBF 文件未包含任何有效字段定义。");
+        return out;
+    }
+
+    const int boundedMaxRows = qBound(1, maxRows, 50000);
+    int pos = int(headerBytes);
+    quint32 parsedRecordIndex = 0;
+    while (pos < dbfBytes.size() && parsedRecordIndex < declaredRecords) {
+        const uchar marker = static_cast<uchar>(dbfBytes.at(pos));
+        if (marker == 0x1A)
+            break;
+        if (pos + int(recordBytes) > dbfBytes.size())
+            break;
+        ++parsedRecordIndex;
+
+        if (marker == 0x2A) {
+            // Deleted record marker '*' in dBase format
+            pos += int(recordBytes);
+            continue;
+        }
+
+        if (out.rows.size() >= boundedMaxRows) {
+            out.truncated = true;
+            break;
+        }
+
+        QStringList row;
+        row.reserve(out.fields.size());
+        int fieldPos = pos + 1;
+        for (const DbfFieldDescriptor &fd : out.fields) {
+            if (fieldPos + fd.length > pos + int(recordBytes)) {
+                row.append(QString());
+                break;
+            }
+            const QString rawField = QString::fromUtf8(
+                dbfBytes.constData() + fieldPos, fd.length).trimmed();
+            if (fd.typeCode == QLatin1Char('L')) {
+                const QString upper = rawField.toUpper();
+                if (upper == QLatin1String("T") || upper == QLatin1String("Y"))
+                    row.append(QStringLiteral("true"));
+                else if (upper == QLatin1String("F") || upper == QLatin1String("N"))
+                    row.append(QStringLiteral("false"));
+                else
+                    row.append(QString());
+            } else if (fd.typeCode == QLatin1Char('D') && rawField.size() == 8) {
+                row.append(rawField.left(4) + QLatin1Char('-') +
+                           rawField.mid(4, 2) + QLatin1Char('-') +
+                           rawField.right(2));
+            } else {
+                row.append(rawField);
+            }
+            fieldPos += fd.length;
+        }
+        out.rows.append(std::move(row));
+        pos += int(recordBytes);
+    }
+
+    out.valid = true;
+    return out;
+}
+
+QString generateCreateTableDdlFromPreview(DatabaseKind kind,
+                                          const QString &schema,
+                                          const QString &tableName,
+                                          const QStringList &columnNames,
+                                          const QStringList &inferredTypes) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || columnNames.isEmpty() || tbl.contains(QChar::Null))
+        throw std::runtime_error("生成建表 DDL 需要有效的表名与列定义。");
+
+    auto mapColumnType = [&](const QString &rawType) -> QString {
+        const QString up = rawType.trimmed().toUpper();
+        const bool isPg = (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+                           isDistributedPostgres(kind));
+        const bool isMysql = isMySqlFamily(kind);
+        const bool isMssql = (kind == DatabaseKind::SQLServer);
+        const bool isOracle = (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+                               kind == DatabaseKind::OceanBaseOracle);
+
+        if (up == QLatin1String("INTEGER") || up == QLatin1String("INT")) {
+            return isOracle ? QStringLiteral("NUMBER(10)") : QStringLiteral("INTEGER");
+        }
+        if (up == QLatin1String("BIGINT")) {
+            return isOracle ? QStringLiteral("NUMBER(19)") : QStringLiteral("BIGINT");
+        }
+        if (up == QLatin1String("REAL") || up == QLatin1String("DOUBLE") || up == QLatin1String("FLOAT")) {
+            if (isPg) return QStringLiteral("DOUBLE PRECISION");
+            if (isMssql) return QStringLiteral("FLOAT");
+            if (isOracle) return QStringLiteral("BINARY_DOUBLE");
+            return QStringLiteral("DOUBLE");
+        }
+        if (up == QLatin1String("BOOLEAN") || up == QLatin1String("BOOL")) {
+            if (isMssql) return QStringLiteral("BIT");
+            if (isOracle) return QStringLiteral("NUMBER(1)");
+            return QStringLiteral("BOOLEAN");
+        }
+        if (up == QLatin1String("DATE"))
+            return QStringLiteral("DATE");
+        if (up == QLatin1String("TIMESTAMP") || up == QLatin1String("DATETIME")) {
+            if (isMssql) return QStringLiteral("DATETIME2");
+            if (isMysql) return QStringLiteral("DATETIME");
+            return QStringLiteral("TIMESTAMP");
+        }
+        if (isMysql) return QStringLiteral("VARCHAR(255)");
+        if (isMssql) return QStringLiteral("NVARCHAR(MAX)");
+        if (isOracle) return QStringLiteral("VARCHAR2(4000)");
+        return QStringLiteral("TEXT");
+    };
+
+    const QString s = schema.trimmed();
+    const QString qualified = s.isEmpty()
+                                  ? quoteIdentifier(tbl, kind)
+                                  : (quoteIdentifier(s, kind) + QLatin1Char('.') + quoteIdentifier(tbl, kind));
+
+    QStringList cols;
+    cols.reserve(columnNames.size());
+    for (int i = 0; i < columnNames.size(); ++i) {
+        QString col = columnNames.at(i).trimmed();
+        if (col.isEmpty())
+            col = QStringLiteral("col_%1").arg(i + 1);
+        const QString rawType = (i < inferredTypes.size()) ? inferredTypes.at(i) : QStringLiteral("TEXT");
+        cols << QStringLiteral("  %1 %2").arg(quoteIdentifier(col, kind), mapColumnType(rawType));
+    }
+    return QStringLiteral("CREATE TABLE %1 (\n%2\n);").arg(qualified, cols.join(QStringLiteral(",\n")));
+}
+
+QStringList wrapImportStatementsInTransaction(DatabaseKind kind,
+                                              const QStringList &statements,
+                                              bool useTransaction) {
+    QStringList cleaned;
+    cleaned.reserve(statements.size() + 2);
+    for (const QString &stmt : statements) {
+        const QString s = stmt.trimmed();
+        if (!s.isEmpty())
+            cleaned << s;
+    }
+    if (cleaned.isEmpty() || !useTransaction)
+        return cleaned;
+
+    QString beginStmt = QStringLiteral("BEGIN;");
+    if (kind == DatabaseKind::SQLServer)
+        beginStmt = QStringLiteral("BEGIN TRANSACTION;");
+    else if (isMySqlFamily(kind))
+        beginStmt = QStringLiteral("START TRANSACTION;");
+
+    QStringList wrapped;
+    wrapped.reserve(cleaned.size() + 2);
+    wrapped << beginStmt;
+    wrapped << cleaned;
+    wrapped << QStringLiteral("COMMIT;");
+    return wrapped;
+}
+
+FlatFileUpdatePlan buildUpdateFromFlatFileSql(DatabaseKind kind,
+                                              const QString &schema,
+                                              const QString &tableName,
+                                              const QStringList &headers,
+                                              const QVector<QStringList> &rows,
+                                              const QStringList &keyColumns,
+                                              bool skipEmptyValues,
+                                              int maxRows) {
+    FlatFileUpdatePlan plan;
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null)) {
+        plan.error = QStringLiteral("目标表名不能为空。");
+        return plan;
+    }
+    if (headers.isEmpty() || keyColumns.isEmpty()) {
+        plan.error = QStringLiteral("更新操作需要提供表头列与至少一个匹配主键列。");
+        return plan;
+    }
+
+    QHash<QString, int> headerIndex;
+    for (int i = 0; i < headers.size(); ++i) {
+        const QString h = headers.at(i).trimmed();
+        if (!h.isEmpty() && !headerIndex.contains(h))
+            headerIndex.insert(h, i);
+    }
+
+    QVector<int> keyIndices;
+    QSet<int> keyIndexSet;
+    for (const QString &k : keyColumns) {
+        const QString kt = k.trimmed();
+        if (!headerIndex.contains(kt)) {
+            plan.error = QStringLiteral("文件中找不到匹配键列: %1").arg(kt);
+            return plan;
+        }
+        const int idx = headerIndex.value(kt);
+        if (!keyIndexSet.contains(idx)) {
+            keyIndexSet.insert(idx);
+            keyIndices.append(idx);
+        }
+    }
+
+    QVector<int> updateIndices;
+    for (int i = 0; i < headers.size(); ++i) {
+        if (!keyIndexSet.contains(i) && !headers.at(i).trimmed().isEmpty())
+            updateIndices.append(i);
+    }
+    if (updateIndices.isEmpty()) {
+        plan.error = QStringLiteral("文件中没有除匹配键以外的可更新字段。");
+        return plan;
+    }
+
+    const QString s = schema.trimmed();
+    const QString qualified = s.isEmpty()
+                                  ? quoteIdentifier(tbl, kind)
+                                  : (quoteIdentifier(s, kind) + QLatin1Char('.') + quoteIdentifier(tbl, kind));
+
+    auto quoteLit = [](QString val) {
+        val.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + val + QLatin1Char('\'');
+    };
+
+    const int rowCap = qBound(1, maxRows, 50000);
+    for (int r = 0; r < rows.size(); ++r) {
+        if (plan.statements.size() >= rowCap) {
+            plan.truncated = true;
+            break;
+        }
+        const QStringList &row = rows.at(r);
+        QStringList whereParts;
+        bool missingKey = false;
+        for (const int ki : keyIndices) {
+            const QString val = (ki < row.size()) ? row.at(ki).trimmed() : QString();
+            if (val.isEmpty()) {
+                missingKey = true;
+                break;
+            }
+            whereParts << QStringLiteral("%1 = %2")
+                              .arg(quoteIdentifier(headers.at(ki).trimmed(), kind), quoteLit(val));
+        }
+        if (missingKey) {
+            ++plan.skippedRowsMissingKey;
+            continue;
+        }
+
+        QStringList setParts;
+        for (const int ui : updateIndices) {
+            const QString rawVal = (ui < row.size()) ? row.at(ui) : QString();
+            if (skipEmptyValues && rawVal.trimmed().isEmpty())
+                continue;
+            setParts << QStringLiteral("%1 = %2")
+                            .arg(quoteIdentifier(headers.at(ui).trimmed(), kind), quoteLit(rawVal));
+        }
+        if (setParts.isEmpty())
+            continue;
+
+        plan.statements << QStringLiteral("UPDATE %1 SET %2 WHERE %3;")
+                               .arg(qualified, setParts.join(QStringLiteral(", ")),
+                                    whereParts.join(QStringLiteral(" AND ")));
+    }
+
+    plan.generatedStatements = plan.statements.size();
+    return plan;
+}
+
+QStringList buildBatchedMultiRowInsertSql(DatabaseKind kind,
+                                          const QString &schema,
+                                          const QString &tableName,
+                                          const QStringList &columns,
+                                          const QVector<QStringList> &rows,
+                                          int rowsPerInsert) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || columns.isEmpty() || rows.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+
+    const QString s = schema.trimmed();
+    const QString qualified = s.isEmpty()
+                                  ? quoteIdentifier(tbl, kind)
+                                  : (quoteIdentifier(s, kind) + QLatin1Char('.') + quoteIdentifier(tbl, kind));
+
+    QStringList quotedCols;
+    quotedCols.reserve(columns.size());
+    for (int i = 0; i < columns.size(); ++i) {
+        const QString c = columns.at(i).trimmed();
+        quotedCols << quoteIdentifier(c.isEmpty() ? QStringLiteral("col_%1").arg(i + 1) : c, kind);
+    }
+    const QString colsClause = quotedCols.join(QStringLiteral(", "));
+    const int batchCap = qBound(1, rowsPerInsert, 5000);
+    const bool oracleInsertAll = (kind == DatabaseKind::Oracle);
+
+    auto formatTuple = [&](const QStringList &row) {
+        QStringList vals;
+        vals.reserve(columns.size());
+        for (int c = 0; c < columns.size(); ++c) {
+            QString val = (c < row.size()) ? row.at(c) : QString();
+            val.replace(QLatin1Char('\''), QStringLiteral("''"));
+            vals << (QLatin1Char('\'') + val + QLatin1Char('\''));
+        }
+        return QLatin1Char('(') + vals.join(QStringLiteral(", ")) + QLatin1Char(')');
+    };
+
+    QStringList statements;
+    for (int i = 0; i < rows.size(); i += batchCap) {
+        const int end = qMin(rows.size(), i + batchCap);
+        if (oracleInsertAll) {
+            QStringList intoParts;
+            for (int r = i; r < end; ++r)
+                intoParts << QStringLiteral("INTO %1 (%2) VALUES %3").arg(qualified, colsClause, formatTuple(rows.at(r)));
+            statements << QStringLiteral("INSERT ALL\n%1\nSELECT 1 FROM DUAL;")
+                              .arg(intoParts.join(QLatin1Char('\n')));
+        } else {
+            QStringList tuples;
+            for (int r = i; r < end; ++r)
+                tuples << formatTuple(rows.at(r));
+            statements << QStringLiteral("INSERT INTO %1 (%2) VALUES\n%3;")
+                              .arg(qualified, colsClause, tuples.join(QStringLiteral(",\n")));
+        }
+    }
+    return statements;
+}
+
+QStringList sanitizeCsvRecordTrailingLineEndings(const QStringList &fields) {
+    QStringList out = fields;
+    if (out.isEmpty())
+        return out;
+    QString &last = out.last();
+    while (last.endsWith(QLatin1Char('\n')) || last.endsWith(QLatin1Char('\r')))
+        last.chop(1);
+    return out;
+}
+
+QVector<QStringList> projectImportRowsWithDefaults(const QVector<QStringList> &sourceRows,
+                                                   const QVector<ImportColumnMappingEntry> &mappings,
+                                                   int maxRows) {
+    QVector<QStringList> projected;
+    if (sourceRows.isEmpty() || mappings.isEmpty())
+        return projected;
+
+    const int rowCap = qBound(1, maxRows, 50000);
+    const int limit = qMin(sourceRows.size(), rowCap);
+    projected.reserve(limit);
+
+    for (int r = 0; r < limit; ++r) {
+        const QStringList &src = sourceRows.at(r);
+        QStringList dst;
+        dst.reserve(mappings.size());
+        for (const ImportColumnMappingEntry &m : mappings) {
+            QString val;
+            if (m.sourceColumnIndex >= 0 && m.sourceColumnIndex < src.size())
+                val = src.at(m.sourceColumnIndex);
+            if (val.isEmpty() && !m.defaultFallbackValue.isEmpty())
+                val = m.defaultFallbackValue;
+            dst.append(val);
+        }
+        projected.append(std::move(dst));
+    }
+    return projected;
 }
 
 } // namespace quesail

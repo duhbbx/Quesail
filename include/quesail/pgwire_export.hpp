@@ -32,4 +32,32 @@ struct DumpBinaryCheck {
     QString error;
 };
 DumpBinaryCheck validateDumpExecutablePath(const QString& binaryPath);
+QString buildPostgresCopyFromStdinSql(const QString& schema,
+                                    const QString& tableName,
+                                    const QStringList& mappedColumns,
+                                    bool csvFormat = true,
+                                    bool header = false,
+                                    QChar delimiter = QLatin1Char(','));
+struct PostgresCopyJsonPlan {
+    bool supported = false;
+    QString sql;
+    QString error;
+};
+PostgresCopyJsonPlan buildPostgresCopyToJsonSql(const QString& schema,
+                                                const QString& tableName,
+                                                int pgMajorVersion = 19,
+                                                bool forceArray = false,
+                                                const QStringList& columns = {});
+
+QStringList buildPgDumpSelectedTableArgs(const QStringList& qualifiedTables,
+                                         const QStringList& excludedTables = {});
+
+struct SeparateDumpFileEntry {
+    QString tableName;
+    QString filePath;
+};
+
+QVector<SeparateDumpFileEntry> planSeparateTableDumpFiles(const QString& outputDir,
+                                                          const QStringList& tableNames,
+                                                          const QString& extension = QStringLiteral("sql"));
 }

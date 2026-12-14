@@ -2282,3 +2282,91 @@ QString SqlEditor::transformSelectedLines(const QString &text, LineTransformMode
   }
   return lines.join(QLatin1Char('\n'));
 }
+
+QVector<CommentFoldRegion> extractCommentFoldRegions(const QString& text) {
+  QVector<CommentFoldRegion> regions;
+  if (text.isEmpty())
+    return regions;
+
+  static const QRegularExpression lineStartRe(
+      QStringLiteral(R"(^--\s*#?region\b(?:\s+(.*))?$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression lineEndRe(
+      QStringLiteral(R"(^--\s*#?endregion\b)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression blockStartRe(
+      QStringLiteral(R"(^/\*\s*#?region\b(?:\s+(.*?))?\s*\*/$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression blockEndRe(
+      QStringLiteral(R"(^/\*\s*#?endregion\b.*\*/$)"),
+      QRegularExpression::CaseInsensitiveOption);
+
+  struct OpenRegion {
+    QString label;
+    int startLine = 0;
+    int depth = 0;
+  };
+  QVector<OpenRegion> stack;
+  bool inSingleQuote = false;
+  const QStringList lines = text.split(QLatin1Char('\n'));
+
+  for (int i = 0; i < lines.size(); ++i) {
+    const int lineNum = i + 1;
+    const QString& rawLine = lines.at(i);
+    if (!inSingleQuote) {
+      const QString trimmed = rawLine.trimmed();
+      QRegularExpressionMatch startMatch = lineStartRe.match(trimmed);
+      if (!startMatch.hasMatch())
+        startMatch = blockStartRe.match(trimmed);
+      if (startMatch.hasMatch()) {
+        stack.push_back({startMatch.captured(1).trimmed(), lineNum, int(stack.size())});
+      } else if (lineEndRe.match(trimmed).hasMatch() || blockEndRe.match(trimmed).hasMatch()) {
+        if (!stack.isEmpty()) {
+          const OpenRegion open = stack.takeLast();
+          if (lineNum > open.startLine)
+            regions.push_back({open.label, open.startLine, lineNum, open.depth});
+        }
+      }
+    }
+
+    // Track unescaped single-quoted SQL string spans across lines.
+    for (int pos = 0; pos < rawLine.size(); ++pos) {
+      const QChar ch = rawLine.at(pos);
+      if (!inSingleQuote && ch == QLatin1Char('-') && pos + 1 < rawLine.size() &&
+          rawLine.at(pos + 1) == QLatin1Char('-')) {
+        break;
+      }
+      if (ch == QLatin1Char('\'')) {
+        if (inSingleQuote && pos + 1 < rawLine.size() && rawLine.at(pos + 1) == QLatin1Char('\'')) {
+          ++pos;
+          continue;
+        }
+        inSingleQuote = !inSingleQuote;
+      }
+    }
+  }
+
+  std::sort(regions.begin(), regions.end(), [](const CommentFoldRegion& a, const CommentFoldRegion& b) {
+    if (a.startLine != b.startLine)
+      return a.startLine < b.startLine;
+    return a.depth < b.depth;
+  });
+  return regions;
+}
+
+QString computeNextLineIndentation(const QString& previousLineText,
+                                   bool autoIndentEnabled,
+                                   bool indentAfterBlankLine) {
+  if (!autoIndentEnabled)
+    return {};
+  if (!indentAfterBlankLine && previousLineText.trimmed().isEmpty())
+    return {};
+  int len = 0;
+  while (len < previousLineText.size()) {
+    const QChar ch = previousLineText.at(len);
+    if (ch != QLatin1Char(' ') && ch != QLatin1Char('\t'))
+      break;
+    ++len;
+  }
+  return previousLineText.left(len);
+}

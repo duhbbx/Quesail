@@ -1,5 +1,6 @@
 #include "quesail/navigation_display.hpp"
 
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
@@ -543,6 +544,641 @@ NavigatorAutoExpandDecision evaluateNavigatorFilterAutoExpand(const QString &fil
         return {false, 0};
     const int cap = qBound(10, maxAutoExpandNodes, 2000);
     return {matchedNodeCount <= cap, qMin(matchedNodeCount, cap)};
+}
+
+QString buildPostgresTablesCatalogSql(const QString &schema,
+                                      const PostgresTableListOptions &options) {
+    const QString trimmedSchema = schema.trimmed();
+    if (trimmedSchema.isEmpty())
+        return {};
+
+    auto escapeSqlLit = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    auto escapeLike = [&](QString s) {
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        s.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+        s.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+        return escapeSqlLit(std::move(s));
+    };
+
+    QStringList clauses;
+    clauses << QStringLiteral("n.nspname = '%1'").arg(escapeSqlLit(trimmedSchema));
+    clauses << (options.includeForeignTables
+                    ? QStringLiteral("c.relkind IN ('r', 'p', 'f')")
+                    : QStringLiteral("c.relkind IN ('r', 'p')"));
+    if (options.excludeChildPartitions)
+        clauses << QStringLiteral("NOT c.relispartition");
+    const QString filter = options.nameFilter.trimmed();
+    if (!filter.isEmpty())
+        clauses << QStringLiteral("c.relname ILIKE '%%1%' ESCAPE '\\'").arg(escapeLike(filter));
+
+    const int cap = qBound(1, options.maxTables, 50000);
+    return QStringLiteral(
+               "SELECT c.relname, c.relkind::text\n"
+               "FROM pg_catalog.pg_class c\n"
+               "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
+               "WHERE %1\n"
+               "ORDER BY c.relname\n"
+               "LIMIT %2;")
+        .arg(clauses.join(QStringLiteral("\n  AND ")))
+        .arg(cap);
+}
+
+BatchSchemaRefreshPlan planBatchTableStructureRefresh(const QStringList &tableNames,
+                                                      int batchSize,
+                                                      int maxTables) {
+    BatchSchemaRefreshPlan plan;
+    plan.batchSize = qBound(1, batchSize, 200);
+    const int cap = qBound(1, maxTables, 10000);
+
+    QSet<QString> seenLower;
+    for (const QString &raw : tableNames) {
+        const QString name = raw.trimmed();
+        if (name.isEmpty())
+            continue;
+        const QString lower = name.toLower();
+        if (seenLower.contains(lower))
+            continue;
+        seenLower.insert(lower);
+        if (plan.normalizedTables.size() >= cap) {
+            plan.truncated = true;
+            break;
+        }
+        plan.normalizedTables.append(name);
+    }
+
+    if (!plan.normalizedTables.isEmpty())
+        plan.batchCount = (plan.normalizedTables.size() + plan.batchSize - 1) / plan.batchSize;
+    return plan;
+}
+
+QString formatNavigatorColumnLabel(const QString &columnName,
+                                   const QString &dataType,
+                                   bool nullable,
+                                   const QString &comment,
+                                   const NavigatorColumnLabelOptions &options) {
+    const QString name = columnName.trimmed();
+    QStringList modifiers;
+    if (options.showType) {
+        const QString t = dataType.trimmed();
+        if (!t.isEmpty())
+            modifiers << t;
+    }
+    if (options.showNullability)
+        modifiers << (nullable ? QStringLiteral("NULL") : QStringLiteral("NOT NULL"));
+    if (options.showComment) {
+        const QString c = comment.trimmed();
+        if (!c.isEmpty())
+            modifiers << c;
+    }
+    if (modifiers.isEmpty())
+        return name;
+    return QStringLiteral("%1 (%2)").arg(name, modifiers.join(QStringLiteral(", ")));
+}
+
+QStringList sortNavigatorEntries(const QStringList &names,
+                                 bool isColumnOrParameterList,
+                                 const NavigatorSortPolicy &policy) {
+    const bool shouldSort = isColumnOrParameterList
+        ? policy.sortColumnsAlphabetically
+        : policy.sortObjectsAlphabetically;
+    if (!shouldSort || names.size() <= 1)
+        return names;
+
+    QStringList sorted = names;
+    const bool ci = policy.caseInsensitive;
+    std::stable_sort(sorted.begin(), sorted.end(), [ci](const QString &a, const QString &b) {
+        if (ci) {
+            const int cmp = QString::compare(a, b, Qt::CaseInsensitive);
+            if (cmp != 0)
+                return cmp < 0;
+        }
+        return QString::compare(a, b, Qt::CaseSensitive) < 0;
+    });
+    return sorted;
+}
+
+namespace {
+bool keyBelongsToConnection(const QString &nodeKey, const QString &connId) {
+    if (connId.isEmpty() || nodeKey.isEmpty())
+        return false;
+    return nodeKey == connId ||
+           nodeKey.startsWith(connId + QLatin1Char('/')) ||
+           nodeKey.startsWith(connId + QLatin1Char('|'));
+}
+} // namespace
+
+NavigatorSubtreeState captureNavigatorSubtreeState(const QString &connectionId,
+                                                   const QStringList &allExpandedKeys,
+                                                   const QString &currentSelectedKey) {
+    NavigatorSubtreeState state;
+    const QString conn = connectionId.trimmed();
+    state.connectionId = conn;
+    if (conn.isEmpty())
+        return state;
+
+    QSet<QString> seen;
+    for (const QString &raw : allExpandedKeys) {
+        const QString k = raw.trimmed();
+        if (k == conn || !keyBelongsToConnection(k, conn) || seen.contains(k))
+            continue;
+        seen.insert(k);
+        state.expandedNodeKeys.append(k);
+    }
+
+    const QString sel = currentSelectedKey.trimmed();
+    if (keyBelongsToConnection(sel, conn))
+        state.activeNodeKey = sel;
+    return state;
+}
+
+QStringList mergeRestoredSubtreeExpandedKeys(const QStringList &currentExpandedKeys,
+                                             const NavigatorSubtreeState &savedState,
+                                             int maxExpandedKeys) {
+    const int cap = qBound(10, maxExpandedKeys, 10000);
+    QSet<QString> seen;
+    QStringList merged;
+
+    auto addKey = [&](const QString &raw) {
+        const QString k = raw.trimmed();
+        if (k.isEmpty() || seen.contains(k) || merged.size() >= cap)
+            return;
+        seen.insert(k);
+        merged.append(k);
+    };
+
+    for (const QString &k : currentExpandedKeys)
+        addKey(k);
+    addKey(savedState.connectionId);
+    for (const QString &k : savedState.expandedNodeKeys)
+        addKey(k);
+    return merged;
+}
+
+bool togglePinnedCatalogObject(QVector<PinnedCatalogObject> &pins,
+                               const PinnedCatalogObject &item,
+                               int maxPins) {
+    auto sameIdentity = [&](const PinnedCatalogObject &a, const PinnedCatalogObject &b) {
+        return a.connectionId.trimmed() == b.connectionId.trimmed() &&
+               a.database.trimmed().compare(b.database.trimmed(), Qt::CaseInsensitive) == 0 &&
+               a.schema.trimmed().compare(b.schema.trimmed(), Qt::CaseInsensitive) == 0 &&
+               a.objectName.trimmed().compare(b.objectName.trimmed(), Qt::CaseInsensitive) == 0 &&
+               a.objectKind.trimmed().compare(b.objectKind.trimmed(), Qt::CaseInsensitive) == 0;
+    };
+    for (int i = 0; i < pins.size(); ++i) {
+        if (sameIdentity(pins.at(i), item)) {
+            pins.removeAt(i);
+            return false;
+        }
+    }
+    const int cap = qBound(1, maxPins, 1000);
+    if (pins.size() >= cap)
+        pins.removeFirst();
+    pins.append(item);
+    return true;
+}
+
+QJsonArray serializePinnedCatalogObjects(const QVector<PinnedCatalogObject> &pins) {
+    QJsonArray arr;
+    for (const auto &p : pins) {
+        if (p.objectName.trimmed().isEmpty())
+            continue;
+        QJsonObject obj;
+        obj.insert(QStringLiteral("connectionId"), p.connectionId.trimmed());
+        obj.insert(QStringLiteral("database"), p.database.trimmed());
+        obj.insert(QStringLiteral("schema"), p.schema.trimmed());
+        obj.insert(QStringLiteral("objectName"), p.objectName.trimmed());
+        obj.insert(QStringLiteral("objectKind"), p.objectKind.trimmed());
+        obj.insert(QStringLiteral("label"), p.label.trimmed());
+        arr.append(obj);
+    }
+    return arr;
+}
+
+QVector<PinnedCatalogObject> parsePinnedCatalogObjects(const QJsonArray &array) {
+    QVector<PinnedCatalogObject> out;
+    out.reserve(array.size());
+    for (const QJsonValue &v : array) {
+        if (!v.isObject())
+            continue;
+        const QJsonObject obj = v.toObject();
+        PinnedCatalogObject p;
+        p.connectionId = obj.value(QStringLiteral("connectionId")).toString().trimmed();
+        p.database = obj.value(QStringLiteral("database")).toString().trimmed();
+        p.schema = obj.value(QStringLiteral("schema")).toString().trimmed();
+        p.objectName = obj.value(QStringLiteral("objectName")).toString().trimmed();
+        p.objectKind = obj.value(QStringLiteral("objectKind")).toString().trimmed();
+        p.label = obj.value(QStringLiteral("label")).toString().trimmed();
+        if (!p.objectName.isEmpty())
+            out.append(std::move(p));
+    }
+    return out;
+}
+
+QVector<ConnectionProfile> filterQuerySelectorProfiles(const QVector<ConnectionProfile> &allProfiles,
+                                                       const QSet<QString> &connectedProfileIds,
+                                                       bool connectedOnly,
+                                                       const QString &alwaysKeepProfileId) {
+    if (!connectedOnly)
+        return allProfiles;
+    const QString keepId = alwaysKeepProfileId.trimmed();
+    QVector<ConnectionProfile> out;
+    for (const auto &p : allProfiles) {
+        if (connectedProfileIds.contains(p.id) || (!keepId.isEmpty() && p.id == keepId))
+            out.append(p);
+    }
+    return out;
+}
+
+QString buildPostgresSchemasCatalogSql(const PostgresSchemaListOptions &options) {
+    QStringList predicates;
+    if (options.currentSchemaOnly) {
+        predicates << QStringLiteral("n.nspname = pg_catalog.current_schema()");
+    } else if (options.excludeSystemSchemas) {
+        predicates << QStringLiteral("n.nspname NOT IN ('pg_catalog', 'information_schema')")
+                   << QStringLiteral("n.nspname NOT LIKE 'pg_toast%'")
+                   << QStringLiteral("n.nspname NOT LIKE 'pg_temp_%'");
+    }
+    if (options.filterByUsagePrivilege)
+        predicates << QStringLiteral("pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')");
+
+    const QString filter = options.nameFilter.trimmed();
+    if (!filter.isEmpty()) {
+        QString esc = filter;
+        esc.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        esc.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+        esc.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+        esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+        predicates << QStringLiteral("n.nspname ILIKE '%%1%' ESCAPE '\\'").arg(esc);
+    }
+
+    const QString whereSql = predicates.isEmpty()
+        ? QString()
+        : (QStringLiteral("\nWHERE ") + predicates.join(QStringLiteral("\n  AND ")));
+    const int limit = qBound(1, options.limit, 10000);
+    const int offset = qMax(0, options.offset);
+
+    return QStringLiteral(
+               "SELECT n.nspname\n"
+               "FROM pg_catalog.pg_namespace n%1\n"
+               "ORDER BY n.nspname\n"
+               "LIMIT %2 OFFSET %3;")
+        .arg(whereSql)
+        .arg(limit)
+        .arg(offset);
+}
+
+bool shouldFetchChildrenOnNodeExpand(bool hasCachedChildren,
+                                     bool autoRefreshOnExpand,
+                                     bool forceManualRefresh) {
+    return forceManualRefresh || !hasCachedChildren || autoRefreshOnExpand;
+}
+
+QVector<TableOverviewItem> filterAndSortTableOverview(
+    const QVector<TableOverviewItem> &tables,
+    const QString &nameOrCommentQuery,
+    TableOverviewSortField sortField,
+    bool ascending) {
+    const QString query = nameOrCommentQuery.trimmed();
+    QVector<TableOverviewItem> out;
+    out.reserve(tables.size());
+    for (const auto &t : tables) {
+        if (query.isEmpty() ||
+            t.name.contains(query, Qt::CaseInsensitive) ||
+            t.comment.contains(query, Qt::CaseInsensitive) ||
+            t.schema.contains(query, Qt::CaseInsensitive)) {
+            out.append(t);
+        }
+    }
+
+    auto nameCmp = [](const TableOverviewItem &a, const TableOverviewItem &b) {
+        const int c = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+        if (c != 0)
+            return c;
+        return QString::compare(a.schema, b.schema, Qt::CaseInsensitive);
+    };
+
+    std::stable_sort(out.begin(), out.end(), [&](const TableOverviewItem &a, const TableOverviewItem &b) {
+        int cmp = 0;
+        switch (sortField) {
+        case TableOverviewSortField::Name:
+            cmp = nameCmp(a, b);
+            break;
+        case TableOverviewSortField::RowCount:
+            if (a.rowCount != b.rowCount)
+                cmp = (a.rowCount < b.rowCount) ? -1 : 1;
+            else
+                cmp = nameCmp(a, b);
+            break;
+        case TableOverviewSortField::TotalBytes:
+            if (a.totalBytes != b.totalBytes)
+                cmp = (a.totalBytes < b.totalBytes) ? -1 : 1;
+            else
+                cmp = nameCmp(a, b);
+            break;
+        }
+        return ascending ? (cmp < 0) : (cmp > 0);
+    });
+    return out;
+}
+
+NavigatorFilterEmptyState evaluateNavigatorEmptyFilterState(
+    const QString &activeFilterText,
+    int totalUnfilteredCount,
+    int visibleFilteredCount) {
+    NavigatorFilterEmptyState state;
+    const QString trimmed = activeFilterText.trimmed();
+    state.hasActiveFilter = !trimmed.isEmpty();
+    state.totalUnfilteredCount = qMax(0, totalUnfilteredCount);
+    state.visibleFilteredCount = qMax(0, visibleFilteredCount);
+    state.shouldOfferClearFilter =
+        state.hasActiveFilter && state.totalUnfilteredCount > 0 && state.visibleFilteredCount == 0;
+    if (state.shouldOfferClearFilter) {
+        state.hintMessage = QStringLiteral("当前筛选关键字“%1”未匹配对象（共 %2 项），可清除筛选恢复显示")
+                                .arg(trimmed)
+                                .arg(state.totalUnfilteredCount);
+    }
+    return state;
+}
+
+RefreshedSchemaSelection mergeRefreshedSchemaDropdown(
+    const QStringList &discoveredSchemas,
+    const QString &previousSelectedSchema,
+    const QString &defaultFallbackSchema) {
+    RefreshedSchemaSelection res;
+    QSet<QString> seen;
+    for (const QString &raw : discoveredSchemas) {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || seen.contains(s))
+            continue;
+        seen.insert(s);
+        res.sortedSchemas.append(s);
+    }
+    std::sort(res.sortedSchemas.begin(), res.sortedSchemas.end(), [](const QString &a, const QString &b) {
+        const int cmp = QString::compare(a, b, Qt::CaseInsensitive);
+        return cmp != 0 ? (cmp < 0) : (a < b);
+    });
+
+    if (res.sortedSchemas.isEmpty())
+        return res;
+
+    const QString prev = previousSelectedSchema.trimmed();
+    if (!prev.isEmpty()) {
+        if (res.sortedSchemas.contains(prev)) {
+            res.selectedSchema = prev;
+            return res;
+        }
+        for (const QString &cand : res.sortedSchemas) {
+            if (QString::compare(cand, prev, Qt::CaseInsensitive) == 0) {
+                res.selectedSchema = cand;
+                return res;
+            }
+        }
+        res.previousSelectionLost = true;
+    }
+
+    const QString fallback = defaultFallbackSchema.trimmed();
+    if (!fallback.isEmpty()) {
+        if (res.sortedSchemas.contains(fallback)) {
+            res.selectedSchema = fallback;
+            return res;
+        }
+        for (const QString &cand : res.sortedSchemas) {
+            if (QString::compare(cand, fallback, Qt::CaseInsensitive) == 0) {
+                res.selectedSchema = cand;
+                return res;
+            }
+        }
+    }
+
+    res.selectedSchema = res.sortedSchemas.first();
+    return res;
+}
+
+ConnectionGroupVisualBadge normalizeConnectionGroupVisualBadge(
+    const QString &rawColorHex,
+    const QString &rawIconKey) {
+    ConnectionGroupVisualBadge badge;
+    const QString hex = rawColorHex.trimmed();
+    static const QRegularExpression kHex3Re(QStringLiteral("^#([0-9A-Fa-f]{3})$"));
+    static const QRegularExpression kHex6Re(QStringLiteral("^#([0-9A-Fa-f]{6})$"));
+    const auto m6 = kHex6Re.match(hex);
+    if (m6.hasMatch()) {
+        badge.normalizedColorHex = QLatin1Char('#') + m6.captured(1).toUpper();
+        badge.valid = true;
+    } else {
+        const auto m3 = kHex3Re.match(hex);
+        if (m3.hasMatch()) {
+            const QString s = m3.captured(1).toUpper();
+            badge.normalizedColorHex = QStringLiteral("#%1%1%2%2%3%3").arg(s.at(0)).arg(s.at(1)).arg(s.at(2));
+            badge.valid = true;
+        }
+    }
+
+    const QString rawKey = rawIconKey.trimmed().toLower();
+    static const QRegularExpression kIconRe(QStringLiteral("^[a-z0-9_-]{1,32}$"));
+    badge.iconKey = kIconRe.match(rawKey).hasMatch() ? rawKey : QStringLiteral("folder");
+    return badge;
+}
+
+QStringList filterTablesPreservingAlphabeticalOrder(const QStringList &tables,
+                                                     const QString &searchQuery,
+                                                     bool caseInsensitive) {
+    const QString needle = searchQuery.trimmed();
+    const Qt::CaseSensitivity cs = caseInsensitive ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    QStringList out;
+    out.reserve(tables.size());
+    for (const QString &t : tables) {
+        if (needle.isEmpty() || t.contains(needle, cs))
+            out.append(t);
+    }
+    std::sort(out.begin(), out.end(), [cs](const QString &a, const QString &b) {
+        const int cmp = QString::compare(a, b, cs);
+        return cmp != 0 ? (cmp < 0) : (a < b);
+    });
+    return out;
+}
+
+bool shouldThrottleSchemaDiscoveryRefresh(qint64 lastRefreshEpochMs,
+                                          qint64 nowEpochMs,
+                                          int minIntervalSeconds,
+                                          bool forceManualRefresh) {
+    if (forceManualRefresh || lastRefreshEpochMs <= 0 || nowEpochMs < lastRefreshEpochMs)
+        return false;
+    const qint64 minWindowMs = qint64(qBound(1, minIntervalSeconds, 3600)) * 1000;
+    return (nowEpochMs - lastRefreshEpochMs) < minWindowMs;
+}
+
+CatalogPagingPlan computeLargeCatalogPagingPlan(int totalTableCount,
+                                                int currentPage,
+                                                int requestedPageSize,
+                                                int lazyThreshold) {
+    CatalogPagingPlan plan;
+    const int boundedTotal = qMax(0, totalTableCount);
+    plan.pageSize = qBound(50, requestedPageSize, 2000);
+    plan.totalPages = (boundedTotal == 0) ? 0 : ((boundedTotal + plan.pageSize - 1) / plan.pageSize);
+    const int maxPageIdx = qMax(0, plan.totalPages - 1);
+    const int boundedPage = qBound(0, currentPage, maxPageIdx);
+    plan.offset = boundedPage * plan.pageSize;
+    plan.lazyDetailsRecommended = boundedTotal >= qMax(100, lazyThreshold);
+    return plan;
+}
+
+QSet<QString> intersectExpandedTreeKeysOnRefresh(const QSet<QString> &previouslyExpandedKeys,
+                                                   const QSet<QString> &currentNodeKeys) {
+    QSet<QString> kept;
+    for (const QString &key : previouslyExpandedKeys) {
+        if (currentNodeKeys.contains(key))
+            kept.insert(key);
+    }
+    return kept;
+}
+
+QStringList fuzzyRankTableFilterMatches(const QStringList &tables,
+                                        const QString &query,
+                                        int maxResults) {
+    if (maxResults <= 0)
+        return {};
+    const QString q = query.trimmed();
+    const int cap = qMin(maxResults, 5000);
+    if (q.isEmpty())
+        return tables.mid(0, cap);
+
+    struct Ranked {
+        QString name;
+        int score = 0;
+    };
+    QVector<Ranked> ranked;
+    const QString qLower = q.toLower();
+
+    for (const QString &tbl : tables) {
+        int score = 0;
+        if (QString::compare(tbl, q, Qt::CaseInsensitive) == 0) {
+            score = 1000;
+        } else if (tbl.startsWith(q, Qt::CaseInsensitive)) {
+            score = 750;
+        } else {
+            const int idx = tbl.indexOf(q, 0, Qt::CaseInsensitive);
+            if (idx > 0) {
+                const QChar prev = tbl.at(idx - 1);
+                score = (prev == QLatin1Char('_') || prev == QLatin1Char('.')) ? 550 : 350;
+            } else {
+                const QString tLower = tbl.toLower();
+                int qi = 0;
+                int gaps = 0;
+                int lastPos = -1;
+                for (int ti = 0; ti < tLower.size() && qi < qLower.size(); ++ti) {
+                    if (tLower.at(ti) == qLower.at(qi)) {
+                        if (lastPos >= 0)
+                            gaps += (ti - lastPos - 1);
+                        lastPos = ti;
+                        ++qi;
+                    }
+                }
+                if (qi == qLower.size())
+                    score = qMax(10, 150 - gaps * 2);
+            }
+        }
+        if (score > 0)
+            ranked.append({tbl, score});
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        if (a.score != b.score)
+            return a.score > b.score;
+        const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+        return cmp != 0 ? (cmp < 0) : (a.name < b.name);
+    });
+
+    QStringList out;
+    out.reserve(qMin(ranked.size(), cap));
+    for (int i = 0; i < ranked.size() && i < cap; ++i)
+        out.append(ranked.at(i).name);
+    return out;
+}
+
+QString preserveExactQuotedObjectName(const QString &rawName, bool stripOuterQuotesOnly) {
+    if (!stripOuterQuotesOnly || rawName.size() < 2)
+        return rawName;
+    const QChar first = rawName.front();
+    const QChar last = rawName.back();
+    if (first == QLatin1Char('"') && last == QLatin1Char('"')) {
+        QString inner = rawName.mid(1, rawName.size() - 2);
+        inner.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+        return inner;
+    }
+    if (first == QLatin1Char('`') && last == QLatin1Char('`')) {
+        QString inner = rawName.mid(1, rawName.size() - 2);
+        inner.replace(QStringLiteral("``"), QStringLiteral("`"));
+        return inner;
+    }
+    if (first == QLatin1Char('[') && last == QLatin1Char(']')) {
+        QString inner = rawName.mid(1, rawName.size() - 2);
+        inner.replace(QStringLiteral("]]"), QStringLiteral("]"));
+        return inner;
+    }
+    return rawName;
+}
+
+bool isIrisSystemSchemaOrTable(const QString &schemaName) {
+    const QString s = schemaName.trimmed();
+    if (s.isEmpty())
+        return false;
+    return s.startsWith(QLatin1Char('%')) ||
+           QString::compare(s, QLatin1String("INFORMATION_SCHEMA"), Qt::CaseInsensitive) == 0 ||
+           s.startsWith(QLatin1String("Ens_"), Qt::CaseInsensitive) ||
+           s.startsWith(QLatin1String("Ens."), Qt::CaseInsensitive);
+}
+
+QStringList sortTablesWithPinnedFirst(const QStringList &tables,
+                                      const QSet<QString> &pinnedTables,
+                                      bool caseInsensitive) {
+    QStringList pinned;
+    QStringList unpinned;
+    pinned.reserve(pinnedTables.size());
+    unpinned.reserve(tables.size());
+    for (const QString &t : tables) {
+        if (pinnedTables.contains(t))
+            pinned.append(t);
+        else
+            unpinned.append(t);
+    }
+
+    const Qt::CaseSensitivity cs = caseInsensitive ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    auto cmpFn = [cs](const QString &a, const QString &b) {
+        const int c = QString::compare(a, b, cs);
+        return c != 0 ? (c < 0) : (a < b);
+    };
+    std::sort(pinned.begin(), pinned.end(), cmpFn);
+    std::sort(unpinned.begin(), unpinned.end(), cmpFn);
+
+    QStringList out;
+    out.reserve(pinned.size() + unpinned.size());
+    out << pinned << unpinned;
+    return out;
+}
+
+QStringList upsertSavedSearchPattern(const QStringList &existingPatterns,
+                                     const QString &newPattern,
+                                     int maxPatterns) {
+    const QString pat = newPattern.trimmed();
+    const int cap = qBound(1, maxPatterns, 200);
+    QStringList out;
+    out.reserve(cap);
+    if (!pat.isEmpty())
+        out.append(pat);
+
+    for (const QString &item : existingPatterns) {
+        if (out.size() >= cap)
+            break;
+        const QString t = item.trimmed();
+        if (t.isEmpty() || t == pat || out.contains(t))
+            continue;
+        out.append(t);
+    }
+    return out;
 }
 
 } // namespace quesail

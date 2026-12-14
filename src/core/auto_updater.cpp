@@ -785,4 +785,29 @@ std::optional<ReleaseManifest> selectLatestReleaseManifest(const QVector<Release
     return best;
 }
 
+bool shouldNotifyAboutUpdate(const QString &candidateVersion,
+                             const UpdateReminderPolicy &policy,
+                             qint64 nowEpochMs) {
+    if (!policy.autoCheckEnabled || candidateVersion.trimmed().isEmpty())
+        return false;
+    if (policy.snoozedUntilEpochMs > 0 && nowEpochMs < policy.snoozedUntilEpochMs)
+        return false;
+    const QString skipped = policy.skippedVersion.trimmed();
+    if (!skipped.isEmpty() && compareSemVer(candidateVersion, skipped) <= 0)
+        return false;
+    return true;
+}
+
+qint64 computeUpdateSnoozeDeadlineMs(qint64 nowEpochMs, int delayDays) {
+    const int clampedDays = qBound(1, delayDays, 90);
+    return nowEpochMs + qint64(clampedDays) * 86400LL * 1000LL;
+}
+
+UpdateTransferTimeouts normalizeUpdateTransferTimeouts(const UpdateTransferTimeouts &raw) {
+    UpdateTransferTimeouts out;
+    out.connectTimeoutMs = qBound(2000, raw.connectTimeoutMs, 120000);
+    out.readTimeoutMs = qBound(5000, raw.readTimeoutMs, 600000);
+    return out;
+}
+
 } // namespace quesail

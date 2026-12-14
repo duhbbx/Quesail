@@ -208,4 +208,77 @@ bool shouldAutoShowServerOutputPanel(const QStringList &notices, bool hasQueryEr
 bool isBcEraTemporalString(const QString &text);
 QString formatTemporalCellDisplay(const QVariant &value, bool verbatimServerText = true);
 
+struct SpatiaLiteGeometryInfo {
+    bool valid = false;
+    int srid = 0;
+    QString geometryType;
+    double minX = 0.0;
+    double minY = 0.0;
+    double maxX = 0.0;
+    double maxY = 0.0;
+    QString wktPreview;
+    QString error;
+};
+SpatiaLiteGeometryInfo decodeSpatiaLiteBlobGeometry(const QByteArray &blob);
+
+struct DecodedBase64Image {
+    bool valid = false;
+    QString mimeType;
+    QByteArray imageBytes;
+    bool hadDataUriPrefix = false;
+    QString error;
+};
+DecodedBase64Image decodeBase64ImageCell(const QString &cellText,
+                                         int maxDecodedBytes = 4 * 1024 * 1024);
+
+QString buildXmlColumnReadProjection(DatabaseKind kind,
+                                     const QString &columnName,
+                                     const QString &columnType);
+QString formatBoundedXmlPreview(const QString &rawXml,
+                                int maxOutputBytes = 65536,
+                                bool *truncated = nullptr);
+QStringList extractUrlsFromStructuredCell(const QString &cellText, int maxUrls = 32);
+
+struct NonPrintableUnicodeReport {
+    bool hasHiddenChars = false;
+    int controlCharCount = 0;
+    int zeroWidthCharCount = 0;
+    QString visualizedText;
+};
+
+NonPrintableUnicodeReport visualizeNonPrintableUnicode(const QString &text,
+                                                      int maxChars = 65536);
+
+QString buildPostGisSpatialReadProjection(const QString &columnName,
+                                          const QString &columnType,
+                                          bool includeSrid = true);
+
+bool looksLikeMarkdownCell(const QString &text);
+
+struct ParsedDateTimeComponents {
+    bool valid = false;
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+    int millisecond = 0;
+    QString timezoneOffset;
+};
+
+ParsedDateTimeComponents parseDateTimeForPicker(const QString &rawValue);
+QString formatByteaForSafeClipboardCopy(const QByteArray &rawBytes,
+                                        bool postgresHexFormat = true,
+                                        int maxBytes = 1024 * 1024);
+
+struct FetchBatchBudget {
+    int recommendedRowsPerFetch = 1000;
+    bool reducedForWideRow = false;
+};
+
+FetchBatchBudget computeSafeFetchBatchBudget(int avgRowEstimatedBytes,
+                                             qint64 maxMemoryBudgetBytes = 32 * 1024 * 1024,
+                                             int requestedRows = 1000);
+
 } // namespace quesail

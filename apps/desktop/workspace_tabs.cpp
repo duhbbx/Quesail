@@ -2,6 +2,7 @@
 #include "components.hpp"
 
 #include <QCursor>
+#include <QHash>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QPainter>
@@ -818,6 +819,148 @@ bool canCloseWorkspaceTabAt(int index, int totalTabs, bool allowClosingLastTab) 
     if (!allowClosingLastTab && totalTabs <= 1)
         return false;
     return true;
+}
+
+QVector<TabDisconnectDecision> planTabsOnConnectionClose(
+    const QVector<WorkspaceTabCloseEntry> &tabs,
+    const QString &closingProfileId,
+    bool preserveQueryTabs) {
+    const QString targetProfile = closingProfileId.trimmed();
+    QVector<TabDisconnectDecision> decisions;
+    decisions.reserve(tabs.size());
+    for (const WorkspaceTabCloseEntry &tab : tabs) {
+        TabDisconnectDecision d;
+        d.tabIndex = tab.tabIndex;
+        if (targetProfile.isEmpty() || tab.profileId.trimmed() != targetProfile) {
+            d.action = TabDisconnectAction::KeepUntouched;
+        } else if (tab.hasUnsavedChanges || (tab.isQueryTab && preserveQueryTabs)) {
+            d.action = TabDisconnectAction::DetachPreserveDraft;
+        } else {
+            d.action = TabDisconnectAction::CloseTransient;
+        }
+        decisions.append(d);
+    }
+    return decisions;
+}
+
+void MruTabOrder::recordActivation(int tabId) {
+    order_.removeAll(tabId);
+    order_.prepend(tabId);
+}
+
+void MruTabOrder::removeTab(int tabId) {
+    order_.removeAll(tabId);
+}
+
+int MruTabOrder::nextTab(int currentTabId, int step) const {
+    if (order_.isEmpty())
+        return -1;
+    const int n = order_.size();
+    const int curIdx = order_.indexOf(currentTabId);
+    const int startIdx = (curIdx >= 0) ? curIdx : 0;
+    const int nextIdx = ((startIdx + step) % n + n) % n;
+    return order_.at(nextIdx);
+}
+
+QStringList computeDisambiguatedTabTitles(const QVector<TabTitleCandidate> &tabs) {
+    QStringList result;
+    result.resize(tabs.size());
+    QHash<QString, QVector<int>> groupsByTitleLower;
+    for (int i = 0; i < tabs.size(); ++i) {
+        const QString base = tabs.at(i).baseTitle.trimmed();
+        groupsByTitleLower[base.toLower()].append(i);
+    }
+
+    for (auto it = groupsByTitleLower.cbegin(); it != groupsByTitleLower.cend(); ++it) {
+        const QVector<int> &idxs = it.value();
+        if (idxs.size() == 1) {
+            const int idx = idxs.first();
+            result[idx] = tabs.at(idx).baseTitle.trimmed();
+            continue;
+        }
+        bool dbDisambiguates = true;
+        QSet<QString> seenDbs;
+        for (int idx : idxs) {
+            const QString db = tabs.at(idx).databaseName.trimmed().toLower();
+            if (db.isEmpty() || seenDbs.contains(db)) {
+                dbDisambiguates = false;
+                break;
+            }
+            seenDbs.insert(db);
+        }
+        for (int idx : idxs) {
+            const auto &cand = tabs.at(idx);
+            const QString base = cand.baseTitle.trimmed();
+            const QString db = cand.databaseName.trimmed();
+            const QString conn = cand.connectionName.trimmed();
+            if (dbDisambiguates) {
+                result[idx] = QStringLiteral("%1 (%2)").arg(base, db);
+            } else {
+                QStringList qualifier;
+                if (!conn.isEmpty()) qualifier << conn;
+                if (!db.isEmpty()) qualifier << db;
+                result[idx] = qualifier.isEmpty()
+                    ? base
+                    : QStringLiteral("%1 (%2)").arg(base, qualifier.join(QLatin1Char('/')));
+            }
+        }
+    }
+    return result;
+}
+
+QString makeWorkspaceObjectTabKey(const QString &profileId,
+                                  const QString &database,
+                                  const QString &schema,
+                                  const QString &tabKind,
+                                  const QString &objectName) {
+    const QString prof = profileId.trimmed();
+    const QString obj = objectName.trimmed();
+    if (prof.isEmpty() || obj.isEmpty())
+        return {};
+    return QStringLiteral("%1|%2|%3|%4|%5")
+        .arg(prof,
+             database.trimmed().toLower(),
+             schema.trimmed().toLower(),
+             tabKind.trimmed().toLower(),
+             obj.toLower());
+}
+
+int findExistingWorkspaceTabByKey(const QStringList &openTabKeys,
+                                  const QString &candidateKey) {
+    const QString target = candidateKey.trimmed();
+    if (target.isEmpty())
+        return -1;
+    for (int i = 0; i < openTabKeys.size(); ++i) {
+        if (openTabKeys.at(i).trimmed() == target)
+            return i;
+    }
+    return -1;
+}
+
+bool updateTabConnectionContextInPlace(QVector<TabConnectionContext> &openTabs,
+                                       int targetTabId,
+                                       const QString &newProfileId,
+                                       const QString &newDatabase,
+                                       quesail::ConnectionEnvironment newEnv,
+                                       bool darkTheme) {
+    if (targetTabId < 0)
+        return false;
+    for (TabConnectionContext &tab : openTabs) {
+        if (tab.tabId == targetTabId) {
+            tab.profileId = newProfileId.trimmed();
+            tab.databaseName = newDatabase.trimmed();
+            tab.environment = newEnv;
+            tab.accentColor = tabAccentColorForEnvironment(newEnv, darkTheme);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool shouldConfirmBeforeClosingQueryTab(bool hasUnsavedEdits,
+                                        const QString &draftSql,
+                                        bool confirmEnabled) {
+    return confirmEnabled && hasUnsavedEdits && !draftSql.trimmed().isEmpty();
 }
 
 } // namespace quesail::ui

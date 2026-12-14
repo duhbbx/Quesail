@@ -12,6 +12,7 @@
 #include <QPalette>
 #include "message_dialog.hpp"
 #include <QTextBlock>
+#include <algorithm>
 
 QString SqlEditor::selectedSqlOrAll() const {
     const auto cursor = textCursor();
@@ -147,7 +148,18 @@ void SqlEditor::transformLines(int operation){
     const bool selection=cursor.hasSelection(),backward=cursor.position()<cursor.anchor();
     cursor.beginEditBlock();cursor.setPosition(start);cursor.setPosition(end,QTextCursor::KeepAnchor);cursor.insertText(replacement);cursor.endEditBlock();
     if(selection){cursor.setPosition(backward?start+int(replacement.size()):start);cursor.setPosition(backward?start:start+int(replacement.size()),QTextCursor::KeepAnchor);}
-    else cursor.setPosition(qBound(0,mappedPosition,document()->characterCount()-1));
+    else {
+        cursor.setPosition(qBound(0,mappedPosition,document()->characterCount()-1));
+        if (operation == 2 && advanceCursorOnLineComment_) {
+            const QTextBlock curBlock = cursor.block();
+            const QTextBlock nextBlock = curBlock.next();
+            if (nextBlock.isValid()) {
+                const int col = cursor.position() - curBlock.position();
+                const int targetCol = qMin(col, qMax(0, nextBlock.length() - 1));
+                cursor.setPosition(nextBlock.position() + targetCol);
+            }
+        }
+    }
     setTextCursor(cursor);
 }
 
@@ -290,4 +302,107 @@ void SqlEditor::saveCodeScreenshot() {
     const QImage image = renderSqlCodeScreenshot(code, diagnosticKind_, dark);
     if (!image.save(path, "PNG"))
         quesail::ui::MessageDialog::warning(this, "保存失败", "无法写入代码截图文件。");
+}
+
+QVector<QVector<int>> computeIndentGuideColumns(const QString &text, int indentWidth) {
+    const int step = qBound(1, indentWidth, 16);
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
+    const int n = lines.size();
+    QVector<int> rawIndent(n, 0);
+    QVector<bool> isBlank(n, true);
+
+    for (int i = 0; i < n; ++i) {
+        const QString &line = lines.at(i);
+        int width = 0;
+        int idx = 0;
+        while (idx < line.size()) {
+            const QChar ch = line.at(idx);
+            if (ch == QLatin1Char(' ')) {
+                ++width;
+            } else if (ch == QLatin1Char('\t')) {
+                width += step - (width % step);
+            } else if (ch == QLatin1Char('\r')) {
+                // ignore CR
+            } else {
+                isBlank[i] = false;
+                break;
+            }
+            ++idx;
+        }
+        rawIndent[i] = isBlank[i] ? 0 : width;
+    }
+
+    QVector<int> prevIndent(n, 0);
+    int lastNonBlank = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!isBlank[i])
+            lastNonBlank = rawIndent[i];
+        prevIndent[i] = lastNonBlank;
+    }
+
+    QVector<int> nextIndent(n, 0);
+    lastNonBlank = 0;
+    for (int i = n - 1; i >= 0; --i) {
+        if (!isBlank[i])
+            lastNonBlank = rawIndent[i];
+        nextIndent[i] = lastNonBlank;
+    }
+
+    QVector<QVector<int>> out;
+    out.resize(n);
+    for (int i = 0; i < n; ++i) {
+        const int eff = isBlank[i] ? qMin(prevIndent[i], nextIndent[i]) : rawIndent[i];
+        int emitted = 0;
+        for (int c = step; c <= eff && emitted < 16; c += step) {
+            out[i].append(c);
+            ++emitted;
+        }
+    }
+    return out;
+}
+
+QVector<MultiCursorPasteEdit> planMultiCursorPaste(const QVector<EditorCursorRange> &selections,
+                                                   const QString &clipboardText) {
+    if (selections.isEmpty())
+        return {};
+
+    QVector<EditorCursorRange> normalized;
+    normalized.reserve(selections.size());
+    for (const auto &r : selections) {
+        const int s = qMax(0, qMin(r.start, r.end));
+        const int e = qMax(0, qMax(r.start, r.end));
+        normalized.push_back({s, e});
+    }
+    std::sort(normalized.begin(), normalized.end(),
+              [](const EditorCursorRange &a, const EditorCursorRange &b) {
+                  return (a.start != b.start) ? (a.start < b.start) : (a.end < b.end);
+              });
+
+    QVector<EditorCursorRange> merged;
+    merged.reserve(normalized.size());
+    for (const auto &r : normalized) {
+        if (!merged.isEmpty()) {
+            auto &prev = merged.last();
+            // Deduplicate identical zero-width carets or merge overlapping selections
+            if (r.start < prev.end || (r.start == prev.start && r.end == prev.end)) {
+                prev.end = qMax(prev.end, r.end);
+                continue;
+            }
+        }
+        merged.push_back(r);
+    }
+
+    QString clipNorm = clipboardText;
+    clipNorm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    clipNorm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList clipLines = clipNorm.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
+    const bool linePerCursor = (merged.size() > 1 && clipLines.size() == merged.size());
+
+    QVector<MultiCursorPasteEdit> edits;
+    edits.reserve(merged.size());
+    for (int i = 0; i < merged.size(); ++i) {
+        const QString &payload = linePerCursor ? clipLines.at(i) : clipboardText;
+        edits.push_back({merged.at(i).start, merged.at(i).end, payload});
+    }
+    return edits;
 }

@@ -80,6 +80,70 @@ SchemaSyncApplyResult applySchemaSyncSql(const ConnectionProfile &target, const 
                                          const Cancellation &cancel = cancellation(),
                                          bool continueOnError = false);
 
+struct DumpTableDdlEntry {
+    QString tableName;
+    QString createTableSql;
+};
+QVector<DumpTableDdlEntry> extractCreateTableDdlsFromMysqlDump(const QString &dumpSql,
+                                                               int maxTables = 5000);
+
+enum class TextDiffOp {
+    Equal = 0,
+    Insert,
+    Delete
+};
+
+struct TextDiffLine {
+    TextDiffOp op = TextDiffOp::Equal;
+    int leftLine = 0;
+    int rightLine = 0;
+    QString text;
+};
+
+struct TextDiffResult {
+    int addedLines = 0;
+    int removedLines = 0;
+    int unchangedLines = 0;
+    bool truncated = false;
+    QString unifiedText;
+    QVector<TextDiffLine> lines;
+};
+
+TextDiffResult computeUnifiedTextDiff(const QString &leftText,
+                                      const QString &rightText,
+                                      const QString &leftLabel = QStringLiteral("left"),
+                                      const QString &rightLabel = QStringLiteral("right"),
+                                      int contextLines = 3,
+                                      int maxLines = 4000);
+
+struct SchemaCompareRegexFilter {
+    QStringList includeTablePatterns;
+    QStringList excludeTablePatterns;
+    QStringList includeColumnPatterns;
+    QStringList excludeColumnPatterns;
+    bool caseSensitive = false;
+};
+
+bool schemaCompareMatchesTable(const SchemaCompareRegexFilter &filter,
+                               const QString &tableName,
+                               QStringList *invalidPatterns = nullptr);
+bool schemaCompareMatchesColumn(const SchemaCompareRegexFilter &filter,
+                                const QString &columnName,
+                                QStringList *invalidPatterns = nullptr);
+
+struct SchemaExportObjectBundle {
+    QStringList tableDdls;
+    QStringList indexDdls;
+    QStringList viewDdls;
+    QStringList triggerDdls;
+};
+
+QString assembleOrderedSchemaExportScript(const SchemaExportObjectBundle &bundle,
+                                          bool includeTables = true,
+                                          bool includeIndexes = true,
+                                          bool includeViews = true,
+                                          bool includeTriggers = true);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::SchemaCompareResult)

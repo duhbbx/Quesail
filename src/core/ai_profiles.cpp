@@ -2,8 +2,12 @@
 #include "quesail/local_store.hpp"
 #include "quesail/secret_store.hpp"
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
+#include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -221,5 +225,251 @@ AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &
 
 AiCliKind aiCliKind(AiProviderKind provider) {
     return provider == AiProviderKind::ClaudeCode ? AiCliKind::ClaudeCode : AiCliKind::Codex;
+}
+
+AiModelListParseResult parseAiModelListResponse(const QByteArray &responseBody, int httpStatusCode) {
+    AiModelListParseResult res;
+    const QString text = QString::fromUtf8(responseBody).trimmed();
+    if (text.isEmpty()) {
+        res.error = QStringLiteral("模型接口返回空响应（HTTP %1）。").arg(httpStatusCode);
+        return res;
+    }
+
+    const QString headLower = text.left(256).toLower();
+    if (headLower.startsWith(QLatin1String("<!doctype")) ||
+        headLower.startsWith(QLatin1String("<html")) ||
+        headLower.startsWith(QLatin1String("<head")) ||
+        headLower.startsWith(QLatin1String("<?xml"))) {
+        res.receivedHtmlInsteadOfJson = true;
+        static const QRegularExpression titleRe(
+            QStringLiteral("<title>\\s*([^<]+?)\\s*</title>"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto m = titleRe.match(text.left(8192));
+        const QString pageTitle = m.hasMatch() ? m.captured(1).simplified() : QString{};
+        res.error = pageTitle.isEmpty()
+            ? QStringLiteral("接口返回了 HTML 页面而非 JSON 模型列表（HTTP %1），请核对 Base URL 或网关认证设置。").arg(httpStatusCode)
+            : QStringLiteral("接口返回了 HTML 页面（%1，HTTP %2），请核对 Base URL 或网关认证设置。").arg(pageTitle).arg(httpStatusCode);
+        return res;
+    }
+
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
+        res.error = QStringLiteral("解析模型列表 JSON 失败：%1").arg(parseErr.errorString());
+        return res;
+    }
+
+    QSet<QString> seen;
+    auto collectId = [&](const QString &raw) {
+        const QString id = raw.trimmed();
+        if (!id.isEmpty() && !seen.contains(id)) {
+            seen.insert(id);
+            res.modelIds.append(id);
+        }
+    };
+
+    if (doc.isArray()) {
+        for (const QJsonValue &v : doc.array()) {
+            if (v.isString())
+                collectId(v.toString());
+            else if (v.isObject()) {
+                const QJsonObject o = v.toObject();
+                collectId(o.value(QStringLiteral("id")).toString(o.value(QStringLiteral("name")).toString()));
+            }
+        }
+    } else {
+        const QJsonObject root = doc.object();
+        const QJsonArray arr = root.contains(QStringLiteral("data"))
+            ? root.value(QStringLiteral("data")).toArray()
+            : root.value(QStringLiteral("models")).toArray();
+        for (const QJsonValue &v : arr) {
+            if (v.isString()) {
+                collectId(v.toString());
+            } else if (v.isObject()) {
+                const QJsonObject o = v.toObject();
+                QString id = o.value(QStringLiteral("id")).toString();
+                if (id.isEmpty())
+                    id = o.value(QStringLiteral("name")).toString();
+                collectId(id);
+            }
+        }
+    }
+
+    std::sort(res.modelIds.begin(), res.modelIds.end(), [](const QString &a, const QString &b) {
+        return QString::compare(a, b, Qt::CaseInsensitive) < 0;
+    });
+    res.ok = !res.modelIds.isEmpty();
+    if (!res.ok)
+        res.error = QStringLiteral("响应 JSON 中未包含可用模型标识。");
+    return res;
+}
+
+QJsonArray serializeAiHistoryEntries(const QVector<AiHistoryEntry> &entries, int maxEntries) {
+    const int cap = qBound(1, maxEntries, 2000);
+    QJsonArray arr;
+    for (const auto &e : entries) {
+        if (arr.size() >= cap)
+            break;
+        if (e.prompt.trimmed().isEmpty())
+            continue;
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), e.id.trimmed());
+        obj.insert(QStringLiteral("timestampUtc"), e.timestampUtc.trimmed());
+        obj.insert(QStringLiteral("connectionName"), e.connectionName.trimmed());
+        obj.insert(QStringLiteral("database"), e.database.trimmed());
+        obj.insert(QStringLiteral("prompt"), e.prompt.left(4000));
+        obj.insert(QStringLiteral("sqlSnippet"), e.sqlSnippet.left(4000));
+        arr.append(obj);
+    }
+    return arr;
+}
+
+QVector<AiHistoryEntry> parseAiHistoryEntries(const QJsonArray &array, int maxEntries) {
+    const int cap = qBound(1, maxEntries, 2000);
+    QVector<AiHistoryEntry> out;
+    for (const QJsonValue &val : array) {
+        if (out.size() >= cap)
+            break;
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        AiHistoryEntry e;
+        e.id = obj.value(QStringLiteral("id")).toString().trimmed();
+        e.timestampUtc = obj.value(QStringLiteral("timestampUtc")).toString().trimmed();
+        e.connectionName = obj.value(QStringLiteral("connectionName")).toString().trimmed();
+        e.database = obj.value(QStringLiteral("database")).toString().trimmed();
+        e.prompt = obj.value(QStringLiteral("prompt")).toString().left(4000);
+        e.sqlSnippet = obj.value(QStringLiteral("sqlSnippet")).toString().left(4000);
+        if (!e.prompt.trimmed().isEmpty())
+            out.append(std::move(e));
+    }
+    return out;
+}
+
+QVector<AiHistoryEntry> searchAiHistoryEntries(const QVector<AiHistoryEntry> &entries,
+                                               const QString &keyword,
+                                               const QString &connectionFilter) {
+    const QString needle = keyword.trimmed();
+    const QString conn = connectionFilter.trimmed();
+    QVector<AiHistoryEntry> out;
+    for (const auto &e : entries) {
+        if (!conn.isEmpty() && e.connectionName.compare(conn, Qt::CaseInsensitive) != 0)
+            continue;
+        if (needle.isEmpty() ||
+            e.prompt.contains(needle, Qt::CaseInsensitive) ||
+            e.sqlSnippet.contains(needle, Qt::CaseInsensitive) ||
+            e.database.contains(needle, Qt::CaseInsensitive) ||
+            e.connectionName.contains(needle, Qt::CaseInsensitive)) {
+            out.append(e);
+        }
+    }
+    return out;
+}
+
+AiEndpointValidation validateCustomAiEndpoint(const QString &rawEndpoint,
+                                              bool legacyCompletionsMode,
+                                              const QString &customCaPemPath) {
+    AiEndpointValidation res;
+    const QString trimmed = rawEndpoint.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null)) {
+        res.error = QStringLiteral("AI 服务端点 URL 不能为空。");
+        return res;
+    }
+
+    QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.host().trimmed().isEmpty()) {
+        res.error = QStringLiteral("AI 服务端点 URL 格式无效。");
+        return res;
+    }
+
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        res.error = QStringLiteral("AI 服务端点仅支持 HTTP 或 HTTPS 协议。");
+        return res;
+    }
+
+    const QString hostLower = url.host().trimmed().toLower();
+    res.isLoopback = (hostLower == QLatin1String("localhost") ||
+                      hostLower == QLatin1String("127.0.0.1") ||
+                      hostLower == QLatin1String("::1"));
+    res.usesHttps = (scheme == QLatin1String("https"));
+
+    if (!res.usesHttps && !res.isLoopback) {
+        res.warning = QStringLiteral("远程 AI 端点未启用 HTTPS，建议使用 TLS 加密以保护密钥与上下文安全。");
+    }
+
+    QString path = url.path();
+    while (path.endsWith(QLatin1Char('/')) && path.size() > 1)
+        path.chop(1);
+    if (legacyCompletionsMode) {
+        if (path.isEmpty() || path == QLatin1String("/"))
+            path = QStringLiteral("/v1/completions");
+        else if (path == QLatin1String("/v1"))
+            path = QStringLiteral("/v1/completions");
+    }
+    url.setPath(path);
+
+    const QString ca = customCaPemPath.trimmed();
+    if (!ca.isEmpty()) {
+        if (ca.contains(QChar::Null) || ca.contains(QLatin1String("..")) ||
+            ca.contains(QLatin1Char('\n')) || ca.contains(QLatin1Char('\r'))) {
+            res.error = QStringLiteral("自定义 CA 证书路径包含非法字符。");
+            return res;
+        }
+        const QString caLower = ca.toLower();
+        if (!caLower.endsWith(QLatin1String(".pem")) &&
+            !caLower.endsWith(QLatin1String(".crt")) &&
+            !caLower.endsWith(QLatin1String(".cer"))) {
+            res.error = QStringLiteral("自定义 CA 证书文件必须为 .pem / .crt / .cer 格式。");
+            return res;
+        }
+        res.allowCustomCaBundle = true;
+    }
+
+    res.valid = true;
+    res.normalizedEndpoint = url.toString();
+    return res;
+}
+
+AiProxyConfigValidation validateAiAssistantProxyUrl(const QString &rawProxyUrl) {
+    AiProxyConfigValidation out;
+    const QString trimmed = rawProxyUrl.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null)) {
+        out.error = QStringLiteral("AI 代理 URL 不能为空。");
+        return out;
+    }
+
+    const QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.host().trimmed().isEmpty()) {
+        out.error = QStringLiteral("AI 代理 URL 格式无效。");
+        return out;
+    }
+
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https") &&
+        scheme != QLatin1String("socks5") && scheme != QLatin1String("socks5h")) {
+        out.error = QStringLiteral("AI 代理仅支持 http / https / socks5 / socks5h 协议。");
+        return out;
+    }
+
+    int port = url.port(-1);
+    if (port < 0) {
+        if (scheme == QLatin1String("https")) port = 443;
+        else if (scheme.startsWith(QLatin1String("socks5"))) port = 1080;
+        else port = 80;
+    }
+    if (port < 1 || port > 65535) {
+        out.error = QStringLiteral("AI 代理端口号必须在 1 到 65535 之间。");
+        return out;
+    }
+
+    out.valid = true;
+    out.scheme = scheme;
+    out.host = url.host().trimmed();
+    out.port = port;
+    out.hasAuth = !url.userName().isEmpty() || !url.password().isEmpty();
+    // Strip userinfo so proxy credentials are never leaked to UI or logs
+    out.sanitizedDisplayUrl = QStringLiteral("%1://%2:%3").arg(out.scheme, out.host).arg(out.port);
+    return out;
 }
 }

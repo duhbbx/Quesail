@@ -14,4 +14,7 @@ struct Db2AuthErrorHint {
 };
 Db2AuthErrorHint diagnoseDb2SecurityServiceError(const QString& errorMessage);
 QString formatDb2TimestampValue(const QString& rawTimestamp, int fractionalScale = 6);
+QString buildDb2SystemShortNamesCatalogSql(const QString& schema,
+                                           const QString& tableName = {});
+QString normalizeDb2DecimalColumnType(int precision, int scale);
 }

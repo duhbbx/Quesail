@@ -15,4 +15,11 @@ struct HttpDocumentRequest {
 
 HttpDocumentRequest httpDocumentRequest(const ConnectionProfile&, const QJsonObject&);
 QueryResult decodeHttpDocumentResult(DatabaseKind, const QJsonObject&, int status, const QByteArray& body, QueryLimits);
+
+QJsonObject buildElasticsearchSearchBody(const QString& queryString,
+                                         const QStringList& sourceFields = {},
+                                         const QString& sortField = {},
+                                         bool sortDescending = true,
+                                         int from = 0,
+                                         int size = 200);
 }

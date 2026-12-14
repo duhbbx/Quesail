@@ -18,4 +18,26 @@ struct SessionContextDrift {
 SessionContextDrift detectSessionContextDrift(const SessionContextState &expected,
                                               const SessionContextState &actual,
                                               DatabaseKind kind = DatabaseKind::Unknown);
+
+struct SqlMacroContext {
+    QString selection;
+    QString database;
+    QString schema;
+    QString table;
+};
+QString expandSqlMacroTemplate(const QString &templateSql,
+                               const SqlMacroContext &ctx,
+                               QString *error = nullptr);
+
+struct ContextTransferResult {
+    QString database;
+    QString schema;
+    bool preservedDatabase = false;
+    bool preservedSchema = false;
+};
+ContextTransferResult resolveContextAfterDataSourceSwitch(
+    const SessionContextState &previousContext,
+    const QStringList &targetAvailableDatabases,
+    const QStringList &targetAvailableSchemas,
+    const SessionContextState &targetDefaults);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "local_store.hpp"
+#include <QJsonObject>
 #include <QVector>
 #include <functional>
 
@@ -34,4 +35,18 @@ using SavedQueryResolver = std::function<QString(const QString &)>;
 QString expandQuerySnippets(const QuerySnippetLibrary &, const QString &profileId,
                            const QString &database, const QString &sql,
                            const SavedQueryResolver &queries = {});
+
+struct SnippetsSyncImportResult {
+    int added = 0;
+    int updated = 0;
+    int unchanged = 0;
+    int skippedInvalid = 0;
+    QStringList warnings;
+};
+
+QJsonObject exportSnippetsSyncBundle(const QuerySnippetLibrary &library,
+                                     const QString &bundleId = {});
+SnippetsSyncImportResult importSnippetsSyncBundle(QuerySnippetLibrary &target,
+                                                  const QJsonObject &bundle,
+                                                  bool preferNewerTimestamp = true);
 }

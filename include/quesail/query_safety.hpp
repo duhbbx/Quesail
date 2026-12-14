@@ -56,4 +56,94 @@ struct DmlDryRunPreview {
     QString reason;
 };
 DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSql, int previewLimit = 100);
+struct TransactionAbortAnalysis {
+    bool transactionAborted = false;
+    bool shouldRetryStatement = false;
+    bool requiresRollback = false;
+    QString sqlState;
+    QString recoverySql;
+    QString userGuidance;
+};
+TransactionAbortAnalysis analyzeTransactionAbortError(DatabaseKind kind,
+                                                      const QString& sqlState,
+                                                      const QString& errorMessage);
+
+struct DynamicSqlExecutionPlan {
+    bool valid = false;
+    QStringList statements;
+    int skippedEmptyCells = 0;
+    bool truncated = false;
+    bool hasDestructiveOrDdl = false;
+    QString warning;
+};
+DynamicSqlExecutionPlan buildDynamicSqlExecutionPlan(DatabaseKind kind,
+                                                     const QVector<QStringList>& resultRows,
+                                                     int sqlColumnIndex = 0,
+                                                     int maxStatements = 500,
+                                                     int maxTotalBytes = 4 * 1024 * 1024);
+
+struct ServerDiagnosticNotice {
+    QString severity;
+    QString sqlState;
+    QString message;
+    QString detail;
+    QString hint;
+    QString context;
+    QString whereClause;
+    QString position;
+};
+
+QString formatServerDiagnosticNotice(const ServerDiagnosticNotice& notice);
+
+struct MultiTargetSqlTarget {
+    QString connectionId;
+    QString databaseName;
+    bool readOnly = false;
+    bool isProduction = false;
+};
+
+struct MultiTargetSqlPlan {
+    bool allowed = false;
+    int targetCount = 0;
+    int blockedTargets = 0;
+    bool requiresConfirmation = false;
+    QStringList blockedReasons;
+    QVector<MultiTargetSqlTarget> runnableTargets;
+};
+
+MultiTargetSqlPlan planMultiDatabaseSqlExecution(DatabaseKind kind,
+                                                  const QString& sql,
+                                                  const QVector<MultiTargetSqlTarget>& targets,
+                                                  bool allowProductionWrites = false,
+                                                  int maxTargets = 100);
+
+struct PgDoBlockTransactionCheck {
+    int doBlockCount = 0;
+    bool containsInternalTransactionControl = false;
+    bool requiresAutocommitPerBlock = false;
+    QString warning;
+};
+
+PgDoBlockTransactionCheck inspectPostgresDoBlockTransactions(const QString& sql);
+
+enum class TransactionCommitMode {
+    AutoCommit = 0,
+    ManualCommit
+};
+
+struct SessionTransactionState {
+    TransactionCommitMode configuredMode = TransactionCommitMode::AutoCommit;
+    bool inActiveTransaction = false;
+    int uncommittedWriteCount = 0;
+    QString statusLabel;
+};
+
+QString buildTransactionCommitModeSql(DatabaseKind kind, TransactionCommitMode mode);
+SessionTransactionState resolveDisplayedTransactionState(TransactionCommitMode configuredMode,
+                                                        bool serverReportedAutocommit,
+                                                        bool inActiveTransaction,
+                                                        int uncommittedWriteCount);
+
+QString buildPostgresMetadataLockSafePrefix(int lockTimeoutMs = 2000,
+                                            int statementTimeoutMs = 5000);
 }

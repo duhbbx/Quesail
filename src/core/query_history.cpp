@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <sqlite3.h>
@@ -523,6 +525,34 @@ QByteArray exportQueryHistoryJson(const QVector<QueryHistoryEntry> &entries) {
     root.insert(QStringLiteral("formatVersion"), 1);
     root.insert(QStringLiteral("entries"), arr);
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+QVector<QueryHistoryEntry> deduplicateRecentHistoryEntries(const QVector<QueryHistoryEntry> &entries,
+                                                           int maxResults) {
+    QVector<QueryHistoryEntry> sorted = entries;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const QueryHistoryEntry &a, const QueryHistoryEntry &b) {
+        return a.executedAtUtcMs > b.executedAtUtcMs;
+    });
+
+    const int cap = qBound(1, maxResults, 5000);
+    QVector<QueryHistoryEntry> out;
+    out.reserve(qMin(sorted.size(), cap));
+    QSet<QString> seenKeys;
+
+    for (const QueryHistoryEntry &entry : sorted) {
+        const QString normSql = entry.sql.simplified();
+        if (normSql.isEmpty())
+            continue;
+        const QString key = entry.profileId.trimmed() + QLatin1Char('\0') +
+                            entry.database.trimmed() + QLatin1Char('\0') + normSql;
+        if (seenKeys.contains(key))
+            continue;
+        seenKeys.insert(key);
+        out.append(entry);
+        if (out.size() >= cap)
+            break;
+    }
+    return out;
 }
 
 } // namespace quesail

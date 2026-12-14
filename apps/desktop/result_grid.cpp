@@ -1,4 +1,5 @@
 #include "result_grid.hpp"
+#include "cell_inspector_drawer.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "result_model.hpp"
@@ -11,6 +12,8 @@
 #include <QStackedWidget>
 #include <QApplication>
 #include <QClipboard>
+#include <QDate>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -20,6 +23,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QRegularExpression>
 #include <QPointer>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
@@ -28,7 +32,9 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QSplitter>
 #include <QTableView>
+#include <QTime>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -100,15 +106,7 @@ QString sqlLiteral(const QVariant& value) {
 }
 
 QJsonValue jsonCellValue(const QVariant& value) {
-    if (!value.isValid() || value.isNull())
-        return QJsonValue(QJsonValue::Null);
-    if (value.userType() == QMetaType::QByteArray)
-        return QString::fromLatin1(value.toByteArray().toHex());
-    if ((value.userType() == QMetaType::LongLong &&
-         (value.toLongLong() > 9007199254740991LL || value.toLongLong() < -9007199254740991LL)) ||
-        value.userType() == QMetaType::ULongLong)
-        return value.toString();
-    return QJsonValue::fromVariant(value);
+    return quesail::serializeCellToJsonValue(value, quesail::DatabaseKind::Unknown, {}, false);
 }
 
 struct SelectionSnapshot {
@@ -174,7 +172,7 @@ SelectionSnapshot extractSelection(QTableView* grid, int valueRole) {
     return snapshot;
 }
 
-enum class CopyAsFormat { Markdown, Json, SqlInsert, InList };
+enum class CopyAsFormat { Markdown, Json, SqlInsert, SqlUpdate, InList };
 
 QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
     const auto snapshot = extractSelection(grid, Qt::UserRole);
@@ -261,6 +259,24 @@ QString formatSelectionAs(QTableView* grid, CopyAsFormat format) {
             append(prefix + vals.join(QStringLiteral(", ")) + QStringLiteral(");\n"));
         }
         return out;
+    }
+    case CopyAsFormat::SqlUpdate: {
+        QString tableName = grid ? grid->property("quesailTableName").toString().trimmed() : QString();
+        if (tableName.isEmpty())
+            tableName = QStringLiteral("table_name");
+        const auto dialect = gridDialect(grid);
+        const auto quoting = gridQuoting(grid);
+        const auto* resultModel = grid ? dynamic_cast<const ResultModel*>(grid->model()) : nullptr;
+        QStringList colTypes;
+        colTypes.reserve(snapshot.columns.size());
+        for (int c = 0; c < snapshot.columns.size(); ++c)
+            colTypes << (resultModel ? resultModel->result().columnTypes.value(snapshot.columns.at(c)) : QString());
+        const QStringList keyColumns = grid ? grid->property("quesailKeyColumns").toStringList() : QStringList();
+        const QString sql = formatGridRowsAsSqlUpdate(
+            dialect, tableName, snapshot.headers, colTypes, snapshot.rows, keyColumns, quoting);
+        if (sql.size() > maxCopyChars)
+            throw std::runtime_error("复制内容超过 4 MiB，请缩小选择范围或使用导出。");
+        return sql;
     }
     case CopyAsFormat::InList: {
         const auto dialect = gridDialect(grid);
@@ -861,6 +877,7 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addIconAction(*copyAs, Icon::Copy, "复制为 Markdown", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Markdown); });
             addIconAction(*copyAs, Icon::Copy, "复制为 JSON", grid, [grid] { copySelectionAs(grid, CopyAsFormat::Json); });
             addIconAction(*copyAs, Icon::Copy, "复制为 SQL INSERT", grid, [grid] { copySelectionAs(grid, CopyAsFormat::SqlInsert); });
+            addIconAction(*copyAs, Icon::Copy, "复制为 SQL UPDATE", grid, [grid] { copySelectionAs(grid, CopyAsFormat::SqlUpdate); });
             addIconAction(*copyAs, Icon::Copy, "复制为 IN 列表", grid, [grid] { copySelectionAs(grid, CopyAsFormat::InList); });
             auto* quickFilter = addIconMenu(menu, Icon::Filter, "快速筛选 SQL");
             const auto addFilterOp = [&](const QString& label, quesail::QuickFilterOp op) {
@@ -1116,6 +1133,42 @@ void showColumnValueFrequencyDialog(QTableView* grid, int column,
     dialog.exec();
 }
 
+RecordFormColumnWidths computeRecordFormColumnWidths(const QVector<RecordFormField>& fields,
+                                                     int availableWidth) {
+    RecordFormColumnWidths w;
+    int maxNameChars = 6;
+    int maxTypeChars = 4;
+    int maxCommentChars = 0;
+    bool hasComments = false;
+    for (const auto& f : fields) {
+        maxNameChars = qMax(maxNameChars, f.name.size());
+        maxTypeChars = qMax(maxTypeChars, f.type.size());
+        if (!f.comment.trimmed().isEmpty()) {
+            hasComments = true;
+            maxCommentChars = qMax(maxCommentChars, f.comment.trimmed().size());
+        }
+    }
+    w.nameWidth = qBound(110, maxNameChars * 8 + 24, 260);
+    w.typeWidth = qBound(72, maxTypeChars * 8 + 20, 160);
+    w.commentWidth = hasComments ? qBound(80, maxCommentChars * 8 + 20, 180) : 0;
+    const int safeTotal = qMax(availableWidth, w.nameWidth + w.typeWidth + w.commentWidth + 140);
+    w.summaryWidth = qMax(140, safeTotal - w.nameWidth - w.typeWidth - w.commentWidth);
+    return w;
+}
+
+QString formatRecordFormSummaryValue(const RecordFormField& field, int maxChars) {
+    if (field.isNull)
+        return QStringLiteral("NULL");
+    const int cap = qBound(32, maxChars, 4096);
+    QString text = !field.rawText.isEmpty() ? field.rawText : field.displayValue;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    if (text.size() <= cap)
+        return text;
+    return text.left(cap) + QStringLiteral("…（共 %1 字符）").arg(text.size());
+}
+
 QVector<RecordFormField> extractRecordFormFields(const QAbstractItemModel* model, int row) {
     QVector<RecordFormField> fields;
     if (!model || row < 0 || row >= model->rowCount())
@@ -1133,10 +1186,27 @@ QVector<RecordFormField> extractRecordFormFields(const QAbstractItemModel* model
         const QVariant raw = model->data(idx, Qt::UserRole);
         f.isNull = !raw.isValid() || raw.isNull();
         f.displayValue = model->data(idx, Qt::DisplayRole).toString();
-        f.rawText = f.isNull ? QString()
-                             : (raw.userType() == QMetaType::QByteArray
-                                    ? QString::fromUtf8(raw.toByteArray())
-                                    : raw.toString());
+        if (f.isNull) {
+            f.rawText.clear();
+        } else {
+            const int rawType = raw.userType();
+            if (rawType == QMetaType::QByteArray) {
+                f.rawText = QString::fromUtf8(raw.toByteArray());
+            } else if (rawType == QMetaType::QDate) {
+                const QDate d = raw.toDate();
+                f.rawText = d.isValid() ? d.toString(Qt::ISODate) : raw.toString();
+            } else if (rawType == QMetaType::QTime) {
+                const QTime t = raw.toTime();
+                f.rawText = t.isValid() ? t.toString(t.msec() != 0 ? Qt::ISODateWithMs : Qt::ISODate) : raw.toString();
+            } else if (rawType == QMetaType::QDateTime) {
+                const QDateTime dt = raw.toDateTime();
+                f.rawText = dt.isValid() ? dt.toString(dt.time().msec() != 0 ? Qt::ISODateWithMs : Qt::ISODate) : raw.toString();
+            } else {
+                f.rawText = raw.toString();
+            }
+        }
+        f.rawCharLength = f.rawText.size();
+        f.summaryTruncated = !f.isNull && f.rawCharLength > 240;
         const QString trimmed = f.rawText.trimmed();
         if (!f.isNull && !trimmed.isEmpty()) {
             const QString lower = trimmed.left(512).toLower();
@@ -1185,26 +1255,35 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     nav->addWidget(richToggle);
     root->addLayout(nav);
 
-    auto* splitter = new QHBoxLayout;
-    auto* table = new QTableWidget(&dialog);
+    auto* splitter = new QSplitter(Qt::Horizontal, &dialog);
+    splitter->setChildrenCollapsible(false);
+    auto* table = new QTableWidget(splitter);
     table->setColumnCount(4);
     table->setHorizontalHeaderLabels({QStringLiteral("字段名"), QStringLiteral("类型"), QStringLiteral("注释"), QStringLiteral("值摘要")});
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    splitter->addWidget(table, 3);
+    auto* tableHeader = table->horizontalHeader();
+    tableHeader->setSectionResizeMode(QHeaderView::Interactive);
+    tableHeader->setMinimumSectionSize(48);
+    tableHeader->setStretchLastSection(true);
+    splitter->addWidget(table);
 
-    auto* previewBox = new QStackedWidget(&dialog);
+    auto* previewBox = new QStackedWidget(splitter);
     auto* plainView = new QPlainTextEdit(&dialog);
     plainView->setReadOnly(true);
     auto* htmlView = new QTextBrowser(&dialog);
     htmlView->setOpenExternalLinks(false);
     previewBox->addWidget(plainView);
     previewBox->addWidget(htmlView);
-    splitter->addWidget(previewBox, 2);
-    root->addLayout(splitter, 1);
+    splitter->addWidget(previewBox);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({500, 340});
+    root->addWidget(splitter, 1);
 
     QVector<RecordFormField> activeFields;
+    bool initializedWidths = false;
     const auto updatePreview = [&](int fieldRow) {
         if (fieldRow < 0 || fieldRow >= activeFields.size()) {
             plainView->clear();
@@ -1220,7 +1299,11 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
             htmlView->setHtml(f.rawText);
             previewBox->setCurrentWidget(htmlView);
         } else {
-            plainView->setPlainText(f.rawText.isEmpty() ? f.displayValue : f.rawText);
+            const QString fullText = f.rawText.isEmpty() ? f.displayValue : f.rawText;
+            const auto previewPlan = CellInspectorDrawer::prepareBoundedTextPreview(fullText, true);
+            plainView->setLineWrapMode(
+                previewPlan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+            plainView->setPlainText(previewPlan.displayText);
             previewBox->setCurrentWidget(plainView);
         }
     };
@@ -1238,9 +1321,21 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
             table->setItem(r, 0, new QTableWidgetItem(f.name));
             table->setItem(r, 1, new QTableWidgetItem(f.type));
             table->setItem(r, 2, new QTableWidgetItem(f.comment));
-            table->setItem(r, 3, new QTableWidgetItem(f.isNull ? QStringLiteral("NULL") : f.displayValue.left(240)));
+            table->setItem(r, 3, new QTableWidgetItem(formatRecordFormSummaryValue(f)));
         }
-        table->resizeColumnsToContents();
+        if (!initializedWidths) {
+            const auto widths = computeRecordFormColumnWidths(activeFields, 500);
+            table->setColumnWidth(0, widths.nameWidth);
+            table->setColumnWidth(1, widths.typeWidth);
+            if (widths.commentWidth > 0) {
+                table->setColumnHidden(2, false);
+                table->setColumnWidth(2, widths.commentWidth);
+            } else {
+                table->setColumnHidden(2, true);
+            }
+            table->setColumnWidth(3, widths.summaryWidth);
+            initializedWidths = true;
+        }
         if (!activeFields.isEmpty()) {
             table->setCurrentCell(0, 0);
             updatePreview(0);
@@ -1514,5 +1609,655 @@ CopySelectionBudgetCheck checkGridCopySelectionBudget(int selectedCellCount,
                     .arg(byteCap)};
     }
     return {true, safeBytes, {}};
+}
+
+QString formatGridRowsAsSqlUpdate(quesail::DatabaseKind dialect,
+                                  const QString& tableName,
+                                  const QStringList& columns,
+                                  const QStringList& columnTypes,
+                                  const QVector<QVector<std::optional<QVariant>>>& rows,
+                                  const QStringList& keyColumns,
+                                  quesail::IdentifierQuoting quoting) {
+    if (columns.isEmpty() || rows.isEmpty())
+        return {};
+    const QString effectiveTable = tableName.trimmed().isEmpty()
+        ? QStringLiteral("table_name")
+        : tableName.trimmed();
+    const QString quotedTable = quesail::quoteIdentifier(effectiveTable, dialect, quoting);
+
+    QStringList normCols;
+    normCols.reserve(columns.size());
+    for (int c = 0; c < columns.size(); ++c) {
+        const QString col = columns.at(c).trimmed();
+        normCols << (col.isEmpty() ? QStringLiteral("col_%1").arg(c + 1) : col);
+    }
+
+    QSet<QString> keySetLower;
+    for (const QString& k : keyColumns) {
+        if (!k.trimmed().isEmpty())
+            keySetLower.insert(k.trimmed().toLower());
+    }
+
+    QVector<int> whereCols;
+    for (int c = 0; c < normCols.size(); ++c) {
+        if (keySetLower.contains(normCols.at(c).toLower()))
+            whereCols.push_back(c);
+    }
+    if (whereCols.isEmpty())
+        whereCols.push_back(0);
+
+    QSet<int> whereSet;
+    for (int wc : whereCols)
+        whereSet.insert(wc);
+    QVector<int> setCols;
+    for (int c = 0; c < normCols.size(); ++c) {
+        if (!whereSet.contains(c))
+            setCols.push_back(c);
+    }
+    if (setCols.isEmpty()) {
+        for (int c = 0; c < normCols.size(); ++c)
+            setCols.push_back(c);
+    }
+
+    QStringList quotedColNames;
+    quotedColNames.reserve(normCols.size());
+    for (const QString& c : normCols)
+        quotedColNames << quesail::quoteIdentifier(c, dialect, quoting);
+
+    QString out;
+    for (const auto& row : rows) {
+        QStringList setClauses;
+        setClauses.reserve(setCols.size());
+        for (int c : setCols) {
+            const auto& cell = row.value(c);
+            const QString valSql = (cell.has_value() && cell->isValid() && !cell->isNull())
+                ? formatGridSqlLiteral(*cell, dialect, columnTypes.value(c))
+                : QStringLiteral("NULL");
+            setClauses << QStringLiteral("%1 = %2").arg(quotedColNames.at(c), valSql);
+        }
+
+        QStringList whereClauses;
+        whereClauses.reserve(whereCols.size());
+        for (int c : whereCols) {
+            const auto& cell = row.value(c);
+            if (!cell.has_value() || !cell->isValid() || cell->isNull()) {
+                whereClauses << QStringLiteral("%1 IS NULL").arg(quotedColNames.at(c));
+            } else {
+                whereClauses << QStringLiteral("%1 = %2")
+                                    .arg(quotedColNames.at(c),
+                                         formatGridSqlLiteral(*cell, dialect, columnTypes.value(c)));
+            }
+        }
+
+        out += QStringLiteral("UPDATE %1 SET %2 WHERE %3;\n")
+                   .arg(quotedTable, setClauses.join(QStringLiteral(", ")),
+                        whereClauses.join(QStringLiteral(" AND ")));
+    }
+    return out;
+}
+
+QString formatResultTabTooltip(const QString& sql, bool enabled, int maxChars) {
+    if (!enabled)
+        return {};
+    const QString compact = sql.simplified();
+    if (compact.isEmpty())
+        return {};
+    const int cap = qMax(16, maxChars);
+    if (compact.size() > cap)
+        return compact.left(cap) + QStringLiteral("...");
+    return compact;
+}
+
+bool shouldEnterCellEditOnKey(int qtKey, Qt::KeyboardModifiers modifiers, bool gridEditable) {
+    return gridEditable && qtKey == Qt::Key_F2 && modifiers == Qt::NoModifier;
+}
+
+QString formatFixedPrecisionDecimal(const QString& rawNumericText,
+                                    int minFractionDigits,
+                                    int maxFractionDigits,
+                                    bool trimTrailingZeros) {
+    QString s = rawNumericText.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    static const QRegularExpression numRe(
+        QStringLiteral("^([+-]?)(?:(\\d+)(?:\\.(\\d*))?|\\.(\\d+))(?:[eE]([+-]?\\d+))?$"));
+    const QRegularExpressionMatch m = numRe.match(s);
+    if (!m.hasMatch())
+        return rawNumericText.trimmed();
+
+    const QString sign = (m.captured(1) == QLatin1String("-")) ? QStringLiteral("-") : QString();
+    QString intPart = m.captured(2);
+    QString fracPart = !m.captured(3).isEmpty() ? m.captured(3) : m.captured(4);
+    int expShift = 0;
+    if (!m.captured(5).isEmpty()) {
+        bool okExp = false;
+        const int parsedExp = m.captured(5).toInt(&okExp);
+        if (!okExp || parsedExp < -200 || parsedExp > 200)
+            return rawNumericText.trimmed();
+        expShift = parsedExp;
+    }
+
+    QString digits = intPart + fracPart;
+    int pointPos = intPart.size() + expShift;
+
+    if (pointPos <= 0) {
+        digits.prepend(QString(-pointPos, QLatin1Char('0')));
+        intPart = QStringLiteral("0");
+        fracPart = digits;
+    } else if (pointPos >= digits.size()) {
+        digits.append(QString(pointPos - digits.size(), QLatin1Char('0')));
+        intPart = digits;
+        fracPart.clear();
+    } else {
+        intPart = digits.left(pointPos);
+        fracPart = digits.mid(pointPos);
+    }
+
+    int i = 0;
+    while (i + 1 < intPart.size() && intPart.at(i) == QLatin1Char('0'))
+        ++i;
+    intPart = intPart.mid(i);
+    if (intPart.isEmpty())
+        intPart = QStringLiteral("0");
+
+    const int minFrac = qBound(0, minFractionDigits, 30);
+    const int maxFrac = qBound(minFrac, maxFractionDigits, 30);
+    if (fracPart.size() > maxFrac)
+        fracPart.truncate(maxFrac);
+
+    if (trimTrailingZeros) {
+        while (fracPart.size() > minFrac && fracPart.endsWith(QLatin1Char('0')))
+            fracPart.chop(1);
+    }
+    while (fracPart.size() < minFrac)
+        fracPart.append(QLatin1Char('0'));
+
+    const bool allZeroInt = (intPart == QLatin1String("0"));
+    bool allZeroFrac = true;
+    for (const QChar c : fracPart) {
+        if (c != QLatin1Char('0')) {
+            allZeroFrac = false;
+            break;
+        }
+    }
+    const QString outSign = (allZeroInt && allZeroFrac) ? QString() : sign;
+    return fracPart.isEmpty() ? (outSign + intPart) : (outSign + intPart + QLatin1Char('.') + fracPart);
+}
+
+void GridFilterRestoreHistory::recordClearedFilter(const QString& filterExpr) {
+    const QString trimmed = filterExpr.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    if (!stack_.isEmpty() && stack_.last() == trimmed)
+        return;
+    stack_.append(trimmed);
+    while (stack_.size() > 20)
+        stack_.removeFirst();
+}
+
+QString GridFilterRestoreHistory::popLastClearedFilter() {
+    if (stack_.isEmpty())
+        return {};
+    return stack_.takeLast();
+}
+
+QVector<int> findAllNullColumnIndices(const QAbstractItemModel* model, int maxScanRows) {
+    QVector<int> result;
+    if (!model || model->rowCount() <= 0 || model->columnCount() <= 0)
+        return result;
+
+    const int rows = qMin(model->rowCount(), qBound(1, maxScanRows, 100000));
+    const int cols = model->columnCount();
+    for (int c = 0; c < cols; ++c) {
+        bool allNull = true;
+        for (int r = 0; r < rows; ++r) {
+            const QModelIndex idx = model->index(r, c);
+            const QVariant editVal = model->data(idx, Qt::EditRole);
+            if (editVal.isValid() && !editVal.isNull()) {
+                allNull = false;
+                break;
+            }
+            const QVariant dispVal = model->data(idx, Qt::DisplayRole);
+            if (dispVal.isValid() && !dispVal.isNull()) {
+                const QString txt = dispVal.toString();
+                if (!txt.isEmpty() && txt != QLatin1String("<NULL>")) {
+                    allNull = false;
+                    break;
+                }
+            }
+        }
+        if (allNull)
+            result.append(c);
+    }
+    return result;
+}
+
+GridFindReplacePlan planGridFindAndReplace(const QAbstractItemModel* model,
+                                           const QString& findText,
+                                           const QString& replaceWith,
+                                           bool caseSensitive,
+                                           bool wholeCell,
+                                           int targetColumn,
+                                           int maxEdits) {
+    GridFindReplacePlan plan;
+    if (!model || findText.isEmpty() || maxEdits <= 0)
+        return plan;
+
+    const int rows = model->rowCount();
+    const int cols = model->columnCount();
+    if (rows <= 0 || cols <= 0)
+        return plan;
+
+    if (targetColumn >= cols)
+        return plan;
+
+    const int startCol = targetColumn >= 0 ? targetColumn : 0;
+    const int endCol = targetColumn >= 0 ? (targetColumn + 1) : cols;
+    const int cappedEdits = qMin(maxEdits, 50000);
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+
+    for (int r = 0; r < rows; ++r) {
+        for (int c = startCol; c < endCol; ++c) {
+            ++plan.scannedCells;
+            const QModelIndex idx = model->index(r, c);
+            const QVariant rawVal = model->data(idx, Qt::EditRole);
+            const QVariant dispVal = rawVal.isValid() ? rawVal : model->data(idx, Qt::DisplayRole);
+            const bool isNull = !dispVal.isValid() || dispVal.isNull();
+            if (isNull)
+                continue;
+
+            const QString cellText = dispVal.toString();
+            const bool matched = wholeCell
+                                     ? (QString::compare(cellText, findText, cs) == 0)
+                                     : cellText.contains(findText, cs);
+            if (!matched)
+                continue;
+
+            ++plan.matchedCount;
+            if (plan.previewEdits.size() >= cappedEdits) {
+                plan.capped = true;
+                continue;
+            }
+
+            GridCellReplacement edit;
+            edit.row = r;
+            edit.column = c;
+            edit.beforeText = cellText;
+            edit.afterText = wholeCell
+                                 ? replaceWith
+                                 : QString(cellText).replace(findText, replaceWith, cs);
+            edit.isNullInput = false;
+            plan.previewEdits.append(std::move(edit));
+        }
+    }
+    return plan;
+}
+
+QStringList generateExcelDragFillSeries(const QStringList& seedValues, int targetCount) {
+    QStringList out;
+    const int boundedTarget = qBound(0, targetCount, 100000);
+    if (boundedTarget == 0 || seedValues.isEmpty())
+        return out;
+
+    out.reserve(boundedTarget);
+    if (boundedTarget <= seedValues.size()) {
+        for (int i = 0; i < boundedTarget; ++i)
+            out.append(seedValues.at(i));
+        return out;
+    }
+
+    // Check pure integer or decimal numeric arithmetic series
+    QVector<double> nums;
+    QVector<qint64> ints;
+    bool allDouble = true;
+    bool allInt = true;
+    for (const QString& s : seedValues) {
+        const QString trimmed = s.trimmed();
+        bool okInt = false;
+        const qint64 iv = trimmed.toLongLong(&okInt);
+        if (okInt) {
+            ints.append(iv);
+            nums.append(double(iv));
+        } else {
+            allInt = false;
+            bool okDbl = false;
+            const double dv = trimmed.toDouble(&okDbl);
+            if (!okDbl || !std::isfinite(dv)) {
+                allDouble = false;
+                break;
+            }
+            nums.append(dv);
+        }
+    }
+
+    if (allInt && !ints.isEmpty()) {
+        bool arithmetic = true;
+        const qint64 step = (ints.size() == 1) ? 1 : (ints.at(1) - ints.at(0));
+        for (int i = 2; i < ints.size(); ++i) {
+            if (ints.at(i) - ints.at(i - 1) != step) {
+                arithmetic = false;
+                break;
+            }
+        }
+        if (arithmetic) {
+            for (int i = 0; i < boundedTarget; ++i)
+                out.append(QString::number(ints.at(0) + qint64(i) * step));
+            return out;
+        }
+    } else if (allDouble && !nums.isEmpty()) {
+        bool arithmetic = true;
+        const double step = (nums.size() == 1) ? 1.0 : (nums.at(1) - nums.at(0));
+        for (int i = 2; i < nums.size(); ++i) {
+            if (std::abs((nums.at(i) - nums.at(i - 1)) - step) > 1e-9) {
+                arithmetic = false;
+                break;
+            }
+        }
+        if (arithmetic) {
+            for (int i = 0; i < boundedTarget; ++i)
+                out.append(QString::number(nums.at(0) + double(i) * step, 'g', 12));
+            return out;
+        }
+    }
+
+    // Check ISO date series (yyyy-MM-dd)
+    QVector<QDate> dates;
+    bool allDates = true;
+    for (const QString& s : seedValues) {
+        const QDate d = QDate::fromString(s.trimmed(), Qt::ISODate);
+        if (!d.isValid()) {
+            allDates = false;
+            break;
+        }
+        dates.append(d);
+    }
+    if (allDates && !dates.isEmpty()) {
+        bool linearDays = true;
+        const qint64 stepDays = (dates.size() == 1) ? 1 : dates.at(0).daysTo(dates.at(1));
+        for (int i = 2; i < dates.size(); ++i) {
+            if (dates.at(i - 1).daysTo(dates.at(i)) != stepDays) {
+                linearDays = false;
+                break;
+            }
+        }
+        if (linearDays) {
+            for (int i = 0; i < boundedTarget; ++i)
+                out.append(dates.at(0).addDays(qint64(i) * stepDays).toString(Qt::ISODate));
+            return out;
+        }
+    }
+
+    // Check trailing integer suffix pattern (e.g. item_01, item_02 or Q1)
+    static const QRegularExpression trailingIntRe(QStringLiteral("^(.*?)(\\d+)$"));
+    QString commonPrefix;
+    int maxWidth = 0;
+    QVector<qint64> suffixNums;
+    bool allSuffix = true;
+    for (int i = 0; i < seedValues.size(); ++i) {
+        const auto m = trailingIntRe.match(seedValues.at(i));
+        if (!m.hasMatch()) {
+            allSuffix = false;
+            break;
+        }
+        if (i == 0)
+            commonPrefix = m.captured(1);
+        else if (m.captured(1) != commonPrefix) {
+            allSuffix = false;
+            break;
+        }
+        const QString digits = m.captured(2);
+        maxWidth = qMax(maxWidth, int(digits.size()));
+        bool ok = false;
+        const qint64 v = digits.toLongLong(&ok);
+        if (!ok) {
+            allSuffix = false;
+            break;
+        }
+        suffixNums.append(v);
+    }
+    if (allSuffix && !suffixNums.isEmpty()) {
+        bool linear = true;
+        const qint64 step = (suffixNums.size() == 1) ? 1 : (suffixNums.at(1) - suffixNums.at(0));
+        for (int i = 2; i < suffixNums.size(); ++i) {
+            if (suffixNums.at(i) - suffixNums.at(i - 1) != step) {
+                linear = false;
+                break;
+            }
+        }
+        if (linear) {
+            const bool zeroPadded = seedValues.first().mid(commonPrefix.size()).startsWith(QLatin1Char('0')) && maxWidth > 1;
+            for (int i = 0; i < boundedTarget; ++i) {
+                const qint64 nextVal = suffixNums.at(0) + qint64(i) * step;
+                if (nextVal >= 0 && zeroPadded) {
+                    out.append(commonPrefix + QStringLiteral("%1").arg(nextVal, maxWidth, 10, QLatin1Char('0')));
+                } else {
+                    out.append(commonPrefix + QString::number(nextVal));
+                }
+            }
+            return out;
+        }
+    }
+
+    // Fallback: cycle existing seed values
+    for (int i = 0; i < boundedTarget; ++i)
+        out.append(seedValues.at(i % seedValues.size()));
+    return out;
+}
+
+QVector<GridColumnMatch> searchGridColumnsForJump(const QAbstractItemModel* model,
+                                                    const QString& query,
+                                                    int maxResults) {
+    QVector<GridColumnMatch> matches;
+    if (!model || maxResults <= 0)
+        return matches;
+
+    const int cols = model->columnCount();
+    const int cap = qMin(maxResults, 500);
+    const QString q = query.trimmed();
+
+    for (int c = 0; c < cols; ++c) {
+        const QString colName = model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+        if (q.isEmpty()) {
+            matches.append({c, colName, 100});
+            if (matches.size() >= cap)
+                break;
+            continue;
+        }
+
+        int score = 0;
+        if (QString::compare(colName, q, Qt::CaseInsensitive) == 0) {
+            score = 1000;
+        } else if (colName.startsWith(q, Qt::CaseInsensitive)) {
+            score = 700;
+        } else {
+            const int idx = colName.indexOf(q, 0, Qt::CaseInsensitive);
+            if (idx > 0) {
+                const QChar prev = colName.at(idx - 1);
+                const bool wordBoundary = (prev == QLatin1Char('_') || prev == QLatin1Char(' ') ||
+                                           prev == QLatin1Char('-'));
+                score = wordBoundary ? 500 : 300;
+            } else {
+                // Ordered subsequence match
+                const QString colLower = colName.toLower();
+                const QString qLower = q.toLower();
+                int qi = 0;
+                int gapPenalty = 0;
+                int lastPos = -1;
+                for (int ci = 0; ci < colLower.size() && qi < qLower.size(); ++ci) {
+                    if (colLower.at(ci) == qLower.at(qi)) {
+                        if (lastPos >= 0)
+                            gapPenalty += (ci - lastPos - 1);
+                        lastPos = ci;
+                        ++qi;
+                    }
+                }
+                if (qi == qLower.size())
+                    score = qMax(10, 120 - gapPenalty * 2);
+            }
+        }
+        if (score > 0)
+            matches.append({c, colName, score});
+    }
+
+    if (!q.isEmpty()) {
+        std::sort(matches.begin(), matches.end(), [](const GridColumnMatch& a, const GridColumnMatch& b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            return a.columnIndex < b.columnIndex;
+        });
+        if (matches.size() > cap)
+            matches.resize(cap);
+    }
+    return matches;
+}
+
+GridFindReplacePlan planSelectedRowsBatchEdit(const QAbstractItemModel* model,
+                                              const QVector<int>& selectedRows,
+                                              int targetColumn,
+                                              const QString& newValue,
+                                              int maxEdits) {
+    GridFindReplacePlan plan;
+    if (!model || targetColumn < 0 || targetColumn >= model->columnCount() ||
+        selectedRows.isEmpty() || maxEdits <= 0) {
+        return plan;
+    }
+
+    const int rowCount = model->rowCount();
+    const int cappedEdits = qMin(maxEdits, 50000);
+    QSet<int> seenRows;
+    QVector<int> uniqueSortedRows;
+    uniqueSortedRows.reserve(selectedRows.size());
+    for (const int r : selectedRows) {
+        if (r >= 0 && r < rowCount && !seenRows.contains(r)) {
+            seenRows.insert(r);
+            uniqueSortedRows.append(r);
+        }
+    }
+    std::sort(uniqueSortedRows.begin(), uniqueSortedRows.end());
+
+    for (const int r : uniqueSortedRows) {
+        ++plan.scannedCells;
+        const QModelIndex idx = model->index(r, targetColumn);
+        const QVariant rawVal = model->data(idx, Qt::EditRole);
+        const QVariant dispVal = rawVal.isValid() ? rawVal : model->data(idx, Qt::DisplayRole);
+        const bool wasNull = !dispVal.isValid() || dispVal.isNull();
+        const QString beforeText = wasNull ? QString() : dispVal.toString();
+
+        if (!wasNull && beforeText == newValue)
+            continue;
+
+        ++plan.matchedCount;
+        if (plan.previewEdits.size() >= cappedEdits) {
+            plan.capped = true;
+            continue;
+        }
+        GridCellReplacement edit;
+        edit.row = r;
+        edit.column = targetColumn;
+        edit.beforeText = beforeText;
+        edit.afterText = newValue;
+        edit.isNullInput = wasNull;
+        plan.previewEdits.append(std::move(edit));
+    }
+    return plan;
+}
+
+QVariant retainPendingNewRowDraftEdit(const QVariant& editedValue,
+                                      const QVariant& columnDefaultValue,
+                                      bool userModifiedCell) {
+    if (userModifiedCell)
+        return editedValue;
+    return columnDefaultValue;
+}
+
+int computeAutoFitColumnPixelWidth(const QString& headerText,
+                                   const QStringList& sampledCellTexts,
+                                   int avgCharWidthPx,
+                                   int minWidthPx,
+                                   int maxWidthPx) {
+    const int charPx = qBound(4, avgCharWidthPx, 32);
+    const int lo = qBound(24, minWidthPx, 400);
+    const int hi = qMax(lo, qMin(maxWidthPx, 1600));
+
+    auto displayColumns = [](const QString& s) {
+        int cols = 0;
+        for (const QChar ch : s) {
+            if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r'))
+                break;
+            cols += (ch.unicode() > 0x02E0) ? 2 : 1;
+        }
+        return cols;
+    };
+
+    int maxCols = displayColumns(headerText);
+    const int sampleCap = qMin(sampledCellTexts.size(), 500);
+    for (int i = 0; i < sampleCap; ++i)
+        maxCols = qMax(maxCols, displayColumns(sampledCellTexts.at(i)));
+
+    // Add 32px for cell horizontal padding & sort indicator so content doesn't clip to "..."
+    const int rawPx = maxCols * charPx + 32;
+    return qBound(lo, rawPx, hi);
+}
+
+QVector<int> filterStructureRowsByQuery(const QStringList& names,
+                                        const QStringList& types,
+                                        const QStringList& comments,
+                                        const QString& query) {
+    const int count = names.size();
+    QVector<int> matching;
+    matching.reserve(count);
+    const QString q = query.trimmed();
+    for (int i = 0; i < count; ++i) {
+        if (q.isEmpty()) {
+            matching.append(i);
+            continue;
+        }
+        const QString name = names.at(i);
+        const QString type = (i < types.size()) ? types.at(i) : QString();
+        const QString comment = (i < comments.size()) ? comments.at(i) : QString();
+        if (name.contains(q, Qt::CaseInsensitive) ||
+            type.contains(q, Qt::CaseInsensitive) ||
+            comment.contains(q, Qt::CaseInsensitive)) {
+            matching.append(i);
+        }
+    }
+    return matching;
+}
+
+GridColumnLayoutState reconcileGridColumnLayoutOnRefresh(const GridColumnLayoutState& savedLayout,
+                                                         const QStringList& refreshedColumns) {
+    GridColumnLayoutState next;
+    QSet<QString> refreshedSet;
+    refreshedSet.reserve(refreshedColumns.size());
+    for (const QString& col : refreshedColumns) {
+        if (!col.isEmpty())
+            refreshedSet.insert(col);
+    }
+
+    QSet<QString> emitted;
+    emitted.reserve(refreshedColumns.size());
+    for (const QString& savedCol : savedLayout.orderedColumns) {
+        if (refreshedSet.contains(savedCol) && !emitted.contains(savedCol)) {
+            emitted.insert(savedCol);
+            next.orderedColumns.append(savedCol);
+        }
+    }
+    for (const QString& newCol : refreshedColumns) {
+        if (!newCol.isEmpty() && !emitted.contains(newCol)) {
+            emitted.insert(newCol);
+            next.orderedColumns.append(newCol);
+        }
+    }
+
+    for (const QString& hidden : savedLayout.hiddenColumns) {
+        if (refreshedSet.contains(hidden))
+            next.hiddenColumns.insert(hidden);
+    }
+    for (auto it = savedLayout.columnWidthsPx.constBegin(); it != savedLayout.columnWidthsPx.constEnd(); ++it) {
+        if (refreshedSet.contains(it.key()) && it.value() > 0)
+            next.columnWidthsPx.insert(it.key(), qBound(32, it.value(), 1600));
+    }
+    return next;
 }
 }

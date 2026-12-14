@@ -1,5 +1,6 @@
 #include "quesail/grid_analytics.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/database_sql.hpp"
 
 #include <QDate>
 #include <QDateTime>
@@ -12,10 +13,13 @@
 #include <QSet>
 #include <QTime>
 #include <QTimeZone>
+#include <QtEndian>
+#include <cstring>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QStringDecoder>
 #endif
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 #include <QXmlStreamWriter>
 #include <algorithm>
 #include <cmath>
@@ -1571,6 +1575,478 @@ QString formatTemporalCellDisplay(const QVariant &value, bool verbatimServerText
         return t.isValid() ? t.toString(Qt::ISODateWithMs) : value.toString();
     }
     return value.toString();
+}
+
+SpatiaLiteGeometryInfo decodeSpatiaLiteBlobGeometry(const QByteArray &blob) {
+    SpatiaLiteGeometryInfo info;
+    if (blob.size() < 44) {
+        info.error = QStringLiteral("SpatiaLite geometry BLOB is shorter than the 44-byte minimum header.");
+        return info;
+    }
+    const auto *bytes = reinterpret_cast<const unsigned char *>(blob.constData());
+    if (bytes[0] != 0x00) {
+        info.error = QStringLiteral("Invalid SpatiaLite BLOB start marker (expected 0x00).");
+        return info;
+    }
+    if (bytes[1] != 0x00 && bytes[1] != 0x01) {
+        info.error = QStringLiteral("Invalid SpatiaLite BLOB endianness byte.");
+        return info;
+    }
+    const bool littleEndian = (bytes[1] == 0x01);
+    if (bytes[38] != 0x7C) {
+        info.error = QStringLiteral("Invalid SpatiaLite BLOB MBR end marker (expected 0x7C).");
+        return info;
+    }
+    if (bytes[blob.size() - 1] != 0xFE) {
+        info.error = QStringLiteral("Invalid SpatiaLite BLOB terminator (expected 0xFE).");
+        return info;
+    }
+
+    auto readU32 = [&](int offset) -> quint32 {
+        quint32 raw = 0;
+        std::memcpy(&raw, bytes + offset, sizeof(raw));
+        return littleEndian ? qFromLittleEndian(raw) : qFromBigEndian(raw);
+    };
+    auto readI32 = [&](int offset) -> qint32 {
+        return static_cast<qint32>(readU32(offset));
+    };
+    auto readF64 = [&](int offset) -> double {
+        quint64 raw = 0;
+        std::memcpy(&raw, bytes + offset, sizeof(raw));
+        raw = littleEndian ? qFromLittleEndian(raw) : qFromBigEndian(raw);
+        double out = 0.0;
+        std::memcpy(&out, &raw, sizeof(out));
+        return out;
+    };
+
+    info.srid = readI32(2);
+    info.minX = readF64(6);
+    info.minY = readF64(14);
+    info.maxX = readF64(22);
+    info.maxY = readF64(30);
+
+    const quint32 rawType = readU32(39);
+    const quint32 dims = rawType / 1000u;
+    const quint32 baseType = rawType % 1000u;
+
+    QString baseName;
+    switch (baseType) {
+    case 1: baseName = QStringLiteral("POINT"); break;
+    case 2: baseName = QStringLiteral("LINESTRING"); break;
+    case 3: baseName = QStringLiteral("POLYGON"); break;
+    case 4: baseName = QStringLiteral("MULTIPOINT"); break;
+    case 5: baseName = QStringLiteral("MULTILINESTRING"); break;
+    case 6: baseName = QStringLiteral("MULTIPOLYGON"); break;
+    case 7: baseName = QStringLiteral("GEOMETRYCOLLECTION"); break;
+    default:
+        info.error = QStringLiteral("Unsupported SpatiaLite geometry type code: %1.").arg(rawType);
+        return info;
+    }
+
+    QString dimSuffix;
+    if (dims == 1) dimSuffix = QStringLiteral(" Z");
+    else if (dims == 2) dimSuffix = QStringLiteral(" M");
+    else if (dims == 3) dimSuffix = QStringLiteral(" ZM");
+    info.geometryType = baseName + dimSuffix;
+
+    const int payloadOffset = 43;
+    const int payloadEnd = blob.size() - 1;
+    QString bodyPreview;
+    if (baseType == 1 && payloadEnd - payloadOffset >= ((dims == 1 || dims == 3) ? 24 : 16)) {
+        const double x = readF64(payloadOffset);
+        const double y = readF64(payloadOffset + 8);
+        if (dims == 1) {
+            const double z = readF64(payloadOffset + 16);
+            bodyPreview = QStringLiteral("%1 (%2 %3 %4)")
+                              .arg(info.geometryType,
+                                   QString::number(x, 'g', 12),
+                                   QString::number(y, 'g', 12),
+                                   QString::number(z, 'g', 12));
+        } else {
+            bodyPreview = QStringLiteral("%1 (%2 %3)")
+                              .arg(info.geometryType,
+                                   QString::number(x, 'g', 12),
+                                   QString::number(y, 'g', 12));
+        }
+    } else {
+        bodyPreview = QStringLiteral("%1 [BBOX(%2 %3, %4 %5)]")
+                          .arg(info.geometryType,
+                               QString::number(info.minX, 'g', 12),
+                               QString::number(info.minY, 'g', 12),
+                               QString::number(info.maxX, 'g', 12),
+                               QString::number(info.maxY, 'g', 12));
+    }
+
+    info.wktPreview = info.srid > 0
+        ? QStringLiteral("SRID=%1; %2").arg(info.srid).arg(bodyPreview)
+        : bodyPreview;
+    info.valid = true;
+    return info;
+}
+
+DecodedBase64Image decodeBase64ImageCell(const QString &cellText, int maxDecodedBytes) {
+    DecodedBase64Image res;
+    QString s = cellText.trimmed();
+    if (s.isEmpty())
+        return res;
+
+    const int cap = qBound(1024, maxDecodedBytes, 32 * 1024 * 1024);
+    static const QRegularExpression dataUriRe(
+        QStringLiteral("^data:(image/[a-z0-9.+-]+);base64,"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch uriMatch = dataUriRe.match(s);
+    if (uriMatch.hasMatch()) {
+        res.hadDataUriPrefix = true;
+        s = s.mid(uriMatch.capturedLength());
+    }
+
+    QByteArray cleanBase64;
+    cleanBase64.reserve(s.size());
+    for (const QChar ch : s) {
+        if (ch.isSpace())
+            continue;
+        const ushort u = ch.unicode();
+        const bool validChar = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+                               (u >= '0' && u <= '9') || u == '+' || u == '/' || u == '=';
+        if (!validChar) {
+            res.error = QStringLiteral("单元格包含非法的 Base64 字符。");
+            return res;
+        }
+        cleanBase64.append(char(u));
+    }
+
+    if (cleanBase64.isEmpty()) {
+        res.error = QStringLiteral("Base64 图片载荷为空。");
+        return res;
+    }
+
+    const qint64 estimatedBytes = (qint64(cleanBase64.size()) * 3) / 4;
+    if (estimatedBytes > qint64(cap) + 4) {
+        res.error = QStringLiteral("Base64 解码体积超过预览上限（%1 字节）。").arg(cap);
+        return res;
+    }
+
+    const QByteArray decoded = QByteArray::fromBase64(cleanBase64);
+    if (decoded.isEmpty()) {
+        res.error = QStringLiteral("无法将 Base64 文本解码为有效二进制内容。");
+        return res;
+    }
+    if (decoded.size() > cap) {
+        res.error = QStringLiteral("解码后的图片大小超过上限（%1 字节）。").arg(cap);
+        return res;
+    }
+
+    QString mime = detectBlobImageMimeType(decoded);
+    if (mime.isEmpty()) {
+        const QString utf8Head = QString::fromUtf8(decoded.left(512)).trimmed().toLower();
+        if (utf8Head.startsWith(QLatin1String("<svg")) ||
+            (utf8Head.startsWith(QLatin1String("<?xml")) && utf8Head.contains(QLatin1String("<svg")))) {
+            mime = QStringLiteral("image/svg+xml");
+        }
+    }
+
+    if (mime.isEmpty()) {
+        res.error = QStringLiteral("Base64 内容不是受支持的图片格式。");
+        return res;
+    }
+
+    res.valid = true;
+    res.mimeType = mime;
+    res.imageBytes = decoded;
+    return res;
+}
+
+QString buildXmlColumnReadProjection(DatabaseKind kind,
+                                     const QString &columnName,
+                                     const QString &columnType) {
+    const QString col = columnName.trimmed();
+    if (col.isEmpty())
+        return {};
+    const QString qCol = quoteIdentifier(col, kind);
+    const QString typeLower = columnType.trimmed().toLower();
+    if (!typeLower.contains(QLatin1String("xml")))
+        return qCol;
+
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("CAST(%1 AS NVARCHAR(MAX)) AS %1").arg(qCol);
+    if (usesOracleSql(kind))
+        return QStringLiteral("CASE WHEN %1 IS NULL THEN NULL ELSE (%1).getClobVal() END AS %1").arg(qCol);
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
+        return QStringLiteral("CAST(%1 AS TEXT) AS %1").arg(qCol);
+    return qCol;
+}
+
+QString formatBoundedXmlPreview(const QString &rawXml, int maxOutputBytes, bool *truncated) {
+    if (truncated)
+        *truncated = false;
+    const QString trimmed = rawXml.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    const int cap = qBound(256, maxOutputBytes, 4 * 1024 * 1024);
+
+    QString formatted;
+    QXmlStreamReader reader(trimmed);
+    QXmlStreamWriter writer(&formatted);
+    writer.setAutoFormatting(true);
+    writer.setAutoFormattingIndent(2);
+
+    bool budgetExceeded = false;
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (reader.hasError())
+            break;
+        switch (reader.tokenType()) {
+        case QXmlStreamReader::StartDocument:
+            writer.writeStartDocument();
+            break;
+        case QXmlStreamReader::EndDocument:
+            writer.writeEndDocument();
+            break;
+        case QXmlStreamReader::StartElement:
+            writer.writeStartElement(reader.qualifiedName().toString());
+            writer.writeAttributes(reader.attributes());
+            break;
+        case QXmlStreamReader::EndElement:
+            writer.writeEndElement();
+            break;
+        case QXmlStreamReader::Characters:
+            if (reader.isCDATA())
+                writer.writeCDATA(reader.text().toString());
+            else if (!reader.isWhitespace())
+                writer.writeCharacters(reader.text().toString());
+            break;
+        case QXmlStreamReader::Comment:
+            writer.writeComment(reader.text().toString());
+            break;
+        default:
+            break;
+        }
+        if (formatted.toUtf8().size() > cap) {
+            budgetExceeded = true;
+            break;
+        }
+    }
+
+    QString result = (!reader.hasError() && !formatted.trimmed().isEmpty())
+        ? formatted.trimmed()
+        : trimmed;
+
+    QByteArray utf8 = result.toUtf8();
+    if (budgetExceeded || utf8.size() > cap) {
+        if (truncated)
+            *truncated = true;
+        int cut = cap;
+        while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut - 1)) & 0xC0) == 0x80)
+            --cut;
+        if (cut > 0 && (static_cast<unsigned char>(utf8.at(cut - 1)) & 0x80) != 0) {
+            // Avoid slicing an incomplete multi-byte UTF-8 sequence
+            int lead = cut - 1;
+            while (lead > 0 && (static_cast<unsigned char>(utf8.at(lead)) & 0xC0) == 0x80)
+                --lead;
+            const unsigned char first = static_cast<unsigned char>(utf8.at(lead));
+            int seqLen = 1;
+            if ((first & 0xE0) == 0xC0) seqLen = 2;
+            else if ((first & 0xF0) == 0xE0) seqLen = 3;
+            else if ((first & 0xF8) == 0xF0) seqLen = 4;
+            if (lead + seqLen > cap)
+                cut = lead;
+        }
+        result = QString::fromUtf8(utf8.constData(), cut);
+    }
+    return result;
+}
+
+QStringList extractUrlsFromStructuredCell(const QString &cellText, int maxUrls) {
+    const QString bounded = cellText.left(262144);
+    if (bounded.isEmpty())
+        return {};
+
+    QString normalized = bounded;
+    normalized.replace(QStringLiteral("\\/"), QLatin1Char('/'));
+
+    static const QRegularExpression urlRe(
+        QStringLiteral("https?://[^\\s\"'<>\\]\\}\\),;]+"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const int cap = qBound(1, maxUrls, 200);
+    QStringList urls;
+    QSet<QString> seen;
+    auto it = urlRe.globalMatch(normalized);
+    while (it.hasNext()) {
+        QString candidate = it.next().captured(0).trimmed();
+        while (!candidate.isEmpty() &&
+               (candidate.endsWith(QLatin1Char('.')) || candidate.endsWith(QLatin1Char(':')) ||
+                candidate.endsWith(QLatin1Char('\\')))) {
+            candidate.chop(1);
+        }
+        if (candidate.size() < 10 || seen.contains(candidate))
+            continue;
+        seen.insert(candidate);
+        urls.append(candidate);
+        if (urls.size() >= cap)
+            break;
+    }
+    return urls;
+}
+
+NonPrintableUnicodeReport visualizeNonPrintableUnicode(const QString &text, int maxChars) {
+    NonPrintableUnicodeReport report;
+    const int cap = qBound(64, maxChars, 512 * 1024);
+    const QString slice = (text.size() > cap) ? text.left(cap) : text;
+    report.visualizedText.reserve(slice.size() + 32);
+
+    for (const QChar ch : slice) {
+        const ushort u = ch.unicode();
+        if (u == 0x200B) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<ZWSP>"));
+        } else if (u == 0x200C) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<ZWNJ>"));
+        } else if (u == 0x200D) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<ZWJ>"));
+        } else if (u == 0xFEFF) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<BOM>"));
+        } else if (u == 0x00A0) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<NBSP>"));
+        } else if (u == 0x202E) {
+            report.hasHiddenChars = true;
+            ++report.zeroWidthCharCount;
+            report.visualizedText.append(QStringLiteral("<RLO>"));
+        } else if (u == 0x007F) {
+            report.hasHiddenChars = true;
+            ++report.controlCharCount;
+            report.visualizedText.append(QStringLiteral("<DEL>"));
+        } else if (u < 0x0020 && u != '\n' && u != '\r' && u != '\t') {
+            report.hasHiddenChars = true;
+            ++report.controlCharCount;
+            report.visualizedText.append(
+                QStringLiteral("<0x%1>").arg(u, 2, 16, QLatin1Char('0')).toUpper());
+        } else {
+            report.visualizedText.append(ch);
+        }
+    }
+    if (text.size() > cap)
+        report.visualizedText.append(QStringLiteral("...[truncated]"));
+    return report;
+}
+
+QString buildPostGisSpatialReadProjection(const QString &columnName,
+                                          const QString &columnType,
+                                          bool includeSrid) {
+    const QString quotedCol = quoteIdentifier(columnName, DatabaseKind::PostgreSQL);
+    const QString typeLower = columnType.trimmed().toLower();
+    const bool isGeography = (typeLower == QLatin1String("geography") ||
+                              typeLower.endsWith(QLatin1String(".geography")) ||
+                              typeLower.startsWith(QLatin1String("geography(")));
+    const bool isGeometry = (typeLower == QLatin1String("geometry") ||
+                             typeLower.endsWith(QLatin1String(".geometry")) ||
+                             typeLower.startsWith(QLatin1String("geometry(")));
+    if (!isGeography && !isGeometry)
+        return quotedCol;
+
+    const QString castExpr = isGeography ? (quotedCol + QStringLiteral("::geometry")) : quotedCol;
+    if (includeSrid)
+        return QStringLiteral("ST_AsEWKT(%1) AS %2").arg(castExpr, quotedCol);
+    return QStringLiteral("ST_AsText(%1) AS %2").arg(castExpr, quotedCol);
+}
+
+bool looksLikeMarkdownCell(const QString &text) {
+    const QString s = text.trimmed();
+    if (s.size() < 4)
+        return false;
+
+    static const QRegularExpression kHeadingRe(QStringLiteral("(?m)^#{1,6}\\s+\\S+"));
+    static const QRegularExpression kFenceRe(QStringLiteral("```[A-Za-z0-9_-]*\\n"));
+    static const QRegularExpression kLinkRe(QStringLiteral("\\[[^\\]\\r\\n]+\\]\\(https?://[^)\\s]+\\)"));
+    static const QRegularExpression kBoldRe(QStringLiteral("\\*\\*[^*\\r\\n]+\\*\\*"));
+    static const QRegularExpression kListRe(QStringLiteral("(?m)^[-*]\\s+\\S+"));
+    static const QRegularExpression kTableRe(QStringLiteral("(?m)^\\|?(?:\\s*:?-{3,}:?\\s*\\|)+"));
+
+    int signals = 0;
+    if (kHeadingRe.match(s).hasMatch()) ++signals;
+    if (kFenceRe.match(s).hasMatch()) signals += 2;
+    if (kLinkRe.match(s).hasMatch()) signals += 2;
+    if (kBoldRe.match(s).hasMatch()) ++signals;
+    if (kListRe.match(s).hasMatch()) ++signals;
+    if (kTableRe.match(s).hasMatch()) signals += 2;
+    return signals >= 2;
+}
+
+ParsedDateTimeComponents parseDateTimeForPicker(const QString &rawValue) {
+    ParsedDateTimeComponents out;
+    const QString s = rawValue.trimmed();
+    if (s.isEmpty())
+        return out;
+
+    static const QRegularExpression kIsoRe(
+        QStringLiteral("^(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,6}))?(Z|[+-]\\d{2}:?\\d{2})?)?$"));
+    const auto m = kIsoRe.match(s);
+    if (!m.hasMatch())
+        return out;
+
+    const int y = m.captured(1).toInt();
+    const int mo = m.captured(2).toInt();
+    const int d = m.captured(3).toInt();
+    if (!QDate::isValid(y, mo, d))
+        return out;
+
+    out.year = y;
+    out.month = mo;
+    out.day = d;
+    if (!m.captured(4).isEmpty()) {
+        const int h = m.captured(4).toInt();
+        const int mi = m.captured(5).toInt();
+        const int sec = m.captured(6).toInt();
+        if (!QTime::isValid(h, mi, sec))
+            return out;
+        out.hour = h;
+        out.minute = mi;
+        out.second = sec;
+        const QString frac = m.captured(7);
+        if (!frac.isEmpty()) {
+            const QString ms3 = (frac + QStringLiteral("000")).left(3);
+            out.millisecond = ms3.toInt();
+        }
+        out.timezoneOffset = m.captured(8);
+    }
+
+    out.valid = true;
+    return out;
+}
+
+QString formatByteaForSafeClipboardCopy(const QByteArray &rawBytes,
+                                        bool postgresHexFormat,
+                                        int maxBytes) {
+    const int cap = qBound(64, maxBytes, 16 * 1024 * 1024);
+    const QByteArray slice = (rawBytes.size() > cap) ? rawBytes.left(cap) : rawBytes;
+    const QString hexLower = QString::fromLatin1(slice.toHex());
+    if (postgresHexFormat)
+        return QStringLiteral("\\x") + hexLower;
+    return hexLower.toUpper();
+}
+
+FetchBatchBudget computeSafeFetchBatchBudget(int avgRowEstimatedBytes,
+                                             qint64 maxMemoryBudgetBytes,
+                                             int requestedRows) {
+    FetchBatchBudget budget;
+    const int safeRowBytes = qBound(64, avgRowEstimatedBytes, 16 * 1024 * 1024);
+    const qint64 safeBudgetBytes = qBound<qint64>(64 * 1024, maxMemoryBudgetBytes, 256LL * 1024 * 1024);
+    const int boundedRequested = qBound(10, requestedRows, 50000);
+    const qint64 maxByMem = safeBudgetBytes / qint64(safeRowBytes);
+    const int rec = qBound(10, int(qMin<qint64>(boundedRequested, maxByMem)), 50000);
+    budget.recommendedRowsPerFetch = rec;
+    budget.reducedForWideRow = (rec < boundedRequested);
+    return budget;
 }
 
 } // namespace quesail

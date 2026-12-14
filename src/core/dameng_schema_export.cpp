@@ -117,4 +117,50 @@ QString exportDamengSchemaSql(const ConnectionProfile& profile, const CatalogNod
         return QString::fromUtf8(error.what());
     }
 }
+
+DamengCliUserIdResult formatDamengDexpUserIdArg(const DamengCliUserIdSpec& spec) {
+    DamengCliUserIdResult res;
+    const QString user = spec.username.trimmed();
+    const QString host = spec.host.trimmed();
+    if (user.isEmpty() || user.contains(QLatin1Char('/')) || user.contains(QLatin1Char('@')) ||
+        user.contains(QLatin1Char('\n')) || user.contains(QLatin1Char('\r')) || user.contains(QChar(0))) {
+        res.error = QStringLiteral("达梦 dexp 用户名无效。");
+        return res;
+    }
+    if (host.isEmpty() || host.contains(QLatin1Char('@')) || host.contains(QLatin1Char('/')) ||
+        host.contains(QLatin1Char('\n')) || host.contains(QLatin1Char('\r')) || host.contains(QChar(0))) {
+        res.error = QStringLiteral("达梦 dexp 主机地址无效。");
+        return res;
+    }
+    if (spec.port < 1 || spec.port > 65535) {
+        res.error = QStringLiteral("达梦 dexp 端口号无效。");
+        return res;
+    }
+    if (spec.password.contains(QLatin1Char('\n')) || spec.password.contains(QLatin1Char('\r')) ||
+        spec.password.contains(QChar(0))) {
+        res.error = QStringLiteral("密码包含不允许的控制字符。");
+        return res;
+    }
+
+    auto needsQuote = [](const QString& s) {
+        for (const QChar ch : s) {
+            if (ch == QLatin1Char('@') || ch == QLatin1Char('/') || ch == QLatin1Char(':') ||
+                ch == QLatin1Char('"') || ch == QLatin1Char('\'') || ch.isSpace()) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    QString pwdArg = spec.password;
+    if (needsQuote(pwdArg)) {
+        pwdArg.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        pwdArg = QStringLiteral("\"\"\"%1\"\"\"").arg(pwdArg);
+    }
+
+    res.valid = true;
+    res.cliArgument = QStringLiteral("USERID=%1/%2@%3:%4").arg(user, pwdArg, host).arg(spec.port);
+    res.redactedPreview = QStringLiteral("USERID=%1/******@%2:%3").arg(user, host).arg(spec.port);
+    return res;
+}
 }

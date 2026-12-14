@@ -1176,4 +1176,452 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
         out.sampleRowsSql = QStringLiteral("SELECT * %1 LIMIT %2").arg(fromAndWhere).arg(capped);
     return out;
 }
+
+TransactionAbortAnalysis analyzeTransactionAbortError(DatabaseKind kind,
+                                                      const QString& sqlState,
+                                                      const QString& errorMessage) {
+    TransactionAbortAnalysis out;
+    const QString state = sqlState.trimmed().toUpper();
+    const QString lowerMsg = errorMessage.toLower();
+
+    // Deadlock / serialization failure already rolled back by the database server:
+    // never silently re-send the failing single statement without replaying the whole transaction.
+    if (state == QLatin1String("40P01") || state == QLatin1String("40001") ||
+        state == QLatin1String("1213") ||
+        lowerMsg.contains(QLatin1String("deadlock detected")) ||
+        lowerMsg.contains(QLatin1String("deadlock found when trying to get lock")) ||
+        lowerMsg.contains(QLatin1String("could not serialize access"))) {
+        out.transactionAborted = true;
+        out.shouldRetryStatement = false;
+        out.requiresRollback = false;
+        out.sqlState = state.isEmpty() ? QStringLiteral("40P01") : state;
+        out.userGuidance = QStringLiteral("事务因死锁或并发冲突已被服务端回滚，请勿单独重发该语句，需从事务起点重新执行。");
+        return out;
+    }
+
+    const bool pgFamily = usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL ||
+                          kind == DatabaseKind::Unknown || state == QLatin1String("25P02");
+    if (pgFamily && (state == QLatin1String("25P02") ||
+                     lowerMsg.contains(QLatin1String("current transaction is aborted")) ||
+                     lowerMsg.contains(QLatin1String("commands ignored until end of transaction block")))) {
+        out.transactionAborted = true;
+        out.shouldRetryStatement = false;
+        out.requiresRollback = true;
+        out.sqlState = QStringLiteral("25P02");
+        out.recoverySql = QStringLiteral("ROLLBACK;");
+        out.userGuidance = QStringLiteral("当前 PostgreSQL 事务已处于中止状态（25P02），禁止重复下发原语句；请先执行 ROLLBACK; 或回滚至 SAVEPOINT 后重试。");
+        return out;
+    }
+
+    if ((kind == DatabaseKind::SQLServer || state == QLatin1String("3930")) &&
+        (state == QLatin1String("3930") ||
+         lowerMsg.contains(QLatin1String("current transaction cannot be committed")) ||
+         lowerMsg.contains(QLatin1String("uncommittable")))) {
+        out.transactionAborted = true;
+        out.shouldRetryStatement = false;
+        out.requiresRollback = true;
+        out.sqlState = QStringLiteral("3930");
+        out.recoverySql = QStringLiteral("ROLLBACK TRANSACTION;");
+        out.userGuidance = QStringLiteral("当前 SQL Server 事务已进入不可提交状态（3930），禁止重发语句；请执行 ROLLBACK TRANSACTION;。");
+        return out;
+    }
+
+    if (usesOracleSql(kind) || lowerMsg.contains(QLatin1String("ora-02091"))) {
+        if (state == QLatin1String("ORA-02091") || lowerMsg.contains(QLatin1String("ora-02091"))) {
+            out.transactionAborted = true;
+            out.shouldRetryStatement = false;
+            out.requiresRollback = true;
+            out.sqlState = QStringLiteral("ORA-02091");
+            out.recoverySql = QStringLiteral("ROLLBACK;");
+            out.userGuidance = QStringLiteral("Oracle 事务已回滚或中止（ORA-02091），禁止单独重试该语句，请执行 ROLLBACK;。");
+            return out;
+        }
+    }
+
+    out.sqlState = state;
+    return out;
+}
+
+DynamicSqlExecutionPlan buildDynamicSqlExecutionPlan(DatabaseKind kind,
+                                                     const QVector<QStringList>& resultRows,
+                                                     int sqlColumnIndex,
+                                                     int maxStatements,
+                                                     int maxTotalBytes) {
+    DynamicSqlExecutionPlan plan;
+    if (sqlColumnIndex < 0) {
+        plan.warning = QStringLiteral("动态 SQL 列索引无效。");
+        return plan;
+    }
+
+    const int cappedStatements = qBound(1, maxStatements, 10000);
+    const int cappedBytes = qBound(1024, maxTotalBytes, 64 * 1024 * 1024);
+    const bool allowHashComment = isMySqlFamily(kind);
+
+    auto stripLeadingSqlComments = [allowHashComment](const QString& text) -> QString {
+        int i = 0;
+        const int n = text.size();
+        while (i < n) {
+            while (i < n && text.at(i).isSpace())
+                ++i;
+            if (i + 1 < n && text.at(i) == QLatin1Char('-') && text.at(i + 1) == QLatin1Char('-')) {
+                i += 2;
+                while (i < n && text.at(i) != QLatin1Char('\n'))
+                    ++i;
+                continue;
+            }
+            if (allowHashComment && i < n && text.at(i) == QLatin1Char('#')) {
+                ++i;
+                while (i < n && text.at(i) != QLatin1Char('\n'))
+                    ++i;
+                continue;
+            }
+            if (i + 1 < n && text.at(i) == QLatin1Char('/') && text.at(i + 1) == QLatin1Char('*')) {
+                i += 2;
+                while (i + 1 < n && !(text.at(i) == QLatin1Char('*') && text.at(i + 1) == QLatin1Char('/')))
+                    ++i;
+                i = (i + 1 < n) ? (i + 2) : n;
+                continue;
+            }
+            break;
+        }
+        return text.mid(i);
+    };
+
+    static const QRegularExpression destructiveVerbRe(
+        QStringLiteral("^\\s*(?:DROP|TRUNCATE|DELETE|ALTER|UPDATE|GRANT|REVOKE|CREATE|REPLACE)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    qint64 totalBytes = 0;
+    for (const QStringList& row : resultRows) {
+        if (sqlColumnIndex >= row.size()) {
+            ++plan.skippedEmptyCells;
+            continue;
+        }
+        const QString stmt = row.at(sqlColumnIndex).trimmed();
+        if (stmt.isEmpty()) {
+            ++plan.skippedEmptyCells;
+            continue;
+        }
+        const qint64 stmtBytes = stmt.toUtf8().size();
+        if (plan.statements.size() >= cappedStatements || totalBytes + stmtBytes > cappedBytes) {
+            plan.truncated = true;
+            break;
+        }
+        totalBytes += stmtBytes;
+        const QString head = stripLeadingSqlComments(stmt);
+        if (destructiveVerbRe.match(head).hasMatch())
+            plan.hasDestructiveOrDdl = true;
+        plan.statements.append(stmt);
+    }
+
+    plan.valid = !plan.statements.isEmpty();
+    if (!plan.valid) {
+        plan.warning = QStringLiteral("所选列中没有可执行的非空 SQL 语句。");
+    } else if (plan.truncated && plan.hasDestructiveOrDdl) {
+        plan.warning = QStringLiteral("生成的动态 SQL 已超出批处理上限并被截断，且包含 DDL 或写入修改语句，请确认后再执行。");
+    } else if (plan.truncated) {
+        plan.warning = QStringLiteral("生成的动态 SQL 已超出批处理上限（%1 条），仅保留前部语句。").arg(plan.statements.size());
+    } else if (plan.hasDestructiveOrDdl) {
+        plan.warning = QStringLiteral("结果集中包含 DDL 或变更语句，建议逐条核对后再批量执行。");
+    }
+    return plan;
+}
+
+QString formatServerDiagnosticNotice(const ServerDiagnosticNotice& notice) {
+    QStringList lines;
+    const QString sev = notice.severity.trimmed();
+    const QString state = notice.sqlState.trimmed();
+    const QString msg = notice.message.trimmed();
+
+    QString header;
+    if (!sev.isEmpty() && !state.isEmpty())
+        header = QStringLiteral("[%1 %2]").arg(sev, state);
+    else if (!sev.isEmpty())
+        header = QStringLiteral("[%1]").arg(sev);
+    else if (!state.isEmpty())
+        header = QStringLiteral("[%1]").arg(state);
+
+    if (!header.isEmpty() && !msg.isEmpty())
+        lines << (header + QLatin1Char(' ') + msg);
+    else if (!header.isEmpty())
+        lines << header;
+    else if (!msg.isEmpty())
+        lines << msg;
+
+    auto appendField = [&](const QString& label, const QString& value) {
+        const QString v = value.trimmed();
+        if (!v.isEmpty())
+            lines << (label + QStringLiteral(": ") + v);
+    };
+    appendField(QStringLiteral("Detail"), notice.detail);
+    appendField(QStringLiteral("Hint"), notice.hint);
+    appendField(QStringLiteral("Position"), notice.position);
+    appendField(QStringLiteral("Where"), notice.whereClause);
+    appendField(QStringLiteral("Context"), notice.context);
+
+    QString formatted = lines.join(QLatin1Char('\n'));
+    if (formatted.size() > 16384)
+        formatted = formatted.left(16384) + QStringLiteral("\n...[truncated]");
+    return formatted;
+}
+
+namespace {
+QString stripAllSqlCommentsAndLiterals(const QString& sql) {
+    QString out;
+    out.reserve(sql.size());
+    const int n = sql.size();
+    int i = 0;
+    while (i < n) {
+        const QChar ch = sql.at(i);
+        if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            out.append(QLatin1Char(' '));
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < n && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i = (i + 1 < n) ? (i + 2) : n;
+            out.append(QLatin1Char(' '));
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            ++i;
+            while (i < n) {
+                if (sql.at(i) == QLatin1Char('\'')) {
+                    if (i + 1 < n && sql.at(i + 1) == QLatin1Char('\'')) {
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            out.append(QLatin1Char(' '));
+            continue;
+        }
+        out.append(ch);
+        ++i;
+    }
+    return out;
+}
+} // namespace
+
+MultiTargetSqlPlan planMultiDatabaseSqlExecution(DatabaseKind /*kind*/,
+                                                  const QString& sql,
+                                                  const QVector<MultiTargetSqlTarget>& targets,
+                                                  bool allowProductionWrites,
+                                                  int maxTargets) {
+    MultiTargetSqlPlan plan;
+    const QString cleaned = stripAllSqlCommentsAndLiterals(sql).trimmed();
+    if (cleaned.isEmpty() || targets.isEmpty())
+        return plan;
+
+    static const QRegularExpression kWriteVerbRe(
+        QStringLiteral("\\b(?:INSERT|UPDATE|DELETE|MERGE|UPSERT|REPLACE|DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|CALL|EXEC|EXECUTE)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const bool isWriteSql = kWriteVerbRe.match(cleaned).hasMatch();
+
+    const int cap = qBound(1, maxTargets, 500);
+    const int limit = qMin(targets.size(), cap);
+    plan.targetCount = limit;
+
+    for (int i = 0; i < limit; ++i) {
+        const MultiTargetSqlTarget& target = targets.at(i);
+        if (target.databaseName.trimmed().isEmpty()) {
+            ++plan.blockedTargets;
+            plan.blockedReasons << QStringLiteral("目标节点 #%1 缺少数据库名称。").arg(i + 1);
+            continue;
+        }
+        if (isWriteSql && target.readOnly) {
+            ++plan.blockedTargets;
+            plan.blockedReasons << QStringLiteral("只读连接/数据库 `%1` 禁止执行写入或 DDL 语句。")
+                                       .arg(target.databaseName);
+            continue;
+        }
+        if (isWriteSql && target.isProduction && !allowProductionWrites) {
+            ++plan.blockedTargets;
+            plan.blockedReasons << QStringLiteral("生产库 `%1` 需要开启生产写入确认后才允许批量执行。")
+                                       .arg(target.databaseName);
+            continue;
+        }
+        plan.runnableTargets.append(target);
+    }
+
+    if (targets.size() > cap) {
+        plan.blockedTargets += (targets.size() - cap);
+        plan.blockedReasons << QStringLiteral("多库目标数量超过上限（%1），超出部分已被拦截。").arg(cap);
+    }
+
+    plan.allowed = !plan.runnableTargets.isEmpty();
+    plan.requiresConfirmation = isWriteSql || plan.runnableTargets.size() > 1;
+    return plan;
+}
+
+PgDoBlockTransactionCheck inspectPostgresDoBlockTransactions(const QString& sql) {
+    PgDoBlockTransactionCheck check;
+    const int n = sql.size();
+    int i = 0;
+
+    auto matchDollarTag = [&](int pos, QString& tagOut) -> bool {
+        if (pos >= n || sql.at(pos) != QLatin1Char('$'))
+            return false;
+        int j = pos + 1;
+        while (j < n && (sql.at(j).isLetterOrNumber() || sql.at(j) == QLatin1Char('_')))
+            ++j;
+        if (j < n && sql.at(j) == QLatin1Char('$')) {
+            tagOut = sql.mid(pos, j - pos + 1);
+            return true;
+        }
+        return false;
+    };
+
+    static const QRegularExpression kTxnCtrlRe(
+        QStringLiteral("\\b(?:COMMIT|ROLLBACK|SAVEPOINT)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    bool pendingDoHeader = false;
+    while (i < n) {
+        const QChar ch = sql.at(i);
+        if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < n && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i = (i + 1 < n) ? (i + 2) : n;
+            continue;
+        }
+        if (ch == QLatin1Char('$')) {
+            QString tag;
+            if (matchDollarTag(i, tag)) {
+                const int bodyStart = i + tag.size();
+                const int closePos = sql.indexOf(tag, bodyStart);
+                const int bodyEnd = (closePos >= 0) ? closePos : n;
+                const QString body = sql.mid(bodyStart, bodyEnd - bodyStart);
+                if (pendingDoHeader) {
+                    ++check.doBlockCount;
+                    const QString strippedBody = stripAllSqlCommentsAndLiterals(body);
+                    if (kTxnCtrlRe.match(strippedBody).hasMatch())
+                        check.containsInternalTransactionControl = true;
+                    pendingDoHeader = false;
+                }
+                i = (closePos >= 0) ? (closePos + tag.size()) : n;
+                continue;
+            }
+        }
+        if (ch == QLatin1Char('\'')) {
+            const int litStart = i + 1;
+            ++i;
+            QString body;
+            while (i < n) {
+                if (sql.at(i) == QLatin1Char('\'')) {
+                    if (i + 1 < n && sql.at(i + 1) == QLatin1Char('\'')) {
+                        body.append(QLatin1Char('\''));
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                body.append(sql.at(i));
+                ++i;
+            }
+            Q_UNUSED(litStart);
+            if (pendingDoHeader) {
+                ++check.doBlockCount;
+                const QString strippedBody = stripAllSqlCommentsAndLiterals(body);
+                if (kTxnCtrlRe.match(strippedBody).hasMatch())
+                    check.containsInternalTransactionControl = true;
+                pendingDoHeader = false;
+            }
+            continue;
+        }
+        if (ch.isLetter() || ch == QLatin1Char('_')) {
+            const int start = i;
+            while (i < n && (sql.at(i).isLetterOrNumber() || sql.at(i) == QLatin1Char('_')))
+                ++i;
+            const QString word = sql.mid(start, i - start).toUpper();
+            if (word == QLatin1String("DO")) {
+                pendingDoHeader = true;
+            } else if (word != QLatin1String("LANGUAGE") && word != QLatin1String("PLPGSQL")) {
+                pendingDoHeader = false;
+            }
+            continue;
+        }
+        if (!ch.isSpace() && ch != QLatin1Char(';')) {
+            pendingDoHeader = false;
+        } else if (ch == QLatin1Char(';')) {
+            pendingDoHeader = false;
+        }
+        ++i;
+    }
+
+    if (check.doBlockCount >= 1 && check.containsInternalTransactionControl) {
+        check.requiresAutocommitPerBlock = true;
+        check.warning = QStringLiteral(
+            "检测到 %1 个含内部 COMMIT/ROLLBACK 的 PostgreSQL DO 块，建议按语句拆分为独立自动提交模式执行（避免触发 2D000 错误）。")
+                            .arg(check.doBlockCount);
+    }
+    return check;
+}
+
+QString buildTransactionCommitModeSql(DatabaseKind kind, TransactionCommitMode mode) {
+    const bool manual = (mode == TransactionCommitMode::ManualCommit);
+    if (isMySqlFamily(kind))
+        return manual ? QStringLiteral("SET autocommit = 0;") : QStringLiteral("SET autocommit = 1;");
+    if (kind == DatabaseKind::SQLServer) {
+        return manual ? QStringLiteral("SET IMPLICIT_TRANSACTIONS ON;")
+                      : QStringLiteral("SET IMPLICIT_TRANSACTIONS OFF;");
+    }
+    if (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+        isDistributedPostgres(kind) || kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb) {
+        return manual ? QStringLiteral("BEGIN;") : QStringLiteral("COMMIT;");
+    }
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng || kind == DatabaseKind::OceanBaseOracle)
+        return manual ? QStringLiteral("-- Manual commit enabled (explicit COMMIT/ROLLBACK)")
+                      : QStringLiteral("COMMIT;");
+    return {};
+}
+
+SessionTransactionState resolveDisplayedTransactionState(TransactionCommitMode configuredMode,
+                                                        bool serverReportedAutocommit,
+                                                        bool inActiveTransaction,
+                                                        int uncommittedWriteCount) {
+    SessionTransactionState state;
+    Q_UNUSED(serverReportedAutocommit);
+    state.configuredMode = configuredMode;
+    state.uncommittedWriteCount = qMax(0, uncommittedWriteCount);
+    state.inActiveTransaction = inActiveTransaction ||
+                                (configuredMode == TransactionCommitMode::ManualCommit &&
+                                 state.uncommittedWriteCount > 0);
+
+    if (configuredMode == TransactionCommitMode::ManualCommit) {
+        if (state.inActiveTransaction) {
+            state.statusLabel = QStringLiteral("手动提交（事务进行中，待提交 %1 笔）")
+                                    .arg(state.uncommittedWriteCount);
+        } else {
+            state.statusLabel = QStringLiteral("手动提交（空闲）");
+        }
+    } else {
+        state.statusLabel = state.inActiveTransaction
+                                ? QStringLiteral("自动提交（显式事务进行中）")
+                                : QStringLiteral("自动提交");
+    }
+    return state;
+}
+
+QString buildPostgresMetadataLockSafePrefix(int lockTimeoutMs, int statementTimeoutMs) {
+    const int boundedLock = qBound(100, lockTimeoutMs, 60000);
+    const int boundedStmt = qBound(100, statementTimeoutMs, 300000);
+    return QStringLiteral("SET LOCAL lock_timeout = '%1ms';\nSET LOCAL statement_timeout = '%2ms';")
+        .arg(boundedLock)
+        .arg(boundedStmt);
+}
 } // namespace quesail

@@ -94,4 +94,20 @@ private:
     void trimHistory();
 };
 
+struct RunawayTaskAlert {
+    QString taskId;
+    QString title;
+    qint64 elapsedMs = 0;
+    bool stuckCancelling = false;
+};
+QVector<RunawayTaskAlert> detectRunawayBackgroundTasks(const QVector<TaskInfo>& tasks,
+                                                       const QDateTime& nowUtc,
+                                                       qint64 runningThresholdMs = 300000,
+                                                       qint64 cancellingGraceMs = 15000);
+bool shouldReuseOpenCursorForNextPage(bool cursorOpen,
+                                      bool queryTextUnchanged,
+                                      bool connectionHealthy,
+                                      qint64 fetchedRowsSoFar,
+                                      qint64 maxCursorRows = 500000);
+
 }

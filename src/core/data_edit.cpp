@@ -22,6 +22,9 @@
 #include "quesail/view_design.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/sql_editor_helpers.hpp"
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <limits>
 #include "quesail/cql_values.hpp"
 #include "quesail/cql_views.hpp"
 #include "quesail/transwarp_catalog.hpp"
@@ -4461,5 +4464,962 @@ QString buildSafeSelectRowCountSql(DatabaseKind kind,
         return QStringLiteral("SELECT COUNT(*) AS total_rows FROM (%1) _q_cnt").arg(cleaned);
     }
     return QStringLiteral("SELECT COUNT(*) AS total_rows FROM (%1) AS _q_cnt").arg(cleaned);
+}
+
+PostgresUpdateFromResult buildPostgresUpdateFromSql(const QString &schema,
+                                                    const QString &targetTable,
+                                                    const QString &sourceTable,
+                                                    const QStringList &allColumns,
+                                                    const QStringList &keyColumns) {
+    PostgresUpdateFromResult res;
+    const QString tgt = targetTable.trimmed();
+    const QString src = sourceTable.trimmed();
+    if (tgt.isEmpty() || src.isEmpty())
+        return res;
+
+    QStringList cols;
+    cols.reserve(allColumns.size());
+    for (const QString &rawCol : allColumns) {
+        const QString c = rawCol.trimmed();
+        if (!c.isEmpty())
+            cols << c;
+    }
+    if (cols.isEmpty())
+        return res;
+
+    const QString trimmedSchema = schema.trimmed();
+    auto qualifyPg = [&](const QString &name) {
+        return trimmedSchema.isEmpty()
+            ? quoteIdentifier(name, DatabaseKind::PostgreSQL)
+            : quoteIdentifier(trimmedSchema, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+                  quoteIdentifier(name, DatabaseKind::PostgreSQL);
+    };
+
+    QSet<QString> keySetLower;
+    for (const QString &rawKey : keyColumns) {
+        const QString k = rawKey.trimmed();
+        if (!k.isEmpty())
+            keySetLower.insert(k.toLower());
+    }
+
+    QStringList matchedKeys;
+    QStringList nonKeys;
+    for (const QString &c : cols) {
+        if (keySetLower.contains(c.toLower()))
+            matchedKeys << c;
+        else
+            nonKeys << c;
+    }
+
+    QStringList setCols = nonKeys;
+    if (setCols.isEmpty())
+        setCols = cols;
+
+    QStringList setClauses;
+    setClauses.reserve(setCols.size());
+    for (const QString &c : setCols) {
+        const QString qcol = quoteIdentifier(c, DatabaseKind::PostgreSQL);
+        setClauses << QStringLiteral("%1 = s.%1").arg(qcol);
+    }
+
+    QString whereClause;
+    if (!matchedKeys.isEmpty()) {
+        res.hasExplicitKey = true;
+        QStringList preds;
+        preds.reserve(matchedKeys.size());
+        for (const QString &k : matchedKeys) {
+            const QString qk = quoteIdentifier(k, DatabaseKind::PostgreSQL);
+            preds << QStringLiteral("t.%1 = s.%1").arg(qk);
+        }
+        whereClause = preds.join(QStringLiteral(" AND "));
+    } else {
+        res.hasExplicitKey = false;
+        res.warning = QStringLiteral("目标表未检测到主键或唯一键，已生成占位 WHERE 连接条件，请确认后再执行。");
+        const QString firstCol = quoteIdentifier(cols.first(), DatabaseKind::PostgreSQL);
+        whereClause = QStringLiteral("/* TODO: specify join condition */ t.%1 = s.%1").arg(firstCol);
+    }
+
+    res.sql = QStringLiteral("UPDATE %1 AS t\nSET %2\nFROM %3 AS s\nWHERE %4;")
+                  .arg(qualifyPg(tgt), setClauses.join(QStringLiteral(", ")), qualifyPg(src), whereClause);
+    return res;
+}
+
+QString normalizeEditableColumnLookupName(const QString &rawColumnName) {
+    QString s = rawColumnName.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    // Split on top-level dots outside quote wrappers so `t`.`level` or t.order -> level / order
+    int lastSplit = -1;
+    QChar quoteChar;
+    for (int i = 0; i < s.size(); ++i) {
+        const QChar ch = s.at(i);
+        if (!quoteChar.isNull()) {
+            if (quoteChar == QLatin1Char('[') && ch == QLatin1Char(']')) {
+                quoteChar = QChar();
+            } else if (ch == quoteChar) {
+                if (i + 1 < s.size() && s.at(i + 1) == quoteChar)
+                    ++i;
+                else
+                    quoteChar = QChar();
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('`') || ch == QLatin1Char('[')) {
+            quoteChar = ch;
+        } else if (ch == QLatin1Char('.')) {
+            lastSplit = i;
+        }
+    }
+    if (lastSplit >= 0 && lastSplit + 1 < s.size())
+        s = s.mid(lastSplit + 1).trimmed();
+
+    if (s.size() >= 2) {
+        if ((s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`'))) ||
+            (s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"')))) {
+            const QChar q = s.at(0);
+            s = s.mid(1, s.size() - 2);
+            s.replace(QString(q) + QString(q), QString(q));
+        } else if (s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']'))) {
+            s = s.mid(1, s.size() - 2);
+            s.replace(QStringLiteral("]]"), QStringLiteral("]"));
+        }
+    }
+    return s.trimmed();
+}
+
+int resolveEditableTableColumnIndex(const TableDefinition &schema,
+                                    const QString &resultColumnName,
+                                    DatabaseKind kind) {
+    Q_UNUSED(kind);
+    const QString target = normalizeEditableColumnLookupName(resultColumnName);
+    if (target.isEmpty())
+        return -1;
+
+    for (int i = 0; i < schema.columns.size(); ++i) {
+        const QString col = normalizeEditableColumnLookupName(schema.columns.at(i).name);
+        if (col == target)
+            return i;
+    }
+    for (int i = 0; i < schema.columns.size(); ++i) {
+        const QString col = normalizeEditableColumnLookupName(schema.columns.at(i).name);
+        if (QString::compare(col, target, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+std::optional<QByteArray> parsePastedBinaryHex(const QString &rawText) {
+    QString s = rawText.trimmed();
+    if (s.isEmpty())
+        return std::nullopt;
+
+    static const QRegularExpression fnWrapRe(
+        QStringLiteral("^(?:HEXTORAW|UNHEX)\\s*\\(\\s*'(.*)'\\s*\\)$"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const QRegularExpressionMatch fnMatch = fnWrapRe.match(s);
+    if (fnMatch.hasMatch()) {
+        s = fnMatch.captured(1).trimmed();
+    } else if ((s.startsWith(QLatin1String("X'"), Qt::CaseInsensitive) ||
+                s.startsWith(QLatin1String("E'\\x"), Qt::CaseInsensitive) ||
+                s.startsWith(QLatin1String("E'\\\\x"), Qt::CaseInsensitive)) &&
+               s.endsWith(QLatin1Char('\''))) {
+        if (s.startsWith(QLatin1String("X'"), Qt::CaseInsensitive))
+            s = s.mid(2, s.size() - 3);
+        else if (s.startsWith(QLatin1String("E'\\\\x"), Qt::CaseInsensitive))
+            s = s.mid(5, s.size() - 6);
+        else
+            s = s.mid(4, s.size() - 5);
+    } else if ((s.startsWith(QLatin1String("'\\x"), Qt::CaseInsensitive) ||
+                s.startsWith(QLatin1String("'\\\\x"), Qt::CaseInsensitive)) &&
+               s.endsWith(QLatin1Char('\''))) {
+        s = s.startsWith(QLatin1String("'\\\\x"), Qt::CaseInsensitive)
+            ? s.mid(4, s.size() - 5)
+            : s.mid(3, s.size() - 4);
+    } else if (s.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
+        s = s.mid(2);
+    } else if (s.startsWith(QLatin1String("\\\\x"), Qt::CaseInsensitive)) {
+        s = s.mid(3);
+    } else if (s.startsWith(QLatin1String("\\x"), Qt::CaseInsensitive)) {
+        s = s.mid(2);
+    }
+
+    QString hex;
+    hex.reserve(s.size());
+    for (const QChar ch : s) {
+        if (ch.isSpace() || ch == QLatin1Char('-') || ch == QLatin1Char(':'))
+            continue;
+        if ((ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+            (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')) ||
+            (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'))) {
+            hex.append(ch);
+        } else {
+            return std::nullopt;
+        }
+    }
+
+    if (hex.isEmpty() || (hex.size() % 2) != 0)
+        return std::nullopt;
+    return QByteArray::fromHex(hex.toLatin1());
+}
+
+QString formatBinarySqlLiteral(const QByteArray &bytes, DatabaseKind kind) {
+    const QString hex = QString::fromLatin1(bytes.toHex().toUpper());
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
+        return QStringLiteral("HEXTORAW('%1')").arg(hex);
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
+        return QStringLiteral("E'\\\\x%1'").arg(hex.toLower());
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("0x%1").arg(hex);
+    return QStringLiteral("X'%1'").arg(hex);
+}
+
+QString formatOracleRawDisplay(const QByteArray &bytes, bool asGuidWhen16Bytes) {
+    if (bytes.isEmpty())
+        return {};
+    const QString hex = QString::fromLatin1(bytes.toHex().toUpper());
+    if (asGuidWhen16Bytes && bytes.size() == 16 && hex.size() == 32) {
+        return QStringLiteral("%1-%2-%3-%4-%5")
+            .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
+    }
+    return hex;
+}
+
+InsertColumnSelection selectInsertableColumns(DatabaseKind kind,
+                                              const TableDefinition &schema,
+                                              const QVector<QVariant> &rowValues) {
+    Q_UNUSED(kind);
+    InsertColumnSelection sel;
+    for (int i = 0; i < schema.columns.size(); ++i) {
+        const TableColumn &col = schema.columns.at(i);
+        const bool hasGeneratedExpr = !col.generatedExpression.trimmed().isEmpty();
+        const bool isAlwaysIdentity =
+            col.generation.contains(QLatin1String("ALWAYS"), Qt::CaseInsensitive) ||
+            col.attributes.contains(QLatin1String("GENERATED ALWAYS"), Qt::CaseInsensitive);
+        const bool isAutoId =
+            col.autoIncrement || isAlwaysIdentity ||
+            col.attributes.contains(QLatin1String("IDENTITY"), Qt::CaseInsensitive) ||
+            col.generation.contains(QLatin1String("IDENTITY"), Qt::CaseInsensitive);
+
+        const bool hasValue = (i < rowValues.size()) && rowValues.at(i).isValid() && !rowValues.at(i).isNull();
+        const bool isEmptyString = hasValue && (rowValues.at(i).userType() == QMetaType::QString) &&
+                                   rowValues.at(i).toString().trimmed().isEmpty();
+        const bool isUnset = !hasValue || isEmptyString;
+
+        if (hasGeneratedExpr || isAlwaysIdentity || (isAutoId && isUnset)) {
+            sel.omittedAutoColumns.append(col.name);
+            continue;
+        }
+        sel.includedColumnIndices.append(i);
+    }
+    return sel;
+}
+
+CellSqlExpressionEvaluation evaluateCellSqlExpressionEdit(const QString &rawInput,
+                                                          DatabaseKind kind) {
+    CellSqlExpressionEvaluation out;
+    if (!rawInput.startsWith(QLatin1Char('=')))
+        return out;
+
+    out.isExpression = true;
+    const QString expr = rawInput.mid(1).trimmed();
+    if (expr.isEmpty()) {
+        out.valid = false;
+        out.error = QStringLiteral("'=' 后的 SQL 表达式不能为空。");
+        return out;
+    }
+    if (expr.contains(QChar(0)) || expr.contains(QLatin1Char(';')) ||
+        expr.contains(QLatin1String("--")) || expr.contains(QLatin1String("/*")) ||
+        expr.contains(QLatin1String("*/"))) {
+        out.valid = false;
+        out.error = QStringLiteral("单元格 SQL 表达式禁止包含分号或注释定界符。");
+        return out;
+    }
+
+    static const QRegularExpression unsafeStmtRe(
+        QStringLiteral("\\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|EXEC|EXECUTE|UNION|INTO)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (unsafeStmtRe.match(expr).hasMatch()) {
+        out.valid = false;
+        out.error = QStringLiteral("单元格 SQL 表达式仅支持标量函数或常量关键字。");
+        return out;
+    }
+
+    const QString compactUpper = expr.simplified().toUpper();
+    if (compactUpper == QLatin1String("NOW()")) {
+        out.valid = true;
+        if (kind == DatabaseKind::SQLServer)
+            out.sqlExpression = QStringLiteral("GETDATE()");
+        else if (kind == DatabaseKind::SQLite || usesOracleSql(kind) || kind == DatabaseKind::Dameng)
+            out.sqlExpression = QStringLiteral("CURRENT_TIMESTAMP");
+        else
+            out.sqlExpression = QStringLiteral("NOW()");
+        return out;
+    }
+
+    if (compactUpper == QLatin1String("UUID()") || compactUpper == QLatin1String("GEN_RANDOM_UUID()")) {
+        out.valid = true;
+        if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::DuckDb)
+            out.sqlExpression = QStringLiteral("GEN_RANDOM_UUID()");
+        else if (kind == DatabaseKind::SQLServer)
+            out.sqlExpression = QStringLiteral("NEWID()");
+        else if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
+            out.sqlExpression = QStringLiteral("SYS_GUID()");
+        else
+            out.sqlExpression = QStringLiteral("UUID()");
+        return out;
+    }
+
+    static const QSet<QString> allowedKeywords{
+        QStringLiteral("DEFAULT"),
+        QStringLiteral("NULL"),
+        QStringLiteral("CURRENT_DATE"),
+        QStringLiteral("CURRENT_TIME"),
+        QStringLiteral("CURRENT_TIMESTAMP"),
+        QStringLiteral("LOCALTIMESTAMP"),
+        QStringLiteral("SYSDATE"),
+        QStringLiteral("SYSTIMESTAMP"),
+        QStringLiteral("TRUE"),
+        QStringLiteral("FALSE"),
+    };
+    if (allowedKeywords.contains(compactUpper)) {
+        out.valid = true;
+        out.sqlExpression = compactUpper;
+        return out;
+    }
+
+    static const QRegularExpression safeCallRe(
+        QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*\\s*\\(\\s*(?:[0-9]+|'[^'\\r\\n]*')?\\s*\\)$"));
+    if (safeCallRe.match(expr).hasMatch()) {
+        out.valid = true;
+        out.sqlExpression = expr;
+        return out;
+    }
+
+    out.valid = false;
+    out.error = QStringLiteral("不支持的单元格 SQL 表达式，请检查函数语法。");
+    return out;
+}
+
+MoneyEditParseResult parseMoneyColumnEditValue(const QString &rawInput, int maxFractionDigits) {
+    MoneyEditParseResult result;
+    const int boundedFrac = qBound(0, maxFractionDigits, 8);
+    QString s = rawInput.trimmed();
+    if (s.isEmpty()) {
+        result.error = QStringLiteral("金额输入不能为空。");
+        return result;
+    }
+
+    bool negative = false;
+    if (s.startsWith(QLatin1Char('(')) && s.endsWith(QLatin1Char(')')) && s.size() >= 2) {
+        negative = true;
+        s = s.mid(1, s.size() - 2).trimmed();
+    }
+    if (s.startsWith(QLatin1Char('-'))) {
+        negative = !negative;
+        s = s.mid(1).trimmed();
+    } else if (s.startsWith(QLatin1Char('+'))) {
+        s = s.mid(1).trimmed();
+    }
+
+    // Strip common currency symbols and ISO codes around the value
+    static const QStringList kCurrencyTokens{
+        QStringLiteral("USD"), QStringLiteral("EUR"), QStringLiteral("GBP"),
+        QStringLiteral("CNY"), QStringLiteral("RMB"), QStringLiteral("JPY"),
+        QStringLiteral("$"), QStringLiteral("€"), QStringLiteral("£"),
+        QStringLiteral("¥"), QStringLiteral("￥"), QStringLiteral("₹"),
+        QStringLiteral("₽")
+    };
+    for (const QString &tok : kCurrencyTokens) {
+        if (s.startsWith(tok, Qt::CaseInsensitive))
+            s = s.mid(tok.size()).trimmed();
+        if (s.endsWith(tok, Qt::CaseInsensitive))
+            s.chop(tok.size());
+        s = s.trimmed();
+    }
+
+    // Re-check sign after leading currency symbol (e.g. "$-12.34")
+    if (s.startsWith(QLatin1Char('-'))) {
+        negative = !negative;
+        s = s.mid(1).trimmed();
+    } else if (s.startsWith(QLatin1Char('+'))) {
+        s = s.mid(1).trimmed();
+    }
+
+    s.remove(QLatin1Char(','));
+    s.remove(QLatin1Char('_'));
+    s.remove(QLatin1Char(' '));
+
+    if (s.isEmpty()) {
+        result.error = QStringLiteral("金额输入不包含有效数字。");
+        return result;
+    }
+
+    const QStringList parts = s.split(QLatin1Char('.'));
+    if (parts.size() > 2) {
+        result.error = QStringLiteral("金额小数点格式无效。");
+        return result;
+    }
+
+    QString intPart = parts.at(0);
+    QString fracPart = (parts.size() == 2) ? parts.at(1) : QString();
+    if (intPart.isEmpty() && fracPart.isEmpty()) {
+        result.error = QStringLiteral("金额格式无效。");
+        return result;
+    }
+    if (intPart.isEmpty())
+        intPart = QStringLiteral("0");
+
+    auto allAsciiDigits = [](const QString &str) {
+        for (const QChar ch : str) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+                return false;
+        }
+        return true;
+    };
+
+    if (!allAsciiDigits(intPart) || !allAsciiDigits(fracPart)) {
+        result.error = QStringLiteral("金额只能包含十进制数字与小数点。");
+        return result;
+    }
+    if (fracPart.size() > boundedFrac) {
+        result.error = QStringLiteral("金额小数位超过最大允许精度（%1 位）。").arg(boundedFrac);
+        return result;
+    }
+
+    // Strip redundant leading zeros in integer part while keeping single '0'
+    int firstNonZero = 0;
+    while (firstNonZero + 1 < intPart.size() && intPart.at(firstNonZero) == QLatin1Char('0'))
+        ++firstNonZero;
+    intPart = intPart.mid(firstNonZero);
+
+    if (intPart.size() > 15) {
+        result.error = QStringLiteral("金额整数部分超出安全范围。");
+        return result;
+    }
+
+    bool allZero = (intPart == QLatin1String("0"));
+    if (allZero) {
+        for (const QChar ch : fracPart) {
+            if (ch != QLatin1Char('0')) {
+                allZero = false;
+                break;
+            }
+        }
+    }
+    if (allZero)
+        negative = false;
+
+    QString normalized = (negative ? QStringLiteral("-") : QString()) + intPart;
+    if (!fracPart.isEmpty())
+        normalized += QLatin1Char('.') + fracPart;
+
+    result.valid = true;
+    result.isNegative = negative;
+    result.normalizedDecimal = normalized;
+    result.sqlLiteral = QStringLiteral("CAST('%1' AS MONEY)").arg(normalized);
+    return result;
+}
+
+BatchDeleteChunkPlan buildChunkedBatchDeleteSql(DatabaseKind kind,
+                                                const QString &qualifiedTable,
+                                                const QString &pkColumn,
+                                                const QVector<QVariant> &pkValues,
+                                                int chunkSize) {
+    BatchDeleteChunkPlan plan;
+    plan.chunkSize = qBound(1, chunkSize, 5000);
+    const QString table = qualifiedTable.trimmed();
+    const QString pk = pkColumn.trimmed();
+    if (table.isEmpty() || pk.isEmpty() || table.contains(QChar::Null) || pk.contains(QChar::Null))
+        throw std::runtime_error("批量删除目标表名或主键列不能为空。");
+
+    QStringList formattedKeys;
+    formattedKeys.reserve(pkValues.size());
+    for (const QVariant &v : pkValues) {
+        if (!v.isValid() || v.isNull())
+            continue;
+        const int tid = v.userType();
+        if (tid == QMetaType::Int || tid == QMetaType::UInt ||
+            tid == QMetaType::LongLong || tid == QMetaType::ULongLong) {
+            formattedKeys << v.toString();
+        } else {
+            QString lit = v.toString();
+            lit.replace(QLatin1Char('\''), QStringLiteral("''"));
+            formattedKeys << (QLatin1Char('\'') + lit + QLatin1Char('\''));
+        }
+    }
+
+    plan.totalKeys = formattedKeys.size();
+    if (formattedKeys.isEmpty())
+        return plan;
+
+    const QString quotedPk = quoteIdentifier(pk, kind);
+    for (int i = 0; i < formattedKeys.size(); i += plan.chunkSize) {
+        const QStringList batch = formattedKeys.mid(i, plan.chunkSize);
+        plan.statements << QStringLiteral("DELETE FROM %1 WHERE %2 IN (%3);")
+                               .arg(table, quotedPk, batch.join(QStringLiteral(", ")));
+    }
+    plan.chunkCount = plan.statements.size();
+    return plan;
+}
+
+ViewEditabilityCapability evaluatePostgresViewEditability(bool isAutoUpdatable,
+                                                          const QStringList &insteadOfEvents) {
+    ViewEditabilityCapability cap;
+    if (isAutoUpdatable) {
+        cap.canInsert = true;
+        cap.canUpdate = true;
+        cap.canDelete = true;
+        cap.reason = QStringLiteral("PostgreSQL 原生可更新视图，支持直接插入、更新与删除。");
+        return cap;
+    }
+
+    for (const QString &ev : insteadOfEvents) {
+        const QString up = ev.trimmed().toUpper();
+        if (up == QLatin1String("INSERT"))
+            cap.canInsert = true;
+        else if (up == QLatin1String("UPDATE"))
+            cap.canUpdate = true;
+        else if (up == QLatin1String("DELETE"))
+            cap.canDelete = true;
+    }
+    cap.editableViaInsteadOfTrigger = cap.canInsert || cap.canUpdate || cap.canDelete;
+    if (cap.editableViaInsteadOfTrigger) {
+        QStringList ops;
+        if (cap.canInsert) ops << QStringLiteral("INSERT");
+        if (cap.canUpdate) ops << QStringLiteral("UPDATE");
+        if (cap.canDelete) ops << QStringLiteral("DELETE");
+        cap.reason = QStringLiteral("视图通过 INSTEAD OF 触发器支持 %1 编辑。").arg(ops.join(QStringLiteral("/")));
+    } else {
+        cap.reason = QStringLiteral("视图既非自动可更新视图，也未配置 INSTEAD OF 触发器。");
+    }
+    return cap;
+}
+
+CellEditUndoStack::CellEditUndoStack(int maxEntries)
+    : maxEntries_(qBound(1, maxEntries, 10000)) {}
+
+void CellEditUndoStack::push(const CellEditUndoEntry &entry) {
+    redoStack_.clear();
+    if (undoStack_.size() >= maxEntries_)
+        undoStack_.removeFirst();
+    undoStack_.append(entry);
+}
+
+bool CellEditUndoStack::canUndo() const {
+    return !undoStack_.isEmpty();
+}
+
+bool CellEditUndoStack::canRedo() const {
+    return !redoStack_.isEmpty();
+}
+
+std::optional<CellEditUndoEntry> CellEditUndoStack::undo() {
+    if (undoStack_.isEmpty())
+        return std::nullopt;
+    const CellEditUndoEntry entry = undoStack_.takeLast();
+    if (redoStack_.size() >= maxEntries_)
+        redoStack_.removeFirst();
+    redoStack_.append(entry);
+    return entry;
+}
+
+std::optional<CellEditUndoEntry> CellEditUndoStack::redo() {
+    if (redoStack_.isEmpty())
+        return std::nullopt;
+    const CellEditUndoEntry entry = redoStack_.takeLast();
+    if (undoStack_.size() >= maxEntries_)
+        undoStack_.removeFirst();
+    undoStack_.append(entry);
+    return entry;
+}
+
+void CellEditUndoStack::clear() {
+    undoStack_.clear();
+    redoStack_.clear();
+}
+
+int CellEditUndoStack::undoDepth() const {
+    return undoStack_.size();
+}
+
+int CellEditUndoStack::redoDepth() const {
+    return redoStack_.size();
+}
+
+JsonCellUpdateFormat formatJsonCellUpdateLiteral(DatabaseKind kind,
+                                                 const QString &rawJsonInput,
+                                                 bool isJsonb) {
+    JsonCellUpdateFormat res;
+    const QString trimmed = rawJsonInput.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null)) {
+        res.error = QStringLiteral("JSON 内容不能为空或包含空字符。");
+        return res;
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || doc.isNull()) {
+        res.error = QStringLiteral("JSON 语法无效：%1").arg(err.errorString());
+        return res;
+    }
+
+    res.canonicalJson = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+    QString esc = res.canonicalJson;
+    esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString quoted = QLatin1Char('\'') + esc + QLatin1Char('\'');
+
+    if (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+        isDistributedPostgres(kind)) {
+        res.sqlValueExpr = quoted + (isJsonb ? QStringLiteral("::jsonb") : QStringLiteral("::json"));
+    } else if (isMySqlFamily(kind)) {
+        res.sqlValueExpr = QStringLiteral("CAST(%1 AS JSON)").arg(quoted);
+    } else {
+        res.sqlValueExpr = quoted;
+    }
+    res.valid = true;
+    return res;
+}
+
+QString formatDmlValueRespectingType(DatabaseKind kind,
+                                     const QVariant &value,
+                                     const QString &columnTypeName) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+
+    const QString typeLower = columnTypeName.trimmed().toLower();
+    const QString rawStr = value.toString().trimmed();
+
+    const bool isNumericCol =
+        typeLower.contains(QLatin1String("int")) ||
+        typeLower.contains(QLatin1String("decimal")) ||
+        typeLower.contains(QLatin1String("numeric")) ||
+        typeLower.contains(QLatin1String("number")) ||
+        typeLower.contains(QLatin1String("float")) ||
+        typeLower.contains(QLatin1String("double")) ||
+        typeLower.contains(QLatin1String("real")) ||
+        typeLower.contains(QLatin1String("money"));
+
+    if (isNumericCol) {
+        static const QRegularExpression kNumRe(QStringLiteral("^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)$"));
+        if (kNumRe.match(rawStr).hasMatch())
+            return rawStr;
+    }
+
+    if (typeLower == QLatin1String("bool") || typeLower == QLatin1String("boolean") ||
+        typeLower == QLatin1String("bit")) {
+        const QString low = rawStr.toLower();
+        const bool isTrue = (low == QLatin1String("true") || low == QLatin1String("1") || low == QLatin1String("t"));
+        const bool isFalse = (low == QLatin1String("false") || low == QLatin1String("0") || low == QLatin1String("f"));
+        if (isTrue || isFalse) {
+            if (kind == DatabaseKind::SQLServer || typeLower == QLatin1String("bit"))
+                return isTrue ? QStringLiteral("1") : QStringLiteral("0");
+            return isTrue ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+        }
+    }
+
+    QString esc = value.toString();
+    esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + esc + QLatin1Char('\'');
+}
+
+QString buildUpsertFromRowSql(DatabaseKind kind,
+                              const QString &qualifiedTable,
+                              const QStringList &columns,
+                              const QVector<QVariant> &values,
+                              const QStringList &conflictKeyColumns) {
+    const QString tbl = qualifiedTable.trimmed();
+    if (tbl.isEmpty() || columns.isEmpty() || columns.size() != values.size() ||
+        conflictKeyColumns.isEmpty() || tbl.contains(QChar::Null)) {
+        throw std::runtime_error("构建 UPSERT 语句缺少有效表名、列值或冲突键。");
+    }
+
+    QSet<QString> keySet;
+    QStringList quotedKeys;
+    for (const QString &k : conflictKeyColumns) {
+        const QString tk = k.trimmed();
+        if (tk.isEmpty())
+            continue;
+        keySet.insert(tk);
+        quotedKeys << quoteIdentifier(tk, kind);
+    }
+    if (quotedKeys.isEmpty())
+        throw std::runtime_error("UPSERT 冲突键列表不能为空。");
+
+    QStringList quotedCols;
+    QStringList literalVals;
+    QStringList mysqlUpdates;
+    QStringList conflictUpdates;
+    quotedCols.reserve(columns.size());
+    literalVals.reserve(columns.size());
+
+    for (int i = 0; i < columns.size(); ++i) {
+        const QString col = columns.at(i).trimmed();
+        if (col.isEmpty())
+            throw std::runtime_error("UPSERT 包含空列名。");
+        const QString qCol = quoteIdentifier(col, kind);
+        quotedCols << qCol;
+        literalVals << formatDmlValueRespectingType(kind, values.at(i), {});
+        if (!keySet.contains(col)) {
+            mysqlUpdates << QStringLiteral("%1 = VALUES(%1)").arg(qCol);
+            conflictUpdates << QStringLiteral("%1 = EXCLUDED.%1").arg(qCol);
+        }
+    }
+
+    const QString insertHead = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+                                   .arg(tbl, quotedCols.join(QStringLiteral(", ")),
+                                        literalVals.join(QStringLiteral(", ")));
+
+    if (isMySqlFamily(kind)) {
+        if (mysqlUpdates.isEmpty())
+            return QStringLiteral("INSERT IGNORE INTO %1 (%2) VALUES (%3);")
+                .arg(tbl, quotedCols.join(QStringLiteral(", ")), literalVals.join(QStringLiteral(", ")));
+        return insertHead + QStringLiteral(" ON DUPLICATE KEY UPDATE ") +
+               mysqlUpdates.join(QStringLiteral(", ")) + QLatin1Char(';');
+    }
+
+    if (conflictUpdates.isEmpty()) {
+        return insertHead + QStringLiteral(" ON CONFLICT (%1) DO NOTHING;")
+                                .arg(quotedKeys.join(QStringLiteral(", ")));
+    }
+    return insertHead + QStringLiteral(" ON CONFLICT (%1) DO UPDATE SET %2;")
+                            .arg(quotedKeys.join(QStringLiteral(", ")),
+                                 conflictUpdates.join(QStringLiteral(", ")));
+}
+
+RowUpdateSafetyGuard evaluateRowUpdateDuplicateSafety(DatabaseKind kind,
+                                                      bool hasPrimaryOrUniqueKey,
+                                                      const QString &rowIdOrCtid) {
+    RowUpdateSafetyGuard guard;
+    if (hasPrimaryOrUniqueKey) {
+        guard.safe = true;
+        return guard;
+    }
+
+    QString rid = rowIdOrCtid.trimmed();
+    rid.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const bool hasPhysicalId = !rid.isEmpty() && !rid.contains(QChar::Null);
+
+    if (hasPhysicalId && (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind))) {
+        guard.safe = true;
+        guard.safeWhereSupplement = QStringLiteral("ctid = '%1'::tid").arg(rid);
+        return guard;
+    }
+    if (hasPhysicalId && (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+                          kind == DatabaseKind::SQLite)) {
+        guard.safe = true;
+        guard.safeWhereSupplement = QStringLiteral("ROWID = '%1'").arg(rid);
+        return guard;
+    }
+
+    guard.safe = false;
+    guard.requiresUniqueKeyWarning = true;
+    if (isMySqlFamily(kind)) {
+        guard.safeWhereSupplement = QStringLiteral("LIMIT 1");
+        guard.warning = QStringLiteral(
+            "当前表缺少主键或唯一索引且无物理行标识，直接更新可能命中多条重复行，建议限定 LIMIT 1 或先核对 WHERE 条件。");
+    } else {
+        guard.warning = QStringLiteral(
+            "当前表缺少主键/唯一约束且未获取到物理行标识（ctid/ROWID），直接执行更新或删除将影响所有重复行。");
+    }
+    return guard;
+}
+
+QString buildQuickTableSelectSql(DatabaseKind kind,
+                                 const QString &schema,
+                                 const QString &tableName,
+                                 const QStringList &columns,
+                                 int limitRows,
+                                 bool lowercaseKeywords) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        throw std::runtime_error("快捷查询表名不能为空。");
+
+    const QString s = schema.trimmed();
+    const QString qualified = s.isEmpty()
+                                  ? quoteIdentifier(tbl, kind)
+                                  : (quoteIdentifier(s, kind) + QLatin1Char('.') + quoteIdentifier(tbl, kind));
+
+    QStringList quotedCols;
+    for (const QString &c : columns) {
+        const QString tc = c.trimmed();
+        if (!tc.isEmpty())
+            quotedCols << quoteIdentifier(tc, kind);
+    }
+    const QString selectExpr = quotedCols.isEmpty() ? QStringLiteral("*") : quotedCols.join(QStringLiteral(", "));
+    const int cap = qBound(1, limitRows, 100000);
+
+    const QString kwSelect = lowercaseKeywords ? QStringLiteral("select") : QStringLiteral("SELECT");
+    const QString kwFrom = lowercaseKeywords ? QStringLiteral("from") : QStringLiteral("FROM");
+
+    if (kind == DatabaseKind::SQLServer) {
+        const QString kwTop = lowercaseKeywords ? QStringLiteral("top") : QStringLiteral("TOP");
+        return QStringLiteral("%1 %2 (%3) %4 %5 %6;")
+            .arg(kwSelect, kwTop)
+            .arg(cap)
+            .arg(selectExpr, kwFrom, qualified);
+    }
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+        kind == DatabaseKind::OceanBaseOracle) {
+        const QString kwFetch = lowercaseKeywords ? QStringLiteral("fetch first") : QStringLiteral("FETCH FIRST");
+        const QString kwRows = lowercaseKeywords ? QStringLiteral("rows only") : QStringLiteral("ROWS ONLY");
+        return QStringLiteral("%1 %2 %3 %4 %5 %6 %7;")
+            .arg(kwSelect, selectExpr, kwFrom, qualified, kwFetch)
+            .arg(cap)
+            .arg(kwRows);
+    }
+
+    const QString kwLimit = lowercaseKeywords ? QStringLiteral("limit") : QStringLiteral("LIMIT");
+    return QStringLiteral("%1 %2 %3 %4 %5 %6;")
+        .arg(kwSelect, selectExpr, kwFrom, qualified, kwLimit)
+        .arg(cap);
+}
+
+QueryResultTableTarget detectEditableSingleTableFromSelect(const QString &sql) {
+    QueryResultTableTarget res;
+    QString trimmed = sql.trimmed();
+    while (trimmed.startsWith(QLatin1String("--")) || trimmed.startsWith(QLatin1String("/*"))) {
+        if (trimmed.startsWith(QLatin1String("--"))) {
+            const int nl = trimmed.indexOf(QLatin1Char('\n'));
+            if (nl < 0)
+                return res;
+            trimmed = trimmed.mid(nl + 1).trimmed();
+        } else {
+            const int end = trimmed.indexOf(QStringLiteral("*/"));
+            if (end < 0)
+                return res;
+            trimmed = trimmed.mid(end + 2).trimmed();
+        }
+    }
+
+    static const QRegularExpression kMultiOrAggRe(
+        QStringLiteral("\\b(?:JOIN|UNION|INTERSECT|EXCEPT|GROUP\\s+BY|HAVING|DISTINCT)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (kMultiOrAggRe.match(trimmed).hasMatch()) {
+        res.reason = QStringLiteral("包含多表连接、集合运算、分组或去重子句，结果集不可直接回写。");
+        return res;
+    }
+
+    static const QRegularExpression kSingleFromRe(
+        QStringLiteral("^SELECT\\s+.+?\\s+FROM\\s+(?:([\"`\\[]?[A-Za-z0-9_$]+[\"`\\]]?)\\s*\\.\\s*)?([\"`\\[]?[A-Za-z0-9_$]+[\"`\\]]?)(?=\\s+(?:WHERE|ORDER|LIMIT|OFFSET|FETCH)\\b|\\s*;?\\s*$)"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const auto m = kSingleFromRe.match(trimmed);
+    if (!m.hasMatch()) {
+        res.reason = QStringLiteral("未识别到可编辑的单表 SELECT ... FROM 语句结构。");
+        return res;
+    }
+
+    auto unquote = [](QString tok) {
+        tok = tok.trimmed();
+        if (tok.size() >= 2 &&
+            ((tok.startsWith(QLatin1Char('"')) && tok.endsWith(QLatin1Char('"'))) ||
+             (tok.startsWith(QLatin1Char('`')) && tok.endsWith(QLatin1Char('`'))) ||
+             (tok.startsWith(QLatin1Char('[')) && tok.endsWith(QLatin1Char(']'))))) {
+            return tok.mid(1, tok.size() - 2);
+        }
+        return tok;
+    };
+
+    res.editable = true;
+    res.schema = unquote(m.captured(1));
+    res.table = unquote(m.captured(2));
+    return res;
+}
+
+std::optional<qint64> coerceIntegerCellSafely(const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return std::nullopt;
+    const int tid = value.userType();
+    if (tid == QMetaType::Int || tid == QMetaType::LongLong ||
+        tid == QMetaType::Short || tid == QMetaType::UInt ||
+        tid == QMetaType::UShort) {
+        return value.toLongLong();
+    }
+    if (tid == QMetaType::ULongLong) {
+        const quint64 uv = value.toULongLong();
+        if (uv <= quint64(std::numeric_limits<qint64>::max()))
+            return qint64(uv);
+        return std::nullopt;
+    }
+    bool ok = false;
+    const qint64 parsed = value.toString().trimmed().toLongLong(&ok);
+    if (ok)
+        return parsed;
+    return std::nullopt;
+}
+
+QString formatBinaryPrimaryKeyPredicate(DatabaseKind kind,
+                                        const QString &pkColumn,
+                                        const QByteArray &rawBytes) {
+    const QString col = pkColumn.trimmed();
+    if (col.isEmpty() || rawBytes.isEmpty() || col.contains(QChar::Null))
+        throw std::runtime_error("二进制主键列名与字节载荷不能为空。");
+
+    const QString qCol = quoteIdentifier(col, kind);
+    const QString hexLower = QString::fromLatin1(rawBytes.toHex());
+    const QString hexUpper = hexLower.toUpper();
+
+    if (isMySqlFamily(kind))
+        return QStringLiteral("%1 = UNHEX('%2')").arg(qCol, hexUpper);
+    if (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+        isDistributedPostgres(kind)) {
+        return QStringLiteral("%1 = '\\x%2'::bytea").arg(qCol, hexLower);
+    }
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("%1 = 0x%2").arg(qCol, hexUpper);
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+        kind == DatabaseKind::OceanBaseOracle) {
+        return QStringLiteral("%1 = HEXTORAW('%2')").arg(qCol, hexUpper);
+    }
+    return QStringLiteral("%1 = X'%2'").arg(qCol, hexUpper);
+}
+
+QString buildPrimaryKeyChangeUpdateSql(DatabaseKind kind,
+                                       const QString &qualifiedTable,
+                                       const QString &pkColumn,
+                                       const QVariant &oldPkValue,
+                                       const QVariant &newPkValue,
+                                       const QString &pkColumnType) {
+    const QString tbl = qualifiedTable.trimmed();
+    const QString pk = pkColumn.trimmed();
+    if (tbl.isEmpty() || pk.isEmpty() || !oldPkValue.isValid() || oldPkValue.isNull() ||
+        !newPkValue.isValid() || newPkValue.isNull()) {
+        throw std::runtime_error("更新主键值需要有效的表名、主键列以及旧/新主键值。");
+    }
+
+    const QString qPk = quoteIdentifier(pk, kind);
+    const QString oldLit = formatDmlValueRespectingType(kind, oldPkValue, pkColumnType);
+    const QString newLit = formatDmlValueRespectingType(kind, newPkValue, pkColumnType);
+    return QStringLiteral("UPDATE %1 SET %2 = %3 WHERE %2 = %4;")
+        .arg(tbl, qPk, newLit, oldLit);
+}
+
+QString formatPostgresCompositeTypeLiteral(const QStringList &fieldValues,
+                                           const QString &compositeTypeName) {
+    QStringList encoded;
+    encoded.reserve(fieldValues.size());
+    for (const QString &val : fieldValues) {
+        if (val.contains(QChar::Null))
+            throw std::runtime_error("PostgreSQL 复合类型字段包含非法空字符。");
+        QString elem = val;
+        elem.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        elem.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        encoded << (QLatin1Char('"') + elem + QLatin1Char('"'));
+    }
+
+    QString compositeBody = QLatin1Char('(') + encoded.join(QLatin1Char(',')) + QLatin1Char(')');
+    compositeBody.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString sql = QLatin1Char('\'') + compositeBody + QLatin1Char('\'');
+
+    const QString typeName = compositeTypeName.trimmed();
+    if (!typeName.isEmpty() && !typeName.contains(QChar::Null)) {
+        const QStringList parts = typeName.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+        QStringList quotedParts;
+        for (const QString &p : parts)
+            quotedParts << quoteIdentifier(p.trimmed(), DatabaseKind::PostgreSQL);
+        if (!quotedParts.isEmpty())
+            sql += QStringLiteral("::") + quotedParts.join(QLatin1Char('.'));
+    }
+    return sql;
 }
 }

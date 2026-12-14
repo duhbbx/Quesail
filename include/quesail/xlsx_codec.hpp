@@ -38,4 +38,14 @@ bool streamXlsxRows(const QString &path, int sheetIndex,
                     const std::function<bool(const QVector<QVariant> &)> &onRow,
                     const Cancellation &cancel = cancellation());
 
+struct XlsxRowChunkPlan {
+    int totalRows = 0;
+    int maxRowsPerSheet = 50000;
+    int sheetCount = 0;
+    bool splitRequired = false;
+};
+
+XlsxRowChunkPlan planXlsxRowChunking(int totalRows, int maxRowsPerSheet = 50000);
+QString formatOpenOfficeCompatibleXlsxCellRef(int rowZeroBased, int colZeroBased);
+
 } // namespace quesail

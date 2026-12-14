@@ -25,4 +25,47 @@ QVector<ClickHouseNestedField> expandClickHouseNestedColumn(const QString& colum
                                                             const QString& columnType);
 QString formatClickHouseMapPreview(const QVector<QPair<QString, QString>>& entries, int maxEntries = 200);
 bool isClickHouseExternalMetadataEngine(const QString& engineName);
+struct ClickHouseFetchLimitResult {
+    QString sql;
+    bool limitApplied = false;
+    QString skipReason;
+};
+ClickHouseFetchLimitResult applyClickHouseFetchLimit(const QString& sql, int fetchSize);
+struct DorisIndexDefinition {
+    QString name;
+    QStringList columns;
+    QString indexType;
+    QString comment;
+};
+QVector<DorisIndexDefinition> parseDorisShowCreateTableIndexes(const QString& showCreateTableDdl);
+QString ensureClickHouseCatalogSafeSettings(const QString& catalogSql);
+QString buildClickHouseDictionariesCatalogSql(const QString& database = {});
+QString buildClickHouseShowCreateDictionarySql(const QString& database, const QString& dictionaryName);
+QString buildClickHouseReloadDictionarySql(const QString& database, const QString& dictionaryName);
+QString extractClickHouseHttpErrorMessage(int httpStatusCode,
+                                          const QString& responseBody,
+                                          const QString& exceptionCodeHeader = {});
+
+struct UnwrappedColumnType {
+    QString baseType;
+    bool nullable = false;
+    bool lowCardinality = false;
+};
+UnwrappedColumnType unwrapOlapColumnType(const QString& rawType);
+
+struct ClickHouseTypeInfo {
+    QString baseType;
+    bool isArray = false;
+    bool isMap = false;
+    bool isNullable = false;
+    bool isSimpleAggregate = false;
+    bool isBigInt256 = false;
+    bool isJsonOrDynamic = false;
+    QString aggregateFunction;
+};
+
+ClickHouseTypeInfo inspectClickHouseColumnType(const QString& rawType);
+bool shouldSkipDefaultOrderByForPreview(DatabaseKind kind,
+                                        qint64 estimatedRows = -1,
+                                        bool userRequestedSort = false);
 }

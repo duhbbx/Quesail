@@ -463,4 +463,22 @@ void sortNacosCatalogNodesPinnedFirst(const QString &profileId, QVector<CatalogN
     });
 }
 
+NacosEndpointNormalization normalizeNacosApiPaths(const QString &contextPath,
+                                                  bool preferV1Auth) {
+    NacosEndpointNormalization res;
+    QString base = contextPath.trimmed();
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    if (!base.isEmpty() && !base.startsWith(QLatin1Char('/')))
+        base.prepend(QLatin1Char('/'));
+
+    // Empty root path works cleanly for rNacos & custom reverse proxies; /nacos works for standard Nacos
+    res.basePath = base;
+    res.isRnacosCompatible = base.isEmpty() || (base == QLatin1String("/nacos"));
+    res.configApiPath = base + QStringLiteral("/v1/cs/configs");
+    res.authApiPath = base + (preferV1Auth ? QStringLiteral("/v1/auth/login")
+                                           : QStringLiteral("/v2/auth/login"));
+    return res;
+}
+
 }

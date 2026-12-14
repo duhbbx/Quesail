@@ -1,6 +1,7 @@
 #pragma once
 
 #include "table_design.hpp"
+#include <QDateTime>
 #include <QJsonObject>
 #include <QVector>
 #include <functional>
@@ -26,5 +27,15 @@ QString generationRuleExample(const QString& kind, const TableColumn& column);
 
 QString clampGeneratedTextForColumn(const QString& text, const TableColumn& column, DatabaseKind kind);
 QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables);
+
+enum class QuickUuidVersion { V4, V7 };
+QString generateQuickUuid(QuickUuidVersion version = QuickUuidVersion::V4,
+                          qint64 epochMsOverride = -1);
+QString formatQuickTimestampLiteral(const QDateTime& utcDateTime,
+                                    DatabaseKind kind,
+                                    bool dateOnly = false);
+
+enum class AutoIdKind { UuidV4 = 0, UuidV7, Ulid, Cuid2, NanoId };
+QString generateAutoRecordId(AutoIdKind kind = AutoIdKind::UuidV4, int length = 21);
 
 }

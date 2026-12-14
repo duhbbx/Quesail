@@ -133,4 +133,59 @@ QString cqlValueSql(const QVariant& value, const QString& type) {
         fail("此 CQL 类型需要使用原生数据导出。");
     return "'"+QString(text).replace("'","''")+"'";
 }
+
+std::optional<CqlConsistencyLevel> parseCqlConsistencyLevel(const QString& raw) {
+    QString norm = raw.trimmed().toUpper();
+    if (norm.isEmpty())
+        return std::nullopt;
+    norm.replace(QLatin1Char('-'), QLatin1Char('_'));
+    static const QRegularExpression spacesRe(QStringLiteral("\\s+"));
+    norm.replace(spacesRe, QStringLiteral("_"));
+
+    if (norm == QLatin1String("ANY")) return CqlConsistencyLevel::Any;
+    if (norm == QLatin1String("ONE")) return CqlConsistencyLevel::One;
+    if (norm == QLatin1String("TWO")) return CqlConsistencyLevel::Two;
+    if (norm == QLatin1String("THREE")) return CqlConsistencyLevel::Three;
+    if (norm == QLatin1String("QUORUM")) return CqlConsistencyLevel::Quorum;
+    if (norm == QLatin1String("ALL")) return CqlConsistencyLevel::All;
+    if (norm == QLatin1String("LOCAL_QUORUM")) return CqlConsistencyLevel::LocalQuorum;
+    if (norm == QLatin1String("EACH_QUORUM")) return CqlConsistencyLevel::EachQuorum;
+    if (norm == QLatin1String("SERIAL")) return CqlConsistencyLevel::Serial;
+    if (norm == QLatin1String("LOCAL_SERIAL")) return CqlConsistencyLevel::LocalSerial;
+    if (norm == QLatin1String("LOCAL_ONE")) return CqlConsistencyLevel::LocalOne;
+    return std::nullopt;
+}
+
+QString formatCqlConsistencyLevel(CqlConsistencyLevel level) {
+    switch (level) {
+    case CqlConsistencyLevel::Any: return QStringLiteral("ANY");
+    case CqlConsistencyLevel::One: return QStringLiteral("ONE");
+    case CqlConsistencyLevel::Two: return QStringLiteral("TWO");
+    case CqlConsistencyLevel::Three: return QStringLiteral("THREE");
+    case CqlConsistencyLevel::Quorum: return QStringLiteral("QUORUM");
+    case CqlConsistencyLevel::All: return QStringLiteral("ALL");
+    case CqlConsistencyLevel::LocalQuorum: return QStringLiteral("LOCAL_QUORUM");
+    case CqlConsistencyLevel::EachQuorum: return QStringLiteral("EACH_QUORUM");
+    case CqlConsistencyLevel::Serial: return QStringLiteral("SERIAL");
+    case CqlConsistencyLevel::LocalSerial: return QStringLiteral("LOCAL_SERIAL");
+    case CqlConsistencyLevel::LocalOne: return QStringLiteral("LOCAL_ONE");
+    }
+    return QStringLiteral("ONE");
+}
+
+bool isValidCqlWriteConsistency(CqlConsistencyLevel level, QString* reason) {
+    if (level == CqlConsistencyLevel::Serial || level == CqlConsistencyLevel::LocalSerial) {
+        if (reason) {
+            *reason = QStringLiteral("SERIAL / LOCAL_SERIAL 仅用于轻量级事务（LWT）条件写入或串行读取，不能作为常规写一致性级别。");
+        }
+        return false;
+    }
+    if (reason)
+        reason->clear();
+    return true;
+}
+
+QString buildCqlConsistencyCommand(CqlConsistencyLevel level) {
+    return QStringLiteral("CONSISTENCY %1;").arg(formatCqlConsistencyLevel(level));
+}
 }

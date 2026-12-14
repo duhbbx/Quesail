@@ -129,4 +129,11 @@ EditorAssistantContext buildBoundedEditorAssistantContext(const QString &fullSql
                                                           const QString &terminalOutput = {},
                                                           int maxSqlChars = 16000,
                                                           int maxTerminalChars = 4000);
+
+bool agentProposeActionOnly(const QJsonObject &policy);
+void setAgentProposeActionOnly(QJsonObject &policy, bool enabled);
+bool agentToolRequiresUserApproval(const QJsonObject &policy,
+                                   const QString &toolName,
+                                   DatabaseKind driver,
+                                   const QString &sql = {});
 }

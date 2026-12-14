@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
+#include <QUrl>
 #include <cmath>
 #include <limits>
 
@@ -228,6 +229,71 @@ bool kafkaTimestampInWindow(qint64 messageUtcMs, const KafkaTimeWindow &window) 
     if (window.endUtcMs && messageUtcMs > *window.endUtcMs)
         return false;
     return true;
+}
+
+KafkaMessageFilterResult filterKafkaMessages(const QVector<KafkaMessageRecord> &messages,
+                                             const KafkaMessageFilterOptions &options) {
+    KafkaMessageFilterResult res;
+    const int cap = qBound(1, options.maxResults, 100000);
+    const QString query = options.query.trimmed();
+    const Qt::CaseSensitivity cs = options.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+
+    for (const KafkaMessageRecord &msg : messages) {
+        ++res.scannedCount;
+        bool matched = false;
+        if (query.isEmpty()) {
+            matched = true;
+        } else {
+            if (options.searchKey && msg.key.contains(query, cs))
+                matched = true;
+            else if (options.searchValue && msg.value.contains(query, cs))
+                matched = true;
+        }
+        if (!matched)
+            continue;
+        if (res.matches.size() >= cap) {
+            res.truncated = true;
+            break;
+        }
+        res.matches.append(msg);
+    }
+    return res;
+}
+
+KafkaSocksProxyResult buildKafkaSocksProxyConfig(const KafkaSocksProxySpec &spec) {
+    KafkaSocksProxyResult res;
+    const QString host = spec.host.trimmed();
+    if (host.isEmpty() || host.contains(QLatin1Char(' ')) || host.contains(QLatin1Char('\t')) ||
+        host.contains(QLatin1Char('\r')) || host.contains(QLatin1Char('\n')) ||
+        host.contains(QLatin1Char('@')) || host.contains(QLatin1Char('/'))) {
+        res.error = QStringLiteral("Kafka SOCKS5 代理主机地址无效。");
+        return res;
+    }
+    if (spec.port < 1 || spec.port > 65535) {
+        res.error = QStringLiteral("Kafka SOCKS5 代理端口必须在 1..65535 之间。");
+        return res;
+    }
+
+    const QString scheme = spec.remoteDns ? QStringLiteral("socks5h") : QStringLiteral("socks5");
+    const QString hostAuthority =
+        (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+            ? QStringLiteral("[%1]").arg(host)
+            : host;
+
+    const QString user = spec.username.trimmed();
+    const QString userPrefix = user.isEmpty()
+        ? QString{}
+        : (QString::fromUtf8(QUrl::toPercentEncoding(user)) + QLatin1Char('@'));
+
+    res.valid = true;
+    res.proxyUrl = QStringLiteral("%1://%2%3:%4").arg(scheme, userPrefix, hostAuthority).arg(spec.port);
+    res.clientProperties.insert(QStringLiteral("socksProxyHost"), host);
+    res.clientProperties.insert(QStringLiteral("socksProxyPort"), QString::number(spec.port));
+    res.clientProperties.insert(QStringLiteral("socksProxyResolveRemote"),
+                                spec.remoteDns ? QStringLiteral("true") : QStringLiteral("false"));
+    if (!user.isEmpty())
+        res.clientProperties.insert(QStringLiteral("socksProxyUsername"), user);
+    return res;
 }
 
 }

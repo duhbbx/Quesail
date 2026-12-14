@@ -628,9 +628,11 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
     currentFormattedText_ = info.formattedText;
     currentRawValue_ = val;
     currentColumnName_ = colName;
+    const auto previewPlan = prepareBoundedTextPreview(
+        info.formattedText, info.kind == CellContentKind::Plain);
     previewEdit_->setLineWrapMode(
-        info.kind == CellContentKind::Plain ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
-    previewEdit_->setPlainText(info.formattedText);
+        previewPlan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+    previewEdit_->setPlainText(previewPlan.displayText);
     copyFormattedButton_->setEnabled(!info.formattedText.isEmpty());
     exportFileButton_->setEnabled(val.isValid() && !val.isNull());
 
@@ -961,6 +963,46 @@ void CellInspectorDrawer::copySelectedJsonNodeValue() {
     const QString text = jsonNodeCopyText(jsonTree_ ? jsonTree_->currentItem() : nullptr);
     if (!text.isNull())
         QApplication::clipboard()->setText(text);
+}
+
+CellInspectorDrawer::LargeTextPreviewPlan CellInspectorDrawer::prepareBoundedTextPreview(
+    const QString &rawText,
+    bool preferWordWrap,
+    int maxPreviewChars,
+    int maxWrapLineChars) {
+    LargeTextPreviewPlan plan;
+    plan.originalChars = rawText.size();
+    const int charCap = qBound(1024, maxPreviewChars, 2 * 1024 * 1024);
+    const int lineWrapCap = qBound(256, maxWrapLineChars, 65536);
+
+    if (rawText.size() > charCap) {
+        plan.truncated = true;
+        plan.disableWordWrap = true;
+        plan.displayText = rawText.left(charCap) +
+                           QStringLiteral("\n\n[内容过长，预览已截断至前 %1 字符（总计 %2 字符），可使用「复制」或「导出」获取完整内容]")
+                               .arg(charCap)
+                               .arg(rawText.size());
+        return plan;
+    }
+
+    plan.displayText = rawText;
+    bool hasUltraLongLine = rawText.size() > 64 * 1024;
+    if (!hasUltraLongLine && preferWordWrap) {
+        int lineStart = 0;
+        while (lineStart < rawText.size()) {
+            const int nl = rawText.indexOf(QLatin1Char('\n'), lineStart);
+            const int lineEnd = (nl >= 0) ? nl : rawText.size();
+            if (lineEnd - lineStart > lineWrapCap) {
+                hasUltraLongLine = true;
+                break;
+            }
+            if (nl < 0)
+                break;
+            lineStart = nl + 1;
+        }
+    }
+    plan.disableWordWrap = !preferWordWrap || hasUltraLongLine;
+    return plan;
 }
 
 } // namespace quesail::ui

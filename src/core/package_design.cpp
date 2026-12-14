@@ -2396,4 +2396,71 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         return r;
     }
 }
+
+OraclePackageCallTarget resolveOraclePackageCallTarget(const QString &qualifiedExpression,
+                                                       const QString &defaultSchema) {
+    OraclePackageCallTarget out;
+    QString expr = qualifiedExpression.trimmed();
+    if (expr.isEmpty())
+        return out;
+
+    // Strip optional call argument list "(...)" outside quoted identifiers.
+    bool inQuote = false;
+    for (int i = 0; i < expr.size(); ++i) {
+        const QChar ch = expr.at(i);
+        if (ch == QLatin1Char('"')) {
+            if (inQuote && i + 1 < expr.size() && expr.at(i + 1) == QLatin1Char('"'))
+                ++i;
+            else
+                inQuote = !inQuote;
+        } else if (!inQuote && ch == QLatin1Char('(')) {
+            expr = expr.left(i).trimmed();
+            break;
+        }
+    }
+
+    QStringList parts;
+    QString cur;
+    inQuote = false;
+    for (int i = 0; i < expr.size(); ++i) {
+        const QChar ch = expr.at(i);
+        if (ch == QLatin1Char('"')) {
+            if (inQuote && i + 1 < expr.size() && expr.at(i + 1) == QLatin1Char('"')) {
+                cur.append(QLatin1Char('"'));
+                ++i;
+            } else {
+                inQuote = !inQuote;
+                cur.append(ch);
+            }
+        } else if (!inQuote && ch == QLatin1Char('.')) {
+            parts.append(cur.trimmed());
+            cur.clear();
+        } else {
+            cur.append(ch);
+        }
+    }
+    parts.append(cur.trimmed());
+
+    auto unquote = [](QString seg) {
+        seg = seg.trimmed();
+        if (seg.size() >= 2 && seg.startsWith(QLatin1Char('"')) && seg.endsWith(QLatin1Char('"')))
+            seg = seg.mid(1, seg.size() - 2).trimmed();
+        return seg;
+    };
+
+    if (parts.size() == 2) {
+        out.schema = defaultSchema.trimmed();
+        out.packageName = unquote(parts.at(0));
+        out.memberName = unquote(parts.at(1));
+    } else if (parts.size() == 3) {
+        out.schema = unquote(parts.at(0));
+        out.packageName = unquote(parts.at(1));
+        out.memberName = unquote(parts.at(2));
+    } else {
+        return out;
+    }
+
+    out.valid = !out.packageName.isEmpty() && !out.memberName.isEmpty();
+    return out;
+}
 } // namespace quesail

@@ -1074,4 +1074,92 @@ DefaultCharsetCollation defaultCharsetAndCollationForVersion(DatabaseKind kind,
         return {QString(), QStringLiteral("SQL_Latin1_General_CP1_CI_AS")};
     return {QStringLiteral("utf8mb4"), QString()};
 }
+
+PostgresSubscriptionEditPlan buildPostgresAlterSubscriptionPlan(
+    const PostgresSubscriptionChanges& changes) {
+    PostgresSubscriptionEditPlan plan;
+    const QString subName = changes.subscriptionName.trimmed();
+    if (subName.isEmpty())
+        return plan;
+
+    const QString quotedSub = quoteIdentifier(subName, DatabaseKind::PostgreSQL);
+    const QString newOwner = changes.newOwner.trimmed();
+    if (!newOwner.isEmpty()) {
+        plan.transactionalStatements << QStringLiteral("ALTER SUBSCRIPTION %1 OWNER TO %2;")
+                                            .arg(quotedSub, quoteIdentifier(newOwner, DatabaseKind::PostgreSQL));
+    }
+
+    QStringList pubs;
+    for (const QString& pub : changes.setPublications) {
+        const QString p = pub.trimmed();
+        if (!p.isEmpty())
+            pubs << quoteIdentifier(p, DatabaseKind::PostgreSQL);
+    }
+    if (!pubs.isEmpty()) {
+        plan.transactionalStatements << QStringLiteral(
+            "ALTER SUBSCRIPTION %1 SET PUBLICATION %2 WITH (refresh = false);")
+                                            .arg(quotedSub, pubs.join(QStringLiteral(", ")));
+    }
+
+    QStringList opts;
+    for (const QString& opt : changes.setOptions) {
+        const QString o = opt.trimmed();
+        if (!o.isEmpty())
+            opts << o;
+    }
+    if (!opts.isEmpty()) {
+        plan.transactionalStatements << QStringLiteral("ALTER SUBSCRIPTION %1 SET (%2);")
+                                            .arg(quotedSub, opts.join(QStringLiteral(", ")));
+    }
+
+    if (changes.refreshPublication) {
+        plan.autocommitStatements << QStringLiteral("ALTER SUBSCRIPTION %1 REFRESH PUBLICATION;").arg(quotedSub);
+        plan.requiresAutocommitSplit = !plan.transactionalStatements.isEmpty();
+    }
+    return plan;
+}
+
+RenameSchemaPlan buildRenameSchemaSql(DatabaseKind kind,
+                                      const QString& oldSchema,
+                                      const QString& newSchema) {
+    RenameSchemaPlan plan;
+    const QString oldName = oldSchema.trimmed();
+    const QString newName = newSchema.trimmed();
+    if (oldName.isEmpty() || newName.isEmpty()) {
+        plan.error = QStringLiteral("原 Schema 名称与目标 Schema 名称均不能为空。");
+        return plan;
+    }
+    if (oldName == newName) {
+        plan.error = QStringLiteral("新旧 Schema 名称相同，无需重命名。");
+        return plan;
+    }
+
+    const QString oldLower = oldName.toLower();
+    if (oldLower == QLatin1String("public") ||
+        oldLower == QLatin1String("pg_catalog") ||
+        oldLower == QLatin1String("information_schema") ||
+        oldLower.startsWith(QLatin1String("pg_toast")) ||
+        oldLower.startsWith(QLatin1String("pg_temp")) ||
+        oldLower == QLatin1String("sys") ||
+        oldLower == QLatin1String("dbo")) {
+        plan.error = QStringLiteral("系统内置或受保护 Schema（%1）不允许重命名。").arg(oldName);
+        return plan;
+    }
+
+    const bool pgSupportsRename =
+        usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL ||
+        kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+        kind == DatabaseKind::Kingbase || kind == DatabaseKind::PolarDbPostgres ||
+        kind == DatabaseKind::CockroachDb || kind == DatabaseKind::Redshift ||
+        kind == DatabaseKind::Hologres;
+    if (!pgSupportsRename) {
+        plan.error = QStringLiteral("当前数据库方言不支持直接执行 ALTER SCHEMA ... RENAME TO。");
+        return plan;
+    }
+
+    plan.supported = true;
+    plan.sql = QStringLiteral("ALTER SCHEMA %1 RENAME TO %2;")
+                   .arg(quoteIdentifier(oldName, kind), quoteIdentifier(newName, kind));
+    return plan;
+}
 }

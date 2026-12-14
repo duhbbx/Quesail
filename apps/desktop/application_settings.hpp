@@ -31,6 +31,12 @@ struct ObjectNavigationSettings {
     bool showComments = false;
     bool prefetchCounts = true;
     bool showTableRowCounts = true;
+    bool showColumnNullability = false;
+    bool sortObjectsAlphabetically = true;
+    bool sortColumnsAlphabetically = false;
+    bool sortCaseInsensitive = true;
+    bool skipLinkedServers = false;
+    bool autoRefreshOnExpand = false;
     int catalogObjectLimit = 1000;
     QString hiddenTablePrefixes;
 };
@@ -47,7 +53,31 @@ struct ApplicationSettings {
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
-         defaultQueryRunCurrent = false, confirmBeforeExit = false;
+         defaultQueryRunCurrent = false, confirmBeforeExit = false,
+         formatSqlOnSave = false, autoReloadExternalScripts = false,
+         advanceCursorOnLineComment = false, showResultTabTooltips = true,
+         showIndentGuides = true, editorStringFontBold = false,
+         autoDetectUniqueKey = true,
+         appLockEnabled = false, appLockOnColdStart = false,
+         prettyPrintJsonByDefault = true, preservePostgresSearchPath = false,
+         caseInsensitiveTableSort = true,
+         promptOnProductionDml = true, preserveLocalhostSocketHostname = true,
+         autoConnectOnStartup = false, showConnectionLostWarning = true,
+         stackedMultiQueryResults = false,
+         disableFkDictionaryOnEdit = false, useMonospaceGridFont = false,
+         prominentConnectionColorBanner = true, lowercaseGeneratedSqlKeywords = false,
+         autofocusEditorOnNewTab = true, colorCodeTabsByConnection = true,
+         confirmCloseUnsavedQueryTab = true, alwaysPrettyPrintJsonCells = false,
+         disableAutoPkOrderOnPreview = false, showColumnTypeInGridHeader = false,
+         capitalizeGeneratedTableAliases = false;
+    int appLockIdleMinutes = 15;
+    QString appLockSaltHex;
+    QString appLockHashHex;
+    QString gridFontFamily;
+    int gridFontSize = 12;
+    QString lastExportFormat = QStringLiteral("csv");
+    int defaultTablePageSize = 100;
+    QString displayTimezone = QStringLiteral("System");
     QString damengVarcharUnit = QStringLiteral("auto");
     QString dataEditorInitialFocus = QStringLiteral("grid");
     QString multiResultLayout = QStringLiteral("tabs");
@@ -127,3 +157,24 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
                                    ApplicationSettings &target,
                                    QString *errorReason = nullptr);
 Qt::WindowStates normalizeRestoredWindowState(Qt::WindowStates savedState);
+QString computePerUserInstanceLockKey(const QString &osUsername,
+                                      const QString &dataDirectory);
+QStringList parseEditorFontFamilyChain(const QString &rawFontFamily);
+
+struct AppLockConfig {
+    bool enabled = false;
+    bool lockOnColdStart = false;
+    int idleMinutes = 15;
+    QString passcodeSaltHex;
+    QString passcodeHashHex;
+};
+
+AppLockConfig configureAppLockPasscode(const QString &passcode,
+                                       bool enabled,
+                                       bool lockOnColdStart,
+                                       int idleMinutes);
+bool verifyAppLockPasscode(const AppLockConfig &config,
+                           const QString &candidatePasscode);
+bool shouldTriggerIdleScreenLock(const AppLockConfig &config,
+                                 qint64 idleSeconds,
+                                 bool isLockedAlready);

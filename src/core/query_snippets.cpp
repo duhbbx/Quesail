@@ -215,4 +215,131 @@ QString expandQuerySnippets(const QuerySnippetLibrary &library, const QString &p
     };
     return QString::fromUtf8(expand(sql,0));
 }
+
+QJsonObject exportSnippetsSyncBundle(const QuerySnippetLibrary &library, const QString &bundleId) {
+    QJsonArray groupsArr;
+    for (const QuerySnippetGroup &g : library.groups) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), g.id);
+        obj.insert(QStringLiteral("profileId"), g.profileId);
+        obj.insert(QStringLiteral("database"), g.database);
+        obj.insert(QStringLiteral("parentId"), g.parentId);
+        obj.insert(QStringLiteral("name"), g.name);
+        groupsArr.append(obj);
+    }
+
+    QJsonArray snippetsArr;
+    for (const QuerySnippet &s : library.snippets) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), s.id);
+        obj.insert(QStringLiteral("profileId"), s.profileId);
+        obj.insert(QStringLiteral("database"), s.database);
+        obj.insert(QStringLiteral("groupId"), s.groupId);
+        obj.insert(QStringLiteral("name"), s.name);
+        obj.insert(QStringLiteral("description"), s.description);
+        obj.insert(QStringLiteral("sql"), s.sql);
+        obj.insert(QStringLiteral("archived"), s.archived);
+        snippetsArr.append(obj);
+    }
+
+    QJsonObject bundle;
+    bundle.insert(QStringLiteral("kind"), QStringLiteral("quesail-snippets-sync"));
+    bundle.insert(QStringLiteral("version"), 1);
+    if (!bundleId.trimmed().isEmpty())
+        bundle.insert(QStringLiteral("bundleId"), bundleId.trimmed());
+    bundle.insert(QStringLiteral("groups"), groupsArr);
+    bundle.insert(QStringLiteral("snippets"), snippetsArr);
+    return bundle;
+}
+
+SnippetsSyncImportResult importSnippetsSyncBundle(QuerySnippetLibrary &target,
+                                                  const QJsonObject &bundle,
+                                                  bool overwriteConflicts) {
+    SnippetsSyncImportResult result;
+    if (bundle.value(QStringLiteral("kind")).toString() != QLatin1String("quesail-snippets-sync") ||
+        bundle.value(QStringLiteral("version")).toInt() != 1) {
+        result.warnings << QStringLiteral("无效的查询片段同步包格式或版本。");
+        return result;
+    }
+
+    // Merge groups without creating duplicates
+    const QJsonArray groupsArr = bundle.value(QStringLiteral("groups")).toArray();
+    for (const QJsonValue &val : groupsArr) {
+        const QJsonObject gObj = val.toObject();
+        QuerySnippetGroup g;
+        g.id = gObj.value(QStringLiteral("id")).toString().trimmed();
+        g.profileId = gObj.value(QStringLiteral("profileId")).toString();
+        g.database = gObj.value(QStringLiteral("database")).toString();
+        g.parentId = gObj.value(QStringLiteral("parentId")).toString();
+        g.name = gObj.value(QStringLiteral("name")).toString().trimmed();
+        if (g.id.isEmpty() || g.name.isEmpty())
+            continue;
+        const bool exists = std::any_of(target.groups.cbegin(), target.groups.cend(), [&](const QuerySnippetGroup &cur) {
+            return cur.id == g.id;
+        });
+        if (!exists)
+            target.groups.append(g);
+    }
+
+    const QJsonArray snippetsArr = bundle.value(QStringLiteral("snippets")).toArray();
+    for (const QJsonValue &val : snippetsArr) {
+        if (!val.isObject()) {
+            ++result.skippedInvalid;
+            continue;
+        }
+        const QJsonObject sObj = val.toObject();
+        QuerySnippet incoming;
+        incoming.id = sObj.value(QStringLiteral("id")).toString().trimmed();
+        incoming.profileId = sObj.value(QStringLiteral("profileId")).toString();
+        incoming.database = sObj.value(QStringLiteral("database")).toString();
+        incoming.groupId = sObj.value(QStringLiteral("groupId")).toString();
+        incoming.name = sObj.value(QStringLiteral("name")).toString().trimmed();
+        incoming.description = sObj.value(QStringLiteral("description")).toString();
+        incoming.sql = sObj.value(QStringLiteral("sql")).toString();
+        incoming.archived = sObj.value(QStringLiteral("archived")).toBool(false);
+
+        if (incoming.id.isEmpty() || !validName(incoming.name) || incoming.sql.trimmed().isEmpty()) {
+            ++result.skippedInvalid;
+            continue;
+        }
+
+        int existingIndex = -1;
+        for (int i = 0; i < target.snippets.size(); ++i) {
+            const QuerySnippet &cur = target.snippets.at(i);
+            const bool idMatch = (cur.id == incoming.id);
+            const bool scopeNameMatch = (cur.profileId == incoming.profileId &&
+                                         cur.database == incoming.database &&
+                                         canonical(cur.name) == canonical(incoming.name));
+            if (idMatch || scopeNameMatch) {
+                existingIndex = i;
+                break;
+            }
+        }
+
+        if (existingIndex < 0) {
+            target.snippets.append(std::move(incoming));
+            ++result.added;
+        } else {
+            QuerySnippet &cur = target.snippets[existingIndex];
+            const bool same = (cur.sql == incoming.sql &&
+                               cur.description == incoming.description &&
+                               cur.archived == incoming.archived &&
+                               cur.groupId == incoming.groupId &&
+                               cur.name == incoming.name);
+            if (same) {
+                ++result.unchanged;
+            } else if (overwriteConflicts) {
+                cur.name = incoming.name;
+                cur.description = incoming.description;
+                cur.sql = incoming.sql;
+                cur.groupId = incoming.groupId;
+                cur.archived = incoming.archived;
+                ++result.updated;
+            } else {
+                ++result.unchanged;
+            }
+        }
+    }
+    return result;
+}
 }

@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QPointer>
 #include <QTextBlock>
+#include <QVector>
 #include "quesail/sql/compiler/formatter.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
@@ -126,6 +127,8 @@ public:
     void replaceAll();
     void indentLines(bool remove=false);
     void toggleLineComment();
+    void setAdvanceCursorOnLineComment(bool enabled) { advanceCursorOnLineComment_ = enabled; }
+    bool advanceCursorOnLineComment() const { return advanceCursorOnLineComment_; }
     static int computeSmartHomeColumn(const QString &lineText, int currentColumn);
     void moveCursorSmartHome(bool select = false);
     enum class LineTransformMode {
@@ -244,6 +247,7 @@ private:
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
     bool emacsKeybindings_ = false;
+    bool advanceCursorOnLineComment_ = false;
     bool handleEmacsKey(QKeyEvent*);
     bool handCursorActive_ = false;
     QString lastInsertPairHint_;
@@ -267,3 +271,27 @@ private:
     QWidget* replaceRow_=nullptr;
     void transformLines(int operation);
 };
+
+struct CommentFoldRegion {
+    QString label;
+    int startLine = 0; // 1-based inclusive
+    int endLine = 0;   // 1-based inclusive
+    int depth = 0;     // 0 for top-level
+};
+QVector<CommentFoldRegion> extractCommentFoldRegions(const QString& text);
+QVector<QVector<int>> computeIndentGuideColumns(const QString& text, int indentWidth = 4);
+
+struct EditorCursorRange {
+    int start = 0;
+    int end = 0;
+};
+struct MultiCursorPasteEdit {
+    int start = 0;
+    int end = 0;
+    QString text;
+};
+QVector<MultiCursorPasteEdit> planMultiCursorPaste(const QVector<EditorCursorRange>& selections,
+                                                   const QString& clipboardText);
+QString computeNextLineIndentation(const QString& previousLineText,
+                                   bool autoIndentEnabled = true,
+                                   bool indentAfterBlankLine = false);

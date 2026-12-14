@@ -2,6 +2,7 @@
 
 #include "metadata_cache.hpp"
 #include "quesail/sql.hpp"
+#include <QHash>
 #include <QVariant>
 
 namespace quesail {
@@ -37,4 +38,21 @@ bool rewriteQueryPredicate(DatabaseKind, QByteArray& predicate, int originalOffs
                            const BoundQueryStatement*, QVector<QVariant>&);
 QString queryParameterTypeName(QueryParameterType);
 std::optional<QVariant> parseQueryParameterValue(QueryParameterType, const QString& text, bool isNull);
+struct SqlPlusSubstitutionScan {
+    bool defineDisabled = false;
+    QStringList variableNames;
+};
+SqlPlusSubstitutionScan extractOracleSubstitutionVariables(const QString& sql);
+QString expandOracleSubstitutionVariables(const QString& sql,
+                                          const QHash<QString, QString>& values);
+
+struct JinjaSqlRenderResult {
+    bool ok = false;
+    QString renderedSql;
+    QStringList missingVariables;
+    QString error;
+};
+JinjaSqlRenderResult renderJinjaSqlTemplate(const QString& templateSql,
+                                            const QHash<QString, QVariant>& variables,
+                                            int maxOutputBytes = 2 * 1024 * 1024);
 }

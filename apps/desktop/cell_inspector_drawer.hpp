@@ -44,6 +44,16 @@ public:
     bool hasJsonTree() const;
     int jsonTreeTopLevelCount() const;
     static std::optional<QString> extractHtmlPreview(const QVariant &value);
+    struct LargeTextPreviewPlan {
+        QString displayText;
+        bool disableWordWrap = false;
+        bool truncated = false;
+        int originalChars = 0;
+    };
+    static LargeTextPreviewPlan prepareBoundedTextPreview(const QString &rawText,
+                                                          bool preferWordWrap = true,
+                                                          int maxPreviewChars = 256 * 1024,
+                                                          int maxWrapLineChars = 4096);
     bool hasHtmlPreview() const;
     bool exportCurrentValueToFile(const QString &path = {});
 

@@ -305,4 +305,58 @@ TrinoExplainAnalyzeSummary parseTrinoExplainAnalyzeSummary(const QString &planTe
     summary.fragmentCount = QString::number(fragments);
   return summary;
 }
+
+QString buildDialectExplainSql(DatabaseKind kind,
+                               const QString &sql,
+                               bool analyze,
+                               bool genericPlan,
+                               int pgMajorVersion) {
+    const QString trimmed = sql.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null))
+        return {};
+
+    if (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+        isDistributedPostgres(kind)) {
+        // PostgreSQL 16+ forbids combining ANALYZE with GENERIC_PLAN (error when executed)
+        if (genericPlan && pgMajorVersion >= 16)
+            return QStringLiteral("EXPLAIN (GENERIC_PLAN) ") + trimmed;
+        if (analyze)
+            return QStringLiteral("EXPLAIN (ANALYZE, BUFFERS) ") + trimmed;
+        return QStringLiteral("EXPLAIN ") + trimmed;
+    }
+    if (isMySqlFamily(kind)) {
+        return (analyze ? QStringLiteral("EXPLAIN ANALYZE ") : QStringLiteral("EXPLAIN ")) + trimmed;
+    }
+    if (kind == DatabaseKind::SQLite || kind == DatabaseKind::Turso || kind == DatabaseKind::CloudflareD1)
+        return QStringLiteral("EXPLAIN QUERY PLAN ") + trimmed;
+    if (kind == DatabaseKind::Oracle)
+        return QStringLiteral("EXPLAIN PLAN FOR ") + trimmed;
+    if (kind == DatabaseKind::Dameng)
+        return QStringLiteral("EXPLAIN ") + trimmed;
+    return QStringLiteral("EXPLAIN ") + trimmed;
+}
+
+QJsonObject buildMongoExplainCommand(const QString &collection,
+                                     const QJsonObject &filter,
+                                     const QString &verbosity) {
+    const QString coll = collection.trimmed();
+    if (coll.isEmpty() || coll.contains(QChar::Null))
+        return {};
+
+    QString verb = verbosity.trimmed();
+    if (verb != QLatin1String("queryPlanner") &&
+        verb != QLatin1String("executionStats") &&
+        verb != QLatin1String("allPlansExecution")) {
+        verb = QStringLiteral("executionStats");
+    }
+
+    QJsonObject findCmd;
+    findCmd.insert(QStringLiteral("find"), coll);
+    findCmd.insert(QStringLiteral("filter"), filter);
+
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("explain"), findCmd);
+    cmd.insert(QStringLiteral("verbosity"), verb);
+    return cmd;
+}
 } // namespace quesail

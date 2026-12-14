@@ -34,4 +34,11 @@ QString oracleSequencesCatalogSql(const QString& owner, bool fallbackToUserSeque
 QString oracleSafeSelectColumnExpr(const QString& quotedColumn,
                                    const QString& columnType,
                                    int maxPreviewChars = 4000);
+QString oracleObjectGrantsCatalogSql(const QString& owner, const QString& objectName);
+QString buildOracleObjectGrantDdl(const QString& owner,
+                                  const QString& objectName,
+                                  const QString& grantee,
+                                  const QString& privilege,
+                                  bool grantable = false,
+                                  bool includeSchemaPrefix = true);
 }

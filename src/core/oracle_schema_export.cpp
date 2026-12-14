@@ -493,4 +493,61 @@ QString oracleSafeSelectColumnExpr(const QString& quotedColumn,
     }
     return col;
 }
+
+QString oracleObjectGrantsCatalogSql(const QString& owner, const QString& objectName) {
+    QString own = owner.trimmed().toUpper();
+    QString obj = objectName.trimmed().toUpper();
+    if (own.isEmpty() || obj.isEmpty() || own.contains(QChar::Null) || obj.contains(QChar::Null))
+        return {};
+    own.replace(QLatin1Char('\''), QStringLiteral("''"));
+    obj.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT GRANTEE, PRIVILEGE, GRANTABLE, HIERARCHY, TYPE "
+        "FROM ALL_TAB_PRIVS "
+        "WHERE TABLE_SCHEMA = '%1' AND TABLE_NAME = '%2' "
+        "ORDER BY GRANTEE, PRIVILEGE;")
+        .arg(own, obj);
+}
+
+QString buildOracleObjectGrantDdl(const QString& owner,
+                                  const QString& objectName,
+                                  const QString& grantee,
+                                  const QString& privilege,
+                                  bool grantable,
+                                  bool includeSchemaPrefix) {
+    const QString own = owner.trimmed();
+    const QString obj = objectName.trimmed();
+    const QString gr = grantee.trimmed();
+    const QString priv = privilege.trimmed().toUpper();
+    if (own.contains(QChar::Null) || obj.isEmpty() || obj.contains(QChar::Null) ||
+        gr.isEmpty() || gr.contains(QChar::Null)) {
+        return {};
+    }
+
+    static const QSet<QString> kAllowedOraclePrivs{
+        QStringLiteral("SELECT"), QStringLiteral("INSERT"), QStringLiteral("UPDATE"),
+        QStringLiteral("DELETE"), QStringLiteral("ALTER"), QStringLiteral("INDEX"),
+        QStringLiteral("REFERENCES"), QStringLiteral("READ"), QStringLiteral("EXECUTE"),
+        QStringLiteral("FLASHBACK"), QStringLiteral("ON COMMIT REFRESH"),
+        QStringLiteral("QUERY REWRITE"), QStringLiteral("ALL"),
+        QStringLiteral("ALL PRIVILEGES")
+    };
+    if (!kAllowedOraclePrivs.contains(priv))
+        return {};
+
+    auto oraIdent = [](const QString& s) {
+        return quoteIdentifier(s, DatabaseKind::Oracle);
+    };
+    const QString target = (includeSchemaPrefix && !own.isEmpty())
+                               ? (oraIdent(own) + QLatin1Char('.') + oraIdent(obj))
+                               : oraIdent(obj);
+    const QString granteeSql = (gr.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0)
+                                   ? QStringLiteral("PUBLIC")
+                                   : oraIdent(gr);
+    QString sql = QStringLiteral("GRANT %1 ON %2 TO %3").arg(priv, target, granteeSql);
+    if (grantable)
+        sql += QStringLiteral(" WITH GRANT OPTION");
+    sql += QLatin1Char(';');
+    return sql;
+}
 }

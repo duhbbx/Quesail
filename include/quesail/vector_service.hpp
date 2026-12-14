@@ -54,4 +54,15 @@ QJsonObject weaviateRecordChange(const CatalogNode&,const QJsonObject& changes,b
 QJsonObject chromaRecordRead(const CatalogNode&);
 QJsonObject chromaRecordChange(const CatalogNode&,const QString& readToken,const QJsonObject& changes,bool remove);
 
+struct MilvusFilterCondition {
+    QString field;
+    QString op; // "==", "!=", ">", ">=", "<", "<=", "in", "not in", "like", "array_contains"
+    QString value;
+    QStringList listValues;
+    bool numeric = false;
+};
+QString buildMilvusFilterExpression(const QVector<MilvusFilterCondition>& conditions,
+                                    bool matchAll = true,
+                                    QString* error = nullptr);
+
 }

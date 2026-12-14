@@ -27,9 +27,13 @@
 #include "quesail/ai_profiles.hpp"
 #include "quesail/auto_updater.hpp"
 #include "quesail/automation_pipeline.hpp"
+#include "quesail/background_tasks.hpp"
+#include "quesail/bigquery.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/cql_values.hpp"
+#include "quesail/dameng_schema_export.hpp"
 #include "quesail/data_compare.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/data_generation.hpp"
@@ -40,12 +44,15 @@
 #include "quesail/db2_schema_export.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/document_commands.hpp"
+#include "quesail/er_model.hpp"
 #include "quesail/er_svg_export.hpp"
 #include "quesail/estimated_plan.hpp"
 #include "quesail/fk_navigation.hpp"
 #include "quesail/grid_analytics.hpp"
+#include "quesail/http_documents.hpp"
 #include "quesail/http_tunnel.hpp"
 #include "quesail/informix.hpp"
+#include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/kafka_commands.hpp"
 #include "quesail/keymap_presets.hpp"
 #include "quesail/local_file_analytics.hpp"
@@ -61,18 +68,24 @@
 #include "quesail/oceanbase_dump.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/oracle_schema_export.hpp"
+#include "quesail/package_design.hpp"
 #include "quesail/pgwire_export.hpp"
 #include "quesail/pii_masking.hpp"
+#include "quesail/postgres_materialized_view.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_history.hpp"
+#include "quesail/query_parameters.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/query_snippets.hpp"
 #include "quesail/redis_commands.hpp"
+#include "quesail/redshift_catalog.hpp"
 #include "quesail/remote_sqlite.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/result_filter.hpp"
+#include "quesail/routine_design.hpp"
 #include "quesail/schema_compare.hpp"
 #include "quesail/script_document.hpp"
 #include "quesail/sequence_design.hpp"
@@ -83,12 +96,14 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/sql_file_task.hpp"
+#include "quesail/ssh_session.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/third_party_import.hpp"
 #include "quesail/team_sync.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/types.hpp"
+#include "quesail/vector_service.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "../src/core/ai_protocol.hpp"
@@ -97,6 +112,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QColor>
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -117,12 +133,15 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTime>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QWheelEvent>
+#include <QtEndian>
 #include <QtTest>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -221,6 +240,46 @@ private slots:
     void testSprintAQBugFixesAndRegressions();
     void testSprintARFeatures();
     void testSprintARBugFixesAndRegressions();
+    void testSprintASFeatures();
+    void testSprintASBugFixesAndRegressions();
+    void testSprintATFeatures();
+    void testSprintATBugFixesAndRegressions();
+    void testSprintAUFeatures();
+    void testSprintAUBugFixesAndRegressions();
+    void testSprintAVFeatures();
+    void testSprintAVBugFixesAndRegressions();
+    void testSprintAWFeatures();
+    void testSprintAWBugFixesAndRegressions();
+    void testSprintAXFeatures();
+    void testSprintAXBugFixesAndRegressions();
+    void testSprintAYFeatures();
+    void testSprintAYBugFixesAndRegressions();
+    void testSprintAZFeatures();
+    void testSprintAZBugFixesAndRegressions();
+    void testSprintBAFeatures();
+    void testSprintBABugFixesAndRegressions();
+    void testSprintBBFeatures();
+    void testSprintBBBugFixesAndRegressions();
+    void testSprintBCFeatures();
+    void testSprintBCBugFixesAndRegressions();
+    void testSprintBDFeatures();
+    void testSprintBDBugFixesAndRegressions();
+    void testSprintBEFeatures();
+    void testSprintBEBugFixesAndRegressions();
+    void testSprintBFFeatures();
+    void testSprintBFBugFixesAndRegressions();
+    void testSprintBGFeatures();
+    void testSprintBGBugFixesAndRegressions();
+    void testSprintBHFeatures();
+    void testSprintBHBugFixesAndRegressions();
+    void testSprintBIFeatures();
+    void testSprintBIBugFixesAndRegressions();
+    void testSprintBJFeatures();
+    void testSprintBJBugFixesAndRegressions();
+    void testSprintBKFeatures();
+    void testSprintBKBugFixesAndRegressions();
+    void testSprintBLFeatures();
+    void testSprintBLBugFixesAndRegressions();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -9103,6 +9162,4107 @@ void WorkbenchRegressionTest::testSprintARBugFixesAndRegressions() {
     {
         QVERIFY(!quesail::ui::checkGridCopySelectionBudget(10, 32LL * 1024 * 1024, 100000, 16LL * 1024 * 1024).allowed);
         QVERIFY(!quesail::isSafeSshTunnelLocalPort(22, 3306, QStringLiteral("db.internal")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintASFeatures() {
+    // AS1: Lossless Date/Time/Timestamp & non-finite Float JSON serialization
+    {
+        QCOMPARE(quesail::serializeCellToJsonValue(QDate(2026, 7, 1)).toString(), QStringLiteral("2026-07-01"));
+        QCOMPARE(quesail::serializeCellToJsonValue(QTime(12, 34, 56, 789)).toString(), QStringLiteral("12:34:56.789"));
+        const QDateTime utcDt = QDateTime::fromString(QStringLiteral("2026-07-01T12:34:56.789Z"), Qt::ISODateWithMs);
+        QCOMPARE(quesail::serializeCellToJsonValue(utcDt).toString(), QStringLiteral("2026-07-01T12:34:56.789Z"));
+        QCOMPARE(quesail::serializeCellToJsonValue(std::numeric_limits<double>::quiet_NaN()).toString(),
+                 QStringLiteral("NaN"));
+        QCOMPARE(quesail::serializeCellToJsonValue(std::numeric_limits<double>::infinity()).toString(),
+                 QStringLiteral("Infinity"));
+        QCOMPARE(quesail::serializeCellToJsonValue(-std::numeric_limits<double>::infinity()).toString(),
+                 QStringLiteral("-Infinity"));
+        QCOMPARE(quesail::serializeCellToJsonValue(QVariant::fromValue(9007199254740993LL)).toString(),
+                 QStringLiteral("9007199254740993"));
+        const QJsonValue exportBigInt = quesail::serializeCellToJsonValue(
+            QVariant::fromValue(9007199254740993LL), quesail::DatabaseKind::PostgreSQL, QStringLiteral("BIGINT"), true);
+        QVERIFY(exportBigInt.isObject());
+        QCOMPARE(exportBigInt.toObject().value(QStringLiteral("integer")).toString(),
+                 QStringLiteral("9007199254740993"));
+    }
+
+    // AS2 & AS3: Resizable Record Form widths + 100+ digit numeric & ms temporal preservation
+    {
+        QStandardItemModel model(1, 3);
+        model.setHeaderData(0, Qt::Horizontal, QStringLiteral("id"), Qt::UserRole);
+        model.setHeaderData(0, Qt::Horizontal, QStringLiteral("bigint"), Qt::UserRole + 2);
+        model.setHeaderData(1, Qt::Horizontal, QStringLiteral("big_fact"), Qt::UserRole);
+        model.setHeaderData(1, Qt::Horizontal, QStringLiteral("numeric"), Qt::UserRole + 2);
+        model.setHeaderData(2, Qt::Horizontal, QStringLiteral("updated_at"), Qt::UserRole);
+        model.setHeaderData(2, Qt::Horizontal, QStringLiteral("timestamptz"), Qt::UserRole + 2);
+
+        const QString bigNumeric = QString(160, QLatin1Char('9'));
+        const QDateTime dtMs = QDateTime::fromString(QStringLiteral("2026-07-01T12:34:56.321Z"), Qt::ISODateWithMs);
+        model.setData(model.index(0, 0), QVariant::fromValue(42LL), Qt::UserRole);
+        model.setData(model.index(0, 1), bigNumeric, Qt::UserRole);
+        model.setData(model.index(0, 1), bigNumeric.left(64) + QStringLiteral("..."), Qt::DisplayRole);
+        model.setData(model.index(0, 2), dtMs, Qt::UserRole);
+
+        const auto fields = quesail::ui::extractRecordFormFields(&model, 0);
+        QCOMPARE(fields.size(), 3);
+        QCOMPARE(fields.at(1).rawText, bigNumeric);
+        QCOMPARE(fields.at(1).rawCharLength, 160);
+        QVERIFY(!fields.at(1).summaryTruncated);
+        QCOMPARE(fields.at(2).rawText, QStringLiteral("2026-07-01T12:34:56.321Z"));
+
+        const auto noComments = quesail::ui::computeRecordFormColumnWidths(fields, 500);
+        QVERIFY(noComments.nameWidth >= 110);
+        QCOMPARE(noComments.commentWidth, 0);
+        QVERIFY(noComments.summaryWidth >= 140);
+
+        auto withComments = fields;
+        withComments[0].comment = QStringLiteral("Primary identifier");
+        const auto hasComments = quesail::ui::computeRecordFormColumnWidths(withComments, 500);
+        QVERIFY(hasComments.nameWidth >= 110);
+        QVERIFY(hasComments.commentWidth >= 80);
+
+        quesail::ui::RecordFormField longField;
+        longField.rawText = QString(300, QLatin1Char('a'));
+        const QString summary = quesail::ui::formatRecordFormSummaryValue(longField, 240);
+        QVERIFY(summary.endsWith(QStringLiteral("（共 300 字符）")));
+    }
+
+    // AS4: Aborted-transaction detection without double-retrying failing statement
+    {
+        const auto pgAbort = quesail::analyzeTransactionAbortError(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("25P02"),
+            QStringLiteral("ERROR: current transaction is aborted, commands ignored until end of transaction block"));
+        QVERIFY(pgAbort.transactionAborted);
+        QVERIFY(pgAbort.requiresRollback);
+        QVERIFY(!pgAbort.shouldRetryStatement);
+        QCOMPARE(pgAbort.recoverySql, QStringLiteral("ROLLBACK;"));
+
+        const auto mssqlAbort = quesail::analyzeTransactionAbortError(
+            quesail::DatabaseKind::SQLServer,
+            QStringLiteral("3930"),
+            QStringLiteral("The current transaction cannot be committed and cannot support operations that write to the log file."));
+        QVERIFY(mssqlAbort.transactionAborted);
+        QVERIFY(mssqlAbort.requiresRollback);
+        QVERIFY(!mssqlAbort.shouldRetryStatement);
+        QCOMPARE(mssqlAbort.recoverySql, QStringLiteral("ROLLBACK TRANSACTION;"));
+
+        const auto syntaxErr = quesail::analyzeTransactionAbortError(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("42601"),
+            QStringLiteral("ERROR: syntax error at or near \"FROM\""));
+        QVERIFY(!syntaxErr.transactionAborted);
+        QVERIFY(!syntaxErr.requiresRollback);
+        QVERIFY(!syntaxErr.shouldRetryStatement);
+    }
+
+    // AS5: Custom table name + schema-inferred CREATE TABLE DDL on CSV import
+    {
+        const QList<QStringList> sampleRows = {
+            {QStringLiteral("1001"), QStringLiteral("true"), QStringLiteral("98.5"), QStringLiteral("2026-07-01"), QStringLiteral("Alice")},
+            {QStringLiteral("1002"), QStringLiteral("false"), QStringLiteral("42.0"), QStringLiteral("2026-07-02"), QStringLiteral("Bob")},
+        };
+        const auto plan = ImportWizardDialog::planCsvNewTableImport(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("analytics"),
+            QStringLiteral("/tmp/raw_export.csv"),
+            QStringLiteral("custom_orders"),
+            {QStringLiteral("id"), QStringLiteral("active"), QStringLiteral("amount"), QStringLiteral("order_date"), QStringLiteral("id")},
+            sampleRows);
+        QVERIFY(plan.valid);
+        QCOMPARE(plan.tableName, QStringLiteral("custom_orders"));
+        QCOMPARE(plan.columnNames, (QStringList{QStringLiteral("id"), QStringLiteral("active"), QStringLiteral("amount"),
+                                                QStringLiteral("order_date"), QStringLiteral("id_2")}));
+        QCOMPARE(plan.columnTypes, (QStringList{QStringLiteral("BIGINT"), QStringLiteral("BOOLEAN"),
+                                                QStringLiteral("DOUBLE PRECISION"), QStringLiteral("DATE"), QStringLiteral("TEXT")}));
+        QVERIFY(plan.createTableSql.contains(QStringLiteral("CREATE TABLE \"analytics\".\"custom_orders\"")));
+    }
+
+    // AS6a: One-click database bootstrap plan from SQL script
+    {
+        const auto sqlitePlan = quesail::planSqlFileDatabaseBootstrap(
+            quesail::DatabaseKind::SQLite, QStringLiteral("/tmp/sales-2026.sql"));
+        QVERIFY(sqlitePlan.valid);
+        QCOMPARE(sqlitePlan.databaseName, QStringLiteral("sales_2026"));
+        QCOMPARE(sqlitePlan.sqliteFilePath, QStringLiteral("/tmp/sales_2026.db"));
+        QVERIFY(sqlitePlan.createDatabaseSql.isEmpty());
+
+        const auto pgPlan = quesail::planSqlFileDatabaseBootstrap(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("/tmp/sales-2026.sql"), QStringLiteral("analytics_db"));
+        QVERIFY(pgPlan.valid);
+        QCOMPARE(pgPlan.databaseName, QStringLiteral("analytics_db"));
+        QCOMPARE(pgPlan.createDatabaseSql, QStringLiteral("CREATE DATABASE \"analytics_db\";"));
+
+        const auto mysqlPlan = quesail::planSqlFileDatabaseBootstrap(
+            quesail::DatabaseKind::MySQL, QStringLiteral("/tmp/sales-2026.sql"));
+        QVERIFY(mysqlPlan.valid);
+        QCOMPARE(mysqlPlan.createDatabaseSql,
+                 QStringLiteral("CREATE DATABASE `sales_2026` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"));
+    }
+
+    // AS6b: --region / --endregion comment fold blocks
+    {
+        const QString sql = QStringLiteral(
+            "--region Outer Block\n"
+            "SELECT 1;\n"
+            "-- #region Inner Block\n"
+            "SELECT 2;\n"
+            "-- #endregion\n"
+            "--endregion\n"
+            "/* region BlockStyle */\n"
+            "SELECT 3;\n"
+            "/* endregion */");
+        const auto regions = extractCommentFoldRegions(sql);
+        QCOMPARE(regions.size(), 3);
+        QCOMPARE(regions.at(0).label, QStringLiteral("Outer Block"));
+        QCOMPARE(regions.at(0).startLine, 1);
+        QCOMPARE(regions.at(0).endLine, 6);
+        QCOMPARE(regions.at(0).depth, 0);
+        QCOMPARE(regions.at(1).label, QStringLiteral("Inner Block"));
+        QCOMPARE(regions.at(1).startLine, 3);
+        QCOMPARE(regions.at(1).endLine, 5);
+        QCOMPARE(regions.at(1).depth, 1);
+        QCOMPARE(regions.at(2).label, QStringLiteral("BlockStyle"));
+        QCOMPARE(regions.at(2).startLine, 7);
+        QCOMPARE(regions.at(2).endLine, 9);
+        QCOMPARE(regions.at(2).depth, 0);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintASBugFixesAndRegressions() {
+    // Regression AS1: Zero-ms timestamps omit .000; QByteArray copy vs export mode differ cleanly
+    {
+        const QDateTime noMs = QDateTime::fromString(QStringLiteral("2026-07-01T12:34:56Z"), Qt::ISODate);
+        QCOMPARE(quesail::serializeCellToJsonValue(noMs).toString(), QStringLiteral("2026-07-01T12:34:56Z"));
+        const QByteArray rawBytes("\xAB\xCD", 2);
+        QCOMPARE(quesail::serializeCellToJsonValue(rawBytes, quesail::DatabaseKind::PostgreSQL, {}, false).toString(),
+                 QStringLiteral("abcd"));
+        const QJsonValue exported = quesail::serializeCellToJsonValue(
+            rawBytes, quesail::DatabaseKind::PostgreSQL, QStringLiteral("BYTEA"), true);
+        QVERIFY(exported.isObject());
+        QCOMPARE(exported.toObject().value(QStringLiteral("base64")).toString(),
+                 QString::fromLatin1(rawBytes.toBase64()));
+    }
+
+    // Regression AS4: Deadlock / serialization errors do not falsely ask for client retry or manual ROLLBACK
+    {
+        const auto deadlock = quesail::analyzeTransactionAbortError(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("40P01"),
+            QStringLiteral("ERROR: deadlock detected"));
+        QVERIFY(deadlock.transactionAborted);
+        QVERIFY(!deadlock.requiresRollback);
+        QVERIFY(!deadlock.shouldRetryStatement);
+    }
+
+    // Regression AS5 & AS6a: Empty headers/target or non-SQL engines fail cleanly without crashing
+    {
+        const auto badCsv = ImportWizardDialog::planCsvNewTableImport(
+            quesail::DatabaseKind::MySQL, QString(), QString(), QString(), {}, {});
+        QVERIFY(!badCsv.valid);
+        QVERIFY(!badCsv.error.isEmpty());
+
+        const auto badBootstrap = quesail::planSqlFileDatabaseBootstrap(
+            quesail::DatabaseKind::Redis, QStringLiteral("/tmp/cache.sql"));
+        QVERIFY(!badBootstrap.valid);
+        QVERIFY(!badBootstrap.error.isEmpty());
+    }
+
+    // Regression AS6b: --region inside SQL string literals and unmatched markers are ignored safely
+    {
+        const QString sql = QStringLiteral(
+            "--endregion stray before open\n"
+            "SELECT 'line1\n"
+            "--region InsideString\n"
+            "--endregion InsideString\n"
+            "';\n"
+            "--region UnclosedOnly\n"
+            "SELECT 1;");
+        const auto regions = extractCommentFoldRegions(sql);
+        QVERIFY(regions.isEmpty());
+    }
+}
+
+void WorkbenchRegressionTest::testSprintATFeatures() {
+    // AT1: ClickHouse WITH CTE + SELECT fetch-size LIMIT injection
+    {
+        const auto simple = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("SELECT * FROM events WHERE ok = 1;"), 200);
+        QVERIFY(simple.limitApplied);
+        QCOMPARE(simple.sql, QStringLiteral("SELECT * FROM events WHERE ok = 1 LIMIT 200;"));
+
+        const auto cte = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("WITH 1 AS ddd SELECT * FROM some.table WHERE TRUE FORMAT JSONEachRow;"), 200);
+        QVERIFY(cte.limitApplied);
+        QCOMPARE(cte.sql,
+                 QStringLiteral("WITH 1 AS ddd SELECT * FROM some.table WHERE TRUE LIMIT 200 FORMAT JSONEachRow;"));
+
+        const auto withSettings = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("SELECT id FROM metrics SETTINGS max_threads = 4"), 50);
+        QVERIFY(withSettings.limitApplied);
+        QCOMPARE(withSettings.sql,
+                 QStringLiteral("SELECT id FROM metrics LIMIT 50 SETTINGS max_threads = 4"));
+    }
+
+    // AT2: SpatiaLite binary BLOB geometry header + Point/Polygon decode
+    {
+        auto appendU32 = [](QByteArray& out, quint32 v, bool le) {
+            const quint32 enc = le ? qToLittleEndian(v) : qToBigEndian(v);
+            out.append(reinterpret_cast<const char*>(&enc), sizeof(enc));
+        };
+        auto appendF64 = [](QByteArray& out, double d, bool le) {
+            quint64 raw = 0;
+            std::memcpy(&raw, &d, sizeof(raw));
+            raw = le ? qToLittleEndian(raw) : qToBigEndian(raw);
+            out.append(reinterpret_cast<const char*>(&raw), sizeof(raw));
+        };
+
+        QByteArray ptBlob;
+        ptBlob.append(char(0x00));
+        ptBlob.append(char(0x01)); // Little endian
+        appendU32(ptBlob, 4326, true);
+        appendF64(ptBlob, 12.5, true);
+        appendF64(ptBlob, 34.25, true);
+        appendF64(ptBlob, 12.5, true);
+        appendF64(ptBlob, 34.25, true);
+        ptBlob.append(char(0x7C));
+        appendU32(ptBlob, 1, true); // POINT XY
+        appendF64(ptBlob, 12.5, true);
+        appendF64(ptBlob, 34.25, true);
+        ptBlob.append(char(0xFE));
+
+        const auto pt = quesail::decodeSpatiaLiteBlobGeometry(ptBlob);
+        QVERIFY(pt.valid);
+        QCOMPARE(pt.srid, 4326);
+        QCOMPARE(pt.geometryType, QStringLiteral("POINT"));
+        QCOMPARE(pt.minX, 12.5);
+        QCOMPARE(pt.minY, 34.25);
+        QCOMPARE(pt.wktPreview, QStringLiteral("SRID=4326; POINT (12.5 34.25)"));
+    }
+
+    {
+        auto appendU32 = [](QByteArray& out, quint32 v, bool le) {
+            const quint32 enc = le ? qToLittleEndian(v) : qToBigEndian(v);
+            out.append(reinterpret_cast<const char*>(&enc), sizeof(enc));
+        };
+        auto appendF64 = [](QByteArray& out, double d, bool le) {
+            quint64 raw = 0;
+            std::memcpy(&raw, &d, sizeof(raw));
+            raw = le ? qToLittleEndian(raw) : qToBigEndian(raw);
+            out.append(reinterpret_cast<const char*>(&raw), sizeof(raw));
+        };
+
+        QByteArray polyBlob;
+        polyBlob.append(char(0x00));
+        polyBlob.append(char(0x00)); // Big endian
+        appendU32(polyBlob, 3857, false);
+        appendF64(polyBlob, 1.0, false);
+        appendF64(polyBlob, 2.0, false);
+        appendF64(polyBlob, 3.0, false);
+        appendF64(polyBlob, 4.0, false);
+        polyBlob.append(char(0x7C));
+        appendU32(polyBlob, 3, false); // POLYGON
+        appendU32(polyBlob, 1, false); // ring count payload
+        polyBlob.append(char(0xFE));
+
+        const auto poly = quesail::decodeSpatiaLiteBlobGeometry(polyBlob);
+        QVERIFY(poly.valid);
+        QCOMPARE(poly.srid, 3857);
+        QCOMPARE(poly.geometryType, QStringLiteral("POLYGON"));
+        QCOMPARE(poly.wktPreview, QStringLiteral("SRID=3857; POLYGON [BBOX(1 2, 3 4)]"));
+    }
+
+    // AT3: Dialect-aware quick table query shortcuts
+    {
+        QCOMPARE(quesail::buildTableQuickQuerySql(
+                     quesail::DatabaseKind::PostgreSQL,
+                     QStringLiteral("store.subscription_event_types"),
+                     quesail::TableQuickQueryKind::SelectTopRows, 100),
+                 QStringLiteral("SELECT * FROM \"store\".\"subscription_event_types\" LIMIT 100;"));
+        QCOMPARE(quesail::buildTableQuickQuerySql(
+                     quesail::DatabaseKind::SQLServer,
+                     QStringLiteral("dbo.Orders"),
+                     quesail::TableQuickQueryKind::SelectTopRows, 50),
+                 QStringLiteral("SELECT TOP (50) * FROM [dbo].[Orders];"));
+        QCOMPARE(quesail::buildTableQuickQuerySql(
+                     quesail::DatabaseKind::Oracle,
+                     QStringLiteral("HR.EMPLOYEES"),
+                     quesail::TableQuickQueryKind::SelectTopRows, 25),
+                 QStringLiteral("SELECT * FROM \"HR\".\"EMPLOYEES\" FETCH FIRST 25 ROWS ONLY;"));
+        QCOMPARE(quesail::buildTableQuickQuerySql(
+                     quesail::DatabaseKind::MySQL,
+                     QStringLiteral("orders"),
+                     quesail::TableQuickQueryKind::CountRows),
+                 QStringLiteral("SELECT COUNT(*) AS row_count FROM `orders`;"));
+    }
+
+    // AT4: Oracle SQL*Plus &var / &&var substitution inside quotes and with trailing dot
+    {
+        const QString sql = QStringLiteral(
+            "-- &commented_var\n"
+            "SELECT * FROM &prefix._orders WHERE employee = '&Employee_name' AND dept = &&dept_id;");
+        const auto scan = quesail::extractOracleSubstitutionVariables(sql);
+        QVERIFY(!scan.defineDisabled);
+        QCOMPARE(scan.variableNames,
+                 (QStringList{QStringLiteral("prefix"), QStringLiteral("Employee_name"), QStringLiteral("dept_id")}));
+
+        const QHash<QString, QString> vals{
+            {QStringLiteral("prefix"), QStringLiteral("sales")},
+            {QStringLiteral("employee_name"), QStringLiteral("Alice")},
+            {QStringLiteral("dept_id"), QStringLiteral("42")},
+        };
+        const QString expanded = quesail::expandOracleSubstitutionVariables(sql, vals);
+        QVERIFY(expanded.contains(QStringLiteral("-- &commented_var")));
+        QVERIFY(expanded.contains(QStringLiteral("FROM sales_orders")));
+        QVERIFY(expanded.contains(QStringLiteral("WHERE employee = 'Alice'")));
+        QVERIFY(expanded.contains(QStringLiteral("AND dept = 42;")));
+    }
+
+    // AT5: Newline auto-indentation configuration helper
+    {
+        QCOMPARE(computeNextLineIndentation(QStringLiteral("    SELECT 1"), true, false), QStringLiteral("    "));
+        QCOMPARE(computeNextLineIndentation(QStringLiteral("    "), true, false), QString());
+        QCOMPARE(computeNextLineIndentation(QStringLiteral("    "), true, true), QStringLiteral("    "));
+        QCOMPARE(computeNextLineIndentation(QStringLiteral("    SELECT 1"), false, false), QString());
+    }
+
+    // AT6: Per-database separate connection requirement & Azure SQL 40508 detection
+    {
+        QVERIFY(quesail::requiresSeparateConnectionPerDatabase(quesail::DatabaseKind::PostgreSQL));
+        QVERIFY(quesail::requiresSeparateConnectionPerDatabase(
+            quesail::DatabaseKind::SQLServer, QStringLiteral("contoso.database.windows.net")));
+        QVERIFY(quesail::requiresSeparateConnectionPerDatabase(
+            quesail::DatabaseKind::SQLServer, QStringLiteral("contoso.database.chinacloudapi.cn")));
+        QVERIFY(!quesail::requiresSeparateConnectionPerDatabase(
+            quesail::DatabaseKind::SQLServer, QStringLiteral("10.0.0.15")));
+        QVERIFY(!quesail::requiresSeparateConnectionPerDatabase(quesail::DatabaseKind::MySQL));
+        QVERIFY(quesail::isAzureSqlUseDatabaseUnsupportedError(
+            QStringLiteral("Msg 40508, Level 16: USE statement is not supported to switch between databases.")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintATBugFixesAndRegressions() {
+    // Regression AT1: Existing top-level LIMIT, inner CTE LIMIT, and DML/multi-statement handling
+    {
+        const auto alreadyLimited = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("SELECT * FROM t LIMIT 10"), 200);
+        QVERIFY(!alreadyLimited.limitApplied);
+        QCOMPARE(alreadyLimited.sql, QStringLiteral("SELECT * FROM t LIMIT 10"));
+
+        const auto innerCteLimit = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("WITH c AS (SELECT * FROM t LIMIT 5) SELECT * FROM c"), 200);
+        QVERIFY(innerCteLimit.limitApplied);
+        QCOMPARE(innerCteLimit.sql,
+                 QStringLiteral("WITH c AS (SELECT * FROM t LIMIT 5) SELECT * FROM c LIMIT 200"));
+
+        const auto insertStmt = quesail::applyClickHouseFetchLimit(
+            QStringLiteral("INSERT INTO t VALUES (1)"), 200);
+        QVERIFY(!insertStmt.limitApplied);
+    }
+
+    // Regression AT2: Truncated or corrupted SpatiaLite BLOBs fail safely
+    {
+        QVERIFY(!quesail::decodeSpatiaLiteBlobGeometry(QByteArray(10, '\x00')).valid);
+        QByteArray badEnd(50, '\x01');
+        badEnd[0] = char(0x00);
+        badEnd[38] = char(0x7C);
+        badEnd[49] = char(0xFF); // wrong terminator (not 0xFE)
+        QVERIFY(!quesail::decodeSpatiaLiteBlobGeometry(badEnd).valid);
+    }
+
+    // Regression AT3: Table quick query rejects injection / excessive segments
+    {
+        QVERIFY(quesail::buildTableQuickQuerySql(
+                    quesail::DatabaseKind::PostgreSQL, QStringLiteral("users; DROP TABLE users"))
+                    .isEmpty());
+        QVERIFY(quesail::buildTableQuickQuerySql(
+                    quesail::DatabaseKind::PostgreSQL, QStringLiteral("a.b.c.d"))
+                    .isEmpty());
+        QVERIFY(quesail::buildTableQuickQuerySql(
+                    quesail::DatabaseKind::SQLServer, QStringLiteral("[dbo"))
+                    .isEmpty());
+    }
+
+    // Regression AT4: SET DEFINE OFF disables scanning/expansion; unknown vars remain literal
+    {
+        const QString disabled = QStringLiteral("SET DEFINE OFF;\nSELECT '&literal_ok' FROM dual;");
+        const auto scan = quesail::extractOracleSubstitutionVariables(disabled);
+        QVERIFY(scan.defineDisabled);
+        QVERIFY(scan.variableNames.isEmpty());
+        QCOMPARE(quesail::expandOracleSubstitutionVariables(disabled, {{QStringLiteral("literal_ok"), QStringLiteral("X")}}),
+                 disabled);
+
+        const QString kept = quesail::expandOracleSubstitutionVariables(
+            QStringLiteral("SELECT '&unknown_var' FROM dual"), {{QStringLiteral("other"), QStringLiteral("1")}});
+        QCOMPARE(kept, QStringLiteral("SELECT '&unknown_var' FROM dual"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAUFeatures() {
+    // AU1: Bounded text preview disables word wrap on ultra-long lines and truncates > maxPreviewChars safely
+    {
+        const QString shortText = QStringLiteral("line 1\nline 2");
+        const auto normalPlan = quesail::ui::CellInspectorDrawer::prepareBoundedTextPreview(shortText, true);
+        QVERIFY(!normalPlan.disableWordWrap);
+        QVERIFY(!normalPlan.truncated);
+        QCOMPARE(normalPlan.displayText, shortText);
+
+        const QString oneLongLine(10000, QLatin1Char('X'));
+        const auto longLinePlan = quesail::ui::CellInspectorDrawer::prepareBoundedTextPreview(
+            oneLongLine, true, 256 * 1024, 4096);
+        QVERIFY(longLinePlan.disableWordWrap);
+        QVERIFY(!longLinePlan.truncated);
+        QCOMPARE(longLinePlan.displayText, oneLongLine);
+
+        const QString hugeText(300 * 1024, QLatin1Char('Y'));
+        const auto hugePlan = quesail::ui::CellInspectorDrawer::prepareBoundedTextPreview(
+            hugeText, true, 256 * 1024, 4096);
+        QVERIFY(hugePlan.disableWordWrap);
+        QVERIFY(hugePlan.truncated);
+        QCOMPARE(hugePlan.originalChars, 300 * 1024);
+        QVERIFY(hugePlan.displayText.contains(QStringLiteral("预览已截断")));
+    }
+
+    // AU2: PostgreSQL partition-excluding & bounded table catalog SQL
+    {
+        quesail::PostgresTableListOptions opts;
+        opts.excludeChildPartitions = true;
+        opts.maxTables = 1000;
+        opts.nameFilter = QStringLiteral("orders");
+        const QString sql = quesail::buildPostgresTablesCatalogSql(QStringLiteral("public"), opts);
+        QVERIFY(sql.contains(QStringLiteral("n.nspname = 'public'")));
+        QVERIFY(sql.contains(QStringLiteral("NOT c.relispartition")));
+        QVERIFY(sql.contains(QStringLiteral("c.relname ILIKE '%orders%' ESCAPE '\\'")));
+        QVERIFY(sql.contains(QStringLiteral("LIMIT 1000;")));
+
+        opts.excludeChildPartitions = false;
+        opts.includeForeignTables = false;
+        const QString allSql = quesail::buildPostgresTablesCatalogSql(QStringLiteral("sales"), opts);
+        QVERIFY(!allSql.contains(QStringLiteral("relispartition")));
+        QVERIFY(allSql.contains(QStringLiteral("c.relkind IN ('r', 'p')")));
+    }
+
+    // AU3: User-defined SQL macro template expansion
+    {
+        quesail::SqlMacroContext ctx;
+        ctx.selection = QStringLiteral("orders");
+        ctx.database = QStringLiteral("app_db");
+        ctx.schema = QStringLiteral("public");
+        ctx.table = QStringLiteral("users");
+        QString err;
+        QCOMPARE(quesail::expandSqlMacroTemplate(
+                     QStringLiteral("SELECT * FROM ${selection} LIMIT 1000;"), ctx, &err),
+                 QStringLiteral("SELECT * FROM orders LIMIT 1000;"));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(quesail::expandSqlMacroTemplate(
+                     QStringLiteral("SELECT * FROM $SELECTION$ -- ${database}.${schema}.${table}"), ctx, &err),
+                 QStringLiteral("SELECT * FROM orders -- app_db.public.users"));
+    }
+
+    // AU4: External script reload decision policy
+    {
+        const QByteArray h1("abc123");
+        const QByteArray h2("def456");
+        QCOMPARE(quesail::decideExternalScriptReload(true, false, h1, h1, true),
+                 quesail::ExternalReloadAction::NoChange);
+        QCOMPARE(quesail::decideExternalScriptReload(true, false, h1, h2, true),
+                 quesail::ExternalReloadAction::AutoReload);
+        QCOMPARE(quesail::decideExternalScriptReload(false, false, h1, h2, true),
+                 quesail::ExternalReloadAction::PromptConflict);
+        QCOMPARE(quesail::decideExternalScriptReload(true, false, h1, h2, false),
+                 quesail::ExternalReloadAction::FileRemoved);
+    }
+
+    // AU5: Oracle column-name metadata search SQL (11g ROWNUM compatible)
+    {
+        const QString userSql = quesail::buildOracleColumnMetadataSearchSql(QStringLiteral("tenant_id"));
+        QVERIFY(userSql.contains(QStringLiteral("FROM USER_TAB_COLUMNS")));
+        QVERIFY(userSql.contains(QStringLiteral("UPPER('%" "tenant\\_id%') ESCAPE '\\'")));
+        QVERIFY(userSql.contains(QStringLiteral("WHERE ROWNUM <= 500")));
+
+        const QString allSql = quesail::buildOracleColumnMetadataSearchSql(
+            QStringLiteral("email"), QStringLiteral("hr"), false, 200);
+        QVERIFY(allSql.contains(QStringLiteral("FROM ALL_TAB_COLUMNS")));
+        QVERIFY(allSql.contains(QStringLiteral("owner = UPPER('hr')")));
+        QVERIFY(allSql.contains(QStringLiteral("WHERE ROWNUM <= 200")));
+    }
+
+    // AU6: formatSqlOnSave & autoReloadExternalScripts settings persistence
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString settingsPath = dir.filePath(QStringLiteral("settings.json"));
+        ApplicationSettings src;
+        src.formatSqlOnSave = true;
+        src.autoReloadExternalScripts = true;
+        saveApplicationSettings(settingsPath, src);
+
+        const ApplicationSettings loaded = loadApplicationSettings(settingsPath);
+        QVERIFY(loaded.formatSqlOnSave);
+        QVERIFY(loaded.autoReloadExternalScripts);
+
+        const QByteArray bundle = exportSanitizedSettingsBundle(src);
+        ApplicationSettings dst;
+        QString err;
+        QVERIFY(importSanitizedSettingsBundle(bundle, dst, &err));
+        QVERIFY(dst.formatSqlOnSave);
+        QVERIFY(dst.autoReloadExternalScripts);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAUBugFixesAndRegressions() {
+    // Regression AU1: Non-wrap content modes (JSON/XML/Hex) always disable word wrap
+    {
+        const auto noWrapPlan = quesail::ui::CellInspectorDrawer::prepareBoundedTextPreview(
+            QStringLiteral("{\"a\":1}"), false);
+        QVERIFY(noWrapPlan.disableWordWrap);
+        QVERIFY(!noWrapPlan.truncated);
+    }
+
+    // Regression AU2: Empty schema returns empty SQL; LIKE wildcards are escaped cleanly
+    {
+        QVERIFY(quesail::buildPostgresTablesCatalogSql(QString()).isEmpty());
+        quesail::PostgresTableListOptions opts;
+        opts.nameFilter = QStringLiteral("a_b%c");
+        const QString sql = quesail::buildPostgresTablesCatalogSql(QStringLiteral("public"), opts);
+        QVERIFY(sql.contains(QStringLiteral("ILIKE '%a\\_b\\%c%' ESCAPE '\\'")));
+    }
+
+    // Regression AU3: Missing placeholder error & non-recursive macro expansion
+    {
+        quesail::SqlMacroContext emptySel;
+        emptySel.selection = QString();
+        emptySel.table = QStringLiteral("users");
+        QString err;
+        QVERIFY(quesail::expandSqlMacroTemplate(QStringLiteral("SELECT * FROM ${selection}"), emptySel, &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        quesail::SqlMacroContext selfRef;
+        selfRef.selection = QStringLiteral("${table}");
+        selfRef.table = QStringLiteral("should_not_expand");
+        QCOMPARE(quesail::expandSqlMacroTemplate(QStringLiteral("SELECT '${selection}'"), selfRef, &err),
+                 QStringLiteral("SELECT '${table}'"));
+    }
+
+    // Regression AU4: Local unsaved edits NEVER trigger silent AutoReload even when enabled
+    {
+        const QByteArray h1("111");
+        const QByteArray h2("222");
+        QCOMPARE(quesail::decideExternalScriptReload(true, true, h1, h2, true),
+                 quesail::ExternalReloadAction::PromptConflict);
+    }
+
+    // Regression AU5: Empty column pattern rejected; single quotes escaped
+    {
+        QVERIFY(quesail::buildOracleColumnMetadataSearchSql(QString()).isEmpty());
+        const QString quoted = quesail::buildOracleColumnMetadataSearchSql(
+            QStringLiteral("o'clock"), QStringLiteral("hr'1"));
+        QVERIFY(quoted.contains(QStringLiteral("o''clock")));
+        QVERIFY(quoted.contains(QStringLiteral("hr''1")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAVFeatures() {
+    // AV1: SQL Server DROP COLUMN drops default constraint first
+    {
+        const QString dropDef = quesail::buildSqlServerDropDefaultConstraintSql(
+            QStringLiteral("[dbo].[orders]"), QStringLiteral("status"));
+        QVERIFY(dropDef.contains(QStringLiteral("sys.default_constraints")));
+        QVERIFY(dropDef.contains(QStringLiteral("QUOTENAME(@df)")));
+
+        quesail::ConnectionProfile mssql;
+        mssql.driver = quesail::DatabaseKind::SQLServer;
+        quesail::TableDefinition before;
+        before.exists = true;
+        before.node.schema = QStringLiteral("dbo");
+        before.node.object = QStringLiteral("orders");
+        quesail::TableColumn cId;
+        cId.originalName = cId.name = QStringLiteral("id");
+        cId.type = QStringLiteral("int");
+        cId.nullable = false;
+        cId.primaryKey = 1;
+        quesail::TableColumn cStatus;
+        cStatus.originalName = cStatus.name = QStringLiteral("status");
+        cStatus.type = QStringLiteral("nvarchar(32)");
+        cStatus.defaultExpression = QStringLiteral("(N'active')");
+        before.columns = {cId, cStatus};
+
+        quesail::TableDefinition after = before;
+        after.columns = {cId};
+        const QStringList stmts = quesail::tableChangeSql(mssql, before, after);
+        QCOMPARE(stmts.size(), 2);
+        QVERIFY(stmts.at(0).contains(QStringLiteral("sys.default_constraints")));
+        QVERIFY(stmts.at(1).contains(QStringLiteral("ALTER TABLE [dbo].[orders] DROP COLUMN [status]")));
+    }
+
+    // AV2: Copy selected grid rows as SQL UPDATE
+    {
+        const QStringList cols{QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("score")};
+        const QStringList colTypes{QStringLiteral("bigint"), QStringLiteral("text"), QStringLiteral("integer")};
+        const QVector<QVector<std::optional<QVariant>>> rows = {
+            {QVariant::fromValue(1), QVariant(QStringLiteral("Alice")), QVariant::fromValue(95)},
+            {std::nullopt, QVariant(QStringLiteral("Bob")), QVariant::fromValue(80)},
+        };
+        const QString sql = quesail::ui::formatGridRowsAsSqlUpdate(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("users"), cols, colTypes, rows,
+            {QStringLiteral("id")});
+        QVERIFY(sql.contains(QStringLiteral("UPDATE \"users\" SET \"name\" = 'Alice', \"score\" = 95 WHERE \"id\" = 1;")));
+        QVERIFY(sql.contains(QStringLiteral("UPDATE \"users\" SET \"name\" = 'Bob', \"score\" = 80 WHERE \"id\" IS NULL;")));
+    }
+
+    // AV3: MongoDB modal editor preserves structured arrays/objects and valid $oid
+    {
+        const QString arrText = QStringLiteral("[{\"$oid\":\"507f1f77bcf86cd799439011\"},{\"tag\":\"vip\"}]");
+        const auto parsed = quesail::parseMongoEditedCellValue(arrText, true);
+        QVERIFY(parsed.valid);
+        QVERIFY(parsed.isStructuredJson);
+        QVERIFY(parsed.value.isArray());
+        QCOMPARE(parsed.value.toArray().size(), 2);
+        QCOMPARE(parsed.value.toArray().at(0).toObject().value(QStringLiteral("$oid")).toString(),
+                 QStringLiteral("507f1f77bcf86cd799439011"));
+    }
+
+    // AV4: PostgreSQL ALTER SUBSCRIPTION splits REFRESH PUBLICATION out of transaction block
+    {
+        quesail::PostgresSubscriptionChanges ch;
+        ch.subscriptionName = QStringLiteral("analytics_sub");
+        ch.newOwner = QStringLiteral("repl_admin");
+        ch.setPublications = {QStringLiteral("pub_orders")};
+        ch.setOptions = {QStringLiteral("slot_name = 'analytics_slot'")};
+        ch.refreshPublication = true;
+
+        const auto plan = quesail::buildPostgresAlterSubscriptionPlan(ch);
+        QVERIFY(plan.requiresAutocommitSplit);
+        QCOMPARE(plan.transactionalStatements.size(), 3);
+        QVERIFY(plan.transactionalStatements.at(0).contains(QStringLiteral("OWNER TO \"repl_admin\"")));
+        QVERIFY(plan.transactionalStatements.at(1).contains(QStringLiteral("WITH (refresh = false)")));
+        QCOMPARE(plan.autocommitStatements,
+                 (QStringList{QStringLiteral("ALTER SUBSCRIPTION \"analytics_sub\" REFRESH PUBLICATION;")}));
+    }
+
+    // AV5: Batch DROP DATABASE skips protected system databases
+    {
+        const auto pgPlan = quesail::buildBatchDropDatabasesSql(
+            quesail::DatabaseKind::PostgreSQL,
+            {QStringLiteral("app_staging"), QStringLiteral("postgres"), QStringLiteral("template1"), QStringLiteral("qa_db")});
+        QCOMPARE(pgPlan.dropStatements,
+                 (QStringList{QStringLiteral("DROP DATABASE IF EXISTS \"app_staging\";"),
+                              QStringLiteral("DROP DATABASE IF EXISTS \"qa_db\";")}));
+        QCOMPARE(pgPlan.skippedSystemDatabases, (QStringList{QStringLiteral("postgres"), QStringLiteral("template1")}));
+    }
+
+    // AV6: Redis new-key command builder across types + TTL
+    {
+        quesail::RedisNewKeySpec sSpec;
+        sSpec.key = QStringLiteral("session:101");
+        sSpec.type = QStringLiteral("string");
+        sSpec.value = QStringLiteral("active");
+        sSpec.ttlSeconds = 60;
+        const auto sPlan = quesail::buildRedisCreateKeyCommands(sSpec);
+        QVERIFY(sPlan.valid);
+        QCOMPARE(sPlan.commands.size(), 1);
+        QCOMPARE(sPlan.commands.at(0),
+                 (QStringList{QStringLiteral("SET"), QStringLiteral("session:101"),
+                              QStringLiteral("active"), QStringLiteral("EX"), QStringLiteral("60")}));
+
+        quesail::RedisNewKeySpec hSpec;
+        hSpec.key = QStringLiteral("user:1");
+        hSpec.type = QStringLiteral("hash");
+        hSpec.field = QStringLiteral("role");
+        hSpec.value = QStringLiteral("admin");
+        hSpec.ttlSeconds = 120;
+        const auto hPlan = quesail::buildRedisCreateKeyCommands(hSpec);
+        QVERIFY(hPlan.valid);
+        QCOMPARE(hPlan.commands.size(), 2);
+        QCOMPARE(hPlan.commands.at(0),
+                 (QStringList{QStringLiteral("HSET"), QStringLiteral("user:1"), QStringLiteral("role"), QStringLiteral("admin")}));
+        QCOMPARE(hPlan.commands.at(1),
+                 (QStringList{QStringLiteral("EXPIRE"), QStringLiteral("user:1"), QStringLiteral("120")}));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAVBugFixesAndRegressions() {
+    // Regression AV1: Dropping a SQL Server column without default constraint omits sys.default_constraints block
+    {
+        quesail::ConnectionProfile mssql;
+        mssql.driver = quesail::DatabaseKind::SQLServer;
+        quesail::TableDefinition before;
+        before.exists = true;
+        before.node.schema = QStringLiteral("dbo");
+        before.node.object = QStringLiteral("orders");
+        quesail::TableColumn cId, cNote;
+        cId.originalName = cId.name = QStringLiteral("id");
+        cId.type = QStringLiteral("int");
+        cId.nullable = false;
+        cId.primaryKey = 1;
+        cNote.originalName = cNote.name = QStringLiteral("note");
+        cNote.type = QStringLiteral("nvarchar(100)");
+        before.columns = {cId, cNote};
+        quesail::TableDefinition after = before;
+        after.columns = {cId};
+        const QStringList stmts = quesail::tableChangeSql(mssql, before, after);
+        QCOMPARE(stmts, (QStringList{QStringLiteral("ALTER TABLE [dbo].[orders] DROP COLUMN [note]")}));
+    }
+
+    // Regression AV2: Empty selection returns empty; single column selection still builds valid UPDATE
+    {
+        QVERIFY(quesail::ui::formatGridRowsAsSqlUpdate(
+                    quesail::DatabaseKind::MySQL, QStringLiteral("t"), {}, {}, {})
+                    .isEmpty());
+        const QString singleCol = quesail::ui::formatGridRowsAsSqlUpdate(
+            quesail::DatabaseKind::MySQL, QStringLiteral("t"), {QStringLiteral("flag")},
+            {QStringLiteral("int")}, {{QVariant::fromValue(1)}});
+        QCOMPARE(singleCol, QStringLiteral("UPDATE `t` SET `flag` = 1 WHERE `flag` = 1;\n"));
+    }
+
+    // Regression AV3: Corrupted buffer ObjectId and malformed $oid are rejected
+    {
+        const auto bufErr = quesail::parseMongoEditedCellValue(
+            QStringLiteral("[{\"buffer\":{\"0\":80,\"11\":17}}]"), true);
+        QVERIFY(!bufErr.valid);
+        QVERIFY(!bufErr.error.isEmpty());
+
+        const auto oidErr = quesail::parseMongoEditedCellValue(
+            QStringLiteral("{\"$oid\":\"not-hex\"}"), true);
+        QVERIFY(!oidErr.valid);
+    }
+
+    // Regression AV4 & AV5: Refresh-only requires no split; batch drop deduplicates case-insensitively
+    {
+        quesail::PostgresSubscriptionChanges refreshOnly;
+        refreshOnly.subscriptionName = QStringLiteral("sub_a");
+        refreshOnly.refreshPublication = true;
+        const auto plan = quesail::buildPostgresAlterSubscriptionPlan(refreshOnly);
+        QVERIFY(!plan.requiresAutocommitSplit);
+        QVERIFY(plan.transactionalStatements.isEmpty());
+        QCOMPARE(plan.autocommitStatements.size(), 1);
+
+        const auto dropDedup = quesail::buildBatchDropDatabasesSql(
+            quesail::DatabaseKind::MySQL,
+            {QStringLiteral("demo"), QStringLiteral("DEMO"), QStringLiteral("mysql"), QStringLiteral("sys")});
+        QCOMPARE(dropDedup.dropStatements, (QStringList{QStringLiteral("DROP DATABASE IF EXISTS `demo`;")}));
+        QCOMPARE(dropDedup.skippedSystemDatabases, (QStringList{QStringLiteral("mysql"), QStringLiteral("sys")}));
+    }
+
+    // Regression AV6: Empty Redis value rejected unless explicitly allowed; invalid hash/zset rejected
+    {
+        quesail::RedisNewKeySpec emptyVal;
+        emptyVal.key = QStringLiteral("k1");
+        emptyVal.type = QStringLiteral("string");
+        emptyVal.value = QString();
+        const auto rejected = quesail::buildRedisCreateKeyCommands(emptyVal);
+        QVERIFY(!rejected.valid);
+        QVERIFY(!rejected.error.isEmpty());
+
+        emptyVal.allowEmptyValue = true;
+        QVERIFY(quesail::buildRedisCreateKeyCommands(emptyVal).valid);
+
+        quesail::RedisNewKeySpec badZset;
+        badZset.key = QStringLiteral("z1");
+        badZset.type = QStringLiteral("zset");
+        badZset.value = QStringLiteral("m1");
+        badZset.score = std::numeric_limits<double>::quiet_NaN();
+        QVERIFY(!quesail::buildRedisCreateKeyCommands(badZset).valid);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAWFeatures() {
+    // AW1: Unique sanitized XML element names (ASCII + Unicode deduplication)
+    {
+        const QStringList asciiUnique = quesail::sanitizeUniqueXmlElementNames(
+            {QStringLiteral("user name"), QStringLiteral("user/name"),
+             QStringLiteral("姓名"), QStringLiteral("地址")},
+            true);
+        QCOMPARE(asciiUnique,
+                 (QStringList{QStringLiteral("user_name"), QStringLiteral("user_name_2"),
+                              QStringLiteral("column_3"), QStringLiteral("column_4")}));
+
+        quesail::QueryResult res;
+        res.columns = {QStringLiteral("a b"), QStringLiteral("a/b")};
+        res.rows = {{QStringLiteral("x"), QStringLiteral("y")}};
+        const QString xml = quesail::exportQueryResultAsXml(res);
+        QVERIFY(xml.contains(QStringLiteral("<a_b>x</a_b>")));
+        QVERIFY(xml.contains(QStringLiteral("<a_b_2>y</a_b_2>")));
+    }
+
+    // AW2: Redshift Serverless host detection & SYS_QUERY_HISTORY active queries SQL
+    {
+        QVERIFY(quesail::isRedshiftServerlessHost(
+            QStringLiteral("workgroup.123456.us-east-1.redshift-serverless.amazonaws.com")));
+        QVERIFY(!quesail::isRedshiftServerlessHost(
+            QStringLiteral("cluster1.abc.us-east-1.redshift.amazonaws.com")));
+        const QString serverlessSql = quesail::buildRedshiftActiveQueriesSql(true, 100);
+        QVERIFY(serverlessSql.contains(QStringLiteral("FROM sys_query_history")));
+        QVERIFY(serverlessSql.contains(QStringLiteral("LIMIT 100;")));
+        const QString provSql = quesail::buildRedshiftActiveQueriesSql(false, 50);
+        QVERIFY(provSql.contains(QStringLiteral("FROM stv_recents")));
+    }
+
+    // AW3: PostgreSQL WITH (...) storage options emitted even without autovacuum_enabled
+    {
+        const QString withClause = quesail::formatPostgresTableStorageOptionsClause({
+            QStringLiteral("autovacuum_vacuum_threshold=100"),
+            QStringLiteral("fillfactor=80"),
+            QStringLiteral("toast.autovacuum_enabled=false"),
+        });
+        QCOMPARE(withClause,
+                 QStringLiteral("WITH (autovacuum_vacuum_threshold = 100, fillfactor = 80, toast.autovacuum_enabled = false)"));
+    }
+
+    // AW4: PostgreSQL partitioned table row & size aggregation via pg_partition_tree
+    {
+        const QString statsSql = quesail::buildPostgresPartitionedTableStatsSql(
+            QStringLiteral("analytics"), QStringLiteral("events"));
+        QVERIFY(statsSql.contains(QStringLiteral("pg_catalog.pg_partition_tree(parent.oid)")));
+        QVERIFY(statsSql.contains(QStringLiteral("GREATEST(child.reltuples, 0)")));
+        QVERIFY(statsSql.contains(QStringLiteral("pg_catalog.pg_total_relation_size(child.oid)")));
+        QVERIFY(statsSql.contains(QStringLiteral("n.nspname = 'analytics' AND parent.relname = 'events'")));
+    }
+
+    // AW5: MySQL 9.x native VECTOR(N) type validation
+    {
+        const auto vecExplicit = quesail::inspectMysqlVectorColumnType(QStringLiteral("VECTOR(1536)"), 9);
+        QVERIFY(vecExplicit.isVectorType);
+        QVERIFY(vecExplicit.valid);
+        QCOMPARE(vecExplicit.dimensions, 1536);
+        QCOMPARE(vecExplicit.normalizedType, QStringLiteral("VECTOR(1536)"));
+
+        const auto vecDefault = quesail::inspectMysqlVectorColumnType(QStringLiteral("vector"), 9);
+        QVERIFY(vecDefault.isVectorType);
+        QVERIFY(vecDefault.valid);
+        QCOMPARE(vecDefault.dimensions, 2048);
+        QCOMPARE(vecDefault.normalizedType, QStringLiteral("VECTOR(2048)"));
+    }
+
+    // AW6a: Doris SHOW CREATE TABLE index extraction
+    {
+        const QString dorisDdl = QStringLiteral(
+            "CREATE TABLE `logs` (\n"
+            "  `id` BIGINT,\n"
+            "  `msg` TEXT,\n"
+            "  `uid` BIGINT,\n"
+            "  INDEX idx_msg (`msg`) USING INVERTED PROPERTIES(\"parser\" = \"english\") COMMENT 'fulltext idx',\n"
+            "  INDEX idx_uid (`uid`) USING BITMAP\n"
+            ") ENGINE=OLAP;");
+        const auto idxList = quesail::parseDorisShowCreateTableIndexes(dorisDdl);
+        QCOMPARE(idxList.size(), 2);
+        QCOMPARE(idxList.at(0).name, QStringLiteral("idx_msg"));
+        QCOMPARE(idxList.at(0).columns, (QStringList{QStringLiteral("msg")}));
+        QCOMPARE(idxList.at(0).indexType, QStringLiteral("INVERTED"));
+        QCOMPARE(idxList.at(0).comment, QStringLiteral("fulltext idx"));
+        QCOMPARE(idxList.at(1).name, QStringLiteral("idx_uid"));
+        QCOMPARE(idxList.at(1).indexType, QStringLiteral("BITMAP"));
+    }
+
+    // AW6b: PostgreSQL COPY ... (mapped columns) FROM STDIN SQL builder
+    {
+        const QString copySql = quesail::buildPostgresCopyFromStdinSql(
+            QStringLiteral("public"), QStringLiteral("orders"),
+            {QStringLiteral("id"), QStringLiteral("amount")}, true, true, QLatin1Char(','));
+        QCOMPARE(copySql,
+                 QStringLiteral("COPY \"public\".\"orders\" (\"id\", \"amount\") FROM STDIN WITH (FORMAT csv, HEADER true, DELIMITER ',');"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAWBugFixesAndRegressions() {
+    // Regression AW1: Leading xml/digit names stay valid XML & unique
+    {
+        const QStringList tags = quesail::sanitizeUniqueXmlElementNames(
+            {QStringLiteral("xml_id"), QStringLiteral("xml id"), QStringLiteral("123")}, true);
+        QCOMPARE(tags, (QStringList{QStringLiteral("_xml_id"), QStringLiteral("_xml_id_2"), QStringLiteral("_123")}));
+    }
+
+    // Regression AW3: Invalid reloptions keys ignored; duplicate keys overwrite cleanly
+    {
+        QVERIFY(quesail::formatPostgresTableStorageOptionsClause({QStringLiteral("bad key=1"), QStringLiteral("noequals")}).isEmpty());
+        const QString deduped = quesail::formatPostgresTableStorageOptionsClause(
+            {QStringLiteral("fillfactor=70"), QStringLiteral("fillfactor=90")});
+        QCOMPARE(deduped, QStringLiteral("WITH (fillfactor = 90)"));
+    }
+
+    // Regression AW4: Empty PG schema/table returns empty; single quotes escaped
+    {
+        QVERIFY(quesail::buildPostgresPartitionedTableStatsSql(QString(), QStringLiteral("t")).isEmpty());
+        const QString quoted = quesail::buildPostgresPartitionedTableStatsSql(
+            QStringLiteral("s'1"), QStringLiteral("t'2"));
+        QVERIFY(quoted.contains(QStringLiteral("s''1")));
+        QVERIFY(quoted.contains(QStringLiteral("t''2")));
+    }
+
+    // Regression AW5: Invalid MySQL VECTOR dimensions & MySQL < 9 version errors; non-VECTOR ignored
+    {
+        QVERIFY(!quesail::inspectMysqlVectorColumnType(QStringLiteral("VECTOR(0)"), 9).valid);
+        QVERIFY(!quesail::inspectMysqlVectorColumnType(QStringLiteral("VECTOR(20000)"), 9).valid);
+        QVERIFY(!quesail::inspectMysqlVectorColumnType(QStringLiteral("VECTOR(abc)"), 9).valid);
+        const auto v8 = quesail::inspectMysqlVectorColumnType(QStringLiteral("VECTOR(512)"), 8);
+        QVERIFY(v8.isVectorType);
+        QVERIFY(!v8.valid);
+        QVERIFY(!v8.error.isEmpty());
+        QVERIFY(!quesail::inspectMysqlVectorColumnType(QStringLiteral("VARCHAR(255)"), 9).isVectorType);
+    }
+
+    // Regression AW6b: Empty PG copy table returns empty; tab delimiter escaped as E'\t'
+    {
+        QVERIFY(quesail::buildPostgresCopyFromStdinSql(
+                    QStringLiteral("public"), QString(), {QStringLiteral("id")})
+                    .isEmpty());
+        const QString tsvCopy = quesail::buildPostgresCopyFromStdinSql(
+            QString(), QStringLiteral("events"), {}, false, false, QLatin1Char('\t'));
+        QCOMPARE(tsvCopy,
+                 QStringLiteral("COPY \"events\" FROM STDIN WITH (FORMAT text, DELIMITER E'\\t');"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAXFeatures() {
+    // AX1: MySQL functional index expression formatting + regular key formatting
+    {
+        QCOMPARE(quesail::formatMysqlIndexKeyPart(
+                     quesail::DatabaseKind::MySQL, QStringLiteral("email"), {}, 64, QStringLiteral("D")),
+                 QStringLiteral("`email`(64) DESC"));
+        QCOMPARE(quesail::formatMysqlIndexKeyPart(
+                     quesail::DatabaseKind::MySQL, {}, QStringLiteral("lower(`email`)"), {}, QStringLiteral("D")),
+                 QStringLiteral("(lower(`email`)) DESC"));
+    }
+
+    // AX2: Merge consecutive single-table ALTER TABLE statements for supported dialects
+    {
+        const QStringList mysqlAlters{
+            QStringLiteral("ALTER TABLE `users` ADD COLUMN `age` INT;"),
+            QStringLiteral("ALTER TABLE `users` ADD COLUMN `bio` TEXT;"),
+            QStringLiteral("ALTER TABLE `users` MODIFY COLUMN `name` VARCHAR(120);"),
+            QStringLiteral("CREATE INDEX `idx_age` ON `users` (`age`);"),
+            QStringLiteral("ALTER TABLE `users` DROP COLUMN `legacy`;"),
+        };
+        const QStringList merged = quesail::mergeSingleTableAlterStatements(
+            quesail::DatabaseKind::MySQL, mysqlAlters);
+        QCOMPARE(merged.size(), 3);
+        QVERIFY(merged.at(0).startsWith(QStringLiteral("ALTER TABLE `users`")));
+        QVERIFY(merged.at(0).contains(QStringLiteral("ADD COLUMN `age` INT,\n")));
+        QVERIFY(merged.at(0).contains(QStringLiteral("MODIFY COLUMN `name` VARCHAR(120);")));
+        QCOMPARE(merged.at(1), QStringLiteral("CREATE INDEX `idx_age` ON `users` (`age`);"));
+        QCOMPARE(merged.at(2), QStringLiteral("ALTER TABLE `users` DROP COLUMN `legacy`;"));
+
+        // Unsupported dialects (e.g. SQLite / SQLServer) stay unmerged
+        const QStringList sqliteStmts{
+            QStringLiteral("ALTER TABLE \"t\" ADD COLUMN a INT;"),
+            QStringLiteral("ALTER TABLE \"t\" ADD COLUMN b INT;"),
+        };
+        QCOMPARE(quesail::mergeSingleTableAlterStatements(quesail::DatabaseKind::SQLite, sqliteStmts),
+                 sqliteStmts);
+    }
+
+    // AX3: Safe PostgreSQL UPDATE ... FROM generator (keyed & keyless)
+    {
+        const auto keyed = quesail::buildPostgresUpdateFromSql(
+            QStringLiteral("public"), QStringLiteral("users"), QStringLiteral("users_stage"),
+            {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("score")},
+            {QStringLiteral("id")});
+        QVERIFY(keyed.hasExplicitKey);
+        QVERIFY(keyed.warning.isEmpty());
+        QCOMPARE(keyed.sql,
+                 QStringLiteral("UPDATE \"public\".\"users\" AS t\n"
+                                "SET \"name\" = s.\"name\", \"score\" = s.\"score\"\n"
+                                "FROM \"public\".\"users_stage\" AS s\n"
+                                "WHERE t.\"id\" = s.\"id\";"));
+
+        const auto keyless = quesail::buildPostgresUpdateFromSql(
+            QStringLiteral("public"), QStringLiteral("logs"), QStringLiteral("logs_stage"),
+            {QStringLiteral("ts"), QStringLiteral("msg")});
+        QVERIFY(!keyless.hasExplicitKey);
+        QVERIFY(!keyless.warning.isEmpty());
+        QVERIFY(!keyless.sql.contains(QStringLiteral("srcON")));
+        QVERIFY(keyless.sql.contains(QStringLiteral("WHERE /* TODO: specify join condition */ t.\"ts\" = s.\"ts\";")));
+    }
+
+    // AX4: PostgreSQL database & schema size catalog SQL
+    {
+        const QString dbSizes = quesail::buildPostgresDatabaseSizesSql(false);
+        QVERIFY(dbSizes.contains(QStringLiteral("pg_catalog.pg_database_size(d.oid)")));
+        QVERIFY(dbSizes.contains(QStringLiteral("WHERE NOT d.datistemplate")));
+
+        const QString schemaSizes = quesail::buildPostgresSchemaSizesSql(true);
+        QVERIFY(schemaSizes.contains(QStringLiteral("pg_catalog.pg_total_relation_size(c.oid)")));
+        QVERIFY(schemaSizes.contains(QStringLiteral("n.nspname NOT IN ('pg_catalog', 'information_schema')")));
+    }
+
+    // AX5: ClickHouse join_use_nulls = 0 catalog safety guard
+    {
+        QCOMPARE(quesail::ensureClickHouseCatalogSafeSettings(
+                     QStringLiteral("SELECT name, type FROM system.columns FORMAT JSONEachRow;")),
+                 QStringLiteral("SELECT name, type FROM system.columns SETTINGS join_use_nulls = 0 FORMAT JSONEachRow;"));
+        QCOMPARE(quesail::ensureClickHouseCatalogSafeSettings(
+                     QStringLiteral("SELECT name FROM system.tables SETTINGS max_threads = 2;")),
+                 QStringLiteral("SELECT name FROM system.tables SETTINGS max_threads = 2, join_use_nulls = 0;"));
+    }
+
+    // AX6: Dialect-specific client application name connection properties
+    {
+        QCOMPARE(quesail::clientApplicationNameProperty(quesail::DatabaseKind::MySQL),
+                 qMakePair(QStringLiteral("program_name"), QStringLiteral("Quesail")));
+        QCOMPARE(quesail::clientApplicationNameProperty(quesail::DatabaseKind::PostgreSQL),
+                 qMakePair(QStringLiteral("application_name"), QStringLiteral("Quesail")));
+        QCOMPARE(quesail::clientApplicationNameProperty(quesail::DatabaseKind::SQLServer),
+                 qMakePair(QStringLiteral("Application Name"), QStringLiteral("Quesail")));
+        QCOMPARE(quesail::clientApplicationNameProperty(quesail::DatabaseKind::Oracle),
+                 qMakePair(QStringLiteral("v$session.program"), QStringLiteral("Quesail")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAXBugFixesAndRegressions() {
+    // Regression AX1: Already-parenthesized expression not double-wrapped; empty returns empty
+    {
+        QCOMPARE(quesail::formatMysqlIndexKeyPart(
+                     quesail::DatabaseKind::MySQL, {}, QStringLiteral("(lower(`email`))")),
+                 QStringLiteral("(lower(`email`))"));
+        QVERIFY(quesail::formatMysqlIndexKeyPart(quesail::DatabaseKind::MySQL, {}, {}).isEmpty());
+    }
+
+    // Regression AX2: Different tables are never merged across consecutive ALTER TABLE statements
+    {
+        const QStringList diffTables{
+            QStringLiteral("ALTER TABLE `t1` ADD COLUMN a INT;"),
+            QStringLiteral("ALTER TABLE `t2` ADD COLUMN b INT;"),
+        };
+        QCOMPARE(quesail::mergeSingleTableAlterStatements(quesail::DatabaseKind::MySQL, diffTables),
+                 diffTables);
+    }
+
+    // Regression AX3 & AX5: Empty PG UPDATE FROM rejected; idempotent join_use_nulls = 0 untouched
+    {
+        QVERIFY(quesail::buildPostgresUpdateFromSql(
+                    QString(), QString(), QStringLiteral("src"), {QStringLiteral("a")})
+                    .sql.isEmpty());
+        const QString alreadySafe = QStringLiteral("SELECT * FROM system.tables SETTINGS join_use_nulls = 0;");
+        QCOMPARE(quesail::ensureClickHouseCatalogSafeSettings(alreadySafe), alreadySafe);
+    }
+
+    // Regression AX6: Application name strips injection chars and truncates at 63 chars
+    {
+        const QString dirty(QStringLiteral("My;App\nName") + QString(80, QLatin1Char('Z')));
+        const auto prop = quesail::clientApplicationNameProperty(quesail::DatabaseKind::PostgreSQL, dirty);
+        QCOMPARE(prop.first, QStringLiteral("application_name"));
+        QCOMPARE(prop.second.size(), 63);
+        QVERIFY(!prop.second.contains(QLatin1Char(';')));
+        QVERIFY(!prop.second.contains(QLatin1Char('\n')));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAYFeatures() {
+    // AY1: MySQL DELIMITER $$ / fallback delimiter routine wrapper
+    {
+        const QString wrapped = quesail::wrapMysqlRoutineWithDelimiter(
+            QStringLiteral("CREATE PROCEDURE p() BEGIN SELECT 1; END;"));
+        QCOMPARE(wrapped,
+                 QStringLiteral("DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;"));
+
+        const QString hasDollar = quesail::wrapMysqlRoutineWithDelimiter(
+            QStringLiteral("CREATE PROCEDURE p() BEGIN SELECT '$$'; END;"));
+        QVERIFY(hasDollar.startsWith(QStringLiteral("DELIMITER //\n")));
+        QVERIFY(hasDollar.endsWith(QStringLiteral("END//\nDELIMITER ;")));
+    }
+
+    // AY2: Sorted MySQL privileges with 8.0 dynamic privilege descriptions
+    {
+        const auto privs = quesail::describeAndSortMysqlPrivileges({
+            QStringLiteral("select"),
+            QStringLiteral("BACKUP_ADMIN"),
+            QStringLiteral("SYSTEM_USER"),
+            QStringLiteral("SELECT"),
+            QStringLiteral("ALTER"),
+        });
+        QCOMPARE(privs.size(), 4);
+        QCOMPARE(privs.at(0).name, QStringLiteral("ALTER"));
+        QVERIFY(!privs.at(0).dynamicPrivilege);
+        QCOMPARE(privs.at(1).name, QStringLiteral("BACKUP_ADMIN"));
+        QVERIFY(privs.at(1).dynamicPrivilege);
+        QVERIFY(!privs.at(1).description.isEmpty());
+        QCOMPARE(privs.at(2).name, QStringLiteral("SELECT"));
+        QVERIFY(!privs.at(2).dynamicPrivilege);
+        QCOMPARE(privs.at(3).name, QStringLiteral("SYSTEM_USER"));
+        QVERIFY(privs.at(3).dynamicPrivilege);
+    }
+
+    // AY3: PostgreSQL 19+ COPY ... TO STDOUT (FORMAT json, FORCE_ARRAY true)
+    {
+        const auto plan = quesail::buildPostgresCopyToJsonSql(
+            QStringLiteral("public"), QStringLiteral("events"), 19, true,
+            {QStringLiteral("id"), QStringLiteral("payload")});
+        QVERIFY(plan.supported);
+        QCOMPARE(plan.sql,
+                 QStringLiteral("COPY \"public\".\"events\" (\"id\", \"payload\") TO STDOUT WITH (FORMAT json, FORCE_ARRAY true);"));
+    }
+
+    // AY4: PostgreSQL schema rename DDL builder
+    {
+        const auto pgRename = quesail::buildRenameSchemaSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("legacy"), QStringLiteral("archive"));
+        QVERIFY(pgRename.supported);
+        QCOMPARE(pgRename.sql, QStringLiteral("ALTER SCHEMA \"legacy\" RENAME TO \"archive\";"));
+    }
+
+    // AY5: Dameng partitioned & sub-partitioned table metadata query
+    {
+        const QString sql = quesail::damengTablePartitionsMetadataSql(
+            QStringLiteral("SALES"), QStringLiteral("ORDERS"), true);
+        QVERIFY(sql.contains(QStringLiteral("FROM ALL_TAB_PARTITIONS p")));
+        QVERIFY(sql.contains(QStringLiteral("LEFT JOIN ALL_TAB_SUBPARTITIONS sp")));
+        QVERIFY(sql.contains(QStringLiteral("p.TABLE_OWNER = 'SALES' AND p.TABLE_NAME = 'ORDERS'")));
+    }
+
+    // AY6a & AY6b: Extract CREATE TABLE target & batch table structure refresh planner
+    {
+        const auto created = quesail::extractCreatedTableFromDdl(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("/* init */\nCREATE TABLE IF NOT EXISTS \"analytics\".\"daily_stats\" (id INT);"));
+        QVERIFY(created.has_value());
+        QCOMPARE(created->schema, QStringLiteral("analytics"));
+        QCOMPARE(created->table, QStringLiteral("daily_stats"));
+
+        const auto tempTbl = quesail::extractCreatedTableFromDdl(
+            quesail::DatabaseKind::PostgreSQL,
+            QStringLiteral("CREATE TEMP TABLE tmp_users (id INT);"));
+        QVERIFY(tempTbl.has_value());
+        QVERIFY(tempTbl->schema.isEmpty());
+        QCOMPARE(tempTbl->table, QStringLiteral("tmp_users"));
+
+        QStringList manyTables;
+        for (int i = 0; i < 120; ++i)
+            manyTables << QStringLiteral("tbl_%1").arg(i);
+        manyTables << QStringLiteral("TBL_0"); // duplicate case-insensitive
+        const auto refresh = quesail::planBatchTableStructureRefresh(manyTables, 50, 2000);
+        QCOMPARE(refresh.normalizedTables.size(), 120);
+        QCOMPARE(refresh.batchCount, 3);
+        QVERIFY(!refresh.truncated);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAYBugFixesAndRegressions() {
+    // Regression AY1: Already-delimited or empty DDL stays intact
+    {
+        const QString delimited = QStringLiteral("DELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT 1; END//");
+        QCOMPARE(quesail::wrapMysqlRoutineWithDelimiter(delimited), delimited);
+        QVERIFY(quesail::wrapMysqlRoutineWithDelimiter(QString()).isEmpty());
+    }
+
+    // Regression AY3 & AY4: PG < 19 rejected for COPY JSON; protected schemas / MySQL rejected for ALTER SCHEMA
+    {
+        const auto pg18 = quesail::buildPostgresCopyToJsonSql(QStringLiteral("public"), QStringLiteral("t"), 18);
+        QVERIFY(!pg18.supported);
+        QVERIFY(!pg18.error.isEmpty());
+
+        QVERIFY(!quesail::buildRenameSchemaSql(quesail::DatabaseKind::PostgreSQL,
+                                               QStringLiteral("public"), QStringLiteral("public2"))
+                     .supported);
+        QVERIFY(!quesail::buildRenameSchemaSql(quesail::DatabaseKind::PostgreSQL,
+                                               QStringLiteral("pg_catalog"), QStringLiteral("sys2"))
+                     .supported);
+        QVERIFY(!quesail::buildRenameSchemaSql(quesail::DatabaseKind::MySQL,
+                                               QStringLiteral("old_db"), QStringLiteral("new_db"))
+                     .supported);
+    }
+
+    // Regression AY5: Empty Dameng owner/table returns empty; includeSubpartitions=false skips join
+    {
+        QVERIFY(quesail::damengTablePartitionsMetadataSql(QString(), QStringLiteral("T")).isEmpty());
+        const QString partOnly = quesail::damengTablePartitionsMetadataSql(
+            QStringLiteral("HR"), QStringLiteral("EMP"), false);
+        QVERIFY(partOnly.contains(QStringLiteral("FROM ALL_TAB_PARTITIONS p")));
+        QVERIFY(!partOnly.contains(QStringLiteral("ALL_TAB_SUBPARTITIONS")));
+    }
+
+    // Regression AY6a & AY6b: Non-table CREATE returns nullopt; refresh caps at maxTables cleanly
+    {
+        QVERIFY(!quesail::extractCreatedTableFromDdl(
+                     quesail::DatabaseKind::PostgreSQL, QStringLiteral("CREATE VIEW v_a AS SELECT 1;"))
+                     .has_value());
+        const auto capped = quesail::planBatchTableStructureRefresh(
+            {QStringLiteral("t1"), QStringLiteral("t2"), QStringLiteral("t3"),
+             QStringLiteral("t4"), QStringLiteral("t5"), QStringLiteral("t6")},
+            2, 5);
+        QVERIFY(capped.truncated);
+        QCOMPARE(capped.normalizedTables.size(), 5);
+        QCOMPARE(capped.batchCount, 3);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAZFeatures() {
+    // AZ1: PostgreSQL URL-based multi-DB re-scoping strips credentials cleanly
+    {
+        QString err;
+        const QString rewritten = quesail::rewritePostgresUrlDatabase(
+            QStringLiteral("jdbc:postgresql://alice:secret@db.internal:5433/default_db?sslmode=require"),
+            QStringLiteral("analytics"), &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(rewritten,
+                 QStringLiteral("jdbc:postgresql://alice@db.internal:5433/analytics?sslmode=require"));
+        QVERIFY(!rewritten.contains(QStringLiteral("secret")));
+
+        const QString nativeRewritten = quesail::rewritePostgresUrlDatabase(
+            QStringLiteral("postgresql://db.internal:5432/postgres"), QStringLiteral("sales"));
+        QCOMPARE(nativeRewritten, QStringLiteral("postgresql://db.internal:5432/sales"));
+    }
+
+    // AZ2: Kafka message fuzzy search & max result bounding
+    {
+        const QVector<quesail::KafkaMessageRecord> msgs{
+            {0, 10, 1000, QStringLiteral("order-1"), QStringLiteral("created")},
+            {0, 11, 2000, QStringLiteral("user-2"), QStringLiteral("order paid")},
+            {1, 12, 3000, QStringLiteral("audit-3"), QStringLiteral("noop")},
+            {1, 13, 4000, QStringLiteral("ORDER-4"), QStringLiteral("shipped")},
+        };
+        quesail::KafkaMessageFilterOptions opts;
+        opts.query = QStringLiteral("order");
+        opts.maxResults = 2;
+        const auto res = quesail::filterKafkaMessages(msgs, opts);
+        QVERIFY(res.truncated);
+        QCOMPARE(res.matches.size(), 2);
+        QCOMPARE(res.matches.at(0).offset, 10);
+        QCOMPARE(res.matches.at(1).offset, 11);
+    }
+
+    // AZ3: Redis inline TTL human labels & persistent/expiring filters
+    {
+        QCOMPARE(quesail::formatRedisTtlLabel(-1), QStringLiteral("永不过期"));
+        QCOMPARE(quesail::formatRedisTtlLabel(-2), QStringLiteral("不存在"));
+        QCOMPARE(quesail::formatRedisTtlLabel(45), QStringLiteral("45s"));
+        QCOMPARE(quesail::formatRedisTtlLabel(3665), QStringLiteral("1h 1m"));
+        QCOMPARE(quesail::formatRedisTtlLabel(90000), QStringLiteral("1d 1h"));
+
+        const QVector<quesail::RedisKeyRowSummary> rows{
+            {QStringLiteral("session:1"), QStringLiteral("string"), 120, QStringLiteral("ok")},
+            {QStringLiteral("config:global"), QStringLiteral("hash"), -1, QStringLiteral("4 fields")},
+            {QStringLiteral("temp:cache"), QStringLiteral("string"), 7200, QStringLiteral("x")},
+        };
+        const auto persistent = quesail::filterRedisKeyRows(
+            rows, {}, quesail::RedisTtlFilter::PersistentOnly);
+        QCOMPARE(persistent.size(), 1);
+        QCOMPARE(persistent.at(0).key, QStringLiteral("config:global"));
+
+        const auto soon = quesail::filterRedisKeyRows(
+            rows, {}, quesail::RedisTtlFilter::ExpiringWithinSeconds, 300);
+        QCOMPARE(soon.size(), 1);
+        QCOMPARE(soon.at(0).key, QStringLiteral("session:1"));
+    }
+
+    // AZ4: Preserve query tabs when disconnecting connection
+    {
+        const QVector<quesail::ui::WorkspaceTabCloseEntry> tabs{
+            {0, QStringLiteral("p1"), true, false},
+            {1, QStringLiteral("p1"), false, false},
+            {2, QStringLiteral("p2"), true, false},
+        };
+        const auto plan = quesail::ui::planTabsOnConnectionClose(tabs, QStringLiteral("p1"), true);
+        QCOMPARE(plan.size(), 3);
+        QCOMPARE(plan.at(0).action, quesail::ui::TabDisconnectAction::DetachPreserveDraft);
+        QCOMPARE(plan.at(1).action, quesail::ui::TabDisconnectAction::CloseTransient);
+        QCOMPARE(plan.at(2).action, quesail::ui::TabDisconnectAction::KeepUntouched);
+    }
+
+    // AZ5: Per-OS-user bastion-host single-instance lock key isolation
+    {
+        const QString aliceA = computePerUserInstanceLockKey(QStringLiteral("Alice"), QStringLiteral("/home/alice/.quesail"));
+        const QString aliceB = computePerUserInstanceLockKey(QStringLiteral("alice"), QStringLiteral("/home/alice/.quesail/"));
+        const QString bob = computePerUserInstanceLockKey(QStringLiteral("bob"), QStringLiteral("/home/bob/.quesail"));
+        QCOMPARE(aliceA, aliceB);
+        QVERIFY(aliceA != bob);
+        QVERIFY(aliceA.startsWith(QStringLiteral("quesail-user-alice-")));
+    }
+
+    // AZ6: Per-database saved SQL query directories & scoped search
+    {
+        const QString dirPath = quesail::buildDatabaseQueryDirectoryPath(
+            QStringLiteral("/Users/demo/Queries"), QStringLiteral("prod-pg"), QStringLiteral("billing"));
+        QCOMPARE(dirPath, QStringLiteral("/Users/demo/Queries/prod-pg/billing"));
+
+        const QVector<quesail::ScopedQueryFileEntry> entries{
+            {QStringLiteral("/Users/demo/Queries/prod-pg/billing/monthly_close.sql"),
+             QStringLiteral("prod-pg"), QStringLiteral("billing"), {QStringLiteral("finance")}},
+            {QStringLiteral("/Users/demo/Queries/prod-pg/users/audit.sql"),
+             QStringLiteral("prod-pg"), QStringLiteral("users"), {QStringLiteral("finance")}},
+        };
+        const auto hits = quesail::searchScopedQueryFiles(
+            entries, QStringLiteral("prod-pg"), QStringLiteral("billing"), QStringLiteral("finance"));
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.at(0).database, QStringLiteral("billing"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintAZBugFixesAndRegressions() {
+    // Regression AZ1: Invalid DB name or non-PG URL fails safely
+    {
+        QString err;
+        QVERIFY(quesail::rewritePostgresUrlDatabase(
+                    QStringLiteral("postgresql://host:5432/db"), QStringLiteral("bad/db"), &err)
+                    .isEmpty());
+        QVERIFY(!err.isEmpty());
+        QVERIFY(quesail::rewritePostgresUrlDatabase(
+                    QStringLiteral("mysql://host:3306/db"), QStringLiteral("other"), &err)
+                    .isEmpty());
+    }
+
+    // Regression AZ2: searchKey=false ignores key-only matches
+    {
+        const QVector<quesail::KafkaMessageRecord> msgs{
+            {0, 1, 1000, QStringLiteral("needle-key"), QStringLiteral("unrelated-body")},
+        };
+        quesail::KafkaMessageFilterOptions opts;
+        opts.query = QStringLiteral("needle");
+        opts.searchKey = false;
+        opts.searchValue = true;
+        QVERIFY(quesail::filterKafkaMessages(msgs, opts).matches.isEmpty());
+    }
+
+    // Regression AZ4: Unsaved edits ALWAYS trigger DetachPreserveDraft even with preserveQueryTabs=false
+    {
+        const QVector<quesail::ui::WorkspaceTabCloseEntry> tabs{
+            {0, QStringLiteral("p1"), false, true},
+            {1, QStringLiteral("p1"), true, true},
+        };
+        const auto plan = quesail::ui::planTabsOnConnectionClose(tabs, QStringLiteral("p1"), false);
+        QCOMPARE(plan.at(0).action, quesail::ui::TabDisconnectAction::DetachPreserveDraft);
+        QCOMPARE(plan.at(1).action, quesail::ui::TabDisconnectAction::DetachPreserveDraft);
+    }
+
+    // Regression AZ5 & AZ6: Unsafe username bounded & path traversal neutralized
+    {
+        const QString longUser(QStringLiteral("u/ser name;") + QString(50, QLatin1Char('a')));
+        const QString lockKey = computePerUserInstanceLockKey(longUser, QStringLiteral("/tmp/d"));
+        QVERIFY(lockKey.size() <= 64);
+        QVERIFY(!lockKey.contains(QLatin1Char('/')));
+        QVERIFY(!lockKey.contains(QLatin1Char(';')));
+
+        const QString safeDir = quesail::buildDatabaseQueryDirectoryPath(
+            QStringLiteral("/base/queries"), QStringLiteral("../etc"), QStringLiteral("../../passwd"));
+        QVERIFY(safeDir.startsWith(QStringLiteral("/base/queries/")));
+        QVERIFY(!safeDir.contains(QStringLiteral("..")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBAFeatures() {
+    // BA1: Dynamic SQL execution plan (\gexec)
+    {
+        const QVector<QStringList> rows{
+            {QStringLiteral("1"), QStringLiteral("ANALYZE public.orders;")},
+            {QStringLiteral("2"), QStringLiteral("   ")},
+            {QStringLiteral("3"), QStringLiteral("-- cleanup\nDROP TABLE temp_old;")},
+            {QStringLiteral("4")},
+        };
+        const auto plan = quesail::buildDynamicSqlExecutionPlan(
+            quesail::DatabaseKind::PostgreSQL, rows, 1, 50, 1024 * 1024);
+        QVERIFY(plan.valid);
+        QCOMPARE(plan.statements.size(), 2);
+        QCOMPARE(plan.skippedEmptyCells, 2);
+        QVERIFY(!plan.truncated);
+        QVERIFY(plan.hasDestructiveOrDdl);
+        QVERIFY(!plan.warning.isEmpty());
+    }
+
+    // BA2: Cassandra CQL consistency level parsing, formatting & write validation
+    {
+        const auto lvl = quesail::parseCqlConsistencyLevel(QStringLiteral("local quorum"));
+        QVERIFY(lvl.has_value());
+        QCOMPARE(*lvl, quesail::CqlConsistencyLevel::LocalQuorum);
+        QCOMPARE(quesail::formatCqlConsistencyLevel(*lvl), QStringLiteral("LOCAL_QUORUM"));
+        QString reason;
+        QVERIFY(quesail::isValidCqlWriteConsistency(*lvl, &reason));
+        QVERIFY(reason.isEmpty());
+        QCOMPARE(quesail::buildCqlConsistencyCommand(*lvl), QStringLiteral("CONSISTENCY LOCAL_QUORUM;"));
+
+        const auto serial = quesail::parseCqlConsistencyLevel(QStringLiteral("SERIAL"));
+        QVERIFY(serial.has_value());
+        QVERIFY(!quesail::isValidCqlWriteConsistency(*serial, &reason));
+        QVERIFY(!reason.isEmpty());
+    }
+
+    // BA3: ApplicationSettings persistence, bundle roundtrip & SqlEditor cursor advance
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgPath = dir.filePath(QStringLiteral("settings.json"));
+
+        ApplicationSettings s;
+        s.themeMode = QStringLiteral("dark");
+        s.advanceCursorOnLineComment = true;
+        s.showResultTabTooltips = false;
+        s.objectNavigation.showColumnNullability = true;
+        s.objectNavigation.sortObjectsAlphabetically = true;
+        s.objectNavigation.sortColumnsAlphabetically = false;
+        s.objectNavigation.sortCaseInsensitive = false;
+        saveApplicationSettings(cfgPath, s);
+
+        const ApplicationSettings loaded = loadApplicationSettings(cfgPath);
+        QVERIFY(loaded.advanceCursorOnLineComment);
+        QVERIFY(!loaded.showResultTabTooltips);
+        QVERIFY(loaded.objectNavigation.showColumnNullability);
+        QVERIFY(loaded.objectNavigation.sortObjectsAlphabetically);
+        QVERIFY(!loaded.objectNavigation.sortColumnsAlphabetically);
+        QVERIFY(!loaded.objectNavigation.sortCaseInsensitive);
+
+        const QByteArray bundle = exportSanitizedSettingsBundle(loaded);
+        ApplicationSettings imported;
+        QString err;
+        QVERIFY(importSanitizedSettingsBundle(bundle, imported, &err));
+        QCOMPARE(imported.themeMode, QStringLiteral("dark"));
+        QVERIFY(imported.advanceCursorOnLineComment);
+        QVERIFY(!imported.showResultTabTooltips);
+
+        QCOMPARE(quesail::ui::formatResultTabTooltip(QStringLiteral("SELECT * FROM t"), false), QString());
+        QCOMPARE(quesail::ui::formatResultTabTooltip(QStringLiteral("SELECT  1\nFROM  t"), true, 32),
+                 QStringLiteral("SELECT 1 FROM t"));
+        QCOMPARE(quesail::ui::formatResultTabTooltip(QString(30, QLatin1Char('x')), true, 16),
+                 QString(16, QLatin1Char('x')) + QStringLiteral("..."));
+
+        SqlEditor ed;
+        ed.setPlainText(QStringLiteral("SELECT 1;\nSELECT 2;\nSELECT 3;"));
+        auto cursor = ed.textCursor();
+        cursor.setPosition(3); // line 0, col 3
+        ed.setTextCursor(cursor);
+        ed.setAdvanceCursorOnLineComment(true);
+        ed.toggleLineComment();
+        QVERIFY(ed.toPlainText().startsWith(QStringLiteral("-- SELECT 1;")));
+        QCOMPARE(ed.textCursor().blockNumber(), 1);
+    }
+
+    // BA4: BigQuery scheduled jobs & dataset routines INFORMATION_SCHEMA queries
+    {
+        quesail::BigQuerySavedQueryInspectOptions opts;
+        opts.projectId = QStringLiteral("analytics-prod");
+        opts.region = QStringLiteral("us");
+        opts.dataset = QStringLiteral("billing_ds");
+        opts.scheduledOnly = true;
+        opts.lookbackDays = 14;
+        opts.limit = 50;
+        const QString jobsSql = quesail::buildBigQueryScheduledJobsSql(opts);
+        QVERIFY(jobsSql.contains(QStringLiteral("`analytics-prod`.`region-us`.INFORMATION_SCHEMA.JOBS_BY_PROJECT")));
+        QVERIFY(jobsSql.contains(QStringLiteral("scheduled_query_%")));
+        QVERIFY(jobsSql.contains(QStringLiteral("destination_table.dataset_id = 'billing_ds'")));
+        QVERIFY(jobsSql.contains(QStringLiteral("LIMIT 50;")));
+
+        const QString routinesSql = quesail::buildBigQueryDatasetRoutinesSql(
+            QStringLiteral("analytics-prod"), QStringLiteral("billing_ds"));
+        QVERIFY(routinesSql.contains(QStringLiteral("`analytics-prod`.`billing_ds`.INFORMATION_SCHEMA.ROUTINES")));
+    }
+
+    // BA5: Consistent schema & connection resolution for opened .sql scripts
+    {
+        const QVector<quesail::ScriptFolderBinding> bindings{
+            {QStringLiteral("/repo/sql/pg"), QStringLiteral("p_pg"), QStringLiteral("app_db"), QString{}},
+        };
+        const quesail::ScriptContextTarget active{
+            QStringLiteral("p_pg"), QStringLiteral("app_db"), QStringLiteral("analytics")};
+        const auto resolved = quesail::resolveOpenedScriptContext(
+            QStringLiteral("/repo/sql/pg/report.sql"),
+            bindings,
+            active,
+            {QStringLiteral("p_pg"), QStringLiteral("p_mysql")});
+        QCOMPARE(resolved.source, quesail::ScriptContextSource::FolderBinding);
+        QCOMPARE(resolved.target.profileId, QStringLiteral("p_pg"));
+        QCOMPARE(resolved.target.database, QStringLiteral("app_db"));
+        QCOMPARE(resolved.target.schema, QStringLiteral("analytics"));
+        QVERIFY(resolved.preservedActiveSchema);
+
+        const auto fallback = quesail::resolveOpenedScriptContext(
+            QStringLiteral("/other/ad_hoc.sql"),
+            bindings,
+            active,
+            {QStringLiteral("p_pg"), QStringLiteral("p_mysql")});
+        QCOMPARE(fallback.source, quesail::ScriptContextSource::ActiveContext);
+        QCOMPARE(fallback.target.schema, QStringLiteral("analytics"));
+    }
+
+    // BA6: MongoDB SSH tunnel URI rewrite & directConnection
+    {
+        const auto res = quesail::rewriteMongoUriForSshTunnel(
+            QStringLiteral("mongodb+srv://alice:s3cr3t@cluster0.internal.net/orders?replicaSet=rs0&authSource=admin&tls=true"),
+            QStringLiteral("127.0.0.1"), 27018, true);
+        QVERIFY(res.valid);
+        QVERIFY(res.forcedDirectConnection);
+        QVERIFY(res.rewrittenUri.startsWith(QStringLiteral("mongodb://alice@127.0.0.1:27018/orders?")));
+        QVERIFY(!res.rewrittenUri.contains(QStringLiteral("s3cr3t")));
+        QVERIFY(!res.rewrittenUri.contains(QStringLiteral("replicaSet=")));
+        QVERIFY(res.rewrittenUri.contains(QStringLiteral("directConnection=true")));
+        QVERIFY(res.rewrittenUri.contains(QStringLiteral("authSource=admin")));
+    }
+
+    // BA7: Reserved keyword column name matching in editable result grid
+    {
+        QCOMPARE(quesail::normalizeEditableColumnLookupName(QStringLiteral("`t`.`level`")), QStringLiteral("level"));
+        QCOMPARE(quesail::normalizeEditableColumnLookupName(QStringLiteral("[dbo].[order]")), QStringLiteral("order"));
+        QCOMPARE(quesail::normalizeEditableColumnLookupName(QStringLiteral("\"schema\".\"GROUP\"")), QStringLiteral("GROUP"));
+
+        quesail::TableDefinition schema;
+        quesail::TableColumn c1;
+        c1.name = QStringLiteral("id");
+        quesail::TableColumn c2;
+        c2.name = QStringLiteral("level");
+        quesail::TableColumn c3;
+        c3.name = QStringLiteral("Order");
+        schema.columns = {c1, c2, c3};
+
+        QCOMPARE(quesail::resolveEditableTableColumnIndex(schema, QStringLiteral("`level`"), quesail::DatabaseKind::MySQL), 1);
+        QCOMPARE(quesail::resolveEditableTableColumnIndex(schema, QStringLiteral("\"t\".\"order\""), quesail::DatabaseKind::PostgreSQL), 2);
+        QCOMPARE(quesail::resolveEditableTableColumnIndex(schema, QStringLiteral("missing_col")), -1);
+    }
+
+    // BA9: Navigator column nullability label & separate object/column sorting
+    {
+        quesail::NavigatorColumnLabelOptions opts;
+        opts.showType = true;
+        opts.showNullability = true;
+        opts.showComment = true;
+        QCOMPARE(quesail::formatNavigatorColumnLabel(QStringLiteral("status"), QStringLiteral("varchar(32)"), false, QStringLiteral("状态"), opts),
+                 QStringLiteral("status (varchar(32), NOT NULL, 状态)"));
+        QCOMPARE(quesail::formatNavigatorColumnLabel(QStringLiteral("note"), QStringLiteral("text"), true, QString{}, opts),
+                 QStringLiteral("note (text, NULL)"));
+
+        quesail::NavigatorSortPolicy sortPolicy;
+        sortPolicy.sortObjectsAlphabetically = true;
+        sortPolicy.sortColumnsAlphabetically = false;
+        sortPolicy.caseInsensitive = true;
+
+        const QStringList objects{QStringLiteral("zeta"), QStringLiteral("Alpha"), QStringLiteral("beta")};
+        QCOMPARE(quesail::sortNavigatorEntries(objects, false, sortPolicy),
+                 (QStringList{QStringLiteral("Alpha"), QStringLiteral("beta"), QStringLiteral("zeta")}));
+
+        const QStringList cols{QStringLiteral("id"), QStringLiteral("user_id"), QStringLiteral("amount")};
+        QCOMPARE(quesail::sortNavigatorEntries(cols, true, sortPolicy), cols);
+    }
+
+    // BA10-BA12: SQLite load_extension SQL, SQL file tab launch decision, schema-qualified COMMENT DDL
+    {
+        QString err;
+        const QString loadSql = quesail::buildSqliteLoadExtensionSql(
+            {QStringLiteral("/opt/fts/lib's_tok.so"), QStringLiteral("sqlite3_custom_fts_init")}, &err);
+        QCOMPARE(loadSql, QStringLiteral("SELECT load_extension('/opt/fts/lib''s_tok.so', 'sqlite3_custom_fts_init');"));
+
+        const auto tabDecision = quesail::decideSqlFileExecutionTarget(true, 128 * 1024, 1);
+        QCOMPARE(tabDecision.target, quesail::SqlFileExecutionTarget::NewQueryTab);
+        QVERIFY(tabDecision.openInNewTabAllowed);
+
+        const QStringList ddl = quesail::buildTableCommentDdlStatements(
+            quesail::DatabaseKind::Oracle,
+            QStringLiteral("hr"),
+            QStringLiteral("employees"),
+            QStringLiteral("员工主表"),
+            {{QStringLiteral("emp_no"), QStringLiteral("工号 '主键'")}},
+            true);
+        QCOMPARE(ddl.size(), 2);
+        QVERIFY(ddl.at(0).contains(QStringLiteral("COMMENT ON TABLE \"hr\".\"employees\" IS '员工主表';")));
+        QVERIFY(ddl.at(1).contains(QStringLiteral("COMMENT ON COLUMN \"hr\".\"employees\".\"emp_no\" IS '工号 ''主键''';")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBABugFixesAndRegressions() {
+    // Regression BA1: Truncation & negative column index safety for \gexec
+    {
+        QVERIFY(!quesail::buildDynamicSqlExecutionPlan(quesail::DatabaseKind::PostgreSQL, {{QStringLiteral("SELECT 1")}}, -1).valid);
+        const QVector<QStringList> rows{{QStringLiteral("SELECT 1")}, {QStringLiteral("SELECT 2")}, {QStringLiteral("SELECT 3")}};
+        const auto capped = quesail::buildDynamicSqlExecutionPlan(quesail::DatabaseKind::PostgreSQL, rows, 0, 2);
+        QVERIFY(capped.valid);
+        QCOMPARE(capped.statements.size(), 2);
+        QVERIFY(capped.truncated);
+    }
+
+    // Regression BA2/BA4/BA6: Invalid CQL consistency, BigQuery project validation, Mongo tunnel validation
+    {
+        QVERIFY(!quesail::parseCqlConsistencyLevel(QStringLiteral("INVALID_QUORUM")).has_value());
+        quesail::BigQuerySavedQueryInspectOptions badBq;
+        badBq.projectId = QStringLiteral("INVALID PROJECT!");
+        QVERIFY(quesail::buildBigQueryScheduledJobsSql(badBq).isEmpty());
+        QVERIFY(!quesail::rewriteMongoUriForSshTunnel(QStringLiteral("mysql://host/db"), QStringLiteral("127.0.0.1"), 27017).valid);
+        QVERIFY(!quesail::rewriteMongoUriForSshTunnel(QStringLiteral("mongodb://h/db"), QStringLiteral("127.0.0.1"), 0).valid);
+        const auto ipv6 = quesail::rewriteMongoUriForSshTunnel(QStringLiteral("mongodb://h/db"), QStringLiteral("::1"), 27019, false);
+        QVERIFY(ipv6.valid);
+        QVERIFY(ipv6.rewrittenUri.startsWith(QStringLiteral("mongodb://[::1]:27019/db")));
+    }
+
+    // Regression BA8: Stale / timed-out connection recovery diagnosis vs regular SQL syntax error
+    {
+        const auto mysqlGone = quesail::diagnoseStaleConnectionError(
+            quesail::DatabaseKind::MySQL, QStringLiteral("2006"), QStringLiteral("MySQL server has gone away"));
+        QVERIFY(mysqlGone.isStaleConnection);
+        QVERIFY(mysqlGone.shouldInvalidateMetadata);
+        QCOMPARE(mysqlGone.category, QStringLiteral("server_gone"));
+
+        const auto pgAdminStop = quesail::diagnoseStaleConnectionError(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("57P01"), QStringLiteral("terminating connection due to administrator command"));
+        QVERIFY(pgAdminStop.isStaleConnection);
+        QVERIFY(pgAdminStop.shouldInvalidateMetadata);
+
+        const auto sshLost = quesail::diagnoseStaleConnectionError(
+            quesail::DatabaseKind::PostgreSQL, QString{}, QStringLiteral("SSH tunnel channel closed: EOF while reading"));
+        QVERIFY(sshLost.isStaleConnection);
+        QCOMPARE(sshLost.category, QStringLiteral("tunnel_closed"));
+
+        const auto syntaxErr = quesail::diagnoseStaleConnectionError(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("42601"), QStringLiteral("syntax error at or near \"FROM\""));
+        QVERIFY(!syntaxErr.isStaleConnection);
+        QVERIFY(!syntaxErr.shouldInvalidateMetadata);
+    }
+
+    // Regression BA10-BA12: SQLite path/entry rejection, oversized SQL file forced background, GBase8c/GBase8a comment DDL
+    {
+        QString err;
+        QVERIFY(quesail::buildSqliteLoadExtensionSql({QStringLiteral("../evil.so"), QString{}}, &err).isEmpty());
+        QVERIFY(quesail::buildSqliteLoadExtensionSql({QStringLiteral("/ok/fts.dll"), QStringLiteral("bad;entry()")}, &err).isEmpty());
+
+        const auto bigFileDecision = quesail::decideSqlFileExecutionTarget(true, 16LL * 1024 * 1024, 1, 4LL * 1024 * 1024);
+        QCOMPARE(bigFileDecision.target, quesail::SqlFileExecutionTarget::BackgroundTask);
+        QVERIFY(!bigFileDecision.openInNewTabAllowed);
+
+        const QStringList gbase8c = quesail::buildTableCommentDdlStatements(
+            quesail::DatabaseKind::GBase8c, QStringLiteral("fin"), QStringLiteral("ledger"), QStringLiteral("总账"),
+            {{QStringLiteral("amt"), QStringLiteral("金额")}}, true);
+        QCOMPARE(gbase8c.size(), 2);
+        QVERIFY(gbase8c.at(1).contains(QStringLiteral("COMMENT ON COLUMN")));
+
+        const QStringList gbase8a = quesail::buildTableCommentDdlStatements(
+            quesail::DatabaseKind::GBase8a, QStringLiteral("fin"), QStringLiteral("ledger"), QStringLiteral("总账"),
+            {{QStringLiteral("amt"), QStringLiteral("金额")}}, true);
+        QCOMPARE(gbase8a.size(), 1);
+        QVERIFY(gbase8a.at(0).contains(QStringLiteral("ALTER TABLE")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBBFeatures() {
+    // BB1: Binary hex paste parser, dialect SQL literal formatter & Oracle RAW display
+    {
+        const auto parsed = quesail::parsePastedBinaryHex(QStringLiteral("0xdead-beef 01"));
+        QVERIFY(parsed.has_value());
+        QCOMPARE(*parsed, QByteArray::fromHex("deadbeef01"));
+
+        QCOMPARE(quesail::formatBinarySqlLiteral(QByteArray::fromHex("cafe01"), quesail::DatabaseKind::Oracle),
+                 QStringLiteral("HEXTORAW('CAFE01')"));
+        QCOMPARE(quesail::formatBinarySqlLiteral(QByteArray::fromHex("cafe01"), quesail::DatabaseKind::PostgreSQL),
+                 QStringLiteral("E'\\\\xcafe01'"));
+        QCOMPARE(quesail::formatBinarySqlLiteral(QByteArray::fromHex("cafe01"), quesail::DatabaseKind::MySQL),
+                 QStringLiteral("X'CAFE01'"));
+        QCOMPARE(quesail::formatBinarySqlLiteral(QByteArray::fromHex("cafe01"), quesail::DatabaseKind::SQLServer),
+                 QStringLiteral("0xCAFE01"));
+
+        const QByteArray raw16 = QByteArray::fromHex("00112233445566778899aabbccddeeff");
+        QCOMPARE(quesail::formatOracleRawDisplay(raw16, false),
+                 QStringLiteral("00112233445566778899AABBCCDDEEFF"));
+        QCOMPARE(quesail::formatOracleRawDisplay(raw16, true),
+                 QStringLiteral("00112233-4455-6677-8899-AABBCCDDEEFF"));
+    }
+
+    // BB2: Base64 / data URI image decoder
+    {
+        // Minimal valid 1x1 PNG bytes
+        const QByteArray pngHeader = QByteArray::fromHex("89504E470D0A1A0A0000000D49484452");
+        const QString uriCell = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngHeader.toBase64());
+        const auto decoded = quesail::decodeBase64ImageCell(uriCell);
+        QVERIFY(decoded.valid);
+        QVERIFY(decoded.hadDataUriPrefix);
+        QCOMPARE(decoded.mimeType, QStringLiteral("image/png"));
+        QCOMPARE(decoded.imageBytes, pngHeader);
+
+        const QByteArray svg("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+        const auto svgDecoded = quesail::decodeBase64ImageCell(QString::fromLatin1(svg.toBase64()));
+        QVERIFY(svgDecoded.valid);
+        QVERIFY(!svgDecoded.hadDataUriPrefix);
+        QCOMPARE(svgDecoded.mimeType, QStringLiteral("image/svg+xml"));
+    }
+
+    // BB3: SQLite ATTACH / DETACH DATABASE & PRAGMA database_list parsing
+    {
+        QString err;
+        const QString attach = quesail::buildSqliteAttachDatabaseSql(
+            QStringLiteral("/data/archive'2026.db"), QStringLiteral("archive_db"), &err);
+        QCOMPARE(attach, QStringLiteral("ATTACH DATABASE '/data/archive''2026.db' AS \"archive_db\";"));
+        const QString detach = quesail::buildSqliteDetachDatabaseSql(QStringLiteral("archive_db"), &err);
+        QCOMPARE(detach, QStringLiteral("DETACH DATABASE \"archive_db\";"));
+
+        const auto list = quesail::parseSqliteDatabaseListRows({
+            {QStringLiteral("0"), QStringLiteral("main"), QStringLiteral("/data/app.db")},
+            {QStringLiteral("2"), QStringLiteral("archive_db"), QStringLiteral("/data/archive.db")},
+        });
+        QCOMPARE(list.size(), 2);
+        QVERIFY(list.at(0).isMainOrTemp);
+        QVERIFY(!list.at(1).isMainOrTemp);
+        QCOMPARE(list.at(1).alias, QStringLiteral("archive_db"));
+    }
+
+    // BB4: ClickHouse dictionaries SQL + HTTP proxy error unwrapping
+    {
+        const QString catSql = quesail::buildClickHouseDictionariesCatalogSql(QStringLiteral("analytics"));
+        QVERIFY(catSql.contains(QStringLiteral("system.dictionaries")));
+        QVERIFY(catSql.contains(QStringLiteral("WHERE database = 'analytics'")));
+
+        QCOMPARE(quesail::buildClickHouseShowCreateDictionarySql(QStringLiteral("analytics"), QStringLiteral("geo_ip")),
+                 QStringLiteral("SHOW CREATE DICTIONARY `analytics`.`geo_ip`;"));
+        QCOMPARE(quesail::buildClickHouseReloadDictionarySql(QStringLiteral("analytics"), QStringLiteral("geo_ip")),
+                 QStringLiteral("SYSTEM RELOAD DICTIONARY `analytics`.`geo_ip`;"));
+
+        const QString unwrapped = quesail::extractClickHouseHttpErrorMessage(
+            500,
+            QStringLiteral("<html><body>Code: 60. DB::Exception: Table default.missing does not exist. Stack trace: 0x1</body></html>"),
+            QStringLiteral("60"));
+        QVERIFY(unwrapped.contains(QStringLiteral("DB::Exception: Table default.missing does not exist")));
+        QVERIFY(!unwrapped.contains(QStringLiteral("<html>")));
+        QVERIFY(!unwrapped.contains(QStringLiteral("Stack trace:")));
+    }
+
+    // BB5: Oracle package call target resolution
+    {
+        const auto twoPart = quesail::resolveOraclePackageCallTarget(
+            QStringLiteral("pkg_billing.calc_tax(100, 'USD')"), QStringLiteral("HR"));
+        QVERIFY(twoPart.valid);
+        QCOMPARE(twoPart.schema, QStringLiteral("HR"));
+        QCOMPARE(twoPart.packageName, QStringLiteral("pkg_billing"));
+        QCOMPARE(twoPart.memberName, QStringLiteral("calc_tax"));
+
+        const auto threePart = quesail::resolveOraclePackageCallTarget(
+            QStringLiteral("\"FIN\".\"PKG_LEDGER\".\"POST_ENTRY\""), QStringLiteral("HR"));
+        QVERIFY(threePart.valid);
+        QCOMPARE(threePart.schema, QStringLiteral("FIN"));
+        QCOMPARE(threePart.packageName, QStringLiteral("PKG_LEDGER"));
+        QCOMPARE(threePart.memberName, QStringLiteral("POST_ENTRY"));
+    }
+
+    // BB6: Oracle NLS mapping & safe connection env vars
+    {
+        const auto tw = quesail::mapUiLocaleToOracleNls(QStringLiteral("zh-TW"));
+        QCOMPARE(tw.nlsLanguage, QStringLiteral("TRADITIONAL CHINESE"));
+        QCOMPARE(tw.nlsTerritory, QStringLiteral("TAIWAN"));
+        QCOMPARE(tw.nlsLangEnv, QStringLiteral("TRADITIONAL CHINESE_TAIWAN.AL32UTF8"));
+
+        const auto env = quesail::parseConnectionEnvVars(QStringLiteral(
+            "# comment\nTZ=UTC\nNLS_DATE_FORMAT=\"YYYY-MM-DD\"\nLD_PRELOAD=/tmp/hook.so\nPATH=/evil\n"));
+        QCOMPARE(env.entries.size(), 2);
+        QCOMPARE(env.entries.at(0), qMakePair(QStringLiteral("TZ"), QStringLiteral("UTC")));
+        QCOMPARE(env.entries.at(1), qMakePair(QStringLiteral("NLS_DATE_FORMAT"), QStringLiteral("YYYY-MM-DD")));
+        QCOMPARE(env.blockedKeys, (QStringList{QStringLiteral("LD_PRELOAD"), QStringLiteral("PATH")}));
+    }
+
+    // BB7: Auto-generated / identity column filtering on INSERT
+    {
+        quesail::TableDefinition tbl;
+        quesail::TableColumn cId;
+        cId.name = QStringLiteral("id");
+        cId.autoIncrement = true;
+        cId.generation = QStringLiteral("GENERATED ALWAYS AS IDENTITY");
+        quesail::TableColumn cName;
+        cName.name = QStringLiteral("name");
+        quesail::TableColumn cFull;
+        cFull.name = QStringLiteral("full_label");
+        cFull.generatedExpression = QStringLiteral("CONCAT(name, '')");
+        tbl.columns = {cId, cName, cFull};
+
+        const auto sel = quesail::selectInsertableColumns(
+            quesail::DatabaseKind::SapHana, tbl, {999, QStringLiteral("Alice"), QStringLiteral("ignored")});
+        QCOMPARE(sel.includedColumnIndices, QVector<int>({1}));
+        QCOMPARE(sel.omittedAutoColumns, (QStringList{QStringLiteral("id"), QStringLiteral("full_label")}));
+    }
+
+    // BB8 & BB9: Vim motion / replace mode & editor vertical indent guide columns
+    {
+        const auto rWait = quesail::applyVimNormalKey(QStringLiteral("abc"), 1, quesail::VimMode::Normal, QStringLiteral("r"));
+        QVERIFY(rWait.handled);
+        QCOMPARE(rWait.nextMode, quesail::VimMode::PendingReplace);
+
+        const auto replaced = quesail::applyVimNormalKey(rWait.newText, rWait.newCursorPos, rWait.nextMode, QStringLiteral("Z"));
+        QVERIFY(replaced.handled);
+        QCOMPARE(replaced.nextMode, quesail::VimMode::Normal);
+        QCOMPARE(replaced.newText, QStringLiteral("aZc"));
+        QCOMPARE(replaced.newCursorPos, 1);
+
+        const auto guides = computeIndentGuideColumns(QStringLiteral("SELECT *\n    FROM (\n\n        SELECT 1\n    )"), 4);
+        QCOMPARE(guides.size(), 5);
+        QVERIFY(guides.at(0).isEmpty());
+        QCOMPARE(guides.at(1), QVector<int>({4}));
+        QCOMPARE(guides.at(2), QVector<int>({4})); // blank line bridges min(4, 8)
+        QCOMPARE(guides.at(3), QVector<int>({4, 8}));
+        QCOMPARE(guides.at(4), QVector<int>({4}));
+    }
+
+    // BB10: XML column read projection & bounded XML pretty preview
+    {
+        QCOMPARE(quesail::buildXmlColumnReadProjection(quesail::DatabaseKind::SQLServer, QStringLiteral("payload"), QStringLiteral("xml")),
+                 QStringLiteral("CAST([payload] AS NVARCHAR(MAX)) AS [payload]"));
+        QCOMPARE(quesail::buildXmlColumnReadProjection(quesail::DatabaseKind::Oracle, QStringLiteral("DOC"), QStringLiteral("SYS.XMLTYPE")),
+                 QStringLiteral("CASE WHEN \"DOC\" IS NULL THEN NULL ELSE (\"DOC\").getClobVal() END AS \"DOC\""));
+
+        bool trunc = false;
+        const QString pretty = quesail::formatBoundedXmlPreview(QStringLiteral("<root><item id=\"1\">ok</item></root>"), 4096, &trunc);
+        QVERIFY(!trunc);
+        QVERIFY(pretty.contains(QStringLiteral("\n  <item id=\"1\">ok</item>")));
+    }
+
+    // BB11-BB15: Updater policy, NVARCHAR half-length, subtree preservation, UUID v7, presets & terminal sync
+    {
+        quesail::UpdateReminderPolicy pol{QStringLiteral("0.60.0"), 2000, true};
+        QVERIFY(!quesail::shouldNotifyAboutUpdate(QStringLiteral("0.60.1"), pol, 1500)); // snoozed
+        QVERIFY(!quesail::shouldNotifyAboutUpdate(QStringLiteral("0.60.0"), pol, 2500)); // skipped
+        QVERIFY(quesail::shouldNotifyAboutUpdate(QStringLiteral("0.60.1"), pol, 2500));
+        QCOMPARE(quesail::computeUpdateSnoozeDeadlineMs(1000, 7), 1000LL + 7LL * 86400LL * 1000LL);
+
+        QCOMPARE(quesail::normalizeSqlServerCharacterMaxLength(QStringLiteral("nvarchar"), 200), 100);
+        QCOMPARE(quesail::normalizeSqlServerCharacterMaxLength(QStringLiteral("varchar"), 200), 200);
+        QCOMPARE(quesail::normalizeSqlServerCharacterMaxLength(QStringLiteral("nvarchar"), -1), -1);
+
+        const auto captured = quesail::captureNavigatorSubtreeState(
+            QStringLiteral("conn1"),
+            {QStringLiteral("conn1"), QStringLiteral("conn1/db/public"), QStringLiteral("conn2/db")},
+            QStringLiteral("conn1/db/public/orders"));
+        QCOMPARE(captured.expandedNodeKeys, (QStringList{QStringLiteral("conn1/db/public")}));
+        QCOMPARE(captured.activeNodeKey, QStringLiteral("conn1/db/public/orders"));
+        const auto merged = quesail::mergeRestoredSubtreeExpandedKeys({QStringLiteral("conn2/db")}, captured);
+        QVERIFY(merged.contains(QStringLiteral("conn1")));
+        QVERIFY(merged.contains(QStringLiteral("conn1/db/public")));
+
+        const QString uuidV7A = quesail::generateQuickUuid(quesail::QuickUuidVersion::V7, 1700000000000LL);
+        const QString uuidV7B = quesail::generateQuickUuid(quesail::QuickUuidVersion::V7, 1700000005000LL);
+        QCOMPARE(uuidV7A.length(), 36);
+        QCOMPARE(uuidV7A.at(14), QLatin1Char('7'));
+        QVERIFY(QStringLiteral("89ab").contains(uuidV7A.at(19)));
+        QVERIFY(uuidV7A < uuidV7B);
+        QCOMPARE(quesail::formatQuickTimestampLiteral(
+                     QDateTime::fromString(QStringLiteral("2026-12-14T08:00:00Z"), Qt::ISODate),
+                     quesail::DatabaseKind::Oracle, false),
+                 QStringLiteral("TO_TIMESTAMP('2026-12-14 08:00:00', 'YYYY-MM-DD HH24:MI:SS')"));
+
+        QJsonArray unsafeArr{QJsonObject{
+            {QStringLiteral("label"), QStringLiteral("readonly")},
+            {QStringLiteral("username"), QStringLiteral("analyst")},
+            {QStringLiteral("password"), QStringLiteral("MUST_NEVER_BE_STORED")},
+        }};
+        QString warn;
+        const auto presets = quesail::parseConnectionAccountPresets(unsafeArr, &warn);
+        QCOMPARE(presets.size(), 1);
+        QCOMPARE(presets.at(0).username, QStringLiteral("analyst"));
+        QVERIFY(!warn.isEmpty());
+        const QByteArray presetJson = QJsonDocument(quesail::serializeConnectionAccountPresets(presets)).toJson();
+        QVERIFY(!presetJson.contains("password"));
+        QVERIFY(!presetJson.contains("MUST_NEVER_BE_STORED"));
+
+        QVector<quesail::TerminalSessionDescriptor> targets{
+            {QStringLiteral("s1"), QStringLiteral("prod-1"), true},
+            {QStringLiteral("s2"), QStringLiteral("stage-1"), false},
+        };
+        QVERIFY(quesail::syncRenamedTerminalSessionLabel(targets, QStringLiteral("s1"), QStringLiteral("prod-primary")));
+        QCOMPARE(targets.at(0).displayName, QStringLiteral("prod-primary"));
+        QVERIFY(targets.at(0).selectedForBroadcast);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBBBugFixesAndRegressions() {
+    // Regression BB1: Reject odd-length or invalid hex strings safely
+    {
+        QVERIFY(!quesail::parsePastedBinaryHex(QStringLiteral("0x123")).has_value());
+        QVERIFY(!quesail::parsePastedBinaryHex(QStringLiteral("not-hex-bytes")).has_value());
+        QVERIFY(quesail::parsePastedBinaryHex(QStringLiteral("HEXTORAW('0A0B')")).has_value());
+    }
+
+    // Regression BB2 & BB10: Reject invalid/non-image Base64 & truncate oversized XML cleanly
+    {
+        QVERIFY(!quesail::decodeBase64ImageCell(QString::fromLatin1(QByteArray("just plain text").toBase64())).valid);
+        QVERIFY(!quesail::decodeBase64ImageCell(QStringLiteral("!!!not_base64!!!")).valid);
+
+        bool truncated = false;
+        const QString bigXml = QStringLiteral("<root>") + QString(600, QLatin1Char('a')) + QStringLiteral("</root>");
+        const QString clipped = quesail::formatBoundedXmlPreview(bigXml, 256, &truncated);
+        QVERIFY(truncated);
+        QVERIFY(clipped.toUtf8().size() <= 256);
+    }
+
+    // Regression BB3 & BB5: Protect SQLite main/temp and '..' traversal; reject invalid package calls
+    {
+        QString err;
+        QVERIFY(quesail::buildSqliteAttachDatabaseSql(QStringLiteral("../secret.db"), QStringLiteral("ext"), &err).isEmpty());
+        QVERIFY(quesail::buildSqliteAttachDatabaseSql(QStringLiteral("/ok.db"), QStringLiteral("main"), &err).isEmpty());
+        QVERIFY(quesail::buildSqliteDetachDatabaseSql(QStringLiteral("temp"), &err).isEmpty());
+        QVERIFY(!quesail::resolveOraclePackageCallTarget(QStringLiteral("only_identifier"), QStringLiteral("HR")).valid);
+        QVERIFY(!quesail::resolveOraclePackageCallTarget(QStringLiteral("a.b.c.d"), QStringLiteral("HR")).valid);
+    }
+
+    // Regression BB6 & BB7: By-default identity honors explicit value, always-generated never does; blocked env vars
+    {
+        quesail::TableDefinition tbl;
+        quesail::TableColumn cByDef;
+        cByDef.name = QStringLiteral("id");
+        cByDef.autoIncrement = true;
+        cByDef.generation = QStringLiteral("GENERATED BY DEFAULT AS IDENTITY");
+        tbl.columns = {cByDef};
+        const auto withVal = quesail::selectInsertableColumns(quesail::DatabaseKind::Oracle, tbl, {42});
+        QCOMPARE(withVal.includedColumnIndices, QVector<int>({0}));
+        const auto withoutVal = quesail::selectInsertableColumns(quesail::DatabaseKind::Oracle, tbl, {QVariant()});
+        QVERIFY(withoutVal.includedColumnIndices.isEmpty());
+    }
+
+    // Regression BB8 & BB14 & BB15: Vim Esc moves left 1 in insert mode; invalid QDateTime returns empty; empty terminal name rejected
+    {
+        const auto esc = quesail::applyVimNormalKey(QStringLiteral("SELECT"), 4, quesail::VimMode::Insert, QString{}, true);
+        QCOMPARE(esc.nextMode, quesail::VimMode::Normal);
+        QCOMPARE(esc.newCursorPos, 3);
+
+        QVERIFY(quesail::formatQuickTimestampLiteral(QDateTime(), quesail::DatabaseKind::MySQL, false).isEmpty());
+
+        QVector<quesail::TerminalSessionDescriptor> targets{{QStringLiteral("s1"), QStringLiteral("old"), true}};
+        QVERIFY(!quesail::syncRenamedTerminalSessionLabel(targets, QStringLiteral("s1"), QStringLiteral("   ")));
+        QCOMPARE(targets.at(0).displayName, QStringLiteral("old"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBCFeatures() {
+    // BC1: PostgreSQL URL schema extraction & rewrite (currentSchema / search_path)
+    {
+        QCOMPARE(quesail::extractPostgresSchemaFromUrl(
+                     QStringLiteral("postgresql://user@db.local:5432/app?currentSchema=analytics")),
+                 QStringLiteral("analytics"));
+        QCOMPARE(quesail::extractPostgresSchemaFromUrl(
+                     QStringLiteral("jdbc:postgresql://db.local:5432/app?options=-c%20search_path%3Dbilling%2Cpublic")),
+                 QStringLiteral("billing"));
+
+        QString err;
+        const QString rewritten = quesail::rewritePostgresUrlSchema(
+            QStringLiteral("postgresql://alice:s3cr3t@db.local:5432/app?sslmode=require"),
+            QStringLiteral("reporting"), &err);
+        QVERIFY(!rewritten.contains(QStringLiteral("s3cr3t")));
+        QCOMPARE(quesail::extractPostgresSchemaFromUrl(rewritten), QStringLiteral("reporting"));
+    }
+
+    // BC2: Cell raw SQL expression edit (=NOW(), =UUID(), =DEFAULT)
+    {
+        const auto plainStr = quesail::evaluateCellSqlExpressionEdit(QStringLiteral("NOW()"), quesail::DatabaseKind::MySQL);
+        QVERIFY(!plainStr.isExpression);
+
+        const auto nowSqlServer = quesail::evaluateCellSqlExpressionEdit(QStringLiteral("=NOW()"), quesail::DatabaseKind::SQLServer);
+        QVERIFY(nowSqlServer.isExpression && nowSqlServer.valid);
+        QCOMPARE(nowSqlServer.sqlExpression, QStringLiteral("GETDATE()"));
+
+        const auto uuidPg = quesail::evaluateCellSqlExpressionEdit(QStringLiteral("=UUID()"), quesail::DatabaseKind::PostgreSQL);
+        QVERIFY(uuidPg.isExpression && uuidPg.valid);
+        QCOMPARE(uuidPg.sqlExpression, QStringLiteral("GEN_RANDOM_UUID()"));
+
+        const auto defVal = quesail::evaluateCellSqlExpressionEdit(QStringLiteral("=default"), quesail::DatabaseKind::MySQL);
+        QVERIFY(defVal.valid);
+        QCOMPARE(defVal.sqlExpression, QStringLiteral("DEFAULT"));
+    }
+
+    // BC3: Jinja-SQL template renderer
+    {
+        QHash<QString, QVariant> vars;
+        vars.insert(QStringLiteral("schema"), QStringLiteral(" analytics "));
+        vars.insert(QStringLiteral("include_deleted"), false);
+        vars.insert(QStringLiteral("cols"), QStringList{QStringLiteral("id"), QStringLiteral("total")});
+        const QString tpl = QStringLiteral(
+            "{# report #}SELECT {% for c in cols %}{{ c | upper }}{% if not loop.last %}, {% endif %}{% endfor %} "
+            "FROM {{ schema | trim }}.orders WHERE status = {{ env | quote }}"
+            "{% if include_deleted %} AND 1=1{% else %} AND deleted_at IS NULL{% endif %};");
+        vars.insert(QStringLiteral("env"), QStringLiteral("prod's"));
+        const auto rendered = quesail::renderJinjaSqlTemplate(tpl, vars);
+        QVERIFY(rendered.ok);
+        QCOMPARE(rendered.renderedSql,
+                 QStringLiteral("SELECT ID, TOTAL FROM analytics.orders WHERE status = 'prod''s' AND deleted_at IS NULL;"));
+    }
+
+    // BC4: Related data FK-graph export closure
+    {
+        quesail::TableDefinition users;
+        users.node.name = users.node.object = QStringLiteral("users");
+        quesail::TableDefinition orders;
+        orders.node.name = orders.node.object = QStringLiteral("orders");
+        quesail::TableObject fk;
+        fk.kind = quesail::TableObjectKind::ForeignKey;
+        fk.name = QStringLiteral("fk_orders_user");
+        fk.columns = {QStringLiteral("user_id")};
+        fk.referenceTable = QStringLiteral("users");
+        fk.referenceColumns = {QStringLiteral("id")};
+        orders.objects = {fk};
+
+        const auto plan = quesail::planRelatedDataExport(
+            {users, orders}, QStringLiteral("orders"), QStringLiteral("id"),
+            {QStringLiteral("101"), QStringLiteral("102")}, quesail::DatabaseKind::PostgreSQL, 2, 16);
+        QCOMPARE(plan.steps.size(), 2);
+        QCOMPARE(plan.steps.at(0).tableName, QStringLiteral("orders"));
+        QCOMPARE(plan.steps.at(1).tableName, QStringLiteral("users"));
+        QVERIFY(plan.steps.at(1).selectSql.contains(QStringLiteral("SELECT * FROM \"users\" WHERE \"id\" IN (SELECT \"user_id\" FROM \"orders\"")));
+    }
+
+    // BC5 & BC6: DocumentDB IAM query & Oracle TCPS descriptor
+    {
+        quesail::DocumentDbIamOptions iam;
+        iam.tlsEnabled = true;
+        iam.retryWrites = false;
+        const auto q = quesail::buildDocumentDbIamQuery(iam);
+        QVERIFY(q.valid);
+        QVERIFY(q.queryString.contains(QStringLiteral("authMechanism=MONGODB-AWS")));
+        QVERIFY(q.queryString.contains(QStringLiteral("authSource=%24external")));
+        QVERIFY(q.queryString.contains(QStringLiteral("retryWrites=false")));
+
+        quesail::OracleTcpsConfig tcps;
+        tcps.host = QStringLiteral("ora-tls.corp.local");
+        tcps.port = 2484;
+        tcps.serviceName = QStringLiteral("ORCLPDB1");
+        tcps.serverCertDn = QStringLiteral("CN=ora-tls.corp.local");
+        tcps.matchServerDn = true;
+        QString err;
+        const QString tns = quesail::buildOracleTcpsDescriptor(tcps, &err);
+        QVERIFY(tns.contains(QStringLiteral("(PROTOCOL=TCPS)(HOST=ora-tls.corp.local)(PORT=2484)")));
+        QVERIFY(tns.contains(QStringLiteral("SSL_SERVER_DN_MATCH=yes")));
+        QVERIFY(!quesail::diagnoseOracleTcpsError(QStringLiteral("IO Error: Connection reset by peer")).isEmpty());
+    }
+
+    // BC7-BC9: SQLCipher header check & pragmas, DB2 z/OS SYSROUTINES, Quick Alter View
+    {
+        const QByteArray encryptedHeader("\x91\xf4\x12\x88\xa2\x01\xfe\x7c\x30\x11\x99\xaa\xbb\xcc\xdd\xee", 16);
+        QVERIFY(quesail::looksLikeEncryptedSqliteHeader(encryptedHeader, 4096));
+        QVERIFY(!quesail::looksLikeEncryptedSqliteHeader(QByteArray("SQLite format 3\0", 16), 4096));
+        QString err;
+        const auto pragmas = quesail::buildSqlCipherSessionPragmas({4, 256000, 4096}, &err);
+        QCOMPARE(pragmas.size(), 4);
+        QCOMPARE(pragmas.at(0), QStringLiteral("PRAGMA cipher_compatibility = 4;"));
+
+        const QString db2Sql = quesail::buildDb2ZosNativeRoutineSourceSql(QStringLiteral("SYSPROC"), QStringLiteral("MY_SP"));
+        QVERIFY(db2Sql.contains(QStringLiteral("SYSIBM.SYSROUTINES")));
+        QVERIFY(db2Sql.contains(QStringLiteral("ORIGIN = 'Q'")));
+
+        QCOMPARE(quesail::buildQuickAlterViewStatements(
+                     quesail::DatabaseKind::SQLServer, QStringLiteral("dbo"), QStringLiteral("v_orders"), QStringLiteral("SELECT 1;")).size(), 1);
+        QVERIFY(quesail::buildQuickAlterViewStatements(
+                    quesail::DatabaseKind::SQLServer, QStringLiteral("dbo"), QStringLiteral("v_orders"), QStringLiteral("SELECT 1"))
+                    .first().startsWith(QStringLiteral("CREATE OR ALTER VIEW")));
+        QCOMPARE(quesail::buildQuickAlterViewStatements(
+                     quesail::DatabaseKind::SQLite, QString{}, QStringLiteral("v_orders"), QStringLiteral("SELECT 1")).size(), 2);
+    }
+
+    // BC10-BC16: Runaway task watchdog, chunked view source, table stats, linked server skip, mysqldump DDL, Milvus filter, Kafka SOCKS5, multi-cursor paste, F2 & fixed decimal
+    {
+        const QDateTime now = QDateTime::fromString(QStringLiteral("2026-12-14T10:00:00Z"), Qt::ISODate);
+        quesail::TaskInfo t1;
+        t1.id = QStringLiteral("t1");
+        t1.spec.title = QStringLiteral("Export Big Table");
+        t1.state = quesail::TaskState::Cancelling;
+        t1.submittedAt = now.addSecs(-30);
+        const auto alerts = quesail::detectRunawayBackgroundTasks({t1}, now, 300000, 15000);
+        QCOMPARE(alerts.size(), 1);
+        QVERIFY(alerts.at(0).stuckCancelling);
+        QVERIFY(quesail::shouldReuseOpenCursorForNextPage(true, true, true, 5000, 100000));
+
+        QCOMPARE(quesail::assembleChunkedObjectSource({QStringLiteral("CREATE VIEW v AS "), QStringLiteral("SELECT 1")}),
+                 QStringLiteral("CREATE VIEW v AS SELECT 1"));
+        const auto stats = quesail::formatTableStatsCell(12500000, 1024LL * 1024 * 1024, 512LL * 1024 * 1024);
+        QVERIFY(stats.exactTooltip.contains(QStringLiteral("12,500,000")));
+
+        quesail::ConnectionProfile sqlSrv;
+        sqlSrv.driver = quesail::DatabaseKind::SQLServer;
+        sqlSrv.host = QStringLiteral("sql.corp.internal");
+        QVERIFY(quesail::shouldEnumerateSqlServerLinkedServers(sqlSrv, false));
+        QVERIFY(!quesail::shouldEnumerateSqlServerLinkedServers(sqlSrv, true));
+
+        const QString dumpSql = QStringLiteral(
+            "/*!40101 SET NAMES utf8mb4 */;\n"
+            "DROP TABLE IF EXISTS `users`;\n"
+            "CREATE TABLE `users` (`id` bigint NOT NULL, `note` varchar(50) DEFAULT ';') ENGINE=InnoDB;\n"
+            "UNLOCK TABLES;");
+        const auto dumpDdls = quesail::extractCreateTableDdlsFromMysqlDump(dumpSql);
+        QCOMPARE(dumpDdls.size(), 1);
+        QCOMPARE(dumpDdls.at(0).tableName, QStringLiteral("users"));
+
+        QString err;
+        const QString milvusExpr = quesail::buildMilvusFilterExpression({
+            {QStringLiteral("category"), QStringLiteral("=="), QStringLiteral("tech"), {}, false},
+            {QStringLiteral("score"), QStringLiteral(">="), QStringLiteral("0.85"), {}, true},
+            {QStringLiteral("region"), QStringLiteral("in"), {}, {QStringLiteral("cn"), QStringLiteral("us")}, false},
+        }, true, &err);
+        QCOMPARE(milvusExpr, QStringLiteral("category == \"tech\" and score >= 0.85 and region in [\"cn\", \"us\"]"));
+
+        const auto socks = quesail::buildKafkaSocksProxyConfig({QStringLiteral("127.0.0.1"), 1080, true, QStringLiteral("ops")});
+        QVERIFY(socks.valid);
+        QCOMPARE(socks.proxyUrl, QStringLiteral("socks5h://ops@127.0.0.1:1080"));
+
+        const auto edits = planMultiCursorPaste({{10, 10}, {10, 10}, {25, 25}}, QStringLiteral("A\nB"));
+        QCOMPARE(edits.size(), 2); // Duplicate identical carets deduplicated
+        QCOMPARE(edits.at(0).text, QStringLiteral("A"));
+        QCOMPARE(edits.at(1).text, QStringLiteral("B"));
+
+        QVERIFY(quesail::ui::shouldEnterCellEditOnKey(Qt::Key_F2, Qt::NoModifier, true));
+        QCOMPARE(quesail::ui::formatFixedPrecisionDecimal(QStringLiteral("1.5e-5"), 2, 8, true),
+                 QStringLiteral("0.000015"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBCBugFixesAndRegressions() {
+    // Regression BC1 & BC2: Invalid PG URL schema rejected; unsafe SQL expression in cell rejected
+    {
+        QString err;
+        QVERIFY(quesail::rewritePostgresUrlSchema(QStringLiteral("postgresql://h/db"), QStringLiteral("bad;schema"), &err).isEmpty());
+        QVERIFY(!quesail::evaluateCellSqlExpressionEdit(QStringLiteral("=DROP TABLE users"), quesail::DatabaseKind::MySQL).valid);
+        QVERIFY(!quesail::evaluateCellSqlExpressionEdit(QStringLiteral("=NOW();SELECT 1"), quesail::DatabaseKind::MySQL).valid);
+    }
+
+    // Regression BC3 & BC5 & BC6: Unclosed Jinja tag fails cleanly; DocumentDB requires TLS; TNS parentheses blocked
+    {
+        QVERIFY(!quesail::renderJinjaSqlTemplate(QStringLiteral("SELECT {% if x %}1"), {}).ok);
+        QVERIFY(!quesail::buildDocumentDbIamQuery({false, false, {}, {}, false}).valid);
+        QString err;
+        QVERIFY(quesail::buildOracleTcpsDescriptor({QStringLiteral("bad)(host"), 2484, QStringLiteral("svc"), {}, {}, false}, &err).isEmpty());
+    }
+
+    // Regression BC7 & BC10 & BC12: Non-power-of-2 SQLCipher page size rejected; cursor reuse stops at cap; Azure skips linked servers
+    {
+        QString err;
+        QVERIFY(quesail::buildSqlCipherSessionPragmas({4, 0, 3000}, &err).isEmpty());
+        QVERIFY(!quesail::shouldReuseOpenCursorForNextPage(true, true, true, 500000, 500000));
+        QVERIFY(!quesail::shouldReuseOpenCursorForNextPage(true, false, true, 10, 500000));
+
+        quesail::ConnectionProfile azure;
+        azure.driver = quesail::DatabaseKind::SQLServer;
+        azure.host = QStringLiteral("demo.database.windows.net");
+        QVERIFY(!quesail::shouldEnumerateSqlServerLinkedServers(azure, false));
+    }
+
+    // Regression BC14 & BC15 & BC16: Invalid Milvus field rejected; bad Kafka proxy port rejected; non-editable F2 ignored & zero-pad rate formatted
+    {
+        QString err;
+        QVERIFY(quesail::buildMilvusFilterExpression({{QStringLiteral("bad;field"), QStringLiteral("=="), QStringLiteral("x"), {}, false}}, true, &err).isEmpty());
+        QVERIFY(!quesail::buildKafkaSocksProxyConfig({QStringLiteral("proxy host"), 1080, true, {}}).valid);
+        QVERIFY(!quesail::buildKafkaSocksProxyConfig({QStringLiteral("127.0.0.1"), 0, true, {}}).valid);
+        QVERIFY(!quesail::ui::shouldEnterCellEditOnKey(Qt::Key_F2, Qt::NoModifier, false));
+        QCOMPARE(quesail::ui::formatFixedPrecisionDecimal(QStringLiteral("0.045"), 4, 6, false),
+                 QStringLiteral("0.0450"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBDFeatures() {
+    // BD1: Automated FK suggestion engine
+    {
+        quesail::TableDefinition users;
+        users.node.name = users.node.object = QStringLiteral("users");
+        quesail::TableColumn uId;
+        uId.name = QStringLiteral("id");
+        uId.type = QStringLiteral("bigint");
+        uId.primaryKey = 1;
+        users.columns = {uId};
+
+        quesail::TableDefinition orders;
+        orders.node.name = orders.node.object = QStringLiteral("orders");
+        quesail::TableColumn oId;
+        oId.name = QStringLiteral("id");
+        oId.type = QStringLiteral("bigint");
+        oId.primaryKey = 1;
+        quesail::TableColumn oUserId;
+        oUserId.name = QStringLiteral("user_id");
+        oUserId.type = QStringLiteral("bigint");
+        orders.columns = {oId, oUserId};
+
+        const auto suggestions = quesail::suggestMissingForeignKeys(
+            {users, orders}, quesail::DatabaseKind::PostgreSQL, 80, 50);
+        QCOMPARE(suggestions.size(), 1);
+        QCOMPARE(suggestions.at(0).sourceTable, QStringLiteral("orders"));
+        QCOMPARE(suggestions.at(0).sourceColumn, QStringLiteral("user_id"));
+        QCOMPARE(suggestions.at(0).targetTable, QStringLiteral("users"));
+        QCOMPARE(suggestions.at(0).confidence, 95);
+        QVERIFY(suggestions.at(0).alterAddSql.contains(QStringLiteral("FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\")")));
+    }
+
+    // BD2: ER layout undo/redo snapshot stack
+    {
+        quesail::er::Project proj;
+        quesail::TableDefinition t1;
+        t1.node.name = t1.node.object = QStringLiteral("t1");
+        const auto id1 = proj.add(t1);
+        proj.entities[0].position = QPointF(10.0, 20.0);
+
+        quesail::er::LayoutUndoStack stack;
+        stack.pushSnapshot(quesail::er::captureLayoutSnapshot(proj));
+        proj.entities[0].position = QPointF(200.0, 300.0);
+
+        QVERIFY(stack.canUndo());
+        const auto undone = stack.undo(quesail::er::captureLayoutSnapshot(proj));
+        QVERIFY(undone.has_value());
+        quesail::er::applyLayoutSnapshot(proj, *undone);
+        QCOMPARE(proj.entities.at(0).position->x(), 10.0);
+        QVERIFY(stack.canRedo());
+
+        const auto redone = stack.redo(quesail::er::captureLayoutSnapshot(proj));
+        QVERIFY(redone.has_value());
+        quesail::er::applyLayoutSnapshot(proj, *redone);
+        QCOMPARE(proj.entities.at(0).position->x(), 200.0);
+        Q_UNUSED(id1);
+    }
+
+    // BD3: MRU Ctrl+Tab switcher & disambiguated tab titles
+    {
+        quesail::ui::MruTabOrder mru;
+        mru.recordActivation(1);
+        mru.recordActivation(2);
+        mru.recordActivation(3); // order: [3, 2, 1]
+        QCOMPARE(mru.nextTab(3, 1), 2);
+        QCOMPARE(mru.nextTab(3, -1), 1);
+
+        const QStringList titles = quesail::ui::computeDisambiguatedTabTitles({
+            {QStringLiteral("users"), QStringLiteral("prod_db"), QStringLiteral("pg-prod")},
+            {QStringLiteral("users"), QStringLiteral("stage_db"), QStringLiteral("pg-prod")},
+            {QStringLiteral("orders"), QStringLiteral("prod_db"), QStringLiteral("pg-prod")},
+        });
+        QCOMPARE(titles.at(0), QStringLiteral("users (prod_db)"));
+        QCOMPARE(titles.at(1), QStringLiteral("users (stage_db)"));
+        QCOMPARE(titles.at(2), QStringLiteral("orders"));
+    }
+
+    // BD4: Pre-execution crash-recovery draft persistence
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::PreExecutionRecoveryDraft draft{
+            QStringLiteral("tab-9"), QStringLiteral("pg1"), QStringLiteral("app"),
+            QStringLiteral("public"), QStringLiteral("UPDATE t SET ok = true;"), 1700000000123LL};
+        QString err;
+        QVERIFY(quesail::savePreExecutionRecoveryDraft(dir.path(), draft, 1024 * 1024, &err));
+        const auto loaded = quesail::loadPreExecutionRecoveryDraft(dir.path(), QStringLiteral("tab-9"));
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->sql, draft.sql);
+        QVERIFY(quesail::clearPreExecutionRecoveryDraft(dir.path(), QStringLiteral("tab-9")));
+        QVERIFY(!quesail::loadPreExecutionRecoveryDraft(dir.path(), QStringLiteral("tab-9")).has_value());
+    }
+
+    // BD5 & BD6 & BD7: Pinned objects, connected-only filter, PG paginated schemas, filter restore & context switch
+    {
+        QVector<quesail::PinnedCatalogObject> pins;
+        const quesail::PinnedCatalogObject tbl{QStringLiteral("p1"), QStringLiteral("db"), QStringLiteral("public"), QStringLiteral("orders"), QStringLiteral("table"), QStringLiteral("orders")};
+        QVERIFY(quesail::togglePinnedCatalogObject(pins, tbl));
+        QCOMPARE(pins.size(), 1);
+        const auto parsed = quesail::parsePinnedCatalogObjects(quesail::serializePinnedCatalogObjects(pins));
+        QCOMPARE(parsed.size(), 1);
+        QVERIFY(!quesail::togglePinnedCatalogObject(pins, tbl));
+        QVERIFY(pins.isEmpty());
+
+        quesail::ConnectionProfile c1, c2;
+        c1.id = QStringLiteral("p1");
+        c2.id = QStringLiteral("p2");
+        QCOMPARE(quesail::filterQuerySelectorProfiles({c1, c2}, {QStringLiteral("p2")}, true).size(), 1);
+
+        const QString pgSchemas = quesail::buildPostgresSchemasCatalogSql({true, false, QStringLiteral("sales"), 100, 200});
+        QVERIFY(pgSchemas.contains(QStringLiteral("ILIKE '%sales%'")));
+        QVERIFY(pgSchemas.contains(QStringLiteral("LIMIT 100 OFFSET 200;")));
+
+        quesail::ui::GridFilterRestoreHistory hist;
+        hist.recordClearedFilter(QStringLiteral("status = 'active'"));
+        QCOMPARE(hist.popLastClearedFilter(), QStringLiteral("status = 'active'"));
+        QVERIFY(!hist.canRestore());
+
+        QStandardItemModel model(2, 3);
+        model.setItem(0, 0, new QStandardItem(QStringLiteral("1")));
+        model.setItem(1, 0, new QStandardItem(QStringLiteral("2")));
+        model.setItem(0, 1, new QStandardItem(QStringLiteral("<NULL>")));
+        model.setItem(0, 2, new QStandardItem(QStringLiteral("x")));
+        QCOMPARE(quesail::ui::findAllNullColumnIndices(&model), QVector<int>({1}));
+
+        const auto transferred = quesail::resolveContextAfterDataSourceSwitch(
+            {QStringLiteral("orders"), QStringLiteral("analytics")},
+            {QStringLiteral("Orders"), QStringLiteral("postgres")},
+            {QStringLiteral("public"), QStringLiteral("Analytics")},
+            {QStringLiteral("postgres"), QStringLiteral("public")});
+        QVERIFY(transferred.preservedDatabase && transferred.preservedSchema);
+        QCOMPARE(transferred.database, QStringLiteral("Orders"));
+        QCOMPARE(transferred.schema, QStringLiteral("Analytics"));
+    }
+
+    // BD8-BD14: Redis sort, DuckDB Iceberg, Dameng dexp redaction, font chain, startup auto-connect & timeout, cloned routine & URL extractor
+    {
+        const auto sortedTtl = quesail::sortRedisKeyRows({
+            {QStringLiteral("perm"), QStringLiteral("string"), -1, QString{}},
+            {QStringLiteral("soon"), QStringLiteral("string"), 30, QString{}},
+            {QStringLiteral("later"), QStringLiteral("string"), 120, QString{}},
+        }, quesail::RedisKeySortField::Ttl, true);
+        QCOMPARE(sortedTtl.at(0).key, QStringLiteral("soon"));
+        QCOMPARE(sortedTtl.at(2).key, QStringLiteral("perm"));
+
+        const QString iceSql = quesail::buildDuckDbIcebergQuerySql(
+            QStringLiteral("s3://warehouse/orders"), quesail::DuckDbIcebergQueryKind::Snapshots, 200);
+        QCOMPARE(iceSql, QStringLiteral("SELECT * FROM iceberg_snapshots('s3://warehouse/orders') LIMIT 200;"));
+
+        const auto dexp = quesail::formatDamengDexpUserIdArg({
+            QStringLiteral("SYSDBA"), QStringLiteral("p@ss/w\"ord:1"), QStringLiteral("10.0.0.5"), 5236});
+        QVERIFY(dexp.valid);
+        QVERIFY(dexp.cliArgument.contains(QStringLiteral("\"\"\"p@ss/w\\\"ord:1\"\"\"")));
+        QVERIFY(!dexp.redactedPreview.contains(QStringLiteral("p@ss")));
+        QCOMPARE(dexp.redactedPreview, QStringLiteral("USERID=SYSDBA/******@10.0.0.5:5236"));
+
+        const QStringList fonts = parseEditorFontFamilyChain(
+            QStringLiteral("'JetBrains Mono', \"PingFang SC\", jetbrains mono, Menlo"));
+        QCOMPARE(fonts, (QStringList{QStringLiteral("JetBrains Mono"), QStringLiteral("PingFang SC"), QStringLiteral("Menlo")}));
+
+        quesail::ConnectionProfile pgProf;
+        pgProf.driver = quesail::DatabaseKind::PostgreSQL;
+        QVERIFY(!quesail::canAutoConnectProfileOnStartup(pgProf, true, false));
+        QVERIFY(quesail::canAutoConnectProfileOnStartup(pgProf, true, true));
+
+        const auto advice = quesail::recommendTimeoutAdjustment(15, QStringLiteral("ORA-12170: TNS:Connect timeout occurred"));
+        QVERIFY(advice.isTimeoutError);
+        QCOMPARE(advice.recommendedTimeoutSeconds, 30);
+
+        const QString cloneName = quesail::nextClonedRoutineName(
+            QStringLiteral("sp_sync"), {QStringLiteral("sp_sync"), QStringLiteral("SP_SYNC_COPY")});
+        QCOMPARE(cloneName, QStringLiteral("sp_sync_copy_2"));
+        const QString clonedDdl = quesail::rewriteClonedRoutineDdl(
+            quesail::DatabaseKind::MySQL,
+            QStringLiteral("CREATE PROCEDURE `hr`.`sp_sync`(IN p_id INT) BEGIN SELECT p_id; END"),
+            QStringLiteral("sp_sync"), cloneName);
+        QVERIFY(clonedDdl.contains(QStringLiteral("CREATE PROCEDURE `hr`.`sp_sync_copy_2`(")));
+        QVERIFY(quesail::requiresRoutineSaveConfirmation(true, true, true));
+
+        const QStringList urls = quesail::extractUrlsFromStructuredCell(
+            QStringLiteral("{\"items\":[{\"link\":\"https:\\/\\/docs.example.com\\/a?x=1\"},{\"link\":\"https://api.example.com/v2\"}]}"));
+        QCOMPARE(urls, (QStringList{QStringLiteral("https://docs.example.com/a?x=1"), QStringLiteral("https://api.example.com/v2")}));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBDBugFixesAndRegressions() {
+    // Regression BD1: Already-declared FK must NOT be suggested again
+    {
+        quesail::TableDefinition users, orders;
+        users.node.name = users.node.object = QStringLiteral("users");
+        orders.node.name = orders.node.object = QStringLiteral("orders");
+        quesail::TableColumn pk;
+        pk.name = QStringLiteral("id");
+        pk.type = QStringLiteral("bigint");
+        pk.primaryKey = 1;
+        users.columns = {pk};
+        quesail::TableColumn fkCol;
+        fkCol.name = QStringLiteral("user_id");
+        fkCol.type = QStringLiteral("bigint");
+        orders.columns = {fkCol};
+        quesail::TableObject fk;
+        fk.kind = quesail::TableObjectKind::ForeignKey;
+        fk.columns = {QStringLiteral("user_id")};
+        fk.referenceTable = QStringLiteral("users");
+        fk.referenceColumns = {QStringLiteral("id")};
+        orders.objects = {fk};
+        QVERIFY(quesail::suggestMissingForeignKeys({users, orders}, quesail::DatabaseKind::MySQL, 50, 20).isEmpty());
+    }
+
+    // Regression BD4 & BD9 & BD10: Reject oversized draft, reject Iceberg '..' traversal & invalid dexp port
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString err;
+        quesail::PreExecutionRecoveryDraft bigDraft{QStringLiteral("t1"), {}, {}, {}, QStringLiteral("SELECT 1;"), 1};
+        QVERIFY(!quesail::savePreExecutionRecoveryDraft(dir.path(), bigDraft, 4, &err));
+        QVERIFY(quesail::buildDuckDbIcebergQuerySql(QStringLiteral("../../etc/passwd"), quesail::DuckDbIcebergQueryKind::ScanData, 10, &err).isEmpty());
+        QVERIFY(!quesail::formatDamengDexpUserIdArg({QStringLiteral("u"), QStringLiteral("p"), QStringLiteral("127.0.0.1"), 0}).valid);
+    }
+
+    // Regression BD12 & BD13: Embedded SQLite auto-connects; non-modified routine requires no confirm; unmodified save returns false if confirm disabled
+    {
+        quesail::ConnectionProfile sqliteProf;
+        sqliteProf.driver = quesail::DatabaseKind::SQLite;
+        QVERIFY(quesail::canAutoConnectProfileOnStartup(sqliteProf, true, false));
+        QVERIFY(!quesail::canAutoConnectProfileOnStartup(sqliteProf, false, true));
+        QVERIFY(!quesail::requiresRoutineSaveConfirmation(true, false, true));
+        QVERIFY(!quesail::requiresRoutineSaveConfirmation(true, true, false));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBEFeatures() {
+    // BE1: AI model list HTML error detection & OpenAI/Ollama parsing + AI history persistence/search
+    {
+        const auto htmlErr = quesail::parseAiModelListResponse(
+            QByteArray("<!DOCTYPE html><html><head><title>Login Required</title></head><body>SSO</body></html>"), 401);
+        QVERIFY(!htmlErr.ok);
+        QVERIFY(htmlErr.receivedHtmlInsteadOfJson);
+        QVERIFY(htmlErr.error.contains(QStringLiteral("Login Required")));
+
+        const auto parsedModels = quesail::parseAiModelListResponse(
+            QByteArray(R"({"data":[{"id":"gpt-4o-mini"},{"id":"qwen2.5-coder:14b"}]})"), 200);
+        QVERIFY(parsedModels.ok);
+        QCOMPARE(parsedModels.modelIds, (QStringList{QStringLiteral("gpt-4o-mini"), QStringLiteral("qwen2.5-coder:14b")}));
+
+        const QVector<quesail::AiHistoryEntry> hist{
+            {QStringLiteral("h1"), QStringLiteral("2026-12-14T10:00:00Z"), QStringLiteral("prod-pg"),
+             QStringLiteral("orders"), QStringLiteral("Find slow orders"), QStringLiteral("SELECT * FROM orders;")},
+            {QStringLiteral("h2"), QStringLiteral("2026-12-14T10:01:00Z"), QStringLiteral("dev-mysql"),
+             QStringLiteral("users"), QStringLiteral("Count signups"), QStringLiteral("SELECT COUNT(*) FROM users;")},
+        };
+        const auto roundtrip = quesail::parseAiHistoryEntries(quesail::serializeAiHistoryEntries(hist));
+        QCOMPARE(roundtrip.size(), 2);
+        const auto found = quesail::searchAiHistoryEntries(roundtrip, QStringLiteral("slow"), QStringLiteral("prod-pg"));
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found.at(0).id, QStringLiteral("h1"));
+    }
+
+    // BE2: IPv6 host authority formatting/parsing & CLI --connect parser (password stripped!)
+    {
+        QCOMPARE(quesail::formatHostPortAuthority(QStringLiteral("2001:db8::1"), 5432),
+                 QStringLiteral("[2001:db8::1]:5432"));
+        QString h;
+        int p = 0;
+        QVERIFY(quesail::parseHostPortAuthority(QStringLiteral("[::1]:3306"), h, p, 3306));
+        QCOMPARE(h, QStringLiteral("::1"));
+        QCOMPARE(p, 3306);
+        QVERIFY(quesail::parseHostPortAuthority(QStringLiteral("2001:db8::42"), h, p, 5432));
+        QCOMPARE(h, QStringLiteral("2001:db8::42"));
+        QCOMPARE(p, 5432);
+
+        const auto cli = quesail::parseCliConnectArguments({
+            QStringLiteral("--connect"),
+            QStringLiteral("postgresql://alice:topsecret@[2001:db8::1]:5433/appdb?currentSchema=analytics"),
+            QStringLiteral("--read-only")
+        });
+        QVERIFY(cli.valid);
+        QCOMPARE(cli.driver, quesail::DatabaseKind::PostgreSQL);
+        QCOMPARE(cli.host, QStringLiteral("2001:db8::1"));
+        QCOMPARE(cli.port, 5433);
+        QCOMPARE(cli.database, QStringLiteral("appdb"));
+        QCOMPARE(cli.schema, QStringLiteral("analytics"));
+        QVERIFY(cli.readOnly);
+        QVERIFY(cli.strippedEmbeddedPassword);
+    }
+
+    // BE3 & BE4: Redshift Spectrum / Datashare catalog SQL & ClickHouse Nullable/LowCardinality unwrap
+    {
+        QVERIFY(quesail::buildRedshiftExternalSchemasSql(QStringLiteral("dev")).contains(QStringLiteral("svv_external_schemas")));
+        QVERIFY(quesail::buildRedshiftExternalTablesSql(QStringLiteral("spectrum_s3")).contains(QStringLiteral("svv_external_tables")));
+        QVERIFY(quesail::buildRedshiftDatasharesCatalogSql(true).contains(QStringLiteral("share_type = 'INBOUND'")));
+
+        const auto unwrapped = quesail::unwrapOlapColumnType(QStringLiteral("LowCardinality(Nullable(Decimal(18, 4)))"));
+        QVERIFY(unwrapped.lowCardinality);
+        QVERIFY(unwrapped.nullable);
+        QCOMPARE(unwrapped.baseType, QStringLiteral("Decimal(18, 4)"));
+    }
+
+    // BE5 & BE6: CSV quoting policy & JSON/NDJSON bulk import inference
+    {
+        QCOMPARE(quesail::formatCsvFieldWithPolicy(QStringLiteral("alice"), false, false, QLatin1Char(','), quesail::CsvQuotingPolicy::StringsOnly),
+                 QStringLiteral("\"alice\""));
+        QCOMPARE(quesail::formatCsvFieldWithPolicy(QStringLiteral("42.5"), true, false, QLatin1Char(','), quesail::CsvQuotingPolicy::StringsOnly),
+                 QStringLiteral("42.5"));
+        QCOMPARE(quesail::formatCsvFieldWithPolicy(QString{}, false, true, QLatin1Char(','), quesail::CsvQuotingPolicy::StringsOnly, QStringLiteral("NULL")),
+                 QStringLiteral("NULL"));
+
+        const QByteArray ndjson("{\"id\":1,\"price\":10,\"meta\":{\"ok\":true}}\n{\"id\":2,\"price\":12.5,\"name\":\"a\"}\n");
+        const auto preview = quesail::parseJsonBulkImportPreview(ndjson);
+        QVERIFY(preview.valid);
+        QVERIFY(preview.isNdjson);
+        QCOMPARE(preview.columns, (QStringList{QStringLiteral("id"), QStringLiteral("price"), QStringLiteral("meta"), QStringLiteral("name")}));
+        QCOMPARE(preview.inferredTypes.at(0), QStringLiteral("INTEGER"));
+        QCOMPARE(preview.inferredTypes.at(1), QStringLiteral("DOUBLE"));
+        QCOMPARE(preview.inferredTypes.at(2), QStringLiteral("JSON"));
+        QCOMPARE(preview.inferredTypes.at(3), QStringLiteral("TEXT"));
+    }
+
+    // BE7 & BE8 & BE9: Session temp table extraction, view source literal preservation & script label
+    {
+        const QString sql = QStringLiteral(
+            "CREATE TEMP TABLE tmp_orders (order_id BIGINT PRIMARY KEY, total NUMERIC(12,2));\n"
+            "CREATE TABLE #stage_items (item_id INT, sku VARCHAR(64));");
+        const auto temps = quesail::extractSessionTempTablesFromSql(sql, quesail::DatabaseKind::SQLServer, QStringLiteral("app"), QStringLiteral("dbo"));
+        QCOMPARE(temps.size(), 2);
+        QCOMPARE(temps.at(0).name, QStringLiteral("tmp_orders"));
+        QCOMPARE(temps.at(0).columns.size(), 2);
+        QCOMPARE(temps.at(1).name, QStringLiteral("#stage_items"));
+
+        const QString normalized = quesail::normalizeViewSourcePreservingLiterals(
+            QStringLiteral("SELECT * FROM t   \r\nWHERE msg = 'keep   spaces'   \nAND note = $$line \n keep$$  "));
+        QVERIFY(normalized.contains(QStringLiteral("'keep   spaces'")));
+        QVERIFY(normalized.contains(QStringLiteral("$$line \n keep$$")));
+        QVERIFY(!normalized.contains(QStringLiteral("t   \n")));
+
+        QCOMPARE(quesail::formatScriptPickerEntryLabel(QStringLiteral("daily.sql"), QStringLiteral("pg-prod"), QStringLiteral("analytics"), QStringLiteral("public")),
+                 QStringLiteral("daily.sql  [pg-prod / analytics.public]"));
+    }
+
+    // BE10-BE13: Oracle DB links, Quick DDL SQL, PG privilege schema filter, lazy expand, table overview, tab dedup, updater timeout & backup dir
+    {
+        QVERIFY(quesail::buildOracleDbLinksCatalogSql(QStringLiteral("fin"), true).contains(QStringLiteral("UPPER('PUBLIC')")));
+        QCOMPARE(quesail::buildQuickObjectDdlPreviewSql(quesail::DatabaseKind::MySQL, QStringLiteral("shop"), QStringLiteral("orders"), QStringLiteral("table")),
+                 QStringLiteral("SHOW CREATE TABLE `shop`.`orders`;"));
+
+        const QString pgPriv = quesail::buildPostgresSchemasCatalogSql({true, false, true, {}, 200, 0});
+        QVERIFY(pgPriv.contains(QStringLiteral("has_schema_privilege(current_user, n.oid, 'USAGE')")));
+
+        QVERIFY(!quesail::shouldFetchChildrenOnNodeExpand(true, false, false));
+        QVERIFY(quesail::shouldFetchChildrenOnNodeExpand(true, false, true));
+
+        const auto overview = quesail::filterAndSortTableOverview({
+            {QStringLiteral("public"), QStringLiteral("orders"), QStringLiteral("订单主表"), QStringLiteral("InnoDB"), 50000, 10485760},
+            {QStringLiteral("public"), QStringLiteral("users"), QStringLiteral("用户"), QStringLiteral("InnoDB"), 120000, 4096000},
+        }, QStringLiteral("订单"), quesail::TableOverviewSortField::RowCount, false);
+        QCOMPARE(overview.size(), 1);
+        QCOMPARE(overview.at(0).name, QStringLiteral("orders"));
+
+        const QString tabKey = quesail::ui::makeWorkspaceObjectTabKey(
+            QStringLiteral("p1"), QStringLiteral("AppDb"), QStringLiteral("Public"), QStringLiteral("Definition"), QStringLiteral("Orders"));
+        QCOMPARE(quesail::ui::findExistingWorkspaceTabByKey({QStringLiteral("other"), tabKey}, tabKey), 1);
+
+        const auto timeouts = quesail::normalizeUpdateTransferTimeouts({100, 9999999});
+        QCOMPARE(timeouts.connectTimeoutMs, 2000);
+        QCOMPARE(timeouts.readTimeoutMs, 600000);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(quesail::ui::resolvePersistentBackupDirectory(QStringLiteral("/nonexistent/path/xyz"), dir.path(), QStringLiteral("/tmp")),
+                 QFileInfo(dir.path()).absoluteFilePath());
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBEBugFixesAndRegressions() {
+    // Regression BE1 & BE2: Invalid JSON model list rejected; bad CLI protocol & missing host rejected cleanly
+    {
+        QVERIFY(!quesail::parseAiModelListResponse(QByteArray("{not_json"), 502).ok);
+        QVERIFY(!quesail::parseCliConnectArguments({QStringLiteral("--read-only")}).valid);
+        QVERIFY(!quesail::parseCliConnectArguments({QStringLiteral("--connect"), QStringLiteral("ftp://host/db")}).valid);
+        QVERIFY(!quesail::parseCliConnectArguments({QStringLiteral("--connect"), QStringLiteral("postgresql:///onlydb")}).valid);
+    }
+
+    // Regression BE3 & BE4: Empty Redshift schema returns empty; non-wrapped OLAP type unchanged
+    {
+        QVERIFY(quesail::buildRedshiftExternalTablesSql(QStringLiteral("   ")).isEmpty());
+        const auto plain = quesail::unwrapOlapColumnType(QStringLiteral("UInt64"));
+        QVERIFY(!plain.nullable && !plain.lowCardinality);
+        QCOMPARE(plain.baseType, QStringLiteral("UInt64"));
+    }
+
+    // Regression BE5 & BE6 & BE7: CSV All quoting quotes numeric/null too; empty/bad JSON returns invalid; temp table skips CONSTRAINT lines
+    {
+        QCOMPARE(quesail::formatCsvFieldWithPolicy(QStringLiteral("42"), true, false, QLatin1Char(','), quesail::CsvQuotingPolicy::All),
+                 QStringLiteral("\"42\""));
+        QVERIFY(!quesail::parseJsonBulkImportPreview(QByteArray("   ")).valid);
+        QVERIFY(!quesail::parseJsonBulkImportPreview(QByteArray("[1, 2, 3]")).valid);
+
+        const auto temps = quesail::extractSessionTempTablesFromSql(
+            QStringLiteral("CREATE TEMPORARY TABLE t1 (id INT, CONSTRAINT pk_t1 PRIMARY KEY (id));"),
+            quesail::DatabaseKind::PostgreSQL);
+        QCOMPARE(temps.size(), 1);
+        QCOMPARE(temps.at(0).columns.size(), 1);
+    }
+
+    // Regression BE12 & BE13: Empty profile/object returns empty key; control chars rejected in backup dir
+    {
+        QVERIFY(quesail::ui::makeWorkspaceObjectTabKey(QString{}, QStringLiteral("db"), QStringLiteral("s"), QStringLiteral("table"), QStringLiteral("t")).isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(quesail::ui::resolvePersistentBackupDirectory(QStringLiteral("/bad\npath"), dir.path(), QStringLiteral("/tmp")),
+                 QFileInfo(dir.path()).absoluteFilePath());
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBFFeatures() {
+    // BF1: PostgreSQL RLS SQL generation & MySQL schema grant wildcard escaping
+    {
+        const QString listSql = quesail::buildPgListPoliciesSql(QStringLiteral("public"), QStringLiteral("orders"));
+        QVERIFY(listSql.contains(QStringLiteral("pg_catalog.pg_policies")));
+        QVERIFY(listSql.contains(QStringLiteral("schemaname = 'public'")));
+        QVERIFY(listSql.contains(QStringLiteral("tablename = 'orders'")));
+
+        const QString enableSql = quesail::buildPgToggleRlsSql(QStringLiteral("public"), QStringLiteral("orders"), true, true);
+        QVERIFY(enableSql.contains(QStringLiteral("ENABLE ROW LEVEL SECURITY")));
+        QVERIFY(enableSql.contains(QStringLiteral("FORCE ROW LEVEL SECURITY")));
+
+        quesail::PgRlsPolicyEntry pol;
+        pol.policyName = QStringLiteral("tenant_isolation");
+        pol.command = QStringLiteral("SELECT");
+        pol.permissive = true;
+        pol.roles = QStringList{QStringLiteral("app_user")};
+        pol.usingExpr = QStringLiteral("tenant_id = current_setting('app.tenant_id')::int");
+        const QString createSql = quesail::buildPgCreateRlsPolicySql(QStringLiteral("public"), QStringLiteral("orders"), pol);
+        QVERIFY(createSql.contains(QStringLiteral("CREATE POLICY \"tenant_isolation\" ON \"public\".\"orders\"")));
+        QVERIFY(createSql.contains(QStringLiteral("FOR SELECT TO \"app_user\"")));
+        QVERIFY(createSql.contains(QStringLiteral("USING (tenant_id = current_setting('app.tenant_id')::int)")));
+
+        QCOMPARE(quesail::buildPgDropRlsPolicySql(QStringLiteral("public"), QStringLiteral("orders"), QStringLiteral("tenant_isolation"), true),
+                 QStringLiteral("DROP POLICY IF EXISTS \"tenant_isolation\" ON \"public\".\"orders\";"));
+
+        QCOMPARE(quesail::escapeMysqlGrantSchemaPattern(QStringLiteral("app_prod%")),
+                 QStringLiteral("app\\_prod\\%"));
+        const QString grantSql = quesail::buildMysqlSchemaGrantSql(
+            QStringLiteral("'alice'@'%'"), QStringLiteral("app_prod"),
+            QStringList{QStringLiteral("SELECT"), QStringLiteral("INSERT")}, false, true);
+        QVERIFY(grantSql.contains(QStringLiteral("ON `app\\_prod`.* TO 'alice'@'%'")));
+        QVERIFY(grantSql.contains(QStringLiteral("INSERT, SELECT")) || grantSql.contains(QStringLiteral("SELECT")));
+    }
+
+    // BF2: PostgreSQL materialized view indexes introspection SQL
+    {
+        const QString mvIdxSql = quesail::buildPostgresMaterializedViewIndexesSql(
+            QStringLiteral("analytics"), QStringLiteral("mv_daily_sales"));
+        QVERIFY(mvIdxSql.contains(QStringLiteral("tbl.relkind = 'm'")));
+        QVERIFY(mvIdxSql.contains(QStringLiteral("pg_catalog.pg_get_indexdef")));
+        QVERIFY(mvIdxSql.contains(QStringLiteral("mv_daily_sales")));
+    }
+
+    // BF3: Result grid find-and-replace preview planner & Excel drag-fill series generator
+    {
+        QStandardItemModel model(3, 2);
+        model.setData(model.index(0, 0), QStringLiteral("foo_1"));
+        model.setData(model.index(1, 0), QStringLiteral("bar_2"));
+        model.setData(model.index(2, 0), QStringLiteral("FOO_3"));
+        model.setData(model.index(0, 1), QVariant()); // NULL must not be overwritten
+
+        const auto plan = quesail::ui::planGridFindAndReplace(
+            &model, QStringLiteral("foo"), QStringLiteral("baz"), false, false, 0, 100);
+        QCOMPARE(plan.scannedCells, 3);
+        QCOMPARE(plan.matchedCount, 2);
+        QCOMPARE(plan.previewEdits.size(), 2);
+        QCOMPARE(plan.previewEdits.at(0).afterText, QStringLiteral("baz_1"));
+        QCOMPARE(plan.previewEdits.at(1).afterText, QStringLiteral("baz_3"));
+
+        QCOMPARE(quesail::ui::generateExcelDragFillSeries(QStringList{QStringLiteral("10"), QStringLiteral("20")}, 5),
+                 (QStringList{QStringLiteral("10"), QStringLiteral("20"), QStringLiteral("30"), QStringLiteral("40"), QStringLiteral("50")}));
+        QCOMPARE(quesail::ui::generateExcelDragFillSeries(QStringList{QStringLiteral("2026-01-01"), QStringLiteral("2026-01-08")}, 3),
+                 (QStringList{QStringLiteral("2026-01-01"), QStringLiteral("2026-01-08"), QStringLiteral("2026-01-15")}));
+        QCOMPARE(quesail::ui::generateExcelDragFillSeries(QStringList{QStringLiteral("row_01"), QStringLiteral("row_02")}, 4),
+                 (QStringList{QStringLiteral("row_01"), QStringLiteral("row_02"), QStringLiteral("row_03"), QStringLiteral("row_04")}));
+    }
+
+    // BF4 & BF5 & BF6: MySQL dump transaction flags, MONEY edit precision, structured diagnostic notice
+    {
+        const QStringList innodbFlags = quesail::buildMysqlDumpTransactionFlags(
+            quesail::MysqlDumpConsistencyMode::Auto, QStringLiteral("InnoDB"), true, 1);
+        QVERIFY(innodbFlags.contains(QStringLiteral("--single-transaction")));
+        QVERIFY(!innodbFlags.contains(QStringLiteral("--lock-tables")));
+        QVERIFY(innodbFlags.contains(QStringLiteral("--flush-logs")));
+        QVERIFY(innodbFlags.contains(QStringLiteral("--set-gtid-purged=OFF")));
+
+        const QStringList myisamFlags = quesail::buildMysqlDumpTransactionFlags(
+            quesail::MysqlDumpConsistencyMode::Auto, QStringLiteral("MyISAM"), false, 0);
+        QVERIFY(myisamFlags.contains(QStringLiteral("--lock-tables")));
+        QVERIFY(!myisamFlags.contains(QStringLiteral("--single-transaction")));
+
+        const auto m1 = quesail::parseMoneyColumnEditValue(QStringLiteral("($1,234.5678)"), 4);
+        QVERIFY(m1.valid);
+        QVERIFY(m1.isNegative);
+        QCOMPARE(m1.normalizedDecimal, QStringLiteral("-1234.5678"));
+        QCOMPARE(m1.sqlLiteral, QStringLiteral("CAST('-1234.5678' AS MONEY)"));
+
+        const auto mLarge = quesail::parseMoneyColumnEditValue(QStringLiteral("99999999999999.1234"), 4);
+        QVERIFY(mLarge.valid);
+        QCOMPARE(mLarge.normalizedDecimal, QStringLiteral("99999999999999.1234"));
+
+        quesail::ServerDiagnosticNotice notice;
+        notice.severity = QStringLiteral("ERROR");
+        notice.sqlState = QStringLiteral("23505");
+        notice.message = QStringLiteral("duplicate key value violates unique constraint");
+        notice.detail = QStringLiteral("Key (id)=(42) already exists.");
+        notice.hint = QStringLiteral("Choose a distinct primary key.");
+        notice.position = QStringLiteral("15");
+        const QString formatted = quesail::formatServerDiagnosticNotice(notice);
+        QVERIFY(formatted.contains(QStringLiteral("[ERROR 23505] duplicate key value")));
+        QVERIFY(formatted.contains(QStringLiteral("Detail: Key (id)=(42)")));
+        QVERIFY(formatted.contains(QStringLiteral("Hint: Choose a distinct primary key.")));
+        QVERIFY(formatted.contains(QStringLiteral("Position: 15")));
+    }
+
+    // BF7 & BF8 & BF9: PHP serialized NUL-byte safe preview/round-trip, navigator filter empty-state, kubectl port-forward
+    {
+        QByteArray rawPhp("O:3:\"Foo\":1:{s:8:\"");
+        rawPhp.append('\0');
+        rawPhp.append("Foo");
+        rawPhp.append('\0');
+        rawPhp.append("bar\";i:1;}");
+        const auto preview = quesail::inspectPhpSerializedRedisValue(rawPhp);
+        QVERIFY(preview.looksLikePhpSerialized);
+        QVERIFY(preview.containsNullBytes);
+        QVERIFY(preview.displayPreview.contains(QStringLiteral("\\0Foo\\0bar")));
+        QCOMPARE(quesail::decodePhpSerializedNulEscapes(preview.displayPreview), rawPhp);
+
+        const auto emptyState = quesail::evaluateNavigatorEmptyFilterState(QStringLiteral("missing_tbl"), 120, 0);
+        QVERIFY(emptyState.hasActiveFilter);
+        QVERIFY(emptyState.shouldOfferClearFilter);
+        QVERIFY(!emptyState.hintMessage.isEmpty());
+
+        const auto merged = quesail::mergeRefreshedSchemaDropdown(
+            QStringList{QStringLiteral("zeta"), QStringLiteral("public"), QStringLiteral("alpha")},
+            QStringLiteral("zeta"), QStringLiteral("public"));
+        QCOMPARE(merged.sortedSchemas, (QStringList{QStringLiteral("alpha"), QStringLiteral("public"), QStringLiteral("zeta")}));
+        QCOMPARE(merged.selectedSchema, QStringLiteral("zeta"));
+        QVERIFY(!merged.previousSelectionLost);
+
+        quesail::KubePortForwardSpec spec;
+        spec.contextName = QStringLiteral("prod-eks");
+        spec.namespaceName = QStringLiteral("db");
+        spec.resourceType = QStringLiteral("svc");
+        spec.resourceName = QStringLiteral("pg-primary");
+        spec.localPort = 15432;
+        spec.remotePort = 5432;
+        const auto cmd = quesail::buildKubePortForwardCommand(spec);
+        QVERIFY(cmd.valid);
+        QCOMPARE(cmd.arguments, (QStringList{
+            QStringLiteral("--context"), QStringLiteral("prod-eks"),
+            QStringLiteral("-n"), QStringLiteral("db"),
+            QStringLiteral("port-forward"),
+            QStringLiteral("--address"), QStringLiteral("127.0.0.1"),
+            QStringLiteral("svc/pg-primary"),
+            QStringLiteral("15432:5432")
+        }));
+    }
+
+    // BF10 & BF11 & BF12: App idle screen-lock hashed passcode, DBF binary preview, Snippets sync bundle
+    {
+        const AppLockConfig lockCfg = configureAppLockPasscode(QStringLiteral("2580"), true, true, 10);
+        QVERIFY(lockCfg.enabled);
+        QVERIFY(lockCfg.lockOnColdStart);
+        QVERIFY(!lockCfg.passcodeSaltHex.isEmpty());
+        QVERIFY(!lockCfg.passcodeHashHex.isEmpty());
+        QVERIFY(lockCfg.passcodeHashHex != QStringLiteral("2580"));
+        QVERIFY(verifyAppLockPasscode(lockCfg, QStringLiteral("2580")));
+        QVERIFY(!verifyAppLockPasscode(lockCfg, QStringLiteral("0000")));
+        QVERIFY(!shouldTriggerIdleScreenLock(lockCfg, 599, false));
+        QVERIFY(shouldTriggerIdleScreenLock(lockCfg, 600, false));
+        QVERIFY(!shouldTriggerIdleScreenLock(lockCfg, 1200, true));
+
+        ApplicationSettings s;
+        s.appLockEnabled = true;
+        s.appLockOnColdStart = true;
+        s.appLockIdleMinutes = 20;
+        s.autoDetectUniqueKey = false;
+        s.appLockSaltHex = lockCfg.passcodeSaltHex;
+        s.appLockHashHex = lockCfg.passcodeHashHex;
+        const QByteArray exportedSettings = exportSanitizedSettingsBundle(s);
+        ApplicationSettings importedSettings;
+        QVERIFY(importSanitizedSettingsBundle(exportedSettings, importedSettings));
+        QCOMPARE(importedSettings.autoDetectUniqueKey, false);
+        QCOMPARE(importedSettings.appLockIdleMinutes, 20);
+        QVERIFY(importedSettings.appLockHashHex.isEmpty());
+
+        // Minimal valid DBF v3 file with 2 fields (ID Numeric 4, FLAG Logical 1) & 1 active + 1 deleted record
+        QByteArray dbf(32 + 64 + 1 + 2 * 6, '\0');
+        dbf[0] = 0x03;
+        qToLittleEndian<quint32>(2, reinterpret_cast<uchar *>(dbf.data() + 4));
+        qToLittleEndian<quint16>(97, reinterpret_cast<uchar *>(dbf.data() + 8));
+        qToLittleEndian<quint16>(6, reinterpret_cast<uchar *>(dbf.data() + 10));
+        memcpy(dbf.data() + 32, "ID\0\0\0\0\0\0\0\0\0", 11);
+        dbf[32 + 11] = 'N';
+        dbf[32 + 16] = 4;
+        memcpy(dbf.data() + 64, "OK\0\0\0\0\0\0\0\0\0", 11);
+        dbf[64 + 11] = 'L';
+        dbf[64 + 16] = 1;
+        dbf[96] = 0x0D;
+        // Record 0: active ' ', ID ' 123', OK 'T' (6 bytes total)
+        memcpy(dbf.data() + 97, "  123T", 6);
+        // Record 1: deleted '*', ID ' 999', OK 'F' (6 bytes total)
+        memcpy(dbf.data() + 103, "* 999F", 6);
+        const auto dbfPreview = quesail::parseDbfPreview(dbf);
+        QVERIFY(dbfPreview.valid);
+        QCOMPARE(dbfPreview.fields.size(), 2);
+        QCOMPARE(dbfPreview.fields.at(0).name, QStringLiteral("ID"));
+        QCOMPARE(dbfPreview.rows.size(), 1);
+        QCOMPARE(dbfPreview.rows.at(0), (QStringList{QStringLiteral("123"), QStringLiteral("true")}));
+
+        quesail::QuerySnippetLibrary srcLib;
+        srcLib.groups.append({QStringLiteral("g1"), QStringLiteral("p1"), QStringLiteral("db1"), QString{}, QStringLiteral("Core")});
+        srcLib.snippets.append({QStringLiteral("s1"), QStringLiteral("p1"), QStringLiteral("db1"), QStringLiteral("g1"),
+                                QStringLiteral("active_users"), QStringLiteral("Count"), QStringLiteral("SELECT count(*) FROM users;"), false});
+        const QJsonObject syncBundle = quesail::exportSnippetsSyncBundle(srcLib, QStringLiteral("team-a"));
+        quesail::QuerySnippetLibrary dstLib;
+        const auto syncRes = quesail::importSnippetsSyncBundle(dstLib, syncBundle, true);
+        QCOMPARE(syncRes.added, 1);
+        QCOMPARE(dstLib.snippets.size(), 1);
+        QCOMPARE(dstLib.snippets.at(0).name, QStringLiteral("active_users"));
+    }
+
+    // BF13 & BF14: Supavisor pooler mode validation, unified text diff, Elasticsearch search DSL
+    {
+        const auto poolWarn = quesail::evaluateSupabaseSupavisorPooler(
+            QStringLiteral("aws-0-ap-southeast-1.pooler.supabase.com"),
+            6543, QStringLiteral("postgres"), quesail::SupavisorPoolMode::Transaction);
+        QVERIFY(poolWarn.isSupabasePooler);
+        QCOMPARE(poolWarn.mode, quesail::SupavisorPoolMode::Transaction);
+        QVERIFY(!poolWarn.usernameHasProjectRef);
+        QVERIFY(!poolWarn.warnings.isEmpty());
+
+        const auto poolOk = quesail::evaluateSupabaseSupavisorPooler(
+            QStringLiteral("aws-0-us-east-1.pooler.supabase.com"),
+            5432, QStringLiteral("postgres.projref123"), quesail::SupavisorPoolMode::Session);
+        QVERIFY(poolOk.isSupabasePooler);
+        QVERIFY(poolOk.usernameHasProjectRef);
+        QVERIFY(poolOk.warnings.isEmpty());
+
+        const auto diff = quesail::computeUnifiedTextDiff(
+            QStringLiteral("line1\nold_line\nline3"),
+            QStringLiteral("line1\nnew_line\nline3"),
+            QStringLiteral("v1.sql"), QStringLiteral("v2.sql"));
+        QCOMPARE(diff.removedLines, 1);
+        QCOMPARE(diff.addedLines, 1);
+        QCOMPARE(diff.unchangedLines, 2);
+        QVERIFY(diff.unifiedText.contains(QStringLiteral("--- v1.sql")));
+        QVERIFY(diff.unifiedText.contains(QStringLiteral("+++ v2.sql")));
+        QVERIFY(diff.unifiedText.contains(QStringLiteral("-old_line")));
+        QVERIFY(diff.unifiedText.contains(QStringLiteral("+new_line")));
+
+        const QJsonObject esBody = quesail::buildElasticsearchSearchBody(
+            QStringLiteral("status:500"), QStringList{QStringLiteral("@timestamp"), QStringLiteral("message")},
+            QStringLiteral("@timestamp"), true, 20, 50);
+        QCOMPARE(esBody.value(QStringLiteral("from")).toInt(), 20);
+        QCOMPARE(esBody.value(QStringLiteral("size")).toInt(), 50);
+        QCOMPARE(esBody.value(QStringLiteral("query")).toObject().value(QStringLiteral("query_string")).toObject().value(QStringLiteral("query")).toString(),
+                 QStringLiteral("status:500"));
+        QCOMPARE(esBody.value(QStringLiteral("_source")).toArray().size(), 2);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBFBugFixesAndRegressions() {
+    // Regression BF1 & BF2: Reject invalid PG/MySQL identifiers & NUL injection
+    {
+        bool threw = false;
+        try {
+            (void)quesail::buildPgDropRlsPolicySql(QStringLiteral("public"), QString(), QStringLiteral("p1"), true);
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+
+        bool threwMatView = false;
+        try {
+            (void)quesail::buildPostgresMaterializedViewIndexesSql(QStringLiteral("bad") + QChar::Null + QStringLiteral("s"), QStringLiteral("mv"));
+        } catch (const std::exception &) {
+            threwMatView = true;
+        }
+        QVERIFY(threwMatView);
+    }
+
+    // Regression BF3 & BF5: Find/replace honors targetColumn and cap; MONEY rejects invalid alpha & extra precision
+    {
+        QStandardItemModel model(2, 2);
+        model.setData(model.index(0, 0), QStringLiteral("hit"));
+        model.setData(model.index(0, 1), QStringLiteral("hit"));
+        model.setData(model.index(1, 0), QStringLiteral("hit"));
+        const auto cappedPlan = quesail::ui::planGridFindAndReplace(
+            &model, QStringLiteral("hit"), QStringLiteral("done"), true, true, 0, 1);
+        QCOMPARE(cappedPlan.matchedCount, 2);
+        QCOMPARE(cappedPlan.previewEdits.size(), 1);
+        QVERIFY(cappedPlan.capped);
+
+        QVERIFY(!quesail::parseMoneyColumnEditValue(QStringLiteral("12.34567"), 4).valid);
+        QVERIFY(!quesail::parseMoneyColumnEditValue(QStringLiteral("abc"), 4).valid);
+        const auto zeroNeg = quesail::parseMoneyColumnEditValue(QStringLiteral("-0.00"), 4);
+        QVERIFY(zeroNeg.valid);
+        QVERIFY(!zeroNeg.isNegative);
+        QCOMPARE(zeroNeg.normalizedDecimal, QStringLiteral("0.00"));
+    }
+
+    // Regression BF9 & BF10 & BF11: Reject kubectl shell injection, empty passcode unlock, truncated DBF header
+    {
+        quesail::KubePortForwardSpec badKube;
+        badKube.resourceName = QStringLiteral("pg;rm -rf /");
+        badKube.localPort = 5432;
+        badKube.remotePort = 5432;
+        QVERIFY(!quesail::buildKubePortForwardCommand(badKube).valid);
+
+        const AppLockConfig emptyPassCfg = configureAppLockPasscode(QStringLiteral("   "), true, true, 5);
+        QVERIFY(!emptyPassCfg.enabled);
+        QVERIFY(!verifyAppLockPasscode(emptyPassCfg, QStringLiteral("anything")));
+
+        QVERIFY(!quesail::parseDbfPreview(QByteArray("BAD")).valid);
+    }
+
+    // Regression BF12 & BF13 & BF14: Skip conflicting snippet when overwrite=false; non-Supabase host ignored; empty ES query defaults match_all
+    {
+        quesail::QuerySnippetLibrary lib;
+        lib.snippets.append({QStringLiteral("s1"), QStringLiteral("p1"), QStringLiteral("db1"), QString{},
+                             QStringLiteral("q1"), QStringLiteral("old"), QStringLiteral("SELECT 1;"), false});
+        quesail::QuerySnippetLibrary updatedSrc = lib;
+        updatedSrc.snippets[0].sql = QStringLiteral("SELECT 2;");
+        const QJsonObject bundle = quesail::exportSnippetsSyncBundle(updatedSrc);
+        const auto skipRes = quesail::importSnippetsSyncBundle(lib, bundle, false);
+        QCOMPARE(skipRes.unchanged, 1);
+        QCOMPARE(lib.snippets.at(0).sql, QStringLiteral("SELECT 1;"));
+
+        const auto nonSupabase = quesail::evaluateSupabaseSupavisorPooler(
+            QStringLiteral("db.internal"), 5432, QStringLiteral("postgres"), quesail::SupavisorPoolMode::None);
+        QVERIFY(!nonSupabase.isSupabasePooler);
+        QVERIFY(nonSupabase.warnings.isEmpty());
+
+        const QJsonObject esMatchAll = quesail::buildElasticsearchSearchBody(QStringLiteral("   "));
+        QVERIFY(esMatchAll.value(QStringLiteral("query")).toObject().contains(QStringLiteral("match_all")));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBGFeatures() {
+    // BG1 & BG15b: pg_cron scheduler SQL & DuckDB extension INSTALL/LOAD SQL
+    {
+        const QString listSql = quesail::buildPgCronListJobsSql(true);
+        QVERIFY(listSql.contains(QStringLiteral("cron.job")));
+        QVERIFY(listSql.contains(QStringLiteral("cron.job_run_details")));
+
+        const QString schedSql = quesail::buildPgCronScheduleJobSql(
+            QStringLiteral("nightly_vacuum"),
+            QStringLiteral("0 3 * * *"),
+            QStringLiteral("VACUUM ANALYZE public.events;"),
+            QStringLiteral("analytics"));
+        QVERIFY(schedSql.contains(QStringLiteral("cron.schedule_in_database")));
+        QVERIFY(schedSql.contains(QStringLiteral("'nightly_vacuum'")));
+        QCOMPARE(quesail::buildPgCronUnscheduleSql(QStringLiteral("42"), true),
+                 QStringLiteral("SELECT cron.unschedule(42);"));
+
+        const QStringList duckExt = quesail::buildDuckDbExtensionSql(
+            QStringLiteral("postgres_scanner"), true, QStringLiteral("core"));
+        QCOMPARE(duckExt, (QStringList{
+            QStringLiteral("INSTALL postgres_scanner FROM core;"),
+            QStringLiteral("LOAD postgres_scanner;")
+        }));
+    }
+
+    // BG2 & BG3: FDW password redaction, PG table ACL SQL, MySQL/MariaDB roles
+    {
+        const QString redacted = quesail::redactPgUserMappingOptions(QStringList{
+            QStringLiteral("user='alice'"),
+            QStringLiteral("password='super_secret_pw'"),
+            QStringLiteral("sslmode='require'")
+        });
+        QVERIFY(redacted.contains(QStringLiteral("user='alice'")));
+        QVERIFY(redacted.contains(QStringLiteral("password='******'")));
+        QVERIFY(!redacted.contains(QStringLiteral("super_secret_pw")));
+
+        const QString grantTbl = quesail::buildPgTablePrivilegeSql(
+            QStringLiteral("public"), QStringLiteral("invoices"),
+            QStringLiteral("analyst"),
+            QStringList{QStringLiteral("SELECT"), QStringLiteral("INSERT")},
+            true, true, false);
+        QVERIFY(grantTbl.contains(QStringLiteral("GRANT SELECT, INSERT ON TABLE \"public\".\"invoices\" TO \"analyst\" WITH GRANT OPTION;")));
+
+        QVERIFY(quesail::buildMysqlListRolesSql(quesail::DatabaseKind::MariaDB).contains(QStringLiteral("is_role = 'Y'")));
+        QVERIFY(quesail::buildMysqlListRolesSql(quesail::DatabaseKind::MySQL).contains(QStringLiteral("mysql.role_edges")));
+        QCOMPARE(quesail::buildMysqlRoleMembershipSql(QStringLiteral("'app_ro'@'%'"), QStringLiteral("'alice'@'%'"), true, true),
+                 QStringLiteral("GRANT 'app_ro'@'%' TO 'alice'@'%' WITH ADMIN OPTION;"));
+        QCOMPARE(quesail::buildMysqlSetDefaultRoleSql(QStringLiteral("'alice'@'%'"), QStringList{QStringLiteral("'app_ro'@'%'")}, false, false),
+                 QStringLiteral("SET DEFAULT ROLE 'app_ro'@'%' TO 'alice'@'%';"));
+    }
+
+    // BG4, BG5, BG6: Agent propose-only, multi-target execution plan, PG DO block txn check
+    {
+        QJsonObject policy;
+        QVERIFY(!quesail::agentProposeActionOnly(policy));
+        quesail::setAgentProposeActionOnly(policy, true);
+        QVERIFY(quesail::agentProposeActionOnly(policy));
+        QVERIFY(quesail::agentToolRequiresUserApproval(policy, QStringLiteral("run_query"), quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT 1;")));
+
+        QVector<quesail::MultiTargetSqlTarget> targets{
+            {QStringLiteral("c1"), QStringLiteral("db_dev"), false, false},
+            {QStringLiteral("c2"), QStringLiteral("db_ro"), true, false},
+            {QStringLiteral("c3"), QStringLiteral("db_prod"), false, true}
+        };
+        const auto writePlan = quesail::planMultiDatabaseSqlExecution(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("DELETE FROM audit WHERE id = 1;"), targets, false);
+        QVERIFY(writePlan.allowed);
+        QCOMPARE(writePlan.runnableTargets.size(), 1);
+        QCOMPARE(writePlan.blockedTargets, 2);
+        QVERIFY(writePlan.requiresConfirmation);
+
+        const auto doCheck = quesail::inspectPostgresDoBlockTransactions(
+            QStringLiteral("DO $$ BEGIN INSERT INTO t VALUES (1); COMMIT; END $$; DO $$ BEGIN INSERT INTO t VALUES (2); COMMIT; END $$;"));
+        QCOMPARE(doCheck.doBlockCount, 2);
+        QVERIFY(doCheck.containsInternalTransactionControl);
+        QVERIFY(doCheck.requiresAutocommitPerBlock);
+        QVERIFY(doCheck.warning.contains(QStringLiteral("2D000")));
+    }
+
+    // BG7 & BG8 & BG9: Non-printable Unicode, PostGIS spatial projection, PG partition tree & MySQL partitions, jump to column
+    {
+        const QString weirdText = QStringLiteral("ab") + QChar(0x0002) + QChar(0x200B) + QStringLiteral("cd") + QChar(0xFEFF);
+        const auto uniReport = quesail::visualizeNonPrintableUnicode(weirdText);
+        QVERIFY(uniReport.hasHiddenChars);
+        QCOMPARE(uniReport.controlCharCount, 1);
+        QCOMPARE(uniReport.zeroWidthCharCount, 2);
+        QCOMPARE(uniReport.visualizedText, QStringLiteral("ab<0x02><ZWSP>cd<BOM>"));
+
+        QCOMPARE(quesail::buildPostGisSpatialReadProjection(QStringLiteral("location"), QStringLiteral("geography"), true),
+                 QStringLiteral("ST_AsEWKT(\"location\"::geometry) AS \"location\""));
+
+        const QString pgTreeSql = quesail::buildPostgresPartitionTreeMetadataSql(QStringLiteral("public"), QStringLiteral("events"));
+        QVERIFY(pgTreeSql.contains(QStringLiteral("WITH RECURSIVE part_tree")));
+        QVERIFY(pgTreeSql.contains(QStringLiteral("pg_catalog.pg_inherits")));
+
+        QCOMPARE(quesail::buildMysqlAlterPartitionSql(QStringLiteral("shop"), QStringLiteral("orders"),
+                                                      quesail::MysqlPartitionOperation::AddRange,
+                                                      QStringLiteral("p2027"), QStringLiteral("2028")),
+                 QStringLiteral("ALTER TABLE `shop`.`orders` ADD PARTITION (PARTITION `p2027` VALUES LESS THAN (2028));"));
+        QCOMPARE(quesail::buildMysqlAlterPartitionSql(QStringLiteral("shop"), QStringLiteral("orders"),
+                                                      quesail::MysqlPartitionOperation::Coalesce,
+                                                      QStringLiteral("2"), QStringLiteral("2")),
+                 QStringLiteral("ALTER TABLE `shop`.`orders` COALESCE PARTITION 2;"));
+
+        QStandardItemModel colModel(0, 4);
+        colModel.setHorizontalHeaderLabels({QStringLiteral("id"), QStringLiteral("created_at"), QStringLiteral("user_email"), QStringLiteral("email")});
+        const auto jumpMatches = quesail::ui::searchGridColumnsForJump(&colModel, QStringLiteral("email"));
+        QCOMPARE(jumpMatches.size(), 2);
+        QCOMPARE(jumpMatches.at(0).columnName, QStringLiteral("email"));
+        QCOMPARE(jumpMatches.at(1).columnName, QStringLiteral("user_email"));
+    }
+
+    // BG10 & BG11: Chunked batch delete SQL, PG INSTEAD OF views, Multi-regex schema compare filter
+    {
+        QVector<QVariant> keys{1, 2, 3, 4, 5};
+        const auto delPlan = quesail::buildChunkedBatchDeleteSql(
+            quesail::DatabaseKind::MySQL, QStringLiteral("`app`.`logs`"), QStringLiteral("id"), keys, 2);
+        QCOMPARE(delPlan.totalKeys, 5);
+        QCOMPARE(delPlan.chunkCount, 3);
+        QCOMPARE(delPlan.statements.at(0), QStringLiteral("DELETE FROM `app`.`logs` WHERE `id` IN (1, 2);"));
+        QCOMPARE(delPlan.statements.at(2), QStringLiteral("DELETE FROM `app`.`logs` WHERE `id` IN (5);"));
+
+        const auto viewCap = quesail::evaluatePostgresViewEditability(
+            false, QStringList{QStringLiteral("UPDATE"), QStringLiteral("DELETE")});
+        QVERIFY(!viewCap.canInsert);
+        QVERIFY(viewCap.canUpdate);
+        QVERIFY(viewCap.canDelete);
+        QVERIFY(viewCap.editableViaInsteadOfTrigger);
+
+        quesail::SchemaCompareRegexFilter regexFilter;
+        regexFilter.includeTablePatterns = QStringList{QStringLiteral("^user_"), QStringLiteral("^order_")};
+        regexFilter.excludeTablePatterns = QStringList{QStringLiteral("_bak$"), QStringLiteral("_tmp$")};
+        regexFilter.excludeColumnPatterns = QStringList{QStringLiteral("^updated_at$")};
+        QVERIFY(quesail::schemaCompareMatchesTable(regexFilter, QStringLiteral("user_profiles")));
+        QVERIFY(!quesail::schemaCompareMatchesTable(regexFilter, QStringLiteral("user_profiles_bak")));
+        QVERIFY(!quesail::schemaCompareMatchesTable(regexFilter, QStringLiteral("audit_logs")));
+        QVERIFY(!quesail::schemaCompareMatchesColumn(regexFilter, QStringLiteral("updated_at")));
+        QVERIFY(quesail::schemaCompareMatchesColumn(regexFilter, QStringLiteral("username")));
+    }
+
+    // BG12 & BG13 & BG14 & BG15a: DDL from import preview, txn wrap, Redis bitmap preview, UI prefs, group badge
+    {
+        const QString ddl = quesail::generateCreateTableDdlFromPreview(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("public"), QStringLiteral("imported_sales"),
+            QStringList{QStringLiteral("id"), QStringLiteral("amount"), QStringLiteral("paid")},
+            QStringList{QStringLiteral("INTEGER"), QStringLiteral("DOUBLE"), QStringLiteral("BOOLEAN")});
+        QVERIFY(ddl.contains(QStringLiteral("CREATE TABLE \"public\".\"imported_sales\"")));
+        QVERIFY(ddl.contains(QStringLiteral("\"amount\" DOUBLE PRECISION")));
+
+        const QStringList wrapped = quesail::wrapImportStatementsInTransaction(
+            quesail::DatabaseKind::PostgreSQL, QStringList{QStringLiteral("INSERT INTO t VALUES (1);")}, true);
+        QCOMPARE(wrapped, (QStringList{
+            QStringLiteral("BEGIN;"),
+            QStringLiteral("INSERT INTO t VALUES (1);"),
+            QStringLiteral("COMMIT;")
+        }));
+
+        // 0x81 = 10000001 -> MSB offsets 0 and 7
+        const QByteArray bmpBytes = QByteArray::fromHex("8100");
+        const auto bmp = quesail::formatBoundedRedisBitmapPreview(bmpBytes, 64, 16);
+        QCOMPARE(bmp.totalBytes, 2);
+        QCOMPARE(bmp.totalBits, 16);
+        QCOMPARE(bmp.setBitCount, 2);
+        QCOMPARE(bmp.firstSetOffsets, (QVector<qint64>{0, 7}));
+        QCOMPARE(bmp.bitStringPreview, QStringLiteral("10000001 00000000"));
+
+        ApplicationSettings s;
+        s.prettyPrintJsonByDefault = false;
+        s.preservePostgresSearchPath = true;
+        s.caseInsensitiveTableSort = false;
+        s.gridFontFamily = QStringLiteral("JetBrains Mono");
+        s.gridFontSize = 14;
+        s.lastExportFormat = QStringLiteral("json");
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.prettyPrintJsonByDefault, false);
+        QCOMPARE(loaded.preservePostgresSearchPath, true);
+        QCOMPARE(loaded.caseInsensitiveTableSort, false);
+        QCOMPARE(loaded.gridFontFamily, QStringLiteral("JetBrains Mono"));
+        QCOMPARE(loaded.gridFontSize, 14);
+        QCOMPARE(loaded.lastExportFormat, QStringLiteral("json"));
+
+        const auto badge = quesail::normalizeConnectionGroupVisualBadge(QStringLiteral("#3aF"), QStringLiteral("prod_db"));
+        QVERIFY(badge.valid);
+        QCOMPARE(badge.normalizedColorHex, QStringLiteral("#33AAFF"));
+        QCOMPARE(badge.iconKey, QStringLiteral("prod_db"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBGBugFixesAndRegressions() {
+    // Regression BG1 & BG2 & BG8: Reject bad cron schedules / DuckDB injections / bad MySQL partition count
+    {
+        bool badCronThrew = false;
+        try {
+            (void)quesail::buildPgCronScheduleJobSql(QStringLiteral("job1"), QStringLiteral("bad cron"), QStringLiteral("SELECT 1;"));
+        } catch (const std::exception &) {
+            badCronThrew = true;
+        }
+        QVERIFY(badCronThrew);
+
+        bool badDuckThrew = false;
+        try {
+            (void)quesail::buildDuckDbExtensionSql(QStringLiteral("httpfs; DROP TABLE x"), true);
+        } catch (const std::exception &) {
+            badDuckThrew = true;
+        }
+        QVERIFY(badDuckThrew);
+
+        bool badCoalesceThrew = false;
+        try {
+            (void)quesail::buildMysqlAlterPartitionSql(QStringLiteral("db"), QStringLiteral("t"),
+                                                        quesail::MysqlPartitionOperation::Coalesce,
+                                                        QStringLiteral("0"), QStringLiteral("0"));
+        } catch (const std::exception &) {
+            badCoalesceThrew = true;
+        }
+        QVERIFY(badCoalesceThrew);
+    }
+
+    // Regression BG5 & BG6 & BG7: All-readonly targets pass for SELECT; non-DO string literal ignores COMMIT; empty Unicode safe
+    {
+        QVector<quesail::MultiTargetSqlTarget> targets{
+            {QStringLiteral("c1"), QStringLiteral("ro_replica"), true, true}
+        };
+        const auto roSelectPlan = quesail::planMultiDatabaseSqlExecution(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT count(*) FROM orders;"), targets, false);
+        QVERIFY(roSelectPlan.allowed);
+        QCOMPARE(roSelectPlan.runnableTargets.size(), 1);
+
+        const auto nonDoTxn = quesail::inspectPostgresDoBlockTransactions(
+            QStringLiteral("SELECT 'DO $$ BEGIN COMMIT; END $$;' AS example;"));
+        QCOMPARE(nonDoTxn.doBlockCount, 0);
+        QVERIFY(!nonDoTxn.requiresAutocommitPerBlock);
+
+        const auto cleanUni = quesail::visualizeNonPrintableUnicode(QStringLiteral("plain\tline\n"));
+        QVERIFY(!cleanUni.hasHiddenChars);
+        QCOMPARE(cleanUni.visualizedText, QStringLiteral("plain\tline\n"));
+    }
+
+    // Regression BG10 & BG11 & BG13: Batch delete skips nulls cleanly; invalid regex doesn't crash; huge bitmap bounded
+    {
+        const auto nullOnlyPlan = quesail::buildChunkedBatchDeleteSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("\"t\""), QStringLiteral("id"),
+            QVector<QVariant>{QVariant(), QVariant()}, 100);
+        QCOMPARE(nullOnlyPlan.totalKeys, 0);
+        QVERIFY(nullOnlyPlan.statements.isEmpty());
+
+        quesail::SchemaCompareRegexFilter badFilter;
+        badFilter.includeTablePatterns = QStringList{QStringLiteral("[unclosed"), QStringLiteral("^orders$")};
+        QStringList invalidPats;
+        QVERIFY(quesail::schemaCompareMatchesTable(badFilter, QStringLiteral("orders"), &invalidPats));
+        QCOMPARE(invalidPats.size(), 1);
+
+        const QByteArray hugeBmp(20000, '\xFF');
+        const auto bmpPreview = quesail::formatBoundedRedisBitmapPreview(hugeBmp, 64, 10);
+        QVERIFY(bmpPreview.truncated);
+        QCOMPARE(bmpPreview.firstSetOffsets.size(), 10);
+        QCOMPARE(bmpPreview.setBitCount, qint64(20000) * 8);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBHFeatures() {
+    // BH1 & BH2: SSH multi-hop jump chain & safe password/IAM exec command splitting
+    {
+        const auto jump = quesail::parseSshJumpHostChain(QStringLiteral("ops@bastion1.internal:2222, dba@[2001:db8::1]:2200"));
+        QVERIFY(jump.valid);
+        QCOMPARE(jump.hops.size(), 2);
+        QCOMPARE(jump.hops.at(0).user, QStringLiteral("ops"));
+        QCOMPARE(jump.hops.at(0).host, QStringLiteral("bastion1.internal"));
+        QCOMPARE(jump.hops.at(0).port, 2222);
+        QCOMPARE(jump.hops.at(1).host, QStringLiteral("2001:db8::1"));
+        QCOMPARE(jump.proxyJumpSpec, QStringLiteral("ops@bastion1.internal:2222,dba@[2001:db8::1]:2200"));
+
+        const auto cmd = quesail::parseSafePasswordExecCommand(
+            QStringLiteral("aws rds generate-db-auth-token --hostname \"db.example.com\" --port 5432"), true);
+        QVERIFY(cmd.valid);
+        QVERIFY(!cmd.shouldMaskInputUi);
+        QCOMPARE(cmd.program, QStringLiteral("aws"));
+        QCOMPARE(cmd.arguments.at(3), QStringLiteral("db.example.com"));
+    }
+
+    // BH3 & BH4 & BH5: Oracle object grants DDL, PG idle-in-transaction detector, Custom AI endpoint & CA
+    {
+        const QString grantsSql = quesail::oracleObjectGrantsCatalogSql(QStringLiteral("app"), QStringLiteral("orders"));
+        QVERIFY(grantsSql.contains(QStringLiteral("ALL_TAB_PRIVS")));
+        QCOMPARE(quesail::buildOracleObjectGrantDdl(QStringLiteral("APP"), QStringLiteral("ORDERS"),
+                                                    QStringLiteral("REPORT_ROLE"), QStringLiteral("SELECT"), true, true),
+                 QStringLiteral("GRANT SELECT ON \"APP\".\"ORDERS\" TO \"REPORT_ROLE\" WITH GRANT OPTION;"));
+
+        QVector<quesail::DbSessionInfo> sessions{
+            {QStringLiteral("101"), QStringLiteral("app"), QString{}, QStringLiteral("prod"), QString{}, QStringLiteral("idle in transaction"), 95000, {}, {}, {}},
+            {QStringLiteral("102"), QStringLiteral("app"), QString{}, QStringLiteral("prod"), QString{}, QStringLiteral("active"), 200, {}, {}, {}}
+        };
+        const auto idle = quesail::detectIdleInTransactionSessions(sessions, 60000);
+        QCOMPARE(idle.totalIdleInTxn, 1);
+        QCOMPARE(idle.maxIdleMs, 95000);
+        QVERIFY(idle.exceedsThreshold);
+        QCOMPARE(idle.offendingSessionIds, QStringList{QStringLiteral("101")});
+        QCOMPARE(quesail::buildPostgresIdleInTransactionTimeoutSql(30000, true),
+                 QStringLiteral("SET SESSION idle_in_transaction_session_timeout = 30000;"));
+
+        const auto aiEndpoint = quesail::validateCustomAiEndpoint(
+            QStringLiteral("https://llm.corp.internal/v1"), true, QStringLiteral("/etc/ssl/certs/corp-ca.pem"));
+        QVERIFY(aiEndpoint.valid);
+        QVERIFY(aiEndpoint.usesHttps);
+        QVERIFY(aiEndpoint.allowCustomCaBundle);
+        QVERIFY(aiEndpoint.normalizedEndpoint.endsWith(QStringLiteral("/v1/completions")));
+    }
+
+    // BH6 & BH7 & BH14b: Bounded cell undo stack, JSON cell format, type-aware DML, flat-file UPDATE SQL
+    {
+        quesail::CellEditUndoStack stack(2);
+        stack.push({0, 1, QStringLiteral("a"), QStringLiteral("b")});
+        stack.push({0, 1, QStringLiteral("b"), QStringLiteral("c")});
+        stack.push({0, 1, QStringLiteral("c"), QStringLiteral("d")});
+        QCOMPARE(stack.undoDepth(), 2);
+        const auto u1 = stack.undo();
+        QVERIFY(u1.has_value());
+        QCOMPARE(u1->afterValue.toString(), QStringLiteral("d"));
+        QVERIFY(stack.canRedo());
+        const auto r1 = stack.redo();
+        QVERIFY(r1.has_value());
+        QCOMPARE(r1->afterValue.toString(), QStringLiteral("d"));
+
+        const auto pgJsonb = quesail::formatJsonCellUpdateLiteral(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("{ \"ok\" : true }"), true);
+        QVERIFY(pgJsonb.valid);
+        QCOMPARE(pgJsonb.sqlValueExpr, QStringLiteral("'{\"ok\":true}'::jsonb"));
+
+        QCOMPARE(quesail::formatDmlValueRespectingType(quesail::DatabaseKind::PostgreSQL, 42, QStringLiteral("INTEGER")),
+                 QStringLiteral("42"));
+        QCOMPARE(quesail::formatDmlValueRespectingType(quesail::DatabaseKind::SQLServer, true, QStringLiteral("BIT")),
+                 QStringLiteral("1"));
+
+        const auto updPlan = quesail::buildUpdateFromFlatFileSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("public"), QStringLiteral("users"),
+            QStringList{QStringLiteral("id"), QStringLiteral("email"), QStringLiteral("note")},
+            {
+                QStringList{QStringLiteral("10"), QStringLiteral("a@x.io"), QString{}},
+                QStringList{QString{}, QStringLiteral("skip@x.io"), QStringLiteral("bad")}
+            },
+            QStringList{QStringLiteral("id")}, true, 100);
+        QCOMPARE(updPlan.generatedStatements, 1);
+        QCOMPARE(updPlan.skippedRowsMissingKey, 1);
+        QCOMPARE(updPlan.statements.at(0),
+                 QStringLiteral("UPDATE \"public\".\"users\" SET \"email\" = 'a@x.io' WHERE \"id\" = '10';"));
+    }
+
+    // BH8, BH9, BH11, BH15a: Multi-DB backup flags, restore progress, SQLite ext, SQLCipher PRAGMAs, ordered schema DDL, TDengine catalog
+    {
+        QCOMPARE(quesail::buildMultiDatabaseBackupFlags(quesail::DatabaseKind::MySQL, {QStringLiteral("db1"), QStringLiteral("db2")}, false),
+                 (QStringList{QStringLiteral("--databases"), QStringLiteral("db1"), QStringLiteral("db2")}));
+        QCOMPARE(quesail::buildMultiDatabaseBackupFlags(quesail::DatabaseKind::PostgreSQL, {}, true),
+                 QStringList{QStringLiteral("--all")});
+
+        const auto prog = quesail::computeRestoreProgressSnapshot(500, 1000, 250, 2000);
+        QCOMPARE(prog.percent, 50.0);
+        QCOMPARE(prog.etaSeconds, qint64(2));
+        QVERIFY(prog.formattedSummary.contains(QStringLiteral("50.0%")));
+
+        const auto extSpec = quesail::validateSqliteExtensionSpec(QStringLiteral("/opt/sqlite/vec0.dylib"), QStringLiteral("sqlite3_vec_init"));
+        QVERIFY(extSpec.valid);
+
+        const QStringList cipherPragmas = quesail::buildSqlCipherSessionPragmaPlan(256000, 4096, 4);
+        QCOMPARE(cipherPragmas.size(), 3);
+        QVERIFY(!cipherPragmas.join(QLatin1Char(' ')).contains(QLatin1String("PRAGMA key"), Qt::CaseInsensitive));
+
+        const QString tdSql = quesail::buildTdengineAllTablesCatalogSql(QStringLiteral("power"));
+        QVERIFY(tdSql.contains(QStringLiteral("information_schema.ins_tables")));
+        QVERIFY(tdSql.contains(QStringLiteral("information_schema.ins_stables")));
+
+        quesail::SchemaExportObjectBundle bundle;
+        bundle.tableDdls << QStringLiteral("CREATE TABLE t(id INT)");
+        bundle.viewDdls << QStringLiteral("CREATE VIEW v AS SELECT * FROM t");
+        const QString script = quesail::assembleOrderedSchemaExportScript(bundle, true, false, true, false);
+        QVERIFY(script.contains(QStringLiteral("-- Tables")));
+        QVERIFY(script.contains(QStringLiteral("-- Views")));
+        QVERIFY(!script.contains(QStringLiteral("-- Indexes")));
+    }
+
+    // BH10, BH12, BH13, BH14a, BH15b: Cleartext guard, TLS audit, timeout clamp, localhost socket, Snowflake, alphabetical filter, page size, multi-row edit
+    {
+        QVERIFY(!quesail::evaluateMysqlCleartextAuthPlugin(true, false, false).allowed);
+        QVERIFY(quesail::evaluateMysqlCleartextAuthPlugin(true, true, false).allowed);
+
+        const auto tlsOld = quesail::auditConnectionTlsMinVersion(quesail::DatabaseKind::SQLServer, QStringLiteral("1.0"));
+        QVERIFY(!tlsOld.secure);
+        QCOMPARE(tlsOld.normalizedMinVersion, QStringLiteral("TLSv1.0"));
+
+        const auto tBounds = quesail::normalizeDriverTimeoutBounds(quesail::DatabaseKind::MongoDb, 100, 9999999);
+        QVERIFY(tBounds.clamped);
+        QCOMPARE(tBounds.connectTimeoutMs, 1000);
+        QCOMPARE(tBounds.socketTimeoutMs, 3600000);
+
+        QVERIFY(quesail::shouldPreserveLocalhostHost(quesail::DatabaseKind::MySQL, QStringLiteral("localhost"), true));
+        QVERIFY(!quesail::shouldPreserveLocalhostHost(quesail::DatabaseKind::MySQL, QStringLiteral("127.0.0.1"), true));
+
+        const auto sf = quesail::validateSnowflakeConnectionParams(
+            QStringLiteral("xy12345.us-east-1.snowflakecomputing.com"),
+            QStringLiteral("COMPUTE_WH"), QStringLiteral("SYSADMIN"), QStringLiteral("ANALYTICS"));
+        QVERIFY(sf.valid);
+        QCOMPARE(sf.normalizedAccount, QStringLiteral("xy12345.us-east-1"));
+        QCOMPARE(sf.normalizedHost, QStringLiteral("xy12345.us-east-1.snowflakecomputing.com"));
+
+        QCOMPARE(quesail::filterTablesPreservingAlphabeticalOrder(
+                     {QStringLiteral("z_user"), QStringLiteral("a_user"), QStringLiteral("orders")},
+                     QStringLiteral("user")),
+                 (QStringList{QStringLiteral("a_user"), QStringLiteral("z_user")}));
+        QVERIFY(quesail::shouldThrottleSchemaDiscoveryRefresh(10000, 20000, 30, false));
+        QVERIFY(!quesail::shouldThrottleSchemaDiscoveryRefresh(10000, 20000, 30, true));
+
+        ApplicationSettings s;
+        s.promptOnProductionDml = false;
+        s.preserveLocalhostSocketHostname = false;
+        s.defaultTablePageSize = 500;
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.promptOnProductionDml, false);
+        QCOMPARE(loaded.preserveLocalhostSocketHostname, false);
+        QCOMPARE(loaded.defaultTablePageSize, 500);
+
+        QStandardItemModel model(3, 2);
+        model.setData(model.index(0, 1), QStringLiteral("draft"));
+        model.setData(model.index(1, 1), QStringLiteral("published"));
+        model.setData(model.index(2, 1), QStringLiteral("draft"));
+        const auto rowEditPlan = quesail::ui::planSelectedRowsBatchEdit(
+            &model, {2, 0, 2}, 1, QStringLiteral("published"));
+        QCOMPARE(rowEditPlan.matchedCount, 2);
+        QCOMPARE(rowEditPlan.previewEdits.size(), 2);
+        QCOMPARE(rowEditPlan.previewEdits.at(0).row, 0);
+        QCOMPARE(rowEditPlan.previewEdits.at(1).row, 2);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBHBugFixesAndRegressions() {
+    // Regression BH1 & BH2: Reject jump loop / shell injection in proxyJump and PasswordExec
+    {
+        QVERIFY(!quesail::parseSshJumpHostChain(QStringLiteral("jump1:22, jump1:22")).valid);
+        QVERIFY(!quesail::parseSshJumpHostChain(QStringLiteral("jump1;rm -rf /")).valid);
+        QVERIFY(!quesail::parseSafePasswordExecCommand(QStringLiteral("op read op://v/i/f | sh")).valid);
+        QVERIFY(!quesail::parseSafePasswordExecCommand(QStringLiteral("\"unterminated")).valid);
+    }
+
+    // Regression BH5 & BH6 & BH11: Reject non-HTTPS or path traversal CA, bad JSON edit, traversal SQLite extension
+    {
+        const auto plainHttpRemote = quesail::validateCustomAiEndpoint(QStringLiteral("http://api.example.com/v1"), false);
+        QVERIFY(plainHttpRemote.valid);
+        QVERIFY(!plainHttpRemote.warning.isEmpty());
+
+        QVERIFY(!quesail::validateCustomAiEndpoint(QStringLiteral("https://api.example.com"), false, QStringLiteral("../ca.pem")).valid);
+        QVERIFY(!quesail::formatJsonCellUpdateLiteral(quesail::DatabaseKind::PostgreSQL, QStringLiteral("{bad"), true).valid);
+        QVERIFY(!quesail::validateSqliteExtensionSpec(QStringLiteral("/tmp/../evil.so")).valid);
+    }
+
+    // Regression BH10 & BH15: Invalid TLS string falls back safely to TLSv1.2; TDengine rejects invalid DB identifier
+    {
+        const auto fallbackTls = quesail::auditConnectionTlsMinVersion(quesail::DatabaseKind::Cassandra, QStringLiteral("SSLv3"));
+        QCOMPARE(fallbackTls.normalizedMinVersion, QStringLiteral("TLSv1.2"));
+        QVERIFY(!fallbackTls.warning.isEmpty());
+
+        bool threwTd = false;
+        try {
+            (void)quesail::buildTdengineAllTablesCatalogSql(QStringLiteral("db; DROP DATABASE x"));
+        } catch (const std::exception &) {
+            threwTd = true;
+        }
+        QVERIFY(threwTd);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBIFeatures() {
+    // BI1 & BI2 & BI3: AWS SSM bastion, .pgpass safe metadata match, Transaction state consistency
+    {
+        quesail::AwsSsmPortForwardSpec ssm;
+        ssm.instanceId = QStringLiteral("i-0123456789abcdef0");
+        ssm.region = QStringLiteral("us-east-1");
+        ssm.profileName = QStringLiteral("prod-sso");
+        ssm.remoteHost = QStringLiteral("rds-pg.internal");
+        ssm.remotePort = 5432;
+        ssm.localPort = 15432;
+        const QStringList ssmArgs = quesail::buildAwsSsmPortForwardArgs(ssm);
+        QVERIFY(ssmArgs.contains(QStringLiteral("AWS-StartPortForwardingSessionToRemoteHost")));
+        QVERIFY(ssmArgs.contains(QStringLiteral("--profile")));
+
+        const QString pgPassData = QStringLiteral(
+            "# comment\n"
+            "db.internal:5432:*:app_user:NEVER_LEAK_THIS_SECRET\n");
+        const auto pgMatch = quesail::matchPgPassRuleMetadata(
+            pgPassData, QStringLiteral("DB.INTERNAL"), 5432, QStringLiteral("billing"), QStringLiteral("app_user"));
+        QVERIFY(pgMatch.matched);
+        QCOMPARE(pgMatch.matchedLine, 2);
+        QCOMPARE(pgMatch.matchedDatabase, QStringLiteral("*"));
+
+        QCOMPARE(quesail::buildTransactionCommitModeSql(quesail::DatabaseKind::MySQL, quesail::TransactionCommitMode::ManualCommit),
+                 QStringLiteral("SET autocommit = 0;"));
+        const auto txnState = quesail::resolveDisplayedTransactionState(
+            quesail::TransactionCommitMode::ManualCommit, true, true, 3);
+        QCOMPARE(txnState.configuredMode, quesail::TransactionCommitMode::ManualCommit);
+        QVERIFY(txnState.inActiveTransaction);
+        QVERIFY(txnState.statusLabel.contains(QStringLiteral("手动提交")));
+    }
+
+    // BI4 & BI5 & BI6: ClickHouse type inspector, preview ORDER BY skip, Mongo UUID/ExtJSON, EXPLAIN dialect
+    {
+        const auto chSimpleAgg = quesail::inspectClickHouseColumnType(
+            QStringLiteral("Array(SimpleAggregateFunction(anyLast, Nullable(UInt256)))"));
+        QVERIFY(chSimpleAgg.isArray);
+        QVERIFY(chSimpleAgg.isSimpleAggregate);
+        QVERIFY(chSimpleAgg.isNullable);
+        QVERIFY(chSimpleAgg.isBigInt256);
+        QCOMPARE(chSimpleAgg.aggregateFunction, QStringLiteral("anyLast"));
+        QCOMPARE(chSimpleAgg.baseType, QStringLiteral("UInt256"));
+
+        const auto chJson = quesail::inspectClickHouseColumnType(QStringLiteral("Dynamic"));
+        QVERIFY(chJson.isJsonOrDynamic);
+        QVERIFY(quesail::shouldSkipDefaultOrderByForPreview(quesail::DatabaseKind::ClickHouse, 500000, false));
+        QVERIFY(!quesail::shouldSkipDefaultOrderByForPreview(quesail::DatabaseKind::ClickHouse, 500000, true));
+
+        // RFC 4122 subtype 4 UUID bytes: 00112233-4455-6677-8899-aabbccddeeff
+        const QByteArray uuidBytes = QByteArray::fromHex("00112233445566778899aabbccddeeff");
+        const auto decodedUuid = quesail::decodeMongoBinaryUuidBase64(QString::fromLatin1(uuidBytes.toBase64()), 4);
+        QVERIFY(decodedUuid.has_value());
+        QCOMPARE(*decodedUuid, QStringLiteral("00112233-4455-6677-8899-aabbccddeeff"));
+
+        const QJsonObject extDoc{
+            {QStringLiteral("_id"), QJsonObject{{QStringLiteral("$oid"), QStringLiteral("65f1a2b3c4d5e6f708192a3b")}}},
+            {QStringLiteral("note"), QStringLiteral("中文文档正常显示")}
+        };
+        const QString extDisplay = quesail::formatMongoExtendedJsonForDisplay(extDoc, true);
+        QVERIFY(extDisplay.contains(QStringLiteral("ObjectId(65f1a2b3c4d5e6f708192a3b)")));
+        QVERIFY(extDisplay.contains(QStringLiteral("中文文档正常显示")));
+
+        QCOMPARE(quesail::buildDialectExplainSql(quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT $1"), true, true, 16),
+                 QStringLiteral("EXPLAIN (GENERIC_PLAN) SELECT $1"));
+        QCOMPARE(quesail::buildDialectExplainSql(quesail::DatabaseKind::Dameng, QStringLiteral("SELECT 1 FROM DUAL"), false),
+                 QStringLiteral("EXPLAIN SELECT 1 FROM DUAL"));
+        const QJsonObject mongoExp = quesail::buildMongoExplainCommand(
+            QStringLiteral("orders"), QJsonObject{{QStringLiteral("status"), QStringLiteral("paid")}}, QStringLiteral("executionStats"));
+        QCOMPARE(mongoExp.value(QStringLiteral("verbosity")).toString(), QStringLiteral("executionStats"));
+    }
+
+    // BI7 & BI8 & BI9: CBOR decode, Redis JSON array format, List range DESC, MySQL 8 collations & DB copy, UPSERT & duplicate safety
+    {
+        // CBOR map {"k": [1, true]} -> a1 61 6b 82 01 f5
+        const QByteArray cborBytes = QByteArray::fromHex("a1616b8201f5");
+        const auto cbor = quesail::decodeCborToJsonPreview(cborBytes);
+        QVERIFY(cbor.valid);
+        QVERIFY(cbor.jsonPreview.contains(QStringLiteral("\"k\"")));
+        QVERIFY(cbor.jsonPreview.contains(QStringLiteral("true")));
+
+        const QString arrJson = quesail::formatRedisJsonValueOrArray(QStringLiteral("[{\"id\":1},{\"id\":2}]"), true);
+        QVERIFY(arrJson.contains(QLatin1Char('\n')));
+        QVERIFY(arrJson.contains(QStringLiteral("\"id\": 2")));
+
+        const auto descWin = quesail::computeRedisListRangeWindow(25, 0, 10, true);
+        QCOMPARE(descWin.startIndex, qint64(15));
+        QCOMPARE(descWin.stopIndex, qint64(24));
+        QVERIFY(descWin.reverseDisplay);
+
+        QVERIFY(quesail::buildMysqlCollationsForCharsetSql(QStringLiteral("utf8mb4"), true).contains(QStringLiteral("information_schema.COLLATIONS")));
+        const QString dupDbSql = quesail::buildMysqlDuplicateDatabasePlanSql(
+            QStringLiteral("prod_db"), QStringLiteral("prod_clone"),
+            QStringList{QStringLiteral("users"), QStringLiteral("orders")}, true);
+        QVERIFY(dupDbSql.contains(QStringLiteral("CREATE DATABASE IF NOT EXISTS `prod_clone`;")));
+        QVERIFY(dupDbSql.contains(QStringLiteral("CREATE TABLE `prod_clone`.`users` LIKE `prod_db`.`users`;")));
+
+        QCOMPARE(quesail::buildUpsertFromRowSql(
+                     quesail::DatabaseKind::MySQL, QStringLiteral("`shop`.`users`"),
+                     QStringList{QStringLiteral("id"), QStringLiteral("name")},
+                     {QVariant(7), QVariant(QStringLiteral("Alice"))},
+                     QStringList{QStringLiteral("id")}),
+                 QStringLiteral("INSERT INTO `shop`.`users` (`id`, `name`) VALUES ('7', 'Alice') ON DUPLICATE KEY UPDATE `name` = VALUES(`name`);"));
+
+        const auto dupGuard = quesail::evaluateRowUpdateDuplicateSafety(
+            quesail::DatabaseKind::PostgreSQL, false, QStringLiteral("(0,5)"));
+        QVERIFY(dupGuard.safe);
+        QCOMPARE(dupGuard.safeWhereSupplement, QStringLiteral("ctid = '(0,5)'::tid"));
+    }
+
+    // BI10 & BI11 & BI12: ERD ENUM/SQLite composite PK/FK arrow, Markdown/DateTime picker/bytea hex copy, Shortcut reassign
+    {
+        QCOMPARE(quesail::er::formatErColumnTypeForDiagram(
+                     QStringLiteral("ENUM('pending','paid','shipped','delivered','cancelled')"), 20),
+                 QStringLiteral("ENUM(5)"));
+
+        const QStringList sqlitePks = quesail::er::extractSqliteTableLevelPrimaryKeys(
+            QStringLiteral("CREATE TABLE order_items (order_id INT, line_no INT, qty INT, CONSTRAINT pk_oi PRIMARY KEY (\"order_id\" ASC, line_no DESC));"));
+        QCOMPARE(sqlitePks, (QStringList{QStringLiteral("order_id"), QStringLiteral("line_no")}));
+
+        const auto arrow = quesail::er::resolveErFkArrowStyle(false, true, false);
+        QCOMPARE(arrow.sourceEndMarker, QStringLiteral("0..*"));
+        QCOMPARE(arrow.targetEndMarker, QStringLiteral("0..1"));
+        QVERIFY(arrow.dashed);
+
+        QVERIFY(quesail::looksLikeMarkdownCell(QStringLiteral("## Release Notes\n- Added feature **X**")));
+        const auto dt = quesail::parseDateTimeForPicker(QStringLiteral("2026-12-14T10:55:30.12+08:00"));
+        QVERIFY(dt.valid);
+        QCOMPARE(dt.year, 2026);
+        QCOMPARE(dt.millisecond, 120);
+        QCOMPARE(dt.timezoneOffset, QStringLiteral("+08:00"));
+
+        QCOMPARE(quesail::formatByteaForSafeClipboardCopy(QByteArray::fromHex("deadbeef"), true),
+                 QStringLiteral("\\xdeadbeef"));
+
+        quesail::KeymapProfile kp = quesail::builtinKeymapProfile(quesail::KeymapPreset::Default);
+        if (kp.bindings.size() >= 2) {
+            const QString targetId = kp.bindings.at(0).actionId;
+            const QString conflictId = kp.bindings.at(1).actionId;
+            kp.bindings[1].sequence = QStringLiteral("Ctrl+Shift+K");
+            const auto assignRes = quesail::assignShortcutResolvingConflict(
+                kp, targetId, QStringLiteral("Ctrl+Shift+K"), true);
+            QVERIFY(assignRes.updated);
+            QVERIFY(assignRes.clearedConflictingActions.contains(conflictId));
+        }
+    }
+
+    // BI13 & BI14 & BI15: Large catalog paging, Settings preferences, Editor line duplicate, New-row draft preserve
+    {
+        const auto pagePlan = quesail::computeLargeCatalogPagingPlan(32000, 2, 500, 5000);
+        QCOMPARE(pagePlan.totalPages, 64);
+        QCOMPARE(pagePlan.offset, 1000);
+        QVERIFY(pagePlan.lazyDetailsRecommended);
+
+        ApplicationSettings s;
+        s.autoConnectOnStartup = true;
+        s.showConnectionLostWarning = false;
+        s.stackedMultiQueryResults = true;
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.autoConnectOnStartup, true);
+        QCOMPARE(loaded.showConnectionLostWarning, false);
+        QCOMPARE(loaded.stackedMultiQueryResults, true);
+
+        const auto dupEdit = quesail::duplicateEditorLineAtCursor(QStringLiteral("SELECT 1;\nSELECT 2;"), 3, true);
+        QCOMPARE(dupEdit.newText, QStringLiteral("SELECT 1;\nSELECT 1;\nSELECT 2;"));
+        QCOMPARE(dupEdit.newCursorPos, 13);
+
+        QCOMPARE(quesail::ui::retainPendingNewRowDraftEdit(QStringLiteral("custom_val"), QStringLiteral("DEFAULT_X"), true).toString(),
+                 QStringLiteral("custom_val"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBIBugFixesAndRegressions() {
+    // Regression BI1 & BI2: Reject SSM shell injection; .pgpass non-match returns matched=false
+    {
+        bool badSsmThrew = false;
+        try {
+            quesail::AwsSsmPortForwardSpec bad;
+            bad.instanceId = QStringLiteral("not-an-instance");
+            bad.region = QStringLiteral("us-east-1");
+            (void)quesail::buildAwsSsmPortForwardArgs(bad);
+        } catch (const std::exception &) {
+            badSsmThrew = true;
+        }
+        QVERIFY(badSsmThrew);
+
+        const auto miss = quesail::matchPgPassRuleMetadata(
+            QStringLiteral("db1:5432:prod:alice:pw123"), QStringLiteral("other"), 5432, QStringLiteral("prod"), QStringLiteral("alice"));
+        QVERIFY(!miss.matched);
+    }
+
+    // Regression BI6 & BI7 & BI9: PG EXPLAIN ignores ANALYZE when GENERIC_PLAN active; bad/truncated CBOR rejected; no-key table warns
+    {
+        const QString pgGeneric = quesail::buildDialectExplainSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT * FROM t WHERE id = $1"), true, true, 16);
+        QVERIFY(!pgGeneric.contains(QStringLiteral("ANALYZE")));
+
+        QVERIFY(!quesail::decodeCborToJsonPreview(QByteArray::fromHex("9f")).valid);
+        QVERIFY(!quesail::decodeCborToJsonPreview(QByteArray::fromHex("6561")).valid);
+
+        const auto noKeyGuard = quesail::evaluateRowUpdateDuplicateSafety(
+            quesail::DatabaseKind::MySQL, false, {});
+        QVERIFY(!noKeyGuard.safe);
+        QVERIFY(noKeyGuard.requiresUniqueKeyWarning);
+        QCOMPARE(noKeyGuard.safeWhereSupplement, QStringLiteral("LIMIT 1"));
+    }
+
+    // Regression BI11 & BI13: Reject invalid calendar dates like Feb 30; empty catalog has 0 pages
+    {
+        QVERIFY(!quesail::parseDateTimeForPicker(QStringLiteral("2026-02-30 12:00:00")).valid);
+        const auto emptyCatalog = quesail::computeLargeCatalogPagingPlan(0, 5, 500, 5000);
+        QCOMPARE(emptyCatalog.totalPages, 0);
+        QCOMPARE(emptyCatalog.offset, 0);
+        QVERIFY(!emptyCatalog.lazyDetailsRecommended);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBJFeatures() {
+    // BJ1 & BJ2: Redshift fallback catalog SQL, BigQuery table metadata, nested struct preview, Drive OAuth scope
+    {
+        const QString rsFallback = quesail::buildRedshiftTablesFallbackSql(QStringLiteral("analytics"), false);
+        QVERIFY(rsFallback.contains(QStringLiteral("pg_catalog.pg_class")));
+        QVERIFY(!rsFallback.contains(QStringLiteral("svv_table_info")));
+
+        const QString bqSql = quesail::buildBigQueryTableDetailsSql(QStringLiteral("my-proj"), QStringLiteral("sales"), QStringLiteral("orders"));
+        QVERIFY(bqSql.contains(QStringLiteral("INFORMATION_SCHEMA.TABLE_STORAGE")));
+
+        const QJsonObject nestedObj{
+            {QStringLiteral("user"), QJsonObject{{QStringLiteral("id"), 9}, {QStringLiteral("tags"), QJsonArray{QStringLiteral("vip")}}}}
+        };
+        const QString nestedPreview = quesail::formatBigQueryNestedValuePreview(nestedObj, 4, 256);
+        QVERIFY(nestedPreview.contains(QStringLiteral("\"tags\":[\"vip\"]")));
+
+        const QStringList bqScopes = quesail::bigQueryRequiredOAuthScopes(true);
+        QVERIFY(bqScopes.contains(QStringLiteral("https://www.googleapis.com/auth/drive.readonly")));
+    }
+
+    // BJ3 & BJ4 & BJ14: SQL Server routine DDL, EXEC params, GaussDB slashes, multi-schema MSSQL, Azure DBs, view cols, Oracle RPC strip
+    {
+        QVERIFY(quesail::buildSqlServerRoutineSourceSql(QStringLiteral("sales"), QStringLiteral("usp_Refresh"))
+                    .contains(QStringLiteral("OBJECT_DEFINITION(OBJECT_ID(N'[sales].[usp_Refresh]'))")));
+
+        const QString execSql = quesail::buildSqlServerExecProcedureSql(
+            QStringLiteral("dbo"), QStringLiteral("usp_FindUser"),
+            {{QStringLiteral("UserId"), 42}, {QStringLiteral("@Email"), QStringLiteral("a@b.com")}});
+        QCOMPARE(execSql, QStringLiteral("EXEC [dbo].[usp_FindUser] @UserId = 42, @Email = N'a@b.com';"));
+
+        QCOMPARE(quesail::normalizeGaussDbRoutineSlashes(QStringLiteral("BEGIN NULL; END;\n//\n")),
+                 QStringLiteral("BEGIN NULL; END;\n/\n"));
+
+        QCOMPARE(quesail::formatSqlServerIdentityClause(100, 5), QStringLiteral("IDENTITY(100, 5)"));
+        QVERIFY(quesail::buildSqlServerAllSchemasMetadataSql(QStringLiteral("tenant")).contains(QStringLiteral("JOIN sys.schemas")));
+        QVERIFY(quesail::buildSqlServerBackupDatabaseSql(QStringLiteral("erp"), QStringLiteral("/var/opt/mssql/erp.bak"), false, true, true)
+                    .contains(QStringLiteral("WITH COPY_ONLY, COMPRESSION, STATS = 5;")));
+        QVERIFY(quesail::buildAzureSqlDatabasesCatalogSql(false).contains(QStringLiteral("AND state = 0")));
+        QVERIFY(quesail::buildViewColumnsCatalogSql(quesail::DatabaseKind::Snowflake, QStringLiteral("αβ"), QStringLiteral("V_TEST"))
+                    .contains(QStringLiteral("TABLE_SCHEMA = 'αβ'")));
+        QCOMPARE(quesail::stripTrailingSemicolonsForOracleRpc(QStringLiteral("SELECT * FROM dual; ")),
+                 QStringLiteral("SELECT * FROM dual"));
+        QCOMPARE(quesail::stripTrailingSemicolonsForOracleRpc(QStringLiteral("BEGIN NULL; END;")),
+                 QStringLiteral("BEGIN NULL; END;"));
+    }
+
+    // BJ5 & BJ6 & BJ7 & BJ8: DB2 short names & DECIMAL clamp, Auto IDs (ULID/CUID2/NanoID), FK related filter, rNacos endpoint
+    {
+        QVERIFY(quesail::buildDb2SystemShortNamesCatalogSql(QStringLiteral("MYLIB"), QStringLiteral("ORDERS"))
+                    .contains(QStringLiteral("QSYS2.SYSCOLUMNS")));
+        QCOMPARE(quesail::normalizeDb2DecimalColumnType(40, 12), QStringLiteral("DECIMAL(31, 12)"));
+
+        const QString ulid = quesail::generateAutoRecordId(quesail::AutoIdKind::Ulid);
+        QCOMPARE(ulid.size(), 26);
+        const QString cuid = quesail::generateAutoRecordId(quesail::AutoIdKind::Cuid2, 16);
+        QCOMPARE(cuid.size(), 16);
+        QVERIFY(cuid.at(0).isLetter() && cuid.at(0).isLower());
+        const QString nano = quesail::generateAutoRecordId(quesail::AutoIdKind::NanoId, 12);
+        QCOMPARE(nano.size(), 12);
+
+        const QString fkFilter = quesail::buildFkRelatedFieldFilterSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("o"), QStringLiteral("customer_id"),
+            QStringLiteral("public"), QStringLiteral("customers"), QStringLiteral("id"),
+            QStringLiteral("name"), QStringLiteral("Acme"), true);
+        QVERIFY(fkFilter.contains(QStringLiteral("EXISTS (SELECT 1 FROM \"public\".\"customers\" _fk")));
+        QVERIFY(fkFilter.contains(QStringLiteral("_fk.\"name\" LIKE '%Acme%'")));
+
+        const auto rNacos = quesail::normalizeNacosApiPaths(QStringLiteral("/"), true);
+        QVERIFY(rNacos.isRnacosCompatible);
+        QCOMPARE(rNacos.configApiPath, QStringLiteral("/v1/cs/configs"));
+        QCOMPARE(rNacos.authApiPath, QStringLiteral("/v1/auth/login"));
+    }
+
+    // BJ9 & BJ10 & BJ11: Script progress, routine script bypass, generated column RO, SQLite STRICT, PG constraints, quick SELECT
+    {
+        const auto prog = quesail::computeSqlScriptProgress(3, 10, 45, QStringLiteral("UPDATE   users   SET active = 1;"));
+        QCOMPARE(prog.percent, 30.0);
+        QCOMPARE(prog.currentPreview, QStringLiteral("UPDATE users SET active = 1;"));
+
+        QVERIFY(quesail::shouldBypassStandardSplitForRoutineScript(
+            quesail::DatabaseKind::SQLServer, QStringLiteral("CREATE PROCEDURE dbo.p1 AS BEGIN SELECT 1; SELECT 2; END;")));
+        QVERIFY(!quesail::shouldBypassStandardSplitForRoutineScript(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT 1; SELECT 2;")));
+
+        quesail::TableColumn genCol;
+        genCol.name = QStringLiteral("full_name");
+        genCol.generatedExpression = QStringLiteral("first_name || ' ' || last_name");
+        QVERIFY(quesail::isColumnGeneratedReadOnly(genCol));
+
+        QCOMPARE(quesail::appendSqliteStrictTableOption(QStringLiteral("CREATE TABLE kv (k TEXT PRIMARY KEY, v ANY);"), true, true),
+                 QStringLiteral("CREATE TABLE kv (k TEXT PRIMARY KEY, v ANY) WITHOUT ROWID, STRICT;"));
+        QVERIFY(quesail::buildPostgresConstraintsPropertiesSql(QStringLiteral("public"), QStringLiteral("orders"))
+                    .contains(QStringLiteral("pg_catalog.pg_constraint")));
+
+        QCOMPARE(quesail::buildQuickTableSelectSql(
+                     quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("events"), {}, 100, true),
+                 QStringLiteral("select * from `app`.`events` limit 100;"));
+    }
+
+    // BJ12 & BJ13 & BJ15: Auto-fit column pixel width, structure search, settings prefs, SQL Server auth hints
+    {
+        const int colPx = quesail::ui::computeAutoFitColumnPixelWidth(
+            QStringLiteral("description"),
+            QStringList{QStringLiteral("short"), QStringLiteral("longer descriptive cell value")}, 8, 64, 640);
+        QVERIFY(colPx >= 29 * 8 + 32);
+
+        const auto idxList = quesail::ui::filterStructureRowsByQuery(
+            {QStringLiteral("id"), QStringLiteral("created_at"), QStringLiteral("tenant_key")},
+            {QStringLiteral("bigint"), QStringLiteral("timestamp"), QStringLiteral("varchar")},
+            {QString{}, QStringLiteral("审计时间"), QStringLiteral("租户")},
+            QStringLiteral("审计"));
+        QCOMPARE(idxList, QVector<int>{1});
+
+        ApplicationSettings s;
+        s.disableFkDictionaryOnEdit = true;
+        s.useMonospaceGridFont = true;
+        s.prominentConnectionColorBanner = false;
+        s.lowercaseGeneratedSqlKeywords = true;
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.disableFkDictionaryOnEdit, true);
+        QCOMPARE(loaded.useMonospaceGridFont, true);
+        QCOMPARE(loaded.prominentConnectionColorBanner, false);
+        QCOMPARE(loaded.lowercaseGeneratedSqlKeywords, true);
+
+        const auto winAuth = quesail::evaluateSqlServerAuthOptions(true, false, QStringLiteral("SQLEXPRESS"), 10);
+        QVERIFY(!winAuth.requiresUserPassword);
+        QVERIFY(!winAuth.requiresExplicitPort);
+        QCOMPARE(winAuth.hints.size(), 2);
+
+        const auto mfaAuth = quesail::evaluateSqlServerAuthOptions(false, true, {}, 16);
+        QVERIFY(mfaAuth.reuseMfaBrowserTokenCache);
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBJBugFixesAndRegressions() {
+    // Regression BJ4 & BJ5 & BJ6: Zero IDENTITY increment rejected; DB2 decimal scale clamped <= precision; generated normal col is writable
+    {
+        bool badIdentThrew = false;
+        try {
+            (void)quesail::formatSqlServerIdentityClause(1, 0);
+        } catch (const std::exception &) {
+            badIdentThrew = true;
+        }
+        QVERIFY(badIdentThrew);
+
+        QCOMPARE(quesail::normalizeDb2DecimalColumnType(5, 10), QStringLiteral("DECIMAL(5, 5)"));
+        quesail::TableColumn normalCol;
+        normalCol.name = QStringLiteral("email");
+        QVERIFY(!quesail::isColumnGeneratedReadOnly(normalCol));
+    }
+
+    // Regression BJ2 & BJ10 & BJ11: BigQuery rejects invalid project id; SQLite STRICT avoids double keyword; SQLServer quick SELECT uses TOP
+    {
+        QVERIFY(quesail::buildBigQueryTableDetailsSql(QStringLiteral("BAD_PROJECT"), QStringLiteral("ds"), QStringLiteral("tbl")).isEmpty());
+        QCOMPARE(quesail::appendSqliteStrictTableOption(QStringLiteral("CREATE TABLE x (id INT) STRICT;"), true, false),
+                 QStringLiteral("CREATE TABLE x (id INT) STRICT;"));
+        QCOMPARE(quesail::buildQuickTableSelectSql(quesail::DatabaseKind::SQLServer, QStringLiteral("dbo"), QStringLiteral("logs"), {}, 50, false),
+                 QStringLiteral("SELECT TOP (50) * FROM [dbo].[logs];"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBKFeatures() {
+    // BK1 & BK2 & BK3: Export aliases/timestamps/decimal locale, XLSX chunking/OpenOffice A1 refs, pg_dump table filter & per-table files
+    {
+        QCOMPARE(quesail::resolveExportColumnHeaders({QStringLiteral("c1"), QStringLiteral("c2")},
+                                                     {QStringLiteral("order_total"), QString{}}),
+                 (QStringList{QStringLiteral("order_total"), QStringLiteral("c2")}));
+        QCOMPARE(quesail::formatCsvTimestampForExcel(QStringLiteral("2026-12-14 11:10:05.123456"), true),
+                 QStringLiteral("2026-12-14 11:10:05"));
+        QCOMPARE(quesail::formatLocalizedCsvDecimal(QStringLiteral("-1234.56"), QLatin1Char(',')),
+                 QStringLiteral("-1234,56"));
+
+        const auto chunk = quesail::planXlsxRowChunking(120001, 50000);
+        QCOMPARE(chunk.sheetCount, 3);
+        QVERIFY(chunk.splitRequired);
+        QCOMPARE(quesail::formatOpenOfficeCompatibleXlsxCellRef(0, 0), QStringLiteral("A1"));
+        QCOMPARE(quesail::formatOpenOfficeCompatibleXlsxCellRef(9, 27), QStringLiteral("AB10"));
+
+        QCOMPARE(quesail::buildPgDumpSelectedTableArgs({QStringLiteral("public.orders")}, {QStringLiteral("public.audit_tmp")}),
+                 (QStringList{QStringLiteral("--table=public.orders"), QStringLiteral("--exclude-table=public.audit_tmp")}));
+        const auto sepFiles = quesail::planSeparateTableDumpFiles(
+            QStringLiteral("/tmp/dumps"), {QStringLiteral("users"), QStringLiteral("orders")}, QStringLiteral("sql"));
+        QCOMPARE(sepFiles.size(), 2);
+        QVERIFY(sepFiles.at(1).filePath.endsWith(QStringLiteral("/orders.sql")));
+    }
+
+    // BK4 & BK5 & BK6: In-place tab context update, unsaved close confirm, single-table SELECT edit target, integer coercion, tree state & Firebird/IRIS
+    {
+        QVector<quesail::ui::TabConnectionContext> tabs{
+            {1, QStringLiteral("p1"), QStringLiteral("db1"), quesail::ConnectionEnvironment::Development, QColor{}},
+            {2, QStringLiteral("p1"), QStringLiteral("db2"), quesail::ConnectionEnvironment::Production, QColor{}}
+        };
+        QVERIFY(quesail::ui::updateTabConnectionContextInPlace(
+            tabs, 2, QStringLiteral("p2"), QStringLiteral("prod_new"), quesail::ConnectionEnvironment::Production, false));
+        QCOMPARE(tabs.at(0).databaseName, QStringLiteral("db1"));
+        QCOMPARE(tabs.at(1).databaseName, QStringLiteral("prod_new"));
+        QVERIFY(quesail::ui::shouldConfirmBeforeClosingQueryTab(true, QStringLiteral("SELECT 1;"), true));
+
+        const auto selTarget = quesail::detectEditableSingleTableFromSelect(
+            QStringLiteral("SELECT id, name FROM \"public\".\"customers\" WHERE active = true;"));
+        QVERIFY(selTarget.editable);
+        QCOMPARE(selTarget.schema, QStringLiteral("public"));
+        QCOMPARE(selTarget.table, QStringLiteral("customers"));
+
+        const auto iv = quesail::coerceIntegerCellSafely(QVariant(QStringLiteral("  4096 ")));
+        QVERIFY(iv.has_value());
+        QCOMPARE(*iv, qint64(4096));
+
+        const QSet<QString> kept = quesail::intersectExpandedTreeKeysOnRefresh(
+            {QStringLiteral("db1/public"), QStringLiteral("db1/dropped")},
+            {QStringLiteral("db1/public"), QStringLiteral("db1/new_s")});
+        QCOMPARE(kept, QSet<QString>{QStringLiteral("db1/public")});
+
+        QCOMPARE(quesail::fuzzyRankTableFilterMatches({QStringLiteral("z_ord"), QStringLiteral("ord"), QStringLiteral("app_orders")}, QStringLiteral("ord")).first(),
+                 QStringLiteral("ord"));
+        QCOMPARE(quesail::preserveExactQuotedObjectName(QStringLiteral("\" leading_space\""), true),
+                 QStringLiteral(" leading_space"));
+        QVERIFY(quesail::isIrisSystemSchemaOrTable(QStringLiteral("%Library")));
+        QVERIFY(quesail::isIrisSystemSchemaOrTable(QStringLiteral("Ens_Config")));
+    }
+
+    // BK7, BK8, BK9, BK10, BK11: PG ENUM values/ADD VALUE, template vars (no password!), IANA tz, ORA-17820, zoom clamp, fetch budget, shortcut norm
+    {
+        QVERIFY(quesail::buildPostgresEnumValuesCatalogSql(QStringLiteral("public"), QStringLiteral("order_status"))
+                    .contains(QStringLiteral("pg_catalog.pg_enum")));
+        QCOMPARE(quesail::buildPostgresAddEnumValueSql(QStringLiteral("public"), QStringLiteral("order_status"),
+                                                       QStringLiteral("refunded"), QStringLiteral("paid"), true),
+                 QStringLiteral("ALTER TYPE \"public\".\"order_status\" ADD VALUE IF NOT EXISTS 'refunded' AFTER 'paid';"));
+
+        QCOMPARE(quesail::expandConnectionTemplateVariables(
+                     QStringLiteral("jdbc:postgresql://${host}:${port}/${database}?currentSchema=${schema}&user=${user}&pw=${password}"),
+                     QStringLiteral("pg.internal"), 5432, QStringLiteral("core"), QStringLiteral("app"), QStringLiteral("alice")),
+                 QStringLiteral("jdbc:postgresql://pg.internal:5432/core?currentSchema=app&user=alice&pw=${password}"));
+
+        QVERIFY(quesail::isValidIanaTimezoneSetting(QStringLiteral("Asia/Shanghai")));
+        QVERIFY(!quesail::isValidIanaTimezoneSetting(QStringLiteral("Mars/Olympus/Mons/Extra")));
+        QVERIFY(quesail::diagnoseOracleConnectionDescriptorError(QStringLiteral("ORA-17820: Invalid service name"))
+                    .contains(QStringLiteral("Service Name")));
+
+        const auto zoom = quesail::clampDashboardChartZoom(128.0, 300, 0.25, 16.0);
+        QVERIFY(zoom.clamped);
+        QCOMPARE(zoom.zoomFactor, 16.0);
+        QCOMPARE(zoom.visibleWindowSeconds, 19);
+
+        const auto budget = quesail::computeSafeFetchBatchBudget(1024 * 1024, 16 * 1024 * 1024, 1000);
+        QVERIFY(budget.reducedForWideRow);
+        QCOMPARE(budget.recommendedRowsPerFetch, 16);
+
+        QCOMPARE(quesail::normalizeShortcutSequenceInput(QStringLiteral("ctrl + tab")), QStringLiteral("Ctrl+Tab"));
+    }
+
+    // BK12, BK13, BK14, BK15: Preferences, batched multi-row INSERT, query history dedup, data compare equal
+    {
+        ApplicationSettings s;
+        s.autofocusEditorOnNewTab = false;
+        s.colorCodeTabsByConnection = true;
+        s.confirmCloseUnsavedQueryTab = false;
+        s.alwaysPrettyPrintJsonCells = true;
+        s.displayTimezone = QStringLiteral("America/New_York");
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.autofocusEditorOnNewTab, false);
+        QCOMPARE(loaded.alwaysPrettyPrintJsonCells, true);
+        QCOMPARE(loaded.displayTimezone, QStringLiteral("America/New_York"));
+
+        const QStringList batchSql = quesail::buildBatchedMultiRowInsertSql(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("public"), QStringLiteral("items"),
+            QStringList{QStringLiteral("id"), QStringLiteral("name")},
+            {{QStringLiteral("1"), QStringLiteral("a")}, {QStringLiteral("2"), QStringLiteral("b")}}, 500);
+        QCOMPARE(batchSql.size(), 1);
+        QVERIFY(batchSql.at(0).contains(QStringLiteral("('1', 'a'),\n('2', 'b');")));
+
+        QVector<quesail::QueryHistoryEntry> entries(3);
+        entries[0].executedAtUtcMs = 100;
+        entries[0].profileId = QStringLiteral("p1");
+        entries[0].database = QStringLiteral("d1");
+        entries[0].sql = QStringLiteral("SELECT   * FROM t;");
+        entries[1].executedAtUtcMs = 200;
+        entries[1].profileId = QStringLiteral("p1");
+        entries[1].database = QStringLiteral("d1");
+        entries[1].sql = QStringLiteral("SELECT * FROM t;");
+        entries[2].executedAtUtcMs = 150;
+        entries[2].profileId = QStringLiteral("p1");
+        entries[2].database = QStringLiteral("d1");
+        entries[2].sql = QStringLiteral("SELECT 2;");
+        const auto deduped = quesail::deduplicateRecentHistoryEntries(entries, 10);
+        QCOMPARE(deduped.size(), 2);
+        QCOMPARE(deduped.at(0).executedAtUtcMs, qint64(200));
+
+        quesail::DataCompareOptions cmpOpts;
+        cmpOpts.trimStrings = true;
+        cmpOpts.caseInsensitiveStrings = true;
+        cmpOpts.nullEqualsEmpty = true;
+        QVERIFY(quesail::dataCompareValuesEqual(QStringLiteral("  Hello "), QStringLiteral("hello"), cmpOpts));
+        QVERIFY(quesail::dataCompareValuesEqual(QVariant(), QStringLiteral(" "), cmpOpts));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBKBugFixesAndRegressions() {
+    // Regression BK1 & BK2 & BK5: Non-decimal IP strings untouched; Excel bounds enforced; JOIN SELECT rejected for editing
+    {
+        QCOMPARE(quesail::formatLocalizedCsvDecimal(QStringLiteral("192.168.1.1"), QLatin1Char(',')),
+                 QStringLiteral("192.168.1.1"));
+        QVERIFY(quesail::formatOpenOfficeCompatibleXlsxCellRef(2000000, 0).isEmpty());
+        QVERIFY(!quesail::detectEditableSingleTableFromSelect(
+                     QStringLiteral("SELECT u.id FROM users u JOIN orders o ON o.uid = u.id;")).editable);
+        QVERIFY(!quesail::coerceIntegerCellSafely(QStringLiteral("abc")).has_value());
+    }
+
+    // Regression BK3 & BK9 & BK15: pg_dump rejects semicolon; NaN chart zoom resets to 1.0; strict DataCompare rejects NULL==empty
+    {
+        bool badTableThrew = false;
+        try {
+            (void)quesail::buildPgDumpSelectedTableArgs({QStringLiteral("t; DROP TABLE x")});
+        } catch (const std::exception &) {
+            badTableThrew = true;
+        }
+        QVERIFY(badTableThrew);
+
+        const auto nanZoom = quesail::clampDashboardChartZoom(std::numeric_limits<double>::quiet_NaN(), 300);
+        QVERIFY(nanZoom.clamped);
+        QCOMPARE(nanZoom.zoomFactor, 1.0);
+
+        quesail::DataCompareOptions strictOpts;
+        strictOpts.nullEqualsEmpty = false;
+        QVERIFY(!quesail::dataCompareValuesEqual(QVariant(), QStringLiteral(""), strictOpts));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBLFeatures() {
+    // BL1 & BL2 & BL3: Binary PK predicate, PK value update, PG composite literal, DEFINER strip, safe mysqldump flags, CSV line endings & column defaults
+    {
+        const QByteArray pkBytes = QByteArray::fromHex("0102aabb");
+        QCOMPARE(quesail::formatBinaryPrimaryKeyPredicate(quesail::DatabaseKind::MariaDB, QStringLiteral("uid"), pkBytes),
+                 QStringLiteral("`uid` = UNHEX('0102AABB')"));
+        QCOMPARE(quesail::formatBinaryPrimaryKeyPredicate(quesail::DatabaseKind::PostgreSQL, QStringLiteral("uid"), pkBytes),
+                 QStringLiteral("\"uid\" = '\\x0102aabb'::bytea"));
+
+        QCOMPARE(quesail::buildPrimaryKeyChangeUpdateSql(
+                     quesail::DatabaseKind::MySQL, QStringLiteral("`app`.`users`"),
+                     QStringLiteral("id"), QVariant(10), QVariant(20), QStringLiteral("INT")),
+                 QStringLiteral("UPDATE `app`.`users` SET `id` = 20 WHERE `id` = 10;"));
+
+        QCOMPARE(quesail::formatPostgresCompositeTypeLiteral({QStringLiteral("10 Main"), QStringLiteral("Austin")}, QStringLiteral("public.addr_t")),
+                 QStringLiteral("'(\"10 Main\",\"Austin\")'::\"public\".\"addr_t\""));
+
+        const QString stripped = quesail::stripMysqlDefinerClauses(
+            QStringLiteral("CREATE /*!50013 DEFINER=`admin`@`%` SQL SECURITY DEFINER */ VIEW v1 AS SELECT 'DEFINER=`keep`' AS txt;"));
+        QVERIFY(!stripped.contains(QStringLiteral("DEFINER=`admin`")));
+        QVERIFY(stripped.contains(QStringLiteral("'DEFINER=`keep`'")));
+
+        QStringList rejected;
+        const QStringList safeFlags = quesail::filterSafeMysqlDumpExtraFlags(
+            {QStringLiteral("--single-transaction"), QStringLiteral("--routines"), QStringLiteral("--tab=/tmp;rm -rf /")}, &rejected);
+        QCOMPARE(safeFlags, (QStringList{QStringLiteral("--single-transaction"), QStringLiteral("--routines")}));
+        QCOMPARE(rejected.size(), 1);
+
+        QCOMPARE(quesail::sanitizeCsvRecordTrailingLineEndings({QStringLiteral("a"), QStringLiteral("b\r\n")}),
+                 (QStringList{QStringLiteral("a"), QStringLiteral("b")}));
+
+        const auto mapped = quesail::projectImportRowsWithDefaults(
+            {QStringList{QStringLiteral("101")}},
+            {{QStringLiteral("id"), 0, QString{}}, {QStringLiteral("status"), -1, QStringLiteral("pending")}});
+        QCOMPARE(mapped.at(0), (QStringList{QStringLiteral("101"), QStringLiteral("pending")}));
+    }
+
+    // BL4 & BL5 & BL6: Native SSH CLI args (socket/Kerberos/Tailscale), PEM DER decode & sslmode, AI proxy without secret leak
+    {
+        quesail::SshCliTunnelSpec ssh;
+        ssh.sshUser = QStringLiteral("ops");
+        ssh.sshHost = QStringLiteral("bastion.tailnet.ts.net");
+        ssh.localPort = 15432;
+        ssh.remoteUnixSocketPath = QStringLiteral("/var/run/postgresql/.s.PGSQL.5432");
+        ssh.enableGssapiKerberos = true;
+        QVERIFY(quesail::isTailscaleSshHost(ssh.sshHost));
+        QVERIFY(quesail::isTailscaleSshHost(QStringLiteral("100.80.12.5")));
+        const QStringList sshArgs = quesail::buildNativeSshCliTunnelArgs(ssh);
+        QVERIFY(sshArgs.contains(QStringLiteral("GSSAPIAuthentication=yes")));
+        QVERIFY(sshArgs.contains(QStringLiteral("127.0.0.1:15432:/var/run/postgresql/.s.PGSQL.5432")));
+
+        QString pemErr;
+        const QString validPem = QStringLiteral(
+            "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n");
+        const QByteArray der = quesail::extractPemCertificateDerBytes(validPem, &pemErr);
+        QCOMPARE(der, QByteArray::fromHex("01020304"));
+        QCOMPARE(quesail::normalizePostgresSslMode(QStringLiteral("verify-full")), QStringLiteral("verify-full"));
+
+        const auto proxy = quesail::validateAiAssistantProxyUrl(QStringLiteral("socks5://alice:s3cret@proxy.internal:1080"));
+        QVERIFY(proxy.valid);
+        QVERIFY(proxy.hasAuth);
+        QCOMPARE(proxy.sanitizedDisplayUrl, QStringLiteral("socks5://proxy.internal:1080"));
+        QVERIFY(!proxy.sanitizedDisplayUrl.contains(QStringLiteral("s3cret")));
+    }
+
+    // BL7, BL8, BL9, BL10: Invisible column, MariaDB BASE TABLE, SQL Server version-safe is_external, PG lock timeout, LIKE escape & ProxySQL
+    {
+        QVERIFY(quesail::isColumnMarkedInvisible(QStringLiteral("STORED GENERATED INVISIBLE")));
+        QVERIFY(quesail::buildMariaDbTablesExcludingSequencesSql(QStringLiteral("app")).contains(QStringLiteral("TABLE_TYPE = 'BASE TABLE'")));
+        QVERIFY(quesail::buildSqlServerTablesVersionSafeSql(QStringLiteral("dbo"), 11).contains(QStringLiteral("CAST(0 AS BIT) AS is_external")));
+        QVERIFY(quesail::buildSqlServerTablesVersionSafeSql(QStringLiteral("dbo"), 15).contains(QStringLiteral("t.is_external")));
+        QCOMPARE(quesail::buildPostgresMetadataLockSafePrefix(1500, 4000),
+                 QStringLiteral("SET LOCAL lock_timeout = '1500ms';\nSET LOCAL statement_timeout = '4000ms';"));
+
+        QCOMPARE(quesail::escapeLikePatternForDialect(quesail::DatabaseKind::SQLServer, QStringLiteral("[foo]_100%")),
+                 QStringLiteral("[[]foo[]][_]100[%]"));
+        QVERIFY(quesail::isProxySqlAdminEndpoint(quesail::DatabaseKind::MySQL, 6032));
+        QCOMPARE(quesail::buildProxySqlAdminTablesCatalogSql(QStringLiteral("stats")),
+                 QStringLiteral("SHOW TABLES FROM `stats`;"));
+    }
+
+    // BL11, BL12, BL13, BL14, BL15: Grid layout reconciliation, pinned tables & search history, dropped SQL/ZIP queue, prefs, ERD comment merge
+    {
+        quesail::ui::GridColumnLayoutState saved;
+        saved.orderedColumns = {QStringLiteral("email"), QStringLiteral("id"), QStringLiteral("dropped")};
+        saved.hiddenColumns = {QStringLiteral("dropped"), QStringLiteral("email")};
+        saved.columnWidthsPx.insert(QStringLiteral("email"), 220);
+        saved.columnWidthsPx.insert(QStringLiteral("dropped"), 150);
+        const auto reconciled = quesail::ui::reconcileGridColumnLayoutOnRefresh(
+            saved, {QStringLiteral("id"), QStringLiteral("email"), QStringLiteral("created_at")});
+        QCOMPARE(reconciled.orderedColumns, (QStringList{QStringLiteral("email"), QStringLiteral("id"), QStringLiteral("created_at")}));
+        QCOMPARE(reconciled.hiddenColumns, QSet<QString>{QStringLiteral("email")});
+        QVERIFY(!reconciled.columnWidthsPx.contains(QStringLiteral("dropped")));
+
+        QCOMPARE(quesail::sortTablesWithPinnedFirst({QStringLiteral("users"), QStringLiteral("audit"), QStringLiteral("orders")},
+                                                    {QStringLiteral("users")}, true),
+                 (QStringList{QStringLiteral("users"), QStringLiteral("audit"), QStringLiteral("orders")}));
+        QCOMPARE(quesail::upsertSavedSearchPattern({QStringLiteral("log"), QStringLiteral("user")}, QStringLiteral("user"), 5),
+                 (QStringList{QStringLiteral("user"), QStringLiteral("log")}));
+
+        const auto dropQueue = quesail::classifyDroppedSqlImportPaths(
+            {QStringLiteral("/a/1.sql"), QStringLiteral("/a/bundle.zip"), QStringLiteral("/a/readme.txt"), QStringLiteral("/a/1.sql")});
+        QCOMPARE(dropQueue.sqlFiles.size(), 1);
+        QCOMPARE(dropQueue.zipArchives.size(), 1);
+        QCOMPARE(dropQueue.ignoredFiles.size(), 1);
+
+        ApplicationSettings s;
+        s.disableAutoPkOrderOnPreview = true;
+        s.showColumnTypeInGridHeader = true;
+        s.capitalizeGeneratedTableAliases = true;
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings loaded;
+        QVERIFY(importSanitizedSettingsBundle(bundle, loaded));
+        QCOMPARE(loaded.disableAutoPkOrderOnPreview, true);
+        QCOMPARE(loaded.showColumnTypeInGridHeader, true);
+        QCOMPARE(loaded.capitalizeGeneratedTableAliases, true);
+
+        quesail::er::Project proj;
+        quesail::TableDefinition td;
+        td.node.object = QStringLiteral("orders");
+        quesail::TableColumn col;
+        col.name = QStringLiteral("status");
+        td.columns.append(col);
+        proj.add(td);
+        const int updated = quesail::er::mergeCommentsIntoErProject(
+            proj,
+            {{QStringLiteral("ORDERS"), QStringLiteral("Customer Orders")}},
+            {{QStringLiteral("orders"), {{QStringLiteral("status"), QStringLiteral("Order State")}}}});
+        QCOMPARE(updated, 2);
+        QCOMPARE(proj.entities.at(0).table.comment, QStringLiteral("Customer Orders"));
+        QCOMPARE(proj.entities.at(0).table.columns.at(0).comment, QStringLiteral("Order State"));
+    }
+}
+
+void WorkbenchRegressionTest::testSprintBLBugFixesAndRegressions() {
+    // Regression BL4 & BL5 & BL6: Reject SSH path traversal/shell injection; reject hyphen '2d' in PEM base64; invalid AI proxy scheme rejected
+    {
+        bool badSshThrew = false;
+        try {
+            quesail::SshCliTunnelSpec bad;
+            bad.sshHost = QStringLiteral("bastion;id");
+            bad.localPort = 5432;
+            bad.remotePort = 5432;
+            (void)quesail::buildNativeSshCliTunnelArgs(bad);
+        } catch (const std::exception &) {
+            badSshThrew = true;
+        }
+        QVERIFY(badSshThrew);
+        QVERIFY(!quesail::isTailscaleSshHost(QStringLiteral("192.168.1.50")));
+
+        QString err;
+        const QByteArray badDer = quesail::extractPemCertificateDerBytes(
+            QStringLiteral("-----BEGIN CERTIFICATE-----\nAQID-BAD\n-----END CERTIFICATE-----"), &err);
+        QVERIFY(badDer.isEmpty());
+        QVERIFY(err.contains(QStringLiteral("0x2d")));
+
+        QVERIFY(!quesail::validateAiAssistantProxyUrl(QStringLiteral("ftp://proxy.internal:21")).valid);
+    }
+
+    // Regression BL1 & BL9: Reject null binary PK; non-MySQL endpoint is never ProxySQL
+    {
+        bool badBinThrew = false;
+        try {
+            (void)quesail::formatBinaryPrimaryKeyPredicate(quesail::DatabaseKind::PostgreSQL, QStringLiteral("id"), QByteArray{});
+        } catch (const std::exception &) {
+            badBinThrew = true;
+        }
+        QVERIFY(badBinThrew);
+        QVERIFY(!quesail::isProxySqlAdminEndpoint(quesail::DatabaseKind::PostgreSQL, 6032));
     }
 }
 

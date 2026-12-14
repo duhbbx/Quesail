@@ -61,6 +61,8 @@ private:
 
 QString exportQueryHistorySql(const QVector<QueryHistoryEntry> &entries);
 QByteArray exportQueryHistoryJson(const QVector<QueryHistoryEntry> &entries);
+QVector<QueryHistoryEntry> deduplicateRecentHistoryEntries(const QVector<QueryHistoryEntry> &entries,
+                                                           int maxResults = 100);
 
 } // namespace quesail
 

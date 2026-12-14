@@ -2,6 +2,8 @@
 #include <QHash>
 #include "catalog.hpp"
 #include <QJsonObject>
+#include <QPair>
+#include <optional>
 namespace quesail {
 enum class WorkspaceTabKind { Query, Preview, Definition, CreateTable, AlterTable, TableData, ErModel, DriverManager, Ssh, RedisBrowser, RedisConsole };
 struct TableColumn {
@@ -180,5 +182,77 @@ QString buildCreateIndexDdl(DatabaseKind kind,
                             DdlQualificationMode mode = DdlQualificationMode::SchemaOnly);
 bool isFunctionalIndexExpression(const QString &rawKeyExpr);
 QStringList validateMysqlAutoIncrementDefinition(DatabaseKind kind, const TableDefinition &table);
+QString buildSqlServerDropDefaultConstraintSql(const QString &qualifiedTable,
+                                               const QString &columnName);
+QString formatPostgresTableStorageOptionsClause(const QStringList &rawRelOptions);
+struct MysqlVectorTypeInfo {
+    bool isVectorType = false;
+    bool valid = false;
+    int dimensions = 0;
+    QString normalizedType;
+    QString error;
+};
+MysqlVectorTypeInfo inspectMysqlVectorColumnType(const QString &columnType,
+                                                 int mysqlMajorVersion = 9);
+QString formatMysqlIndexKeyPart(DatabaseKind kind,
+                                const QString &columnName,
+                                const QString &functionalExpression,
+                                const QVariant &subPart = {},
+                                const QString &collation = {});
+QStringList mergeSingleTableAlterStatements(DatabaseKind kind,
+                                            const QStringList &statements);
+QString damengTablePartitionsMetadataSql(const QString &ownerSchema,
+                                         const QString &tableName,
+                                         bool includeSubpartitions = true);
+struct CreatedTableTarget {
+    QString schema;
+    QString table;
+};
+std::optional<CreatedTableTarget> extractCreatedTableFromDdl(DatabaseKind kind,
+                                                             const QString &sql);
+QStringList buildTableCommentDdlStatements(DatabaseKind kind,
+                                           const QString &schema,
+                                           const QString &tableName,
+                                           const QString &tableComment,
+                                           const QVector<QPair<QString, QString>> &columnComments,
+                                           bool qualifySchema = true);
+int normalizeSqlServerCharacterMaxLength(const QString &dataTypeName, int rawByteMaxLength);
+
+QString buildPostgresPartitionTreeMetadataSql(const QString &schema,
+                                              const QString &parentTable);
+
+enum class MysqlPartitionOperation {
+    AddRange = 0,
+    AddList,
+    Drop,
+    Truncate,
+    Coalesce,
+    Reorganize
+};
+
+QString buildMysqlAlterPartitionSql(const QString &schema,
+                                    const QString &table,
+                                    MysqlPartitionOperation op,
+                                    const QString &partitionName,
+                                    const QString &boundOrTargetSpec = {});
+
+bool isColumnGeneratedReadOnly(const TableColumn &col);
+QString appendSqliteStrictTableOption(const QString &createTableSql,
+                                      bool strict,
+                                      bool withoutRowid = false);
+QString buildPostgresConstraintsPropertiesSql(const QString &schema,
+                                              const QString &tableName);
+
+QString buildPostgresEnumValuesCatalogSql(const QString &schema,
+                                          const QString &enumTypeName = {});
+QString buildPostgresAddEnumValueSql(const QString &schema,
+                                     const QString &enumTypeName,
+                                     const QString &newValue,
+                                     const QString &afterValue = {},
+                                     bool ifNotExists = true);
+
+bool isColumnMarkedInvisible(const QString &columnExtraOrAttributes);
+QString buildMariaDbTablesExcludingSequencesSql(const QString &schema);
+QString buildSqlServerTablesVersionSafeSql(const QString &schema, int serverMajorVersion = 15);
 }
 Q_DECLARE_METATYPE(quesail::TableDesignResult)

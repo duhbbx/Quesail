@@ -559,4 +559,29 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     }
     return result;
 }
+
+QString buildPostgresMaterializedViewIndexesSql(const QString& schema, const QString& matViewName) {
+    const QString s = schema.trimmed();
+    const QString mv = matViewName.trimmed();
+    if (s.isEmpty() || mv.isEmpty() || s.contains(QChar(0)) || mv.contains(QChar(0)) ||
+        s.toUtf8().size() > 63 || mv.toUtf8().size() > 63) {
+        fail("PostgreSQL 物化视图名称无效。");
+    }
+    return QStringLiteral(
+        "SELECT idx.relname AS index_name, "
+        "am.amname AS access_method, "
+        "ix.indisunique AS is_unique, "
+        "COALESCE(ts.spcname, '') AS tablespace_name, "
+        "pg_catalog.pg_get_indexdef(idx.oid) AS definition, "
+        "pg_catalog.obj_description(idx.oid, 'pg_class') AS comment "
+        "FROM pg_catalog.pg_class tbl "
+        "JOIN pg_catalog.pg_namespace ns ON ns.oid = tbl.relnamespace "
+        "JOIN pg_catalog.pg_index ix ON ix.indrelid = tbl.oid "
+        "JOIN pg_catalog.pg_class idx ON idx.oid = ix.indexrelid "
+        "LEFT JOIN pg_catalog.pg_am am ON am.oid = idx.relam "
+        "LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = idx.reltablespace "
+        "WHERE ns.nspname = %1 AND tbl.relname = %2 AND tbl.relkind = 'm' "
+        "ORDER BY idx.relname;")
+        .arg(literal(s), literal(mv));
+}
 }

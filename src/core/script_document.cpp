@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QCryptographicHash>
@@ -240,5 +241,252 @@ QStringList filterRecentScriptFiles(const QStringList& paths, const QString& que
     }
     nameHits.append(pathHits);
     return nameHits;
+}
+
+ExternalReloadAction decideExternalScriptReload(bool autoReloadEnabled,
+                                                bool hasUnsavedLocalEdits,
+                                                const QByteArray& loadedFingerprint,
+                                                const QByteArray& diskFingerprint,
+                                                bool fileExistsOnDisk) {
+    if (!fileExistsOnDisk)
+        return ExternalReloadAction::FileRemoved;
+    if (loadedFingerprint == diskFingerprint)
+        return ExternalReloadAction::NoChange;
+    if (hasUnsavedLocalEdits)
+        return ExternalReloadAction::PromptConflict;
+    return autoReloadEnabled ? ExternalReloadAction::AutoReload : ExternalReloadAction::PromptConflict;
+}
+
+namespace {
+
+QString sanitizeQueryDirSegment(QString segment, const QString& fallback) {
+    segment = segment.trimmed();
+    segment.replace(QStringLiteral(".."), QStringLiteral("_"));
+    QString out;
+    out.reserve(segment.size());
+    for (const QChar ch : segment) {
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':') ||
+            ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"') ||
+            ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|') ||
+            ch.unicode() < 0x20) {
+            out.append(QLatin1Char('_'));
+        } else {
+            out.append(ch);
+        }
+    }
+    out = out.trimmed();
+    if (out.isEmpty() || out == QLatin1String(".") || out == QLatin1String("_"))
+        return fallback;
+    return out;
+}
+
+} // namespace
+
+QString buildDatabaseQueryDirectoryPath(const QString& baseQueriesDir,
+                                        const QString& profileId,
+                                        const QString& databaseName) {
+    const QString base = baseQueriesDir.trimmed();
+    const QString prof = profileId.trimmed();
+    if (base.isEmpty() || prof.isEmpty())
+        return {};
+    const QString safeProf = sanitizeQueryDirSegment(prof, QStringLiteral("connection"));
+    const QString safeDb = databaseName.trimmed().isEmpty()
+        ? QStringLiteral("_default")
+        : sanitizeQueryDirSegment(databaseName, QStringLiteral("_default"));
+    return QDir::cleanPath(QDir(base).filePath(safeProf + QLatin1Char('/') + safeDb));
+}
+
+QVector<ScopedQueryFileEntry> searchScopedQueryFiles(
+    const QVector<ScopedQueryFileEntry>& entries,
+    const QString& profileId,
+    const QString& database,
+    const QString& keyword) {
+    const QString targetProf = profileId.trimmed();
+    const QString targetDb = database.trimmed();
+    const QString kw = keyword.trimmed();
+
+    QVector<ScopedQueryFileEntry> out;
+    for (const ScopedQueryFileEntry& entry : entries) {
+        if (!targetProf.isEmpty() && entry.profileId.trimmed() != targetProf)
+            continue;
+        if (!targetDb.isEmpty() && entry.database.trimmed().compare(targetDb, Qt::CaseInsensitive) != 0)
+            continue;
+        if (!kw.isEmpty()) {
+            const QString fileName = QFileInfo(entry.filePath).fileName();
+            bool matched = fileName.contains(kw, Qt::CaseInsensitive) ||
+                           entry.filePath.contains(kw, Qt::CaseInsensitive);
+            if (!matched) {
+                for (const QString& tag : entry.tags) {
+                    if (tag.contains(kw, Qt::CaseInsensitive)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched)
+                continue;
+        }
+        out.append(entry);
+    }
+    return out;
+}
+
+ResolvedScriptContext resolveOpenedScriptContext(
+    const QString& scriptFilePath,
+    const QVector<ScriptFolderBinding>& bindings,
+    const ScriptContextTarget& activeContext,
+    const QStringList& availableProfileIds) {
+    auto isAvailable = [&](const QString& rawId) -> bool {
+        const QString id = rawId.trimmed();
+        if (id.isEmpty())
+            return false;
+        return availableProfileIds.isEmpty() || availableProfileIds.contains(id);
+    };
+
+    const QString activeProfile = activeContext.profileId.trimmed();
+    const QString activeDb = activeContext.database.trimmed();
+    const QString activeSchema = activeContext.schema.trimmed();
+
+    const std::optional<ScriptFolderBinding> binding = resolveScriptFolderBinding(scriptFilePath, bindings);
+    if (binding.has_value() && isAvailable(binding->profileId)) {
+        ResolvedScriptContext out;
+        out.source = ScriptContextSource::FolderBinding;
+        out.target.profileId = binding->profileId.trimmed();
+        out.target.database = binding->database.trimmed();
+        out.target.schema = binding->schema.trimmed();
+
+        const bool sameProfile = (out.target.profileId == activeProfile);
+        const bool compatibleDb =
+            out.target.database.isEmpty() ||
+            activeDb.isEmpty() ||
+            out.target.database.compare(activeDb, Qt::CaseInsensitive) == 0;
+        if (out.target.schema.isEmpty() && sameProfile && compatibleDb && !activeSchema.isEmpty()) {
+            out.target.schema = activeSchema;
+            out.preservedActiveSchema = true;
+        }
+        return out;
+    }
+
+    if (isAvailable(activeProfile)) {
+        ResolvedScriptContext out;
+        out.source = ScriptContextSource::ActiveContext;
+        out.target.profileId = activeProfile;
+        out.target.database = activeDb;
+        out.target.schema = activeSchema;
+        out.preservedActiveSchema = !activeSchema.isEmpty();
+        return out;
+    }
+
+    return {};
+}
+
+namespace {
+QString recoveryDraftFilePath(const QString& recoveryDir, const QString& tabId) {
+    const QString dir = recoveryDir.trimmed();
+    const QString rawId = tabId.trimmed();
+    if (dir.isEmpty() || rawId.isEmpty())
+        return {};
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(rawId.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+    return QDir(dir).filePath(QStringLiteral("draft-%1.json").arg(hash));
+}
+} // namespace
+
+bool savePreExecutionRecoveryDraft(const QString& recoveryDir,
+                                   const PreExecutionRecoveryDraft& draft,
+                                   int maxSqlBytes,
+                                   QString* error) {
+    const QString path = recoveryDraftFilePath(recoveryDir, draft.tabId);
+    if (path.isEmpty()) {
+        if (error) *error = QStringLiteral("恢复目录或标签页标识不能为空。");
+        return false;
+    }
+    const int cap = qBound(1024, maxSqlBytes, 32 * 1024 * 1024);
+    if (draft.sql.toUtf8().size() > cap) {
+        if (error) *error = QStringLiteral("待恢复 SQL 体积超过上限（%1 字节）。").arg(cap);
+        return false;
+    }
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QJsonObject obj{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("tabId"), draft.tabId.trimmed()},
+        {QStringLiteral("profileId"), draft.profileId.trimmed()},
+        {QStringLiteral("database"), draft.database.trimmed()},
+        {QStringLiteral("schema"), draft.schema.trimmed()},
+        {QStringLiteral("sql"), draft.sql},
+        {QStringLiteral("savedAtEpochMs"), draft.savedAtEpochMs},
+    };
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (file.write(payload) != payload.size() || !file.commit()) {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+std::optional<PreExecutionRecoveryDraft> loadPreExecutionRecoveryDraft(const QString& recoveryDir,
+                                                                       const QString& tabId) {
+    const QString path = recoveryDraftFilePath(recoveryDir, tabId);
+    if (path.isEmpty())
+        return std::nullopt;
+    QFile file(path);
+    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject())
+        return std::nullopt;
+    const QJsonObject obj = doc.object();
+    if (obj.value(QStringLiteral("version")).toInt() != 1)
+        return std::nullopt;
+    PreExecutionRecoveryDraft out;
+    out.tabId = obj.value(QStringLiteral("tabId")).toString();
+    out.profileId = obj.value(QStringLiteral("profileId")).toString();
+    out.database = obj.value(QStringLiteral("database")).toString();
+    out.schema = obj.value(QStringLiteral("schema")).toString();
+    out.sql = obj.value(QStringLiteral("sql")).toString();
+    out.savedAtEpochMs = static_cast<qint64>(obj.value(QStringLiteral("savedAtEpochMs")).toDouble(0));
+    if (out.tabId.isEmpty())
+        return std::nullopt;
+    return out;
+}
+
+bool clearPreExecutionRecoveryDraft(const QString& recoveryDir, const QString& tabId) {
+    const QString path = recoveryDraftFilePath(recoveryDir, tabId);
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return false;
+    return QFile::remove(path);
+}
+
+QString formatScriptPickerEntryLabel(const QString& scriptFileName,
+                                     const QString& connectionName,
+                                     const QString& databaseName,
+                                     const QString& schemaName) {
+    const QString file = scriptFileName.trimmed();
+    const QString conn = connectionName.trimmed();
+    const QString db = databaseName.trimmed();
+    const QString sch = schemaName.trimmed();
+
+    QString ns;
+    if (!db.isEmpty() && !sch.isEmpty())
+        ns = QStringLiteral("%1.%2").arg(db, sch);
+    else if (!db.isEmpty())
+        ns = db;
+    else if (!sch.isEmpty())
+        ns = sch;
+
+    QStringList scopeParts;
+    if (!conn.isEmpty())
+        scopeParts << conn;
+    if (!ns.isEmpty())
+        scopeParts << ns;
+
+    if (scopeParts.isEmpty())
+        return QStringLiteral("%1  [未绑定连接]").arg(file);
+    return QStringLiteral("%1  [%2]").arg(file, scopeParts.join(QStringLiteral(" / ")));
 }
 }

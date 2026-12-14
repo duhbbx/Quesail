@@ -37,4 +37,9 @@ struct ViewRewriteCompatibility {
 ViewRewriteCompatibility analyzePostgresViewReplacement(const QString& currentViewSql,
                                                         const QString& candidateViewSql);
 bool viewDefinitionHasTopLevelOrderBy(const QString& viewSql);
+QStringList buildQuickAlterViewStatements(DatabaseKind kind,
+                                          const QString& schema,
+                                          const QString& viewName,
+                                          const QString& selectBody);
+QString normalizeViewSourcePreservingLiterals(const QString& viewSql);
 }

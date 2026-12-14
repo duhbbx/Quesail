@@ -96,4 +96,124 @@ struct RowCountEstimateQuery {
 RowCountEstimateQuery buildFastRowCountQuerySql(DatabaseKind kind, const CatalogNode& table);
 QString diagnoseCliSharedLibraryError(const QString& stderrText);
 QString buildTableLastModifiedQuerySql(DatabaseKind kind, const CatalogNode& table);
+enum class TableQuickQueryKind {
+    SelectTopRows,
+    CountRows
+};
+QString buildTableQuickQuerySql(DatabaseKind kind,
+                                const QString& selectedObject,
+                                TableQuickQueryKind queryKind = TableQuickQueryKind::SelectTopRows,
+                                int rowLimit = 100);
+QString buildOracleColumnMetadataSearchSql(const QString& columnPattern,
+                                           const QString& ownerSchema = {},
+                                           bool caseSensitive = false,
+                                           int maxRows = 500);
+struct BatchDropDatabasesPlan {
+    QStringList dropStatements;
+    QStringList skippedSystemDatabases;
+};
+BatchDropDatabasesPlan buildBatchDropDatabasesSql(DatabaseKind kind,
+                                                  const QStringList& databaseNames,
+                                                  bool ifExists = true);
+QString buildPostgresPartitionedTableStatsSql(const QString& schema, const QString& tableName);
+QString buildPostgresDatabaseSizesSql(bool includeTemplates = false);
+QString buildPostgresSchemaSizesSql(bool excludeSystemSchemas = true);
+QString assembleChunkedObjectSource(const QStringList& chunks,
+                                    int maxTotalBytes = 8 * 1024 * 1024,
+                                    bool* truncated = nullptr);
+struct FormattedTableStats {
+    QString compactText;
+    QString exactTooltip;
+};
+FormattedTableStats formatTableStatsCell(qint64 rowCount,
+                                         qint64 dataBytes,
+                                         qint64 indexBytes = -1);
+QString buildOracleDbLinksCatalogSql(const QString& ownerSchema,
+                                     bool includePublicLinks = false);
+QString buildQuickObjectDdlPreviewSql(DatabaseKind kind,
+                                      const QString& schema,
+                                      const QString& objectName,
+                                      const QString& objectKind = QStringLiteral("table"));
+
+enum class MysqlDumpConsistencyMode {
+    Auto = 0,
+    SingleTransaction,
+    LockTables,
+    None
+};
+
+QStringList buildMysqlDumpTransactionFlags(MysqlDumpConsistencyMode mode,
+                                           const QString& dominantTableEngine = {},
+                                           bool flushLogs = false,
+                                           int gtidPurgedMode = 0);
+
+QString buildPgCronListJobsSql(bool includeRecentRuns = true);
+QString buildPgCronScheduleJobSql(const QString& jobName,
+                                  const QString& cronSchedule,
+                                  const QString& commandSql,
+                                  const QString& databaseName = {});
+QString buildPgCronUnscheduleSql(const QString& jobNameOrId, bool byJobId = false);
+QStringList buildDuckDbExtensionSql(const QString& extensionName,
+                                    bool installIfMissing = true,
+                                    const QString& repository = {});
+
+QStringList buildMultiDatabaseBackupFlags(DatabaseKind kind,
+                                          const QStringList& databases,
+                                          bool allDatabases = false);
+
+struct RestoreProgressSnapshot {
+    double percent = 0.0;
+    qint64 processedBytes = 0;
+    qint64 totalBytes = 0;
+    qint64 executedStatements = 0;
+    qint64 etaSeconds = -1;
+    QString formattedSummary;
+};
+
+RestoreProgressSnapshot computeRestoreProgressSnapshot(qint64 processedBytes,
+                                                       qint64 totalBytes,
+                                                       qint64 executedStatements,
+                                                       qint64 elapsedMs);
+
+struct SqliteExtensionLoadSpec {
+    bool valid = false;
+    QString normalizedPath;
+    QString entryPoint;
+    QString error;
+};
+
+SqliteExtensionLoadSpec validateSqliteExtensionSpec(const QString& extensionPath,
+                                                    const QString& entryPoint = {});
+
+QStringList buildSqlCipherSessionPragmaPlan(int kdfIter = 256000,
+                                            int cipherPageSize = 4096,
+                                            int cipherCompatibility = 4);
+
+QString buildTdengineAllTablesCatalogSql(const QString& databaseName);
+
+QString buildMysqlCollationsForCharsetSql(const QString& charsetName,
+                                          bool mysql8OrNewer = true);
+QString buildMysqlDuplicateDatabasePlanSql(const QString& sourceDb,
+                                           const QString& targetDb,
+                                           const QStringList& tableNames,
+                                           bool copyData = true);
+
+QString formatSqlServerIdentityClause(qint64 seed = 1, qint64 increment = 1);
+QString buildSqlServerAllSchemasMetadataSql(const QString& columnNameFilter = {});
+QString buildSqlServerBackupDatabaseSql(const QString& databaseName,
+                                        const QString& backupDiskPath,
+                                        bool differential = false,
+                                        bool compression = true,
+                                        bool copyOnly = true);
+QString buildAzureSqlDatabasesCatalogSql(bool includeOffline = false);
+QString buildViewColumnsCatalogSql(DatabaseKind kind,
+                                   const QString& schema,
+                                   const QString& viewName);
+QString stripTrailingSemicolonsForOracleRpc(const QString& sql);
+
+QString escapeLikePatternForDialect(DatabaseKind kind, const QString& rawLiteral);
+bool isProxySqlAdminEndpoint(DatabaseKind kind,
+                             int port,
+                             const QString& serverVersionHint = {});
+QString buildProxySqlAdminTablesCatalogSql(const QString& schema = QStringLiteral("main"));
 }

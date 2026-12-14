@@ -492,6 +492,141 @@ bool validateSqliteExtensionPath(const QString &path, QString *reason) {
   return true;
 }
 
+QString buildSqliteLoadExtensionSql(const SqliteExtensionLoadSpec &spec, QString *error) {
+  if (!validateSqliteExtensionPath(spec.libraryPath, error))
+    return {};
+  const QString entry = spec.entryPoint.trimmed();
+  if (!entry.isEmpty()) {
+    static const QRegularExpression entryRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,127}$"));
+    if (!entryRe.match(entry).hasMatch()) {
+      if (error) *error = QStringLiteral("SQLite extension entry point must be a valid C identifier.");
+      return {};
+    }
+  }
+  QString escapedPath = spec.libraryPath.trimmed();
+  escapedPath.replace(QLatin1Char('\''), QStringLiteral("''"));
+  if (entry.isEmpty())
+    return QStringLiteral("SELECT load_extension('%1');").arg(escapedPath);
+  return QStringLiteral("SELECT load_extension('%1', '%2');").arg(escapedPath, entry);
+}
+
+QString buildSqliteAttachDatabaseSql(const QString &filePath,
+                                     const QString &alias,
+                                     QString *error) {
+  const QString path = filePath.trimmed();
+  if (path.isEmpty()) {
+    if (error) *error = QStringLiteral("附加 SQLite 数据库文件路径不能为空。");
+    return {};
+  }
+  for (const QChar ch : path) {
+    if (ch.unicode() < 32) {
+      if (error) *error = QStringLiteral("SQLite 数据库路径包含无效控制字符。");
+      return {};
+    }
+  }
+  const QString slashed = QString(path).replace(QLatin1Char('\\'), QLatin1Char('/'));
+  if (slashed.split(QLatin1Char('/'), Qt::SkipEmptyParts).contains(QStringLiteral(".."))) {
+    if (error) *error = QStringLiteral("SQLite 数据库路径禁止包含 '..' 目录穿越片段。");
+    return {};
+  }
+
+  const QString cleanAlias = alias.trimmed();
+  static const QRegularExpression aliasRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
+  if (!aliasRe.match(cleanAlias).hasMatch() ||
+      cleanAlias.compare(QLatin1String("main"), Qt::CaseInsensitive) == 0 ||
+      cleanAlias.compare(QLatin1String("temp"), Qt::CaseInsensitive) == 0) {
+    if (error) *error = QStringLiteral("附加库别名必须是合法标识符且不能为 main 或 temp。");
+    return {};
+  }
+
+  QString escapedPath = path;
+  escapedPath.replace(QLatin1Char('\''), QStringLiteral("''"));
+  QString escapedAlias = cleanAlias;
+  escapedAlias.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+  return QStringLiteral("ATTACH DATABASE '%1' AS \"%2\";").arg(escapedPath, escapedAlias);
+}
+
+QString buildSqliteDetachDatabaseSql(const QString &alias, QString *error) {
+  const QString cleanAlias = alias.trimmed();
+  static const QRegularExpression aliasRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
+  if (!aliasRe.match(cleanAlias).hasMatch() ||
+      cleanAlias.compare(QLatin1String("main"), Qt::CaseInsensitive) == 0 ||
+      cleanAlias.compare(QLatin1String("temp"), Qt::CaseInsensitive) == 0) {
+    if (error) *error = QStringLiteral("不能分离 main/temp 主临时库或无效别名。");
+    return {};
+  }
+  QString escapedAlias = cleanAlias;
+  escapedAlias.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+  return QStringLiteral("DETACH DATABASE \"%1\";").arg(escapedAlias);
+}
+
+QVector<SqliteAttachedDatabase> parseSqliteDatabaseListRows(const QVector<QStringList> &rows) {
+  QVector<SqliteAttachedDatabase> out;
+  out.reserve(rows.size());
+  for (const QStringList &row : rows) {
+    if (row.size() < 2)
+      continue;
+    SqliteAttachedDatabase item;
+    item.seq = row.at(0).trimmed().toInt();
+    item.alias = row.at(1).trimmed();
+    if (item.alias.isEmpty())
+      continue;
+    item.filePath = row.size() >= 3 ? row.at(2).trimmed() : QString{};
+    item.isMainOrTemp =
+        (item.alias.compare(QLatin1String("main"), Qt::CaseInsensitive) == 0 ||
+         item.alias.compare(QLatin1String("temp"), Qt::CaseInsensitive) == 0);
+    out.append(std::move(item));
+  }
+  return out;
+}
+
+bool looksLikeEncryptedSqliteHeader(const QByteArray &headerBytes, qint64 fileSizeBytes) {
+  if (fileSizeBytes < 1024 || (fileSizeBytes % 1024) != 0)
+    return false;
+  if (headerBytes.size() < 16)
+    return false;
+  static const QByteArray kPlainMagic("SQLite format 3\0", 16);
+  if (headerBytes.startsWith(kPlainMagic))
+    return false;
+  int nonAsciiCount = 0;
+  const int inspectLen = qMin(headerBytes.size(), 64);
+  for (int i = 0; i < inspectLen; ++i) {
+    const unsigned char b = static_cast<unsigned char>(headerBytes.at(i));
+    if (b < 9 || (b > 13 && b < 32) || b >= 127)
+      ++nonAsciiCount;
+  }
+  return nonAsciiCount >= 4;
+}
+
+QStringList buildSqlCipherSessionPragmas(const SqlCipherSessionOptions &options,
+                                         QString *error) {
+  if (options.cipherCompatibility != 3 && options.cipherCompatibility != 4) {
+    if (error) *error = QStringLiteral("SQLCipher 兼容版本仅支持 3 或 4。");
+    return {};
+  }
+  if (options.kdfIter != 0 && (options.kdfIter < 1000 || options.kdfIter > 10000000)) {
+    if (error) *error = QStringLiteral("SQLCipher kdf_iter 必须在 1000..10000000 之间。");
+    return {};
+  }
+  if (options.cipherPageSize != 0) {
+    const int p = options.cipherPageSize;
+    const bool powerOfTwo = (p >= 512 && p <= 65536 && (p & (p - 1)) == 0);
+    if (!powerOfTwo) {
+      if (error) *error = QStringLiteral("SQLCipher cipher_page_size 必须是 512..65536 之间的 2 的幂。");
+      return {};
+    }
+  }
+
+  QStringList out;
+  out << QStringLiteral("PRAGMA cipher_compatibility = %1;").arg(options.cipherCompatibility);
+  if (options.kdfIter > 0)
+    out << QStringLiteral("PRAGMA kdf_iter = %1;").arg(options.kdfIter);
+  if (options.cipherPageSize > 0)
+    out << QStringLiteral("PRAGMA cipher_page_size = %1;").arg(options.cipherPageSize);
+  out << QStringLiteral("SELECT count(*) FROM sqlite_master;");
+  return out;
+}
+
 QString inferSqliteColumnTypeFromSamples(const QStringList &sampleValues) {
   static const QRegularExpression strictIntRe(
       QStringLiteral("\\A[+-]?(?:0|[1-9]\\d*)\\z"));

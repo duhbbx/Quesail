@@ -193,4 +193,39 @@ void BackgroundTasks::trimHistory() {
     }
 }
 
+QVector<RunawayTaskAlert> detectRunawayBackgroundTasks(const QVector<TaskInfo>& tasks,
+                                                       const QDateTime& nowUtc,
+                                                       qint64 runningThresholdMs,
+                                                       qint64 cancellingGraceMs) {
+    QVector<RunawayTaskAlert> alerts;
+    if (!nowUtc.isValid())
+        return alerts;
+    const qint64 runCap = qMax<qint64>(1000, runningThresholdMs);
+    const qint64 cancelCap = qMax<qint64>(500, cancellingGraceMs);
+
+    for (const TaskInfo& task : tasks) {
+        if (!task.active() || !task.submittedAt.isValid())
+            continue;
+        const qint64 elapsedMs = task.submittedAt.msecsTo(nowUtc);
+        if (elapsedMs < 0)
+            continue;
+        if (task.state == TaskState::Cancelling && elapsedMs >= cancelCap) {
+            alerts.push_back({task.id, task.spec.title, elapsedMs, true});
+        } else if (task.state == TaskState::Running && elapsedMs >= runCap) {
+            alerts.push_back({task.id, task.spec.title, elapsedMs, false});
+        }
+    }
+    return alerts;
+}
+
+bool shouldReuseOpenCursorForNextPage(bool cursorOpen,
+                                      bool queryTextUnchanged,
+                                      bool connectionHealthy,
+                                      qint64 fetchedRowsSoFar,
+                                      qint64 maxCursorRows) {
+    const qint64 rowCap = qMax<qint64>(1, maxCursorRows);
+    return cursorOpen && queryTextUnchanged && connectionHealthy &&
+           fetchedRowsSoFar >= 0 && fetchedRowsSoFar < rowCap;
+}
+
 }

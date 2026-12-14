@@ -149,4 +149,26 @@ AwsRdsIamValidation validateAwsRdsIamTarget(const QString &host,
                                             const QString &username,
                                             const QString &region = {});
 
+struct SafeExternalCommandSpec {
+    bool valid = false;
+    QString program;
+    QStringList arguments;
+    bool shouldMaskInputUi = true;
+    QString error;
+};
+
+SafeExternalCommandSpec parseSafePasswordExecCommand(const QString &commandLine,
+                                                     bool isIamCommandAuth = true);
+
+struct AwsSsmPortForwardSpec {
+    QString instanceId;
+    QString region;
+    QString profileName;
+    QString remoteHost;
+    int remotePort = 5432;
+    int localPort = 15432;
+};
+
+QStringList buildAwsSsmPortForwardArgs(const AwsSsmPortForwardSpec &spec);
+
 } // namespace quesail

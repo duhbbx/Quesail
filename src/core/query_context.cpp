@@ -4,6 +4,7 @@
 #include "quesail/query_context.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/spark_catalog.hpp"
+#include <QRegularExpression>
 namespace quesail {
 QString postgresSchemaSearchPathSql(DatabaseKind driver, const QString& schema) {
     // HighGo Oracle mode can change the case of an ordinary quoted name.
@@ -143,5 +144,91 @@ SessionContextDrift detectSessionContextDrift(const SessionContextState &expecte
         parts << QStringLiteral("当前 Schema 已从 %1 变更为 %2").arg(expSchema, actSchema);
     drift.summary = parts.join(QStringLiteral("；"));
     return drift;
+}
+
+QString expandSqlMacroTemplate(const QString &templateSql,
+                               const SqlMacroContext &ctx,
+                               QString *error) {
+    if (templateSql.trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("宏模板不能为空。");
+        return {};
+    }
+
+    static const QRegularExpression placeholderRe(
+        QStringLiteral(R"(\$\{(selection|database|schema|table)\}|\$SELECTION\$)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QString out;
+    out.reserve(templateSql.size() + 64);
+    int lastPos = 0;
+    auto it = placeholderRe.globalMatch(templateSql);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch match = it.next();
+        out.append(templateSql.mid(lastPos, match.capturedStart() - lastPos));
+        const QString captured = match.captured(1).trimmed().toLower();
+        const QString key = captured.isEmpty() ? QStringLiteral("selection") : captured;
+
+        QString val;
+        QString label;
+        if (key == QLatin1String("selection")) {
+            val = ctx.selection.trimmed();
+            label = QStringLiteral("${selection}");
+        } else if (key == QLatin1String("database")) {
+            val = ctx.database.trimmed();
+            label = QStringLiteral("${database}");
+        } else if (key == QLatin1String("schema")) {
+            val = ctx.schema.trimmed();
+            label = QStringLiteral("${schema}");
+        } else if (key == QLatin1String("table")) {
+            val = ctx.table.trimmed();
+            label = QStringLiteral("${table}");
+        }
+
+        if (val.isEmpty()) {
+            if (error)
+                *error = QStringLiteral("宏模板缺少必需上下文参数：%1。").arg(label);
+            return {};
+        }
+        out.append(val);
+        lastPos = match.capturedEnd();
+    }
+    out.append(templateSql.mid(lastPos));
+    return out;
+}
+
+ContextTransferResult resolveContextAfterDataSourceSwitch(
+    const SessionContextState &previousContext,
+    const QStringList &targetAvailableDatabases,
+    const QStringList &targetAvailableSchemas,
+    const SessionContextState &targetDefaults) {
+    ContextTransferResult res;
+    auto findMatch = [](const QString &wanted, const QStringList &choices) -> QString {
+        const QString w = wanted.trimmed();
+        if (w.isEmpty())
+            return {};
+        for (const QString &c : choices) {
+            if (c.trimmed().compare(w, Qt::CaseInsensitive) == 0)
+                return c.trimmed();
+        }
+        return {};
+    };
+
+    const QString matchedDb = findMatch(previousContext.database, targetAvailableDatabases);
+    if (!matchedDb.isEmpty()) {
+        res.database = matchedDb;
+        res.preservedDatabase = true;
+    } else {
+        res.database = targetDefaults.database.trimmed();
+    }
+
+    const QString matchedSchema = findMatch(previousContext.schema, targetAvailableSchemas);
+    if (!matchedSchema.isEmpty()) {
+        res.schema = matchedSchema;
+        res.preservedSchema = true;
+    } else {
+        res.schema = targetDefaults.schema.trimmed();
+    }
+    return res;
 }
 }

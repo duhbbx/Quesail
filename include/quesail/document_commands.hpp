@@ -1,6 +1,8 @@
 #pragma once
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QStringList>
+#include <optional>
 namespace quesail {
 struct CatalogNode;
 struct QueryResult;
@@ -56,4 +58,44 @@ struct MongoFormAuthOptions {
     bool tls = false;
 };
 QString buildMongoAuthQueryString(const MongoFormAuthOptions& options);
+
+struct MongoEditedCellValue {
+    bool valid = false;
+    bool isStructuredJson = false;
+    QJsonValue value;
+    QString error;
+};
+MongoEditedCellValue parseMongoEditedCellValue(const QString& rawText,
+                                               bool expectStructured = false);
+
+struct MongoTunnelRewriteResult {
+    bool valid = false;
+    QString rewrittenUri;
+    bool forcedDirectConnection = false;
+    QString warning;
+};
+MongoTunnelRewriteResult rewriteMongoUriForSshTunnel(const QString& rawUri,
+                                                     const QString& localTunnelHost,
+                                                     int localTunnelPort,
+                                                     bool forceDirectConnection = true);
+
+struct DocumentDbIamOptions {
+    bool tlsEnabled = true;
+    bool retryWrites = false;
+    QString tlsCaFile;
+    QString awsRegion;
+    bool useSessionToken = false;
+};
+struct DocumentDbIamValidation {
+    bool valid = false;
+    QString queryString;
+    QString error;
+};
+DocumentDbIamValidation buildDocumentDbIamQuery(const DocumentDbIamOptions& options);
+
+std::optional<QString> decodeMongoBinaryUuidBase64(const QString& base64Data,
+                                                   int binarySubtype = 4);
+QString formatMongoExtendedJsonForDisplay(const QJsonValue& val,
+                                          bool pretty = true,
+                                          int maxOutputBytes = 262144);
 }

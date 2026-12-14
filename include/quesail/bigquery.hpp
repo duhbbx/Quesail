@@ -2,6 +2,7 @@
 
 #include "table_design.hpp"
 #include "background_tasks.hpp"
+#include <QJsonValue>
 
 namespace quesail {
 QString bigQueryIdentifier(QString);
@@ -23,4 +24,22 @@ TableDefinition readBigQueryTable(Database&,const ConnectionProfile&,const Catal
 QStringList bigQueryTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 bool bigQueryScalarColumn(const TableColumn&);
 QString bigQueryDataValue(const TableColumn&);
+
+struct BigQuerySavedQueryInspectOptions {
+    QString projectId;
+    QString region = QStringLiteral("region-us");
+    QString dataset;
+    bool scheduledOnly = true;
+    int lookbackDays = 7;
+    int limit = 200;
+};
+QString buildBigQueryScheduledJobsSql(const BigQuerySavedQueryInspectOptions& options);
+QString buildBigQueryDatasetRoutinesSql(const QString& projectId, const QString& dataset);
+QString buildBigQueryTableDetailsSql(const QString& projectId,
+                                     const QString& dataset,
+                                     const QString& tableName);
+QString formatBigQueryNestedValuePreview(const QJsonValue& val,
+                                         int maxDepth = 8,
+                                         int maxChars = 4096);
+QStringList bigQueryRequiredOAuthScopes(bool includesGoogleDriveExternalTables);
 }

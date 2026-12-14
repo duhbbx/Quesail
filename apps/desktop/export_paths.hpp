@@ -30,5 +30,8 @@ void saveLastResultExportFilter(const QString &selectedFilter);
 QString exportCachedResult(QWidget *, const QueryResult &, const ExportContext &,
                            const QString &purpose, DatabaseKind, QString tableName,
                            const TableDefinition *tableDefinition = nullptr);
+QString resolvePersistentBackupDirectory(const QString &configuredDir,
+                                         const QString &lastUsedDir,
+                                         const QString &fallbackDir);
 } // namespace ui
 } // namespace quesail

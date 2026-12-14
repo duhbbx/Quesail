@@ -128,4 +128,56 @@ struct QueryPreflightWarning {
 };
 QueryPreflightWarning inspectSelectPerformanceRisk(const QString& sql);
 
+struct SqlFileBootstrapPlan {
+    bool valid = false;
+    DatabaseKind kind = DatabaseKind::Unknown;
+    QString databaseName;
+    QString sqliteFilePath;
+    QString createDatabaseSql;
+    QString sqlFilePath;
+    QString error;
+};
+SqlFileBootstrapPlan planSqlFileDatabaseBootstrap(DatabaseKind kind,
+                                                  const QString& sqlFilePath,
+                                                  const QString& targetNameOrDir = {});
+
+enum class SqlFileExecutionTarget {
+    BackgroundTask,
+    NewQueryTab
+};
+struct SqlFileLaunchDecision {
+    SqlFileExecutionTarget target = SqlFileExecutionTarget::BackgroundTask;
+    bool openInNewTabAllowed = false;
+    QString reason;
+};
+SqlFileLaunchDecision decideSqlFileExecutionTarget(bool userRequestedNewTab,
+                                                   qint64 fileSizeBytes,
+                                                   int fileCount = 1,
+                                                   qint64 maxInteractiveTabBytes = 4LL * 1024 * 1024);
+
+struct SqlScriptProgressState {
+    int completedStatements = 0;
+    int totalStatements = 0;
+    double percent = 0.0;
+    int currentLine = 0;
+    QString currentPreview;
+};
+
+SqlScriptProgressState computeSqlScriptProgress(int completedStatements,
+                                                  int totalStatements,
+                                                  int currentLine,
+                                                  const QString& currentStatement);
+
+bool shouldBypassStandardSplitForRoutineScript(DatabaseKind kind,
+                                               const QString& scriptSql);
+
+struct DroppedSqlImportQueue {
+    QStringList sqlFiles;
+    QStringList zipArchives;
+    QStringList ignoredFiles;
+};
+
+DroppedSqlImportQueue classifyDroppedSqlImportPaths(const QStringList& droppedPaths,
+                                                    int maxFiles = 64);
+
 }

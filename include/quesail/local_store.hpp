@@ -48,6 +48,30 @@ struct SqliteMissingModuleHint {
 };
 SqliteMissingModuleHint diagnoseSqliteMissingModuleError(const QString& errorText);
 bool validateSqliteExtensionPath(const QString& path, QString* reason = nullptr);
+struct SqliteExtensionLoadSpec {
+    QString libraryPath;
+    QString entryPoint;
+};
+QString buildSqliteLoadExtensionSql(const SqliteExtensionLoadSpec& spec, QString* error = nullptr);
+struct SqliteAttachedDatabase {
+    int seq = 0;
+    QString alias;
+    QString filePath;
+    bool isMainOrTemp = false;
+};
+QString buildSqliteAttachDatabaseSql(const QString& filePath,
+                                     const QString& alias,
+                                     QString* error = nullptr);
+QString buildSqliteDetachDatabaseSql(const QString& alias, QString* error = nullptr);
+QVector<SqliteAttachedDatabase> parseSqliteDatabaseListRows(const QVector<QStringList>& rows);
+bool looksLikeEncryptedSqliteHeader(const QByteArray& headerBytes, qint64 fileSizeBytes);
+struct SqlCipherSessionOptions {
+    int cipherCompatibility = 4;
+    int kdfIter = 0;
+    int cipherPageSize = 0;
+};
+QStringList buildSqlCipherSessionPragmas(const SqlCipherSessionOptions& options,
+                                         QString* error = nullptr);
 QString inferSqliteColumnTypeFromSamples(const QStringList& sampleValues);
 QString buildSqliteCsvCreateTableSql(const QString& tableName,
                                      const QStringList& headers,

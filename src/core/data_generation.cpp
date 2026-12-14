@@ -17,6 +17,8 @@
 #include "quesail/manticore.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/access.hpp"
+#include <QDateTime>
+#include <QRandomGenerator>
 #include <QUuid>
 #include <QDate>
 #include <QDateTime>
@@ -1119,5 +1121,105 @@ QStringList orderTablesForDataGeneration(const QVector<TableDefinition>& tables)
     for (int idx : order.orderedIndices)
         names.append(tables.at(idx).node.object);
     return names;
+}
+
+QString generateQuickUuid(QuickUuidVersion version, qint64 epochMsOverride) {
+    if (version == QuickUuidVersion::V4)
+        return QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    const quint64 ms = static_cast<quint64>(
+        epochMsOverride >= 0 ? epochMsOverride : QDateTime::currentMSecsSinceEpoch());
+    QByteArray b(16, Qt::Uninitialized);
+    b[0] = static_cast<char>((ms >> 40) & 0xFF);
+    b[1] = static_cast<char>((ms >> 32) & 0xFF);
+    b[2] = static_cast<char>((ms >> 24) & 0xFF);
+    b[3] = static_cast<char>((ms >> 16) & 0xFF);
+    b[4] = static_cast<char>((ms >> 8) & 0xFF);
+    b[5] = static_cast<char>(ms & 0xFF);
+
+    const quint32 r1 = QRandomGenerator::system()->generate();
+    const quint32 r2 = QRandomGenerator::system()->generate();
+    const quint32 r3 = QRandomGenerator::system()->generate();
+    b[6] = static_cast<char>(((r1 >> 24) & 0x0F) | 0x70);
+    b[7] = static_cast<char>((r1 >> 16) & 0xFF);
+    b[8] = static_cast<char>(((r1 >> 8) & 0x3F) | 0x80);
+    b[9] = static_cast<char>(r1 & 0xFF);
+    b[10] = static_cast<char>((r2 >> 24) & 0xFF);
+    b[11] = static_cast<char>((r2 >> 16) & 0xFF);
+    b[12] = static_cast<char>((r2 >> 8) & 0xFF);
+    b[13] = static_cast<char>(r2 & 0xFF);
+    b[14] = static_cast<char>((r3 >> 24) & 0xFF);
+    b[15] = static_cast<char>((r3 >> 16) & 0xFF);
+
+    const QString hex = QString::fromLatin1(b.toHex());
+    return QStringLiteral("%1-%2-%3-%4-%5")
+        .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
+}
+
+QString formatQuickTimestampLiteral(const QDateTime& utcDateTime,
+                                    DatabaseKind kind,
+                                    bool dateOnly) {
+    if (!utcDateTime.isValid())
+        return {};
+    const QDateTime utc = utcDateTime.toUTC();
+    if (dateOnly) {
+        const QString d = utc.toString(QStringLiteral("yyyy-MM-dd"));
+        if (usesOracleSql(kind) || usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
+            return QStringLiteral("DATE '%1'").arg(d);
+        return QStringLiteral("'%1'").arg(d);
+    }
+
+    const QString ts = utc.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    if (usesOracleSql(kind))
+        return QStringLiteral("TO_TIMESTAMP('%1', 'YYYY-MM-DD HH24:MI:SS')").arg(ts);
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
+        return QStringLiteral("TIMESTAMP '%1'").arg(ts);
+    return QStringLiteral("'%1'").arg(ts);
+}
+
+QString generateAutoRecordId(AutoIdKind kind, int length) {
+    switch (kind) {
+    case AutoIdKind::UuidV4:
+        return generateQuickUuid(QuickUuidVersion::V4);
+    case AutoIdKind::UuidV7:
+        return generateQuickUuid(QuickUuidVersion::V7);
+    case AutoIdKind::Ulid: {
+        static constexpr char kCrockford[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        const quint64 nowMs = quint64(qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch()));
+        QString ulid(26, QLatin1Char('0'));
+        quint64 ts = nowMs;
+        for (int i = 9; i >= 0; --i) {
+            ulid[i] = QLatin1Char(kCrockford[ts & 0x1F]);
+            ts >>= 5;
+        }
+        for (int i = 10; i < 26; ++i) {
+            const quint32 r = QRandomGenerator::global()->bounded(32);
+            ulid[i] = QLatin1Char(kCrockford[r & 0x1F]);
+        }
+        return ulid;
+    }
+    case AutoIdKind::Cuid2: {
+        static constexpr char kLowerAlpha[] = "abcdefghijklmnopqrstuvwxyz";
+        static constexpr char kBase36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+        const int capLen = qBound(10, length, 32);
+        QString cuid;
+        cuid.reserve(capLen);
+        cuid.append(QLatin1Char(kLowerAlpha[QRandomGenerator::global()->bounded(26)]));
+        for (int i = 1; i < capLen; ++i)
+            cuid.append(QLatin1Char(kBase36[QRandomGenerator::global()->bounded(36)]));
+        return cuid;
+    }
+    case AutoIdKind::NanoId: {
+        static constexpr char kAlphabet[] =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+        const int capLen = qBound(8, length, 64);
+        QString id;
+        id.reserve(capLen);
+        for (int i = 0; i < capLen; ++i)
+            id.append(QLatin1Char(kAlphabet[QRandomGenerator::global()->bounded(64)]));
+        return id;
+    }
+    }
+    return generateQuickUuid(QuickUuidVersion::V4);
 }
 }

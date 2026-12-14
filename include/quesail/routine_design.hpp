@@ -17,4 +17,21 @@ QString routineDropSql(const ConnectionProfile&, const CatalogNode&);
 QString rewriteRoutineTarget(const QString&, const ConnectionProfile&, const CatalogNode&);
 SourceDesignResult applyRoutineChanges(const ConnectionProfile&, const SourceDefinition&, const CatalogNode&,
                                      const QString&, bool, const Cancellation&);
+QString buildDb2ZosNativeRoutineSourceSql(const QString& schema,
+                                          const QString& routineName,
+                                          const QString& version = {});
+QString nextClonedRoutineName(const QString& originalName,
+                              const QStringList& existingNames);
+QString rewriteClonedRoutineDdl(DatabaseKind kind,
+                                const QString& sourceDdl,
+                                const QString& originalName,
+                                const QString& clonedName);
+bool requiresRoutineSaveConfirmation(bool routineAlreadyExists,
+                                     bool hasModifications,
+                                     bool confirmBeforeSaveEnabled = true);
+QString buildSqlServerRoutineSourceSql(const QString& schema, const QString& routineName);
+QString buildSqlServerExecProcedureSql(const QString& schema,
+                                       const QString& procName,
+                                       const QVector<QPair<QString, QVariant>>& namedParams);
+QString normalizeGaussDbRoutineSlashes(const QString& rawDdl);
 }

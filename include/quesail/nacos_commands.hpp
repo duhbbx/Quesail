@@ -35,4 +35,14 @@ bool togglePinnedNacosConfig(const QString &profileId, const QString &namespaceI
                              const QString &group, const QString &dataId);
 void sortNacosCatalogNodesPinnedFirst(const QString &profileId, QVector<CatalogNode> &nodes);
 
+struct NacosEndpointNormalization {
+    QString basePath;
+    bool isRnacosCompatible = true;
+    QString configApiPath;
+    QString authApiPath;
+};
+
+NacosEndpointNormalization normalizeNacosApiPaths(const QString &contextPath,
+                                                  bool preferV1Auth = true);
+
 }

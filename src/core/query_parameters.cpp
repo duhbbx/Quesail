@@ -666,4 +666,388 @@ std::optional<QVariant> parseQueryParameterValue(QueryParameterType type, const 
     }
     return {};
 }
+
+namespace {
+
+bool isSqlPlusIdentStart(QChar c) {
+    return c.isLetter() || c == QLatin1Char('_');
+}
+
+bool isSqlPlusIdentPart(QChar c) {
+    return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('$') || c == QLatin1Char('#');
+}
+
+bool containsSetDefineOffDirective(const QString& sql) {
+    static const QRegularExpression setDefineOffRe(
+        QStringLiteral(R"(^\s*SET\s+DEF(?:INE)?\s+OFF\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    bool inSingleQuote = false;
+    bool inBlockComment = false;
+    const QStringList lines = sql.split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        if (!inSingleQuote && !inBlockComment && setDefineOffRe.match(line).hasMatch())
+            return true;
+        const int len = line.size();
+        for (int i = 0; i < len; ++i) {
+            const QChar ch = line.at(i);
+            if (inBlockComment) {
+                if (ch == QLatin1Char('*') && i + 1 < len && line.at(i + 1) == QLatin1Char('/')) {
+                    inBlockComment = false;
+                    ++i;
+                }
+                continue;
+            }
+            if (!inSingleQuote) {
+                if (ch == QLatin1Char('-') && i + 1 < len && line.at(i + 1) == QLatin1Char('-'))
+                    break;
+                if (ch == QLatin1Char('/') && i + 1 < len && line.at(i + 1) == QLatin1Char('*')) {
+                    inBlockComment = true;
+                    ++i;
+                    continue;
+                }
+            }
+            if (ch == QLatin1Char('\'')) {
+                if (inSingleQuote && i + 1 < len && line.at(i + 1) == QLatin1Char('\'')) {
+                    ++i;
+                    continue;
+                }
+                inSingleQuote = !inSingleQuote;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+SqlPlusSubstitutionScan extractOracleSubstitutionVariables(const QString& sql) {
+    SqlPlusSubstitutionScan scan;
+    if (sql.isEmpty())
+        return scan;
+    if (containsSetDefineOffDirective(sql)) {
+        scan.defineDisabled = true;
+        return scan;
+    }
+
+    QSet<QString> seenLower;
+    const int n = sql.size();
+    bool inSingleQuote = false;
+    bool inBlockComment = false;
+    bool inLineComment = false;
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        if (inLineComment) {
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch == QLatin1Char('*') && i + 1 < n && sql.at(i + 1) == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (!inSingleQuote) {
+            if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
+                inLineComment = true;
+                ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
+                inBlockComment = true;
+                ++i;
+                continue;
+            }
+        }
+        if (ch == QLatin1Char('\'')) {
+            if (inSingleQuote && i + 1 < n && sql.at(i + 1) == QLatin1Char('\'')) {
+                ++i;
+                continue;
+            }
+            inSingleQuote = !inSingleQuote;
+            continue;
+        }
+
+        // Scan substitution variables both outside and inside single-quoted string literals.
+        if (ch == QLatin1Char('&')) {
+            int pos = i + 1;
+            if (pos < n && sql.at(pos) == QLatin1Char('&'))
+                ++pos;
+            if (pos < n && isSqlPlusIdentStart(sql.at(pos))) {
+                const int nameStart = pos;
+                ++pos;
+                while (pos < n && isSqlPlusIdentPart(sql.at(pos)))
+                    ++pos;
+                const QString name = sql.mid(nameStart, pos - nameStart);
+                const QString key = name.toLower();
+                if (!seenLower.contains(key)) {
+                    seenLower.insert(key);
+                    scan.variableNames.append(name);
+                }
+                i = pos - 1;
+            }
+        }
+    }
+    return scan;
+}
+
+QString expandOracleSubstitutionVariables(const QString& sql,
+                                          const QHash<QString, QString>& values) {
+    if (sql.isEmpty() || values.isEmpty() || containsSetDefineOffDirective(sql))
+        return sql;
+
+    QHash<QString, QString> lowerLookup;
+    lowerLookup.reserve(values.size());
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        lowerLookup.insert(it.key().toLower(), it.value());
+
+    QString out;
+    out.reserve(sql.size());
+    const int n = sql.size();
+    bool inSingleQuote = false;
+    bool inBlockComment = false;
+    bool inLineComment = false;
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = sql.at(i);
+        if (inLineComment) {
+            out.append(ch);
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            out.append(ch);
+            if (ch == QLatin1Char('*') && i + 1 < n && sql.at(i + 1) == QLatin1Char('/')) {
+                out.append(sql.at(i + 1));
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (!inSingleQuote) {
+            if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
+                out.append(QStringLiteral("--"));
+                inLineComment = true;
+                ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
+                out.append(QStringLiteral("/*"));
+                inBlockComment = true;
+                ++i;
+                continue;
+            }
+        }
+        if (ch == QLatin1Char('\'')) {
+            out.append(ch);
+            if (inSingleQuote && i + 1 < n && sql.at(i + 1) == QLatin1Char('\'')) {
+                out.append(sql.at(i + 1));
+                ++i;
+                continue;
+            }
+            inSingleQuote = !inSingleQuote;
+            continue;
+        }
+
+        if (ch == QLatin1Char('&')) {
+            int pos = i + 1;
+            if (pos < n && sql.at(pos) == QLatin1Char('&'))
+                ++pos;
+            if (pos < n && isSqlPlusIdentStart(sql.at(pos))) {
+                const int nameStart = pos;
+                ++pos;
+                while (pos < n && isSqlPlusIdentPart(sql.at(pos)))
+                    ++pos;
+                const QString name = sql.mid(nameStart, pos - nameStart);
+                auto exact = values.constFind(name);
+                std::optional<QString> resolved;
+                if (exact != values.cend()) {
+                    resolved = exact.value();
+                } else {
+                    auto ci = lowerLookup.constFind(name.toLower());
+                    if (ci != lowerLookup.cend())
+                        resolved = ci.value();
+                }
+                if (resolved.has_value()) {
+                    out.append(*resolved);
+                    // Oracle SQL*Plus consumes one optional '.' terminator after variable name.
+                    if (pos < n && sql.at(pos) == QLatin1Char('.'))
+                        ++pos;
+                    i = pos - 1;
+                    continue;
+                }
+            }
+        }
+        out.append(ch);
+    }
+    return out;
+}
+
+JinjaSqlRenderResult renderJinjaSqlTemplate(const QString& templateSql,
+                                            const QHash<QString, QVariant>& variables,
+                                            int maxOutputBytes) {
+    JinjaSqlRenderResult res;
+    const int byteCap = qBound(1024, maxOutputBytes, 16 * 1024 * 1024);
+
+    if (templateSql.contains(QLatin1String("{#")) && !templateSql.contains(QLatin1String("#}"))) {
+        res.error = QStringLiteral("Jinja-SQL 注释 {# ... #} 未闭合。");
+        return res;
+    }
+
+    // 1. Strip {# ... #} comments
+    static const QRegularExpression commentRe(
+        QStringLiteral("\\{#.*?#\\}"), QRegularExpression::DotMatchesEverythingOption);
+    QString work = templateSql;
+    work.replace(commentRe, QString());
+
+    auto evalExpr = [](const QString& rawExpr,
+                       const QHash<QString, QVariant>& scope,
+                       QStringList& missingVars) -> QString {
+        const QStringList pipeParts = rawExpr.split(QLatin1Char('|'));
+        const QString varName = pipeParts.at(0).trimmed();
+        if (!scope.contains(varName)) {
+            if (!varName.isEmpty() && !missingVars.contains(varName))
+                missingVars << varName;
+            return {};
+        }
+        QString val = scope.value(varName).toString();
+        for (int p = 1; p < pipeParts.size(); ++p) {
+            const QString filter = pipeParts.at(p).trimmed().toLower();
+            if (filter == QLatin1String("upper"))
+                val = val.toUpper();
+            else if (filter == QLatin1String("lower"))
+                val = val.toLower();
+            else if (filter == QLatin1String("trim"))
+                val = val.trimmed();
+            else if (filter == QLatin1String("quote"))
+                val = QLatin1Char('\'') + QString(val).replace(QLatin1Char('\''), QStringLiteral("''")) + QLatin1Char('\'');
+        }
+        return val;
+    };
+
+    auto isTruthy = [](const QHash<QString, QVariant>& scope, const QString& condRaw) -> bool {
+        QString c = condRaw.trimmed();
+        bool negate = false;
+        if (c.startsWith(QLatin1String("not "), Qt::CaseInsensitive)) {
+            negate = true;
+            c = c.mid(4).trimmed();
+        }
+        const QVariant v = scope.value(c);
+        bool truth = false;
+        if (v.isValid() && !v.isNull()) {
+            if (v.userType() == QMetaType::Bool)
+                truth = v.toBool();
+            else if (v.userType() == QMetaType::QStringList || v.userType() == QMetaType::QVariantList)
+                truth = !v.toList().isEmpty();
+            else if (v.userType() == QMetaType::Int || v.userType() == QMetaType::LongLong ||
+                     v.userType() == QMetaType::Double)
+                truth = (v.toDouble() != 0.0);
+            else
+                truth = !v.toString().trimmed().isEmpty();
+        }
+        return negate ? !truth : truth;
+    };
+
+    auto substituteVars = [&](const QString& input,
+                              const QHash<QString, QVariant>& scope) -> QString {
+        static const QRegularExpression varRe(QStringLiteral("\\{\\{\\s*(.+?)\\s*\\}\\}"));
+        QString out;
+        out.reserve(input.size());
+        int lastPos = 0;
+        auto it = varRe.globalMatch(input);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out.append(input.mid(lastPos, m.capturedStart() - lastPos));
+            out.append(evalExpr(m.captured(1), scope, res.missingVariables));
+            lastPos = m.capturedEnd();
+        }
+        out.append(input.mid(lastPos));
+        return out;
+    };
+
+    // 2. Process {% for item in seq %}...{% endfor %}
+    static const QRegularExpression forRe(
+        QStringLiteral("\\{%-?\\s*for\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+in\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*-?%\\}(.*?)\\{%-?\\s*endfor\\s*-?%\\}"),
+        QRegularExpression::DotMatchesEverythingOption);
+    while (true) {
+        const auto m = forRe.match(work);
+        if (!m.hasMatch())
+            break;
+        const QString itemVar = m.captured(1).trimmed();
+        const QString listVar = m.captured(2).trimmed();
+        const QString body = m.captured(3);
+
+        QStringList items;
+        if (variables.contains(listVar)) {
+            const QVariant v = variables.value(listVar);
+            if (v.userType() == QMetaType::QStringList) {
+                items = v.toStringList();
+            } else if (v.userType() == QMetaType::QVariantList) {
+                for (const QVariant& elem : v.toList())
+                    items << elem.toString();
+            } else {
+                for (const QString& part : v.toString().split(QLatin1Char(','), Qt::SkipEmptyParts))
+                    items << part.trimmed();
+            }
+        } else if (!res.missingVariables.contains(listVar)) {
+            res.missingVariables << listVar;
+        }
+
+        const int iterCap = qMin(items.size(), 1000);
+        QString expanded;
+        for (int idx = 0; idx < iterCap; ++idx) {
+            QHash<QString, QVariant> loopScope = variables;
+            loopScope.insert(itemVar, items.at(idx));
+            loopScope.insert(QStringLiteral("loop.last"), idx + 1 == iterCap);
+            // Resolve optional inline {% if not loop.last %},{% endif %} or simple ifs cleanly
+            QString iterBody = body;
+            static const QRegularExpression inlineIfRe(
+                QStringLiteral("\\{%-?\\s*if\\s+(.+?)\\s*-?%\\}(.*?)(?:\\{%-?\\s*else\\s*-?%\\}(.*?))?\\{%-?\\s*endif\\s*-?%\\}"),
+                QRegularExpression::DotMatchesEverythingOption);
+            while (true) {
+                const auto im = inlineIfRe.match(iterBody);
+                if (!im.hasMatch())
+                    break;
+                const QString branch = isTruthy(loopScope, im.captured(1)) ? im.captured(2) : im.captured(3);
+                iterBody.replace(im.capturedStart(), im.capturedLength(), branch);
+            }
+            expanded.append(substituteVars(iterBody, loopScope));
+            if (expanded.toUtf8().size() > byteCap) {
+                res.error = QStringLiteral("Jinja-SQL 展开后输出超过字节上限。");
+                return res;
+            }
+        }
+        work.replace(m.capturedStart(), m.capturedLength(), expanded);
+    }
+
+    // 3. Process top-level {% if cond %}...{% else %}...{% endif %}
+    static const QRegularExpression ifRe(
+        QStringLiteral("\\{%-?\\s*if\\s+(.+?)\\s*-?%\\}(.*?)(?:\\{%-?\\s*else\\s*-?%\\}(.*?))?\\{%-?\\s*endif\\s*-?%\\}"),
+        QRegularExpression::DotMatchesEverythingOption);
+    while (true) {
+        const auto m = ifRe.match(work);
+        if (!m.hasMatch())
+            break;
+        const QString branch = isTruthy(variables, m.captured(1)) ? m.captured(2) : m.captured(3);
+        work.replace(m.capturedStart(), m.capturedLength(), branch);
+    }
+
+    if (work.contains(QLatin1String("{%")) || work.contains(QLatin1String("%}"))) {
+        res.error = QStringLiteral("Jinja-SQL 存在未闭合或不配对的控制标签。");
+        return res;
+    }
+
+    work = substituteVars(work, variables);
+    if (work.toUtf8().size() > byteCap) {
+        res.error = QStringLiteral("Jinja-SQL 渲染结果超过字节上限。");
+        return res;
+    }
+
+    res.ok = true;
+    res.renderedSql = work;
+    return res;
+}
 }

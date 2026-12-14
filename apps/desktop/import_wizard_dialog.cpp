@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressBar>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
@@ -1824,4 +1825,124 @@ void ImportWizardDialog::finishImport(qint64 imported,
             QStringLiteral("已成功导入 %1 行数据。").arg(imported));
     }
     updateControls();
+}
+
+ImportWizardDialog::CsvNewTablePlan ImportWizardDialog::planCsvNewTableImport(
+    quesail::DatabaseKind kind,
+    const QString &schema,
+    const QString &csvFilePath,
+    const QString &customTableName,
+    const QStringList &headers,
+    const QList<QStringList> &sampleRows) {
+    CsvNewTablePlan plan;
+    QString rawName = customTableName.trimmed();
+    if (rawName.isEmpty() && !csvFilePath.trimmed().isEmpty())
+        rawName = QFileInfo(csvFilePath.trimmed()).completeBaseName().trimmed();
+    QString sanitized;
+    sanitized.reserve(rawName.size());
+    for (QChar ch : rawName) {
+        if (ch.isPrint() && !ch.isSpace() && ch != QLatin1Char(';') && ch != QLatin1Char('\0'))
+            sanitized.append(ch);
+        else if (ch.isSpace() || ch == QLatin1Char('-'))
+            sanitized.append(QLatin1Char('_'));
+    }
+    sanitized = sanitized.trimmed();
+    if (sanitized.isEmpty()) {
+        plan.error = QStringLiteral("请指定有效的目标新建表名。");
+        return plan;
+    }
+    if (headers.isEmpty()) {
+        plan.error = QStringLiteral("CSV 至少需要一列标题才能生成建表 DDL。");
+        return plan;
+    }
+
+    static const QRegularExpression intRe(QStringLiteral(R"(^[+-]?\d{1,18}$)"));
+    static const QRegularExpression floatRe(QStringLiteral(R"(^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$)"));
+    static const QRegularExpression dateRe(QStringLiteral(R"(^\d{4}-\d{2}-\d{2}$)"));
+    static const QRegularExpression tsRe(QStringLiteral(R"(^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$)"));
+
+    auto inferTypeForColumn = [&](int colIdx) -> QString {
+        bool sawNonEmpty = false;
+        bool allBool = true;
+        bool allInt = true;
+        bool allFloat = true;
+        bool allDate = true;
+        bool allTimestamp = true;
+        int maxLen = 0;
+
+        for (const QStringList &row : sampleRows) {
+            const QString cell = row.value(colIdx).trimmed();
+            if (cell.isEmpty())
+                continue;
+            sawNonEmpty = true;
+            maxLen = qMax(maxLen, cell.size());
+            const QString lower = cell.toLower();
+            if (lower != QLatin1String("true") && lower != QLatin1String("false"))
+                allBool = false;
+            if (!intRe.match(cell).hasMatch())
+                allInt = false;
+            if (!floatRe.match(cell).hasMatch())
+                allFloat = false;
+            if (!dateRe.match(cell).hasMatch())
+                allDate = false;
+            if (!tsRe.match(cell).hasMatch() && !dateRe.match(cell).hasMatch())
+                allTimestamp = false;
+        }
+
+        const bool sqliteLike = (kind == quesail::DatabaseKind::SQLite);
+        const bool mysqlLike = quesail::isMySqlFamily(kind);
+        const bool mssql = (kind == quesail::DatabaseKind::SQLServer);
+
+        if (!sawNonEmpty)
+            return mysqlLike ? QStringLiteral("VARCHAR(255)")
+                             : (mssql ? QStringLiteral("NVARCHAR(255)") : QStringLiteral("TEXT"));
+        if (allBool)
+            return mssql ? QStringLiteral("BIT") : (sqliteLike ? QStringLiteral("INTEGER") : QStringLiteral("BOOLEAN"));
+        if (allInt)
+            return sqliteLike ? QStringLiteral("INTEGER") : QStringLiteral("BIGINT");
+        if (allFloat)
+            return sqliteLike ? QStringLiteral("REAL")
+                              : (mysqlLike ? QStringLiteral("DOUBLE")
+                                           : (mssql ? QStringLiteral("FLOAT") : QStringLiteral("DOUBLE PRECISION")));
+        if (allDate)
+            return sqliteLike ? QStringLiteral("TEXT") : QStringLiteral("DATE");
+        if (allTimestamp)
+            return sqliteLike ? QStringLiteral("TEXT")
+                              : (mssql ? QStringLiteral("DATETIME2") : QStringLiteral("TIMESTAMP"));
+        if (mysqlLike)
+            return maxLen <= 255 ? QStringLiteral("VARCHAR(255)") : QStringLiteral("TEXT");
+        if (mssql)
+            return maxLen <= 255 ? QStringLiteral("NVARCHAR(255)") : QStringLiteral("NVARCHAR(MAX)");
+        return QStringLiteral("TEXT");
+    };
+
+    QSet<QString> usedLowerCols;
+    QStringList defs;
+    defs.reserve(headers.size());
+    for (int i = 0; i < headers.size(); ++i) {
+        QString col = headers.at(i).trimmed();
+        if (col.isEmpty())
+            col = QStringLiteral("col_%1").arg(i + 1);
+        QString uniqueCol = col;
+        int suffix = 2;
+        while (usedLowerCols.contains(uniqueCol.toLower())) {
+            uniqueCol = QStringLiteral("%1_%2").arg(col).arg(suffix++);
+        }
+        usedLowerCols.insert(uniqueCol.toLower());
+        const QString colType = inferTypeForColumn(i);
+        plan.columnNames << uniqueCol;
+        plan.columnTypes << colType;
+        defs << QStringLiteral("  %1 %2").arg(quesail::quoteIdentifier(uniqueCol, kind), colType);
+    }
+
+    const QString qualifiedTable = schema.trimmed().isEmpty()
+        ? quesail::quoteIdentifier(sanitized, kind)
+        : quesail::quoteIdentifier(schema.trimmed(), kind) + QLatin1Char('.') +
+              quesail::quoteIdentifier(sanitized, kind);
+
+    plan.valid = true;
+    plan.tableName = sanitized;
+    plan.createTableSql = QStringLiteral("CREATE TABLE %1 (\n%2\n);")
+                              .arg(qualifiedTable, defs.join(QStringLiteral(",\n")));
+    return plan;
 }

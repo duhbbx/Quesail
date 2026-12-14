@@ -16,7 +16,10 @@
 #include "quesail/query_context.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql_editor_helpers.hpp"
+#include <QDir>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include "quesail/tdengine.hpp"
 #include "quesail/iotdb.hpp"
 #include "quesail/cnosdb.hpp"
@@ -1697,5 +1700,927 @@ QString buildTableLastModifiedQuerySql(DatabaseKind kind, const CatalogNode& tab
             .arg(escapeLit(owner), escapeLit(tbl));
     }
     return {};
+}
+
+QString buildTableQuickQuerySql(DatabaseKind kind,
+                                const QString& selectedObject,
+                                TableQuickQueryKind queryKind,
+                                int rowLimit) {
+    const QString trimmed = selectedObject.trimmed();
+    if (trimmed.isEmpty() ||
+        trimmed.contains(QLatin1Char(';')) ||
+        trimmed.contains(QLatin1Char('\n')) ||
+        trimmed.contains(QLatin1Char('\r')) ||
+        trimmed.contains(QStringLiteral("--")) ||
+        trimmed.contains(QStringLiteral("/*")) ||
+        trimmed.contains(QStringLiteral("*/"))) {
+        return {};
+    }
+
+    QStringList parts;
+    const int n = trimmed.size();
+    int i = 0;
+    while (i < n) {
+        while (i < n && trimmed.at(i).isSpace())
+            ++i;
+        if (i >= n)
+            return {};
+        const QChar lead = trimmed.at(i);
+        QString segment;
+        if (lead == QLatin1Char('"') || lead == QLatin1Char('`') || lead == QLatin1Char('[')) {
+            const QChar closeChar = (lead == QLatin1Char('[')) ? QLatin1Char(']') : lead;
+            ++i;
+            while (i < n) {
+                const QChar ch = trimmed.at(i);
+                if (ch == closeChar) {
+                    if (closeChar != QLatin1Char(']') && i + 1 < n && trimmed.at(i + 1) == closeChar) {
+                        segment.append(closeChar);
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                segment.append(ch);
+                ++i;
+                if (i >= n)
+                    return {}; // Unclosed quoted identifier.
+            }
+            if (trimmed.at(i - 1) != closeChar && segment.isEmpty())
+                return {};
+            while (i < n && trimmed.at(i).isSpace())
+                ++i;
+        } else {
+            const int start = i;
+            while (i < n && trimmed.at(i) != QLatin1Char('.')) {
+                const QChar ch = trimmed.at(i);
+                if (ch.isSpace() || ch == QLatin1Char('"') || ch == QLatin1Char('`') ||
+                    ch == QLatin1Char('[') || ch == QLatin1Char(']') || ch == QLatin1Char('\'')) {
+                    return {};
+                }
+                if (!(ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') || ch == QLatin1Char('#')))
+                    return {};
+                ++i;
+            }
+            segment = trimmed.mid(start, i - start);
+        }
+        if (segment.isEmpty())
+            return {};
+        parts.append(segment);
+        if (parts.size() > 3)
+            return {};
+        if (i < n) {
+            if (trimmed.at(i) != QLatin1Char('.'))
+                return {};
+            ++i;
+            if (i >= n)
+                return {}; // Trailing dot.
+        }
+    }
+
+    if (parts.isEmpty())
+        return {};
+
+    QStringList quotedParts;
+    quotedParts.reserve(parts.size());
+    for (const QString& part : parts)
+        quotedParts.append(quoteIdentifier(part, kind));
+    const QString qualified = quotedParts.join(QLatin1Char('.'));
+
+    if (queryKind == TableQuickQueryKind::CountRows)
+        return QStringLiteral("SELECT COUNT(*) AS row_count FROM %1;").arg(qualified);
+
+    if (queryKind == TableQuickQueryKind::SelectTopRows) {
+        const int cap = qBound(1, rowLimit, 10000);
+        if (kind == DatabaseKind::SQLServer)
+            return QStringLiteral("SELECT TOP (%1) * FROM %2;").arg(cap).arg(qualified);
+        if (usesOracleSql(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::Firebird)
+            return QStringLiteral("SELECT * FROM %1 FETCH FIRST %2 ROWS ONLY;").arg(qualified).arg(cap);
+        return QStringLiteral("SELECT * FROM %1 LIMIT %2;").arg(qualified).arg(cap);
+    }
+    return {};
+}
+
+QString buildOracleColumnMetadataSearchSql(const QString& columnPattern,
+                                           const QString& ownerSchema,
+                                           bool caseSensitive,
+                                           int maxRows) {
+    const QString pat = columnPattern.trimmed();
+    if (pat.isEmpty())
+        return {};
+
+    auto escapeSqlLit = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    auto escapeLike = [&](QString s) {
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        s.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+        s.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+        return escapeSqlLit(std::move(s));
+    };
+
+    const int cap = qBound(1, maxRows, 10000);
+    const QString escapedPat = escapeLike(pat);
+    const QString colCond = caseSensitive
+        ? QStringLiteral("column_name LIKE '%%1%' ESCAPE '\\'").arg(escapedPat)
+        : QStringLiteral("UPPER(column_name) LIKE UPPER('%%1%') ESCAPE '\\'").arg(escapedPat);
+
+    const QString owner = ownerSchema.trimmed();
+    if (owner.isEmpty()) {
+        return QStringLiteral(
+                   "SELECT * FROM ("
+                   "SELECT USER AS owner, table_name, column_name, data_type "
+                   "FROM USER_TAB_COLUMNS "
+                   "WHERE %1 "
+                   "ORDER BY table_name, column_id"
+                   ") WHERE ROWNUM <= %2")
+            .arg(colCond)
+            .arg(cap);
+    }
+
+    const QString escapedOwner = escapeSqlLit(owner);
+    const QString ownerCond = caseSensitive
+        ? QStringLiteral("owner = '%1'").arg(escapedOwner)
+        : QStringLiteral("owner = UPPER('%1')").arg(escapedOwner);
+    return QStringLiteral(
+               "SELECT * FROM ("
+               "SELECT owner, table_name, column_name, data_type "
+               "FROM ALL_TAB_COLUMNS "
+               "WHERE %1 AND %2 "
+               "ORDER BY table_name, column_id"
+               ") WHERE ROWNUM <= %3")
+        .arg(ownerCond, colCond)
+        .arg(cap);
+}
+
+BatchDropDatabasesPlan buildBatchDropDatabasesSql(DatabaseKind kind,
+                                                  const QStringList& databaseNames,
+                                                  bool ifExists) {
+    BatchDropDatabasesPlan plan;
+    QSet<QString> protectedNames;
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL) {
+        protectedNames = {QStringLiteral("postgres"), QStringLiteral("template0"), QStringLiteral("template1")};
+    } else if (isMySqlFamily(kind) || kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks) {
+        protectedNames = {QStringLiteral("mysql"), QStringLiteral("information_schema"),
+                          QStringLiteral("performance_schema"), QStringLiteral("sys")};
+    } else if (kind == DatabaseKind::SQLServer) {
+        protectedNames = {QStringLiteral("master"), QStringLiteral("model"),
+                          QStringLiteral("msdb"), QStringLiteral("tempdb")};
+    } else if (kind == DatabaseKind::ClickHouse) {
+        protectedNames = {QStringLiteral("system"), QStringLiteral("information_schema")};
+    }
+
+    QSet<QString> seenLower;
+    for (const QString& rawName : databaseNames) {
+        const QString name = rawName.trimmed();
+        if (name.isEmpty())
+            continue;
+        const QString lower = name.toLower();
+        if (seenLower.contains(lower))
+            continue;
+        seenLower.insert(lower);
+        if (protectedNames.contains(lower)) {
+            plan.skippedSystemDatabases << name;
+            continue;
+        }
+        const QString quoted = quoteIdentifier(name, kind);
+        const bool supportsIfExists = ifExists && kind != DatabaseKind::Firebird;
+        plan.dropStatements << (supportsIfExists
+                                    ? QStringLiteral("DROP DATABASE IF EXISTS %1;").arg(quoted)
+                                    : QStringLiteral("DROP DATABASE %1;").arg(quoted));
+    }
+    return plan;
+}
+
+QString buildPostgresPartitionedTableStatsSql(const QString& schema, const QString& tableName) {
+    const QString trimmedSchema = schema.trimmed();
+    const QString trimmedTable = tableName.trimmed();
+    if (trimmedSchema.isEmpty() || trimmedTable.isEmpty())
+        return {};
+    auto escapeLit = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    return QStringLiteral(
+               "SELECT\n"
+               "    COALESCE(SUM(GREATEST(child.reltuples, 0))::bigint, 0) AS estimated_rows,\n"
+               "    COALESCE(SUM(pg_catalog.pg_total_relation_size(child.oid))::bigint, 0) AS total_bytes,\n"
+               "    COUNT(child.oid)::bigint AS partition_count\n"
+               "FROM pg_catalog.pg_class parent\n"
+               "JOIN pg_catalog.pg_namespace n ON n.oid = parent.relnamespace\n"
+               "JOIN LATERAL pg_catalog.pg_partition_tree(parent.oid) pt ON pt.isleaf\n"
+               "JOIN pg_catalog.pg_class child ON child.oid = pt.relid\n"
+               "WHERE n.nspname = '%1' AND parent.relname = '%2';")
+        .arg(escapeLit(trimmedSchema), escapeLit(trimmedTable));
+}
+
+QString buildPostgresDatabaseSizesSql(bool includeTemplates) {
+    const QString whereClause = includeTemplates
+        ? QString()
+        : QStringLiteral("\nWHERE NOT d.datistemplate");
+    return QStringLiteral(
+               "SELECT d.datname, pg_catalog.pg_database_size(d.oid)::bigint AS size_bytes\n"
+               "FROM pg_catalog.pg_database d%1\n"
+               "ORDER BY size_bytes DESC, d.datname;")
+        .arg(whereClause);
+}
+
+QString buildPostgresSchemaSizesSql(bool excludeSystemSchemas) {
+    const QString whereClause = excludeSystemSchemas
+        ? QStringLiteral(
+              "\nWHERE n.nspname NOT IN ('pg_catalog', 'information_schema')\n"
+              "  AND n.nspname NOT LIKE 'pg_toast%'\n"
+              "  AND n.nspname NOT LIKE 'pg_temp_%'")
+        : QString();
+    return QStringLiteral(
+               "SELECT n.nspname AS schema_name,\n"
+               "       COALESCE(SUM(pg_catalog.pg_total_relation_size(c.oid)), 0)::bigint AS size_bytes\n"
+               "FROM pg_catalog.pg_namespace n\n"
+               "LEFT JOIN pg_catalog.pg_class c\n"
+               "  ON c.relnamespace = n.oid AND c.relkind IN ('r', 'p', 'm', 't')%1\n"
+               "GROUP BY n.nspname\n"
+               "ORDER BY size_bytes DESC, n.nspname;")
+        .arg(whereClause);
+}
+
+QString assembleChunkedObjectSource(const QStringList& chunks,
+                                    int maxTotalBytes,
+                                    bool* truncated) {
+    if (truncated)
+        *truncated = false;
+    const int cap = qBound(1024, maxTotalBytes, 64 * 1024 * 1024);
+    QString assembled;
+    int totalBytes = 0;
+    for (const QString& chunk : chunks) {
+        const int chunkBytes = chunk.toUtf8().size();
+        if (totalBytes + chunkBytes > cap) {
+            const int remainingBytes = cap - totalBytes;
+            if (remainingBytes > 0) {
+                QByteArray utf8 = chunk.toUtf8();
+                int cut = qMin(remainingBytes, utf8.size());
+                while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut - 1)) & 0xC0) == 0x80)
+                    --cut;
+                assembled.append(QString::fromUtf8(utf8.constData(), cut));
+            }
+            if (truncated)
+                *truncated = true;
+            break;
+        }
+        assembled.append(chunk);
+        totalBytes += chunkBytes;
+    }
+    return assembled;
+}
+
+FormattedTableStats formatTableStatsCell(qint64 rowCount,
+                                         qint64 dataBytes,
+                                         qint64 indexBytes) {
+    auto groupInt = [](qint64 v) {
+        const QString s = QString::number(qMax<qint64>(0, v));
+        QString out;
+        int count = 0;
+        for (int i = s.size() - 1; i >= 0; --i) {
+            if (count > 0 && (count % 3) == 0)
+                out.prepend(QLatin1Char(','));
+            out.prepend(s.at(i));
+            ++count;
+        }
+        return out;
+    };
+
+    auto compactCount = [](qint64 v) {
+        if (v < 0)
+            return QStringLiteral("-");
+        if (v >= 1000000000LL)
+            return QStringLiteral("%1B").arg(QString::number(double(v) / 1e9, 'f', 2));
+        if (v >= 1000000LL)
+            return QStringLiteral("%1M").arg(QString::number(double(v) / 1e6, 'f', 2));
+        if (v >= 1000LL)
+            return QStringLiteral("%1K").arg(QString::number(double(v) / 1e3, 'f', 1));
+        return QString::number(v);
+    };
+
+    auto compactBytes = [](qint64 bytes) {
+        if (bytes < 0)
+            return QStringLiteral("-");
+        const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+        double v = double(bytes);
+        int u = 0;
+        while (v >= 1024.0 && u < 4) {
+            v /= 1024.0;
+            ++u;
+        }
+        return u == 0
+            ? QStringLiteral("%1 B").arg(bytes)
+            : QStringLiteral("%1 %2").arg(QString::number(v, 'f', 2), QString::fromLatin1(units[u]));
+    };
+
+    const qint64 safeData = qMax<qint64>(0, dataBytes);
+    const qint64 safeIdx = qMax<qint64>(0, indexBytes);
+    const qint64 totalBytes = (indexBytes >= 0) ? (safeData + safeIdx) : safeData;
+
+    FormattedTableStats out;
+    out.compactText = QStringLiteral("%1 行 / %2").arg(compactCount(rowCount), compactBytes(totalBytes));
+
+    QStringList parts;
+    parts << (rowCount >= 0
+                  ? QStringLiteral("精确行数：%1").arg(groupInt(rowCount))
+                  : QStringLiteral("精确行数：未知"));
+    if (dataBytes >= 0)
+        parts << QStringLiteral("数据：%1 B").arg(groupInt(safeData));
+    if (indexBytes >= 0)
+        parts << QStringLiteral("索引：%1 B").arg(groupInt(safeIdx));
+    if (dataBytes >= 0 || indexBytes >= 0)
+        parts << QStringLiteral("合计：%1 B").arg(groupInt(totalBytes));
+    out.exactTooltip = parts.join(QStringLiteral(" | "));
+    return out;
+}
+
+QString buildOracleDbLinksCatalogSql(const QString& ownerSchema,
+                                     bool includePublicLinks) {
+    const QString owner = ownerSchema.trimmed();
+    if (owner.isEmpty())
+        return {};
+    QString escOwner = owner;
+    escOwner.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString ownerFilter = includePublicLinks
+        ? QStringLiteral("UPPER(OWNER) IN (UPPER('%1'), 'PUBLIC')").arg(escOwner)
+        : QStringLiteral("UPPER(OWNER) = UPPER('%1')").arg(escOwner);
+    return QStringLiteral(
+               "SELECT OWNER, DB_LINK, USERNAME, HOST, CREATED\n"
+               "FROM ALL_DB_LINKS\n"
+               "WHERE %1\n"
+               "ORDER BY OWNER, DB_LINK;")
+        .arg(ownerFilter);
+}
+
+QString buildQuickObjectDdlPreviewSql(DatabaseKind kind,
+                                      const QString& schema,
+                                      const QString& objectName,
+                                      const QString& objectKind) {
+    const QString obj = objectName.trimmed();
+    if (obj.isEmpty())
+        return {};
+    const QString sch = schema.trimmed();
+    const QString objKind = objectKind.trimmed().toLower();
+    const QString qualified = sch.isEmpty()
+        ? quoteIdentifier(obj, kind)
+        : (quoteIdentifier(sch, kind) + QLatin1Char('.') + quoteIdentifier(obj, kind));
+    auto escLit = [](QString v) {
+        v.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return v;
+    };
+
+    if (isMySqlFamily(kind) || kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks ||
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::GBase8a) {
+        QString typeKw = QStringLiteral("TABLE");
+        if (objKind == QLatin1String("view")) typeKw = QStringLiteral("VIEW");
+        else if (objKind == QLatin1String("procedure")) typeKw = QStringLiteral("PROCEDURE");
+        else if (objKind == QLatin1String("function")) typeKw = QStringLiteral("FUNCTION");
+        return QStringLiteral("SHOW CREATE %1 %2;").arg(typeKw, qualified);
+    }
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng) {
+        QString metaType = QStringLiteral("TABLE");
+        if (objKind == QLatin1String("view")) metaType = QStringLiteral("VIEW");
+        else if (objKind == QLatin1String("procedure")) metaType = QStringLiteral("PROCEDURE");
+        else if (objKind == QLatin1String("function")) metaType = QStringLiteral("FUNCTION");
+        else if (objKind == QLatin1String("package")) metaType = QStringLiteral("PACKAGE");
+        return sch.isEmpty()
+            ? QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2') FROM DUAL;")
+                  .arg(metaType, escLit(obj))
+            : QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2', '%3') FROM DUAL;")
+                  .arg(metaType, escLit(obj), escLit(sch));
+    }
+    if (kind == DatabaseKind::SQLite) {
+        const QString sqliteType = (objKind == QLatin1String("view") || objKind == QLatin1String("index") ||
+                                    objKind == QLatin1String("trigger"))
+            ? objKind
+            : QStringLiteral("table");
+        return QStringLiteral("SELECT sql FROM sqlite_master WHERE type = '%1' AND name = '%2';")
+            .arg(sqliteType, escLit(obj));
+    }
+    if (kind == DatabaseKind::DuckDb) {
+        if (objKind == QLatin1String("view")) {
+            return QStringLiteral("SELECT sql FROM duckdb_views() WHERE view_name = '%1';")
+                .arg(escLit(obj));
+        }
+        return QStringLiteral("SELECT sql FROM duckdb_tables() WHERE table_name = '%1';")
+            .arg(escLit(obj));
+    }
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL) {
+        if (objKind == QLatin1String("view")) {
+            return QStringLiteral("SELECT pg_catalog.pg_get_viewdef('%1'::regclass, true);")
+                .arg(escLit(qualified));
+        }
+        if (objKind == QLatin1String("function") || objKind == QLatin1String("procedure")) {
+            return QStringLiteral("SELECT pg_catalog.pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p WHERE p.proname = '%1';")
+                .arg(escLit(obj));
+        }
+    }
+    return {};
+}
+
+QStringList buildMysqlDumpTransactionFlags(MysqlDumpConsistencyMode mode,
+                                           const QString& dominantTableEngine,
+                                           bool flushLogs,
+                                           int gtidPurgedMode) {
+    MysqlDumpConsistencyMode resolved = mode;
+    if (resolved == MysqlDumpConsistencyMode::Auto) {
+        const QString engine = dominantTableEngine.trimmed().toUpper();
+        if (engine == QLatin1String("MYISAM") || engine == QLatin1String("ARIA") ||
+            engine == QLatin1String("CSV") || engine == QLatin1String("MEMORY")) {
+            resolved = MysqlDumpConsistencyMode::LockTables;
+        } else {
+            resolved = MysqlDumpConsistencyMode::SingleTransaction;
+        }
+    }
+
+    QStringList flags;
+    switch (resolved) {
+    case MysqlDumpConsistencyMode::SingleTransaction:
+        flags << QStringLiteral("--single-transaction") << QStringLiteral("--quick");
+        break;
+    case MysqlDumpConsistencyMode::LockTables:
+        flags << QStringLiteral("--lock-tables");
+        break;
+    case MysqlDumpConsistencyMode::None:
+        flags << QStringLiteral("--skip-lock-tables");
+        break;
+    case MysqlDumpConsistencyMode::Auto:
+        break;
+    }
+
+    if (flushLogs)
+        flags << QStringLiteral("--flush-logs");
+
+    if (gtidPurgedMode == 1)
+        flags << QStringLiteral("--set-gtid-purged=OFF");
+    else if (gtidPurgedMode == 2)
+        flags << QStringLiteral("--set-gtid-purged=ON");
+    else if (gtidPurgedMode == 3)
+        flags << QStringLiteral("--set-gtid-purged=AUTO");
+
+    return flags;
+}
+
+namespace {
+QString pgCronEscapeLiteral(QString value) {
+    if (value.contains(QChar::Null))
+        throw std::runtime_error("SQL 字面量包含非法空字符。");
+    value.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + value + QLatin1Char('\'');
+}
+} // namespace
+
+QString buildPgCronListJobsSql(bool includeRecentRuns) {
+    if (!includeRecentRuns) {
+        return QStringLiteral(
+            "SELECT jobid, schedule, command, nodename, nodeport, database, username, active, jobname "
+            "FROM cron.job ORDER BY jobid;");
+    }
+    return QStringLiteral(
+        "SELECT j.jobid, j.schedule, j.command, j.nodename, j.nodeport, j.database, j.username, j.active, j.jobname, "
+        "r.status AS last_status, r.return_message AS last_message, r.start_time AS last_run_start, r.end_time AS last_run_end "
+        "FROM cron.job j "
+        "LEFT JOIN LATERAL ("
+        "SELECT status, return_message, start_time, end_time FROM cron.job_run_details d "
+        "WHERE d.jobid = j.jobid ORDER BY d.start_time DESC LIMIT 1"
+        ") r ON true "
+        "ORDER BY j.jobid;");
+}
+
+QString buildPgCronScheduleJobSql(const QString& jobName,
+                                  const QString& cronSchedule,
+                                  const QString& commandSql,
+                                  const QString& databaseName) {
+    const QString name = jobName.trimmed();
+    const QString sched = cronSchedule.trimmed();
+    const QString cmd = commandSql.trimmed();
+    if (name.isEmpty() || sched.isEmpty() || cmd.isEmpty() ||
+        name.contains(QChar::Null) || sched.contains(QChar::Null) || cmd.contains(QChar::Null)) {
+        throw std::runtime_error("pg_cron 任务名称、调度表达式与 SQL 命令均不能为空。");
+    }
+
+    static const QRegularExpression kMacroRe(
+        QStringLiteral("^@(?:yearly|annually|monthly|weekly|daily|midnight|hourly|reboot)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kIntervalRe(
+        QStringLiteral("^\\d{1,4}\\s+seconds?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kCronFieldRe(QStringLiteral("^[0-9A-Za-z*/,-]+$"));
+    const QStringList fields = sched.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    bool validSched = kMacroRe.match(sched).hasMatch() || kIntervalRe.match(sched).hasMatch();
+    if (!validSched && (fields.size() == 5 || fields.size() == 6)) {
+        validSched = std::all_of(fields.cbegin(), fields.cend(), [](const QString& f) {
+            return kCronFieldRe.match(f).hasMatch();
+        });
+    }
+    if (!validSched)
+        throw std::runtime_error("pg_cron 调度表达式格式无效。");
+
+    const QString db = databaseName.trimmed();
+    if (db.isEmpty()) {
+        return QStringLiteral("SELECT cron.schedule(%1, %2, %3);")
+            .arg(pgCronEscapeLiteral(name), pgCronEscapeLiteral(sched), pgCronEscapeLiteral(cmd));
+    }
+    return QStringLiteral("SELECT cron.schedule_in_database(%1, %2, %3, %4);")
+        .arg(pgCronEscapeLiteral(name), pgCronEscapeLiteral(sched), pgCronEscapeLiteral(cmd), pgCronEscapeLiteral(db));
+}
+
+QString buildPgCronUnscheduleSql(const QString& jobNameOrId, bool byJobId) {
+    const QString trimmed = jobNameOrId.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null))
+        throw std::runtime_error("pg_cron 任务标识不能为空。");
+    if (byJobId) {
+        bool ok = false;
+        const qint64 jobId = trimmed.toLongLong(&ok);
+        if (!ok || jobId <= 0)
+            throw std::runtime_error("pg_cron 任务 ID 必须为正整数。");
+        return QStringLiteral("SELECT cron.unschedule(%1);").arg(jobId);
+    }
+    return QStringLiteral("SELECT cron.unschedule(%1);").arg(pgCronEscapeLiteral(trimmed));
+}
+
+QStringList buildDuckDbExtensionSql(const QString& extensionName,
+                                    bool installIfMissing,
+                                    const QString& repository) {
+    const QString ext = extensionName.trimmed();
+    static const QRegularExpression kExtRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
+    if (!kExtRe.match(ext).hasMatch())
+        throw std::runtime_error("DuckDB 扩展名称无效。");
+
+    const QString repo = repository.trimmed();
+    static const QRegularExpression kRepoRe(QStringLiteral("^[A-Za-z0-9_/-]{1,64}$"));
+    if (!repo.isEmpty() && !kRepoRe.match(repo).hasMatch())
+        throw std::runtime_error("DuckDB 扩展仓库名称无效。");
+
+    QStringList stmts;
+    if (installIfMissing) {
+        if (repo.isEmpty())
+            stmts << QStringLiteral("INSTALL %1;").arg(ext);
+        else
+            stmts << QStringLiteral("INSTALL %1 FROM %2;").arg(ext, repo);
+    }
+    stmts << QStringLiteral("LOAD %1;").arg(ext);
+    return stmts;
+}
+
+QStringList buildMultiDatabaseBackupFlags(DatabaseKind kind,
+                                          const QStringList& databases,
+                                          bool allDatabases) {
+    auto safeDbName = [](const QString& raw) -> QString {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty() || trimmed.contains(QChar::Null) ||
+            trimmed.contains(QLatin1Char(';')) || trimmed.contains(QLatin1Char('\n')) ||
+            trimmed.contains(QLatin1Char('\r'))) {
+            throw std::runtime_error("备份数据库名称包含非法字符。");
+        }
+        return trimmed;
+    };
+
+    if (isMySqlFamily(kind)) {
+        if (allDatabases)
+            return QStringList{QStringLiteral("--all-databases")};
+        QStringList args;
+        QStringList validDbs;
+        for (const QString& db : databases) {
+            if (!db.trimmed().isEmpty())
+                validDbs << safeDbName(db);
+        }
+        if (validDbs.isEmpty())
+            throw std::runtime_error("多库备份至少需要指定一个有效数据库。");
+        args << QStringLiteral("--databases");
+        args << validDbs;
+        return args;
+    }
+
+    if (allDatabases)
+        return QStringList{QStringLiteral("--all")};
+
+    QStringList args;
+    for (const QString& db : databases) {
+        if (!db.trimmed().isEmpty())
+            args << (QStringLiteral("--dbname=") + safeDbName(db));
+    }
+    if (args.isEmpty())
+        throw std::runtime_error("多库备份至少需要指定一个有效数据库。");
+    return args;
+}
+
+RestoreProgressSnapshot computeRestoreProgressSnapshot(qint64 processedBytes,
+                                                       qint64 totalBytes,
+                                                       qint64 executedStatements,
+                                                       qint64 elapsedMs) {
+    RestoreProgressSnapshot snap;
+    snap.processedBytes = qMax<qint64>(0, processedBytes);
+    snap.totalBytes = qMax<qint64>(0, totalBytes);
+    snap.executedStatements = qMax<qint64>(0, executedStatements);
+
+    if (snap.totalBytes > 0) {
+        const double rawPct = (double(snap.processedBytes) * 100.0) / double(snap.totalBytes);
+        snap.percent = qBound(0.0, rawPct, 100.0);
+        if (elapsedMs > 0 && snap.processedBytes > 0 && snap.processedBytes < snap.totalBytes) {
+            const double bytesPerMs = double(snap.processedBytes) / double(elapsedMs);
+            if (bytesPerMs > 0.0) {
+                const double remainingMs = double(snap.totalBytes - snap.processedBytes) / bytesPerMs;
+                snap.etaSeconds = qMax<qint64>(0, qint64(remainingMs / 1000.0));
+            }
+        } else if (snap.processedBytes >= snap.totalBytes) {
+            snap.etaSeconds = 0;
+        }
+    }
+
+    snap.formattedSummary = QStringLiteral("%1% (%2/%3 bytes, %4 statements)")
+                                .arg(QString::number(snap.percent, 'f', 1))
+                                .arg(snap.processedBytes)
+                                .arg(snap.totalBytes)
+                                .arg(snap.executedStatements);
+    return snap;
+}
+
+SqliteExtensionLoadSpec validateSqliteExtensionSpec(const QString& extensionPath,
+                                                    const QString& entryPoint) {
+    SqliteExtensionLoadSpec spec;
+    const QString trimmedPath = extensionPath.trimmed();
+    if (trimmedPath.isEmpty() || trimmedPath.contains(QChar::Null) ||
+        trimmedPath.contains(QLatin1Char('\n')) || trimmedPath.contains(QLatin1Char('\r'))) {
+        spec.error = QStringLiteral("SQLite 扩展路径不能为空或包含控制字符。");
+        return spec;
+    }
+    if (trimmedPath.contains(QLatin1String(".."))) {
+        spec.error = QStringLiteral("SQLite 扩展路径不允许包含上级目录跳转。");
+        return spec;
+    }
+
+    const QString lowerPath = trimmedPath.toLower();
+    if (!lowerPath.endsWith(QLatin1String(".so")) &&
+        !lowerPath.endsWith(QLatin1String(".dylib")) &&
+        !lowerPath.endsWith(QLatin1String(".dll"))) {
+        spec.error = QStringLiteral("SQLite 扩展文件必须为 .so / .dylib / .dll 动态库。");
+        return spec;
+    }
+
+    const QString ep = entryPoint.trimmed();
+    static const QRegularExpression kEntryRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,127}$"));
+    if (!ep.isEmpty() && !kEntryRe.match(ep).hasMatch()) {
+        spec.error = QStringLiteral("SQLite 扩展入口函数名格式无效。");
+        return spec;
+    }
+
+    spec.valid = true;
+    spec.normalizedPath = QDir::cleanPath(trimmedPath);
+    spec.entryPoint = ep;
+    return spec;
+}
+
+QStringList buildSqlCipherSessionPragmaPlan(int kdfIter,
+                                            int cipherPageSize,
+                                            int cipherCompatibility) {
+    const int compat = qBound(1, cipherCompatibility, 4);
+    const int boundedIter = qBound(1000, kdfIter, 2000000);
+    int pageSize = 4096;
+    if (cipherPageSize >= 512 && cipherPageSize <= 65536 &&
+        (cipherPageSize & (cipherPageSize - 1)) == 0) {
+        pageSize = cipherPageSize;
+    }
+    return QStringList{
+        QStringLiteral("PRAGMA cipher_compatibility = %1;").arg(compat),
+        QStringLiteral("PRAGMA kdf_iter = %1;").arg(boundedIter),
+        QStringLiteral("PRAGMA cipher_page_size = %1;").arg(pageSize)
+    };
+}
+
+QString buildTdengineAllTablesCatalogSql(const QString& databaseName) {
+    const QString db = databaseName.trimmed();
+    static const QRegularExpression kDbRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
+    if (!kDbRe.match(db).hasMatch())
+        throw std::runtime_error("TDengine 数据库名称无效。");
+    QString lit = db;
+    lit.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT table_name, stable_name, type AS table_kind "
+        "FROM information_schema.ins_tables WHERE db_name = '%1' "
+        "UNION ALL "
+        "SELECT stable_name AS table_name, stable_name, 'SUPER_TABLE' AS table_kind "
+        "FROM information_schema.ins_stables WHERE db_name = '%1' "
+        "ORDER BY table_kind, table_name;")
+        .arg(lit);
+}
+
+QString buildMysqlCollationsForCharsetSql(const QString& charsetName, bool mysql8OrNewer) {
+    const QString cs = charsetName.trimmed();
+    static const QRegularExpression kCsRe(QStringLiteral("^[A-Za-z0-9_]{1,32}$"));
+    if (!kCsRe.match(cs).hasMatch())
+        throw std::runtime_error("MySQL 字符集名称格式无效。");
+
+    if (mysql8OrNewer) {
+        return QStringLiteral(
+            "SELECT COLLATION_NAME, CHARACTER_SET_NAME, IS_DEFAULT, IS_COMPILED, SORTLEN "
+            "FROM information_schema.COLLATIONS "
+            "WHERE CHARACTER_SET_NAME = '%1' "
+            "ORDER BY IS_DEFAULT DESC, COLLATION_NAME ASC;")
+            .arg(cs);
+    }
+    return QStringLiteral("SHOW COLLATION WHERE Charset = '%1';").arg(cs);
+}
+
+QString buildMysqlDuplicateDatabasePlanSql(const QString& sourceDb,
+                                           const QString& targetDb,
+                                           const QStringList& tableNames,
+                                           bool copyData) {
+    const QString src = sourceDb.trimmed();
+    const QString dst = targetDb.trimmed();
+    if (src.isEmpty() || dst.isEmpty() || src.contains(QChar::Null) || dst.contains(QChar::Null))
+        throw std::runtime_error("MySQL 复制源库或目标库名称不能为空。");
+    if (QString::compare(src, dst, Qt::CaseInsensitive) == 0)
+        throw std::runtime_error("MySQL 目标库名称不能与源库相同。");
+
+    const QString qSrcDb = quoteIdentifier(src, DatabaseKind::MySQL);
+    const QString qDstDb = quoteIdentifier(dst, DatabaseKind::MySQL);
+    QStringList stmts;
+    stmts << QStringLiteral("CREATE DATABASE IF NOT EXISTS %1;").arg(qDstDb);
+
+    for (const QString& rawTbl : tableNames) {
+        const QString tbl = rawTbl.trimmed();
+        if (tbl.isEmpty() || tbl.contains(QChar::Null))
+            continue;
+        const QString qTbl = quoteIdentifier(tbl, DatabaseKind::MySQL);
+        stmts << QStringLiteral("CREATE TABLE %1.%2 LIKE %3.%2;").arg(qDstDb, qTbl, qSrcDb);
+        if (copyData)
+            stmts << QStringLiteral("INSERT INTO %1.%2 SELECT * FROM %3.%2;").arg(qDstDb, qTbl, qSrcDb);
+    }
+    return stmts.join(QLatin1Char('\n'));
+}
+
+QString formatSqlServerIdentityClause(qint64 seed, qint64 increment) {
+    if (increment == 0)
+        throw std::runtime_error("SQL Server IDENTITY 步长不能为零。");
+    return QStringLiteral("IDENTITY(%1, %2)").arg(seed).arg(increment);
+}
+
+QString buildSqlServerAllSchemasMetadataSql(const QString& columnNameFilter) {
+    QString filterClause;
+    QString f = columnNameFilter.trimmed();
+    if (!f.isEmpty()) {
+        f.replace(QLatin1Char('\''), QStringLiteral("''"));
+        f.replace(QLatin1Char('%'), QStringLiteral("[%]"));
+        f.replace(QLatin1Char('_'), QStringLiteral("[_]"));
+        filterClause = QStringLiteral(" AND c.name LIKE N'%%1%'").arg(f);
+    }
+    return QStringLiteral(
+        "SELECT s.name AS schema_name, t.name AS table_name, c.name AS column_name, "
+        "ty.name AS data_type, c.max_length, c.precision, c.scale, c.is_nullable "
+        "FROM sys.columns c "
+        "JOIN sys.tables t ON t.object_id = c.object_id "
+        "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+        "JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+        "WHERE t.is_ms_shipped = 0%1 "
+        "ORDER BY s.name, t.name, c.column_id;")
+        .arg(filterClause);
+}
+
+QString buildSqlServerBackupDatabaseSql(const QString& databaseName,
+                                        const QString& backupDiskPath,
+                                        bool differential,
+                                        bool compression,
+                                        bool copyOnly) {
+    const QString db = databaseName.trimmed();
+    QString disk = backupDiskPath.trimmed();
+    if (db.isEmpty() || disk.isEmpty() || db.contains(QChar::Null) ||
+        disk.contains(QChar::Null) || disk.contains(QLatin1Char('\n')) ||
+        disk.contains(QLatin1Char('\r'))) {
+        throw std::runtime_error("SQL Server 备份库名与目标文件路径不能为空。");
+    }
+
+    QStringList withOpts;
+    if (differential) withOpts << QStringLiteral("DIFFERENTIAL");
+    if (copyOnly) withOpts << QStringLiteral("COPY_ONLY");
+    if (compression) withOpts << QStringLiteral("COMPRESSION");
+    withOpts << QStringLiteral("STATS = 5");
+
+    disk.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("BACKUP DATABASE %1 TO DISK = N'%2' WITH %3;")
+        .arg(quoteIdentifier(db, DatabaseKind::SQLServer), disk, withOpts.join(QStringLiteral(", ")));
+}
+
+QString buildAzureSqlDatabasesCatalogSql(bool includeOffline) {
+    return QStringLiteral(
+        "SELECT name, database_id, state_desc, collation_name "
+        "FROM sys.databases "
+        "WHERE database_id > 0%1 "
+        "ORDER BY name;")
+        .arg(includeOffline ? QString() : QStringLiteral(" AND state = 0"));
+}
+
+QString buildViewColumnsCatalogSql(DatabaseKind kind,
+                                   const QString& schema,
+                                   const QString& viewName) {
+    QString s = schema.trimmed();
+    QString v = viewName.trimmed();
+    if (v.isEmpty() || s.contains(QChar::Null) || v.contains(QChar::Null))
+        return {};
+
+    auto sqLit = [](QString val) {
+        val.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + val + QLatin1Char('\'');
+    };
+
+    if (kind == DatabaseKind::PostgreSQL || usesPostgresCompatibleSql(kind) ||
+        isDistributedPostgres(kind)) {
+        return QStringLiteral(
+            "SELECT a.attname AS column_name, "
+            "pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type, "
+            "NOT a.attnotnull AS is_nullable, a.attnum AS ordinal_position "
+            "FROM pg_catalog.pg_attribute a "
+            "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+            "JOIN pg_catalog.pg_namespace ns ON ns.oid = c.relnamespace "
+            "WHERE ns.nspname = %1 AND c.relname = %2 "
+            "AND c.relkind IN ('v', 'm') AND a.attnum > 0 AND NOT a.attisdropped "
+            "ORDER BY a.attnum;")
+            .arg(sqLit(s.isEmpty() ? QStringLiteral("public") : s), sqLit(v));
+    }
+
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+        kind == DatabaseKind::OceanBaseOracle) {
+        return QStringLiteral(
+            "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, COLUMN_ID "
+            "FROM ALL_TAB_COLUMNS "
+            "WHERE OWNER = %1 AND TABLE_NAME = %2 "
+            "ORDER BY COLUMN_ID;")
+            .arg(sqLit(s.toUpper()), sqLit(v.toUpper()));
+    }
+
+    if (kind == DatabaseKind::SQLServer) {
+        return QStringLiteral(
+            "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, ORDINAL_POSITION "
+            "FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = N%1 AND TABLE_NAME = N%2 "
+            "ORDER BY ORDINAL_POSITION;")
+            .arg(sqLit(s.isEmpty() ? QStringLiteral("dbo") : s), sqLit(v));
+    }
+
+    return QStringLiteral(
+        "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, ORDINAL_POSITION "
+        "FROM INFORMATION_SCHEMA.COLUMNS "
+        "WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = %2 "
+        "ORDER BY ORDINAL_POSITION;")
+        .arg(sqLit(s), sqLit(v));
+}
+
+QString stripTrailingSemicolonsForOracleRpc(const QString& sql) {
+    QString out = sql.trimmed();
+    if (out.isEmpty())
+        return out;
+
+    static const QRegularExpression kPlSqlHeadRe(
+        QStringLiteral("^\\s*(?:DECLARE|BEGIN|CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE))\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kEndSemiRe(
+        QStringLiteral("\\bEND(?:\\s+[A-Za-z_][A-Za-z0-9_$#]*)?\\s*;\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    if (kPlSqlHeadRe.match(out).hasMatch() || kEndSemiRe.match(out).hasMatch())
+        return out;
+
+    while (out.endsWith(QLatin1Char(';')) || out.endsWith(QLatin1Char(' ')) || out.endsWith(QLatin1Char('\t')))
+        out.chop(1);
+    return out;
+}
+
+QString escapeLikePatternForDialect(DatabaseKind kind, const QString& rawLiteral) {
+    QString out;
+    out.reserve(rawLiteral.size() + 8);
+    if (kind == DatabaseKind::SQLServer) {
+        for (const QChar ch : rawLiteral) {
+            if (ch == QLatin1Char('[') || ch == QLatin1Char('%') || ch == QLatin1Char('_'))
+                out.append(QLatin1Char('[')).append(ch).append(QLatin1Char(']'));
+            else
+                out.append(ch);
+        }
+        return out;
+    }
+    for (const QChar ch : rawLiteral) {
+        if (ch == QLatin1Char('\\') || ch == QLatin1Char('%') || ch == QLatin1Char('_'))
+            out.append(QLatin1Char('\\'));
+        out.append(ch);
+    }
+    return out;
+}
+
+bool isProxySqlAdminEndpoint(DatabaseKind kind,
+                             int port,
+                             const QString& serverVersionHint) {
+    if (!isMySqlFamily(kind))
+        return false;
+    return port == 6032 || serverVersionHint.contains(QLatin1String("proxysql"), Qt::CaseInsensitive);
+}
+
+QString buildProxySqlAdminTablesCatalogSql(const QString& schema) {
+    const QString s = schema.trimmed().isEmpty() ? QStringLiteral("main") : schema.trimmed();
+    static const QRegularExpression kSchemaRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
+    if (!kSchemaRe.match(s).hasMatch())
+        return {};
+    return QStringLiteral("SHOW TABLES FROM %1;").arg(quoteIdentifier(s, DatabaseKind::MySQL));
 }
 }

@@ -340,4 +340,54 @@ bool removeConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId)
     }
     return true;
 }
+
+QJsonArray serializeConnectionAccountPresets(const QVector<ConnectionAccountPreset> &presets) {
+    QJsonArray arr;
+    for (const auto &p : presets) {
+        if (arr.size() >= 32)
+            break;
+        const QString user = p.username.trimmed();
+        if (user.isEmpty() && !p.passwordless)
+            continue;
+        QJsonObject obj;
+        obj.insert(QStringLiteral("label"), p.label.trimmed());
+        obj.insert(QStringLiteral("username"), user);
+        obj.insert(QStringLiteral("role"), p.role.trimmed());
+        obj.insert(QStringLiteral("passwordless"), p.passwordless);
+        arr.append(obj);
+    }
+    return arr;
+}
+
+QVector<ConnectionAccountPreset> parseConnectionAccountPresets(const QJsonArray &array,
+                                                               QString *warning) {
+    QVector<ConnectionAccountPreset> out;
+    bool strippedSecret = false;
+    for (const QJsonValue &val : array) {
+        if (out.size() >= 32)
+            break;
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString k = it.key().toLower();
+            if (k.contains(QLatin1String("password")) || k.contains(QLatin1String("passwd")) ||
+                k.contains(QLatin1String("secret")) || k.contains(QLatin1String("token"))) {
+                strippedSecret = true;
+            }
+        }
+        ConnectionAccountPreset p;
+        p.label = obj.value(QStringLiteral("label")).toString().trimmed();
+        p.username = obj.value(QStringLiteral("username")).toString().trimmed();
+        p.role = obj.value(QStringLiteral("role")).toString().trimmed();
+        p.passwordless = obj.value(QStringLiteral("passwordless")).toBool(false);
+        if (p.username.isEmpty() && !p.passwordless)
+            continue;
+        out.append(std::move(p));
+    }
+    if (warning && strippedSecret) {
+        *warning = QStringLiteral("账号预设中的嵌入密码或密钥字段已被自动剥离，仅保留无密账号元数据。");
+    }
+    return out;
+}
 } // namespace quesail

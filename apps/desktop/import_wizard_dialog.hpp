@@ -71,6 +71,20 @@ public:
                                          int maxRows,
                                          ImportConflictMode conflictMode,
                                          const QStringList &primaryKeyColumns = {});
+    struct CsvNewTablePlan {
+        bool valid = false;
+        QString tableName;
+        QString createTableSql;
+        QStringList columnNames;
+        QStringList columnTypes;
+        QString error;
+    };
+    static CsvNewTablePlan planCsvNewTableImport(quesail::DatabaseKind kind,
+                                                 const QString &schema,
+                                                 const QString &csvFilePath,
+                                                 const QString &customTableName,
+                                                 const QStringList &headers,
+                                                 const QList<QStringList> &sampleRows);
 
 signals:
     void openSqlInNewQueryRequested(const QString &sql);

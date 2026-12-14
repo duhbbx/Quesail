@@ -31,4 +31,40 @@ struct KafkaTimeWindow {
 bool validateKafkaTimeWindow(const KafkaTimeWindow &window, QString *error = nullptr);
 bool kafkaTimestampInWindow(qint64 messageUtcMs, const KafkaTimeWindow &window);
 
+struct KafkaMessageRecord {
+    int partition = 0;
+    qint64 offset = 0;
+    qint64 timestampUtcMs = 0;
+    QString key;
+    QString value;
+};
+struct KafkaMessageFilterOptions {
+    QString query;
+    bool searchKey = true;
+    bool searchValue = true;
+    bool caseSensitive = false;
+    int maxResults = 1000;
+};
+struct KafkaMessageFilterResult {
+    QVector<KafkaMessageRecord> matches;
+    bool truncated = false;
+    int scannedCount = 0;
+};
+KafkaMessageFilterResult filterKafkaMessages(const QVector<KafkaMessageRecord> &messages,
+                                             const KafkaMessageFilterOptions &options = {});
+
+struct KafkaSocksProxySpec {
+    QString host;
+    int port = 1080;
+    bool remoteDns = true;
+    QString username;
+};
+struct KafkaSocksProxyResult {
+    bool valid = false;
+    QString proxyUrl;
+    QMap<QString, QString> clientProperties;
+    QString error;
+};
+KafkaSocksProxyResult buildKafkaSocksProxyConfig(const KafkaSocksProxySpec &spec);
+
 }

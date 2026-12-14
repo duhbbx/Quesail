@@ -73,4 +73,24 @@ QStringList buildLdapSearchArgs(const LdapConnectionSpec &spec, const QString &f
 /// Parses LDIF text (including folded continuation lines and `::` base64 values), masking secrets by default.
 QVector<LdapEntry> parseLdifEntries(const QString &ldifText, bool maskSecrets = true);
 
+struct KubePortForwardSpec {
+    QString contextName;
+    QString namespaceName;
+    QString resourceType = QStringLiteral("svc");
+    QString resourceName;
+    int localPort = 0;
+    int remotePort = 0;
+    QString listenAddress = QStringLiteral("127.0.0.1");
+};
+
+struct KubePortForwardCommand {
+    bool valid = false;
+    QString program = QStringLiteral("kubectl");
+    QStringList arguments;
+    QString displayCommand;
+    QString error;
+};
+
+KubePortForwardCommand buildKubePortForwardCommand(const KubePortForwardSpec &spec);
+
 } // namespace quesail

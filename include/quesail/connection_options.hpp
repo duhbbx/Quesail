@@ -238,4 +238,190 @@ struct MysqlCleartextAuthCheck {
 MysqlCleartextAuthCheck validateMysqlCleartextAuth(const ConnectionProfile &profile,
                                                    bool enableCleartextPlugin);
 bool validateSqlServerAzureEntraAuth(const ConnectionProfile &profile, QString *errorReason = nullptr);
+bool requiresSeparateConnectionPerDatabase(DatabaseKind kind, const QString &host = {});
+bool isAzureSqlUseDatabaseUnsupportedError(const QString &errorMessage);
+QPair<QString, QString> clientApplicationNameProperty(
+    DatabaseKind kind, const QString &appName = QStringLiteral("Quesail"));
+QString rewritePostgresUrlDatabase(const QString &rawUrl,
+                                   const QString &targetDatabase,
+                                   QString *error = nullptr);
+struct StaleConnectionDiagnosis {
+    bool isStaleConnection = false;
+    bool shouldInvalidateMetadata = false;
+    QString category; // "server_gone", "idle_timeout", "network_reset", "tunnel_closed"
+    QString suggestedAction;
+};
+StaleConnectionDiagnosis diagnoseStaleConnectionError(DatabaseKind kind,
+                                                      const QString &sqlState,
+                                                      const QString &errorMessage);
+struct OracleNlsMapping {
+    QString nlsLanguage;
+    QString nlsTerritory;
+    QString nlsLangEnv;
+};
+OracleNlsMapping mapUiLocaleToOracleNls(const QString &uiLocale);
+
+struct ConnectionEnvVarParseResult {
+    QVector<QPair<QString, QString>> entries;
+    QStringList blockedKeys;
+    QStringList warnings;
+};
+ConnectionEnvVarParseResult parseConnectionEnvVars(const QString &rawText);
+
+QString extractPostgresSchemaFromUrl(const QString &rawUrl);
+QString rewritePostgresUrlSchema(const QString &rawUrl,
+                                 const QString &targetSchema,
+                                 QString *error = nullptr);
+
+struct OracleTcpsConfig {
+    QString host;
+    int port = 2484;
+    QString serviceName;
+    QString sid;
+    QString serverCertDn;
+    bool matchServerDn = false;
+};
+QString buildOracleTcpsDescriptor(const OracleTcpsConfig &config, QString *error = nullptr);
+QString diagnoseOracleTcpsError(const QString &errorMessage);
+
+bool shouldEnumerateSqlServerLinkedServers(const ConnectionProfile &profile,
+                                           bool skipLinkedServersSetting);
+
+bool canAutoConnectProfileOnStartup(const ConnectionProfile &profile,
+                                    bool autoConnectEnabled,
+                                    bool hasStoredOrSessionCredential);
+struct TimeoutEscalationAdvice {
+    bool isTimeoutError = false;
+    int currentTimeoutSeconds = 0;
+    int recommendedTimeoutSeconds = 0;
+    QString guidance;
+};
+TimeoutEscalationAdvice recommendTimeoutAdjustment(int currentTimeoutSeconds,
+                                                   const QString &errorMessage);
+
+QString formatHostPortAuthority(const QString &host, int port);
+bool parseHostPortAuthority(const QString &authority,
+                            QString &hostOut,
+                            int &portOut,
+                            int defaultPort = 0);
+
+struct CliConnectTarget {
+    bool valid = false;
+    DatabaseKind driver = DatabaseKind::Unknown;
+    QString host;
+    int port = 0;
+    QString database;
+    QString schema;
+    QString username;
+    bool readOnly = false;
+    bool strippedEmbeddedPassword = false;
+    QString error;
+};
+CliConnectTarget parseCliConnectArguments(const QStringList &arguments);
+
+enum class SupavisorPoolMode {
+    None = 0,
+    Transaction,
+    Session
+};
+
+struct SupavisorPoolCheckResult {
+    bool isSupabasePooler = false;
+    SupavisorPoolMode mode = SupavisorPoolMode::None;
+    int recommendedPort = 5432;
+    bool usernameHasProjectRef = true;
+    QStringList warnings;
+};
+
+SupavisorPoolCheckResult evaluateSupabaseSupavisorPooler(
+    const QString &host,
+    int port,
+    const QString &username,
+    SupavisorPoolMode configuredMode = SupavisorPoolMode::None);
+
+struct CleartextAuthGuardResult {
+    bool allowed = false;
+    bool requiresTls = true;
+    QString warning;
+};
+
+CleartextAuthGuardResult evaluateMysqlCleartextAuthPlugin(bool enableCleartextPlugin,
+                                                          bool tlsEnabled,
+                                                          bool isLoopbackHost);
+
+struct TlsProtocolAudit {
+    bool secure = true;
+    QString normalizedMinVersion;
+    QString warning;
+};
+
+TlsProtocolAudit auditConnectionTlsMinVersion(DatabaseKind kind,
+                                              const QString &minTlsVersion);
+
+struct ConnectionTimeoutBounds {
+    int connectTimeoutMs = 10000;
+    int socketTimeoutMs = 30000;
+    bool clamped = false;
+};
+
+ConnectionTimeoutBounds normalizeDriverTimeoutBounds(DatabaseKind kind,
+                                                     int connectTimeoutMs,
+                                                     int socketTimeoutMs);
+
+bool shouldPreserveLocalhostHost(DatabaseKind kind,
+                                 const QString &host,
+                                 bool useUnixSocket);
+
+struct SnowflakeParamsValidation {
+    bool valid = false;
+    QString normalizedAccount;
+    QString normalizedHost;
+    QStringList warnings;
+    QString error;
+};
+
+SnowflakeParamsValidation validateSnowflakeConnectionParams(const QString &accountOrHost,
+                                                            const QString &warehouse,
+                                                            const QString &role,
+                                                            const QString &database,
+                                                            const QString &schema = {});
+
+struct PgPassMatchResult {
+    bool matched = false;
+    QString matchedHost;
+    QString matchedPort;
+    QString matchedDatabase;
+    QString matchedUsername;
+    int matchedLine = 0;
+};
+
+PgPassMatchResult matchPgPassRuleMetadata(const QString &pgPassContent,
+                                          const QString &host,
+                                          int port,
+                                          const QString &database,
+                                          const QString &username);
+
+struct SqlServerAuthPlan {
+    bool requiresUserPassword = true;
+    bool requiresExplicitPort = true;
+    bool reuseMfaBrowserTokenCache = false;
+    QStringList hints;
+};
+
+SqlServerAuthPlan evaluateSqlServerAuthOptions(bool windowsIntegratedAuth,
+                                                 bool azureEntraMfa,
+                                                 const QString &instanceName = {},
+                                                 int serverMajorVersion = 16);
+
+QString expandConnectionTemplateVariables(const QString &templateText,
+                                          const QString &host,
+                                          int port,
+                                          const QString &database,
+                                          const QString &schema,
+                                          const QString &username);
+bool isValidIanaTimezoneSetting(const QString &tzId);
+QString diagnoseOracleConnectionDescriptorError(const QString &errorMessage);
+
+QByteArray extractPemCertificateDerBytes(const QString &pemText, QString *error = nullptr);
+QString normalizePostgresSslMode(const QString &rawMode);
 }

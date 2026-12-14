@@ -96,6 +96,8 @@ QString sqlServerRoutineDefinitionSql(const QString &schema, const QString &rout
 enum class PgRoutineCategory { Function, Procedure, TriggerFunction, Aggregate, Window };
 PgRoutineCategory classifyPostgresRoutine(const QString &prokind, const QString &returnTypeName);
 QString postgresRoutinesByCategorySql(const QString &schema, PgRoutineCategory category);
+QString wrapMysqlRoutineWithDelimiter(const QString &ddl,
+                                      const QString &preferredDelimiter = QStringLiteral("$$"));
 }
 Q_DECLARE_METATYPE(quesail::SourceCompileError)
 Q_DECLARE_METATYPE(quesail::SourceDesignResult)

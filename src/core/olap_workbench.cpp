@@ -638,4 +638,466 @@ bool isClickHouseExternalMetadataEngine(const QString& engineName) {
     };
     return externalEngines.contains(e);
 }
+
+ClickHouseFetchLimitResult applyClickHouseFetchLimit(const QString& sql, int fetchSize) {
+    ClickHouseFetchLimitResult result;
+    result.sql = sql;
+    if (fetchSize <= 0) {
+        result.skipReason = QStringLiteral("Fetch size must be positive.");
+        return result;
+    }
+    if (sql.trimmed().isEmpty()) {
+        result.skipReason = QStringLiteral("Empty SQL statement.");
+        return result;
+    }
+
+    const int n = sql.size();
+    int i = 0;
+    int parenDepth = 0;
+    QString firstKeyword;
+    bool seenSelect = false;
+    bool hasTopLevelLimit = false;
+    int firstTrailingClausePos = -1;
+    int firstSemiPos = -1;
+    bool hasTrailingTokenAfterSemi = false;
+
+    auto isIdentChar = [](QChar c) {
+        return c.isLetterOrNumber() || c == QLatin1Char('_');
+    };
+
+    while (i < n) {
+        const QChar ch = sql.at(i);
+        if (ch.isSpace()) {
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < n && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i = (i + 1 < n) ? (i + 2) : n;
+            continue;
+        }
+        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
+            const QChar quote = ch;
+            ++i;
+            while (i < n) {
+                if (quote == QLatin1Char('\'') && sql.at(i) == QLatin1Char('\\') && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (sql.at(i) == quote) {
+                    if (i + 1 < n && sql.at(i + 1) == quote) {
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (firstSemiPos >= 0) {
+            hasTrailingTokenAfterSemi = true;
+            break;
+        }
+        if (ch == QLatin1Char('(')) {
+            ++parenDepth;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char(')')) {
+            if (parenDepth > 0)
+                --parenDepth;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char(';') && parenDepth == 0) {
+            firstSemiPos = i;
+            ++i;
+            continue;
+        }
+        if (isIdentChar(ch)) {
+            const int start = i;
+            while (i < n && isIdentChar(sql.at(i)))
+                ++i;
+            if (parenDepth == 0) {
+                const QString upperWord = sql.mid(start, i - start).toUpper();
+                if (firstKeyword.isEmpty())
+                    firstKeyword = upperWord;
+                if (upperWord == QLatin1String("SELECT"))
+                    seenSelect = true;
+                else if (upperWord == QLatin1String("LIMIT"))
+                    hasTopLevelLimit = true;
+                else if (seenSelect && firstTrailingClausePos < 0 &&
+                         (upperWord == QLatin1String("FORMAT") || upperWord == QLatin1String("SETTINGS"))) {
+                    firstTrailingClausePos = start;
+                }
+            }
+            continue;
+        }
+        ++i;
+    }
+
+    if (hasTrailingTokenAfterSemi) {
+        result.skipReason = QStringLiteral("Multi-statement scripts are not modified.");
+        return result;
+    }
+    if ((firstKeyword != QLatin1String("SELECT") && firstKeyword != QLatin1String("WITH")) || !seenSelect) {
+        result.skipReason = QStringLiteral("Only SELECT / WITH SELECT read queries receive an automatic LIMIT.");
+        return result;
+    }
+    if (hasTopLevelLimit) {
+        result.skipReason = QStringLiteral("Query already contains a top-level LIMIT clause.");
+        return result;
+    }
+
+    const QString limitClause = QStringLiteral("LIMIT %1").arg(fetchSize);
+    int insertBoundary = firstTrailingClausePos >= 0 ? firstTrailingClausePos
+                                                     : (firstSemiPos >= 0 ? firstSemiPos : n);
+    int bodyEnd = insertBoundary;
+    while (bodyEnd > 0 && sql.at(bodyEnd - 1).isSpace())
+        --bodyEnd;
+
+    QString out = sql.left(bodyEnd);
+    out += QLatin1Char(' ') + limitClause;
+    if (firstTrailingClausePos >= 0) {
+        out += QLatin1Char(' ') + sql.mid(firstTrailingClausePos);
+    } else if (firstSemiPos >= 0) {
+        out += sql.mid(firstSemiPos);
+    } else {
+        out += sql.mid(insertBoundary);
+    }
+
+    result.sql = out;
+    result.limitApplied = true;
+    return result;
+}
+
+QVector<DorisIndexDefinition> parseDorisShowCreateTableIndexes(const QString& showCreateTableDdl) {
+    QVector<DorisIndexDefinition> indexes;
+    if (showCreateTableDdl.trimmed().isEmpty())
+        return indexes;
+
+    static const QRegularExpression indexRe(
+        QStringLiteral(R"(\bINDEX\s+(`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\(([^)]+)\)\s+USING\s+([A-Za-z_][A-Za-z0-9_]*)(?:[^\r\n]*?COMMENT\s+'((?:[^']|'')*)')?)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    auto stripBackticks = [](QString s) {
+        s = s.trimmed();
+        if (s.size() >= 2 && s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`')))
+            s = s.mid(1, s.size() - 2);
+        return s.trimmed();
+    };
+
+    auto it = indexRe.globalMatch(showCreateTableDdl);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        DorisIndexDefinition def;
+        def.name = stripBackticks(m.captured(1));
+        def.indexType = m.captured(3).trimmed().toUpper();
+        def.comment = m.captured(4).replace(QStringLiteral("''"), QStringLiteral("'"));
+
+        const QStringList rawCols = m.captured(2).split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString& rawCol : rawCols) {
+            const QString col = stripBackticks(rawCol);
+            if (!col.isEmpty())
+                def.columns.append(col);
+        }
+        if (!def.name.isEmpty() && !def.columns.isEmpty())
+            indexes.append(def);
+    }
+    return indexes;
+}
+
+QString ensureClickHouseCatalogSafeSettings(const QString& catalogSql) {
+    if (catalogSql.trimmed().isEmpty())
+        return {};
+
+    const int n = catalogSql.size();
+    int i = 0;
+    int parenDepth = 0;
+    int settingsPos = -1;
+    int formatPos = -1;
+    int semiPos = -1;
+    bool hasJoinUseNulls = false;
+
+    auto isIdentChar = [](QChar c) {
+        return c.isLetterOrNumber() || c == QLatin1Char('_');
+    };
+
+    while (i < n) {
+        const QChar ch = catalogSql.at(i);
+        if (ch.isSpace()) {
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('-') && i + 1 < n && catalogSql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            while (i < n && catalogSql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < n && catalogSql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < n && !(catalogSql.at(i) == QLatin1Char('*') && catalogSql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i = (i + 1 < n) ? (i + 2) : n;
+            continue;
+        }
+        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
+            const QChar q = ch;
+            ++i;
+            while (i < n) {
+                if (q == QLatin1Char('\'') && catalogSql.at(i) == QLatin1Char('\\') && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (catalogSql.at(i) == q) {
+                    if (i + 1 < n && catalogSql.at(i + 1) == q) {
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('(')) {
+            ++parenDepth;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char(')')) {
+            if (parenDepth > 0)
+                --parenDepth;
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char(';') && parenDepth == 0) {
+            semiPos = i;
+            break;
+        }
+        if (isIdentChar(ch)) {
+            const int start = i;
+            while (i < n && isIdentChar(catalogSql.at(i)))
+                ++i;
+            if (parenDepth == 0) {
+                const QString upper = catalogSql.mid(start, i - start).toUpper();
+                if (upper == QLatin1String("JOIN_USE_NULLS"))
+                    hasJoinUseNulls = true;
+                else if (upper == QLatin1String("SETTINGS") && settingsPos < 0)
+                    settingsPos = start;
+                else if (upper == QLatin1String("FORMAT") && formatPos < 0)
+                    formatPos = start;
+            }
+            continue;
+        }
+        ++i;
+    }
+
+    if (hasJoinUseNulls)
+        return catalogSql;
+
+    const int tailBoundary = (formatPos >= 0) ? formatPos : (semiPos >= 0 ? semiPos : n);
+    int bodyEnd = tailBoundary;
+    while (bodyEnd > 0 && catalogSql.at(bodyEnd - 1).isSpace())
+        --bodyEnd;
+
+    const QString insertion = (settingsPos >= 0 && settingsPos < tailBoundary)
+        ? QStringLiteral(", join_use_nulls = 0")
+        : QStringLiteral(" SETTINGS join_use_nulls = 0");
+
+    QString out = catalogSql.left(bodyEnd) + insertion;
+    if (formatPos >= 0)
+        out += QLatin1Char(' ') + catalogSql.mid(formatPos);
+    else if (semiPos >= 0)
+        out += catalogSql.mid(semiPos);
+    else
+        out += catalogSql.mid(tailBoundary);
+    return out;
+}
+
+QString buildClickHouseDictionariesCatalogSql(const QString& database) {
+    QString sql = QStringLiteral(
+        "SELECT database, name, status, origin, type, source, "
+        "element_count, bytes_allocated, last_successful_update_time, last_exception "
+        "FROM system.dictionaries");
+    const QString db = database.trimmed();
+    if (!db.isEmpty()) {
+        QString escaped = db;
+        escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+        sql += QStringLiteral(" WHERE database = '%1'").arg(escaped);
+    }
+    sql += QStringLiteral(" ORDER BY database, name;");
+    return sql;
+}
+
+QString buildClickHouseShowCreateDictionarySql(const QString& database, const QString& dictionaryName) {
+    const QString dict = dictionaryName.trimmed();
+    if (dict.isEmpty())
+        return {};
+    const QString db = database.trimmed();
+    const QString target = db.isEmpty()
+        ? quoteIdentifier(dict, DatabaseKind::ClickHouse)
+        : (quoteIdentifier(db, DatabaseKind::ClickHouse) + QLatin1Char('.') +
+           quoteIdentifier(dict, DatabaseKind::ClickHouse));
+    return QStringLiteral("SHOW CREATE DICTIONARY %1;").arg(target);
+}
+
+QString buildClickHouseReloadDictionarySql(const QString& database, const QString& dictionaryName) {
+    const QString dict = dictionaryName.trimmed();
+    if (dict.isEmpty())
+        return {};
+    const QString db = database.trimmed();
+    const QString target = db.isEmpty()
+        ? quoteIdentifier(dict, DatabaseKind::ClickHouse)
+        : (quoteIdentifier(db, DatabaseKind::ClickHouse) + QLatin1Char('.') +
+           quoteIdentifier(dict, DatabaseKind::ClickHouse));
+    return QStringLiteral("SYSTEM RELOAD DICTIONARY %1;").arg(target);
+}
+
+QString extractClickHouseHttpErrorMessage(int httpStatusCode,
+                                          const QString& responseBody,
+                                          const QString& exceptionCodeHeader) {
+    QString text = responseBody.trimmed();
+    const QString codeHdr = exceptionCodeHeader.trimmed();
+
+    if (text.contains(QLatin1String("<html"), Qt::CaseInsensitive) ||
+        text.contains(QLatin1String("<body"), Qt::CaseInsensitive)) {
+        static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
+        text.replace(tagRe, QStringLiteral(" "));
+        text = text.simplified();
+    }
+
+    QString extracted;
+    static const QRegularExpression chCodeRe(
+        QStringLiteral("(Code:\\s*\\d+\\.\\s*DB::Exception:[^\\r\\n]*(?:\\r?\\n[^\\r\\n]*)*)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch chMatch = chCodeRe.match(text);
+    if (chMatch.hasMatch()) {
+        extracted = chMatch.captured(1).trimmed();
+        const int stackIdx = extracted.indexOf(QLatin1String("Stack trace:"));
+        if (stackIdx > 0)
+            extracted = extracted.left(stackIdx).trimmed();
+    } else {
+        static const QRegularExpression jsonErrRe(
+            QStringLiteral("\"(?:exception|error|message)\"\\s*:\\s*\"([^\"]+)\""),
+            QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch jMatch = jsonErrRe.match(text);
+        if (jMatch.hasMatch())
+            extracted = jMatch.captured(1).trimmed();
+    }
+
+    if (extracted.isEmpty())
+        extracted = text;
+    if (extracted.isEmpty())
+        extracted = QStringLiteral("HTTP %1 错误（代理未返回 ClickHouse 原始错误详情）").arg(httpStatusCode);
+
+    if (!codeHdr.isEmpty() && !extracted.contains(QStringLiteral("Code: %1").arg(codeHdr))) {
+        extracted = QStringLiteral("[ClickHouse Code %1] %2").arg(codeHdr, extracted);
+    }
+    if (extracted.size() > 2048)
+        extracted = extracted.left(2045) + QStringLiteral("...");
+    return extracted;
+}
+
+UnwrappedColumnType unwrapOlapColumnType(const QString& rawType) {
+    UnwrappedColumnType res;
+    QString current = rawType.trimmed();
+    while (true) {
+        if (current.startsWith(QLatin1String("Nullable("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            res.nullable = true;
+            current = current.mid(9, current.size() - 10).trimmed();
+            continue;
+        }
+        if (current.startsWith(QLatin1String("LowCardinality("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            res.lowCardinality = true;
+            current = current.mid(15, current.size() - 16).trimmed();
+            continue;
+        }
+        break;
+    }
+    res.baseType = current;
+    return res;
+}
+
+ClickHouseTypeInfo inspectClickHouseColumnType(const QString& rawType) {
+    ClickHouseTypeInfo info;
+    QString current = rawType.trimmed();
+    for (int depth = 0; depth < 8; ++depth) {
+        if (current.startsWith(QLatin1String("Nullable("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            info.isNullable = true;
+            current = current.mid(9, current.size() - 10).trimmed();
+            continue;
+        }
+        if (current.startsWith(QLatin1String("LowCardinality("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            current = current.mid(15, current.size() - 16).trimmed();
+            continue;
+        }
+        if (current.startsWith(QLatin1String("Array("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            info.isArray = true;
+            current = current.mid(6, current.size() - 7).trimmed();
+            continue;
+        }
+        if (current.startsWith(QLatin1String("SimpleAggregateFunction("), Qt::CaseInsensitive) &&
+            current.endsWith(QLatin1Char(')'))) {
+            const QString inside = current.mid(24, current.size() - 25);
+            const int comma = inside.indexOf(QLatin1Char(','));
+            if (comma > 0) {
+                info.isSimpleAggregate = true;
+                info.aggregateFunction = inside.left(comma).trimmed();
+                current = inside.mid(comma + 1).trimmed();
+                continue;
+            }
+        }
+        break;
+    }
+
+    if (current.startsWith(QLatin1String("Map("), Qt::CaseInsensitive) && current.endsWith(QLatin1Char(')')))
+        info.isMap = true;
+
+    const QString lower = current.toLower();
+    if (lower == QLatin1String("uint256") || lower == QLatin1String("int256") ||
+        lower == QLatin1String("uint128") || lower == QLatin1String("int128")) {
+        info.isBigInt256 = (lower == QLatin1String("uint256") || lower == QLatin1String("int256"));
+    }
+    if (lower == QLatin1String("json") || lower == QLatin1String("dynamic") ||
+        lower.startsWith(QLatin1String("object("))) {
+        info.isJsonOrDynamic = true;
+    }
+
+    info.baseType = current;
+    return info;
+}
+
+bool shouldSkipDefaultOrderByForPreview(DatabaseKind kind,
+                                        qint64 estimatedRows,
+                                        bool userRequestedSort) {
+    if (userRequestedSort)
+        return false;
+    if (kind == DatabaseKind::ClickHouse)
+        return estimatedRows < 0 || estimatedRows > 1000;
+    if (isAnalyticalMySql(kind) || kind == DatabaseKind::Databend ||
+        kind == DatabaseKind::BigQuery || kind == DatabaseKind::Snowflake ||
+        kind == DatabaseKind::Redshift || kind == DatabaseKind::Trino ||
+        kind == DatabaseKind::PrestoSql) {
+        return estimatedRows < 0 || estimatedRows > 10000;
+    }
+    return false;
+}
 }

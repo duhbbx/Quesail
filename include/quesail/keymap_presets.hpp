@@ -38,4 +38,29 @@ QJsonObject keymapProfileToJson(const KeymapProfile &profile);
 /// Deserializes a `KeymapProfile` from JSON, preserving known action metadata.
 KeymapProfile keymapProfileFromJson(const QJsonObject &obj);
 
+enum class VimMode { Normal, Insert, PendingReplace };
+struct VimKeyOutcome {
+    bool handled = false;
+    VimMode nextMode = VimMode::Normal;
+    QString newText;
+    int newCursorPos = 0;
+};
+VimKeyOutcome applyVimNormalKey(const QString &text,
+                                int cursorPos,
+                                VimMode currentMode,
+                                const QString &keyText,
+                                bool escapePressed = false);
+
+struct ShortcutAssignmentResult {
+    bool updated = false;
+    QStringList clearedConflictingActions;
+};
+
+ShortcutAssignmentResult assignShortcutResolvingConflict(KeymapProfile &profile,
+                                                         const QString &actionId,
+                                                         const QString &newSequence,
+                                                         bool clearConflicts = true);
+
+QString normalizeShortcutSequenceInput(const QString &rawSequence);
+
 } // namespace quesail

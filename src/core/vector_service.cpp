@@ -1,6 +1,7 @@
 #include "vector_service_internal.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <cmath>
 
@@ -318,4 +319,85 @@ QueryResult objectRows(const QJsonArray& values, const QStringList& preferredFie
 }
 
 }
+
+QString buildMilvusFilterExpression(const QVector<MilvusFilterCondition>& conditions,
+                                    bool matchAll,
+                                    QString* error) {
+    if (conditions.isEmpty())
+        return {};
+
+    static const QRegularExpression fieldRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_.\\[\\]\"\\-]{0,127}$"));
+    static const QSet<QString> scalarOps{
+        QStringLiteral("=="), QStringLiteral("!="),
+        QStringLiteral(">"),  QStringLiteral(">="),
+        QStringLiteral("<"),  QStringLiteral("<="),
+        QStringLiteral("like")
+    };
+
+    auto formatScalarVal = [&](const QString& raw, bool numeric, bool* okOut) -> QString {
+        const QString s = raw.trimmed();
+        if (numeric) {
+            bool ok = false;
+            s.toDouble(&ok);
+            if (!ok) {
+                if (error) *error = QStringLiteral("数值条件值无效：%1").arg(s.left(32));
+                *okOut = false;
+                return {};
+            }
+            *okOut = true;
+            return s;
+        }
+        QString escaped = raw;
+        escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        escaped.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        escaped.replace(QLatin1Char('\r'), QString());
+        escaped.replace(QLatin1Char('\n'), QStringLiteral("\\n"));
+        *okOut = true;
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    };
+
+    QStringList clauses;
+    clauses.reserve(conditions.size());
+    for (const auto& cond : conditions) {
+        const QString field = cond.field.trimmed();
+        if (!fieldRe.match(field).hasMatch()) {
+            if (error) *error = QStringLiteral("Milvus 过滤字段名无效：%1").arg(field.left(32));
+            return {};
+        }
+        const QString op = cond.op.trimmed().toLower();
+        if (op == QLatin1String("in") || op == QLatin1String("not in")) {
+            if (cond.listValues.isEmpty()) {
+                if (error) *error = QStringLiteral("IN / NOT IN 过滤条件列表不能为空。");
+                return {};
+            }
+            QStringList items;
+            for (const QString& elem : cond.listValues) {
+                bool ok = false;
+                const QString formatted = formatScalarVal(elem, cond.numeric, &ok);
+                if (!ok)
+                    return {};
+                items << formatted;
+            }
+            clauses << QStringLiteral("%1 %2 [%3]").arg(field, op, items.join(QStringLiteral(", ")));
+        } else if (op == QLatin1String("array_contains")) {
+            bool ok = false;
+            const QString formatted = formatScalarVal(cond.value, cond.numeric, &ok);
+            if (!ok)
+                return {};
+            clauses << QStringLiteral("array_contains(%1, %2)").arg(field, formatted);
+        } else if (scalarOps.contains(op)) {
+            bool ok = false;
+            const QString formatted = formatScalarVal(cond.value, cond.numeric, &ok);
+            if (!ok)
+                return {};
+            clauses << QStringLiteral("%1 %2 %3").arg(field, op, formatted);
+        } else {
+            if (error) *error = QStringLiteral("不支持的 Milvus 过滤操作符：%1").arg(cond.op.left(24));
+            return {};
+        }
+    }
+
+    return clauses.join(matchAll ? QStringLiteral(" and ") : QStringLiteral(" or "));
+}
+
 }

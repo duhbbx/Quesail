@@ -1998,4 +1998,26 @@ EditorAssistantContext buildBoundedEditorAssistantContext(const QString &fullSql
     }
     return ctx;
 }
+
+bool agentProposeActionOnly(const QJsonObject &policy) {
+    return policy.value(QStringLiteral("proposeActionOnly")).toBool(false);
+}
+
+void setAgentProposeActionOnly(QJsonObject &policy, bool enabled) {
+    policy.insert(QStringLiteral("proposeActionOnly"), enabled);
+}
+
+bool agentToolRequiresUserApproval(const QJsonObject &policy,
+                                   const QString &toolName,
+                                   DatabaseKind driver,
+                                   const QString &sql) {
+    if (agentProposeActionOnly(policy) && !toolName.trimmed().isEmpty())
+        return true;
+    if (isAgentWriteTool(toolName) && agentRequireWriteConfirmation(policy))
+        return true;
+    const QString trimmedSql = sql.trimmed();
+    if (!trimmedSql.isEmpty())
+        return assessAgentSqlWriteRisk(driver, trimmedSql).requiresConfirmation;
+    return false;
+}
 }

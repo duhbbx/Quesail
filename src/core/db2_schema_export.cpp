@@ -102,4 +102,33 @@ QString formatDb2TimestampValue(const QString& rawTimestamp, int fractionalScale
         frac = frac.left(scale);
     return base + QLatin1Char('.') + frac;
 }
+
+QString buildDb2SystemShortNamesCatalogSql(const QString& schema,
+                                           const QString& tableName) {
+    QString s = schema.trimmed().toUpper();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QString tblFilter;
+    QString t = tableName.trimmed().toUpper();
+    if (!t.isEmpty() && !t.contains(QChar::Null)) {
+        t.replace(QLatin1Char('\''), QStringLiteral("''"));
+        tblFilter = QStringLiteral(" AND TABLE_NAME = '%1'").arg(t);
+    }
+
+    return QStringLiteral(
+        "SELECT TABLE_SCHEMA, SYSTEM_TABLE_SCHEMA, TABLE_NAME, SYSTEM_TABLE_NAME, "
+        "COLUMN_NAME, SYSTEM_COLUMN_NAME, DATA_TYPE, LENGTH, NUMERIC_SCALE "
+        "FROM QSYS2.SYSCOLUMNS "
+        "WHERE TABLE_SCHEMA = '%1'%2 "
+        "ORDER BY TABLE_NAME, ORDINAL_POSITION;")
+        .arg(s, tblFilter);
+}
+
+QString normalizeDb2DecimalColumnType(int precision, int scale) {
+    const int boundedPrec = qBound(1, precision, 31);
+    const int boundedScale = qBound(0, scale, boundedPrec);
+    return QStringLiteral("DECIMAL(%1, %2)").arg(boundedPrec).arg(boundedScale);
+}
 }

@@ -1,11 +1,14 @@
 #include "application_settings.hpp"
 #include "quesail/local_store.hpp"
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <algorithm>
 #include <cmath>
@@ -101,6 +104,14 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     navigation.showComments = flag("navigationShowComments", navigation.showComments);
     navigation.prefetchCounts = flag("navigationPrefetchCounts", navigation.prefetchCounts);
     navigation.showTableRowCounts = flag("navigationShowTableRowCounts", navigation.showTableRowCounts);
+    navigation.showColumnNullability = flag("navigationShowColumnNullability", navigation.showColumnNullability);
+    navigation.sortObjectsAlphabetically =
+        flag("navigationSortObjectsAlphabetically", navigation.sortObjectsAlphabetically);
+    navigation.sortColumnsAlphabetically =
+        flag("navigationSortColumnsAlphabetically", navigation.sortColumnsAlphabetically);
+    navigation.sortCaseInsensitive = flag("navigationSortCaseInsensitive", navigation.sortCaseInsensitive);
+    navigation.skipLinkedServers = flag("navigationSkipLinkedServers", navigation.skipLinkedServers);
+    navigation.autoRefreshOnExpand = flag("navigationAutoRefreshOnExpand", navigation.autoRefreshOnExpand);
     navigation.catalogObjectLimit = number("navigationCatalogObjectLimit", navigation.catalogObjectLimit, 100, 50000);
     navigation.hiddenTablePrefixes = root.value("navigationHiddenTablePrefixes").toString();
     s.defaultTablePkSortDescending = flag("defaultTablePkSortDescending", false);
@@ -144,6 +155,70 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     workspaceTabs.showUserInConnectionPrefix = flag("workspaceTabUserInConnectionPrefix", workspaceTabs.showUserInConnectionPrefix);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
+    s.formatSqlOnSave = flag("formatSqlOnSave", false);
+    s.autoReloadExternalScripts = flag("autoReloadExternalScripts", false);
+    s.advanceCursorOnLineComment = flag("advanceCursorOnLineComment", false);
+    s.showResultTabTooltips = flag("showResultTabTooltips", true);
+    s.showIndentGuides = flag("showIndentGuides", true);
+    s.editorStringFontBold = flag("editorStringFontBold", false);
+    s.autoDetectUniqueKey = flag("autoDetectUniqueKey", true);
+    s.prettyPrintJsonByDefault = flag("prettyPrintJsonByDefault", true);
+    s.preservePostgresSearchPath = flag("preservePostgresSearchPath", false);
+    s.caseInsensitiveTableSort = flag("caseInsensitiveTableSort", true);
+    s.promptOnProductionDml = flag("promptOnProductionDml", true);
+    s.preserveLocalhostSocketHostname = flag("preserveLocalhostSocketHostname", true);
+    s.autoConnectOnStartup = flag("autoConnectOnStartup", false);
+    s.showConnectionLostWarning = flag("showConnectionLostWarning", true);
+    s.stackedMultiQueryResults = flag("stackedMultiQueryResults", false);
+    s.disableFkDictionaryOnEdit = flag("disableFkDictionaryOnEdit", false);
+    s.useMonospaceGridFont = flag("useMonospaceGridFont", false);
+    s.prominentConnectionColorBanner = flag("prominentConnectionColorBanner", true);
+    s.lowercaseGeneratedSqlKeywords = flag("lowercaseGeneratedSqlKeywords", false);
+    s.autofocusEditorOnNewTab = flag("autofocusEditorOnNewTab", true);
+    s.colorCodeTabsByConnection = flag("colorCodeTabsByConnection", true);
+    s.confirmCloseUnsavedQueryTab = flag("confirmCloseUnsavedQueryTab", true);
+    s.alwaysPrettyPrintJsonCells = flag("alwaysPrettyPrintJsonCells", false);
+    s.disableAutoPkOrderOnPreview = flag("disableAutoPkOrderOnPreview", false);
+    s.showColumnTypeInGridHeader = flag("showColumnTypeInGridHeader", false);
+    s.capitalizeGeneratedTableAliases = flag("capitalizeGeneratedTableAliases", false);
+    {
+        static const QRegularExpression kTzRe(
+            QStringLiteral("^(?:System|UTC|GMT|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+){1,2}|(?:UTC|GMT)[+-](?:0\\d|1\\d|2[0-3]):[0-5]\\d)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QString tz = root.value(QStringLiteral("displayTimezone")).toString(QStringLiteral("System")).trimmed();
+        s.displayTimezone = kTzRe.match(tz).hasMatch() ? tz : QStringLiteral("System");
+    }
+    s.defaultTablePageSize = number("defaultTablePageSize", 100, 10, 10000);
+    {
+        const auto gf = root.value(QStringLiteral("gridFontFamily"));
+        if (!gf.isUndefined() && (!gf.isString() || !validFontFamily(gf.toString())))
+            throw std::runtime_error("结果网格字体设置无效");
+        s.gridFontFamily = gf.toString().trimmed();
+    }
+    s.gridFontSize = number("gridFontSize", 12, 8, 24);
+    {
+        const QString fmt = root.value(QStringLiteral("lastExportFormat")).toString(QStringLiteral("csv")).trimmed().toLower();
+        if (fmt == QLatin1String("csv") || fmt == QLatin1String("tsv") ||
+            fmt == QLatin1String("json") || fmt == QLatin1String("sql") ||
+            fmt == QLatin1String("xlsx") || fmt == QLatin1String("markdown")) {
+            s.lastExportFormat = fmt;
+        } else {
+            s.lastExportFormat = QStringLiteral("csv");
+        }
+    }
+    s.appLockEnabled = flag("appLockEnabled", false);
+    s.appLockOnColdStart = flag("appLockOnColdStart", false);
+    s.appLockIdleMinutes = number("appLockIdleMinutes", 15, 1, 1440);
+    {
+        const auto saltVal = root.value(QStringLiteral("appLockSaltHex"));
+        const auto hashVal = root.value(QStringLiteral("appLockHashHex"));
+        if (!saltVal.isUndefined() && !saltVal.isString())
+            throw std::runtime_error("锁屏盐值设置无效");
+        if (!hashVal.isUndefined() && !hashVal.isString())
+            throw std::runtime_error("锁屏哈希设置无效");
+        s.appLockSaltHex = saltVal.toString().trimmed().left(128);
+        s.appLockHashHex = hashVal.toString().trimmed().left(128);
+    }
     s.resultsBeside = flag("resultsBeside", false);
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
@@ -292,6 +367,12 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"navigationShowComments", s.objectNavigation.showComments},
                      {"navigationPrefetchCounts", s.objectNavigation.prefetchCounts},
                      {"navigationShowTableRowCounts", s.objectNavigation.showTableRowCounts},
+                     {"navigationShowColumnNullability", s.objectNavigation.showColumnNullability},
+                     {"navigationSortObjectsAlphabetically", s.objectNavigation.sortObjectsAlphabetically},
+                     {"navigationSortColumnsAlphabetically", s.objectNavigation.sortColumnsAlphabetically},
+                     {"navigationSortCaseInsensitive", s.objectNavigation.sortCaseInsensitive},
+                     {"navigationSkipLinkedServers", s.objectNavigation.skipLinkedServers},
+                     {"navigationAutoRefreshOnExpand", s.objectNavigation.autoRefreshOnExpand},
                      {"navigationCatalogObjectLimit", s.objectNavigation.catalogObjectLimit},
                      {"navigationHiddenTablePrefixes", s.objectNavigation.hiddenTablePrefixes.trimmed()},
                      {"defaultTablePkSortDescending", s.defaultTablePkSortDescending},
@@ -323,6 +404,42 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"prodDefaultReadOnly", s.prodDefaultReadOnly},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
                      {"editorWordWrap", s.editorWordWrap},
+                     {"formatSqlOnSave", s.formatSqlOnSave},
+                     {"autoReloadExternalScripts", s.autoReloadExternalScripts},
+                     {"advanceCursorOnLineComment", s.advanceCursorOnLineComment},
+                     {"showResultTabTooltips", s.showResultTabTooltips},
+                     {"showIndentGuides", s.showIndentGuides},
+                     {"editorStringFontBold", s.editorStringFontBold},
+                     {"autoDetectUniqueKey", s.autoDetectUniqueKey},
+                     {"prettyPrintJsonByDefault", s.prettyPrintJsonByDefault},
+                     {"preservePostgresSearchPath", s.preservePostgresSearchPath},
+                     {"caseInsensitiveTableSort", s.caseInsensitiveTableSort},
+                     {"promptOnProductionDml", s.promptOnProductionDml},
+                     {"preserveLocalhostSocketHostname", s.preserveLocalhostSocketHostname},
+                     {"autoConnectOnStartup", s.autoConnectOnStartup},
+                     {"showConnectionLostWarning", s.showConnectionLostWarning},
+                     {"stackedMultiQueryResults", s.stackedMultiQueryResults},
+                     {"disableFkDictionaryOnEdit", s.disableFkDictionaryOnEdit},
+                     {"useMonospaceGridFont", s.useMonospaceGridFont},
+                     {"prominentConnectionColorBanner", s.prominentConnectionColorBanner},
+                     {"lowercaseGeneratedSqlKeywords", s.lowercaseGeneratedSqlKeywords},
+                     {"autofocusEditorOnNewTab", s.autofocusEditorOnNewTab},
+                     {"colorCodeTabsByConnection", s.colorCodeTabsByConnection},
+                     {"confirmCloseUnsavedQueryTab", s.confirmCloseUnsavedQueryTab},
+                     {"alwaysPrettyPrintJsonCells", s.alwaysPrettyPrintJsonCells},
+                     {"disableAutoPkOrderOnPreview", s.disableAutoPkOrderOnPreview},
+                     {"showColumnTypeInGridHeader", s.showColumnTypeInGridHeader},
+                     {"capitalizeGeneratedTableAliases", s.capitalizeGeneratedTableAliases},
+                     {"displayTimezone", s.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : s.displayTimezone.trimmed()},
+                     {"defaultTablePageSize", qBound(10, s.defaultTablePageSize, 10000)},
+                     {"gridFontFamily", s.gridFontFamily.trimmed()},
+                     {"gridFontSize", s.gridFontSize},
+                     {"lastExportFormat", s.lastExportFormat},
+                     {"appLockEnabled", s.appLockEnabled},
+                     {"appLockOnColdStart", s.appLockOnColdStart},
+                     {"appLockIdleMinutes", s.appLockIdleMinutes},
+                     {"appLockSaltHex", s.appLockSaltHex},
+                     {"appLockHashHex", s.appLockHashHex},
                      {"resultsBeside", s.resultsBeside},
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
@@ -432,7 +549,7 @@ QRect clampWindowGeometryToScreens(const QRect &savedRect,
 QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     QJsonObject obj;
     obj.insert(QStringLiteral("version"), 1);
-    obj.insert(QStringLiteral("theme"), settings.theme);
+    obj.insert(QStringLiteral("theme"), settings.themeMode);
     obj.insert(QStringLiteral("editorFontSize"), settings.editorFontSize);
     obj.insert(QStringLiteral("editorIndentWidth"), settings.editorIndentWidth);
     obj.insert(QStringLiteral("editorLineSpacing"), settings.editorLineSpacing);
@@ -445,6 +562,40 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
+    obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
+    obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
+    obj.insert(QStringLiteral("showResultTabTooltips"), settings.showResultTabTooltips);
+    obj.insert(QStringLiteral("showIndentGuides"), settings.showIndentGuides);
+    obj.insert(QStringLiteral("editorStringFontBold"), settings.editorStringFontBold);
+    obj.insert(QStringLiteral("autoDetectUniqueKey"), settings.autoDetectUniqueKey);
+    obj.insert(QStringLiteral("prettyPrintJsonByDefault"), settings.prettyPrintJsonByDefault);
+    obj.insert(QStringLiteral("preservePostgresSearchPath"), settings.preservePostgresSearchPath);
+    obj.insert(QStringLiteral("caseInsensitiveTableSort"), settings.caseInsensitiveTableSort);
+    obj.insert(QStringLiteral("promptOnProductionDml"), settings.promptOnProductionDml);
+    obj.insert(QStringLiteral("preserveLocalhostSocketHostname"), settings.preserveLocalhostSocketHostname);
+    obj.insert(QStringLiteral("autoConnectOnStartup"), settings.autoConnectOnStartup);
+    obj.insert(QStringLiteral("showConnectionLostWarning"), settings.showConnectionLostWarning);
+    obj.insert(QStringLiteral("stackedMultiQueryResults"), settings.stackedMultiQueryResults);
+    obj.insert(QStringLiteral("disableFkDictionaryOnEdit"), settings.disableFkDictionaryOnEdit);
+    obj.insert(QStringLiteral("useMonospaceGridFont"), settings.useMonospaceGridFont);
+    obj.insert(QStringLiteral("prominentConnectionColorBanner"), settings.prominentConnectionColorBanner);
+    obj.insert(QStringLiteral("lowercaseGeneratedSqlKeywords"), settings.lowercaseGeneratedSqlKeywords);
+    obj.insert(QStringLiteral("autofocusEditorOnNewTab"), settings.autofocusEditorOnNewTab);
+    obj.insert(QStringLiteral("colorCodeTabsByConnection"), settings.colorCodeTabsByConnection);
+    obj.insert(QStringLiteral("confirmCloseUnsavedQueryTab"), settings.confirmCloseUnsavedQueryTab);
+    obj.insert(QStringLiteral("alwaysPrettyPrintJsonCells"), settings.alwaysPrettyPrintJsonCells);
+    obj.insert(QStringLiteral("disableAutoPkOrderOnPreview"), settings.disableAutoPkOrderOnPreview);
+    obj.insert(QStringLiteral("showColumnTypeInGridHeader"), settings.showColumnTypeInGridHeader);
+    obj.insert(QStringLiteral("capitalizeGeneratedTableAliases"), settings.capitalizeGeneratedTableAliases);
+    obj.insert(QStringLiteral("displayTimezone"), settings.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : settings.displayTimezone.trimmed());
+    obj.insert(QStringLiteral("defaultTablePageSize"), qBound(10, settings.defaultTablePageSize, 10000));
+    obj.insert(QStringLiteral("gridFontFamily"), settings.gridFontFamily.trimmed());
+    obj.insert(QStringLiteral("gridFontSize"), qBound(8, settings.gridFontSize, 24));
+    obj.insert(QStringLiteral("lastExportFormat"), settings.lastExportFormat);
+    obj.insert(QStringLiteral("appLockEnabled"), settings.appLockEnabled);
+    obj.insert(QStringLiteral("appLockOnColdStart"), settings.appLockOnColdStart);
+    obj.insert(QStringLiteral("appLockIdleMinutes"), settings.appLockIdleMinutes);
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
 
@@ -477,7 +628,7 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
     if (obj.contains(QStringLiteral("theme"))) {
         const QString t = obj.value(QStringLiteral("theme")).toString().trimmed().toLower();
         if (t == QLatin1String("light") || t == QLatin1String("dark") || t == QLatin1String("system"))
-            target.theme = t;
+            target.themeMode = t;
     }
     if (obj.contains(QStringLiteral("editorFontSize")))
         target.editorFontSize = qBound(8, obj.value(QStringLiteral("editorFontSize")).toInt(target.editorFontSize), 32);
@@ -510,9 +661,207 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
     if (obj.contains(QStringLiteral("showGridColumnComments")))
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    if (obj.contains(QStringLiteral("formatSqlOnSave")))
+        target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
+    if (obj.contains(QStringLiteral("autoReloadExternalScripts")))
+        target.autoReloadExternalScripts = obj.value(QStringLiteral("autoReloadExternalScripts")).toBool(target.autoReloadExternalScripts);
+    if (obj.contains(QStringLiteral("advanceCursorOnLineComment")))
+        target.advanceCursorOnLineComment = obj.value(QStringLiteral("advanceCursorOnLineComment")).toBool(target.advanceCursorOnLineComment);
+    if (obj.contains(QStringLiteral("showResultTabTooltips")))
+        target.showResultTabTooltips = obj.value(QStringLiteral("showResultTabTooltips")).toBool(target.showResultTabTooltips);
+    if (obj.contains(QStringLiteral("showIndentGuides")))
+        target.showIndentGuides = obj.value(QStringLiteral("showIndentGuides")).toBool(target.showIndentGuides);
+    if (obj.contains(QStringLiteral("editorStringFontBold")))
+        target.editorStringFontBold = obj.value(QStringLiteral("editorStringFontBold")).toBool(target.editorStringFontBold);
+    if (obj.contains(QStringLiteral("autoDetectUniqueKey")))
+        target.autoDetectUniqueKey = obj.value(QStringLiteral("autoDetectUniqueKey")).toBool(target.autoDetectUniqueKey);
+    if (obj.contains(QStringLiteral("prettyPrintJsonByDefault")))
+        target.prettyPrintJsonByDefault = obj.value(QStringLiteral("prettyPrintJsonByDefault")).toBool(target.prettyPrintJsonByDefault);
+    if (obj.contains(QStringLiteral("preservePostgresSearchPath")))
+        target.preservePostgresSearchPath = obj.value(QStringLiteral("preservePostgresSearchPath")).toBool(target.preservePostgresSearchPath);
+    if (obj.contains(QStringLiteral("caseInsensitiveTableSort")))
+        target.caseInsensitiveTableSort = obj.value(QStringLiteral("caseInsensitiveTableSort")).toBool(target.caseInsensitiveTableSort);
+    if (obj.contains(QStringLiteral("promptOnProductionDml")))
+        target.promptOnProductionDml = obj.value(QStringLiteral("promptOnProductionDml")).toBool(target.promptOnProductionDml);
+    if (obj.contains(QStringLiteral("preserveLocalhostSocketHostname")))
+        target.preserveLocalhostSocketHostname = obj.value(QStringLiteral("preserveLocalhostSocketHostname")).toBool(target.preserveLocalhostSocketHostname);
+    if (obj.contains(QStringLiteral("autoConnectOnStartup")))
+        target.autoConnectOnStartup = obj.value(QStringLiteral("autoConnectOnStartup")).toBool(target.autoConnectOnStartup);
+    if (obj.contains(QStringLiteral("showConnectionLostWarning")))
+        target.showConnectionLostWarning = obj.value(QStringLiteral("showConnectionLostWarning")).toBool(target.showConnectionLostWarning);
+    if (obj.contains(QStringLiteral("stackedMultiQueryResults")))
+        target.stackedMultiQueryResults = obj.value(QStringLiteral("stackedMultiQueryResults")).toBool(target.stackedMultiQueryResults);
+    if (obj.contains(QStringLiteral("disableFkDictionaryOnEdit")))
+        target.disableFkDictionaryOnEdit = obj.value(QStringLiteral("disableFkDictionaryOnEdit")).toBool(target.disableFkDictionaryOnEdit);
+    if (obj.contains(QStringLiteral("useMonospaceGridFont")))
+        target.useMonospaceGridFont = obj.value(QStringLiteral("useMonospaceGridFont")).toBool(target.useMonospaceGridFont);
+    if (obj.contains(QStringLiteral("prominentConnectionColorBanner")))
+        target.prominentConnectionColorBanner = obj.value(QStringLiteral("prominentConnectionColorBanner")).toBool(target.prominentConnectionColorBanner);
+    if (obj.contains(QStringLiteral("lowercaseGeneratedSqlKeywords")))
+        target.lowercaseGeneratedSqlKeywords = obj.value(QStringLiteral("lowercaseGeneratedSqlKeywords")).toBool(target.lowercaseGeneratedSqlKeywords);
+    if (obj.contains(QStringLiteral("autofocusEditorOnNewTab")))
+        target.autofocusEditorOnNewTab = obj.value(QStringLiteral("autofocusEditorOnNewTab")).toBool(target.autofocusEditorOnNewTab);
+    if (obj.contains(QStringLiteral("colorCodeTabsByConnection")))
+        target.colorCodeTabsByConnection = obj.value(QStringLiteral("colorCodeTabsByConnection")).toBool(target.colorCodeTabsByConnection);
+    if (obj.contains(QStringLiteral("confirmCloseUnsavedQueryTab")))
+        target.confirmCloseUnsavedQueryTab = obj.value(QStringLiteral("confirmCloseUnsavedQueryTab")).toBool(target.confirmCloseUnsavedQueryTab);
+    if (obj.contains(QStringLiteral("alwaysPrettyPrintJsonCells")))
+        target.alwaysPrettyPrintJsonCells = obj.value(QStringLiteral("alwaysPrettyPrintJsonCells")).toBool(target.alwaysPrettyPrintJsonCells);
+    if (obj.contains(QStringLiteral("disableAutoPkOrderOnPreview")))
+        target.disableAutoPkOrderOnPreview = obj.value(QStringLiteral("disableAutoPkOrderOnPreview")).toBool(target.disableAutoPkOrderOnPreview);
+    if (obj.contains(QStringLiteral("showColumnTypeInGridHeader")))
+        target.showColumnTypeInGridHeader = obj.value(QStringLiteral("showColumnTypeInGridHeader")).toBool(target.showColumnTypeInGridHeader);
+    if (obj.contains(QStringLiteral("capitalizeGeneratedTableAliases")))
+        target.capitalizeGeneratedTableAliases = obj.value(QStringLiteral("capitalizeGeneratedTableAliases")).toBool(target.capitalizeGeneratedTableAliases);
+    if (obj.contains(QStringLiteral("displayTimezone"))) {
+        static const QRegularExpression kTzRe(
+            QStringLiteral("^(?:System|UTC|GMT|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+){1,2}|(?:UTC|GMT)[+-](?:0\\d|1\\d|2[0-3]):[0-5]\\d)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QString tz = obj.value(QStringLiteral("displayTimezone")).toString().trimmed();
+        if (kTzRe.match(tz).hasMatch())
+            target.displayTimezone = tz;
+    }
+    if (obj.contains(QStringLiteral("defaultTablePageSize")))
+        target.defaultTablePageSize = qBound(10, obj.value(QStringLiteral("defaultTablePageSize")).toInt(target.defaultTablePageSize), 10000);
+    if (obj.contains(QStringLiteral("gridFontFamily"))) {
+        const QString gf = obj.value(QStringLiteral("gridFontFamily")).toString().trimmed();
+        if (validFontFamily(gf))
+            target.gridFontFamily = gf;
+    }
+    if (obj.contains(QStringLiteral("gridFontSize")))
+        target.gridFontSize = qBound(8, obj.value(QStringLiteral("gridFontSize")).toInt(target.gridFontSize), 24);
+    if (obj.contains(QStringLiteral("lastExportFormat"))) {
+        const QString fmt = obj.value(QStringLiteral("lastExportFormat")).toString().trimmed().toLower();
+        if (fmt == QLatin1String("csv") || fmt == QLatin1String("tsv") ||
+            fmt == QLatin1String("json") || fmt == QLatin1String("sql") ||
+            fmt == QLatin1String("xlsx") || fmt == QLatin1String("markdown")) {
+            target.lastExportFormat = fmt;
+        }
+    }
+    if (obj.contains(QStringLiteral("appLockEnabled")))
+        target.appLockEnabled = obj.value(QStringLiteral("appLockEnabled")).toBool(target.appLockEnabled);
+    if (obj.contains(QStringLiteral("appLockOnColdStart")))
+        target.appLockOnColdStart = obj.value(QStringLiteral("appLockOnColdStart")).toBool(target.appLockOnColdStart);
+    if (obj.contains(QStringLiteral("appLockIdleMinutes")))
+        target.appLockIdleMinutes = qBound(1, obj.value(QStringLiteral("appLockIdleMinutes")).toInt(target.appLockIdleMinutes), 1440);
     return true;
 }
 
 Qt::WindowStates normalizeRestoredWindowState(Qt::WindowStates savedState) {
     return savedState & ~Qt::WindowMinimized;
+}
+
+QString computePerUserInstanceLockKey(const QString &osUsername,
+                                      const QString &dataDirectory) {
+    const QString normalizedUser = osUsername.trimmed().toLower();
+    const QString rawDir = dataDirectory.trimmed();
+    const QString normalizedDir = rawDir.isEmpty() ? QStringLiteral(".") : QDir::cleanPath(rawDir).toLower();
+
+    QString safeUser;
+    safeUser.reserve(16);
+    for (const QChar ch : normalizedUser) {
+        if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
+            (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+            ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
+            safeUser.append(ch);
+            if (safeUser.size() >= 16)
+                break;
+        }
+    }
+    if (safeUser.isEmpty())
+        safeUser = QStringLiteral("default");
+
+    const QByteArray payload = (normalizedUser + QLatin1Char('\0') + normalizedDir).toUtf8();
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex().left(24));
+    return QStringLiteral("quesail-user-%1-%2").arg(safeUser, digest);
+}
+
+QStringList parseEditorFontFamilyChain(const QString &rawFontFamily) {
+    QStringList out;
+    QSet<QString> seenLower;
+    const QStringList parts = rawFontFamily.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (QString item : parts) {
+        if (out.size() >= 16)
+            break;
+        item = item.trimmed();
+        if (item.size() >= 2 &&
+            ((item.startsWith(QLatin1Char('\'')) && item.endsWith(QLatin1Char('\''))) ||
+             (item.startsWith(QLatin1Char('"')) && item.endsWith(QLatin1Char('"'))))) {
+            item = item.mid(1, item.size() - 2).trimmed();
+        }
+        if (item.isEmpty() || !validFontFamily(item))
+            continue;
+        const QString lower = item.toLower();
+        if (seenLower.contains(lower))
+            continue;
+        seenLower.insert(lower);
+        out.append(item);
+    }
+    return out;
+}
+
+namespace {
+QByteArray deriveAppLockDigest(const QByteArray &saltBytes, const QString &passcode) {
+    QByteArray current = saltBytes + QByteArrayLiteral(":") + passcode.toUtf8();
+    for (int iter = 0; iter < 10000; ++iter) {
+        current = QCryptographicHash::hash(current + QByteArrayLiteral(":") + passcode.toUtf8(),
+                                         QCryptographicHash::Sha256);
+    }
+    return current;
+}
+} // namespace
+
+AppLockConfig configureAppLockPasscode(const QString &passcode,
+                                       bool enabled,
+                                       bool lockOnColdStart,
+                                       int idleMinutes) {
+    AppLockConfig cfg;
+    cfg.idleMinutes = qBound(1, idleMinutes, 1440);
+    if (!enabled || passcode.trimmed().isEmpty()) {
+        cfg.enabled = false;
+        cfg.lockOnColdStart = false;
+        return cfg;
+    }
+
+    QByteArray salt(16, Qt::Uninitialized);
+    for (int i = 0; i < 4; ++i) {
+        const quint32 r = QRandomGenerator::global()->generate();
+        salt[i * 4 + 0] = char((r >> 24) & 0xFF);
+        salt[i * 4 + 1] = char((r >> 16) & 0xFF);
+        salt[i * 4 + 2] = char((r >> 8) & 0xFF);
+        salt[i * 4 + 3] = char(r & 0xFF);
+    }
+
+    const QByteArray digest = deriveAppLockDigest(salt, passcode);
+    cfg.enabled = true;
+    cfg.lockOnColdStart = lockOnColdStart;
+    cfg.passcodeSaltHex = QString::fromLatin1(salt.toHex());
+    cfg.passcodeHashHex = QString::fromLatin1(digest.toHex());
+    return cfg;
+}
+
+bool verifyAppLockPasscode(const AppLockConfig &config, const QString &candidatePasscode) {
+    if (config.passcodeSaltHex.isEmpty() || config.passcodeHashHex.isEmpty())
+        return false;
+    const QByteArray salt = QByteArray::fromHex(config.passcodeSaltHex.toLatin1());
+    const QByteArray expected = QByteArray::fromHex(config.passcodeHashHex.toLatin1());
+    if (salt.isEmpty() || expected.size() != 32)
+        return false;
+    const QByteArray actual = deriveAppLockDigest(salt, candidatePasscode);
+    if (actual.size() != expected.size())
+        return false;
+    unsigned char diff = 0;
+    for (int i = 0; i < expected.size(); ++i)
+        diff |= static_cast<unsigned char>(actual.at(i) ^ expected.at(i));
+    return diff == 0;
+}
+
+bool shouldTriggerIdleScreenLock(const AppLockConfig &config,
+                                 qint64 idleSeconds,
+                                 bool isLockedAlready) {
+    if (!config.enabled || isLockedAlready || config.passcodeHashHex.isEmpty())
+        return false;
+    const qint64 thresholdSeconds = qint64(qBound(1, config.idleMinutes, 1440)) * 60;
+    return idleSeconds >= thresholdSeconds;
 }

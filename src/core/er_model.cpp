@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <algorithm>
@@ -569,5 +570,193 @@ Project open(const QString& path) {
         project.entities.push_back(std::move(e));
     }
     return project;
+}
+
+LayoutSnapshot captureLayoutSnapshot(const Project& project) {
+    LayoutSnapshot snap;
+    for (const auto& e : project.entities) {
+        if (!e.removed && e.position.has_value())
+            snap.insert(e.id, *e.position);
+    }
+    return snap;
+}
+
+void applyLayoutSnapshot(Project& project, const LayoutSnapshot& snapshot) {
+    for (auto& e : project.entities) {
+        if (e.removed)
+            continue;
+        const auto it = snapshot.constFind(e.id);
+        if (it != snapshot.cend())
+            e.position = it.value();
+    }
+}
+
+LayoutUndoStack::LayoutUndoStack(int maxDepth) : maxDepth_(qBound(1, maxDepth, 500)) {}
+
+void LayoutUndoStack::pushSnapshot(const LayoutSnapshot& beforeState) {
+    redo_.clear();
+    undo_.append(beforeState);
+    while (undo_.size() > maxDepth_)
+        undo_.removeFirst();
+}
+
+std::optional<LayoutSnapshot> LayoutUndoStack::undo(const LayoutSnapshot& currentState) {
+    if (undo_.isEmpty())
+        return std::nullopt;
+    const LayoutSnapshot prev = undo_.takeLast();
+    redo_.append(currentState);
+    while (redo_.size() > maxDepth_)
+        redo_.removeFirst();
+    return prev;
+}
+
+std::optional<LayoutSnapshot> LayoutUndoStack::redo(const LayoutSnapshot& currentState) {
+    if (redo_.isEmpty())
+        return std::nullopt;
+    const LayoutSnapshot next = redo_.takeLast();
+    undo_.append(currentState);
+    while (undo_.size() > maxDepth_)
+        undo_.removeFirst();
+    return next;
+}
+
+void LayoutUndoStack::clear() {
+    undo_.clear();
+    redo_.clear();
+}
+
+QString formatErColumnTypeForDiagram(const QString& rawType, int maxChars) {
+    const QString t = rawType.trimmed();
+    if (t.isEmpty())
+        return QStringLiteral("?");
+    const int cap = qBound(12, maxChars, 128);
+
+    const QString lower = t.toLower();
+    if (lower.startsWith(QLatin1String("enum(")) || lower.startsWith(QLatin1String("set("))) {
+        const int openPos = t.indexOf(QLatin1Char('('));
+        const int closePos = t.lastIndexOf(QLatin1Char(')'));
+        if (openPos > 0 && closePos > openPos) {
+            const QString prefix = t.left(openPos).toUpper();
+            const QString body = t.mid(openPos + 1, closePos - openPos - 1);
+            int items = body.trimmed().isEmpty() ? 0 : 1;
+            bool inQuote = false;
+            for (int i = 0; i < body.size(); ++i) {
+                const QChar ch = body.at(i);
+                if (ch == QLatin1Char('\'')) {
+                    if (inQuote && i + 1 < body.size() && body.at(i + 1) == QLatin1Char('\'')) {
+                        ++i;
+                        continue;
+                    }
+                    inQuote = !inQuote;
+                } else if (ch == QLatin1Char(',') && !inQuote) {
+                    ++items;
+                }
+            }
+            const QString collapsed = QStringLiteral("%1(%2)").arg(prefix).arg(items);
+            if (t.size() > cap)
+                return collapsed;
+        }
+    }
+
+    if (t.size() > cap)
+        return t.left(cap - 3) + QStringLiteral("...");
+    return t;
+}
+
+QStringList extractSqliteTableLevelPrimaryKeys(const QString& createTableSql) {
+    static const QRegularExpression kPkClauseRe(
+        QStringLiteral("(?:CONSTRAINT\\s+(?:\"[^\"]+\"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_]*)\\s+)?PRIMARY\\s+KEY\\s*\\(([^)]+)\\)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const auto m = kPkClauseRe.match(createTableSql);
+    if (!m.hasMatch())
+        return {};
+
+    QStringList cols;
+    const QString rawList = m.captured(1);
+    const QStringList parts = rawList.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (QString item : parts) {
+        item = item.trimmed();
+        // Strip trailing ASC / DESC or COLLATE clauses before unquoting column name
+        static const QRegularExpression kOrderRe(QStringLiteral("\\s+(?:ASC|DESC)\\s*$"), QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression kCollateRe(QStringLiteral("\\s+COLLATE\\s+\\S+"), QRegularExpression::CaseInsensitiveOption);
+        item.remove(kOrderRe);
+        item.remove(kCollateRe);
+        item = item.trimmed();
+        if (item.size() >= 2 &&
+            ((item.startsWith(QLatin1Char('"')) && item.endsWith(QLatin1Char('"'))) ||
+             (item.startsWith(QLatin1Char('`')) && item.endsWith(QLatin1Char('`'))) ||
+             (item.startsWith(QLatin1Char('[')) && item.endsWith(QLatin1Char(']'))))) {
+            item = item.mid(1, item.size() - 2).trimmed();
+        }
+        if (!item.isEmpty())
+            cols << item;
+    }
+    return cols;
+}
+
+ErFkArrowStyle resolveErFkArrowStyle(bool sourceColumnUnique,
+                                     bool sourceColumnNullable,
+                                     bool identifying) {
+    ErFkArrowStyle style;
+    style.dashed = !identifying;
+    style.targetEndMarker = sourceColumnNullable ? QStringLiteral("0..1") : QStringLiteral("1");
+    if (sourceColumnUnique)
+        style.sourceEndMarker = sourceColumnNullable ? QStringLiteral("0..1") : QStringLiteral("1");
+    else
+        style.sourceEndMarker = QStringLiteral("0..*");
+    return style;
+}
+
+int mergeCommentsIntoErProject(Project& project,
+                               const QHash<QString, QString>& tableCommentsByName,
+                               const QHash<QString, QHash<QString, QString>>& columnCommentsByTable) {
+    QHash<QString, QString> tableLower;
+    for (auto it = tableCommentsByName.constBegin(); it != tableCommentsByName.constEnd(); ++it)
+        tableLower.insert(it.key().toLower(), it.value());
+
+    QHash<QString, QHash<QString, QString>> colsByTableLower;
+    for (auto it = columnCommentsByTable.constBegin(); it != columnCommentsByTable.constEnd(); ++it)
+        colsByTableLower.insert(it.key().toLower(), it.value());
+
+    int updatedCount = 0;
+    for (Entity& ent : project.entities) {
+        if (ent.removed)
+            continue;
+        const QString tblName = ent.table.node.object;
+        const QString tblKey = tblName.toLower();
+
+        if (tableCommentsByName.contains(tblName)) {
+            const QString cmt = tableCommentsByName.value(tblName);
+            if (!cmt.isEmpty() && ent.table.comment != cmt) {
+                ent.table.comment = cmt;
+                ++updatedCount;
+            }
+        } else if (tableLower.contains(tblKey)) {
+            const QString cmt = tableLower.value(tblKey);
+            if (!cmt.isEmpty() && ent.table.comment != cmt) {
+                ent.table.comment = cmt;
+                ++updatedCount;
+            }
+        }
+
+        const QHash<QString, QString> colMap = columnCommentsByTable.contains(tblName)
+                                                   ? columnCommentsByTable.value(tblName)
+                                                   : colsByTableLower.value(tblKey);
+        if (!colMap.isEmpty()) {
+            QHash<QString, QString> colLower;
+            for (auto cit = colMap.constBegin(); cit != colMap.constEnd(); ++cit)
+                colLower.insert(cit.key().toLower(), cit.value());
+            for (TableColumn& col : ent.table.columns) {
+                const QString cmt = colMap.contains(col.name) ? colMap.value(col.name)
+                                                              : colLower.value(col.name.toLower());
+                if (!cmt.isEmpty() && col.comment != cmt) {
+                    col.comment = cmt;
+                    ++updatedCount;
+                }
+            }
+        }
+    }
+    return updatedCount;
 }
 }

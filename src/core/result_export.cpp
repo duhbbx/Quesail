@@ -27,7 +27,9 @@
 #include "quesail/databricks_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
+#include <QDate>
 #include <QDateTime>
+#include <QTime>
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -521,10 +523,13 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
         insert + '\n' + release.join('\n') + "\nEND;\n/\n";
 }
 
-QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QString& columnType) {
+QJsonValue serializeCellToJsonValue(const QVariant& value,
+                                    DatabaseKind kind,
+                                    const QString& columnType,
+                                    bool wrapExportTypes) {
     if (!value.isValid() || value.isNull())
         return QJsonValue(QJsonValue::Null);
-    if (isBitColumnType(columnType)) {
+    if (wrapExportTypes && isBitColumnType(columnType)) {
         const QString bitText = formatBitCellValue(value, columnType);
         bool ok = false;
         const quint64 numeric = bitText.toULongLong(&ok);
@@ -532,19 +537,54 @@ QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QStri
             return QJsonValue(qint64(numeric));
         return bitText;
     }
-    if (supportsVectorService(kind) && columnType == "JSON") {
+    if (wrapExportTypes && supportsVectorService(kind) && columnType == "JSON") {
         const auto nested = QJsonDocument::fromJson(value.toString().toUtf8());
         if (nested.isArray()) return nested.array();
         if (nested.isObject()) return nested.object();
         return QJsonValue::fromVariant(value);
     }
-    if (value.userType() == QMetaType::QByteArray)
-        return QJsonObject{{"base64", QString::fromLatin1(value.toByteArray().toBase64())}};
-    if ((value.userType() == QMetaType::LongLong &&
+    const int type = value.userType();
+    if (type == QMetaType::QDate) {
+        const QDate d = value.toDate();
+        return d.isValid() ? QJsonValue(d.toString(Qt::ISODate)) : QJsonValue(value.toString());
+    }
+    if (type == QMetaType::QTime) {
+        const QTime t = value.toTime();
+        if (!t.isValid())
+            return QJsonValue(value.toString());
+        return QJsonValue(t.toString(t.msec() != 0 ? Qt::ISODateWithMs : Qt::ISODate));
+    }
+    if (type == QMetaType::QDateTime) {
+        const QDateTime dt = value.toDateTime();
+        if (!dt.isValid())
+            return QJsonValue(value.toString());
+        return QJsonValue(dt.toString(dt.time().msec() != 0 ? Qt::ISODateWithMs : Qt::ISODate));
+    }
+    if (type == QMetaType::Double || type == QMetaType::Float) {
+        const double d = value.toDouble();
+        if (std::isnan(d))
+            return QStringLiteral("NaN");
+        if (std::isinf(d))
+            return d > 0.0 ? QStringLiteral("Infinity") : QStringLiteral("-Infinity");
+        return QJsonValue(d);
+    }
+    if (type == QMetaType::QByteArray) {
+        if (wrapExportTypes)
+            return QJsonObject{{"base64", QString::fromLatin1(value.toByteArray().toBase64())}};
+        return QString::fromLatin1(value.toByteArray().toHex());
+    }
+    if ((type == QMetaType::LongLong &&
          (value.toLongLong() > 9007199254740991LL || value.toLongLong() < -9007199254740991LL)) ||
-        value.userType() == QMetaType::ULongLong)
-        return QJsonObject{{"integer", value.toString()}};
+        type == QMetaType::ULongLong) {
+        if (wrapExportTypes)
+            return QJsonObject{{"integer", value.toString()}};
+        return value.toString();
+    }
     return QJsonValue::fromVariant(value);
+}
+
+QJsonValue jsonExportValue(const QVariant& value, DatabaseKind kind, const QString& columnType) {
+    return serializeCellToJsonValue(value, kind, columnType, true);
 }
 
 QString markdownText(QString value) {
@@ -1818,6 +1858,57 @@ QString sanitizeXmlElementName(const QString& rawName) {
     return out;
 }
 
+QStringList sanitizeUniqueXmlElementNames(const QStringList& rawNames, bool asciiOnly) {
+    QStringList result;
+    result.reserve(rawNames.size());
+    QSet<QString> used;
+    for (int i = 0; i < rawNames.size(); ++i) {
+        const QString trimmed = rawNames.at(i).trimmed();
+        QString base;
+        if (asciiOnly) {
+            QString ascii;
+            ascii.reserve(trimmed.size() + 2);
+            bool anyAlnum = false;
+            for (const QChar ch : trimmed) {
+                const ushort u = ch.unicode();
+                const bool okAscii = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+                                     (u >= '0' && u <= '9') || ch == QLatin1Char('_') ||
+                                     ch == QLatin1Char('-') || ch == QLatin1Char('.');
+                if (okAscii) {
+                    if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9'))
+                        anyAlnum = true;
+                    ascii.append(ch);
+                } else {
+                    ascii.append(QLatin1Char('_'));
+                }
+            }
+            if (ascii.isEmpty() || !anyAlnum) {
+                base = QStringLiteral("column_%1").arg(i + 1);
+            } else {
+                const QChar first = ascii.at(0);
+                const ushort fu = first.unicode();
+                const bool isAsciiLetter = (fu >= 'A' && fu <= 'Z') || (fu >= 'a' && fu <= 'z');
+                if (!isAsciiLetter && first != QLatin1Char('_'))
+                    ascii.prepend(QLatin1Char('_'));
+                if (ascii.startsWith(QLatin1String("xml"), Qt::CaseInsensitive))
+                    ascii.prepend(QLatin1Char('_'));
+                base = ascii;
+            }
+        } else {
+            base = sanitizeXmlElementName(
+                trimmed.isEmpty() ? QStringLiteral("column_%1").arg(i + 1) : trimmed);
+        }
+
+        QString candidate = base;
+        int suffix = 2;
+        while (used.contains(candidate))
+            candidate = QStringLiteral("%1_%2").arg(base).arg(suffix++);
+        used.insert(candidate);
+        result.append(candidate);
+    }
+    return result;
+}
+
 QString escapeXmlTextContent(const QString& rawText) {
     QString out;
     out.reserve(rawText.size());
@@ -1847,13 +1938,7 @@ QString exportQueryResultAsXml(const QueryResult& result,
     const QString safeRoot = sanitizeXmlElementName(rootTag.isEmpty() ? QStringLiteral("rows") : rootTag);
     const QString safeRow = sanitizeXmlElementName(rowTag.isEmpty() ? QStringLiteral("row") : rowTag);
 
-    QStringList safeCols;
-    safeCols.reserve(result.columns.size());
-    for (int c = 0; c < result.columns.size(); ++c) {
-        const QString colName = result.columns.at(c).trimmed();
-        safeCols.append(sanitizeXmlElementName(
-            colName.isEmpty() ? QStringLiteral("column_%1").arg(c + 1) : colName));
-    }
+    const QStringList safeCols = sanitizeUniqueXmlElementNames(result.columns, false);
 
     QString out;
     out += QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -1874,5 +1959,198 @@ QString exportQueryResultAsXml(const QueryResult& result,
     }
     out += QStringLiteral("</%1>\n").arg(safeRoot);
     return out;
+}
+
+QString formatCsvFieldWithPolicy(const QString& text,
+                                 bool isNumeric,
+                                 bool isNull,
+                                 QChar delimiter,
+                                 CsvQuotingPolicy policy,
+                                 const QString& nullText,
+                                 bool escapeFormulas) {
+    QString val = isNull ? nullText : text;
+    if (!isNull && escapeFormulas)
+        val = escapeSpreadsheetFormulaCell(val);
+
+    const bool hasSpecial =
+        val.contains(delimiter) ||
+        val.contains(QLatin1Char('"')) ||
+        val.contains(QLatin1Char('\r')) ||
+        val.contains(QLatin1Char('\n')) ||
+        (!val.isEmpty() && (val.at(0).isSpace() || val.at(val.size() - 1).isSpace()));
+
+    bool mustQuote = hasSpecial;
+    switch (policy) {
+    case CsvQuotingPolicy::Minimal:
+        break;
+    case CsvQuotingPolicy::StringsOnly:
+        if (!isNull && !isNumeric)
+            mustQuote = true;
+        break;
+    case CsvQuotingPolicy::AllNonNull:
+        if (!isNull)
+            mustQuote = true;
+        break;
+    case CsvQuotingPolicy::All:
+        mustQuote = true;
+        break;
+    }
+
+    if (!mustQuote)
+        return val;
+    QString escaped = val;
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + escaped + QLatin1Char('"');
+}
+
+QStringList resolveExportColumnHeaders(const QStringList& rawColumnNames,
+                                       const QStringList& columnAliases) {
+    QStringList out;
+    out.reserve(rawColumnNames.size());
+    for (int i = 0; i < rawColumnNames.size(); ++i) {
+        const QString alias = (i < columnAliases.size()) ? columnAliases.at(i).trimmed() : QString();
+        out.append(alias.isEmpty() ? rawColumnNames.at(i) : alias);
+    }
+    return out;
+}
+
+QString formatCsvTimestampForExcel(const QString& rawTimestamp, bool stripFractionalSeconds) {
+    if (!stripFractionalSeconds)
+        return rawTimestamp;
+    const QString s = rawTimestamp.trimmed();
+    // Matches YYYY-MM-DD HH:MM:SS.ffffff (or T separator) -> strip .ffffff while keeping optional trailing Z/tz
+    if (s.size() < 21 || s.at(4) != QLatin1Char('-') || s.at(7) != QLatin1Char('-') ||
+        s.at(13) != QLatin1Char(':') || s.at(16) != QLatin1Char(':') ||
+        s.at(19) != QLatin1Char('.')) {
+        return rawTimestamp;
+    }
+    int fracEnd = 20;
+    while (fracEnd < s.size() && s.at(fracEnd) >= QLatin1Char('0') && s.at(fracEnd) <= QLatin1Char('9'))
+        ++fracEnd;
+    if (fracEnd == 20)
+        return rawTimestamp;
+    return s.left(19) + s.mid(fracEnd);
+}
+
+QString formatLocalizedCsvDecimal(const QString& rawDecimal, QChar decimalSeparator) {
+    const QString s = rawDecimal.trimmed();
+    if (s.isEmpty() || decimalSeparator == QLatin1Char('.'))
+        return rawDecimal;
+
+    int start = 0;
+    if (s.at(0) == QLatin1Char('+') || s.at(0) == QLatin1Char('-'))
+        start = 1;
+    const int dotPos = s.indexOf(QLatin1Char('.'), start);
+    if (dotPos <= start || dotPos + 1 >= s.size())
+        return rawDecimal;
+    if (s.indexOf(QLatin1Char('.'), dotPos + 1) >= 0)
+        return rawDecimal;
+
+    for (int i = start; i < s.size(); ++i) {
+        if (i == dotPos)
+            continue;
+        if (s.at(i) < QLatin1Char('0') || s.at(i) > QLatin1Char('9'))
+            return rawDecimal;
+    }
+    QString out = s;
+    out[dotPos] = decimalSeparator;
+    return out;
+}
+
+QString stripMysqlDefinerClauses(const QString& sqlDump) {
+    if (sqlDump.isEmpty())
+        return sqlDump;
+
+    static const QRegularExpression kVersionedDefinerRe(
+        QStringLiteral("/\\*!50013\\s+DEFINER\\s*=\\s*[^*]+?\\*/\\s*"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kInlineDefinerRe(
+        QStringLiteral("\\bDEFINER\\s*=\\s*(?:CURRENT_USER(?:\\s*\\(\\s*\\))?|`[^`]+`(?:@`[^`]+`)?|'[^']+'(?:@'[^']+')?|[A-Za-z0-9_.$]+@[A-Za-z0-9_.%-]+)\\s*"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    // Strip DEFINER only outside single-quoted string literals
+    QString result;
+    result.reserve(sqlDump.size());
+    const int n = sqlDump.size();
+    int i = 0;
+    int chunkStart = 0;
+    while (i < n) {
+        if (sqlDump.at(i) == QLatin1Char('\'')) {
+            QString segment = sqlDump.mid(chunkStart, i - chunkStart);
+            segment.remove(kVersionedDefinerRe);
+            segment.remove(kInlineDefinerRe);
+            result.append(segment);
+
+            const int litStart = i++;
+            while (i < n) {
+                if (sqlDump.at(i) == QLatin1Char('\\') && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (sqlDump.at(i) == QLatin1Char('\'')) {
+                    if (i + 1 < n && sqlDump.at(i + 1) == QLatin1Char('\'')) {
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            result.append(sqlDump.mid(litStart, i - litStart));
+            chunkStart = i;
+            continue;
+        }
+        ++i;
+    }
+    if (chunkStart < n) {
+        QString segment = sqlDump.mid(chunkStart);
+        segment.remove(kVersionedDefinerRe);
+        segment.remove(kInlineDefinerRe);
+        result.append(segment);
+    }
+    return result;
+}
+
+QStringList filterSafeMysqlDumpExtraFlags(const QStringList& rawFlags,
+                                          QStringList* rejectedFlags) {
+    static const QSet<QString> kExactSafeFlags{
+        QStringLiteral("--hex-blob"),
+        QStringLiteral("--routines"),
+        QStringLiteral("--triggers"),
+        QStringLiteral("--events"),
+        QStringLiteral("--no-tablespaces"),
+        QStringLiteral("--skip-add-locks"),
+        QStringLiteral("--skip-comments"),
+        QStringLiteral("--compact"),
+        QStringLiteral("--complete-insert"),
+        QStringLiteral("--extended-insert"),
+        QStringLiteral("--skip-extended-insert"),
+        QStringLiteral("--insert-ignore"),
+        QStringLiteral("--replace"),
+        QStringLiteral("--no-data"),
+        QStringLiteral("--no-create-info"),
+        QStringLiteral("--single-transaction"),
+        QStringLiteral("--quick"),
+        QStringLiteral("--add-drop-database"),
+        QStringLiteral("--add-drop-table"),
+        QStringLiteral("--skip-triggers")
+    };
+    static const QRegularExpression kValueSafeFlagRe(
+        QStringLiteral("^--(?:set-gtid-purged=(?:OFF|ON|AUTO)|default-character-set=[A-Za-z0-9_]+|max-allowed-packet=\\d+[KMG]?|column-statistics=[01])$"));
+
+    QStringList accepted;
+    for (const QString& raw : rawFlags) {
+        const QString f = raw.trimmed();
+        if (f.isEmpty())
+            continue;
+        if (kExactSafeFlags.contains(f) || kValueSafeFlagRe.match(f).hasMatch()) {
+            if (!accepted.contains(f))
+                accepted << f;
+        } else if (rejectedFlags) {
+            rejectedFlags->append(f);
+        }
+    }
+    return accepted;
 }
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "ai_completion.hpp"
 #include "ai_local_cli.hpp"
+#include <QJsonArray>
 
 namespace quesail {
 
@@ -71,5 +72,54 @@ void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, co
 int aiContextBudget(const AiProfile &profile);
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets);
 AiCliKind aiCliKind(AiProviderKind provider);
+
+struct AiModelListParseResult {
+    bool ok = false;
+    QStringList modelIds;
+    bool receivedHtmlInsteadOfJson = false;
+    QString error;
+};
+AiModelListParseResult parseAiModelListResponse(const QByteArray &responseBody,
+                                                int httpStatusCode = 200);
+
+struct AiHistoryEntry {
+    QString id;
+    QString timestampUtc;
+    QString connectionName;
+    QString database;
+    QString prompt;
+    QString sqlSnippet;
+};
+QJsonArray serializeAiHistoryEntries(const QVector<AiHistoryEntry> &entries, int maxEntries = 200);
+QVector<AiHistoryEntry> parseAiHistoryEntries(const QJsonArray &array, int maxEntries = 200);
+QVector<AiHistoryEntry> searchAiHistoryEntries(const QVector<AiHistoryEntry> &entries,
+                                               const QString &keyword,
+                                               const QString &connectionFilter = {});
+
+struct AiEndpointValidation {
+    bool valid = false;
+    QString normalizedEndpoint;
+    bool isLoopback = false;
+    bool usesHttps = false;
+    bool allowCustomCaBundle = false;
+    QString warning;
+    QString error;
+};
+
+AiEndpointValidation validateCustomAiEndpoint(const QString &rawEndpoint,
+                                              bool legacyCompletionsMode = false,
+                                              const QString &customCaPemPath = {});
+
+struct AiProxyConfigValidation {
+    bool valid = false;
+    QString sanitizedDisplayUrl;
+    QString scheme;
+    QString host;
+    int port = 0;
+    bool hasAuth = false;
+    QString error;
+};
+
+AiProxyConfigValidation validateAiAssistantProxyUrl(const QString &rawProxyUrl);
 
 }

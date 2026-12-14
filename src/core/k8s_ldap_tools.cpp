@@ -781,4 +781,69 @@ QVector<LdapEntry> parseLdifEntries(const QString &ldifText, bool maskSecrets) {
     return entries;
 }
 
+KubePortForwardCommand buildKubePortForwardCommand(const KubePortForwardSpec &spec) {
+    KubePortForwardCommand cmd;
+    const QString resourceName = spec.resourceName.trimmed();
+    const QString resourceType = spec.resourceType.trimmed().isEmpty()
+                                     ? QStringLiteral("svc")
+                                     : spec.resourceType.trimmed().toLower();
+    const QString listenAddress = spec.listenAddress.trimmed().isEmpty()
+                                      ? QStringLiteral("127.0.0.1")
+                                      : spec.listenAddress.trimmed();
+
+    auto isSafeToken = [](const QString &tok) {
+        if (tok.isEmpty() || tok.contains(QChar::Null))
+            return false;
+        for (const QChar ch : tok) {
+            if (ch.isSpace() || ch == QLatin1Char(';') || ch == QLatin1Char('&') ||
+                ch == QLatin1Char('|') || ch == QLatin1Char('$') || ch == QLatin1Char('`') ||
+                ch == QLatin1Char('\'') || ch == QLatin1Char('"')) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    static const QSet<QString> kAllowedTypes{
+        QStringLiteral("svc"), QStringLiteral("service"),
+        QStringLiteral("pod"), QStringLiteral("pods"),
+        QStringLiteral("deployment"), QStringLiteral("deploy"),
+        QStringLiteral("statefulset"), QStringLiteral("sts")
+    };
+    if (!kAllowedTypes.contains(resourceType)) {
+        cmd.error = QStringLiteral("不支持的 Kubernetes 端口转发资源类型。");
+        return cmd;
+    }
+    if (!isSafeToken(resourceName) || !isSafeToken(listenAddress)) {
+        cmd.error = QStringLiteral("Kubernetes 资源名称或监听地址包含非法字符。");
+        return cmd;
+    }
+    if (!spec.contextName.trimmed().isEmpty() && !isSafeToken(spec.contextName.trimmed())) {
+        cmd.error = QStringLiteral("Kubernetes context 名称无效。");
+        return cmd;
+    }
+    if (!spec.namespaceName.trimmed().isEmpty() && !isSafeToken(spec.namespaceName.trimmed())) {
+        cmd.error = QStringLiteral("Kubernetes namespace 名称无效。");
+        return cmd;
+    }
+    if (spec.localPort < 1 || spec.localPort > 65535 ||
+        spec.remotePort < 1 || spec.remotePort > 65535) {
+        cmd.error = QStringLiteral("端口转发端口号必须在 1 到 65535 之间。");
+        return cmd;
+    }
+
+    if (!spec.contextName.trimmed().isEmpty())
+        cmd.arguments << QStringLiteral("--context") << spec.contextName.trimmed();
+    if (!spec.namespaceName.trimmed().isEmpty())
+        cmd.arguments << QStringLiteral("-n") << spec.namespaceName.trimmed();
+    cmd.arguments << QStringLiteral("port-forward")
+                  << QStringLiteral("--address") << listenAddress
+                  << QStringLiteral("%1/%2").arg(resourceType, resourceName)
+                  << QStringLiteral("%1:%2").arg(spec.localPort).arg(spec.remotePort);
+
+    cmd.valid = true;
+    cmd.displayCommand = cmd.program + QLatin1Char(' ') + cmd.arguments.join(QLatin1Char(' '));
+    return cmd;
+}
+
 } // namespace quesail

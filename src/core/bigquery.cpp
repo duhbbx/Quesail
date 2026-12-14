@@ -3,6 +3,7 @@
 #include "quesail/metadata_cache.hpp"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSaveFile>
@@ -649,6 +650,142 @@ QString exportBigQueryDataset(const ConnectionProfile& profile,const CatalogNode
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QString buildBigQueryScheduledJobsSql(const BigQuerySavedQueryInspectOptions& options) {
+    static const QRegularExpression projectPattern(QStringLiteral("^[a-z][a-z0-9-]{0,62}$"));
+    static const QRegularExpression regionPattern(QStringLiteral("^region-[a-z0-9-]{1,64}$"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression datasetPattern(QStringLiteral("^[A-Za-z0-9_]{1,1024}$"));
+
+    const QString project = options.projectId.trimmed();
+    QString region = options.region.trimmed().toLower();
+    if (region.isEmpty())
+        region = QStringLiteral("region-us");
+    else if (!region.startsWith(QLatin1String("region-")))
+        region = QStringLiteral("region-") + region;
+
+    if (!projectPattern.match(project).hasMatch() || !regionPattern.match(region).hasMatch())
+        return {};
+
+    const QString dataset = options.dataset.trimmed();
+    if (!dataset.isEmpty() && !datasetPattern.match(dataset).hasMatch())
+        return {};
+
+    const int days = qBound(1, options.lookbackDays, 180);
+    const int limit = qBound(1, options.limit, 1000);
+
+    QStringList predicates;
+    predicates << QStringLiteral("creation_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL %1 DAY)").arg(days);
+    if (options.scheduledOnly)
+        predicates << QStringLiteral("job_id LIKE 'scheduled_query_%'");
+    if (!dataset.isEmpty())
+        predicates << QStringLiteral("destination_table.dataset_id = '%1'").arg(dataset);
+
+    return QStringLiteral(
+               "SELECT job_id, creation_time, state, user_email, query\n"
+               "FROM %1.%2.INFORMATION_SCHEMA.JOBS_BY_PROJECT\n"
+               "WHERE %3\n"
+               "ORDER BY creation_time DESC\n"
+               "LIMIT %4;")
+        .arg(bigQueryIdentifier(project),
+             bigQueryIdentifier(region),
+             predicates.join(QStringLiteral("\n  AND ")))
+        .arg(limit);
+}
+
+QString buildBigQueryDatasetRoutinesSql(const QString& projectId, const QString& dataset) {
+    static const QRegularExpression projectPattern(QStringLiteral("^[a-z][a-z0-9-]{0,62}$"));
+    static const QRegularExpression datasetPattern(QStringLiteral("^[A-Za-z0-9_]{1,1024}$"));
+    const QString project = projectId.trimmed();
+    const QString ds = dataset.trimmed();
+    if (!projectPattern.match(project).hasMatch() || !datasetPattern.match(ds).hasMatch())
+        return {};
+
+    return QStringLiteral(
+               "SELECT routine_name, routine_type, routine_definition, last_altered\n"
+               "FROM %1.%2.INFORMATION_SCHEMA.ROUTINES\n"
+               "ORDER BY routine_name;")
+        .arg(bigQueryIdentifier(project), bigQueryIdentifier(ds));
+}
+
+QString buildBigQueryTableDetailsSql(const QString& projectId,
+                                     const QString& dataset,
+                                     const QString& tableName) {
+    static const QRegularExpression projectPattern(QStringLiteral("^[a-z][a-z0-9-]{0,62}$"));
+    static const QRegularExpression identPattern(QStringLiteral("^[A-Za-z0-9_]{1,1024}$"));
+    const QString project = projectId.trimmed();
+    const QString ds = dataset.trimmed();
+    const QString tbl = tableName.trimmed();
+    if (!projectPattern.match(project).hasMatch() ||
+        !identPattern.match(ds).hasMatch() ||
+        !identPattern.match(tbl).hasMatch()) {
+        return {};
+    }
+
+    QString tblLit = tbl;
+    tblLit.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT t.table_catalog, t.table_schema, t.table_name, t.table_type, t.creation_time, "
+        "s.total_rows, s.total_logical_bytes, s.total_physical_bytes "
+        "FROM %1.%2.INFORMATION_SCHEMA.TABLES t "
+        "LEFT JOIN %1.%2.INFORMATION_SCHEMA.TABLE_STORAGE s "
+        "ON s.table_schema = t.table_schema AND s.table_name = t.table_name "
+        "WHERE t.table_name = '%3';")
+        .arg(bigQueryIdentifier(project), bigQueryIdentifier(ds), tblLit);
+}
+
+QString formatBigQueryNestedValuePreview(const QJsonValue& val,
+                                         int maxDepth,
+                                         int maxChars) {
+    const int capDepth = qBound(1, maxDepth, 16);
+    const int capChars = qBound(64, maxChars, 65536);
+
+    auto sanitize = [&](auto& self, const QJsonValue& v, int depth) -> QJsonValue {
+        if (depth >= capDepth && (v.isObject() || v.isArray()))
+            return QStringLiteral("...");
+        if (v.isArray()) {
+            QJsonArray out;
+            const QJsonArray arr = v.toArray();
+            for (int i = 0; i < arr.size() && i < 200; ++i)
+                out.append(self(self, arr.at(i), depth + 1));
+            if (arr.size() > 200)
+                out.append(QStringLiteral("...(+%1 more)").arg(arr.size() - 200));
+            return out;
+        }
+        if (v.isObject()) {
+            QJsonObject out;
+            const QJsonObject obj = v.toObject();
+            int count = 0;
+            for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                if (++count > 200)
+                    break;
+                out.insert(it.key(), self(self, it.value(), depth + 1));
+            }
+            return out;
+        }
+        return v;
+    };
+
+    const QJsonValue bounded = sanitize(sanitize, val, 0);
+    QString text;
+    if (bounded.isObject())
+        text = QString::fromUtf8(QJsonDocument(bounded.toObject()).toJson(QJsonDocument::Compact));
+    else if (bounded.isArray())
+        text = QString::fromUtf8(QJsonDocument(bounded.toArray()).toJson(QJsonDocument::Compact));
+    else
+        text = bounded.toVariant().toString();
+
+    if (text.size() > capChars)
+        return text.left(capChars - 3) + QStringLiteral("...");
+    return text;
+}
+
+QStringList bigQueryRequiredOAuthScopes(bool includesGoogleDriveExternalTables) {
+    QStringList scopes{QStringLiteral("https://www.googleapis.com/auth/bigquery")};
+    if (includesGoogleDriveExternalTables)
+        scopes << QStringLiteral("https://www.googleapis.com/auth/drive.readonly");
+    return scopes;
 }
 
 }

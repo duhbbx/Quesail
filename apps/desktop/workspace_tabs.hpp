@@ -85,4 +85,68 @@ private:
 
 bool canCloseWorkspaceTabAt(int index, int totalTabs, bool allowClosingLastTab = true);
 
+struct WorkspaceTabCloseEntry {
+    int tabIndex = -1;
+    QString profileId;
+    bool isQueryTab = false;
+    bool hasUnsavedChanges = false;
+};
+enum class TabDisconnectAction {
+    KeepUntouched,
+    DetachPreserveDraft,
+    CloseTransient
+};
+struct TabDisconnectDecision {
+    int tabIndex = -1;
+    TabDisconnectAction action = TabDisconnectAction::KeepUntouched;
+};
+QVector<TabDisconnectDecision> planTabsOnConnectionClose(
+    const QVector<WorkspaceTabCloseEntry> &tabs,
+    const QString &closingProfileId,
+    bool preserveQueryTabs = true);
+
+class MruTabOrder {
+public:
+    void recordActivation(int tabId);
+    void removeTab(int tabId);
+    QVector<int> orderedIds() const { return order_; }
+    int nextTab(int currentTabId, int step = 1) const;
+private:
+    QVector<int> order_;
+};
+
+struct TabTitleCandidate {
+    QString baseTitle;
+    QString databaseName;
+    QString connectionName;
+};
+QStringList computeDisambiguatedTabTitles(const QVector<TabTitleCandidate> &tabs);
+
+QString makeWorkspaceObjectTabKey(const QString &profileId,
+                                  const QString &database,
+                                  const QString &schema,
+                                  const QString &tabKind,
+                                  const QString &objectName);
+int findExistingWorkspaceTabByKey(const QStringList &openTabKeys,
+                                  const QString &candidateKey);
+
+struct TabConnectionContext {
+    int tabId = -1;
+    QString profileId;
+    QString databaseName;
+    quesail::ConnectionEnvironment environment = quesail::ConnectionEnvironment::Unspecified;
+    QColor accentColor;
+};
+
+bool updateTabConnectionContextInPlace(QVector<TabConnectionContext> &openTabs,
+                                       int targetTabId,
+                                       const QString &newProfileId,
+                                       const QString &newDatabase,
+                                       quesail::ConnectionEnvironment newEnv,
+                                       bool darkTheme = false);
+
+bool shouldConfirmBeforeClosingQueryTab(bool hasUnsavedEdits,
+                                        const QString &draftSql,
+                                        bool confirmEnabled = true);
+
 } // namespace quesail::ui

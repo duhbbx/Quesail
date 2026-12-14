@@ -7,6 +7,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace quesail {
@@ -958,6 +959,82 @@ bool shouldPauseMonitorAutoRefresh(bool connectionOpen,
            trimmed.contains(QStringLiteral("server closed"), Qt::CaseInsensitive) ||
            trimmed.contains(QStringLiteral("gone away"), Qt::CaseInsensitive) ||
            trimmed.contains(QStringLiteral("ORA-03114"), Qt::CaseInsensitive);
+}
+
+bool isRedshiftServerlessHost(const QString &host) {
+    const QString h = host.trimmed().toLower();
+    return h.endsWith(QLatin1String(".redshift-serverless.amazonaws.com")) ||
+           h.endsWith(QLatin1String(".redshift-serverless.amazonaws.com.cn"));
+}
+
+QString buildRedshiftActiveQueriesSql(bool serverless, int maxRows) {
+    const int cap = qBound(1, maxRows, 5000);
+    if (serverless) {
+        return QStringLiteral(
+                   "SELECT query_id, session_id, user_id, database_name, status, "
+                   "start_time, elapsed_time, LEFT(query_text, 4000) AS query_text "
+                   "FROM sys_query_history "
+                   "WHERE status IN ('running', 'queued') "
+                   "ORDER BY start_time DESC "
+                   "LIMIT %1;")
+            .arg(cap);
+    }
+    return QStringLiteral(
+               "SELECT pid, user_name, db_name, status, starttime, duration, "
+               "LEFT(query, 4000) AS query_text "
+               "FROM stv_recents "
+               "WHERE status = 'Running' "
+               "ORDER BY starttime DESC "
+               "LIMIT %1;")
+        .arg(cap);
+}
+
+IdleInTransactionSummary detectIdleInTransactionSessions(const QVector<DbSessionInfo> &sessions,
+                                                           qint64 thresholdMs) {
+    IdleInTransactionSummary summary;
+    const qint64 effectiveThreshold = qMax<qint64>(0, thresholdMs);
+    for (const DbSessionInfo &s : sessions) {
+        if (!s.state.toLower().contains(QLatin1String("idle in transaction")))
+            continue;
+        ++summary.totalIdleInTxn;
+        summary.maxIdleMs = qMax(summary.maxIdleMs, s.durationMs);
+        if (s.durationMs >= effectiveThreshold) {
+            summary.exceedsThreshold = true;
+            if (!s.sessionId.trimmed().isEmpty())
+                summary.offendingSessionIds.append(s.sessionId.trimmed());
+        }
+    }
+    return summary;
+}
+
+QString buildPostgresIdleInTransactionTimeoutSql(int timeoutMs, bool sessionScope) {
+    const int boundedMs = qBound(0, timeoutMs, 86400000);
+    return QStringLiteral("SET %1 idle_in_transaction_session_timeout = %2;")
+        .arg(sessionScope ? QStringLiteral("SESSION") : QStringLiteral("LOCAL"))
+        .arg(boundedMs);
+}
+
+DashboardChartZoomBounds clampDashboardChartZoom(double requestedZoom,
+                                                 int baseWindowSeconds,
+                                                 double minZoom,
+                                                 double maxZoom) {
+    DashboardChartZoomBounds bounds;
+    const double lo = (std::isfinite(minZoom) && minZoom > 0.01) ? minZoom : 0.25;
+    const double hi = (std::isfinite(maxZoom) && maxZoom >= lo) ? maxZoom : 16.0;
+    const int baseSec = qBound(10, baseWindowSeconds, 86400);
+
+    if (!std::isfinite(requestedZoom) || requestedZoom <= 0.0) {
+        bounds.zoomFactor = 1.0;
+        bounds.visibleWindowSeconds = baseSec;
+        bounds.clamped = true;
+        return bounds;
+    }
+
+    const double clampedZoom = qBound(lo, requestedZoom, hi);
+    bounds.zoomFactor = clampedZoom;
+    bounds.clamped = (clampedZoom != requestedZoom);
+    bounds.visibleWindowSeconds = qBound(10, int(std::llround(double(baseSec) / clampedZoom)), 86400);
+    return bounds;
 }
 
 } // namespace quesail

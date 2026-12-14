@@ -707,4 +707,112 @@ bool viewDefinitionHasTopLevelOrderBy(const QString& viewSql) {
     }
     return false;
 }
+
+QStringList buildQuickAlterViewStatements(DatabaseKind kind,
+                                          const QString& schema,
+                                          const QString& viewName,
+                                          const QString& selectBody) {
+    const QString view = viewName.trimmed();
+    QString body = selectBody.trimmed();
+    while (body.endsWith(QLatin1Char(';')))
+        body.chop(1);
+    body = body.trimmed();
+    if (view.isEmpty() || body.isEmpty())
+        return {};
+
+    const QString sch = schema.trimmed();
+    const QString target = sch.isEmpty()
+        ? quoteIdentifier(view, kind)
+        : (quoteIdentifier(sch, kind) + QLatin1Char('.') + quoteIdentifier(view, kind));
+
+    if (kind == DatabaseKind::SQLServer || kind == DatabaseKind::Firebird) {
+        return {QStringLiteral("CREATE OR ALTER VIEW %1 AS\n%2;").arg(target, body)};
+    }
+    if (kind == DatabaseKind::SQLite) {
+        return {
+            QStringLiteral("DROP VIEW IF EXISTS %1;").arg(target),
+            QStringLiteral("CREATE VIEW %1 AS\n%2;").arg(target, body),
+        };
+    }
+    return {QStringLiteral("CREATE OR REPLACE VIEW %1 AS\n%2;").arg(target, body)};
+}
+
+QString normalizeViewSourcePreservingLiterals(const QString& viewSql) {
+    const int n = viewSql.size();
+    QString normalized;
+    normalized.reserve(n);
+
+    QString lineBuf;
+    auto flushLine = [&](bool appendNewline) {
+        while (!lineBuf.isEmpty() &&
+               (lineBuf.back() == QLatin1Char(' ') || lineBuf.back() == QLatin1Char('\t'))) {
+            lineBuf.chop(1);
+        }
+        normalized.append(lineBuf);
+        lineBuf.clear();
+        if (appendNewline)
+            normalized.append(QLatin1Char('\n'));
+    };
+
+    QChar quote;
+    bool inDollarTag = false;
+    QString dollarTag;
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = viewSql.at(i);
+        if (inDollarTag) {
+            if (viewSql.mid(i, dollarTag.size()) == dollarTag) {
+                lineBuf.append(dollarTag);
+                i += dollarTag.size() - 1;
+                inDollarTag = false;
+                dollarTag.clear();
+            } else {
+                lineBuf.append(ch);
+            }
+            continue;
+        }
+        if (!quote.isNull()) {
+            lineBuf.append(ch);
+            if (ch == quote) {
+                if (i + 1 < n && viewSql.at(i + 1) == quote) {
+                    lineBuf.append(viewSql.at(++i));
+                } else {
+                    quote = QChar();
+                }
+            }
+            continue;
+        }
+
+        if (ch == QLatin1Char('\r')) {
+            if (i + 1 < n && viewSql.at(i + 1) == QLatin1Char('\n'))
+                ++i;
+            flushLine(true);
+            continue;
+        }
+        if (ch == QLatin1Char('\n')) {
+            flushLine(true);
+            continue;
+        }
+        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"')) {
+            quote = ch;
+            lineBuf.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('$')) {
+            int j = i + 1;
+            while (j < n && (viewSql.at(j).isLetterOrNumber() || viewSql.at(j) == QLatin1Char('_')))
+                ++j;
+            if (j < n && viewSql.at(j) == QLatin1Char('$')) {
+                dollarTag = viewSql.mid(i, j - i + 1);
+                inDollarTag = true;
+                lineBuf.append(dollarTag);
+                i = j;
+                continue;
+            }
+        }
+        lineBuf.append(ch);
+    }
+    flushLine(false);
+    return normalized;
+}
 }

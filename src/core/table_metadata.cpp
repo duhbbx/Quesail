@@ -732,7 +732,35 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (cancel->load()) throw;
             }
         }
-        r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){if(k==K::OceanBase && row[3].toString()=="__pk_increment" && std::none_of(d.columns.cbegin(),d.columns.cend(),[](const auto& c){return c.name=="__pk_increment";}))continue;d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
+        const bool hasStatExpression = usesStandardMySqlDialect(k) &&
+            QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(8, 0, 13);
+        r=q(QStringLiteral("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment") +
+            (hasStatExpression ? QStringLiteral(",expression") : QString()) +
+            QStringLiteral(" FROM information_schema.statistics") + filter +
+            QStringLiteral(" ORDER BY index_name,seq_in_index"));
+        QMap<QString,int> indexes;
+        for(auto row:r.rows){
+            auto name=row[0].toString();
+            if(name=="PRIMARY"){if(k==K::OceanBase && row[3].toString()=="__pk_increment" && std::none_of(d.columns.cbegin(),d.columns.cend(),[](const auto& c){return c.name=="__pk_increment";}))continue;d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}
+            if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}
+            auto& o=d.objects[indexes[name]];
+            if(row[3].isNull()){
+                o.protectedReason="表达式索引请使用完整定义编辑";
+                if (hasStatExpression && row.size() > 8 && !row[8].isNull()) {
+                    const QString exprPart = formatMysqlIndexKeyPart(
+                        k, {}, row[8].toString(), {}, row[5].toString());
+                    if (!exprPart.isEmpty()) {
+                        if (!o.expression.isEmpty()) o.expression += ", ";
+                        o.expression += exprPart;
+                    }
+                }
+                continue;
+            }
+            const QString field = formatMysqlIndexKeyPart(
+                k, row[3].toString(), {}, row[4], row[5].toString());
+            if(!o.expression.isEmpty())o.expression+=", ";
+            o.expression+=field;
+        }
         if (k == K::GoldenDb && !d.rawSql.isEmpty()) {
             readGoldenDbIndexes(d);
             if (goldenDbCatalogAvailable(db,"SELECT owner,table_name,tablespace_name FROM all_tables WHERE 1=0",cancel)) {

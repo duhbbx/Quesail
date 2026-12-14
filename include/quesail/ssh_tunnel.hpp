@@ -92,4 +92,35 @@ bool isSafeSshTunnelLocalPort(int localPort,
                               int remoteDbPort,
                               const QString &remoteDbHost,
                               QString *warning = nullptr);
+
+struct SshJumpHop {
+    QString user;
+    QString host;
+    int port = 22;
+};
+
+struct SshJumpChainResult {
+    bool valid = false;
+    QVector<SshJumpHop> hops;
+    QString proxyJumpSpec;
+    QString error;
+};
+
+SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops = 5);
+
+struct SshCliTunnelSpec {
+    QString sshUser;
+    QString sshHost;
+    int sshPort = 22;
+    int localPort = 0;
+    QString remoteHost;
+    int remotePort = 0;
+    QString remoteUnixSocketPath;
+    QString identityFile;
+    bool enableGssapiKerberos = false;
+    bool batchMode = true;
+};
+
+QStringList buildNativeSshCliTunnelArgs(const SshCliTunnelSpec &spec);
+bool isTailscaleSshHost(const QString &host);
 }

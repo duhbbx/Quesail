@@ -1,5 +1,6 @@
 #pragma once
 #include "database.hpp"
+#include <QJsonObject>
 namespace quesail {
 bool supportsExplainStatement(DatabaseKind kind, const QString &firstKeyword,
                               const QString &secondKeyword = {});
@@ -13,4 +14,12 @@ struct TrinoExplainAnalyzeSummary {
     QString outputRows;
 };
 TrinoExplainAnalyzeSummary parseTrinoExplainAnalyzeSummary(const QString &planText);
+QString buildDialectExplainSql(DatabaseKind kind,
+                               const QString &sql,
+                               bool analyze = false,
+                               bool genericPlan = false,
+                               int pgMajorVersion = 16);
+QJsonObject buildMongoExplainCommand(const QString &collection,
+                                     const QJsonObject &filter,
+                                     const QString &verbosity = QStringLiteral("executionStats"));
 }

@@ -1050,4 +1050,134 @@ AwsRdsIamValidation validateAwsRdsIamTarget(const QString &host,
     return out;
 }
 
+SafeExternalCommandSpec parseSafePasswordExecCommand(const QString &commandLine,
+                                                     bool isIamCommandAuth) {
+    SafeExternalCommandSpec spec;
+    spec.shouldMaskInputUi = !isIamCommandAuth;
+
+    const QString trimmed = commandLine.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QChar::Null) ||
+        trimmed.contains(QLatin1Char('\n')) || trimmed.contains(QLatin1Char('\r'))) {
+        spec.error = QStringLiteral("外部认证命令不能为空，且不能包含控制或换行字符。");
+        return spec;
+    }
+
+    QStringList tokens;
+    QString current;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool hasToken = false;
+
+    for (int i = 0; i < trimmed.size(); ++i) {
+        const QChar ch = trimmed.at(i);
+        if (ch == QLatin1Char('\\') && !inSingle && i + 1 < trimmed.size()) {
+            const QChar next = trimmed.at(i + 1);
+            if (next.isSpace() || next == QLatin1Char('"') || next == QLatin1Char('\'') || next == QLatin1Char('\\')) {
+                current.append(next);
+                hasToken = true;
+                ++i;
+                continue;
+            }
+        }
+        if (ch == QLatin1Char('\'') && !inDouble) {
+            inSingle = !inSingle;
+            hasToken = true;
+            continue;
+        }
+        if (ch == QLatin1Char('"') && !inSingle) {
+            inDouble = !inDouble;
+            hasToken = true;
+            continue;
+        }
+        if (!inSingle && !inDouble) {
+            if (ch == QLatin1Char(';') || ch == QLatin1Char('|') || ch == QLatin1Char('&') ||
+                ch == QLatin1Char('`') || ch == QLatin1Char('>') || ch == QLatin1Char('<') ||
+                (ch == QLatin1Char('$') && i + 1 < trimmed.size() && trimmed.at(i + 1) == QLatin1Char('('))) {
+                spec.error = QStringLiteral("外部认证命令禁止使用管道、重定向或命令替换等 Shell 语法。");
+                return spec;
+            }
+            if (ch.isSpace()) {
+                if (hasToken) {
+                    tokens.append(current);
+                    current.clear();
+                    hasToken = false;
+                }
+                continue;
+            }
+        }
+        current.append(ch);
+        hasToken = true;
+    }
+    if (inSingle || inDouble) {
+        spec.error = QStringLiteral("外部认证命令引号未闭合。");
+        return spec;
+    }
+    if (hasToken)
+        tokens.append(current);
+
+    if (tokens.isEmpty() || tokens.first().trimmed().isEmpty()) {
+        spec.error = QStringLiteral("缺少外部认证可执行程序名称。");
+        return spec;
+    }
+
+    spec.valid = true;
+    spec.program = tokens.first();
+    spec.arguments = tokens.mid(1);
+    return spec;
+}
+
+QStringList buildAwsSsmPortForwardArgs(const AwsSsmPortForwardSpec &spec) {
+    const QString instanceId = spec.instanceId.trimmed();
+    const QString region = spec.region.trimmed().toLower();
+    const QString profile = spec.profileName.trimmed();
+    const QString remoteHost = spec.remoteHost.trimmed();
+
+    static const QRegularExpression kInstanceRe(QStringLiteral("^(?:i|mi)-[0-9a-fA-F]{8,32}$"));
+    static const QRegularExpression kRegionRe(QStringLiteral("^[a-z]{2}(?:-[a-z]+)+-\\d+$"));
+    if (!kInstanceRe.match(instanceId).hasMatch())
+        throw std::runtime_error("AWS SSM 实例 ID 格式无效（需为 i-... 或 mi-...）。");
+    if (!kRegionRe.match(region).hasMatch())
+        throw std::runtime_error("AWS SSM 区域标识格式无效。");
+    if (spec.remotePort < 1 || spec.remotePort > 65535 ||
+        spec.localPort < 1 || spec.localPort > 65535) {
+        throw std::runtime_error("AWS SSM 端口转发端口号必须在 1 到 65535 之间。");
+    }
+
+    auto safeToken = [](const QString &tok) {
+        if (tok.contains(QChar::Null))
+            return false;
+        for (const QChar ch : tok) {
+            if (ch.isSpace() || ch == QLatin1Char(';') || ch == QLatin1Char('&') ||
+                ch == QLatin1Char('|') || ch == QLatin1Char('$') || ch == QLatin1Char('`')) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!remoteHost.isEmpty() && !safeToken(remoteHost))
+        throw std::runtime_error("AWS SSM 远端数据库主机名包含非法字符。");
+    if (!profile.isEmpty() && !safeToken(profile))
+        throw std::runtime_error("AWS SSM Profile 名称包含非法字符。");
+
+    QJsonObject params;
+    params.insert(QStringLiteral("portNumber"), QJsonArray{QString::number(spec.remotePort)});
+    params.insert(QStringLiteral("localPortNumber"), QJsonArray{QString::number(spec.localPort)});
+    QString docName = QStringLiteral("AWS-StartPortForwardingSession");
+    if (!remoteHost.isEmpty()) {
+        docName = QStringLiteral("AWS-StartPortForwardingSessionToRemoteHost");
+        params.insert(QStringLiteral("host"), QJsonArray{remoteHost});
+    }
+
+    QStringList args;
+    args << QStringLiteral("ssm") << QStringLiteral("start-session")
+         << QStringLiteral("--target") << instanceId
+         << QStringLiteral("--document-name") << docName
+         << QStringLiteral("--parameters")
+         << QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact))
+         << QStringLiteral("--region") << region;
+    if (!profile.isEmpty())
+        args << QStringLiteral("--profile") << profile;
+    return args;
+}
+
 } // namespace quesail

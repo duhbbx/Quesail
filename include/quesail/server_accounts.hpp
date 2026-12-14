@@ -76,5 +76,61 @@ void applyServerAccountChange(Database &, const ConnectionProfile &, const Serve
 bool isAccountPasswordExpiredError(DatabaseKind kind, const QString &errorMessage);
 QString buildPasswordChangePreviewSql(DatabaseKind kind, const QString &userName,
                                       const QString &host = {});
+struct MysqlPrivilegeDescriptor {
+    QString name;
+    bool dynamicPrivilege = false;
+    QString description;
+};
+QVector<MysqlPrivilegeDescriptor> describeAndSortMysqlPrivileges(
+    const QStringList &privileges);
+
+/// PostgreSQL row-level security policy definition and SQL helpers.
+struct PgRlsPolicyEntry {
+    QString policyName;
+    QString command = QStringLiteral("ALL"); // ALL, SELECT, INSERT, UPDATE, DELETE
+    bool permissive = true;
+    QStringList roles;
+    QString usingExpr;
+    QString withCheckExpr;
+};
+
+QString buildPgListPoliciesSql(const QString &schema, const QString &table);
+QString buildPgToggleRlsSql(const QString &schema,
+                              const QString &table,
+                              bool enable,
+                              bool force = false);
+QString buildPgCreateRlsPolicySql(const QString &schema,
+                                  const QString &table,
+                                  const PgRlsPolicyEntry &policy);
+QString buildPgDropRlsPolicySql(const QString &schema,
+                                const QString &table,
+                                const QString &policyName,
+                                bool ifExists = true);
+
+/// Escapes SQL LIKE wildcards (`\` / `_` / `%`) for MySQL schema-level GRANT targets.
+QString escapeMysqlGrantSchemaPattern(const QString &schemaName);
+QString buildMysqlSchemaGrantSql(const QString &accountLiteral,
+                                 const QString &schemaName,
+                                 const QStringList &privileges,
+                                 bool grantOption = false,
+                                 bool escapeWildcards = true);
+
+QString redactPgUserMappingOptions(const QStringList &rawOptions);
+QString buildPgTablePrivilegeSql(const QString &schema,
+                                 const QString &table,
+                                 const QString &granteeRole,
+                                 const QStringList &privileges,
+                                 bool grant,
+                                 bool withGrantOption = false,
+                                 bool cascade = false);
+QString buildMysqlListRolesSql(DatabaseKind kind);
+QString buildMysqlRoleMembershipSql(const QString &roleLiteral,
+                                    const QString &granteeLiteral,
+                                    bool grant,
+                                    bool withAdminOption = false);
+QString buildMysqlSetDefaultRoleSql(const QString &granteeLiteral,
+                                    const QStringList &roleLiterals,
+                                    bool allRoles = false,
+                                    bool none = false);
 
 } // namespace quesail

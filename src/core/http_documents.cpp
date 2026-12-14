@@ -253,4 +253,48 @@ QueryResult decodeHttpDocumentResult(K kind,const QJsonObject& command,int statu
     }
     return result;
 }
+
+QJsonObject buildElasticsearchSearchBody(const QString& queryString,
+                                         const QStringList& sourceFields,
+                                         const QString& sortField,
+                                         bool sortDescending,
+                                         int from,
+                                         int size) {
+    QJsonObject body;
+    body.insert(QStringLiteral("from"), qMax(0, from));
+    body.insert(QStringLiteral("size"), qBound(1, size, 10000));
+
+    const QString trimmedQuery = queryString.trimmed();
+    QJsonObject queryObj;
+    if (trimmedQuery.isEmpty()) {
+        queryObj.insert(QStringLiteral("match_all"), QJsonObject{});
+    } else {
+        QJsonObject qsObj;
+        qsObj.insert(QStringLiteral("query"), trimmedQuery);
+        queryObj.insert(QStringLiteral("query_string"), qsObj);
+    }
+    body.insert(QStringLiteral("query"), queryObj);
+
+    QJsonArray srcArr;
+    for (const QString& rawField : sourceFields) {
+        const QString f = rawField.trimmed();
+        if (!f.isEmpty())
+            srcArr.append(f);
+    }
+    if (!srcArr.isEmpty())
+        body.insert(QStringLiteral("_source"), srcArr);
+
+    const QString trimmedSort = sortField.trimmed();
+    if (!trimmedSort.isEmpty()) {
+        QJsonObject orderObj;
+        orderObj.insert(QStringLiteral("order"),
+                        sortDescending ? QStringLiteral("desc") : QStringLiteral("asc"));
+        QJsonObject sortItem;
+        sortItem.insert(trimmedSort, orderObj);
+        QJsonArray sortArr;
+        sortArr.append(sortItem);
+        body.insert(QStringLiteral("sort"), sortArr);
+    }
+    return body;
+}
 }

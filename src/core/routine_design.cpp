@@ -4,6 +4,8 @@
 #include "quesail/expression_routines.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/iris_sources.hpp"
+#include <QRegularExpression>
+#include <QSet>
 #include <stdexcept>
 namespace quesail {
 QString routineInputTypeSignature(const QVector<CatalogNode>& parameters) {
@@ -83,5 +85,164 @@ QString routineDesignHint(DatabaseKind k) {
     if (isMySqlFamily(routineSqlKind(k)) && k != DatabaseKind::TiDB)
         return "保存已有例程会核对原定义、创建会话选项和授权，再删除重建；失败时尝试恢复。";
     return {};
+}
+
+QString buildDb2ZosNativeRoutineSourceSql(const QString& schema,
+                                          const QString& routineName,
+                                          const QString& version) {
+    const QString sch = schema.trimmed();
+    const QString name = routineName.trimmed();
+    if (sch.isEmpty() || name.isEmpty())
+        return {};
+    auto esc = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    QString sql = QStringLiteral(
+                      "SELECT SCHEMA, NAME, VERSION, ROUTINETYPE, ORIGIN, TEXT\n"
+                      "FROM SYSIBM.SYSROUTINES\n"
+                      "WHERE SCHEMA = '%1'\n"
+                      "  AND NAME = '%2'\n"
+                      "  AND ORIGIN = 'Q'")
+                      .arg(esc(sch), esc(name));
+    const QString ver = version.trimmed();
+    if (!ver.isEmpty())
+        sql += QStringLiteral("\n  AND VERSION = '%1'").arg(esc(ver));
+    sql += QStringLiteral("\nORDER BY ACTIVE DESC, VERSION DESC;");
+    return sql;
+}
+
+QString nextClonedRoutineName(const QString& originalName,
+                              const QStringList& existingNames) {
+    const QString base = originalName.trimmed();
+    if (base.isEmpty())
+        return QStringLiteral("routine_copy");
+    QSet<QString> existingLower;
+    for (const QString& n : existingNames)
+        existingLower.insert(n.trimmed().toLower());
+
+    QString candidate = base + QStringLiteral("_copy");
+    if (!existingLower.contains(candidate.toLower()))
+        return candidate;
+    for (int idx = 2; idx <= 10000; ++idx) {
+        candidate = QStringLiteral("%1_copy_%2").arg(base).arg(idx);
+        if (!existingLower.contains(candidate.toLower()))
+            return candidate;
+    }
+    return base + QStringLiteral("_copy_next");
+}
+
+QString rewriteClonedRoutineDdl(DatabaseKind kind,
+                                const QString& sourceDdl,
+                                const QString& originalName,
+                                const QString& clonedName) {
+    Q_UNUSED(kind);
+    const QString orig = originalName.trimmed();
+    const QString cloned = clonedName.trimmed();
+    if (sourceDdl.trimmed().isEmpty() || orig.isEmpty() || cloned.isEmpty())
+        return {};
+
+    const QString escOrig = QRegularExpression::escape(orig);
+    const QRegularExpression headerRe(
+        QStringLiteral("^(\\s*CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(?:DEFINER\\s*=\\s*\\S+\\s+)?(?:PROCEDURE|FUNCTION)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)\\s*\\.\\s*)?)(?:`%1`|\"%1\"|\\[%1\\]|\\b%1\\b)")
+            .arg(escOrig),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const QRegularExpressionMatch m = headerRe.match(sourceDdl);
+    if (!m.hasMatch())
+        return sourceDdl;
+
+    QString out = sourceDdl;
+    const QString matchedFull = m.captured(0);
+    const QString matchedName = matchedFull.mid(m.captured(1).size());
+    QString replacementName = cloned;
+    if (matchedName.startsWith(QLatin1Char('`')) && matchedName.endsWith(QLatin1Char('`')))
+        replacementName = QLatin1Char('`') + cloned + QLatin1Char('`');
+    else if (matchedName.startsWith(QLatin1Char('"')) && matchedName.endsWith(QLatin1Char('"')))
+        replacementName = QLatin1Char('"') + cloned + QLatin1Char('"');
+    else if (matchedName.startsWith(QLatin1Char('[')) && matchedName.endsWith(QLatin1Char(']')))
+        replacementName = QLatin1Char('[') + cloned + QLatin1Char(']');
+
+    out.replace(m.capturedStart(0) + m.captured(1).size(), matchedName.size(), replacementName);
+    return out;
+}
+
+bool requiresRoutineSaveConfirmation(bool routineAlreadyExists,
+                                     bool hasModifications,
+                                     bool confirmBeforeSaveEnabled) {
+    Q_UNUSED(routineAlreadyExists);
+    return confirmBeforeSaveEnabled && hasModifications;
+}
+
+QString buildSqlServerRoutineSourceSql(const QString& schema, const QString& routineName) {
+    const QString s = schema.trimmed();
+    const QString r = routineName.trimmed();
+    if (s.isEmpty() || r.isEmpty() || s.contains(QChar::Null) || r.contains(QChar::Null))
+        return {};
+    auto escBracket = [](QString v) {
+        v.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QLatin1Char('[') + v + QLatin1Char(']');
+    };
+    QString qualified = escBracket(s) + QLatin1Char('.') + escBracket(r);
+    qualified.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT OBJECT_DEFINITION(OBJECT_ID(N'%1')) AS routine_definition;")
+        .arg(qualified);
+}
+
+QString buildSqlServerExecProcedureSql(const QString& schema,
+                                       const QString& procName,
+                                       const QVector<QPair<QString, QVariant>>& namedParams) {
+    const QString s = schema.trimmed();
+    const QString p = procName.trimmed();
+    if (s.isEmpty() || p.isEmpty() || s.contains(QChar::Null) || p.contains(QChar::Null))
+        throw std::runtime_error("SQL Server 存储过程名称或架构不能为空。");
+
+    auto bracket = [](QString v) {
+        v.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QLatin1Char('[') + v + QLatin1Char(']');
+    };
+
+    static const QRegularExpression kParamRe(QStringLiteral("^@?[A-Za-z_#@][A-Za-z0-9_@#$]{0,127}$"));
+    QStringList assigns;
+    for (const auto& pair : namedParams) {
+        QString name = pair.first.trimmed();
+        if (!kParamRe.match(name).hasMatch())
+            throw std::runtime_error("SQL Server 存储过程参数名称无效。");
+        if (!name.startsWith(QLatin1Char('@')))
+            name.prepend(QLatin1Char('@'));
+
+        QString rhs;
+        const QVariant& val = pair.second;
+        if (!val.isValid() || val.isNull()) {
+            rhs = QStringLiteral("NULL");
+        } else if (val.userType() == QMetaType::Bool) {
+            rhs = val.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+        } else if (val.userType() == QMetaType::Int || val.userType() == QMetaType::UInt ||
+                   val.userType() == QMetaType::LongLong || val.userType() == QMetaType::ULongLong) {
+            rhs = val.toString();
+        } else {
+            QString lit = val.toString();
+            lit.replace(QLatin1Char('\''), QStringLiteral("''"));
+            rhs = QStringLiteral("N'%1'").arg(lit);
+        }
+        assigns << QStringLiteral("%1 = %2").arg(name, rhs);
+    }
+
+    QString sql = QStringLiteral("EXEC %1.%2").arg(bracket(s), bracket(p));
+    if (!assigns.isEmpty())
+        sql += QLatin1Char(' ') + assigns.join(QStringLiteral(", "));
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString normalizeGaussDbRoutineSlashes(const QString& rawDdl) {
+    QString out = rawDdl;
+    if (out.contains(QChar::Null))
+        out.remove(QChar::Null);
+    // Collapse accidental standalone trailing `//` terminators emitted by older GaussDB metadata drivers into single `/`
+    static const QRegularExpression kDoubledLineSlash(QStringLiteral("(?m)^\\s*//\\s*$"));
+    out.replace(kDoubledLineSlash, QStringLiteral("/"));
+    return out;
 }
 }

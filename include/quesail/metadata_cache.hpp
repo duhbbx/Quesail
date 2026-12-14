@@ -194,6 +194,11 @@ private:
                   const std::vector<std::string> &) const;
   std::string normalized(const std::string &) const;
 };
+
+QVector<MetadataObject> extractSessionTempTablesFromSql(const QString &scriptSql,
+                                                        DatabaseKind kind,
+                                                        const QString &database = {},
+                                                        const QString &schema = {});
 } // namespace quesail
 Q_DECLARE_METATYPE(quesail::MetadataSnapshotPtr)
 Q_DECLARE_METATYPE(quesail::MetadataResult)

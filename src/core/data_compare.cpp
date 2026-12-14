@@ -916,4 +916,42 @@ QString formatDataCompareBatchSql(DatabaseKind kind,
     return QStringLiteral("BEGIN;\n%1\nCOMMIT;").arg(joined);
 }
 
+bool dataCompareValuesEqual(const QVariant &left,
+                            const QVariant &right,
+                            const DataCompareOptions &options) {
+    const bool lNull = !left.isValid() || left.isNull();
+    const bool rNull = !right.isValid() || right.isNull();
+    if (lNull && rNull)
+        return true;
+
+    auto isFloatType = [](const QVariant &v) {
+        const int t = v.userType();
+        return t == QMetaType::Double || t == QMetaType::Float;
+    };
+
+    if (!lNull && !rNull && (isFloatType(left) || isFloatType(right))) {
+        bool okL = false;
+        bool okR = false;
+        const double dl = left.toDouble(&okL);
+        const double dr = right.toDouble(&okR);
+        if (okL && okR && std::isfinite(dl) && std::isfinite(dr))
+            return std::abs(dl - dr) <= options.floatEpsilon;
+    }
+
+    QString ls = lNull ? QString() : left.toString();
+    QString rs = rNull ? QString() : right.toString();
+    if (lNull || rNull) {
+        if (!options.nullEqualsEmpty)
+            return false;
+        return options.trimStrings ? (ls.trimmed().isEmpty() && rs.trimmed().isEmpty())
+                                   : (ls.isEmpty() && rs.isEmpty());
+    }
+
+    if (options.trimStrings) {
+        ls = ls.trimmed();
+        rs = rs.trimmed();
+    }
+    return QString::compare(ls, rs, options.caseInsensitiveStrings ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
+}
+
 } // namespace quesail

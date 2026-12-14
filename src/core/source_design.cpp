@@ -2682,4 +2682,43 @@ QString postgresRoutinesByCategorySql(const QString &schema, PgRoutineCategory c
                "ORDER BY p.proname")
         .arg(escSch, filterClause);
 }
+
+QString wrapMysqlRoutineWithDelimiter(const QString &ddl,
+                                      const QString &preferredDelimiter) {
+    const QString trimmed = ddl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    static const QRegularExpression alreadyDelimitedRe(
+        QStringLiteral(R"(^\s*DELIMITER\s+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (alreadyDelimitedRe.match(trimmed).hasMatch())
+        return ddl;
+
+    QStringList candidates;
+    const QString pref = preferredDelimiter.trimmed();
+    if (!pref.isEmpty() && pref != QLatin1String(";") && !pref.contains(QRegularExpression(QStringLiteral(R"(\s)"))))
+        candidates << pref;
+    for (const auto *fallback : {"$$", "//", ";;", "@@", "$$$"}) {
+        const QString cand = QString::fromLatin1(fallback);
+        if (!candidates.contains(cand))
+            candidates << cand;
+    }
+
+    QString chosen = QStringLiteral("$$$quesail$$$");
+    for (const QString &cand : candidates) {
+        if (!trimmed.contains(cand)) {
+            chosen = cand;
+            break;
+        }
+    }
+
+    QString body = trimmed;
+    while (body.endsWith(QLatin1Char(';')) || body.endsWith(QLatin1Char(' ')) || body.endsWith(QLatin1Char('\t')))
+        body.chop(1);
+    if (body.isEmpty())
+        body = trimmed;
+
+    return QStringLiteral("DELIMITER %1\n%2%1\nDELIMITER ;").arg(chosen, body);
+}
 }

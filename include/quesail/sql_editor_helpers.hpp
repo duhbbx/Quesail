@@ -93,4 +93,13 @@ struct SnippetExpansion {
 /// Expands `${N:default}`, `${N}`, and `$N` snippet placeholders and computes tab-stop ranges.
 SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet);
 
+struct DuplicateLineEdit {
+    QString newText;
+    int newCursorPos = 0;
+};
+
+DuplicateLineEdit duplicateEditorLineAtCursor(const QString &text,
+                                              int cursorPos,
+                                              bool placeCursorOnCopy = true);
+
 } // namespace quesail

@@ -50,4 +50,12 @@ SourceDesignResult applyPackageChanges(Database &, const ConnectionProfile &,
                                        const SourceDefinition &,
                                        const CatalogNode &, const QString &,
                                        bool, const Cancellation &);
+struct OraclePackageCallTarget {
+    bool valid = false;
+    QString schema;
+    QString packageName;
+    QString memberName;
+};
+OraclePackageCallTarget resolveOraclePackageCallTarget(const QString &qualifiedExpression,
+                                                       const QString &defaultSchema = {});
 } // namespace quesail

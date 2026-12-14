@@ -74,6 +74,10 @@ QString formatDataCompareBatchSql(DatabaseKind kind,
                                     const QStringList &statements,
                                     bool wrapInTransaction = true);
 
+bool dataCompareValuesEqual(const QVariant &left,
+                            const QVariant &right,
+                            const DataCompareOptions &options);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DataCompareOptions)

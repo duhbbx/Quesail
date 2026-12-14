@@ -153,4 +153,68 @@ SourceDefinition readRedshiftView(Database& db,const ConnectionProfile& profile,
     result.sql=source;
     return result;
 }
+
+QString buildRedshiftExternalSchemasSql(const QString& database) {
+    const QString db = database.trimmed();
+    QString whereClause;
+    if (!db.isEmpty()) {
+        QString esc = db;
+        esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+        whereClause = QStringLiteral("\nWHERE databasename = '%1'").arg(esc);
+    }
+    return QStringLiteral(
+               "SELECT schemaname, databasename, eskind, esoptions\n"
+               "FROM pg_catalog.svv_external_schemas%1\n"
+               "ORDER BY schemaname;")
+        .arg(whereClause);
+}
+
+QString buildRedshiftExternalTablesSql(const QString& schemaName) {
+    const QString sch = schemaName.trimmed();
+    if (sch.isEmpty())
+        return {};
+    QString esc = sch;
+    esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT schemaname, tablename, location, input_format, output_format, compressed\n"
+               "FROM pg_catalog.svv_external_tables\n"
+               "WHERE schemaname = '%1'\n"
+               "ORDER BY tablename;")
+        .arg(esc);
+}
+
+QString buildRedshiftDatasharesCatalogSql(bool inboundOnly) {
+    const QString whereClause = inboundOnly
+        ? QStringLiteral("\nWHERE share_type = 'INBOUND'")
+        : QString();
+    return QStringLiteral(
+               "SELECT share_name, share_type, producer_account, producer_namespace, share_acl\n"
+               "FROM pg_catalog.svv_datashares%1\n"
+               "ORDER BY share_name;")
+        .arg(whereClause);
+}
+
+QString buildRedshiftTablesFallbackSql(const QString& schemaName,
+                                       bool hasSvvTableInfoPrivilege) {
+    QString s = schemaName.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (hasSvvTableInfoPrivilege) {
+        return QStringLiteral(
+            "SELECT \"table\" AS table_name, tbl_rows AS approx_rows, size AS size_mb, diststyle, sortkey1 "
+            "FROM pg_catalog.svv_table_info "
+            "WHERE \"schema\" = '%1' "
+            "ORDER BY \"table\";")
+            .arg(s);
+    }
+    return QStringLiteral(
+        "SELECT c.relname AS table_name, COALESCE(c.reltuples::bigint, 0) AS approx_rows, "
+        "CASE c.relkind WHEN 'p' THEN 'PARTITIONED' WHEN 'f' THEN 'FOREIGN' ELSE 'TABLE' END AS table_kind "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace ns ON ns.oid = c.relnamespace "
+        "WHERE ns.nspname = '%1' AND c.relkind IN ('r', 'p', 'f') "
+        "ORDER BY c.relname;")
+        .arg(s);
+}
 }

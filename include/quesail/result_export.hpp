@@ -92,8 +92,38 @@ QString buildSqlInsertRowSkippingNulls(DatabaseKind kind,
                                          bool omitNullColumns = true);
 QString formatExcelSafeTsvCell(const QString& cellText, bool escapeFormulas = false);
 QString sanitizeXmlElementName(const QString& rawName);
+QStringList sanitizeUniqueXmlElementNames(const QStringList& rawNames,
+                                          bool asciiOnly = false);
 QString escapeXmlTextContent(const QString& rawText);
 QString exportQueryResultAsXml(const QueryResult& result,
                                const QString& rootTag = QStringLiteral("rows"),
                                const QString& rowTag = QStringLiteral("row"));
+QJsonValue serializeCellToJsonValue(const QVariant& value,
+                                    DatabaseKind kind = DatabaseKind::Unknown,
+                                    const QString& columnType = {},
+                                    bool wrapExportTypes = false);
+enum class CsvQuotingPolicy {
+    Minimal,
+    StringsOnly,
+    AllNonNull,
+    All
+};
+QString formatCsvFieldWithPolicy(const QString& text,
+                                 bool isNumeric,
+                                 bool isNull,
+                                 QChar delimiter = QLatin1Char(','),
+                                 CsvQuotingPolicy policy = CsvQuotingPolicy::Minimal,
+                                 const QString& nullText = {},
+                                 bool escapeFormulas = false);
+
+QStringList resolveExportColumnHeaders(const QStringList& rawColumnNames,
+                                       const QStringList& columnAliases);
+QString formatCsvTimestampForExcel(const QString& rawTimestamp,
+                                   bool stripFractionalSeconds = true);
+QString formatLocalizedCsvDecimal(const QString& rawDecimal,
+                                  QChar decimalSeparator = QLatin1Char(','));
+
+QString stripMysqlDefinerClauses(const QString& sqlDump);
+QStringList filterSafeMysqlDumpExtraFlags(const QStringList& rawFlags,
+                                          QStringList* rejectedFlags = nullptr);
 }

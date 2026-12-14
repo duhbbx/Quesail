@@ -105,6 +105,30 @@ bool shouldPauseMonitorAutoRefresh(bool connectionOpen,
                                    const QString &lastError,
                                    int consecutiveErrors,
                                    int maxConsecutiveErrors = 3);
+bool isRedshiftServerlessHost(const QString &host);
+QString buildRedshiftActiveQueriesSql(bool serverless = true, int maxRows = 500);
+
+struct IdleInTransactionSummary {
+    int totalIdleInTxn = 0;
+    qint64 maxIdleMs = 0;
+    QStringList offendingSessionIds;
+    bool exceedsThreshold = false;
+};
+
+IdleInTransactionSummary detectIdleInTransactionSessions(const QVector<DbSessionInfo> &sessions,
+                                                           qint64 thresholdMs = 60000);
+QString buildPostgresIdleInTransactionTimeoutSql(int timeoutMs, bool sessionScope = true);
+
+struct DashboardChartZoomBounds {
+    double zoomFactor = 1.0;
+    int visibleWindowSeconds = 300;
+    bool clamped = false;
+};
+
+DashboardChartZoomBounds clampDashboardChartZoom(double requestedZoom,
+                                                 int baseWindowSeconds = 300,
+                                                 double minZoom = 0.25,
+                                                 double maxZoom = 16.0);
 
 } // namespace quesail
 

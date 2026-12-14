@@ -60,6 +60,29 @@ struct DefaultCharsetCollation {
 };
 DefaultCharsetCollation defaultCharsetAndCollationForVersion(DatabaseKind kind,
                                                              DatabaseVersion version = DatabaseVersion::Auto);
+
+struct PostgresSubscriptionChanges {
+    QString subscriptionName;
+    QString newOwner;
+    QStringList setPublications;
+    QStringList setOptions;
+    bool refreshPublication = false;
+};
+struct PostgresSubscriptionEditPlan {
+    QStringList transactionalStatements;
+    QStringList autocommitStatements;
+    bool requiresAutocommitSplit = false;
+};
+PostgresSubscriptionEditPlan buildPostgresAlterSubscriptionPlan(
+    const PostgresSubscriptionChanges& changes);
+struct RenameSchemaPlan {
+    bool supported = false;
+    QString sql;
+    QString error;
+};
+RenameSchemaPlan buildRenameSchemaSql(DatabaseKind kind,
+                                      const QString& oldSchema,
+                                      const QString& newSchema);
 }
 Q_DECLARE_METATYPE(quesail::NamespaceOptions)
 Q_DECLARE_METATYPE(quesail::NamespaceResult)

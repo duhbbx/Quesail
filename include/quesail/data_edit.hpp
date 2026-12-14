@@ -1,6 +1,7 @@
 #pragma once
 #include "table_design.hpp"
 #include <QSet>
+#include <optional>
 namespace quesail {
 enum class DataFilter { None, Equal, NotEqual, Contains, Less, Greater, IsNull, IsNotNull, AtMost, AtLeast, StartsWith };
 enum class DataRowState { Clean, Inserted, Modified, Deleted };
@@ -145,6 +146,163 @@ private:
 QVector<int> dataPageCursorColumns(const TableDefinition &, const DataPageRequest &);
 DataPageResult readDataPage(const ConnectionProfile&,const DataPageRequest&,const Cancellation&);
 DataCommitResult commitDataChanges(const ConnectionProfile&,const TableDefinition&,const QVector<DataRowChange>&,const Cancellation&);
+
+struct PostgresUpdateFromResult {
+    QString sql;
+    bool hasExplicitKey = false;
+    QString warning;
+};
+PostgresUpdateFromResult buildPostgresUpdateFromSql(const QString &schema,
+                                                    const QString &targetTable,
+                                                    const QString &sourceTable,
+                                                    const QStringList &allColumns,
+                                                    const QStringList &keyColumns = {});
+QString normalizeEditableColumnLookupName(const QString &rawColumnName);
+int resolveEditableTableColumnIndex(const TableDefinition &schema,
+                                    const QString &resultColumnName,
+                                    DatabaseKind kind = DatabaseKind::Unknown);
+
+std::optional<QByteArray> parsePastedBinaryHex(const QString &rawText);
+QString formatBinarySqlLiteral(const QByteArray &bytes, DatabaseKind kind);
+QString formatOracleRawDisplay(const QByteArray &bytes, bool asGuidWhen16Bytes = false);
+
+struct InsertColumnSelection {
+    QVector<int> includedColumnIndices;
+    QStringList omittedAutoColumns;
+};
+InsertColumnSelection selectInsertableColumns(DatabaseKind kind,
+                                              const TableDefinition &schema,
+                                              const QVector<QVariant> &rowValues);
+
+struct CellSqlExpressionEvaluation {
+    bool isExpression = false;
+    bool valid = true;
+    QString sqlExpression;
+    QString error;
+};
+CellSqlExpressionEvaluation evaluateCellSqlExpressionEdit(const QString &rawInput,
+                                                          DatabaseKind kind);
+
+struct MoneyEditParseResult {
+    bool valid = false;
+    QString normalizedDecimal;
+    bool isNegative = false;
+    QString sqlLiteral;
+    QString error;
+};
+
+MoneyEditParseResult parseMoneyColumnEditValue(const QString &rawInput,
+                                               int maxFractionDigits = 4);
+
+struct BatchDeleteChunkPlan {
+    int totalKeys = 0;
+    int chunkCount = 0;
+    int chunkSize = 500;
+    QStringList statements;
+};
+
+BatchDeleteChunkPlan buildChunkedBatchDeleteSql(DatabaseKind kind,
+                                                const QString &qualifiedTable,
+                                                const QString &pkColumn,
+                                                const QVector<QVariant> &pkValues,
+                                                int chunkSize = 500);
+
+struct ViewEditabilityCapability {
+    bool canInsert = false;
+    bool canUpdate = false;
+    bool canDelete = false;
+    bool editableViaInsteadOfTrigger = false;
+    QString reason;
+};
+
+ViewEditabilityCapability evaluatePostgresViewEditability(bool isAutoUpdatable,
+                                                          const QStringList &insteadOfEvents);
+
+struct CellEditUndoEntry {
+    int row = 0;
+    int column = 0;
+    QVariant beforeValue;
+    QVariant afterValue;
+};
+
+class CellEditUndoStack {
+public:
+    explicit CellEditUndoStack(int maxEntries = 1000);
+    void push(const CellEditUndoEntry &entry);
+    bool canUndo() const;
+    bool canRedo() const;
+    std::optional<CellEditUndoEntry> undo();
+    std::optional<CellEditUndoEntry> redo();
+    void clear();
+    int undoDepth() const;
+    int redoDepth() const;
+
+private:
+    int maxEntries_ = 1000;
+    QVector<CellEditUndoEntry> undoStack_;
+    QVector<CellEditUndoEntry> redoStack_;
+};
+
+struct JsonCellUpdateFormat {
+    bool valid = false;
+    QString canonicalJson;
+    QString sqlValueExpr;
+    QString error;
+};
+
+JsonCellUpdateFormat formatJsonCellUpdateLiteral(DatabaseKind kind,
+                                                 const QString &rawJsonInput,
+                                                 bool isJsonb = false);
+
+QString formatDmlValueRespectingType(DatabaseKind kind,
+                                     const QVariant &value,
+                                     const QString &columnTypeName);
+
+QString buildUpsertFromRowSql(DatabaseKind kind,
+                              const QString &qualifiedTable,
+                              const QStringList &columns,
+                              const QVector<QVariant> &values,
+                              const QStringList &conflictKeyColumns);
+
+struct RowUpdateSafetyGuard {
+    bool safe = true;
+    bool requiresUniqueKeyWarning = false;
+    QString safeWhereSupplement;
+    QString warning;
+};
+
+RowUpdateSafetyGuard evaluateRowUpdateDuplicateSafety(DatabaseKind kind,
+                                                      bool hasPrimaryOrUniqueKey,
+                                                      const QString &rowIdOrCtid = {});
+
+QString buildQuickTableSelectSql(DatabaseKind kind,
+                                 const QString &schema,
+                                 const QString &tableName,
+                                 const QStringList &columns = {},
+                                 int limitRows = 1000,
+                                 bool lowercaseKeywords = false);
+
+struct QueryResultTableTarget {
+    bool editable = false;
+    QString schema;
+    QString table;
+    QString reason;
+};
+
+QueryResultTableTarget detectEditableSingleTableFromSelect(const QString &sql);
+std::optional<qint64> coerceIntegerCellSafely(const QVariant &value);
+
+QString formatBinaryPrimaryKeyPredicate(DatabaseKind kind,
+                                        const QString &pkColumn,
+                                        const QByteArray &rawBytes);
+QString buildPrimaryKeyChangeUpdateSql(DatabaseKind kind,
+                                       const QString &qualifiedTable,
+                                       const QString &pkColumn,
+                                       const QVariant &oldPkValue,
+                                       const QVariant &newPkValue,
+                                       const QString &pkColumnType = {});
+QString formatPostgresCompositeTypeLiteral(const QStringList &fieldValues,
+                                           const QString &compositeTypeName = {});
 }
 Q_DECLARE_METATYPE(quesail::DataPageResult)
 Q_DECLARE_METATYPE(quesail::DataCommitResult)

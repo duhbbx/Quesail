@@ -1561,6 +1561,16 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(now==after.columns.end()) {
             if (usesHiveFieldDdl(k) && hiveRemoved.contains(old.name)) continue;
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
+            if (k == K::SQLServer) {
+                if (!old.defaultConstraint.trimmed().isEmpty()) {
+                    statements << "ALTER TABLE " + table + " DROP CONSTRAINT " +
+                        tableDdlIdentifier(old.defaultConstraint, k);
+                } else if (!old.defaultExpression.trimmed().isEmpty()) {
+                    const QString dropDefault = buildSqlServerDropDefaultConstraintSql(table, old.name);
+                    if (!dropDefault.isEmpty())
+                        statements << dropDefault;
+                }
+            }
             const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
                 tableDdlIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
             if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
@@ -2900,6 +2910,623 @@ QStringList validateMysqlAutoIncrementDefinition(DatabaseKind kind, const TableD
             .arg(autoCols.join(QStringLiteral(", "))));
     }
     return findings;
+}
+
+QString buildSqlServerDropDefaultConstraintSql(const QString &qualifiedTable,
+                                               const QString &columnName) {
+    const QString tbl = qualifiedTable.trimmed();
+    const QString col = columnName.trimmed();
+    if (tbl.isEmpty() || col.isEmpty())
+        return {};
+    auto escapeLit = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    const QString escapedTable = escapeLit(tbl);
+    const QString escapedCol = escapeLit(col);
+    return QStringLiteral(
+               "DECLARE @df sysname;\n"
+               "SELECT @df = dc.name\n"
+               "FROM sys.default_constraints dc\n"
+               "JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id\n"
+               "WHERE dc.parent_object_id = OBJECT_ID(N'%1') AND c.name = N'%2';\n"
+               "IF @df IS NOT NULL\n"
+               "    EXEC(N'ALTER TABLE %1 DROP CONSTRAINT ' + QUOTENAME(@df));")
+        .arg(escapedTable, escapedCol);
+}
+
+QString formatPostgresTableStorageOptionsClause(const QStringList &rawRelOptions) {
+    static const QRegularExpression keyRe(
+        QStringLiteral(R"(^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$)"));
+    static const QRegularExpression numericRe(
+        QStringLiteral(R"(^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$)"));
+
+    QVector<QPair<QString, QString>> entries;
+    for (const QString &raw : rawRelOptions) {
+        const int eq = raw.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        const QString key = raw.left(eq).trimmed();
+        QString val = raw.mid(eq + 1).trimmed();
+        if (!keyRe.match(key).hasMatch() || val.isEmpty())
+            continue;
+
+        QString formattedVal;
+        const QString lowerVal = val.toLower();
+        if (numericRe.match(val).hasMatch() ||
+            lowerVal == QLatin1String("true") || lowerVal == QLatin1String("false") ||
+            lowerVal == QLatin1String("on") || lowerVal == QLatin1String("off")) {
+            formattedVal = val;
+        } else {
+            if (val.size() >= 2 && val.startsWith(QLatin1Char('\'')) && val.endsWith(QLatin1Char('\'')))
+                val = val.mid(1, val.size() - 2).replace(QStringLiteral("''"), QStringLiteral("'"));
+            val.replace(QLatin1Char('\''), QStringLiteral("''"));
+            formattedVal = QLatin1Char('\'') + val + QLatin1Char('\'');
+        }
+
+        const QString lowerKey = key.toLower();
+        int existingIdx = -1;
+        for (int i = 0; i < entries.size(); ++i) {
+            if (entries.at(i).first.toLower() == lowerKey) {
+                existingIdx = i;
+                break;
+            }
+        }
+        if (existingIdx >= 0)
+            entries[existingIdx].second = formattedVal;
+        else
+            entries.append({key, formattedVal});
+    }
+
+    if (entries.isEmpty())
+        return {};
+    QStringList parts;
+    parts.reserve(entries.size());
+    for (const auto &entry : entries)
+        parts << QStringLiteral("%1 = %2").arg(entry.first, entry.second);
+    return QStringLiteral("WITH (%1)").arg(parts.join(QStringLiteral(", ")));
+}
+
+MysqlVectorTypeInfo inspectMysqlVectorColumnType(const QString &columnType, int mysqlMajorVersion) {
+    MysqlVectorTypeInfo info;
+    static const QRegularExpression vectorRe(
+        QStringLiteral(R"(^\s*VECTOR(?:\s*\(\s*([^)]*)\s*\))?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = vectorRe.match(columnType);
+    if (!m.hasMatch())
+        return info;
+
+    info.isVectorType = true;
+    if (mysqlMajorVersion > 0 && mysqlMajorVersion < 9) {
+        info.error = QStringLiteral("MySQL VECTOR 列类型仅受 MySQL 9.0 及以上版本支持。");
+        return info;
+    }
+
+    const QString dimArg = m.captured(1).trimmed();
+    if (dimArg.isEmpty()) {
+        info.dimensions = 2048;
+    } else {
+        bool ok = false;
+        const int dims = dimArg.toInt(&ok);
+        if (!ok || dims < 1 || dims > 16383) {
+            info.error = QStringLiteral("MySQL VECTOR 维度必须是 1 到 16383 之间的整数。");
+            return info;
+        }
+        info.dimensions = dims;
+    }
+    info.valid = true;
+    info.normalizedType = QStringLiteral("VECTOR(%1)").arg(info.dimensions);
+    return info;
+}
+
+QString formatMysqlIndexKeyPart(DatabaseKind kind,
+                                const QString &columnName,
+                                const QString &functionalExpression,
+                                const QVariant &subPart,
+                                const QString &collation) {
+    const QString col = columnName.trimmed();
+    const bool desc = collation.trimmed().compare(QLatin1String("D"), Qt::CaseInsensitive) == 0;
+    if (!col.isEmpty()) {
+        QString field = quoteIdentifier(col, kind);
+        const QString sub = subPart.toString().trimmed();
+        if (subPart.isValid() && !subPart.isNull() && !sub.isEmpty())
+            field += QLatin1Char('(') + sub + QLatin1Char(')');
+        if (desc)
+            field += QStringLiteral(" DESC");
+        return field;
+    }
+
+    const QString expr = functionalExpression.trimmed();
+    if (expr.isEmpty())
+        return {};
+
+    bool alreadyWrapped = expr.startsWith(QLatin1Char('(')) && expr.endsWith(QLatin1Char(')'));
+    if (alreadyWrapped) {
+        int depth = 0;
+        for (int i = 0; i < expr.size(); ++i) {
+            const QChar ch = expr.at(i);
+            if (ch == QLatin1Char('('))
+                ++depth;
+            else if (ch == QLatin1Char(')')) {
+                --depth;
+                if (depth == 0 && i < expr.size() - 1) {
+                    alreadyWrapped = false;
+                    break;
+                }
+            }
+        }
+        if (depth != 0)
+            alreadyWrapped = false;
+    }
+
+    QString out = alreadyWrapped ? expr : (QLatin1Char('(') + expr + QLatin1Char(')'));
+    if (desc)
+        out += QStringLiteral(" DESC");
+    return out;
+}
+
+QStringList mergeSingleTableAlterStatements(DatabaseKind kind, const QStringList &statements) {
+    const bool supportsMultiClauseAlter =
+        isMySqlFamily(kind) || usesPostgresCompatibleSql(kind) ||
+        kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::TiDB || kind == DatabaseKind::OceanBase ||
+        kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
+    if (!supportsMultiClauseAlter || statements.size() <= 1)
+        return statements;
+
+    static const QRegularExpression alterRe(
+        QStringLiteral(R"(^\s*ALTER\s+TABLE\s+((?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[A-Za-z0-9_$]+)(?:\s*\.\s*(?:`[^`]+`|"[^"]+"|\[[^\]]+\]|[A-Za-z0-9_$]+)){0,2})\s+(.+?)\s*(;?)\s*$)"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+    auto normalizeTableKey = [](QString token) {
+        token.remove(QLatin1Char('`'));
+        token.remove(QLatin1Char('"'));
+        token.remove(QLatin1Char('['));
+        token.remove(QLatin1Char(']'));
+        return token.simplified().replace(QStringLiteral(" . "), QStringLiteral(".")).toLower();
+    };
+
+    QStringList out;
+    QString currentTableKey;
+    QString currentTableToken;
+    QStringList currentClauses;
+    QStringList currentRawOriginals;
+    bool currentHasSemi = false;
+
+    auto flushGroup = [&] {
+        if (currentClauses.isEmpty())
+            return;
+        if (currentClauses.size() == 1) {
+            out << currentRawOriginals.first();
+        } else {
+            QString combined = QStringLiteral("ALTER TABLE %1\n  %2")
+                                   .arg(currentTableToken, currentClauses.join(QStringLiteral(",\n  ")));
+            if (currentHasSemi)
+                combined += QLatin1Char(';');
+            out << combined;
+        }
+        currentTableKey.clear();
+        currentTableToken.clear();
+        currentClauses.clear();
+        currentRawOriginals.clear();
+        currentHasSemi = false;
+    };
+
+    for (const QString &stmt : statements) {
+        const QRegularExpressionMatch m = alterRe.match(stmt);
+        if (!m.hasMatch()) {
+            flushGroup();
+            out << stmt;
+            continue;
+        }
+        const QString tableToken = m.captured(1).trimmed();
+        const QString clause = m.captured(2).trimmed();
+        const bool hasSemi = !m.captured(3).isEmpty();
+        const QString tableKey = normalizeTableKey(tableToken);
+        if (clause.isEmpty()) {
+            flushGroup();
+            out << stmt;
+            continue;
+        }
+        if (!currentClauses.isEmpty() && currentTableKey != tableKey)
+            flushGroup();
+        if (currentClauses.isEmpty()) {
+            currentTableKey = tableKey;
+            currentTableToken = tableToken;
+        }
+        currentClauses << clause;
+        currentRawOriginals << stmt;
+        currentHasSemi = currentHasSemi || hasSemi;
+    }
+    flushGroup();
+    return out;
+}
+
+QString damengTablePartitionsMetadataSql(const QString &ownerSchema,
+                                         const QString &tableName,
+                                         bool includeSubpartitions) {
+    const QString owner = ownerSchema.trimmed();
+    const QString tbl = tableName.trimmed();
+    if (owner.isEmpty() || tbl.isEmpty())
+        return {};
+    auto escapeLit = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return s;
+    };
+    const QString eOwner = escapeLit(owner);
+    const QString eTbl = escapeLit(tbl);
+
+    if (includeSubpartitions) {
+        return QStringLiteral(
+                   "SELECT p.PARTITION_NAME, sp.SUBPARTITION_NAME, p.HIGH_VALUE, "
+                   "sp.HIGH_VALUE AS SUBPARTITION_HIGH_VALUE, "
+                   "COALESCE(sp.TABLESPACE_NAME, p.TABLESPACE_NAME) AS TABLESPACE_NAME, "
+                   "p.PARTITION_POSITION, sp.SUBPARTITION_POSITION "
+                   "FROM ALL_TAB_PARTITIONS p "
+                   "LEFT JOIN ALL_TAB_SUBPARTITIONS sp "
+                   "  ON sp.TABLE_OWNER = p.TABLE_OWNER "
+                   " AND sp.TABLE_NAME = p.TABLE_NAME "
+                   " AND sp.PARTITION_NAME = p.PARTITION_NAME "
+                   "WHERE p.TABLE_OWNER = '%1' AND p.TABLE_NAME = '%2' "
+                   "ORDER BY p.PARTITION_POSITION, sp.SUBPARTITION_POSITION")
+            .arg(eOwner, eTbl);
+    }
+
+    return QStringLiteral(
+               "SELECT p.PARTITION_NAME, NULL AS SUBPARTITION_NAME, p.HIGH_VALUE, "
+               "NULL AS SUBPARTITION_HIGH_VALUE, p.TABLESPACE_NAME, p.PARTITION_POSITION, "
+               "NULL AS SUBPARTITION_POSITION "
+               "FROM ALL_TAB_PARTITIONS p "
+               "WHERE p.TABLE_OWNER = '%1' AND p.TABLE_NAME = '%2' "
+               "ORDER BY p.PARTITION_POSITION")
+        .arg(eOwner, eTbl);
+}
+
+std::optional<CreatedTableTarget> extractCreatedTableFromDdl(DatabaseKind, const QString &sql) {
+    const int n = sql.size();
+    int i = 0;
+    while (i < n) {
+        while (i < n && sql.at(i).isSpace())
+            ++i;
+        if (i + 1 < n && sql.at(i) == QLatin1Char('-') && sql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (i + 1 < n && sql.at(i) == QLatin1Char('/') && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < n && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i = (i + 1 < n) ? (i + 2) : n;
+            continue;
+        }
+        break;
+    }
+
+    const QString remainder = sql.mid(i);
+    static const QRegularExpression createTableRe(
+        QStringLiteral(
+            R"(^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:(?:TEMPORARY|TEMP|UNLOGGED|EXTERNAL|TRANSIENT)\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(`[^`]+`|"[^"]+"|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(`[^`]+`|"[^"]+"|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*))"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const QRegularExpressionMatch m = createTableRe.match(remainder);
+    if (!m.hasMatch())
+        return std::nullopt;
+
+    auto unquote = [](QString tok) {
+        tok = tok.trimmed();
+        if (tok.size() >= 2) {
+            if ((tok.startsWith(QLatin1Char('"')) && tok.endsWith(QLatin1Char('"'))) ||
+                (tok.startsWith(QLatin1Char('`')) && tok.endsWith(QLatin1Char('`')))) {
+                tok = tok.mid(1, tok.size() - 2);
+            } else if (tok.startsWith(QLatin1Char('[')) && tok.endsWith(QLatin1Char(']'))) {
+                tok = tok.mid(1, tok.size() - 2);
+            }
+        }
+        return tok.trimmed();
+    };
+
+    CreatedTableTarget target;
+    target.schema = unquote(m.captured(1));
+    target.table = unquote(m.captured(2));
+    if (target.table.isEmpty())
+        return std::nullopt;
+    return target;
+}
+
+QStringList buildTableCommentDdlStatements(DatabaseKind kind,
+                                           const QString &schema,
+                                           const QString &tableName,
+                                           const QString &tableComment,
+                                           const QVector<QPair<QString, QString>> &columnComments,
+                                           bool qualifySchema) {
+    const QString tbl = tableName.trimmed();
+    if (tbl.isEmpty())
+        return {};
+
+    const QString sch = schema.trimmed();
+    const QString target = (qualifySchema && !sch.isEmpty())
+        ? (quoteIdentifier(sch, kind) + QLatin1Char('.') + quoteIdentifier(tbl, kind))
+        : quoteIdentifier(tbl, kind);
+
+    auto sqlStr = [](QString s) {
+        s.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + s + QLatin1Char('\'');
+    };
+
+    QStringList out;
+    const QString trimmedTableComment = tableComment.trimmed();
+    if (isMySqlFamily(kind) || kind == DatabaseKind::GBase8a) {
+        if (!trimmedTableComment.isEmpty()) {
+            out << QStringLiteral("ALTER TABLE %1 COMMENT = %2;")
+                       .arg(target, sqlStr(trimmedTableComment));
+        }
+        return out;
+    }
+
+    if (!trimmedTableComment.isEmpty()) {
+        out << QStringLiteral("COMMENT ON TABLE %1 IS %2;")
+                   .arg(target, sqlStr(trimmedTableComment));
+    }
+    for (const auto &pair : columnComments) {
+        const QString col = pair.first.trimmed();
+        const QString comment = pair.second.trimmed();
+        if (col.isEmpty() || comment.isEmpty())
+            continue;
+        out << QStringLiteral("COMMENT ON COLUMN %1.%2 IS %3;")
+                   .arg(target, quoteIdentifier(col, kind), sqlStr(comment));
+    }
+    return out;
+}
+
+int normalizeSqlServerCharacterMaxLength(const QString &dataTypeName, int rawByteMaxLength) {
+    if (rawByteMaxLength < 0)
+        return -1;
+    const QString t = dataTypeName.trimmed().toLower();
+    if (t == QLatin1String("nvarchar") || t == QLatin1String("nchar") || t == QLatin1String("sysname"))
+        return rawByteMaxLength / 2;
+    return rawByteMaxLength;
+}
+
+QString buildPostgresPartitionTreeMetadataSql(const QString &schema,
+                                              const QString &parentTable) {
+    const QString s = schema.trimmed();
+    const QString t = parentTable.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null) ||
+        s.toUtf8().size() > 63 || t.toUtf8().size() > 63) {
+        throw std::runtime_error("PostgreSQL 分区父表名称无效。");
+    }
+    auto pgLit = [](QString v) {
+        v.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + v + QLatin1Char('\'');
+    };
+    return QStringLiteral(
+        "WITH RECURSIVE part_tree AS ("
+        "SELECT 0 AS depth, ns.nspname AS parent_schema, c.relname AS parent_name, "
+        "ns.nspname AS partition_schema, c.relname AS partition_name, c.oid AS rel_oid, "
+        "(c.relkind = 'p') AS is_partitioned, ''::text AS bound_expr "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace ns ON ns.oid = c.relnamespace "
+        "WHERE ns.nspname = %1 AND c.relname = %2 "
+        "UNION ALL "
+        "SELECT pt.depth + 1, pt.partition_schema, pt.partition_name, "
+        "cns.nspname, ch.relname, ch.oid, (ch.relkind = 'p'), "
+        "COALESCE(pg_catalog.pg_get_expr(ch.relpartbound, ch.oid), '') "
+        "FROM part_tree pt "
+        "JOIN pg_catalog.pg_inherits inh ON inh.inhparent = pt.rel_oid "
+        "JOIN pg_catalog.pg_class ch ON ch.oid = inh.inhrelid "
+        "JOIN pg_catalog.pg_namespace cns ON cns.oid = ch.relnamespace "
+        "WHERE pt.depth < 16"
+        ") "
+        "SELECT depth, parent_schema, parent_name, partition_schema, partition_name, is_partitioned, bound_expr "
+        "FROM part_tree WHERE depth > 0 ORDER BY depth, partition_schema, partition_name;")
+        .arg(pgLit(s), pgLit(t));
+}
+
+QString buildMysqlAlterPartitionSql(const QString &schema,
+                                    const QString &table,
+                                    MysqlPartitionOperation op,
+                                    const QString &partitionName,
+                                    const QString &boundOrTargetSpec) {
+    const QString s = schema.trimmed();
+    const QString t = table.trimmed();
+    const QString p = partitionName.trimmed();
+    const QString spec = boundOrTargetSpec.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null) ||
+        p.contains(QChar::Null) || spec.contains(QChar::Null) ||
+        spec.contains(QLatin1Char(';'))) {
+        throw std::runtime_error("MySQL 分区操作表名或参数无效。");
+    }
+
+    const QString target = quoteIdentifier(s, DatabaseKind::MySQL) + QLatin1Char('.') +
+                           quoteIdentifier(t, DatabaseKind::MySQL);
+    if (op == MysqlPartitionOperation::Coalesce) {
+        const QString countToken = spec.isEmpty() ? p : spec;
+        bool ok = false;
+        const int num = countToken.toInt(&ok);
+        if (!ok || num <= 0)
+            throw std::runtime_error("MySQL COALESCE 分区数量必须为正整数。");
+        return QStringLiteral("ALTER TABLE %1 COALESCE PARTITION %2;").arg(target).arg(num);
+    }
+
+    if (p.isEmpty())
+        throw std::runtime_error("MySQL 分区名称不能为空。");
+    const QString quotedPart = quoteIdentifier(p, DatabaseKind::MySQL);
+
+    switch (op) {
+    case MysqlPartitionOperation::AddRange:
+        if (spec.isEmpty())
+            throw std::runtime_error("ADD RANGE 分区需要提供 VALUES LESS THAN 边界。");
+        return QStringLiteral("ALTER TABLE %1 ADD PARTITION (PARTITION %2 VALUES LESS THAN (%3));")
+            .arg(target, quotedPart, spec);
+    case MysqlPartitionOperation::AddList:
+        if (spec.isEmpty())
+            throw std::runtime_error("ADD LIST 分区需要提供 VALUES IN 列表。");
+        return QStringLiteral("ALTER TABLE %1 ADD PARTITION (PARTITION %2 VALUES IN (%3));")
+            .arg(target, quotedPart, spec);
+    case MysqlPartitionOperation::Drop:
+        return QStringLiteral("ALTER TABLE %1 DROP PARTITION %2;").arg(target, quotedPart);
+    case MysqlPartitionOperation::Truncate:
+        return QStringLiteral("ALTER TABLE %1 TRUNCATE PARTITION %2;").arg(target, quotedPart);
+    case MysqlPartitionOperation::Reorganize:
+        if (spec.isEmpty())
+            throw std::runtime_error("REORGANIZE 分区需要提供目标分区定义。");
+        return QStringLiteral("ALTER TABLE %1 REORGANIZE PARTITION %2 INTO (%3);")
+            .arg(target, quotedPart, spec);
+    case MysqlPartitionOperation::Coalesce:
+        break;
+    }
+    return {};
+}
+
+bool isColumnGeneratedReadOnly(const TableColumn &col) {
+    return !col.generatedExpression.trimmed().isEmpty() || !col.generation.trimmed().isEmpty();
+}
+
+QString appendSqliteStrictTableOption(const QString &createTableSql,
+                                      bool strict,
+                                      bool withoutRowid) {
+    QString ddl = createTableSql.trimmed();
+    if (ddl.isEmpty())
+        return ddl;
+    const bool hadSemicolon = ddl.endsWith(QLatin1Char(';'));
+    if (hadSemicolon)
+        ddl.chop(1);
+    ddl = ddl.trimmed();
+
+    QStringList opts;
+    if (withoutRowid) {
+        static const QRegularExpression kWithoutRowidRe(QStringLiteral("\\bWITHOUT\\s+ROWID\\s*$"),
+                                                        QRegularExpression::CaseInsensitiveOption);
+        if (!kWithoutRowidRe.match(ddl).hasMatch())
+            opts << QStringLiteral("WITHOUT ROWID");
+    }
+    if (strict) {
+        static const QRegularExpression kStrictRe(QStringLiteral("\\bSTRICT\\b"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+        if (!kStrictRe.match(ddl).hasMatch())
+            opts << QStringLiteral("STRICT");
+    }
+
+    if (!opts.isEmpty())
+        ddl += QLatin1Char(' ') + opts.join(QStringLiteral(", "));
+    if (hadSemicolon)
+        ddl += QLatin1Char(';');
+    return ddl;
+}
+
+QString buildPostgresConstraintsPropertiesSql(const QString &schema,
+                                              const QString &tableName) {
+    QString s = schema.trimmed();
+    QString t = tableName.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    t.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT con.conname AS constraint_name, "
+        "CASE con.contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' "
+        "WHEN 'f' THEN 'FOREIGN KEY' WHEN 'c' THEN 'CHECK' WHEN 'x' THEN 'EXCLUDE' ELSE con.contype::text END AS constraint_type, "
+        "pg_catalog.pg_get_constraintdef(con.oid, true) AS definition, "
+        "con.convalidated AS is_validated, con.condeferrable AS is_deferrable, con.condeferred AS initially_deferred "
+        "FROM pg_catalog.pg_constraint con "
+        "JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid "
+        "JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace "
+        "WHERE nsp.nspname = '%1' AND rel.relname = '%2' "
+        "ORDER BY con.contype, con.conname;")
+        .arg(s, t);
+}
+
+QString buildPostgresEnumValuesCatalogSql(const QString &schema,
+                                          const QString &enumTypeName) {
+    QString s = schema.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    QString typeFilter;
+    QString t = enumTypeName.trimmed();
+    if (!t.isEmpty() && !t.contains(QChar::Null)) {
+        t.replace(QLatin1Char('\''), QStringLiteral("''"));
+        typeFilter = QStringLiteral(" AND t.typname = '%1'").arg(t);
+    }
+
+    return QStringLiteral(
+        "SELECT t.typname AS enum_name, e.enumlabel AS enum_value, e.enumsortorder AS sort_order "
+        "FROM pg_catalog.pg_type t "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+        "JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid "
+        "WHERE t.typtype = 'e' AND n.nspname = '%1'%2 "
+        "ORDER BY t.typname, e.enumsortorder;")
+        .arg(s, typeFilter);
+}
+
+QString buildPostgresAddEnumValueSql(const QString &schema,
+                                     const QString &enumTypeName,
+                                     const QString &newValue,
+                                     const QString &afterValue,
+                                     bool ifNotExists) {
+    const QString s = schema.trimmed();
+    const QString t = enumTypeName.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null) ||
+        newValue.contains(QChar::Null) || afterValue.contains(QChar::Null)) {
+        throw std::runtime_error("PostgreSQL ENUM 类型或枚举值无效。");
+    }
+
+    const QString qualified = quoteIdentifier(s, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+                              quoteIdentifier(t, DatabaseKind::PostgreSQL);
+    auto pgStr = [](QString v) {
+        v.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QLatin1Char('\'') + v + QLatin1Char('\'');
+    };
+
+    QString sql = QStringLiteral("ALTER TYPE %1 ADD VALUE %2%3")
+                      .arg(qualified, ifNotExists ? QStringLiteral("IF NOT EXISTS ") : QString(), pgStr(newValue));
+    if (!afterValue.isEmpty())
+        sql += QStringLiteral(" AFTER ") + pgStr(afterValue);
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+bool isColumnMarkedInvisible(const QString &columnExtraOrAttributes) {
+    static const QRegularExpression kInvisibleRe(
+        QStringLiteral("\\bINVISIBLE\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return kInvisibleRe.match(columnExtraOrAttributes).hasMatch();
+}
+
+QString buildMariaDbTablesExcludingSequencesSql(const QString &schema) {
+    QString s = schema.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH, TABLE_COMMENT "
+        "FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA = '%1' AND TABLE_TYPE = 'BASE TABLE' "
+        "ORDER BY TABLE_NAME;")
+        .arg(s);
+}
+
+QString buildSqlServerTablesVersionSafeSql(const QString &schema, int serverMajorVersion) {
+    QString s = schema.trimmed();
+    if (s.isEmpty())
+        s = QStringLiteral("dbo");
+    if (s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    const QString isExternalExpr = (serverMajorVersion >= 13)
+                                       ? QStringLiteral("t.is_external")
+                                       : QStringLiteral("CAST(0 AS BIT) AS is_external");
+    return QStringLiteral(
+        "SELECT s.name AS schema_name, t.name AS table_name, t.type_desc, %1 "
+        "FROM sys.tables t "
+        "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+        "WHERE s.name = N'%2' AND t.is_ms_shipped = 0 "
+        "ORDER BY t.name;")
+        .arg(isExternalExpr, s);
 }
 
 }

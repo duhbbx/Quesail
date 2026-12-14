@@ -1352,4 +1352,32 @@ bool streamXlsxRows(const QString &path,
         cancel);
 }
 
+XlsxRowChunkPlan planXlsxRowChunking(int totalRows, int maxRowsPerSheet) {
+    XlsxRowChunkPlan plan;
+    plan.totalRows = qMax(0, totalRows);
+    plan.maxRowsPerSheet = qBound(100, maxRowsPerSheet, 1000000);
+    if (plan.totalRows == 0) {
+        plan.sheetCount = 1;
+        plan.splitRequired = false;
+        return plan;
+    }
+    plan.sheetCount = (plan.totalRows + plan.maxRowsPerSheet - 1) / plan.maxRowsPerSheet;
+    plan.splitRequired = plan.sheetCount > 1;
+    return plan;
+}
+
+QString formatOpenOfficeCompatibleXlsxCellRef(int rowZeroBased, int colZeroBased) {
+    if (rowZeroBased < 0 || rowZeroBased >= 1048576 ||
+        colZeroBased < 0 || colZeroBased >= 16384) {
+        return {};
+    }
+    QString colLetters;
+    int col = colZeroBased;
+    while (col >= 0) {
+        colLetters.prepend(QLatin1Char('A' + (col % 26)));
+        col = (col / 26) - 1;
+    }
+    return colLetters + QString::number(rowZeroBased + 1);
+}
+
 } // namespace quesail

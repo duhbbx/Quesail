@@ -5,6 +5,7 @@
 #include "jdbc_catalog.hpp"
 #include "quesail/timescale_design.hpp"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -719,6 +720,160 @@ DumpBinaryCheck validateDumpExecutablePath(const QString& binaryPath) {
     out.executable = true;
     const QString canonical = info.canonicalFilePath();
     out.resolvedPath = canonical.isEmpty() ? info.absoluteFilePath() : canonical;
+    return out;
+}
+
+QString buildPostgresCopyFromStdinSql(const QString& schema,
+                                    const QString& tableName,
+                                    const QStringList& mappedColumns,
+                                    bool csvFormat,
+                                    bool header,
+                                    QChar delimiter) {
+    const QString trimmedTable = tableName.trimmed();
+    if (trimmedTable.isEmpty())
+        return {};
+
+    const QString trimmedSchema = schema.trimmed();
+    const QString qualifiedTable = trimmedSchema.isEmpty()
+        ? quoteIdentifier(trimmedTable, DatabaseKind::PostgreSQL)
+        : quoteIdentifier(trimmedSchema, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+              quoteIdentifier(trimmedTable, DatabaseKind::PostgreSQL);
+
+    QStringList quotedCols;
+    quotedCols.reserve(mappedColumns.size());
+    for (const QString& rawCol : mappedColumns) {
+        const QString c = rawCol.trimmed();
+        if (!c.isEmpty())
+            quotedCols << quoteIdentifier(c, DatabaseKind::PostgreSQL);
+    }
+
+    QString colClause;
+    if (!quotedCols.isEmpty())
+        colClause = QStringLiteral(" (%1)").arg(quotedCols.join(QStringLiteral(", ")));
+
+    QStringList opts;
+    opts << (csvFormat ? QStringLiteral("FORMAT csv") : QStringLiteral("FORMAT text"));
+    if (csvFormat && header)
+        opts << QStringLiteral("HEADER true");
+
+    QString delimLit;
+    if (delimiter == QLatin1Char('\t')) {
+        delimLit = QStringLiteral("E'\\t'");
+    } else if (delimiter == QLatin1Char('\'')) {
+        delimLit = QStringLiteral("''''");
+    } else if (delimiter == QLatin1Char('\\')) {
+        delimLit = QStringLiteral("E'\\\\'");
+    } else {
+        delimLit = QStringLiteral("'%1'").arg(delimiter);
+    }
+    opts << QStringLiteral("DELIMITER %1").arg(delimLit);
+
+    return QStringLiteral("COPY %1%2 FROM STDIN WITH (%3);")
+        .arg(qualifiedTable, colClause, opts.join(QStringLiteral(", ")));
+}
+
+PostgresCopyJsonPlan buildPostgresCopyToJsonSql(const QString& schema,
+                                                const QString& tableName,
+                                                int pgMajorVersion,
+                                                bool forceArray,
+                                                const QStringList& columns) {
+    PostgresCopyJsonPlan plan;
+    const QString trimmedTable = tableName.trimmed();
+    if (trimmedTable.isEmpty()) {
+        plan.error = QStringLiteral("目标表名不能为空。");
+        return plan;
+    }
+    if (pgMajorVersion > 0 && pgMajorVersion < 19) {
+        plan.error = QStringLiteral("原生 COPY ... FORMAT json 导出需要 PostgreSQL 19 及以上版本。");
+        return plan;
+    }
+
+    const QString trimmedSchema = schema.trimmed();
+    const QString qualified = trimmedSchema.isEmpty()
+        ? quoteIdentifier(trimmedTable, DatabaseKind::PostgreSQL)
+        : quoteIdentifier(trimmedSchema, DatabaseKind::PostgreSQL) + QLatin1Char('.') +
+              quoteIdentifier(trimmedTable, DatabaseKind::PostgreSQL);
+
+    QStringList quotedCols;
+    for (const QString& raw : columns) {
+        const QString c = raw.trimmed();
+        if (!c.isEmpty())
+            quotedCols << quoteIdentifier(c, DatabaseKind::PostgreSQL);
+    }
+    const QString colClause = quotedCols.isEmpty()
+        ? QString()
+        : QStringLiteral(" (%1)").arg(quotedCols.join(QStringLiteral(", ")));
+
+    QStringList opts{QStringLiteral("FORMAT json")};
+    if (forceArray)
+        opts << QStringLiteral("FORCE_ARRAY true");
+
+    plan.supported = true;
+    plan.sql = QStringLiteral("COPY %1%2 TO STDOUT WITH (%3);")
+                   .arg(qualified, colClause, opts.join(QStringLiteral(", ")));
+    return plan;
+}
+
+QStringList buildPgDumpSelectedTableArgs(const QStringList& qualifiedTables,
+                                         const QStringList& excludedTables) {
+    auto safeTableArg = [](const QString& raw) -> QString {
+        const QString t = raw.trimmed();
+        if (t.isEmpty() || t.contains(QChar::Null) || t.contains(QLatin1Char(';')) ||
+            t.contains(QLatin1Char('\n')) || t.contains(QLatin1Char('\r'))) {
+            throw std::runtime_error("pg_dump 表过滤参数包含非法字符。");
+        }
+        return t;
+    };
+
+    QStringList args;
+    for (const QString& t : qualifiedTables) {
+        if (!t.trimmed().isEmpty())
+            args << (QStringLiteral("--table=") + safeTableArg(t));
+    }
+    for (const QString& ex : excludedTables) {
+        if (!ex.trimmed().isEmpty())
+            args << (QStringLiteral("--exclude-table=") + safeTableArg(ex));
+    }
+    return args;
+}
+
+QVector<SeparateDumpFileEntry> planSeparateTableDumpFiles(const QString& outputDir,
+                                                          const QStringList& tableNames,
+                                                          const QString& extension) {
+    QVector<SeparateDumpFileEntry> out;
+    const QDir dir(outputDir.trimmed());
+    QString ext = extension.trimmed().toLower();
+    if (ext.isEmpty())
+        ext = QStringLiteral("sql");
+    if (ext.startsWith(QLatin1Char('.')))
+        ext.remove(0, 1);
+
+    QHash<QString, int> seenStems;
+    for (const QString& rawName : tableNames) {
+        const QString trimmed = rawName.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        QString stem;
+        stem.reserve(trimmed.size());
+        for (const QChar ch : trimmed) {
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('_') ||
+                ch == QLatin1Char('-') || ch == QLatin1Char('.')) {
+                stem.append(ch);
+            } else {
+                stem.append(QLatin1Char('_'));
+            }
+        }
+        if (stem.isEmpty())
+            stem = QStringLiteral("table");
+
+        const QString lowerStem = stem.toLower();
+        const int dupCount = seenStems.value(lowerStem, 0) + 1;
+        seenStems.insert(lowerStem, dupCount);
+        if (dupCount > 1)
+            stem += QStringLiteral("_%1").arg(dupCount);
+
+        out.append({trimmed, dir.filePath(stem + QLatin1Char('.') + ext)});
+    }
     return out;
 }
 }

@@ -286,4 +286,31 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   }
   return path;
 }
+
+QString resolvePersistentBackupDirectory(const QString &configuredDir,
+                                         const QString &lastUsedDir,
+                                         const QString &fallbackDir) {
+  auto validDir = [](const QString &raw) -> QString {
+    const QString cleaned = raw.trimmed();
+    if (cleaned.isEmpty())
+      return {};
+    for (const QChar ch : cleaned) {
+      if (ch.unicode() < 32)
+        return {};
+    }
+    const QString normalized = QDir::cleanPath(cleaned);
+    const QFileInfo info(normalized);
+    if (info.exists() && info.isDir())
+      return info.absoluteFilePath();
+    return {};
+  };
+
+  for (const QString &candidate : {configuredDir, lastUsedDir, fallbackDir}) {
+    const QString resolved = validDir(candidate);
+    if (!resolved.isEmpty())
+      return resolved;
+  }
+  const QString fb = fallbackDir.trimmed();
+  return fb.isEmpty() ? QString{} : QDir::cleanPath(fb);
+}
 } // namespace quesail::ui

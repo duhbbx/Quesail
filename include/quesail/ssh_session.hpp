@@ -83,4 +83,13 @@ void setSshKeychainPassphrase(const QString &privateKey, const QString &passphra
 std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &, const Cancellation &cancel = {},
                                           const std::function<void(int)> &connecting = {});
 
+struct TerminalSessionDescriptor {
+    QString sessionId;
+    QString displayName;
+    bool selectedForBroadcast = false;
+};
+bool syncRenamedTerminalSessionLabel(QVector<TerminalSessionDescriptor> &broadcastTargets,
+                                     const QString &sessionId,
+                                     const QString &newDisplayName);
+
 }

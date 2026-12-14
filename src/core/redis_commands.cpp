@@ -1,11 +1,18 @@
 #include "quesail/redis_commands.hpp"
 #include "quesail/types.hpp"
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
+#include <QtEndian>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
 
 namespace quesail {
 RedisCommand parseRedisCommand(const QString& line) {
@@ -317,5 +324,514 @@ RedisTlsEndpointConfig resolveRedisTlsEndpoint(const QString& host, bool tlsEnab
     if (cfg.requiresServerNameIndication)
         cfg.useTls = true;
     return cfg;
+}
+
+RedisNewKeyPlan buildRedisCreateKeyCommands(const RedisNewKeySpec& spec) {
+    RedisNewKeyPlan plan;
+    const QString key = spec.key.trimmed();
+    if (key.isEmpty()) {
+        plan.error = QStringLiteral("Redis 键名不能为空。");
+        return plan;
+    }
+    if (spec.ttlSeconds < 0) {
+        plan.error = QStringLiteral("Redis 过期时间（TTL）不能为负数。");
+        return plan;
+    }
+    if (spec.value.isEmpty() && !spec.allowEmptyValue) {
+        plan.error = QStringLiteral("键值不能为空（如需创建空字符串键请显式允许空值）。");
+        return plan;
+    }
+
+    const QString kind = spec.type.trimmed().toLower();
+    if (kind == QLatin1String("string") || kind.isEmpty()) {
+        QStringList cmd{QStringLiteral("SET"), key, spec.value};
+        if (spec.ttlSeconds > 0)
+            cmd << QStringLiteral("EX") << QString::number(spec.ttlSeconds);
+        plan.commands.push_back(cmd);
+        plan.valid = true;
+        return plan;
+    }
+    if (kind == QLatin1String("hash")) {
+        const QString field = spec.field.trimmed();
+        if (field.isEmpty()) {
+            plan.error = QStringLiteral("Hash 类型必须填写字段名（field）。");
+            return plan;
+        }
+        plan.commands.push_back({QStringLiteral("HSET"), key, field, spec.value});
+    } else if (kind == QLatin1String("list")) {
+        plan.commands.push_back({QStringLiteral("RPUSH"), key, spec.value});
+    } else if (kind == QLatin1String("set")) {
+        plan.commands.push_back({QStringLiteral("SADD"), key, spec.value});
+    } else if (kind == QLatin1String("zset")) {
+        if (!std::isfinite(spec.score)) {
+            plan.error = QStringLiteral("ZSet 分值必须是有限数值。");
+            return plan;
+        }
+        plan.commands.push_back({QStringLiteral("ZADD"), key, QString::number(spec.score, 'g', 17), spec.value});
+    } else {
+        plan.error = QStringLiteral("不支持的 Redis 数据类型：%1。").arg(spec.type);
+        return plan;
+    }
+
+    if (spec.ttlSeconds > 0)
+        plan.commands.push_back({QStringLiteral("EXPIRE"), key, QString::number(spec.ttlSeconds)});
+    plan.valid = true;
+    return plan;
+}
+
+QString formatRedisTtlLabel(qint64 ttlSeconds) {
+    if (ttlSeconds == -1)
+        return QStringLiteral("永不过期");
+    if (ttlSeconds < -1)
+        return QStringLiteral("不存在");
+    if (ttlSeconds < 60)
+        return QStringLiteral("%1s").arg(ttlSeconds);
+    if (ttlSeconds < 3600)
+        return QStringLiteral("%1m %2s").arg(ttlSeconds / 60).arg(ttlSeconds % 60);
+    if (ttlSeconds < 86400)
+        return QStringLiteral("%1h %2m").arg(ttlSeconds / 3600).arg((ttlSeconds % 3600) / 60);
+    return QStringLiteral("%1d %2h").arg(ttlSeconds / 86400).arg((ttlSeconds % 86400) / 3600);
+}
+
+QVector<RedisKeyRowSummary> filterRedisKeyRows(const QVector<RedisKeyRowSummary>& rows,
+                                               const QString& keyPattern,
+                                               RedisTtlFilter ttlFilter,
+                                               qint64 maxTtlSeconds) {
+    const QString pat = keyPattern.trimmed();
+    const qint64 safeMaxTtl = qMax<qint64>(0, maxTtlSeconds);
+    QVector<RedisKeyRowSummary> out;
+    out.reserve(rows.size());
+    for (const RedisKeyRowSummary& row : rows) {
+        if (!pat.isEmpty() && !row.key.contains(pat, Qt::CaseInsensitive))
+            continue;
+        switch (ttlFilter) {
+        case RedisTtlFilter::All:
+            break;
+        case RedisTtlFilter::PersistentOnly:
+            if (row.ttlSeconds != -1)
+                continue;
+            break;
+        case RedisTtlFilter::ExpiringOnly:
+            if (row.ttlSeconds < 0)
+                continue;
+            break;
+        case RedisTtlFilter::ExpiringWithinSeconds:
+            if (row.ttlSeconds < 0 || row.ttlSeconds > safeMaxTtl)
+                continue;
+            break;
+        }
+        out.append(row);
+    }
+    return out;
+}
+
+QVector<RedisKeyRowSummary> sortRedisKeyRows(const QVector<RedisKeyRowSummary>& rows,
+                                             RedisKeySortField field,
+                                             bool ascending) {
+    QVector<RedisKeyRowSummary> sorted = rows;
+    auto keyLess = [](const QString& a, const QString& b) {
+        const int ci = QString::compare(a, b, Qt::CaseInsensitive);
+        if (ci != 0)
+            return ci < 0;
+        return QString::compare(a, b, Qt::CaseSensitive) < 0;
+    };
+
+    auto effectiveTtl = [](qint64 ttl) -> qint64 {
+        if (ttl == -1) // Persistent key (no expiry)
+            return std::numeric_limits<qint64>::max() - 1;
+        if (ttl < -1)  // Missing / invalid key
+            return std::numeric_limits<qint64>::max();
+        return ttl;
+    };
+
+    std::stable_sort(sorted.begin(), sorted.end(), [&](const RedisKeyRowSummary& a, const RedisKeyRowSummary& b) {
+        int cmp = 0;
+        switch (field) {
+        case RedisKeySortField::KeyName:
+            cmp = QString::compare(a.key, b.key, Qt::CaseInsensitive);
+            if (cmp == 0)
+                cmp = QString::compare(a.key, b.key, Qt::CaseSensitive);
+            break;
+        case RedisKeySortField::Type:
+            cmp = QString::compare(a.type, b.type, Qt::CaseInsensitive);
+            if (cmp == 0)
+                cmp = keyLess(a.key, b.key) ? -1 : (keyLess(b.key, a.key) ? 1 : 0);
+            break;
+        case RedisKeySortField::Ttl: {
+            const qint64 ta = effectiveTtl(a.ttlSeconds);
+            const qint64 tb = effectiveTtl(b.ttlSeconds);
+            if (ta != tb)
+                cmp = (ta < tb) ? -1 : 1;
+            else
+                cmp = keyLess(a.key, b.key) ? -1 : (keyLess(b.key, a.key) ? 1 : 0);
+            break;
+        }
+        }
+        return ascending ? (cmp < 0) : (cmp > 0);
+    });
+    return sorted;
+}
+
+PhpSerializedPreviewResult inspectPhpSerializedRedisValue(const QByteArray& rawBytes, int maxPreviewBytes) {
+    PhpSerializedPreviewResult result;
+    result.rawBytes = rawBytes;
+    if (rawBytes.isEmpty())
+        return result;
+
+    result.containsNullBytes = rawBytes.contains('\0');
+
+    // Quick structural signature check for PHP serialize() formats
+    static const QRegularExpression kPhpSerializedRe(
+        QStringLiteral("^(?:O:\\d+:\"[^\"]+\":\\d+:\\{|C:\\d+:\"[^\"]+\":\\d+:\\{|a:\\d+:\\{|s:\\d+:\"[^\"]*\"|i:-?\\d+;|d:[^;]+;|b:[01];|N;)"));
+    const QByteArray probe = rawBytes.left(256);
+    QString probeEscaped;
+    probeEscaped.reserve(probe.size());
+    for (const char ch : probe) {
+        if (ch == '\0')
+            probeEscaped.append(QStringLiteral("\\0"));
+        else
+            probeEscaped.append(QLatin1Char(ch));
+    }
+    result.looksLikePhpSerialized = kPhpSerializedRe.match(probeEscaped).hasMatch();
+
+    const int cappedBytes = qBound(64, maxPreviewBytes, 512 * 1024);
+    const QByteArray slice = rawBytes.left(cappedBytes);
+    QByteArray out;
+    out.reserve(slice.size() + 16);
+    for (const char ch : slice) {
+        if (ch == '\\') {
+            out.append("\\\\");
+        } else if (ch == '\0') {
+            out.append("\\0");
+        } else {
+            out.append(ch);
+        }
+    }
+    result.displayPreview = QString::fromUtf8(out);
+    if (rawBytes.size() > cappedBytes)
+        result.displayPreview += QStringLiteral("...[truncated]");
+    return result;
+}
+
+QByteArray decodePhpSerializedNulEscapes(const QString& escapedText) {
+    const QByteArray utf8 = escapedText.toUtf8();
+    QByteArray decoded;
+    decoded.reserve(utf8.size());
+    for (int i = 0; i < utf8.size(); ++i) {
+        if (utf8.at(i) == '\\' && i + 1 < utf8.size()) {
+            const char next = utf8.at(i + 1);
+            if (next == '0') {
+                decoded.append('\0');
+                ++i;
+                continue;
+            }
+            if (next == '\\') {
+                decoded.append('\\');
+                ++i;
+                continue;
+            }
+        }
+        decoded.append(utf8.at(i));
+    }
+    return decoded;
+}
+
+RedisBitmapPreview formatBoundedRedisBitmapPreview(const QByteArray& rawBytes,
+                                                   int maxPreviewBytes,
+                                                   int maxSetOffsets) {
+    RedisBitmapPreview preview;
+    preview.totalBytes = rawBytes.size();
+    preview.totalBits = preview.totalBytes * 8;
+    if (rawBytes.isEmpty())
+        return preview;
+
+    const int cappedPreviewBytes = qBound(1, maxPreviewBytes, 16384);
+    const int cappedSetOffsets = qBound(0, maxSetOffsets, 4096);
+    preview.truncated = rawBytes.size() > cappedPreviewBytes;
+
+    const int previewBytesCount = qMin<int>(rawBytes.size(), cappedPreviewBytes);
+    preview.bitStringPreview.reserve(previewBytesCount * 9);
+    preview.firstSetOffsets.reserve(qMin(256, cappedSetOffsets));
+
+    static constexpr int kPopcount[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
+
+    for (qint64 byteIdx = 0; byteIdx < rawBytes.size(); ++byteIdx) {
+        const unsigned char b = static_cast<unsigned char>(rawBytes.at(int(byteIdx)));
+        preview.setBitCount += kPopcount[b >> 4] + kPopcount[b & 0x0F];
+
+        const bool needBitsText = byteIdx < previewBytesCount;
+        const bool needOffsets = preview.firstSetOffsets.size() < cappedSetOffsets;
+        if (needBitsText || (needOffsets && b != 0)) {
+            if (needBitsText && byteIdx > 0)
+                preview.bitStringPreview.append(QLatin1Char(' '));
+            for (int bit = 0; bit < 8; ++bit) {
+                // Redis BITMAP stores bits MSB-first within each byte
+                const bool isSet = (b & (0x80 >> bit)) != 0;
+                if (needBitsText)
+                    preview.bitStringPreview.append(isSet ? QLatin1Char('1') : QLatin1Char('0'));
+                if (isSet && preview.firstSetOffsets.size() < cappedSetOffsets)
+                    preview.firstSetOffsets.append(byteIdx * 8 + bit);
+            }
+        }
+    }
+
+    if (preview.truncated)
+        preview.bitStringPreview.append(QStringLiteral(" ...[truncated]"));
+    return preview;
+}
+
+namespace {
+struct CborCursor {
+    const QByteArray& bytes;
+    int pos = 0;
+    int itemCount = 0;
+    int maxDepth = 16;
+    int maxItems = 1000;
+    bool truncated = false;
+    QString error;
+
+    bool readU64(quint8 addInfo, quint64& valOut) {
+        if (addInfo < 24) {
+            valOut = addInfo;
+            return true;
+        }
+        int extra = 0;
+        if (addInfo == 24) extra = 1;
+        else if (addInfo == 25) extra = 2;
+        else if (addInfo == 26) extra = 4;
+        else if (addInfo == 27) extra = 8;
+        else {
+            error = QStringLiteral("不支持的非定长或保留 CBOR 整数编码。");
+            return false;
+        }
+        if (pos + extra > bytes.size()) {
+            error = QStringLiteral("CBOR 数据在读取整数载荷时意外截断。");
+            return false;
+        }
+        quint64 v = 0;
+        for (int i = 0; i < extra; ++i)
+            v = (v << 8) | static_cast<unsigned char>(bytes.at(pos++));
+        valOut = v;
+        return true;
+    }
+
+    QJsonValue parseValue(int depth) {
+        if (!error.isEmpty())
+            return {};
+        if (depth > maxDepth) {
+            error = QStringLiteral("CBOR 嵌套深度超过安全限制（%1）。").arg(maxDepth);
+            return {};
+        }
+        if (itemCount >= maxItems) {
+            truncated = true;
+            return QStringLiteral("[truncated]");
+        }
+        if (pos >= bytes.size()) {
+            error = QStringLiteral("CBOR 数据流意外结束。");
+            return {};
+        }
+
+        ++itemCount;
+        const quint8 initial = static_cast<quint8>(bytes.at(pos++));
+        const quint8 major = initial >> 5;
+        const quint8 add = initial & 0x1F;
+
+        if (major == 0 || major == 1) {
+            quint64 mag = 0;
+            if (!readU64(add, mag))
+                return {};
+            if (major == 0) {
+                if (mag <= quint64(std::numeric_limits<qint64>::max()))
+                    return QJsonValue(qint64(mag));
+                return QString::number(mag);
+            }
+            if (mag <= quint64(std::numeric_limits<qint64>::max()))
+                return QJsonValue(-1 - qint64(mag));
+            return QStringLiteral("-%1").arg(mag + 1);
+        }
+
+        if (major == 2 || major == 3) {
+            quint64 len = 0;
+            if (!readU64(add, len))
+                return {};
+            if (len > quint64(bytes.size() - pos)) {
+                error = QStringLiteral("CBOR 字符串或字节串长度超出剩余缓冲。");
+                return {};
+            }
+            const QByteArray slice = bytes.mid(pos, int(len));
+            pos += int(len);
+            if (major == 3)
+                return QString::fromUtf8(slice);
+            return QStringLiteral("0x") + QString::fromLatin1(slice.toHex());
+        }
+
+        if (major == 4) {
+            quint64 count = 0;
+            if (!readU64(add, count))
+                return {};
+            QJsonArray arr;
+            for (quint64 i = 0; i < count; ++i) {
+                if (itemCount >= maxItems) {
+                    truncated = true;
+                    break;
+                }
+                const QJsonValue elem = parseValue(depth + 1);
+                if (!error.isEmpty())
+                    return {};
+                arr.append(elem);
+            }
+            return arr;
+        }
+
+        if (major == 5) {
+            quint64 pairs = 0;
+            if (!readU64(add, pairs))
+                return {};
+            QJsonObject obj;
+            for (quint64 i = 0; i < pairs; ++i) {
+                if (itemCount >= maxItems) {
+                    truncated = true;
+                    break;
+                }
+                const QJsonValue keyVal = parseValue(depth + 1);
+                if (!error.isEmpty())
+                    return {};
+                const QJsonValue valVal = parseValue(depth + 1);
+                if (!error.isEmpty())
+                    return {};
+                obj.insert(keyVal.toVariant().toString(), valVal);
+            }
+            return obj;
+        }
+
+        if (major == 6) {
+            quint64 tag = 0;
+            if (!readU64(add, tag))
+                return {};
+            Q_UNUSED(tag);
+            return parseValue(depth + 1);
+        }
+
+        if (major == 7) {
+            if (add == 20) return false;
+            if (add == 21) return true;
+            if (add == 22 || add == 23) return QJsonValue(QJsonValue::Null);
+            if (add == 25 && pos + 2 <= bytes.size()) {
+                const quint16 half = qFromBigEndian<quint16>(reinterpret_cast<const uchar*>(bytes.constData() + pos));
+                pos += 2;
+                const int sign = (half >> 15) & 1;
+                const int exp = (half >> 10) & 0x1F;
+                const int frac = half & 0x3FF;
+                double val = 0.0;
+                if (exp == 0) val = std::ldexp(double(frac), -24);
+                else if (exp == 31) val = std::numeric_limits<double>::quiet_NaN();
+                else val = std::ldexp(double(frac + 1024), exp - 25);
+                if (sign) val = -val;
+                return std::isfinite(val) ? QJsonValue(val) : QJsonValue(QStringLiteral("NaN"));
+            }
+            if (add == 26 && pos + 4 <= bytes.size()) {
+                const quint32 bits = qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(bytes.constData() + pos));
+                pos += 4;
+                float f = 0.0f;
+                std::memcpy(&f, &bits, sizeof(float));
+                return std::isfinite(f) ? QJsonValue(double(f)) : QJsonValue(QStringLiteral("NaN"));
+            }
+            if (add == 27 && pos + 8 <= bytes.size()) {
+                const quint64 bits = qFromBigEndian<quint64>(reinterpret_cast<const uchar*>(bytes.constData() + pos));
+                pos += 8;
+                double d = 0.0;
+                std::memcpy(&d, &bits, sizeof(double));
+                return std::isfinite(d) ? QJsonValue(d) : QJsonValue(QStringLiteral("NaN"));
+            }
+            error = QStringLiteral("不支持的 CBOR 简单类型或浮点载荷。");
+            return {};
+        }
+
+        error = QStringLiteral("无法解析的 CBOR 主类型。");
+        return {};
+    }
+};
+} // namespace
+
+CborDecodeResult decodeCborToJsonPreview(const QByteArray& cborBytes, int maxDepth, int maxItems) {
+    CborDecodeResult res;
+    if (cborBytes.isEmpty()) {
+        res.error = QStringLiteral("CBOR 数据不能为空。");
+        return res;
+    }
+
+    CborCursor cursor{cborBytes, 0, 0, qBound(1, maxDepth, 64), qBound(1, maxItems, 10000), false, {}};
+    const QJsonValue root = cursor.parseValue(0);
+    if (!cursor.error.isEmpty()) {
+        res.error = cursor.error;
+        return res;
+    }
+
+    res.valid = true;
+    res.truncated = cursor.truncated;
+    if (root.isObject()) {
+        res.jsonPreview = QString::fromUtf8(QJsonDocument(root.toObject()).toJson(QJsonDocument::Indented));
+    } else if (root.isArray()) {
+        res.jsonPreview = QString::fromUtf8(QJsonDocument(root.toArray()).toJson(QJsonDocument::Indented));
+    } else if (root.isNull()) {
+        res.jsonPreview = QStringLiteral("null");
+    } else if (root.isBool()) {
+        res.jsonPreview = root.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    } else {
+        res.jsonPreview = root.toVariant().toString();
+    }
+    return res;
+}
+
+QString formatRedisJsonValueOrArray(const QString& rawText, bool pretty, int maxOutputBytes) {
+    const QString trimmed = rawText.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray()))
+        return rawText;
+
+    const QByteArray encoded = doc.toJson(pretty ? QJsonDocument::Indented : QJsonDocument::Compact);
+    const int cap = qBound(256, maxOutputBytes, 4 * 1024 * 1024);
+    if (encoded.size() > cap)
+        return QString::fromUtf8(encoded.left(cap)) + QStringLiteral("\n...[truncated]");
+    return QString::fromUtf8(encoded);
+}
+
+RedisListRangeWindow computeRedisListRangeWindow(qint64 totalLength,
+                                                 int pageIndex,
+                                                 int pageSize,
+                                                 bool descending) {
+    RedisListRangeWindow win;
+    const qint64 boundedPage = qMax(0, pageIndex);
+    const qint64 boundedSize = qBound(1, pageSize, 5000);
+    win.reverseDisplay = descending;
+    if (totalLength <= 0) {
+        win.startIndex = 0;
+        win.stopIndex = -1;
+        return win;
+    }
+
+    if (!descending) {
+        win.startIndex = boundedPage * boundedSize;
+        if (win.startIndex >= totalLength) {
+            win.startIndex = 0;
+            win.stopIndex = -1;
+            return win;
+        }
+        win.stopIndex = qMin(totalLength - 1, win.startIndex + boundedSize - 1);
+        return win;
+    }
+
+    const qint64 endFromTail = totalLength - 1 - boundedPage * boundedSize;
+    if (endFromTail < 0) {
+        win.startIndex = 0;
+        win.stopIndex = -1;
+        return win;
+    }
+    win.startIndex = qMax<qint64>(0, endFromTail - boundedSize + 1);
+    win.stopIndex = endFromTail;
+    return win;
 }
 }

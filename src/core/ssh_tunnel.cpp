@@ -1,3 +1,4 @@
+#include "quesail/ssh_tunnel.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/database.hpp"
 #include "quesail/ssh_session.hpp"
@@ -2370,6 +2371,223 @@ bool isSafeSshTunnelLocalPort(int localPort,
         return false;
     }
     return true;
+}
+
+bool syncRenamedTerminalSessionLabel(QVector<TerminalSessionDescriptor> &broadcastTargets,
+                                     const QString &sessionId,
+                                     const QString &newDisplayName) {
+    const QString id = sessionId.trimmed();
+    const QString name = newDisplayName.trimmed();
+    if (id.isEmpty() || name.isEmpty())
+        return false;
+    bool updated = false;
+    for (auto &entry : broadcastTargets) {
+        if (entry.sessionId.trimmed() == id) {
+            entry.displayName = name;
+            updated = true;
+        }
+    }
+    return updated;
+}
+
+SshJumpChainResult parseSshJumpHostChain(const QString &rawJumpSpec, int maxHops) {
+    SshJumpChainResult res;
+    const QString raw = rawJumpSpec.trimmed();
+    if (raw.isEmpty() || raw.contains(QChar::Null) ||
+        raw.contains(QLatin1Char('\n')) || raw.contains(QLatin1Char('\r'))) {
+        res.error = QStringLiteral("SSH 跳板机链配置不能为空或包含控制字符。");
+        return res;
+    }
+
+    static const QRegularExpression kUnsafeChars(QStringLiteral("[;|&$`<>()\"'\\s]"));
+    const int hopLimit = qBound(1, maxHops, 10);
+    const QStringList rawHops = raw.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    if (rawHops.isEmpty()) {
+        res.error = QStringLiteral("未提供有效的 SSH 跳板主机。");
+        return res;
+    }
+    if (rawHops.size() > hopLimit) {
+        res.error = QStringLiteral("SSH 跳板主机级联数量超过最大允许跳数（%1）。").arg(hopLimit);
+        return res;
+    }
+
+    QSet<QString> seenEndpoints;
+    QStringList canonicalSpecs;
+    for (QString item : rawHops) {
+        item = item.trimmed();
+        if (item.isEmpty() || kUnsafeChars.match(item).hasMatch()) {
+            res.error = QStringLiteral("SSH 跳板主机节点 `%1` 包含非法字符。").arg(item);
+            return res;
+        }
+
+        SshJumpHop hop;
+        const int atPos = item.indexOf(QLatin1Char('@'));
+        QString hostPort = item;
+        if (atPos >= 0) {
+            hop.user = item.left(atPos);
+            hostPort = item.mid(atPos + 1);
+            if (hop.user.isEmpty() || hostPort.isEmpty()) {
+                res.error = QStringLiteral("SSH 跳板节点 `%1` 的用户名或主机为空。").arg(item);
+                return res;
+            }
+        }
+
+        if (hostPort.startsWith(QLatin1Char('['))) {
+            const int closeBracket = hostPort.indexOf(QLatin1Char(']'));
+            if (closeBracket <= 1) {
+                res.error = QStringLiteral("IPv6 SSH 跳板地址括号不匹配: %1").arg(item);
+                return res;
+            }
+            hop.host = hostPort.mid(1, closeBracket - 1);
+            const QString rest = hostPort.mid(closeBracket + 1);
+            if (!rest.isEmpty()) {
+                if (!rest.startsWith(QLatin1Char(':'))) {
+                    res.error = QStringLiteral("IPv6 SSH 跳板端口格式无效: %1").arg(item);
+                    return res;
+                }
+                bool okPort = false;
+                hop.port = rest.mid(1).toInt(&okPort);
+                if (!okPort || hop.port < 1 || hop.port > 65535) {
+                    res.error = QStringLiteral("SSH 跳板端口号超出 1..65535 范围。");
+                    return res;
+                }
+            }
+        } else {
+            const int colonPos = hostPort.lastIndexOf(QLatin1Char(':'));
+            if (colonPos > 0) {
+                hop.host = hostPort.left(colonPos);
+                bool okPort = false;
+                hop.port = hostPort.mid(colonPos + 1).toInt(&okPort);
+                if (!okPort || hop.port < 1 || hop.port > 65535) {
+                    res.error = QStringLiteral("SSH 跳板端口号超出 1..65535 范围。");
+                    return res;
+                }
+            } else {
+                hop.host = hostPort;
+            }
+        }
+
+        if (hop.host.isEmpty()) {
+            res.error = QStringLiteral("SSH 跳板主机名称不能为空。");
+            return res;
+        }
+
+        const QString endpointKey = hop.host.toLower() + QLatin1Char(':') + QString::number(hop.port);
+        if (seenEndpoints.contains(endpointKey)) {
+            res.error = QStringLiteral("SSH 跳板链存在重复节点（%1），已拒绝环路配置。").arg(endpointKey);
+            return res;
+        }
+        seenEndpoints.insert(endpointKey);
+
+        QString spec;
+        if (!hop.user.isEmpty())
+            spec += hop.user + QLatin1Char('@');
+        if (hop.host.contains(QLatin1Char(':')))
+            spec += QLatin1Char('[') + hop.host + QLatin1Char(']');
+        else
+            spec += hop.host;
+        if (hop.port != 22)
+            spec += QLatin1Char(':') + QString::number(hop.port);
+
+        canonicalSpecs << spec;
+        res.hops.append(hop);
+    }
+
+    res.valid = true;
+    res.proxyJumpSpec = canonicalSpecs.join(QLatin1Char(','));
+    return res;
+}
+
+QStringList buildNativeSshCliTunnelArgs(const SshCliTunnelSpec &spec) {
+    auto safeTok = [](const QString &tok) {
+        if (tok.isEmpty() || tok.contains(QChar::Null))
+            return false;
+        for (const QChar ch : tok) {
+            if (ch.isSpace() || ch == QLatin1Char(';') || ch == QLatin1Char('&') ||
+                ch == QLatin1Char('|') || ch == QLatin1Char('$') || ch == QLatin1Char('`') ||
+                ch == QLatin1Char('>') || ch == QLatin1Char('<')) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const QString host = spec.sshHost.trimmed();
+    if (!safeTok(host))
+        throw std::runtime_error("SSH 隧道主机名称无效。");
+    if (spec.sshPort < 1 || spec.sshPort > 65535 ||
+        spec.localPort < 1 || spec.localPort > 65535) {
+        throw std::runtime_error("SSH 端口或本地监听端口超出范围。");
+    }
+
+    const QString sock = spec.remoteUnixSocketPath.trimmed();
+    QString forwardTarget;
+    if (!sock.isEmpty()) {
+        if (!sock.startsWith(QLatin1Char('/')) || sock.contains(QLatin1String("..")) ||
+            !safeTok(sock)) {
+            throw std::runtime_error("SSH 远端 Unix Socket 路径无效。");
+        }
+        forwardTarget = QStringLiteral("127.0.0.1:%1:%2").arg(spec.localPort).arg(sock);
+    } else {
+        const QString rHost = spec.remoteHost.trimmed().isEmpty()
+                                  ? QStringLiteral("127.0.0.1")
+                                  : spec.remoteHost.trimmed();
+        if (!safeTok(rHost) || spec.remotePort < 1 || spec.remotePort > 65535)
+            throw std::runtime_error("SSH 隧道远端主机或端口无效。");
+        forwardTarget = QStringLiteral("127.0.0.1:%1:%2:%3")
+                            .arg(spec.localPort)
+                            .arg(rHost)
+                            .arg(spec.remotePort);
+    }
+
+    QStringList args;
+    args << QStringLiteral("-N") << QStringLiteral("-T")
+         << QStringLiteral("-o") << QStringLiteral("ExitOnForwardFailure=yes");
+    if (spec.batchMode)
+        args << QStringLiteral("-o") << QStringLiteral("BatchMode=yes");
+    if (spec.enableGssapiKerberos)
+        args << QStringLiteral("-o") << QStringLiteral("GSSAPIAuthentication=yes");
+    args << QStringLiteral("-p") << QString::number(spec.sshPort);
+
+    const QString idFile = spec.identityFile.trimmed();
+    if (!idFile.isEmpty()) {
+        if (idFile.contains(QChar::Null) || idFile.contains(QLatin1Char('\n')))
+            throw std::runtime_error("SSH 私钥路径无效。");
+        args << QStringLiteral("-i") << idFile;
+    }
+
+    args << QStringLiteral("-L") << forwardTarget;
+    const QString user = spec.sshUser.trimmed();
+    if (!user.isEmpty()) {
+        if (!safeTok(user))
+            throw std::runtime_error("SSH 用户名包含非法字符。");
+        args << (user + QLatin1Char('@') + host);
+    } else {
+        args << host;
+    }
+    return args;
+}
+
+bool isTailscaleSshHost(const QString &host) {
+    const QString h = host.trimmed().toLower();
+    if (h.isEmpty())
+        return false;
+    if (h.endsWith(QLatin1String(".ts.net")) || h.endsWith(QLatin1String(".ts.net.")))
+        return true;
+
+    const QStringList octets = h.split(QLatin1Char('.'));
+    if (octets.size() == 4) {
+        bool ok[4] = {false, false, false, false};
+        int val[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 4; ++i) {
+            val[i] = octets.at(i).toInt(&ok[i]);
+            if (!ok[i] || val[i] < 0 || val[i] > 255)
+                return false;
+        }
+        // Tailscale uses CGNAT IPv4 space 100.64.0.0/10 (100.64..100.127)
+        return val[0] == 100 && val[1] >= 64 && val[1] <= 127;
+    }
+    return false;
 }
 
 }

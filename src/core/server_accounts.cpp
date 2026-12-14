@@ -1,7 +1,12 @@
 #include "server_accounts_internal.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/redis_commands.hpp"
+#include "quesail/sql.hpp"
+#include <QHash>
 #include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSet>
+#include <algorithm>
 
 namespace quesail {
 
@@ -712,6 +717,413 @@ QString buildPasswordChangePreviewSql(DatabaseKind kind, const QString &userName
         return QStringLiteral("ALTER USER %1 WITH PASSWORD '<new_password>';").arg(quotedUser);
     }
     return QStringLiteral("ALTER USER %1 IDENTIFIED BY '<new_password>';").arg(quotedUser);
+}
+
+QVector<MysqlPrivilegeDescriptor> describeAndSortMysqlPrivileges(
+    const QStringList &privileges) {
+    struct CatalogEntry {
+        bool dynamic;
+        const char *desc;
+    };
+    static const QHash<QString, CatalogEntry> kCatalog = {
+        {QStringLiteral("ALL PRIVILEGES"), {false, "授予指定作用域内的全部静态权限"}},
+        {QStringLiteral("ALTER"), {false, "修改表结构（ALTER TABLE）"}},
+        {QStringLiteral("ALTER ROUTINE"), {false, "修改或删除存储过程与函数"}},
+        {QStringLiteral("CREATE"), {false, "创建数据库或数据表"}},
+        {QStringLiteral("CREATE ROUTINE"), {false, "创建存储过程与函数"}},
+        {QStringLiteral("CREATE TEMPORARY TABLES"), {false, "创建临时表"}},
+        {QStringLiteral("CREATE USER"), {false, "创建、修改与删除数据库账户"}},
+        {QStringLiteral("CREATE VIEW"), {false, "创建或替换视图"}},
+        {QStringLiteral("DELETE"), {false, "删除表中的数据行"}},
+        {QStringLiteral("DROP"), {false, "删除数据库、表或视图"}},
+        {QStringLiteral("EVENT"), {false, "创建、修改或删除事件调度器任务"}},
+        {QStringLiteral("EXECUTE"), {false, "调用存储过程与函数"}},
+        {QStringLiteral("FILE"), {false, "在服务端读写文件（LOAD DATA / INTO OUTFILE）"}},
+        {QStringLiteral("GRANT OPTION"), {false, "将自身权限转授给其他账户"}},
+        {QStringLiteral("INDEX"), {false, "创建或删除表索引"}},
+        {QStringLiteral("INSERT"), {false, "向表中插入数据行"}},
+        {QStringLiteral("LOCK TABLES"), {false, "对拥有 SELECT 权限的表加 LOCK TABLES 锁"}},
+        {QStringLiteral("PROCESS"), {false, "查看当前所有连接线程（SHOW PROCESSLIST）"}},
+        {QStringLiteral("REFERENCES"), {false, "创建引用目标表的外键约束"}},
+        {QStringLiteral("RELOAD"), {false, "执行 FLUSH 与缓存重载操作"}},
+        {QStringLiteral("REPLICATION CLIENT"), {false, "查询主从复制状态与 Binlog 位置"}},
+        {QStringLiteral("REPLICATION SLAVE"), {false, "从主库拉取 Binlog 复制事件"}},
+        {QStringLiteral("SELECT"), {false, "读取表或视图数据"}},
+        {QStringLiteral("SHOW DATABASES"), {false, "列出所有可见数据库（SHOW DATABASES）"}},
+        {QStringLiteral("SHOW VIEW"), {false, "查看视图定义（SHOW CREATE VIEW）"}},
+        {QStringLiteral("SHUTDOWN"), {false, "关闭数据库服务实例"}},
+        {QStringLiteral("SUPER"), {false, "传统超级管理员权限（MySQL 8.0+ 建议改用动态权限）"}},
+        {QStringLiteral("TRIGGER"), {false, "创建、修改或触发触发器"}},
+        {QStringLiteral("UPDATE"), {false, "更新表中的数据行"}},
+        {QStringLiteral("USAGE"), {false, "仅允许连接登录，不含任何操作权限"}},
+        // MySQL 8.0+ dynamic privileges
+        {QStringLiteral("BACKUP_ADMIN"), {true, "MySQL 8.0+ 动态权限：执行在线一致性实例备份与 LOCK INSTANCE FOR BACKUP"}},
+        {QStringLiteral("BINLOG_ADMIN"), {true, "MySQL 8.0+ 动态权限：管理二进制日志（PURGE BINARY LOGS 等）"}},
+        {QStringLiteral("CLONE_ADMIN"), {true, "MySQL 8.0+ 动态权限：执行服务端远程或本地数据克隆（CLONE）"}},
+        {QStringLiteral("CONNECTION_ADMIN"), {true, "MySQL 8.0+ 动态权限：连接管理、KILL 连接及绕过 max_connections"}},
+        {QStringLiteral("ENCRYPTION_KEY_ADMIN"), {true, "MySQL 8.0+ 动态权限：轮换 InnoDB/Binlog 主加密密钥"}},
+        {QStringLiteral("FLUSH_OPTIMIZER_COSTS"), {true, "MySQL 8.0+ 动态权限：重载优化器成本模型表"}},
+        {QStringLiteral("FLUSH_STATUS"), {true, "MySQL 8.0+ 动态权限：执行 FLUSH STATUS"}},
+        {QStringLiteral("FLUSH_TABLES"), {true, "MySQL 8.0+ 动态权限：执行 FLUSH TABLES"}},
+        {QStringLiteral("FLUSH_USER_RESOURCES"), {true, "MySQL 8.0+ 动态权限：重置用户资源配额计数"}},
+        {QStringLiteral("GROUP_REPLICATION_ADMIN"), {true, "MySQL 8.0+ 动态权限：启停并配置组复制"}},
+        {QStringLiteral("INNODB_REDO_LOG_ARCHIVE"), {true, "MySQL 8.0+ 动态权限：管理 InnoDB Redo Log 归档"}},
+        {QStringLiteral("PERSIST_RO_VARIABLES_ADMIN"), {true, "MySQL 8.0+ 动态权限：持久化只读系统变量（SET PERSIST_ONLY）"}},
+        {QStringLiteral("REPLICATION_APPLIER"), {true, "MySQL 8.0+ 动态权限：作为复制通道 PRIVILEGE_CHECKS_USER 执行事件"}},
+        {QStringLiteral("REPLICATION_SLAVE_ADMIN"), {true, "MySQL 8.0+ 动态权限：管理从库复制通道（CHANGE REPLICATION SOURCE 等）"}},
+        {QStringLiteral("RESOURCE_GROUP_ADMIN"), {true, "MySQL 8.0+ 动态权限：创建/修改/删除资源组"}},
+        {QStringLiteral("ROLE_ADMIN"), {true, "MySQL 8.0+ 动态权限：无 WITH ADMIN OPTION 即可授予或回收角色"}},
+        {QStringLiteral("SESSION_VARIABLES_ADMIN"), {true, "MySQL 8.0+ 动态权限：修改受限会话级系统变量"}},
+        {QStringLiteral("SET_USER_ID"), {true, "MySQL 8.0+ 动态权限：以任意有效 DEFINER 账户创建存储对象"}},
+        {QStringLiteral("SHOW_ROUTINE"), {true, "MySQL 8.0+ 动态权限：只读查看所有存储过程与函数定义"}},
+        {QStringLiteral("SYSTEM_USER"), {true, "MySQL 8.0+ 动态权限：保护高权限系统账户免受普通账户修改或终止"}},
+        {QStringLiteral("SYSTEM_VARIABLES_ADMIN"), {true, "MySQL 8.0+ 动态权限：在线修改全局系统变量（SET GLOBAL/PERSIST）"}},
+        {QStringLiteral("XA_RECOVER_ADMIN"), {true, "MySQL 8.0+ 动态权限：恢复或回滚未决分布式 XA 事务"}},
+    };
+
+    QSet<QString> seen;
+    QStringList normalized;
+    normalized.reserve(privileges.size());
+    for (const QString &raw : privileges) {
+        const QString name = raw.trimmed().toUpper();
+        if (name.isEmpty() || seen.contains(name))
+            continue;
+        seen.insert(name);
+        normalized.append(name);
+    }
+
+    std::sort(normalized.begin(), normalized.end(), [](const QString &a, const QString &b) {
+        return QString::compare(a, b, Qt::CaseInsensitive) < 0;
+    });
+
+    QVector<MysqlPrivilegeDescriptor> result;
+    result.reserve(normalized.size());
+    for (const QString &name : normalized) {
+        MysqlPrivilegeDescriptor desc;
+        desc.name = name;
+        const auto it = kCatalog.constFind(name);
+        if (it != kCatalog.cend()) {
+            desc.dynamicPrivilege = it->dynamic;
+            desc.description = QString::fromUtf8(it->desc);
+        } else if (name.endsWith(QLatin1String("_ADMIN")) ||
+                   name.endsWith(QLatin1String("_OPERATOR")) ||
+                   name.startsWith(QLatin1String("FIREWALL_")) ||
+                   name.startsWith(QLatin1String("AUDIT_")) ||
+                   name.startsWith(QLatin1String("TELEMETRY_"))) {
+            desc.dynamicPrivilege = true;
+            desc.description = QStringLiteral("MySQL 8.0+ / 组件动态权限");
+        } else {
+            desc.dynamicPrivilege = false;
+            desc.description = QStringLiteral("数据库对象与系统静态权限");
+        }
+        result.append(desc);
+    }
+    return result;
+}
+
+namespace {
+QString pgIdentRequired(const QString &value, const char *label) {
+    if (value.isEmpty() || value.contains(QChar::Null) || value.toUtf8().size() > 63)
+        throw std::runtime_error(std::string("PostgreSQL 无效标识符: ") + label);
+    return quoteIdentifier(value, DatabaseKind::PostgreSQL);
+}
+
+QString pgLiteralRequired(const QString &value, const char *label) {
+    if (value.isEmpty() || value.contains(QChar::Null))
+        throw std::runtime_error(std::string("PostgreSQL 无效字符串参数: ") + label);
+    QString escaped = value;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+}
+} // namespace
+
+QString buildPgListPoliciesSql(const QString &schema, const QString &table) {
+    const QString sLit = pgLiteralRequired(schema.trimmed(), "schema");
+    const QString tLit = pgLiteralRequired(table.trimmed(), "table");
+    return QStringLiteral(
+        "SELECT policyname, permissive, roles, cmd, qual, with_check "
+        "FROM pg_catalog.pg_policies "
+        "WHERE schemaname = %1 AND tablename = %2 "
+        "ORDER BY policyname;")
+        .arg(sLit, tLit);
+}
+
+QString buildPgToggleRlsSql(const QString &schema,
+                              const QString &table,
+                              bool enable,
+                              bool force) {
+    const QString qualified = pgIdentRequired(schema.trimmed(), "schema") +
+                              QLatin1Char('.') +
+                              pgIdentRequired(table.trimmed(), "table");
+    QStringList stmts;
+    stmts.append(QStringLiteral("ALTER TABLE %1 %2 ROW LEVEL SECURITY;")
+                     .arg(qualified, enable ? QStringLiteral("ENABLE") : QStringLiteral("DISABLE")));
+    if (force) {
+        stmts.append(QStringLiteral("ALTER TABLE %1 %2 ROW LEVEL SECURITY;")
+                         .arg(qualified, enable ? QStringLiteral("FORCE") : QStringLiteral("NO FORCE")));
+    }
+    return stmts.join(QLatin1Char('\n'));
+}
+
+QString buildPgCreateRlsPolicySql(const QString &schema,
+                                  const QString &table,
+                                  const PgRlsPolicyEntry &policy) {
+    const QString policyIdent = pgIdentRequired(policy.policyName.trimmed(), "policyName");
+    const QString qualified = pgIdentRequired(schema.trimmed(), "schema") +
+                              QLatin1Char('.') +
+                              pgIdentRequired(table.trimmed(), "table");
+    const QString cmd = policy.command.trimmed().isEmpty()
+                            ? QStringLiteral("ALL")
+                            : policy.command.trimmed().toUpper();
+    static const QSet<QString> kValidCmds{
+        QStringLiteral("ALL"), QStringLiteral("SELECT"),
+        QStringLiteral("INSERT"), QStringLiteral("UPDATE"), QStringLiteral("DELETE")
+    };
+    if (!kValidCmds.contains(cmd))
+        throw std::runtime_error("PostgreSQL RLS 策略命令无效。");
+
+    QStringList roleSql;
+    for (const QString &role : policy.roles) {
+        const QString r = role.trimmed();
+        if (r.isEmpty())
+            continue;
+        if (r.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0)
+            roleSql.append(QStringLiteral("PUBLIC"));
+        else
+            roleSql.append(pgIdentRequired(r, "role"));
+    }
+    if (roleSql.isEmpty())
+        roleSql.append(QStringLiteral("PUBLIC"));
+
+    QString sql = QStringLiteral("CREATE POLICY %1 ON %2 AS %3 FOR %4 TO %5")
+                      .arg(policyIdent,
+                           qualified,
+                           policy.permissive ? QStringLiteral("PERMISSIVE")
+                                             : QStringLiteral("RESTRICTIVE"),
+                           cmd,
+                           roleSql.join(QStringLiteral(", ")));
+    const QString usingExpr = policy.usingExpr.trimmed();
+    if (!usingExpr.isEmpty()) {
+        if (usingExpr.contains(QChar::Null))
+            throw std::runtime_error("PostgreSQL USING 表达式包含非法字符。");
+        sql += QStringLiteral(" USING (") + usingExpr + QLatin1Char(')');
+    }
+    const QString checkExpr = policy.withCheckExpr.trimmed();
+    if (!checkExpr.isEmpty()) {
+        if (checkExpr.contains(QChar::Null))
+            throw std::runtime_error("PostgreSQL WITH CHECK 表达式包含非法字符。");
+        sql += QStringLiteral(" WITH CHECK (") + checkExpr + QLatin1Char(')');
+    }
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString buildPgDropRlsPolicySql(const QString &schema,
+                                const QString &table,
+                                const QString &policyName,
+                                bool ifExists) {
+    const QString policyIdent = pgIdentRequired(policyName.trimmed(), "policyName");
+    const QString qualified = pgIdentRequired(schema.trimmed(), "schema") +
+                              QLatin1Char('.') +
+                              pgIdentRequired(table.trimmed(), "table");
+    return QStringLiteral("DROP POLICY %1%2 ON %3;")
+        .arg(ifExists ? QStringLiteral("IF EXISTS ") : QString(), policyIdent, qualified);
+}
+
+QString escapeMysqlGrantSchemaPattern(const QString &schemaName) {
+    QString escaped;
+    escaped.reserve(schemaName.size() + 8);
+    for (const QChar ch : schemaName) {
+        if (ch == QLatin1Char('\\') || ch == QLatin1Char('_') || ch == QLatin1Char('%'))
+            escaped.append(QLatin1Char('\\'));
+        escaped.append(ch);
+    }
+    return escaped;
+}
+
+QString buildMysqlSchemaGrantSql(const QString &accountLiteral,
+                                 const QString &schemaName,
+                                 const QStringList &privileges,
+                                 bool grantOption,
+                                 bool escapeWildcards) {
+    const QString trimmedAccount = accountLiteral.trimmed();
+    const QString trimmedSchema = schemaName.trimmed();
+    if (trimmedAccount.isEmpty() || trimmedAccount.contains(QChar::Null) ||
+        trimmedAccount.contains(QLatin1Char(';')))
+        throw std::runtime_error("MySQL 授权账号表达式无效。");
+    if (trimmedSchema.isEmpty() || trimmedSchema.contains(QChar::Null))
+        throw std::runtime_error("MySQL 授权库名不能为空。");
+
+    const QVector<MysqlPrivilegeDescriptor> sorted = describeAndSortMysqlPrivileges(privileges);
+    if (sorted.isEmpty())
+        throw std::runtime_error("MySQL 授权至少需要指定一项有效权限。");
+
+    static const QRegularExpression kPrivRe(QStringLiteral("^[A-Z0-9_ ]+$"));
+    QStringList privNames;
+    privNames.reserve(sorted.size());
+    for (const MysqlPrivilegeDescriptor &desc : sorted) {
+        if (!kPrivRe.match(desc.name).hasMatch())
+            throw std::runtime_error("MySQL 授权包含非法权限名称。");
+        privNames.append(desc.name);
+    }
+
+    QString targetSchema = escapeWildcards ? escapeMysqlGrantSchemaPattern(trimmedSchema) : trimmedSchema;
+    targetSchema.replace(QLatin1Char('`'), QStringLiteral("``"));
+    QString sql = QStringLiteral("GRANT %1 ON `%2`.* TO %3")
+                      .arg(privNames.join(QStringLiteral(", ")), targetSchema, trimmedAccount);
+    if (grantOption)
+        sql += QStringLiteral(" WITH GRANT OPTION");
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString redactPgUserMappingOptions(const QStringList &rawOptions) {
+    QStringList redacted;
+    redacted.reserve(rawOptions.size());
+    for (const QString &entry : rawOptions) {
+        const QString trimmed = entry.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const int eqPos = trimmed.indexOf(QLatin1Char('='));
+        if (eqPos > 0) {
+            const QString key = trimmed.left(eqPos).trimmed();
+            const QString val = trimmed.mid(eqPos + 1).trimmed();
+            const QString lowerKey = key.toLower();
+            if (lowerKey.contains(QLatin1String("password")) ||
+                lowerKey.contains(QLatin1String("passwd")) ||
+                lowerKey.contains(QLatin1String("secret")) ||
+                lowerKey.contains(QLatin1String("token")) ||
+                lowerKey.contains(QLatin1String("apikey")) ||
+                lowerKey.contains(QLatin1String("access_key"))) {
+                redacted << QStringLiteral("%1='******'").arg(key);
+            } else {
+                redacted << QStringLiteral("%1=%2").arg(key, val);
+            }
+        } else {
+            redacted << trimmed;
+        }
+    }
+    return redacted.join(QStringLiteral(", "));
+}
+
+QString buildPgTablePrivilegeSql(const QString &schema,
+                                 const QString &table,
+                                 const QString &granteeRole,
+                                 const QStringList &privileges,
+                                 bool grant,
+                                 bool withGrantOption,
+                                 bool cascade) {
+    const QString qualified = pgIdentRequired(schema.trimmed(), "schema") +
+                              QLatin1Char('.') +
+                              pgIdentRequired(table.trimmed(), "table");
+    const QString rawGrantee = granteeRole.trimmed();
+    if (rawGrantee.isEmpty() || rawGrantee.contains(QChar::Null))
+        throw std::runtime_error("PostgreSQL 授权角色不能为空。");
+    const QString grantee = (rawGrantee.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0)
+                                ? QStringLiteral("PUBLIC")
+                                : pgIdentRequired(rawGrantee, "granteeRole");
+
+    static const QSet<QString> kValidTablePrivs{
+        QStringLiteral("SELECT"), QStringLiteral("INSERT"), QStringLiteral("UPDATE"),
+        QStringLiteral("DELETE"), QStringLiteral("TRUNCATE"), QStringLiteral("REFERENCES"),
+        QStringLiteral("TRIGGER"), QStringLiteral("MAINTAIN"),
+        QStringLiteral("ALL"), QStringLiteral("ALL PRIVILEGES")
+    };
+
+    QStringList privs;
+    QSet<QString> seen;
+    for (const QString &p : privileges) {
+        const QString upper = p.trimmed().toUpper();
+        if (upper.isEmpty())
+            continue;
+        if (!kValidTablePrivs.contains(upper))
+            throw std::runtime_error("PostgreSQL 表级授权包含无效权限关键字。");
+        if (!seen.contains(upper)) {
+            seen.insert(upper);
+            privs << upper;
+        }
+    }
+    if (privs.isEmpty())
+        throw std::runtime_error("PostgreSQL 表级授权至少需要一项权限。");
+
+    if (grant) {
+        QString sql = QStringLiteral("GRANT %1 ON TABLE %2 TO %3")
+                          .arg(privs.join(QStringLiteral(", ")), qualified, grantee);
+        if (withGrantOption)
+            sql += QStringLiteral(" WITH GRANT OPTION");
+        sql += QLatin1Char(';');
+        return sql;
+    }
+
+    QString sql = QStringLiteral("REVOKE %1 ON TABLE %2 FROM %3")
+                      .arg(privs.join(QStringLiteral(", ")), qualified, grantee);
+    if (cascade)
+        sql += QStringLiteral(" CASCADE");
+    sql += QLatin1Char(';');
+    return sql;
+}
+
+QString buildMysqlListRolesSql(DatabaseKind kind) {
+    if (kind == DatabaseKind::MariaDB) {
+        return QStringLiteral(
+            "SELECT User AS role_name, Host AS host_name, 'Y' AS is_role "
+            "FROM mysql.user WHERE is_role = 'Y' ORDER BY User, Host;");
+    }
+    return QStringLiteral(
+        "SELECT u.User AS role_name, u.Host AS host_name, u.account_locked, "
+        "EXISTS(SELECT 1 FROM mysql.role_edges e WHERE e.FROM_USER = u.User AND e.FROM_HOST = u.Host) AS has_members "
+        "FROM mysql.user u "
+        "WHERE (u.account_locked = 'Y' AND COALESCE(u.authentication_string, '') = '') "
+        "OR EXISTS(SELECT 1 FROM mysql.role_edges e WHERE e.FROM_USER = u.User AND e.FROM_HOST = u.Host) "
+        "ORDER BY u.User, u.Host;");
+}
+
+QString buildMysqlRoleMembershipSql(const QString &roleLiteral,
+                                    const QString &granteeLiteral,
+                                    bool grant,
+                                    bool withAdminOption) {
+    const QString role = roleLiteral.trimmed();
+    const QString grantee = granteeLiteral.trimmed();
+    if (role.isEmpty() || grantee.isEmpty() ||
+        role.contains(QChar::Null) || grantee.contains(QChar::Null) ||
+        role.contains(QLatin1Char(';')) || grantee.contains(QLatin1Char(';'))) {
+        throw std::runtime_error("MySQL 角色或被授权账号格式无效。");
+    }
+    if (grant) {
+        QString sql = QStringLiteral("GRANT %1 TO %2").arg(role, grantee);
+        if (withAdminOption)
+            sql += QStringLiteral(" WITH ADMIN OPTION");
+        sql += QLatin1Char(';');
+        return sql;
+    }
+    return QStringLiteral("REVOKE %1 FROM %2;").arg(role, grantee);
+}
+
+QString buildMysqlSetDefaultRoleSql(const QString &granteeLiteral,
+                                    const QStringList &roleLiterals,
+                                    bool allRoles,
+                                    bool none) {
+    const QString grantee = granteeLiteral.trimmed();
+    if (grantee.isEmpty() || grantee.contains(QChar::Null) || grantee.contains(QLatin1Char(';')))
+        throw std::runtime_error("MySQL 目标账号表达式无效。");
+    if (none)
+        return QStringLiteral("SET DEFAULT ROLE NONE TO %1;").arg(grantee);
+    if (allRoles)
+        return QStringLiteral("SET DEFAULT ROLE ALL TO %1;").arg(grantee);
+
+    QStringList cleanRoles;
+    for (const QString &r : roleLiterals) {
+        const QString tr = r.trimmed();
+        if (tr.isEmpty())
+            continue;
+        if (tr.contains(QChar::Null) || tr.contains(QLatin1Char(';')))
+            throw std::runtime_error("MySQL 默认角色名包含非法字符。");
+        cleanRoles << tr;
+    }
+    if (cleanRoles.isEmpty())
+        throw std::runtime_error("至少需要指定一个默认角色。");
+    return QStringLiteral("SET DEFAULT ROLE %1 TO %2;")
+        .arg(cleanRoles.join(QStringLiteral(", ")), grantee);
 }
 
 } // namespace quesail

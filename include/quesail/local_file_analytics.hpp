@@ -54,6 +54,95 @@ LocalFileQueryResult queryLocalFiles(const QVector<LocalFileSource> &sources,
                                      QueryLimits limits = {},
                                      const Cancellation &cancel = cancellation());
 
+enum class DuckDbIcebergQueryKind { ScanData, Snapshots, Metadata };
+QStringList buildDuckDbIcebergSetupSql(bool allowUnsignedExtensions = false);
+QString buildDuckDbIcebergQuerySql(const QString &icebergPathOrUri,
+                                   DuckDbIcebergQueryKind queryKind = DuckDbIcebergQueryKind::ScanData,
+                                   int limit = 1000,
+                                   QString *error = nullptr);
+
+struct JsonBulkImportPreview {
+    bool valid = false;
+    bool isNdjson = false;
+    QStringList columns;
+    QStringList inferredTypes;
+    QVector<QVector<QVariant>> rows;
+    bool truncated = false;
+    QString error;
+};
+JsonBulkImportPreview parseJsonBulkImportPreview(const QByteArray &jsonBytes,
+                                                 int maxRows = 1000,
+                                                 int maxColumns = 256);
+
+struct DbfFieldDescriptor {
+    QString name;
+    QChar typeCode;
+    int length = 0;
+    int decimalCount = 0;
+};
+
+struct DbfTablePreview {
+    bool valid = false;
+    int version = 0;
+    int declaredRecordCount = 0;
+    int headerBytes = 0;
+    int recordBytes = 0;
+    bool truncated = false;
+    QVector<DbfFieldDescriptor> fields;
+    QVector<QStringList> rows;
+    QString error;
+};
+
+DbfTablePreview parseDbfPreview(const QByteArray &dbfBytes,
+                                int maxRows = 1000,
+                                int maxFields = 256);
+
+QString generateCreateTableDdlFromPreview(DatabaseKind kind,
+                                          const QString &schema,
+                                          const QString &tableName,
+                                          const QStringList &columnNames,
+                                          const QStringList &inferredTypes);
+
+QStringList wrapImportStatementsInTransaction(DatabaseKind kind,
+                                              const QStringList &statements,
+                                              bool useTransaction = true);
+
+struct FlatFileUpdatePlan {
+    int generatedStatements = 0;
+    int skippedRowsMissingKey = 0;
+    bool truncated = false;
+    QStringList statements;
+    QString error;
+};
+
+FlatFileUpdatePlan buildUpdateFromFlatFileSql(DatabaseKind kind,
+                                              const QString &schema,
+                                              const QString &tableName,
+                                              const QStringList &headers,
+                                              const QVector<QStringList> &rows,
+                                              const QStringList &keyColumns,
+                                              bool skipEmptyValues = false,
+                                              int maxRows = 5000);
+
+QStringList buildBatchedMultiRowInsertSql(DatabaseKind kind,
+                                          const QString &schema,
+                                          const QString &tableName,
+                                          const QStringList &columns,
+                                          const QVector<QStringList> &rows,
+                                          int rowsPerInsert = 500);
+
+QStringList sanitizeCsvRecordTrailingLineEndings(const QStringList &fields);
+
+struct ImportColumnMappingEntry {
+    QString targetColumn;
+    int sourceColumnIndex = -1;
+    QString defaultFallbackValue;
+};
+
+QVector<QStringList> projectImportRowsWithDefaults(const QVector<QStringList> &sourceRows,
+                                                   const QVector<ImportColumnMappingEntry> &mappings,
+                                                   int maxRows = 50000);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::LocalFileFormat)

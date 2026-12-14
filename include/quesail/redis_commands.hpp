@@ -68,4 +68,91 @@ struct RedisTlsEndpointConfig {
 };
 RedisTlsEndpointConfig resolveRedisTlsEndpoint(const QString& host, bool tlsEnabled,
                                                const QString& overrideSni = {});
+
+struct RedisNewKeySpec {
+    QString key;
+    QString type = QStringLiteral("string");
+    QString value;
+    QString field;
+    double score = 0.0;
+    qint64 ttlSeconds = 0;
+    bool allowEmptyValue = false;
+};
+struct RedisNewKeyPlan {
+    bool valid = false;
+    QVector<QStringList> commands;
+    QString error;
+};
+RedisNewKeyPlan buildRedisCreateKeyCommands(const RedisNewKeySpec& spec);
+
+struct RedisKeyRowSummary {
+    QString key;
+    QString type;
+    qint64 ttlSeconds = -2;
+    QString valuePreview;
+};
+enum class RedisTtlFilter {
+    All,
+    PersistentOnly,
+    ExpiringOnly,
+    ExpiringWithinSeconds
+};
+QString formatRedisTtlLabel(qint64 ttlSeconds);
+QVector<RedisKeyRowSummary> filterRedisKeyRows(const QVector<RedisKeyRowSummary>& rows,
+                                               const QString& keyPattern = {},
+                                               RedisTtlFilter ttlFilter = RedisTtlFilter::All,
+                                               qint64 maxTtlSeconds = 3600);
+enum class RedisKeySortField { KeyName, Type, Ttl };
+QVector<RedisKeyRowSummary> sortRedisKeyRows(const QVector<RedisKeyRowSummary>& rows,
+                                             RedisKeySortField field,
+                                             bool ascending = true);
+
+struct PhpSerializedPreviewResult {
+    bool looksLikePhpSerialized = false;
+    bool containsNullBytes = false;
+    QString displayPreview;
+    QByteArray rawBytes;
+};
+
+PhpSerializedPreviewResult inspectPhpSerializedRedisValue(const QByteArray& rawBytes,
+                                                         int maxPreviewBytes = 65536);
+QByteArray decodePhpSerializedNulEscapes(const QString& escapedText);
+
+struct RedisBitmapPreview {
+    qint64 totalBytes = 0;
+    qint64 totalBits = 0;
+    qint64 setBitCount = 0;
+    bool truncated = false;
+    QString bitStringPreview;
+    QVector<qint64> firstSetOffsets;
+};
+
+RedisBitmapPreview formatBoundedRedisBitmapPreview(const QByteArray& rawBytes,
+                                                   int maxPreviewBytes = 4096,
+                                                   int maxSetOffsets = 256);
+
+struct CborDecodeResult {
+    bool valid = false;
+    QString jsonPreview;
+    bool truncated = false;
+    QString error;
+};
+
+CborDecodeResult decodeCborToJsonPreview(const QByteArray& cborBytes,
+                                           int maxDepth = 16,
+                                           int maxItems = 1000);
+QString formatRedisJsonValueOrArray(const QString& rawText,
+                                    bool pretty = true,
+                                    int maxOutputBytes = 262144);
+
+struct RedisListRangeWindow {
+    qint64 startIndex = 0;
+    qint64 stopIndex = -1;
+    bool reverseDisplay = false;
+};
+
+RedisListRangeWindow computeRedisListRangeWindow(qint64 totalLength,
+                                                 int pageIndex,
+                                                 int pageSize,
+                                                 bool descending = false);
 }

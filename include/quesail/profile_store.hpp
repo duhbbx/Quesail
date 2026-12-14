@@ -1,5 +1,6 @@
 #pragma once
 #include "types.hpp"
+#include <QJsonArray>
 
 namespace quesail {
 QJsonObject connectionProfileJson(const ConnectionProfile&);
@@ -23,4 +24,14 @@ QString ensureConnectionGroup(WorkspaceProfiles &workspace, const QString &group
 bool moveConnectionToGroup(WorkspaceProfiles &workspace, const QString &connectionId, const QString &targetGroupId);
 bool renameConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId, const QString &newName);
 bool removeConnectionGroup(WorkspaceProfiles &workspace, const QString &groupId);
+
+struct ConnectionAccountPreset {
+    QString label;
+    QString username;
+    QString role;
+    bool passwordless = false;
+};
+QJsonArray serializeConnectionAccountPresets(const QVector<ConnectionAccountPreset> &presets);
+QVector<ConnectionAccountPreset> parseConnectionAccountPresets(const QJsonArray &array,
+                                                               QString *warning = nullptr);
 }

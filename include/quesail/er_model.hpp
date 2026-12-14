@@ -99,4 +99,40 @@ struct ImportResult {
 bool supportsReverse(DatabaseKind);
 ImportResult reverse(Database&, const ConnectionProfile&, const ImportOptions&,
                      const Cancellation&, const std::function<void(int)>& progress = {});
+
+using LayoutSnapshot = QHash<EntityId, QPointF>;
+LayoutSnapshot captureLayoutSnapshot(const Project& project);
+void applyLayoutSnapshot(Project& project, const LayoutSnapshot& snapshot);
+
+class LayoutUndoStack {
+public:
+    explicit LayoutUndoStack(int maxDepth = 50);
+    void pushSnapshot(const LayoutSnapshot& beforeState);
+    bool canUndo() const { return !undo_.isEmpty(); }
+    bool canRedo() const { return !redo_.isEmpty(); }
+    std::optional<LayoutSnapshot> undo(const LayoutSnapshot& currentState);
+    std::optional<LayoutSnapshot> redo(const LayoutSnapshot& currentState);
+    void clear();
+private:
+    int maxDepth_ = 50;
+    QVector<LayoutSnapshot> undo_;
+    QVector<LayoutSnapshot> redo_;
+};
+
+QString formatErColumnTypeForDiagram(const QString& rawType, int maxChars = 32);
+QStringList extractSqliteTableLevelPrimaryKeys(const QString& createTableSql);
+
+struct ErFkArrowStyle {
+    QString sourceEndMarker;
+    QString targetEndMarker;
+    bool dashed = false;
+};
+
+ErFkArrowStyle resolveErFkArrowStyle(bool sourceColumnUnique,
+                                     bool sourceColumnNullable,
+                                     bool identifying = false);
+
+int mergeCommentsIntoErProject(Project& project,
+                               const QHash<QString, QString>& tableCommentsByName,
+                               const QHash<QString, QHash<QString, QString>>& columnCommentsByTable);
 }

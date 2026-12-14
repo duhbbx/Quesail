@@ -1,9 +1,11 @@
 #include "quesail/document_commands.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/types.hpp"
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVariant>
@@ -487,5 +489,285 @@ QString buildMongoAuthQueryString(const MongoFormAuthOptions& options) {
     if (options.tls)
         query.addQueryItem(QStringLiteral("tls"), QStringLiteral("true"));
     return query.toString(QUrl::FullyEncoded);
+}
+
+namespace {
+
+bool validateMongoExtendedJsonTree(const QJsonValue& val, QString* error) {
+    if (val.isArray()) {
+        const QJsonArray arr = val.toArray();
+        for (const QJsonValue& item : arr) {
+            if (!validateMongoExtendedJsonTree(item, error))
+                return false;
+        }
+        return true;
+    }
+    if (!val.isObject())
+        return true;
+
+    const QJsonObject obj = val.toObject();
+    if (obj.size() == 1 && obj.contains(QStringLiteral("$oid"))) {
+        const QString oid = obj.value(QStringLiteral("$oid")).toString();
+        static const QRegularExpression oidHexRe(QStringLiteral(R"(^[0-9a-fA-F]{24}$)"));
+        if (!obj.value(QStringLiteral("$oid")).isString() || !oidHexRe.match(oid).hasMatch()) {
+            if (error)
+                *error = QStringLiteral("MongoDB $oid 扩展类型必须是 24 位十六进制字符串。");
+            return false;
+        }
+        return true;
+    }
+    if (obj.size() == 1 && obj.contains(QStringLiteral("buffer")) && obj.value(QStringLiteral("buffer")).isObject()) {
+        const QJsonObject buf = obj.value(QStringLiteral("buffer")).toObject();
+        if (buf.contains(QStringLiteral("0")) && buf.contains(QStringLiteral("11"))) {
+            if (error)
+                *error = QStringLiteral("检测到损坏的 ObjectId 字节缓冲区对象，请改用 {\"$oid\": \"<24位hex>\"}。");
+            return false;
+        }
+    }
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (!validateMongoExtendedJsonTree(it.value(), error))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+MongoEditedCellValue parseMongoEditedCellValue(const QString& rawText,
+                                               bool expectStructured) {
+    MongoEditedCellValue res;
+    const QString trimmed = rawText.trimmed();
+    const bool looksJson = trimmed.startsWith(QLatin1Char('[')) || trimmed.startsWith(QLatin1Char('{'));
+    if (!expectStructured && !looksJson) {
+        res.valid = true;
+        res.isStructuredJson = false;
+        res.value = QJsonValue(rawText);
+        return res;
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
+        if (expectStructured) {
+            res.valid = false;
+            res.error = QStringLiteral("JSON 格式无效：%1").arg(err.errorString());
+            return res;
+        }
+        res.valid = true;
+        res.isStructuredJson = false;
+        res.value = QJsonValue(rawText);
+        return res;
+    }
+
+    const QJsonValue rootVal = doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object());
+    if (!validateMongoExtendedJsonTree(rootVal, &res.error)) {
+        res.valid = false;
+        res.isStructuredJson = true;
+        return res;
+    }
+
+    res.valid = true;
+    res.isStructuredJson = true;
+    res.value = rootVal;
+    return res;
+}
+
+MongoTunnelRewriteResult rewriteMongoUriForSshTunnel(const QString& rawUri,
+                                                     const QString& localTunnelHost,
+                                                     int localTunnelPort,
+                                                     bool forceDirectConnection) {
+    MongoTunnelRewriteResult out;
+    const QString host = localTunnelHost.trimmed();
+    if (host.isEmpty() || localTunnelPort < 1 || localTunnelPort > 65535) {
+        out.warning = QStringLiteral("SSH 本地转发主机或端口无效。");
+        return out;
+    }
+
+    QString body = rawUri.trimmed();
+    bool wasSrv = false;
+    if (body.startsWith(QLatin1String("mongodb+srv://"), Qt::CaseInsensitive)) {
+        body = body.mid(14);
+        wasSrv = true;
+    } else if (body.startsWith(QLatin1String("mongodb://"), Qt::CaseInsensitive)) {
+        body = body.mid(10);
+    } else {
+        out.warning = QStringLiteral("仅支持 mongodb:// 或 mongodb+srv:// 连接 URI。");
+        return out;
+    }
+
+    const int qPos = body.indexOf(QLatin1Char('?'));
+    QString queryPart = qPos >= 0 ? body.mid(qPos + 1) : QString{};
+    if (qPos >= 0)
+        body = body.left(qPos);
+
+    const int slashPos = body.indexOf(QLatin1Char('/'));
+    const QString authority = slashPos >= 0 ? body.left(slashPos) : body;
+    const QString path = slashPos >= 0 ? body.mid(slashPos) : QStringLiteral("/");
+
+    QString username;
+    bool strippedPassword = false;
+    const int atPos = authority.lastIndexOf(QLatin1Char('@'));
+    if (atPos >= 0) {
+        const QString userInfo = authority.left(atPos);
+        const int colonPos = userInfo.indexOf(QLatin1Char(':'));
+        if (colonPos >= 0) {
+            username = QUrl::fromPercentEncoding(userInfo.left(colonPos).toUtf8());
+            if (!userInfo.mid(colonPos + 1).isEmpty())
+                strippedPassword = true;
+        } else {
+            username = QUrl::fromPercentEncoding(userInfo.toUtf8());
+        }
+    }
+
+    const QString hostAuthority =
+        (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+            ? QStringLiteral("[%1]:%2").arg(host).arg(localTunnelPort)
+            : QStringLiteral("%1:%2").arg(host).arg(localTunnelPort);
+
+    QString userPrefix;
+    if (!username.isEmpty())
+        userPrefix = QString::fromUtf8(QUrl::toPercentEncoding(username)) + QLatin1Char('@');
+
+    QUrlQuery query(queryPart);
+    if (forceDirectConnection) {
+        query.removeAllQueryItems(QStringLiteral("replicaSet"));
+        query.removeAllQueryItems(QStringLiteral("loadBalanced"));
+        query.removeAllQueryItems(QStringLiteral("directConnection"));
+        query.addQueryItem(QStringLiteral("directConnection"), QStringLiteral("true"));
+        out.forcedDirectConnection = true;
+    }
+
+    const QString encodedQuery = query.toString(QUrl::FullyEncoded);
+    out.rewrittenUri = QStringLiteral("mongodb://%1%2%3%4")
+                           .arg(userPrefix, hostAuthority, path.isEmpty() ? QStringLiteral("/") : path,
+                                encodedQuery.isEmpty() ? QString{} : (QLatin1Char('?') + encodedQuery));
+    out.valid = true;
+
+    QStringList notes;
+    if (wasSrv)
+        notes << QStringLiteral("已将 mongodb+srv:// 转换为隧道单点 mongodb://");
+    if (strippedPassword)
+        notes << QStringLiteral("已移除内嵌密码，请由独立凭据存储提供");
+    if (out.forcedDirectConnection)
+        notes << QStringLiteral("已启用 directConnection=true 以避免通过内网副本集主机名重连");
+    out.warning = notes.join(QStringLiteral("；"));
+    return out;
+}
+
+DocumentDbIamValidation buildDocumentDbIamQuery(const DocumentDbIamOptions& options) {
+    DocumentDbIamValidation res;
+    if (!options.tlsEnabled) {
+        res.error = QStringLiteral("AWS DocumentDB IAM（MONGODB-AWS）必须启用 TLS 加密连接。");
+        return res;
+    }
+
+    const QString ca = options.tlsCaFile.trimmed();
+    if (!ca.isEmpty()) {
+        if (ca.contains(QChar(0)) || ca.contains(QLatin1Char('\r')) || ca.contains(QLatin1Char('\n')) ||
+            ca.split(QLatin1Char('/'), Qt::SkipEmptyParts).contains(QStringLiteral(".."))) {
+            res.error = QStringLiteral("TLS CA 证书文件路径无效。");
+            return res;
+        }
+    }
+
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("authSource"), QStringLiteral("$external"));
+    query.addQueryItem(QStringLiteral("authMechanism"), QStringLiteral("MONGODB-AWS"));
+    query.addQueryItem(QStringLiteral("tls"), QStringLiteral("true"));
+    query.addQueryItem(QStringLiteral("retryWrites"),
+                       options.retryWrites ? QStringLiteral("true") : QStringLiteral("false"));
+    if (!ca.isEmpty())
+        query.addQueryItem(QStringLiteral("tlsCAFile"), ca);
+
+    res.valid = true;
+    res.queryString = query.toString(QUrl::FullyEncoded);
+    return res;
+}
+
+std::optional<QString> decodeMongoBinaryUuidBase64(const QString& base64Data, int binarySubtype) {
+    const QByteArray raw = QByteArray::fromBase64(base64Data.trimmed().toLatin1());
+    if (raw.size() != 16)
+        return std::nullopt;
+
+    QByteArray ordered = raw;
+    if (binarySubtype == 3) {
+        // Subtype 3 legacy mixed-endian / C# GUID layout first 3 segments if desired, or canonical hex display
+        std::swap(ordered[0], ordered[3]);
+        std::swap(ordered[1], ordered[2]);
+        std::swap(ordered[4], ordered[5]);
+        std::swap(ordered[6], ordered[7]);
+    }
+    const QByteArray hex = ordered.toHex();
+    return QString::fromLatin1(
+        hex.mid(0, 8) + '-' + hex.mid(8, 4) + '-' + hex.mid(12, 4) + '-' +
+        hex.mid(16, 4) + '-' + hex.mid(20, 12));
+}
+
+QString formatMongoExtendedJsonForDisplay(const QJsonValue& val, bool pretty, int maxOutputBytes) {
+    auto transform = [&](auto& self, const QJsonValue& v, int depth) -> QJsonValue {
+        if (depth > 32)
+            return v;
+        if (v.isArray()) {
+            QJsonArray out;
+            const QJsonArray arr = v.toArray();
+            for (const QJsonValue& item : arr)
+                out.append(self(self, item, depth + 1));
+            return out;
+        }
+        if (!v.isObject())
+            return v;
+
+        const QJsonObject obj = v.toObject();
+        if (obj.size() == 1 && obj.contains(QStringLiteral("$oid"))) {
+            return QStringLiteral("ObjectId(%1)").arg(obj.value(QStringLiteral("$oid")).toString());
+        }
+        if (obj.size() == 1 && obj.contains(QStringLiteral("$binary"))) {
+            const QJsonObject bin = obj.value(QStringLiteral("$binary")).toObject();
+            const QString b64 = bin.value(QStringLiteral("base64")).toString();
+            bool okSub = false;
+            const int sub = bin.value(QStringLiteral("subType")).toString().toInt(&okSub, 16);
+            if (okSub && (sub == 3 || sub == 4)) {
+                if (const auto uuid = decodeMongoBinaryUuidBase64(b64, sub))
+                    return *uuid;
+            }
+        }
+        if (obj.size() == 1 && obj.contains(QStringLiteral("$date"))) {
+            const QJsonValue dVal = obj.value(QStringLiteral("$date"));
+            if (dVal.isString())
+                return dVal;
+            qint64 ms = 0;
+            bool okMs = false;
+            if (dVal.isObject() && dVal.toObject().contains(QStringLiteral("$numberLong"))) {
+                ms = dVal.toObject().value(QStringLiteral("$numberLong")).toString().toLongLong(&okMs);
+            } else if (dVal.isDouble()) {
+                ms = qint64(dVal.toDouble());
+                okMs = true;
+            }
+            if (okMs)
+                return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc()).toString(Qt::ISODateWithMs);
+        }
+
+        QJsonObject out;
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
+            out.insert(it.key(), self(self, it.value(), depth + 1));
+        return out;
+    };
+
+    const QJsonValue normalized = transform(transform, val, 0);
+    QByteArray encoded;
+    if (normalized.isObject()) {
+        encoded = QJsonDocument(normalized.toObject())
+                      .toJson(pretty ? QJsonDocument::Indented : QJsonDocument::Compact);
+    } else if (normalized.isArray()) {
+        encoded = QJsonDocument(normalized.toArray())
+                      .toJson(pretty ? QJsonDocument::Indented : QJsonDocument::Compact);
+    } else {
+        encoded = normalized.toVariant().toString().toUtf8();
+    }
+
+    const int cap = qBound(256, maxOutputBytes, 4 * 1024 * 1024);
+    if (encoded.size() > cap)
+        return QString::fromUtf8(encoded.left(cap)) + QStringLiteral("\n...[truncated]");
+    return QString::fromUtf8(encoded);
 }
 }

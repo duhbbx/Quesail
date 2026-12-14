@@ -1321,4 +1321,387 @@ QString adaptDdlForTargetVersion(const QString &ddl, DatabaseKind targetKind,
     return out;
 }
 
+QVector<DumpTableDdlEntry> extractCreateTableDdlsFromMysqlDump(const QString &dumpSql, int maxTables) {
+    const int cap = qBound(1, maxTables, 20000);
+    QString cleaned = dumpSql;
+
+    // Preserve regular MySQL statements while stripping conditional version comments /*!40101 ... */
+    static const QRegularExpression condCommentRe(
+        QStringLiteral("/\\*![0-9]{5}\\s.*?\\*/\\s*;?"),
+        QRegularExpression::DotMatchesEverythingOption);
+    cleaned.replace(condCommentRe, QStringLiteral("\n"));
+
+    QVector<DumpTableDdlEntry> entries;
+    QHash<QString, int> indexByLowerName;
+
+    // Split top-level statements respecting ', ", `, -- line comments and /* */ block comments
+    const int n = cleaned.size();
+    int stmtStart = 0;
+    QChar quote;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+
+    auto processStatement = [&](const QString &rawStmt) {
+        QString s = rawStmt.trimmed();
+        while (!s.isEmpty()) {
+            if (s.startsWith(QLatin1String("--"))) {
+                const int nl = s.indexOf(QLatin1Char('\n'));
+                s = (nl >= 0) ? s.mid(nl + 1).trimmed() : QString{};
+                continue;
+            }
+            if (s.startsWith(QLatin1String("/*"))) {
+                const int end = s.indexOf(QLatin1String("*/"), 2);
+                s = (end >= 0) ? s.mid(end + 2).trimmed() : QString{};
+                continue;
+            }
+            break;
+        }
+        if (s.isEmpty())
+            return;
+
+        static const QRegularExpression createTableRe(
+            QStringLiteral("^CREATE\\s+(?:TEMPORARY\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\\s*\\.\\s*)?(`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = createTableRe.match(s);
+        if (!m.hasMatch())
+            return;
+
+        QString tableName = m.captured(1).trimmed();
+        if (tableName.size() >= 2 && tableName.startsWith(QLatin1Char('`')) &&
+            tableName.endsWith(QLatin1Char('`'))) {
+            tableName = tableName.mid(1, tableName.size() - 2).replace(QStringLiteral("``"), QStringLiteral("`"));
+        }
+        if (tableName.isEmpty())
+            return;
+
+        QString ddl = s;
+        if (!ddl.endsWith(QLatin1Char(';')))
+            ddl.append(QLatin1Char(';'));
+
+        const QString key = tableName.toLower();
+        if (indexByLowerName.contains(key)) {
+            entries[indexByLowerName.value(key)].createTableSql = ddl;
+        } else if (entries.size() < cap) {
+            indexByLowerName.insert(key, entries.size());
+            entries.push_back({tableName, ddl});
+        }
+    };
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = cleaned.at(i);
+        if (inLineComment) {
+            if (ch == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch == QLatin1Char('*') && i + 1 < n && cleaned.at(i + 1) == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (!quote.isNull()) {
+            if (ch == QLatin1Char('\\') && quote != QLatin1Char('`') && i + 1 < n) {
+                ++i;
+                continue;
+            }
+            if (ch == quote) {
+                if (i + 1 < n && cleaned.at(i + 1) == quote)
+                    ++i;
+                else
+                    quote = QChar();
+            }
+            continue;
+        }
+
+        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
+            quote = ch;
+        } else if (ch == QLatin1Char('-') && i + 1 < n && cleaned.at(i + 1) == QLatin1Char('-') &&
+                   (i + 2 >= n || cleaned.at(i + 2).isSpace())) {
+            inLineComment = true;
+            ++i;
+        } else if (ch == QLatin1Char('/') && i + 1 < n && cleaned.at(i + 1) == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+        } else if (ch == QLatin1Char(';')) {
+            processStatement(cleaned.mid(stmtStart, i - stmtStart));
+            stmtStart = i + 1;
+        }
+    }
+    if (stmtStart < n)
+        processStatement(cleaned.mid(stmtStart));
+
+    return entries;
+}
+
+TextDiffResult computeUnifiedTextDiff(const QString &leftText,
+                                      const QString &rightText,
+                                      const QString &leftLabel,
+                                      const QString &rightLabel,
+                                      int contextLines,
+                                      int maxLines) {
+    TextDiffResult res;
+    const int cappedLines = qBound(1, maxLines, 20000);
+    const int ctx = qBound(0, contextLines, 20);
+
+    auto splitNorm = [](const QString &s) {
+        QString n = s;
+        n.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        n.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        if (n.isEmpty())
+            return QStringList();
+        return n.split(QLatin1Char('\n'));
+    };
+
+    QStringList left = splitNorm(leftText);
+    QStringList right = splitNorm(rightText);
+    if (left.size() > cappedLines) {
+        left = left.mid(0, cappedLines);
+        res.truncated = true;
+    }
+    if (right.size() > cappedLines) {
+        right = right.mid(0, cappedLines);
+        res.truncated = true;
+    }
+
+    int prefix = 0;
+    while (prefix < left.size() && prefix < right.size() && left.at(prefix) == right.at(prefix))
+        ++prefix;
+
+    int suffix = 0;
+    while (suffix < (left.size() - prefix) &&
+           suffix < (right.size() - prefix) &&
+           left.at(left.size() - 1 - suffix) == right.at(right.size() - 1 - suffix)) {
+        ++suffix;
+    }
+
+    QVector<TextDiffLine> allOps;
+    allOps.reserve(left.size() + right.size());
+
+    for (int i = 0; i < prefix; ++i) {
+        allOps.append({TextDiffOp::Equal, i + 1, i + 1, left.at(i)});
+        ++res.unchangedLines;
+    }
+
+    const int midLStart = prefix;
+    const int midRStart = prefix;
+    const int midLM = left.size() - prefix - suffix;
+    const int midRN = right.size() - prefix - suffix;
+
+    if (qint64(midLM) * qint64(midRN) <= 2000000LL) {
+        QVector<int> dp((midLM + 1) * (midRN + 1), 0);
+        const int stride = midRN + 1;
+        for (int i = midLM - 1; i >= 0; --i) {
+            for (int j = midRN - 1; j >= 0; --j) {
+                if (left.at(midLStart + i) == right.at(midRStart + j))
+                    dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
+                else
+                    dp[i * stride + j] = qMax(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+            }
+        }
+        int i = 0;
+        int j = 0;
+        while (i < midLM && j < midRN) {
+            if (left.at(midLStart + i) == right.at(midRStart + j)) {
+                allOps.append({TextDiffOp::Equal, midLStart + i + 1, midRStart + j + 1, left.at(midLStart + i)});
+                ++res.unchangedLines;
+                ++i;
+                ++j;
+            } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+                allOps.append({TextDiffOp::Delete, midLStart + i + 1, 0, left.at(midLStart + i)});
+                ++res.removedLines;
+                ++i;
+            } else {
+                allOps.append({TextDiffOp::Insert, 0, midRStart + j + 1, right.at(midRStart + j)});
+                ++res.addedLines;
+                ++j;
+            }
+        }
+        while (i < midLM) {
+            allOps.append({TextDiffOp::Delete, midLStart + i + 1, 0, left.at(midLStart + i)});
+            ++res.removedLines;
+            ++i;
+        }
+        while (j < midRN) {
+            allOps.append({TextDiffOp::Insert, 0, midRStart + j + 1, right.at(midRStart + j)});
+            ++res.addedLines;
+            ++j;
+        }
+    } else {
+        for (int i = 0; i < midLM; ++i) {
+            allOps.append({TextDiffOp::Delete, midLStart + i + 1, 0, left.at(midLStart + i)});
+            ++res.removedLines;
+        }
+        for (int j = 0; j < midRN; ++j) {
+            allOps.append({TextDiffOp::Insert, 0, midRStart + j + 1, right.at(midRStart + j)});
+            ++res.addedLines;
+        }
+    }
+
+    const int leftSufStart = left.size() - suffix;
+    const int rightSufStart = right.size() - suffix;
+    for (int k = 0; k < suffix; ++k) {
+        allOps.append({TextDiffOp::Equal, leftSufStart + k + 1, rightSufStart + k + 1, left.at(leftSufStart + k)});
+        ++res.unchangedLines;
+    }
+
+    res.lines = allOps;
+
+    // Emit unified diff text hunks around changes
+    QVector<bool> include(allOps.size(), false);
+    for (int idx = 0; idx < allOps.size(); ++idx) {
+        if (allOps.at(idx).op != TextDiffOp::Equal) {
+            const int lo = qMax(0, idx - ctx);
+            const int hi = qMin(allOps.size() - 1, idx + ctx);
+            for (int c = lo; c <= hi; ++c)
+                include[c] = true;
+        }
+    }
+
+    QStringList unified;
+    unified << QStringLiteral("--- ") + leftLabel << QStringLiteral("+++ ") + rightLabel;
+    int idx = 0;
+    while (idx < allOps.size()) {
+        if (!include.at(idx)) {
+            ++idx;
+            continue;
+        }
+        const int hunkStart = idx;
+        while (idx < allOps.size() && include.at(idx))
+            ++idx;
+        const int hunkEnd = idx;
+        int lStart = 1;
+        int rStart = 1;
+        for (int k = hunkStart; k < hunkEnd; ++k) {
+            if (allOps.at(k).leftLine > 0) {
+                lStart = allOps.at(k).leftLine;
+                break;
+            }
+        }
+        for (int k = hunkStart; k < hunkEnd; ++k) {
+            if (allOps.at(k).rightLine > 0) {
+                rStart = allOps.at(k).rightLine;
+                break;
+            }
+        }
+        int lCount = 0;
+        int rCount = 0;
+        for (int k = hunkStart; k < hunkEnd; ++k) {
+            if (allOps.at(k).op != TextDiffOp::Insert)
+                ++lCount;
+            if (allOps.at(k).op != TextDiffOp::Delete)
+                ++rCount;
+        }
+        unified << QStringLiteral("@@ -%1,%2 +%3,%4 @@").arg(lStart).arg(lCount).arg(rStart).arg(rCount);
+        for (int k = hunkStart; k < hunkEnd; ++k) {
+            const auto &ln = allOps.at(k);
+            const QChar pfx = (ln.op == TextDiffOp::Delete)
+                                  ? QLatin1Char('-')
+                                  : (ln.op == TextDiffOp::Insert ? QLatin1Char('+') : QLatin1Char(' '));
+            unified << (pfx + ln.text);
+        }
+    }
+    res.unifiedText = unified.join(QLatin1Char('\n'));
+    return res;
+}
+
+namespace {
+bool matchesRegexFilterPatterns(const QStringList &includePatterns,
+                                const QStringList &excludePatterns,
+                                const QString &candidateName,
+                                bool caseSensitive,
+                                QStringList *invalidPatterns) {
+    const auto opts = caseSensitive ? QRegularExpression::NoPatternOption
+                                    : QRegularExpression::CaseInsensitiveOption;
+
+    bool hasValidInclude = false;
+    bool matchedInclude = false;
+    for (const QString &rawPat : includePatterns) {
+        const QString pat = rawPat.trimmed();
+        if (pat.isEmpty())
+            continue;
+        const QRegularExpression re(pat, opts);
+        if (!re.isValid()) {
+            if (invalidPatterns)
+                invalidPatterns->append(pat);
+            continue;
+        }
+        hasValidInclude = true;
+        if (re.match(candidateName).hasMatch())
+            matchedInclude = true;
+    }
+
+    if (hasValidInclude && !matchedInclude)
+        return false;
+
+    for (const QString &rawPat : excludePatterns) {
+        const QString pat = rawPat.trimmed();
+        if (pat.isEmpty())
+            continue;
+        const QRegularExpression re(pat, opts);
+        if (!re.isValid()) {
+            if (invalidPatterns)
+                invalidPatterns->append(pat);
+            continue;
+        }
+        if (re.match(candidateName).hasMatch())
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+bool schemaCompareMatchesTable(const SchemaCompareRegexFilter &filter,
+                               const QString &tableName,
+                               QStringList *invalidPatterns) {
+    return matchesRegexFilterPatterns(filter.includeTablePatterns,
+                                      filter.excludeTablePatterns,
+                                      tableName,
+                                      filter.caseSensitive,
+                                      invalidPatterns);
+}
+
+bool schemaCompareMatchesColumn(const SchemaCompareRegexFilter &filter,
+                                const QString &columnName,
+                                QStringList *invalidPatterns) {
+    return matchesRegexFilterPatterns(filter.includeColumnPatterns,
+                                      filter.excludeColumnPatterns,
+                                      columnName,
+                                      filter.caseSensitive,
+                                      invalidPatterns);
+}
+
+QString assembleOrderedSchemaExportScript(const SchemaExportObjectBundle &bundle,
+                                          bool includeTables,
+                                          bool includeIndexes,
+                                          bool includeViews,
+                                          bool includeTriggers) {
+    QStringList sections;
+    auto appendSection = [&](const QString &header, const QStringList &items) {
+        QStringList normalized;
+        for (const QString &raw : items) {
+            QString stmt = raw.trimmed();
+            if (stmt.isEmpty())
+                continue;
+            if (!stmt.endsWith(QLatin1Char(';')))
+                stmt.append(QLatin1Char(';'));
+            normalized << stmt;
+        }
+        if (!normalized.isEmpty())
+            sections << (header + QLatin1Char('\n') + normalized.join(QStringLiteral("\n\n")));
+    };
+
+    if (includeTables)
+        appendSection(QStringLiteral("-- Tables"), bundle.tableDdls);
+    if (includeIndexes)
+        appendSection(QStringLiteral("-- Indexes"), bundle.indexDdls);
+    if (includeViews)
+        appendSection(QStringLiteral("-- Views"), bundle.viewDdls);
+    if (includeTriggers)
+        appendSection(QStringLiteral("-- Triggers"), bundle.triggerDdls);
+
+    return sections.join(QStringLiteral("\n\n"));
+}
+
 } // namespace quesail

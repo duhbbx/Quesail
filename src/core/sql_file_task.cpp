@@ -898,4 +898,174 @@ QueryPreflightWarning inspectSelectPerformanceRisk(const QString& sql) {
     }
     return {};
 }
+
+SqlFileBootstrapPlan planSqlFileDatabaseBootstrap(DatabaseKind kind,
+                                                  const QString& sqlFilePath,
+                                                  const QString& targetNameOrDir) {
+    SqlFileBootstrapPlan plan;
+    plan.kind = kind;
+    const QString trimmedPath = sqlFilePath.trimmed();
+    plan.sqlFilePath = trimmedPath;
+    if (!supportsSqlFileTasks(kind)) {
+        plan.error = QStringLiteral("当前数据库类型不支持通过 SQL 文件一键初始化数据库。");
+        return plan;
+    }
+    if (trimmedPath.isEmpty()) {
+        plan.error = QStringLiteral("请先选择用于初始化的 SQL 文件。");
+        return plan;
+    }
+
+    const QFileInfo fi(trimmedPath);
+    const QString stem = fi.completeBaseName().trimmed();
+    auto sanitizeDbIdentifier = [](const QString& raw) {
+        QString out;
+        out.reserve(raw.size());
+        for (QChar ch : raw.trimmed()) {
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('_'))
+                out.append(ch);
+            else
+                out.append(QLatin1Char('_'));
+        }
+        while (out.contains(QStringLiteral("__")))
+            out.replace(QStringLiteral("__"), QStringLiteral("_"));
+        while (out.startsWith(QLatin1Char('_')))
+            out.remove(0, 1);
+        while (out.endsWith(QLatin1Char('_')))
+            out.chop(1);
+        if (out.isEmpty())
+            out = QStringLiteral("quesail_init_db");
+        if (out.at(0).isDigit())
+            out.prepend(QStringLiteral("db_"));
+        return out;
+    };
+
+    const QString rawTarget = targetNameOrDir.trimmed();
+    if (kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb) {
+        const QString defaultExt = kind == DatabaseKind::DuckDb
+            ? QStringLiteral(".duckdb")
+            : QStringLiteral(".db");
+        const QString baseDbName = sanitizeDbIdentifier(stem);
+        if (rawTarget.endsWith(QStringLiteral(".db"), Qt::CaseInsensitive) ||
+            rawTarget.endsWith(QStringLiteral(".sqlite"), Qt::CaseInsensitive) ||
+            rawTarget.endsWith(QStringLiteral(".sqlite3"), Qt::CaseInsensitive) ||
+            rawTarget.endsWith(QStringLiteral(".duckdb"), Qt::CaseInsensitive)) {
+            plan.sqliteFilePath = QDir::cleanPath(rawTarget);
+            plan.databaseName = sanitizeDbIdentifier(QFileInfo(plan.sqliteFilePath).completeBaseName());
+        } else if (!rawTarget.isEmpty()) {
+            plan.sqliteFilePath = QDir(rawTarget).filePath(baseDbName + defaultExt);
+            plan.databaseName = baseDbName;
+        } else {
+            plan.sqliteFilePath = fi.dir().filePath(baseDbName + defaultExt);
+            plan.databaseName = baseDbName;
+        }
+        plan.valid = true;
+        return plan;
+    }
+
+    const QString dbName = sanitizeDbIdentifier(rawTarget.isEmpty() ? stem : rawTarget);
+    plan.databaseName = dbName;
+    const QString quoted = quoteIdentifier(dbName, kind);
+    if (isMySqlFamily(kind)) {
+        plan.createDatabaseSql =
+            QStringLiteral("CREATE DATABASE %1 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;").arg(quoted);
+    } else {
+        plan.createDatabaseSql = QStringLiteral("CREATE DATABASE %1;").arg(quoted);
+    }
+    plan.valid = true;
+    return plan;
+}
+
+SqlFileLaunchDecision decideSqlFileExecutionTarget(bool userRequestedNewTab,
+                                                   qint64 fileSizeBytes,
+                                                   int fileCount,
+                                                   qint64 maxInteractiveTabBytes) {
+    SqlFileLaunchDecision decision;
+    const qint64 budget = qBound(64LL * 1024, maxInteractiveTabBytes, 64LL * 1024 * 1024);
+    decision.openInNewTabAllowed =
+        (fileCount == 1 && fileSizeBytes >= 0 && fileSizeBytes <= budget);
+
+    if (userRequestedNewTab && decision.openInNewTabAllowed) {
+        decision.target = SqlFileExecutionTarget::NewQueryTab;
+        decision.reason = QStringLiteral("将在新查询标签页中打开并执行该 SQL 文件。");
+        return decision;
+    }
+
+    decision.target = SqlFileExecutionTarget::BackgroundTask;
+    if (fileCount != 1) {
+        decision.reason = QStringLiteral("多文件批量执行需在后台任务队列顺序执行。");
+    } else if (fileSizeBytes < 0 || fileSizeBytes > budget) {
+        decision.reason = QStringLiteral("SQL 文件体积超过交互标签页上限，将改用后台流式任务执行。");
+    } else {
+        decision.reason = QStringLiteral("按默认后台任务方式执行 SQL 文件。");
+    }
+    return decision;
+}
+
+SqlScriptProgressState computeSqlScriptProgress(int completedStatements,
+                                                  int totalStatements,
+                                                  int currentLine,
+                                                  const QString& currentStatement) {
+    SqlScriptProgressState state;
+    state.totalStatements = qMax(0, totalStatements);
+    state.completedStatements = qBound(0, completedStatements,
+                                       state.totalStatements > 0 ? state.totalStatements : INT_MAX);
+    state.currentLine = qMax(0, currentLine);
+    if (state.totalStatements > 0)
+        state.percent = qBound(0.0, (double(state.completedStatements) * 100.0) / double(state.totalStatements), 100.0);
+
+    QString preview = currentStatement.simplified();
+    if (preview.size() > 120)
+        preview = preview.left(117) + QStringLiteral("...");
+    state.currentPreview = preview;
+    return state;
+}
+
+bool shouldBypassStandardSplitForRoutineScript(DatabaseKind kind,
+                                               const QString& scriptSql) {
+    Q_UNUSED(kind);
+    QString trimmed = scriptSql.trimmed();
+    while (trimmed.startsWith(QLatin1String("--")) || trimmed.startsWith(QLatin1String("/*"))) {
+        if (trimmed.startsWith(QLatin1String("--"))) {
+            const int nl = trimmed.indexOf(QLatin1Char('\n'));
+            if (nl < 0)
+                return false;
+            trimmed = trimmed.mid(nl + 1).trimmed();
+        } else {
+            const int end = trimmed.indexOf(QStringLiteral("*/"));
+            if (end < 0)
+                return false;
+            trimmed = trimmed.mid(end + 2).trimmed();
+        }
+    }
+
+    static const QRegularExpression kRoutineStartRe(
+        QStringLiteral("^(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:DEFINER\\s*=\\s*\\S+\\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE)|DECLARE\\b|BEGIN\\b|DO\\s+(?:\\$[^$]*\\$|'))"),
+        QRegularExpression::CaseInsensitiveOption);
+    return kRoutineStartRe.match(trimmed).hasMatch();
+}
+
+DroppedSqlImportQueue classifyDroppedSqlImportPaths(const QStringList& droppedPaths,
+                                                    int maxFiles) {
+    DroppedSqlImportQueue queue;
+    const int cap = qBound(1, maxFiles, 500);
+    QSet<QString> seen;
+
+    for (const QString& raw : droppedPaths) {
+        if (queue.sqlFiles.size() + queue.zipArchives.size() >= cap)
+            break;
+        const QString clean = QDir::cleanPath(raw.trimmed());
+        if (clean.isEmpty() || clean == QLatin1String(".") || seen.contains(clean))
+            continue;
+        seen.insert(clean);
+
+        const QString lower = clean.toLower();
+        if (lower.endsWith(QLatin1String(".sql")) || lower.endsWith(QLatin1String(".ddl")))
+            queue.sqlFiles.append(clean);
+        else if (lower.endsWith(QLatin1String(".zip")))
+            queue.zipArchives.append(clean);
+        else
+            queue.ignoredFiles.append(clean);
+    }
+    return queue;
+}
 }

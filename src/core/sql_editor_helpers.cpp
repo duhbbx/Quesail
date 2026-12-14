@@ -1254,4 +1254,26 @@ SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet) {
     return out;
 }
 
+DuplicateLineEdit duplicateEditorLineAtCursor(const QString &text,
+                                              int cursorPos,
+                                              bool placeCursorOnCopy) {
+    DuplicateLineEdit res;
+    const int n = text.size();
+    const int pos = qBound(0, cursorPos, n);
+
+    int lineStart = pos;
+    while (lineStart > 0 && text.at(lineStart - 1) != QLatin1Char('\n'))
+        --lineStart;
+
+    int lineEnd = pos;
+    while (lineEnd < n && text.at(lineEnd) != QLatin1Char('\n'))
+        ++lineEnd;
+
+    const int colOffset = pos - lineStart;
+    const QString lineText = text.mid(lineStart, lineEnd - lineStart);
+    res.newText = text.left(lineEnd) + QLatin1Char('\n') + lineText + text.mid(lineEnd);
+    res.newCursorPos = placeCursorOnCopy ? (lineEnd + 1 + colOffset) : pos;
+    return res;
+}
+
 } // namespace quesail

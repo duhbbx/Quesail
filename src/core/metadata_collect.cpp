@@ -34,6 +34,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QRegularExpression>
 #include <algorithm>
 #include <stdexcept>
 namespace quesail {
@@ -1402,5 +1403,126 @@ QString oracleParameterMetadataSql(const QString &ownerLiteral, bool oceanBase,
              "WHERE p.owner=%4%5 AND o.object_type IN('FUNCTION','PROCEDURE') AND a.data_level=0 AND a.position>0 "
              "ORDER BY p.object_id,p.subprogram_id,a.position")
       .arg(routineName, paramType, defaultExpr, ownerLiteral, standalone);
+}
+
+QVector<MetadataObject> extractSessionTempTablesFromSql(const QString &scriptSql,
+                                                        DatabaseKind kind,
+                                                        const QString &database,
+                                                        const QString &schema) {
+  Q_UNUSED(kind);
+  const QString bounded = scriptSql.left(1048576);
+  if (bounded.isEmpty())
+    return {};
+
+  static const QRegularExpression tempCreateRe(
+      QStringLiteral("\\bCREATE\\s+(?:(?:GLOBAL|LOCAL)\\s+)?(?:TEMP|TEMPORARY)\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)\\s*\\.\\s*)?(`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)\\s*\\(([^;]{1,32768}?)\\)"),
+      QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+  static const QRegularExpression tsqlHashTempRe(
+      QStringLiteral("\\bCREATE\\s+TABLE\\s+(#[A-Za-z_][A-Za-z0-9_$#]*)\\s*\\(([^;]{1,32768}?)\\)"),
+      QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+  auto unquoteIdent = [](QString tok) {
+    tok = tok.trimmed();
+    if (tok.size() >= 2) {
+      if ((tok.startsWith(QLatin1Char('`')) && tok.endsWith(QLatin1Char('`'))) ||
+          (tok.startsWith(QLatin1Char('"')) && tok.endsWith(QLatin1Char('"'))) ||
+          (tok.startsWith(QLatin1Char('[')) && tok.endsWith(QLatin1Char(']')))) {
+        tok = tok.mid(1, tok.size() - 2);
+      }
+    }
+    return tok.trimmed();
+  };
+
+  auto parseColumnsBlock = [&](const QString &block) -> QVector<MetadataColumn> {
+    QStringList parts;
+    QString cur;
+    int depth = 0;
+    QChar quote;
+    for (int i = 0; i < block.size(); ++i) {
+      const QChar ch = block.at(i);
+      if (!quote.isNull()) {
+        cur.append(ch);
+        if (ch == quote)
+          quote = QChar();
+        continue;
+      }
+      if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
+        quote = ch;
+        cur.append(ch);
+        continue;
+      }
+      if (ch == QLatin1Char('(')) {
+        ++depth;
+      } else if (ch == QLatin1Char(')') && depth > 0) {
+        --depth;
+      } else if (ch == QLatin1Char(',') && depth == 0) {
+        parts.append(cur.trimmed());
+        cur.clear();
+        continue;
+      }
+      cur.append(ch);
+    }
+    if (!cur.trimmed().isEmpty())
+      parts.append(cur.trimmed());
+
+    QVector<MetadataColumn> cols;
+    int ordinal = 1;
+    static const QRegularExpression constraintLeadRe(
+        QStringLiteral("^(?:PRIMARY\\s+KEY|UNIQUE|CONSTRAINT|CHECK|FOREIGN\\s+KEY|INDEX|KEY)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression colDefRe(
+        QStringLiteral("^(`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\([^)]*\\))?)"));
+    for (const QString &part : parts) {
+      if (part.isEmpty() || constraintLeadRe.match(part).hasMatch())
+        continue;
+      const auto cm = colDefRe.match(part);
+      if (!cm.hasMatch())
+        continue;
+      MetadataColumn col;
+      col.name = unquoteIdent(cm.captured(1));
+      col.type = cm.captured(2).simplified();
+      col.ordinal = ordinal++;
+      if (!col.name.isEmpty())
+        cols.append(std::move(col));
+    }
+    return cols;
+  };
+
+  QVector<MetadataObject> objects;
+  QHash<QString, int> idxByLowerName;
+  auto recordMatch = [&](const QString &rawName, const QString &colBlock) {
+    const QString name = unquoteIdent(rawName);
+    if (name.isEmpty())
+      return;
+    MetadataObject obj;
+    obj.kind = QStringLiteral("tempTable");
+    obj.database = database.trimmed();
+    obj.schema = schema.trimmed();
+    obj.name = name;
+    obj.type = QStringLiteral("TEMPORARY TABLE");
+    obj.key = metadataObjectFingerprint(obj.kind, obj.schema, obj.name);
+    obj.columns = parseColumnsBlock(colBlock);
+
+    const QString lower = name.toLower();
+    if (idxByLowerName.contains(lower))
+      objects[idxByLowerName.value(lower)] = std::move(obj);
+    else if (objects.size() < 200) {
+      idxByLowerName.insert(lower, objects.size());
+      objects.append(std::move(obj));
+    }
+  };
+
+  auto it1 = tempCreateRe.globalMatch(bounded);
+  while (it1.hasNext()) {
+    const auto m = it1.next();
+    recordMatch(m.captured(1), m.captured(2));
+  }
+  auto it2 = tsqlHashTempRe.globalMatch(bounded);
+  while (it2.hasNext()) {
+    const auto m = it2.next();
+    recordMatch(m.captured(1), m.captured(2));
+  }
+  return objects;
 }
 } // namespace quesail

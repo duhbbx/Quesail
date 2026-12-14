@@ -9,8 +9,10 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QRegularExpression>
 #include <QJsonArray>
+#include <QHash>
 #include <QSet>
 #include <stdexcept>
 namespace quesail {
@@ -1041,6 +1043,985 @@ bool validateSqlServerAzureEntraAuth(const ConnectionProfile &profile, QString *
         }
     }
     return true;
+}
+
+bool requiresSeparateConnectionPerDatabase(DatabaseKind kind, const QString &host) {
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
+        return true;
+    if (kind == DatabaseKind::SQLServer) {
+        const QString h = host.trimmed().toLower();
+        return h.endsWith(QLatin1String(".database.windows.net")) ||
+               h.endsWith(QLatin1String(".database.chinacloudapi.cn")) ||
+               h.endsWith(QLatin1String(".database.usgovcloudapi.net")) ||
+               h.endsWith(QLatin1String(".database.cloudapi.de"));
+    }
+    return false;
+}
+
+bool isAzureSqlUseDatabaseUnsupportedError(const QString &errorMessage) {
+    const QString lower = errorMessage.toLower();
+    if (lower.contains(QLatin1String("use statement is not supported to switch between databases")))
+        return true;
+    return lower.contains(QLatin1String("40508")) &&
+           (lower.contains(QLatin1String("use")) || lower.contains(QLatin1String("database")));
+}
+
+QPair<QString, QString> clientApplicationNameProperty(DatabaseKind kind, const QString &appName) {
+    QString safe;
+    safe.reserve(appName.size());
+    for (const QChar ch : appName) {
+        if (ch.unicode() >= 0x20 && ch != QLatin1Char(';') && ch != QLatin1Char('\r') && ch != QLatin1Char('\n'))
+            safe.append(ch);
+    }
+    safe = safe.trimmed();
+    if (safe.isEmpty())
+        safe = QStringLiteral("Quesail");
+    if (safe.size() > 63)
+        safe.truncate(63);
+
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Redshift)
+        return {QStringLiteral("application_name"), safe};
+    if (isMySqlFamily(kind) || kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks)
+        return {QStringLiteral("program_name"), safe};
+    if (kind == DatabaseKind::SQLServer)
+        return {QStringLiteral("Application Name"), safe};
+    if (usesOracleSql(kind))
+        return {QStringLiteral("v$session.program"), safe};
+    return {QStringLiteral("application_name"), safe};
+}
+
+QString rewritePostgresUrlDatabase(const QString &rawUrl,
+                                   const QString &targetDatabase,
+                                   QString *error) {
+    const QString db = targetDatabase.trimmed();
+    if (db.isEmpty() || db.contains(QLatin1Char('/')) || db.contains(QLatin1Char('?')) ||
+        db.contains(QLatin1Char('#')) || db.contains(QLatin1Char('\r')) || db.contains(QLatin1Char('\n'))) {
+        if (error)
+            *error = QStringLiteral("目标数据库名称不能为空或包含非法 URL 分隔字符。");
+        return {};
+    }
+
+    QString trimmed = rawUrl.trimmed();
+    const bool hasJdbcPrefix = trimmed.startsWith(QLatin1String("jdbc:"), Qt::CaseInsensitive);
+    if (hasJdbcPrefix)
+        trimmed = trimmed.mid(5);
+
+    const QUrl parsed(trimmed, QUrl::StrictMode);
+    const QString schemeLower = parsed.scheme().toLower();
+    if (!parsed.isValid() ||
+        (schemeLower != QLatin1String("postgresql") && schemeLower != QLatin1String("postgres")) ||
+        parsed.host().trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("连接串不是有效的 PostgreSQL URL。");
+        return {};
+    }
+
+    QUrl rewritten(parsed);
+    rewritten.setPassword(QString()); // Never persist or echo credentials in rewritten URLs.
+    rewritten.setPath(QLatin1Char('/') + QString::fromUtf8(QUrl::toPercentEncoding(db)));
+
+    const QString encoded = rewritten.toString(QUrl::FullyEncoded);
+    return hasJdbcPrefix ? (QStringLiteral("jdbc:") + encoded) : encoded;
+}
+
+StaleConnectionDiagnosis diagnoseStaleConnectionError(DatabaseKind kind,
+                                                      const QString &sqlState,
+                                                      const QString &errorMessage) {
+    Q_UNUSED(kind);
+    StaleConnectionDiagnosis diag;
+    const QString state = sqlState.trimmed().toUpper();
+    const QString lower = errorMessage.trimmed().toLower();
+
+    if (lower.contains(QLatin1String("ssh tunnel")) ||
+        lower.contains(QLatin1String("tunnel closed")) ||
+        lower.contains(QLatin1String("channel closed")) ||
+        lower.contains(QLatin1String("broken pipe")) ||
+        lower.contains(QLatin1String("eof while reading"))) {
+        diag.isStaleConnection = true;
+        diag.shouldInvalidateMetadata = true;
+        diag.category = QStringLiteral("tunnel_closed");
+        diag.suggestedAction = QStringLiteral("SSH 隧道或传输通道已关闭，请重新建立连接并刷新对象元数据。");
+        return diag;
+    }
+
+    if (state == QLatin1String("08S01") ||
+        state == QLatin1String("ORA-02396") ||
+        lower.contains(QLatin1String("wait_timeout")) ||
+        lower.contains(QLatin1String("idle_in_transaction_session_timeout")) ||
+        lower.contains(QLatin1String("ora-02396")) ||
+        lower.contains(QLatin1String("exceeded maximum idle time")) ||
+        lower.contains(QLatin1String("connection timed out")) ||
+        lower.contains(QLatin1String("session has expired"))) {
+        diag.isStaleConnection = true;
+        diag.shouldInvalidateMetadata = true;
+        diag.category = QStringLiteral("idle_timeout");
+        diag.suggestedAction = QStringLiteral("连接空闲超时或会话已过期，建议重新连接并刷新对象状态。");
+        return diag;
+    }
+
+    if (state == QLatin1String("2006") ||
+        state == QLatin1String("2013") ||
+        state == QLatin1String("57P01") ||
+        state == QLatin1String("57P02") ||
+        state == QLatin1String("57P03") ||
+        state == QLatin1String("08006") ||
+        state == QLatin1String("08003") ||
+        state == QLatin1String("ORA-03113") ||
+        state == QLatin1String("ORA-03114") ||
+        state == QLatin1String("ORA-03135") ||
+        lower.contains(QLatin1String("mysql server has gone away")) ||
+        lower.contains(QLatin1String("lost connection to mysql server")) ||
+        lower.contains(QLatin1String("error 2006")) ||
+        lower.contains(QLatin1String("error 2013")) ||
+        lower.contains(QLatin1String("server closed the connection unexpectedly")) ||
+        lower.contains(QLatin1String("terminating connection due to administrator command")) ||
+        lower.contains(QLatin1String("ora-03113")) ||
+        lower.contains(QLatin1String("ora-03114")) ||
+        lower.contains(QLatin1String("ora-03135"))) {
+        diag.isStaleConnection = true;
+        diag.shouldInvalidateMetadata = true;
+        diag.category = QStringLiteral("server_gone");
+        diag.suggestedAction = QStringLiteral("数据库服务端已断开当前会话，请重新连接后重新加载节点元数据。");
+        return diag;
+    }
+
+    if (lower.contains(QLatin1String("connection reset by peer")) ||
+        lower.contains(QLatin1String("communication link failure")) ||
+        lower.contains(QLatin1String("tcp provider")) ||
+        lower.contains(QLatin1String("10054")) ||
+        lower.contains(QLatin1String("socket closed")) ||
+        lower.contains(QLatin1String("broken connection")) ||
+        lower.contains(QLatin1String("connection is closed"))) {
+        diag.isStaleConnection = true;
+        diag.shouldInvalidateMetadata = true;
+        diag.category = QStringLiteral("network_reset");
+        diag.suggestedAction = QStringLiteral("网络连接已重置或中断，请重新连接并刷新节点视图。");
+        return diag;
+    }
+
+    return diag;
+}
+
+OracleNlsMapping mapUiLocaleToOracleNls(const QString &uiLocale) {
+    QString loc = uiLocale.trimmed().toLower();
+    loc.replace(QLatin1Char('-'), QLatin1Char('_'));
+    if (loc.startsWith(QLatin1String("zh_tw")) || loc.startsWith(QLatin1String("zh_hant"))) {
+        return {QStringLiteral("TRADITIONAL CHINESE"), QStringLiteral("TAIWAN"),
+                QStringLiteral("TRADITIONAL CHINESE_TAIWAN.AL32UTF8")};
+    }
+    if (loc.startsWith(QLatin1String("zh_hk")) || loc.startsWith(QLatin1String("zh_mo"))) {
+        return {QStringLiteral("TRADITIONAL CHINESE"), QStringLiteral("HONG KONG"),
+                QStringLiteral("TRADITIONAL CHINESE_HONG KONG.AL32UTF8")};
+    }
+    if (loc == QLatin1String("zh") || loc.startsWith(QLatin1String("zh_cn")) ||
+        loc.startsWith(QLatin1String("zh_hans"))) {
+        return {QStringLiteral("SIMPLIFIED CHINESE"), QStringLiteral("CHINA"),
+                QStringLiteral("SIMPLIFIED CHINESE_CHINA.AL32UTF8")};
+    }
+    if (loc.startsWith(QLatin1String("ja"))) {
+        return {QStringLiteral("JAPANESE"), QStringLiteral("JAPAN"),
+                QStringLiteral("JAPANESE_JAPAN.AL32UTF8")};
+    }
+    if (loc.startsWith(QLatin1String("ko"))) {
+        return {QStringLiteral("KOREAN"), QStringLiteral("KOREA"),
+                QStringLiteral("KOREAN_KOREA.AL32UTF8")};
+    }
+    return {QStringLiteral("AMERICAN"), QStringLiteral("AMERICA"),
+            QStringLiteral("AMERICAN_AMERICA.AL32UTF8")};
+}
+
+ConnectionEnvVarParseResult parseConnectionEnvVars(const QString &rawText) {
+    ConnectionEnvVarParseResult res;
+    static const QRegularExpression keyRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,127}$"));
+    static const QSet<QString> blockedLoaderKeys{
+        QStringLiteral("LD_PRELOAD"),
+        QStringLiteral("LD_LIBRARY_PATH"),
+        QStringLiteral("DYLD_INSERT_LIBRARIES"),
+        QStringLiteral("DYLD_LIBRARY_PATH"),
+        QStringLiteral("DYLD_FRAMEWORK_PATH"),
+        QStringLiteral("IFS"),
+        QStringLiteral("BASH_ENV"),
+        QStringLiteral("ENV"),
+        QStringLiteral("PATH"),
+    };
+
+    const QStringList lines = rawText.split(QLatin1Char('\n'));
+    QHash<QString, int> indexByKey;
+    for (QString line : lines) {
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            res.warnings << QStringLiteral("忽略格式无效的环境变量行：%1").arg(line.left(48));
+            continue;
+        }
+        const QString key = line.left(eq).trimmed();
+        QString val = line.mid(eq + 1).trimmed();
+        if (val.size() >= 2 &&
+            ((val.startsWith(QLatin1Char('"')) && val.endsWith(QLatin1Char('"'))) ||
+             (val.startsWith(QLatin1Char('\'')) && val.endsWith(QLatin1Char('\''))))) {
+            val = val.mid(1, val.size() - 2);
+        }
+        if (!keyRe.match(key).hasMatch()) {
+            res.warnings << QStringLiteral("环境变量名不合法，已跳过：%1").arg(key.left(48));
+            continue;
+        }
+        const QString upperKey = key.toUpper();
+        if (blockedLoaderKeys.contains(upperKey)) {
+            if (!res.blockedKeys.contains(key))
+                res.blockedKeys << key;
+            res.warnings << QStringLiteral("已阻止危险的加载器/路径环境变量：%1").arg(key);
+            continue;
+        }
+        if (upperKey.contains(QLatin1String("PASSWORD")) ||
+            upperKey.contains(QLatin1String("SECRET")) ||
+            upperKey.contains(QLatin1String("TOKEN"))) {
+            res.warnings << QStringLiteral("连接环境变量 %1 可能包含敏感凭据，不应持久化保存明文。")
+                                .arg(key);
+        }
+        if (indexByKey.contains(key)) {
+            res.entries[indexByKey.value(key)].second = val;
+        } else {
+            indexByKey.insert(key, res.entries.size());
+            res.entries.append({key, val});
+        }
+    }
+    return res;
+}
+
+QString extractPostgresSchemaFromUrl(const QString &rawUrl) {
+    QString trimmed = rawUrl.trimmed();
+    if (trimmed.startsWith(QLatin1String("jdbc:"), Qt::CaseInsensitive))
+        trimmed = trimmed.mid(5);
+    const QUrl parsed(trimmed, QUrl::StrictMode);
+    const QString scheme = parsed.scheme().toLower();
+    if (!parsed.isValid() ||
+        (scheme != QLatin1String("postgresql") && scheme != QLatin1String("postgres"))) {
+        return {};
+    }
+
+    const QUrlQuery query(parsed);
+    for (const auto &item : query.queryItems(QUrl::FullyDecoded)) {
+        if (item.first.compare(QLatin1String("currentSchema"), Qt::CaseInsensitive) == 0) {
+            const QString candidate = item.second.trimmed();
+            if (!candidate.isEmpty())
+                return candidate.section(QLatin1Char(','), 0, 0).trimmed();
+        }
+    }
+
+    const QString options = query.queryItemValue(QStringLiteral("options"), QUrl::FullyDecoded);
+    if (!options.isEmpty()) {
+        static const QRegularExpression spRe(
+            QStringLiteral("(?:^|\\s)-c\\s*search_path\\s*=\\s*([^\\s]+)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = spRe.match(options);
+        if (m.hasMatch()) {
+            QString firstSchema = m.captured(1).section(QLatin1Char(','), 0, 0).trimmed();
+            if (firstSchema.size() >= 2 &&
+                ((firstSchema.startsWith(QLatin1Char('"')) && firstSchema.endsWith(QLatin1Char('"'))) ||
+                 (firstSchema.startsWith(QLatin1Char('\'')) && firstSchema.endsWith(QLatin1Char('\''))))) {
+                firstSchema = firstSchema.mid(1, firstSchema.size() - 2).trimmed();
+            }
+            return firstSchema;
+        }
+    }
+    return {};
+}
+
+QString rewritePostgresUrlSchema(const QString &rawUrl,
+                                 const QString &targetSchema,
+                                 QString *error) {
+    const QString schema = targetSchema.trimmed();
+    static const QRegularExpression schemaRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_$]{0,62}$"));
+    if (!schemaRe.match(schema).hasMatch()) {
+        if (error)
+            *error = QStringLiteral("PostgreSQL 目标 Schema 名称无效。");
+        return {};
+    }
+
+    QString trimmed = rawUrl.trimmed();
+    const bool hasJdbcPrefix = trimmed.startsWith(QLatin1String("jdbc:"), Qt::CaseInsensitive);
+    if (hasJdbcPrefix)
+        trimmed = trimmed.mid(5);
+
+    const QUrl parsed(trimmed, QUrl::StrictMode);
+    const QString schemeLower = parsed.scheme().toLower();
+    if (!parsed.isValid() ||
+        (schemeLower != QLatin1String("postgresql") && schemeLower != QLatin1String("postgres")) ||
+        parsed.host().trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("连接串不是有效的 PostgreSQL URL。");
+        return {};
+    }
+
+    QUrl rewritten(parsed);
+    rewritten.setPassword(QString()); // Strip embedded password.
+    QUrlQuery query(rewritten);
+    query.removeAllQueryItems(QStringLiteral("currentSchema"));
+    query.addQueryItem(QStringLiteral("currentSchema"), schema);
+    rewritten.setQuery(query);
+
+    const QString encoded = rewritten.toString(QUrl::FullyEncoded);
+    return hasJdbcPrefix ? (QStringLiteral("jdbc:") + encoded) : encoded;
+}
+
+QString buildOracleTcpsDescriptor(const OracleTcpsConfig &config, QString *error) {
+    auto isSafeTnsField = [](const QString &val) {
+        for (const QChar ch : val) {
+            if (ch.unicode() < 32 || ch == QLatin1Char('(') || ch == QLatin1Char(')') ||
+                ch == QLatin1Char('\0')) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const QString host = config.host.trimmed();
+    const QString svc = config.serviceName.trimmed();
+    const QString sid = config.sid.trimmed();
+    const QString dn = config.serverCertDn.trimmed();
+
+    if (host.isEmpty() || !isSafeTnsField(host)) {
+        if (error) *error = QStringLiteral("Oracle TCPS 主机地址不能为空或包含非法括号字符。");
+        return {};
+    }
+    if (config.port < 1 || config.port > 65535) {
+        if (error) *error = QStringLiteral("Oracle TCPS 端口号必须在 1..65535 之间。");
+        return {};
+    }
+    if (svc.isEmpty() && sid.isEmpty()) {
+        if (error) *error = QStringLiteral("Oracle TCPS 连接描述符需要 Service Name 或 SID。");
+        return {};
+    }
+    if (!isSafeTnsField(svc) || !isSafeTnsField(sid) || !isSafeTnsField(dn)) {
+        if (error) *error = QStringLiteral("Oracle 服务名或证书 DN 包含非法控制/括号字符。");
+        return {};
+    }
+
+    const QString connectData = !svc.isEmpty()
+        ? QStringLiteral("(SERVICE_NAME=%1)").arg(svc)
+        : QStringLiteral("(SID=%1)").arg(sid);
+
+    QString secBlock;
+    if (config.matchServerDn && !dn.isEmpty()) {
+        QString escapedDn = dn;
+        escapedDn.replace(QLatin1Char('"'), QString());
+        secBlock = QStringLiteral("(SECURITY=(SSL_SERVER_CERT_DN=\"%1\")(SSL_SERVER_DN_MATCH=yes))")
+                       .arg(escapedDn);
+    }
+
+    return QStringLiteral("(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=%1)(PORT=%2))(CONNECT_DATA=%3)%4)")
+        .arg(host)
+        .arg(config.port)
+        .arg(connectData, secBlock);
+}
+
+QString diagnoseOracleTcpsError(const QString &errorMessage) {
+    const QString lower = errorMessage.trimmed().toLower();
+    if (lower.isEmpty())
+        return {};
+    if (lower.contains(QLatin1String("connection reset by peer")) ||
+        lower.contains(QLatin1String("io exception: connection reset"))) {
+        return QStringLiteral("Oracle TCPS 握手阶段连接被对端重置（Connection reset by peer）：请确认目标端口确为 TCPS TLS 端口（通常为 2484 而非明文 1521），且本机信任库已导入服务端/CA 证书或匹配允许的 TLS 版本。");
+    }
+    if (lower.contains(QLatin1String("ora-28759")) || lower.contains(QLatin1String("wallet"))) {
+        return QStringLiteral("Oracle 无法打开 SSL Wallet 或加载客户端/CA 证书（ORA-28759），请检查证书路径与可读权限。");
+    }
+    if (lower.contains(QLatin1String("ora-29024")) || lower.contains(QLatin1String("certificate validation"))) {
+        return QStringLiteral("Oracle 服务端证书校验失败（ORA-29024），请导入根 CA 证书或核对 SSL_SERVER_CERT_DN。");
+    }
+    if (lower.contains(QLatin1String("ora-28860")) || lower.contains(QLatin1String("fatal ssl alert"))) {
+        return QStringLiteral("Oracle SSL/TLS 握手发生致命警报（ORA-28860），请检查密码套件或服务端是否开启双向 mTLS 校验。");
+    }
+    return {};
+}
+
+bool shouldEnumerateSqlServerLinkedServers(const ConnectionProfile &profile,
+                                           bool skipLinkedServersSetting) {
+    if (profile.driver != DatabaseKind::SQLServer)
+        return false;
+    if (skipLinkedServersSetting)
+        return false;
+    // Azure SQL Database single-db PaaS endpoints do not support linked servers either.
+    if (requiresSeparateConnectionPerDatabase(profile.driver, profile.host))
+        return false;
+    return true;
+}
+
+bool canAutoConnectProfileOnStartup(const ConnectionProfile &profile,
+                                    bool autoConnectEnabled,
+                                    bool hasStoredOrSessionCredential) {
+    if (!autoConnectEnabled || profile.driver == DatabaseKind::Unknown)
+        return false;
+    if (profile.driver == DatabaseKind::SQLite ||
+        profile.driver == DatabaseKind::DuckDb ||
+        profile.driver == DatabaseKind::Access) {
+        return true;
+    }
+    if (allowsPasswordlessIntegratedAuth(profile))
+        return true;
+    return hasStoredOrSessionCredential;
+}
+
+TimeoutEscalationAdvice recommendTimeoutAdjustment(int currentTimeoutSeconds,
+                                                   const QString &errorMessage) {
+    TimeoutEscalationAdvice advice;
+    advice.currentTimeoutSeconds = currentTimeoutSeconds;
+    const QString lower = errorMessage.trimmed().toLower();
+    if (lower.isEmpty())
+        return advice;
+
+    if (lower.contains(QLatin1String("timed out")) ||
+        lower.contains(QLatin1String("timeout expired")) ||
+        lower.contains(QLatin1String("connect timeout")) ||
+        lower.contains(QLatin1String("read timed out")) ||
+        lower.contains(QLatin1String("etimedout")) ||
+        lower.contains(QLatin1String("ora-12170")) ||
+        lower.contains(QLatin1String("hyt00")) ||
+        lower.contains(QLatin1String("08001"))) {
+        advice.isTimeoutError = true;
+        const int base = currentTimeoutSeconds > 0 ? currentTimeoutSeconds : 15;
+        advice.recommendedTimeoutSeconds = qBound(30, base * 2, 300);
+        advice.guidance = QStringLiteral("检测到连接或读取超时（当前 %1 秒），建议在连接高级设置中将超时提升至 %2 秒并核查网络或 SSH 链路。")
+                              .arg(base)
+                              .arg(advice.recommendedTimeoutSeconds);
+    }
+    return advice;
+}
+
+QString formatHostPortAuthority(const QString &host, int port) {
+    QString h = host.trimmed();
+    if (h.isEmpty())
+        return {};
+    if (h.startsWith(QLatin1Char('[')) && h.endsWith(QLatin1Char(']')))
+        h = h.mid(1, h.size() - 2).trimmed();
+
+    const bool isIpv6 = h.contains(QLatin1Char(':'));
+    if (port > 0) {
+        return isIpv6 ? QStringLiteral("[%1]:%2").arg(h).arg(port)
+                      : QStringLiteral("%1:%2").arg(h).arg(port);
+    }
+    return isIpv6 ? QStringLiteral("[%1]").arg(h) : h;
+}
+
+bool parseHostPortAuthority(const QString &authority,
+                            QString &hostOut,
+                            int &portOut,
+                            int defaultPort) {
+    hostOut.clear();
+    portOut = defaultPort;
+    const QString raw = authority.trimmed();
+    if (raw.isEmpty())
+        return false;
+
+    if (raw.startsWith(QLatin1Char('['))) {
+        const int closeBracket = raw.indexOf(QLatin1Char(']'));
+        if (closeBracket <= 1)
+            return false;
+        hostOut = raw.mid(1, closeBracket - 1).trimmed();
+        const QString tail = raw.mid(closeBracket + 1).trimmed();
+        if (tail.isEmpty())
+            return !hostOut.isEmpty();
+        if (!tail.startsWith(QLatin1Char(':')))
+            return false;
+        bool ok = false;
+        const int p = tail.mid(1).toInt(&ok);
+        if (!ok || p < 1 || p > 65535)
+            return false;
+        portOut = p;
+        return !hostOut.isEmpty();
+    }
+
+    const int firstColon = raw.indexOf(QLatin1Char(':'));
+    const int lastColon = raw.lastIndexOf(QLatin1Char(':'));
+    if (firstColon >= 0 && firstColon != lastColon) {
+        // Bare unbracketed IPv6 address (e.g. "2001:db8::1" or "::1")
+        hostOut = raw;
+        portOut = defaultPort;
+        return true;
+    }
+    if (lastColon > 0) {
+        bool ok = false;
+        const int p = raw.mid(lastColon + 1).toInt(&ok);
+        if (!ok || p < 1 || p > 65535)
+            return false;
+        hostOut = raw.left(lastColon).trimmed();
+        portOut = p;
+        return !hostOut.isEmpty();
+    }
+    hostOut = raw;
+    return !hostOut.isEmpty();
+}
+
+CliConnectTarget parseCliConnectArguments(const QStringList &arguments) {
+    CliConnectTarget target;
+    QString uri;
+    QString dbOverride;
+    QString schemaOverride;
+
+    for (int i = 0; i < arguments.size(); ++i) {
+        const QString arg = arguments.at(i).trimmed();
+        if (arg == QLatin1String("--read-only") || arg == QLatin1String("--readonly")) {
+            target.readOnly = true;
+        } else if ((arg == QLatin1String("--connect") || arg == QLatin1String("--url")) &&
+                   i + 1 < arguments.size()) {
+            uri = arguments.at(++i).trimmed();
+        } else if (arg.startsWith(QLatin1String("--connect="))) {
+            uri = arg.mid(10).trimmed();
+        } else if (arg.startsWith(QLatin1String("--url="))) {
+            uri = arg.mid(6).trimmed();
+        } else if (arg == QLatin1String("--database") && i + 1 < arguments.size()) {
+            dbOverride = arguments.at(++i).trimmed();
+        } else if (arg.startsWith(QLatin1String("--database="))) {
+            dbOverride = arg.mid(11).trimmed();
+        } else if (arg == QLatin1String("--schema") && i + 1 < arguments.size()) {
+            schemaOverride = arguments.at(++i).trimmed();
+        } else if (arg.startsWith(QLatin1String("--schema="))) {
+            schemaOverride = arg.mid(9).trimmed();
+        }
+    }
+
+    if (uri.isEmpty()) {
+        target.error = QStringLiteral("未提供 --connect / --url 连接参数。");
+        return target;
+    }
+
+    const QUrl url(uri, QUrl::StrictMode);
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || scheme.isEmpty()) {
+        target.error = QStringLiteral("命令行连接 URI 无效。");
+        return target;
+    }
+
+    if (scheme == QLatin1String("postgresql") || scheme == QLatin1String("postgres")) {
+        target.driver = DatabaseKind::PostgreSQL;
+        target.port = 5432;
+    } else if (scheme == QLatin1String("mysql") || scheme == QLatin1String("mariadb")) {
+        target.driver = (scheme == QLatin1String("mariadb")) ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
+        target.port = 3306;
+    } else if (scheme == QLatin1String("sqlite")) {
+        target.driver = DatabaseKind::SQLite;
+    } else if (scheme == QLatin1String("duckdb")) {
+        target.driver = DatabaseKind::DuckDb;
+    } else if (scheme == QLatin1String("sqlserver") || scheme == QLatin1String("mssql")) {
+        target.driver = DatabaseKind::SQLServer;
+        target.port = 1433;
+    } else if (scheme == QLatin1String("oracle")) {
+        target.driver = DatabaseKind::Oracle;
+        target.port = 1521;
+    } else if (scheme == QLatin1String("mongodb")) {
+        target.driver = DatabaseKind::MongoDB;
+        target.port = 27017;
+    } else if (scheme == QLatin1String("redis") || scheme == QLatin1String("rediss")) {
+        target.driver = DatabaseKind::Redis;
+        target.port = 6379;
+    } else if (scheme == QLatin1String("clickhouse")) {
+        target.driver = DatabaseKind::ClickHouse;
+        target.port = 8123;
+    } else {
+        target.error = QStringLiteral("不支持的命令行 URI 协议：%1").arg(scheme);
+        return target;
+    }
+
+    if (!url.password().isEmpty())
+        target.strippedEmbeddedPassword = true; // Never retain or log password
+
+    target.username = url.userName();
+    if (target.driver == DatabaseKind::SQLite || target.driver == DatabaseKind::DuckDb) {
+        target.database = normalizeSqliteDatabasePath(url.path());
+        if (target.database.isEmpty() && !url.host().isEmpty())
+            target.database = url.host() + url.path();
+    } else {
+        target.host = url.host().trimmed();
+        if (url.port() > 0)
+            target.port = url.port();
+        QString pathDb = url.path();
+        if (pathDb.startsWith(QLatin1Char('/')))
+            pathDb.remove(0, 1);
+        target.database = QUrl::fromPercentEncoding(pathDb.toUtf8()).trimmed();
+        if (target.host.isEmpty()) {
+            target.error = QStringLiteral("命令行 URI 缺少主机地址。");
+            return target;
+        }
+    }
+
+    const QUrlQuery q(url);
+    const QString urlSchema = q.queryItemValue(QStringLiteral("currentSchema"), QUrl::FullyDecoded).trimmed();
+    if (!urlSchema.isEmpty())
+        target.schema = urlSchema;
+    if (!dbOverride.isEmpty())
+        target.database = dbOverride;
+    if (!schemaOverride.isEmpty())
+        target.schema = schemaOverride;
+
+    target.valid = true;
+    return target;
+}
+
+SupavisorPoolCheckResult evaluateSupabaseSupavisorPooler(
+    const QString &host,
+    int port,
+    const QString &username,
+    SupavisorPoolMode configuredMode) {
+    SupavisorPoolCheckResult res;
+    const QString cleanHost = host.trimmed().toLower();
+    const QString cleanUser = username.trimmed();
+
+    res.isSupabasePooler = cleanHost.endsWith(QLatin1String(".pooler.supabase.com")) ||
+                           cleanHost.endsWith(QLatin1String(".pooler.supabase.co")) ||
+                           cleanHost == QLatin1String("pooler.supabase.com");
+
+    SupavisorPoolMode effectiveMode = configuredMode;
+    if (effectiveMode == SupavisorPoolMode::None && res.isSupabasePooler) {
+        effectiveMode = (port == 5432) ? SupavisorPoolMode::Session : SupavisorPoolMode::Transaction;
+    }
+    res.mode = effectiveMode;
+    res.recommendedPort = (effectiveMode == SupavisorPoolMode::Session) ? 5432 : 6543;
+
+    if (!res.isSupabasePooler)
+        return res;
+
+    const int dotPos = cleanUser.indexOf(QLatin1Char('.'));
+    res.usernameHasProjectRef = dotPos > 0 && dotPos + 1 < cleanUser.size();
+    if (!res.usernameHasProjectRef) {
+        res.warnings << QStringLiteral(
+            "Supabase Supavisor 连接池要求用户名采用 `<role>.<project-ref>` 格式以识别租户。");
+    }
+
+    if (port > 0 && port != res.recommendedPort) {
+        const QString modeName = (effectiveMode == SupavisorPoolMode::Session)
+                                     ? QStringLiteral("Session")
+                                     : QStringLiteral("Transaction");
+        res.warnings << QStringLiteral(
+            "Supabase Supavisor 的 %1 模式建议使用端口 %2，当前配置为 %3。")
+                            .arg(modeName)
+                            .arg(res.recommendedPort)
+                            .arg(port);
+    }
+    return res;
+}
+
+CleartextAuthGuardResult evaluateMysqlCleartextAuthPlugin(bool enableCleartextPlugin,
+                                                          bool tlsEnabled,
+                                                          bool isLoopbackHost) {
+    CleartextAuthGuardResult res;
+    res.requiresTls = !isLoopbackHost;
+    if (!enableCleartextPlugin) {
+        res.allowed = true;
+        return res;
+    }
+    if (!tlsEnabled && !isLoopbackHost) {
+        res.allowed = false;
+        res.warning = QStringLiteral(
+            "MySQL mysql_clear_password 插件将以明文发送口令，非本机连接必须先开启 TLS 加密。");
+        return res;
+    }
+    res.allowed = true;
+    return res;
+}
+
+TlsProtocolAudit auditConnectionTlsMinVersion(DatabaseKind /*kind*/,
+                                              const QString &minTlsVersion) {
+    TlsProtocolAudit audit;
+    const QString norm = minTlsVersion.trimmed().toLower();
+    if (norm.isEmpty() || norm == QLatin1String("1.2") || norm == QLatin1String("tlsv1.2") ||
+        norm == QLatin1String("tls1.2")) {
+        audit.normalizedMinVersion = QStringLiteral("TLSv1.2");
+        audit.secure = true;
+        return audit;
+    }
+    if (norm == QLatin1String("1.3") || norm == QLatin1String("tlsv1.3") ||
+        norm == QLatin1String("tls1.3")) {
+        audit.normalizedMinVersion = QStringLiteral("TLSv1.3");
+        audit.secure = true;
+        return audit;
+    }
+    if (norm == QLatin1String("1.1") || norm == QLatin1String("tlsv1.1") ||
+        norm == QLatin1String("tls1.1")) {
+        audit.normalizedMinVersion = QStringLiteral("TLSv1.1");
+        audit.secure = false;
+        audit.warning = QStringLiteral("TLSv1.1 已属老旧协议，仅建议在兼容遗留数据库服务端时临时开启。");
+        return audit;
+    }
+    if (norm == QLatin1String("1.0") || norm == QLatin1String("tlsv1") ||
+        norm == QLatin1String("tlsv1.0") || norm == QLatin1String("tls1.0")) {
+        audit.normalizedMinVersion = QStringLiteral("TLSv1.0");
+        audit.secure = false;
+        audit.warning = QStringLiteral("TLSv1.0 存在已知安全弱点，建议尽快升级数据库服务端的 TLS 支持。");
+        return audit;
+    }
+
+    audit.normalizedMinVersion = QStringLiteral("TLSv1.2");
+    audit.secure = true;
+    audit.warning = QStringLiteral("未识别的 TLS 版本号“%1”，已自动回退至安全的 TLSv1.2。").arg(minTlsVersion.trimmed());
+    return audit;
+}
+
+ConnectionTimeoutBounds normalizeDriverTimeoutBounds(DatabaseKind /*kind*/,
+                                                     int connectTimeoutMs,
+                                                     int socketTimeoutMs) {
+    ConnectionTimeoutBounds bounds;
+    const int boundedConn = qBound(1000, connectTimeoutMs, 300000);
+    const int boundedSock = qBound(1000, socketTimeoutMs, 3600000);
+    bounds.connectTimeoutMs = boundedConn;
+    bounds.socketTimeoutMs = boundedSock;
+    bounds.clamped = (boundedConn != connectTimeoutMs || boundedSock != socketTimeoutMs);
+    return bounds;
+}
+
+bool shouldPreserveLocalhostHost(DatabaseKind kind,
+                                 const QString &host,
+                                 bool useUnixSocket) {
+    if (host.trimmed().compare(QLatin1String("localhost"), Qt::CaseInsensitive) != 0)
+        return false;
+    return useUnixSocket || isMySqlFamily(kind) || kind == DatabaseKind::PostgreSQL ||
+           usesPostgresCompatibleSql(kind);
+}
+
+SnowflakeParamsValidation validateSnowflakeConnectionParams(const QString &accountOrHost,
+                                                            const QString &warehouse,
+                                                            const QString &role,
+                                                            const QString &database,
+                                                            const QString &schema) {
+    SnowflakeParamsValidation res;
+    QString acct = accountOrHost.trimmed();
+    if (acct.isEmpty() || acct.contains(QChar::Null)) {
+        res.error = QStringLiteral("Snowflake 账号标识或主机地址不能为空。");
+        return res;
+    }
+
+    static const QString kSuffix = QStringLiteral(".snowflakecomputing.com");
+    if (acct.endsWith(kSuffix, Qt::CaseInsensitive))
+        acct.chop(kSuffix.size());
+
+    static const QRegularExpression kAcctRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"));
+    if (!kAcctRe.match(acct).hasMatch()) {
+        res.error = QStringLiteral("Snowflake 账号标识格式无效。");
+        return res;
+    }
+
+    res.normalizedAccount = acct;
+    res.normalizedHost = acct + kSuffix;
+    if (warehouse.trimmed().isEmpty())
+        res.warnings << QStringLiteral("未配置 Snowflake Warehouse，执行分析查询前需先指定计算仓库。");
+    if (role.trimmed().isEmpty())
+        res.warnings << QStringLiteral("未指定 Snowflake Role，将使用用户默认角色。");
+    if (database.trimmed().isEmpty() && !schema.trimmed().isEmpty())
+        res.warnings << QStringLiteral("已填写 Schema 但未选择 Database，请确认完整命名空间上下文。");
+
+    res.valid = true;
+    return res;
+}
+
+PgPassMatchResult matchPgPassRuleMetadata(const QString &pgPassContent,
+                                          const QString &host,
+                                          int port,
+                                          const QString &database,
+                                          const QString &username) {
+    PgPassMatchResult result;
+    const QString targetHost = host.trimmed();
+    const QString targetPort = port > 0 ? QString::number(port) : QString();
+    const QString targetDb = database.trimmed();
+    const QString targetUser = username.trimmed();
+
+    auto splitPgPassFields = [](const QString &line) -> QStringList {
+        QStringList fields;
+        QString cur;
+        for (int i = 0; i < line.size(); ++i) {
+            const QChar ch = line.at(i);
+            if (ch == QLatin1Char('\\') && i + 1 < line.size()) {
+                const QChar next = line.at(i + 1);
+                if (next == QLatin1Char(':') || next == QLatin1Char('\\')) {
+                    cur.append(next);
+                    ++i;
+                    continue;
+                }
+            }
+            if (ch == QLatin1Char(':')) {
+                fields.append(cur);
+                cur.clear();
+                continue;
+            }
+            cur.append(ch);
+        }
+        fields.append(cur);
+        return fields;
+    };
+
+    auto fieldMatches = [](const QString &ruleField, const QString &targetVal, bool caseInsensitive) {
+        if (ruleField == QLatin1String("*"))
+            return true;
+        return QString::compare(ruleField, targetVal,
+                                caseInsensitive ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
+    };
+
+    const QStringList lines = pgPassContent.split(QLatin1Char('\n'));
+    for (int idx = 0; idx < lines.size(); ++idx) {
+        QString line = lines.at(idx);
+        if (line.endsWith(QLatin1Char('\r')))
+            line.chop(1);
+        const QString stripped = line.trimmed();
+        if (stripped.isEmpty() || stripped.startsWith(QLatin1Char('#')))
+            continue;
+
+        const QStringList fields = splitPgPassFields(line);
+        if (fields.size() != 5)
+            continue;
+
+        const QString &fHost = fields.at(0);
+        const QString &fPort = fields.at(1);
+        const QString &fDb = fields.at(2);
+        const QString &fUser = fields.at(3);
+        // Never copy or expose fields.at(4) (secret password) in result metadata
+        if (fieldMatches(fHost, targetHost, true) &&
+            fieldMatches(fPort, targetPort, false) &&
+            fieldMatches(fDb, targetDb, false) &&
+            fieldMatches(fUser, targetUser, false)) {
+            result.matched = true;
+            result.matchedHost = fHost;
+            result.matchedPort = fPort;
+            result.matchedDatabase = fDb;
+            result.matchedUsername = fUser;
+            result.matchedLine = idx + 1;
+            return result;
+        }
+    }
+    return result;
+}
+
+SqlServerAuthPlan evaluateSqlServerAuthOptions(bool windowsIntegratedAuth,
+                                                 bool azureEntraMfa,
+                                                 const QString &instanceName,
+                                                 int serverMajorVersion) {
+    SqlServerAuthPlan plan;
+    if (windowsIntegratedAuth) {
+        plan.requiresUserPassword = false;
+        if (!instanceName.trimmed().isEmpty()) {
+            plan.requiresExplicitPort = false;
+            plan.hints << QStringLiteral(
+                "已指定 SQL Server 命名实例并启用 Windows 集成认证，无需手工填写端口号或密码。");
+        } else {
+            plan.hints << QStringLiteral("Windows 集成认证将使用当前系统登录凭证，无需输入数据库密码。");
+        }
+    } else if (azureEntraMfa) {
+        plan.requiresUserPassword = false;
+        plan.reuseMfaBrowserTokenCache = true;
+        plan.hints << QStringLiteral(
+            "已启用 Azure Entra ID MFA 令牌会话复用，避免打开多个对象或标签页时重复弹出浏览器登录窗口。");
+    }
+
+    if (serverMajorVersion > 0 && serverMajorVersion <= 10) {
+        plan.hints << QStringLiteral(
+            "检测到 SQL Server 2008 或更早版本，如握手失败请核对兼容 TLS 版本设置。");
+    }
+    return plan;
+}
+
+QString expandConnectionTemplateVariables(const QString &templateText,
+                                          const QString &host,
+                                          int port,
+                                          const QString &database,
+                                          const QString &schema,
+                                          const QString &username) {
+    QString out = templateText;
+    out.replace(QStringLiteral("${host}"), host.trimmed());
+    out.replace(QStringLiteral("${port}"), port > 0 ? QString::number(port) : QString());
+    out.replace(QStringLiteral("${database}"), database.trimmed());
+    out.replace(QStringLiteral("${schema}"), schema.trimmed());
+    out.replace(QStringLiteral("${user}"), username.trimmed());
+    // Intentionally never expands credential variables such as password or secret
+    return out;
+}
+
+bool isValidIanaTimezoneSetting(const QString &tzId) {
+    const QString tz = tzId.trimmed();
+    if (tz.isEmpty() || tz.contains(QChar::Null))
+        return false;
+    if (QString::compare(tz, QLatin1String("System"), Qt::CaseInsensitive) == 0 ||
+        QString::compare(tz, QLatin1String("UTC"), Qt::CaseInsensitive) == 0 ||
+        QString::compare(tz, QLatin1String("GMT"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    static const QRegularExpression kIanaRe(
+        QStringLiteral("^(?:[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+){1,2}|(?:UTC|GMT)[+-](?:0\\d|1\\d|2[0-3]):[0-5]\\d)$"));
+    return kIanaRe.match(tz).hasMatch();
+}
+
+QString diagnoseOracleConnectionDescriptorError(const QString &errorMessage) {
+    const QString err = errorMessage.trimmed();
+    if (err.isEmpty())
+        return {};
+    if (err.contains(QLatin1String("ORA-17820"), Qt::CaseInsensitive) ||
+        err.contains(QLatin1String("ORA-12514"), Qt::CaseInsensitive)) {
+        return QStringLiteral(
+            "Oracle 监听器未识别所配置的 Service Name（%1），请确认连接设置中的服务名或切换为 SID 模式后重试。")
+            .arg(err.contains(QLatin1String("ORA-17820"), Qt::CaseInsensitive) ? QStringLiteral("ORA-17820")
+                                                                                : QStringLiteral("ORA-12514"));
+    }
+    if (err.contains(QLatin1String("ORA-12505"), Qt::CaseInsensitive)) {
+        return QStringLiteral(
+            "Oracle 监听器未识别当前 SID（ORA-12505），请核对实例 SID 拼写或改为 Service Name 连接。");
+    }
+    if (err.contains(QLatin1String("ORA-12154"), Qt::CaseInsensitive)) {
+        return QStringLiteral(
+            "无法解析 Oracle TNS 连接标识符（ORA-12154），请检查主机/端口/服务名或 tnsnames.ora 配置。");
+    }
+    return {};
+}
+
+QByteArray extractPemCertificateDerBytes(const QString &pemText, QString *error) {
+    static const QString kBegin = QStringLiteral("-----BEGIN CERTIFICATE-----");
+    static const QString kEnd = QStringLiteral("-----END CERTIFICATE-----");
+
+    const int beginPos = pemText.indexOf(kBegin);
+    const int endPos = (beginPos >= 0) ? pemText.indexOf(kEnd, beginPos + kBegin.size()) : -1;
+    if (beginPos < 0 || endPos < 0) {
+        if (error)
+            *error = QStringLiteral("未找到有效的 PEM 证书 BEGIN/END 边界。");
+        return {};
+    }
+
+    const QString rawBody = pemText.mid(beginPos + kBegin.size(), endPos - (beginPos + kBegin.size()));
+    QByteArray cleanBase64;
+    cleanBase64.reserve(rawBody.size());
+    for (const QChar ch : rawBody) {
+        if (ch.isSpace())
+            continue;
+        const char c = ch.toLatin1();
+        const bool okB64 = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                           (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+        if (!okB64) {
+            if (error)
+                *error = QStringLiteral("PEM 证书内容包含非法 Base64 字符（0x%1）。")
+                             .arg(int(ch.unicode()), 2, 16, QLatin1Char('0'));
+            return {};
+        }
+        cleanBase64.append(c);
+    }
+
+    if (cleanBase64.isEmpty() || (cleanBase64.size() % 4) != 0) {
+        if (error)
+            *error = QStringLiteral("PEM 证书 Base64 编码长度无效。");
+        return {};
+    }
+
+    const QByteArray der = QByteArray::fromBase64(cleanBase64);
+    if (der.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("PEM 证书 Base64 解码结果为空。");
+    }
+    return der;
+}
+
+QString normalizePostgresSslMode(const QString &rawMode) {
+    const QString m = rawMode.trimmed().toLower();
+    if (m == QLatin1String("disable") || m == QLatin1String("allow") ||
+        m == QLatin1String("prefer") || m == QLatin1String("require") ||
+        m == QLatin1String("verify-ca") || m == QLatin1String("verify-full")) {
+        return m;
+    }
+    return QStringLiteral("prefer");
 }
 
 }

@@ -145,6 +145,22 @@ QString currentUpdateArch();
 std::optional<ReleaseManifest> selectLatestReleaseManifest(const QVector<ReleaseManifest> &manifests,
                                                            UpdateChannel channel);
 
+struct UpdateReminderPolicy {
+    QString skippedVersion;
+    qint64 snoozedUntilEpochMs = 0;
+    bool autoCheckEnabled = true;
+};
+bool shouldNotifyAboutUpdate(const QString &candidateVersion,
+                             const UpdateReminderPolicy &policy,
+                             qint64 nowEpochMs);
+qint64 computeUpdateSnoozeDeadlineMs(qint64 nowEpochMs, int delayDays = 7);
+
+struct UpdateTransferTimeouts {
+    int connectTimeoutMs = 10000;
+    int readTimeoutMs = 60000;
+};
+UpdateTransferTimeouts normalizeUpdateTransferTimeouts(const UpdateTransferTimeouts &raw);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::UpdateChannel)

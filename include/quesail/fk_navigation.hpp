@@ -86,6 +86,49 @@ QString formatFkCellWithDisplayLabel(const QVariant &rawKeyValue,
                                       const QString &displayLabel,
                                       int maxLabelChars = 64);
 
+struct RelatedDataExportStep {
+    int depth = 0;
+    QString tableName;
+    QString viaRelation;
+    QString selectSql;
+};
+struct RelatedDataExportPlan {
+    QVector<RelatedDataExportStep> steps;
+    bool cycleDetected = false;
+    bool truncated = false;
+};
+RelatedDataExportPlan planRelatedDataExport(const QVector<TableDefinition> &allTables,
+                                            const QString &rootTable,
+                                            const QString &rootKeyColumn,
+                                            const QStringList &rootKeyValues,
+                                            DatabaseKind dialect,
+                                            int maxDepth = 3,
+                                            int maxTables = 32);
+
+struct SuggestedForeignKey {
+    QString sourceTable;
+    QString sourceColumn;
+    QString targetTable;
+    QString targetColumn;
+    int confidence = 0; // 0..100
+    QString rationale;
+    QString alterAddSql;
+};
+QVector<SuggestedForeignKey> suggestMissingForeignKeys(const QVector<TableDefinition> &tables,
+                                                       DatabaseKind dialect,
+                                                       int minConfidence = 70,
+                                                       int maxSuggestions = 200);
+
+QString buildFkRelatedFieldFilterSql(DatabaseKind dialect,
+                                     const QString &childAlias,
+                                     const QString &childFkColumn,
+                                     const QString &parentSchema,
+                                     const QString &parentTable,
+                                     const QString &parentPkColumn,
+                                     const QString &parentFilterColumn,
+                                     const QString &searchValue,
+                                     bool containsMatch = true);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::FkJumpTarget)
