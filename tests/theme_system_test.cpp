@@ -73,6 +73,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QWidgetAction>
 #include <QtTest>
 
 #ifndef Q_OS_WIN
@@ -106,6 +107,7 @@ private slots:
     void additionalI18nLeaksFixedInEnUs();
     void grantPrivilegesDialogLayoutAndDropdown();
     void reportedPanesHeadersAndTabsTranslatedInEnUs();
+    void menuShowRetranslationSkipsRedundantRelayoutAndTranslatesDynamicActions();
 };
 
 #ifndef Q_MOC_RUN
@@ -2137,6 +2139,83 @@ void ThemeSystemTest::reportedPanesHeadersAndTabsTranslatedInEnUs() {
     QCoreApplication::processEvents();
     verifyTabAndHeadersClean(QStringLiteral("roundtrip-en_US"));
     mainWindow.close();
+}
+
+void ThemeSystemTest::menuShowRetranslationSkipsRedundantRelayoutAndTranslatesDynamicActions() {
+    const auto restoreLang = qScopeGuard([] { setCurrentUiLanguage(UiLanguage::ZhCn); });
+    ui::installUiAutoTranslator(qApp);
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    struct MenuEventSpy final : public QObject {
+        int languageChanges = 0;
+        int resizes = 0;
+        bool eventFilter(QObject *watched, QEvent *event) override {
+            if (event->type() == QEvent::LanguageChange)
+                ++languageChanges;
+            else if (event->type() == QEvent::Resize)
+                ++resizes;
+            return QObject::eventFilter(watched, event);
+        }
+    };
+
+    QMenu menu;
+    QAction *openAct = menu.addAction(QStringLiteral("打开表"));
+    QMenu *sub = menu.addMenu(QStringLiteral("新建对象"));
+    QAction *refreshAct = sub->addAction(QStringLiteral("刷新"));
+
+    bool addDynamic = false;
+    QAction *dynamicAct = nullptr;
+    connect(&menu, &QMenu::aboutToShow, &menu, [&] {
+        if (addDynamic && !dynamicAct)
+            dynamicAct = menu.addAction(QStringLiteral("导出"));
+    });
+
+    MenuEventSpy spy;
+    menu.installEventFilter(&spy);
+
+    // 1st show translates static items, submenu title, and submenu items.
+    menu.popup(QPoint(180, 180));
+    QCoreApplication::processEvents();
+    menu.hide();
+    QCoreApplication::processEvents();
+
+    QVERIFY2(!openAct->text().isEmpty() && !hasCjkChar(openAct->text()), qPrintable(openAct->text()));
+    QVERIFY2(!sub->title().isEmpty() && !hasCjkChar(sub->title()), qPrintable(sub->title()));
+    QVERIFY2(!refreshAct->text().isEmpty() && !hasCjkChar(refreshAct->text()), qPrintable(refreshAct->text()));
+
+    // 2nd show without changes must not send LanguageChange or resize the menu.
+    spy.languageChanges = 0;
+    spy.resizes = 0;
+    menu.popup(QPoint(180, 180));
+    QCoreApplication::processEvents();
+    menu.hide();
+    QCoreApplication::processEvents();
+
+    QCOMPARE(spy.languageChanges, 0);
+    QCOMPARE(spy.resizes, 0);
+
+    // 3rd show with an aboutToShow-inserted dynamic action must still translate it.
+    addDynamic = true;
+    menu.popup(QPoint(180, 180));
+    QCoreApplication::processEvents();
+    menu.hide();
+    QCoreApplication::processEvents();
+
+    QVERIFY(dynamicAct);
+    QVERIFY2(!dynamicAct->text().isEmpty() && !hasCjkChar(dynamicAct->text()), qPrintable(dynamicAct->text()));
+
+    // A menu containing a QWidgetAction must also translate child widgets inside it.
+    QMenu widgetMenu;
+    auto *widgetAct = new QWidgetAction(&widgetMenu);
+    auto *label = new QLabel(QStringLiteral("筛选"));
+    widgetAct->setDefaultWidget(label);
+    widgetMenu.addAction(widgetAct);
+    widgetMenu.popup(QPoint(200, 200));
+    QCoreApplication::processEvents();
+    widgetMenu.hide();
+    QCoreApplication::processEvents();
+
+    QVERIFY2(!label->text().isEmpty() && !hasCjkChar(label->text()), qPrintable(label->text()));
 }
 
 #endif

@@ -625,7 +625,7 @@ void WorkbenchRegressionTest::testXlsxDecimalAndLeadingZeros() {
     QCOMPARE(readRows[1][0].toString(), QStringLiteral("001234"));
     QCOMPARE(readRows[1][1].toString(), QStringLiteral("123456.78901234"));
     QCOMPARE(readRows[1][2].toString(), QStringLiteral("测试中文"));
-    QVERIFY(!readRows[1][3].isValid() || readRows[1][3].isNull());
+    QVERIFY(!readRows[1].value(3).isValid() || readRows[1].value(3).isNull());
 }
 
 void WorkbenchRegressionTest::testLongFailedSqlExport() {

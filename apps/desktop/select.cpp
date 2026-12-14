@@ -127,14 +127,21 @@ void Select::showPopup() {
     }
     QComboBox::showPopup();
     if (popup == window() || !popup->isVisible()) return;
-    popup->setWindowOpacity(1.0);
-    popup->update();
-    if (choices->viewport())
-        choices->viewport()->update();
+    if (!qFuzzyCompare(popup->windowOpacity(), 1.0))
+        popup->setWindowOpacity(1.0);
+
+    const auto refreshPopupView = [&] {
+        popup->update();
+        if (choices->viewport())
+            choices->viewport()->update();
+    };
 
     const auto* display = QGuiApplication::screenAt(mapToGlobal(rect().center()));
     if (!display) display = screen();
-    if (!display) return;
+    if (!display) {
+        refreshPopupView();
+        return;
+    }
     const auto available = display->availableGeometry().adjusted(5, 5, -5, -5);
     const QRect anchor(mapToGlobal(QPoint{}), size());
     const int below = anchor.bottom() + 1 + popupGap;
@@ -143,20 +150,28 @@ void Select::showPopup() {
     const int aboveSpace = above - available.top();
     const bool placeAbove = popup->height() > belowSpace && aboveSpace > belowSpace;
     const int height = qMin(popup->height(), placeAbove ? aboveSpace : belowSpace);
-    if (height <= 0) return;
+    if (height <= 0) {
+        refreshPopupView();
+        return;
+    }
     const int preferred = qMax(width(), choices->sizeHintForColumn(modelColumn()) + 16);
-    popup->resize(qMin(preferred, available.width()), height);
-    const int alignment = layoutDirection() == Qt::RightToLeft ? anchor.right() + 1 - popup->width() : anchor.left();
-    const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popup->width()));
-    popup->move(x, placeAbove ? above - popup->height() : below);
+    const int popupWidth = qMin(preferred, available.width());
+    const int alignment = layoutDirection() == Qt::RightToLeft ? anchor.right() + 1 - popupWidth : anchor.left();
+    const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
+    const QRect targetRect(x, placeAbove ? above - height : below, popupWidth, height);
+    if (popup->geometry() != targetRect)
+        popup->setGeometry(targetRect);
     choices->scrollTo(choices->currentIndex());
+    refreshPopupView();
 }
 
 bool Select::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::Show && watched->objectName() == "selectFilterPopup")
         static_cast<QWidget*>(watched)->setFont(font());
-    if (event->type() == QEvent::Show && watched->objectName() == "selectPopup")
-        static_cast<QWidget*>(watched)->setWindowOpacity(1.0);
+    if (event->type() == QEvent::Show && watched->objectName() == "selectPopup") {
+        if (auto* popup = static_cast<QWidget*>(watched); !qFuzzyCompare(popup->windowOpacity(), 1.0))
+            popup->setWindowOpacity(1.0);
+    }
     if (event->type() == QEvent::Paint && watched->objectName() == "selectPopup") {
         paintPopupSurface(*static_cast<QWidget*>(watched));
         return true;

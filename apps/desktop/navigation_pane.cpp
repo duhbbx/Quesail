@@ -828,8 +828,8 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     setObjectName("navigationPane");
     setMinimumWidth(210);
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(6, 0, 5, 5);
-    layout->setSpacing(4);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
@@ -900,6 +900,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     cachedLayout->setContentsMargins(0, 0, 0, 0);
     cachedLayout->setSpacing(4);
     cachedResultsTitle_->setObjectName("cachedNavigationResultsTitle");
+    cachedResultsTitle_->setContentsMargins(6, 4, 6, 2);
     cachedLayout->addWidget(cachedResultsTitle_);
     cachedTree_->setObjectName("cachedNavigationResults");
     cachedTree_->setHeaderHidden(true);
@@ -1010,6 +1011,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchBoxLayout->addWidget(searchOptionsBtn_);
 
     auto *searchRow = new QHBoxLayout;
+    searchRow->setContentsMargins(4, 3, 4, 4);
     searchRow->setSpacing(4);
     searchRow->addWidget(searchBar_, 1);
     auto *collapse = new quesail::ui::Button("收起", "collapseNavigation", quesail::ui::QuickActionIcon::Fold);

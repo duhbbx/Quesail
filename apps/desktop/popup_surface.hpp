@@ -22,8 +22,10 @@ inline void preparePopupWindow(QWidget &widget) {
     if ((widget.windowFlags() & required) != required)
         widget.setWindowFlags(widget.windowFlags() | required);
 
-    widget.setAttribute(Qt::WA_TranslucentBackground);
-    widget.setWindowOpacity(1.0);
+    if (!widget.testAttribute(Qt::WA_TranslucentBackground))
+        widget.setAttribute(Qt::WA_TranslucentBackground);
+    if (!qFuzzyCompare(widget.windowOpacity(), 1.0))
+        widget.setWindowOpacity(1.0);
 }
 
 inline void paintPopupSurface(QWidget &widget, const QString &fillOverride = {}) {

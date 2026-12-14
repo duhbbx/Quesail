@@ -49,6 +49,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -84,6 +85,8 @@ class DiagnosticCard final : public PopupSurface {
     QLabel *title_, *body_, *footer_;
     QTimer expiry_;
     QString fullMessage_;
+    QString appliedThemeSig_;
+    QString appliedTitleColor_;
 
 public:
     explicit DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | Qt::WindowDoesNotAcceptFocus) {
@@ -116,7 +119,11 @@ public:
         connect(&expiry_, &QTimer::timeout, this, &QWidget::hide);
     }
     void applyCardTheme() {
-        const auto c = activeThemeSpec().colors;
+        const auto &c = activeThemeSpec().colors;
+        const QString sig = c.textPrimary + QLatin1Char('|') + c.textMuted;
+        if (appliedThemeSig_ == sig)
+            return;
+        appliedThemeSig_ = sig;
         setStyleSheet(QStringLiteral(
                           "QLabel{background:transparent;border:0;color:%1;font-size:12px;}"
                           "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
@@ -125,9 +132,13 @@ public:
     }
     void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret) {
         applyCardTheme();
-        const auto c = activeThemeSpec().colors;
+        const auto &c = activeThemeSpec().colors;
+        const QString titleColor = error ? c.danger : c.warning;
         title_->setText((error ? QString::fromUtf8("●  ") : QString::fromUtf8("ℹ  ")) + title);
-        title_->setStyleSheet(QStringLiteral("color:%1").arg(error ? c.danger : c.warning));
+        if (appliedTitleColor_ != titleColor) {
+            appliedTitleColor_ = titleColor;
+            title_->setStyleSheet(QStringLiteral("color:%1").arg(titleColor));
+        }
         fullMessage_ = body.left(32768);
         body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
         footer_->setText(footer);
@@ -1033,11 +1044,43 @@ inline bool drawIndicatorPrimitive(QStyle::PrimitiveElement element, const QStyl
     }
 }
 
+inline bool resolveMenuStyleHint(QStyle::StyleHint hint, int &value) {
+    switch (hint) {
+    case QStyle::SH_Menu_SloppySubMenus:
+        value = 1;
+        return true;
+    case QStyle::SH_Menu_SubMenuPopupDelay:
+        value = 60;
+        return true;
+    case QStyle::SH_Menu_SubMenuSloppyCloseTimeout:
+        value = 160;
+        return true;
+    case QStyle::SH_Menu_SubMenuSloppySelectOtherActions:
+        value = 1;
+        return true;
+    case QStyle::SH_Menu_SubMenuUniDirection:
+        value = 1;
+        return true;
+    case QStyle::SH_Menu_SubMenuUniDirectionFailCount:
+        value = 0;
+        return true;
+    default:
+        return false;
+    }
+}
+
 class ChromeStyle : public QProxyStyle {
 public:
     ChromeStyle() {
         if (const auto *base = baseStyle())
             setObjectName(base->objectName());
+    }
+    int styleHint(StyleHint hint, const QStyleOption *option = nullptr, const QWidget *widget = nullptr,
+                  QStyleHintReturn *result = nullptr) const override {
+        int value = 0;
+        if (resolveMenuStyleHint(hint, value))
+            return value;
+        return QProxyStyle::styleHint(hint, option, widget, result);
     }
     void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                        const QWidget *widget = nullptr) const override {
@@ -1347,7 +1390,12 @@ private:
         ColumnStyle() : QProxyStyle(QStyleFactory::create("Fusion")) {}
         int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
                       QStyleHintReturn *result) const override {
-            return hint == SH_Menu_Scrollable ? 0 : QProxyStyle::styleHint(hint, option, widget, result);
+            if (hint == SH_Menu_Scrollable)
+                return 0;
+            int value = 0;
+            if (resolveMenuStyleHint(hint, value))
+                return value;
+            return QProxyStyle::styleHint(hint, option, widget, result);
         }
         void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                            const QWidget *widget = nullptr) const override {
@@ -1702,9 +1750,9 @@ inline void bindThemeRefresh(QWidget *owner, std::function<void()> refresh) {
         return;
     refresh();
     auto &entries = detail::themeRefreshRegistry();
-    std::erase_if(entries, [owner](const detail::ThemeRefreshEntry &entry) {
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [owner](const detail::ThemeRefreshEntry &entry) {
         return entry.owner.isNull() || entry.owner == owner;
-    });
+    }), entries.end());
     entries.push_back({QPointer<QWidget>(owner), std::move(refresh)});
 }
 
@@ -1714,7 +1762,9 @@ inline void notifyThemeRefreshes() {
         return;
     notifying = true;
     auto &entries = detail::themeRefreshRegistry();
-    std::erase_if(entries, [](const detail::ThemeRefreshEntry &entry) { return entry.owner.isNull(); });
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [](const detail::ThemeRefreshEntry &entry) {
+        return entry.owner.isNull();
+    }), entries.end());
     const auto snapshot = entries;
     for (const auto &entry : snapshot) {
         if (!entry.owner.isNull() && entry.refresh)
@@ -1760,7 +1810,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         const auto &c = spec.colors;
         const auto &ed = spec.editor;
         CachedThemeAssets assets;
-        assets.css = QStringLiteral(R"(
+        assets.css = (QStringLiteral(R"(
         QMainWindow, QDialog { background:%2; color:%7; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:%7; }
         QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
@@ -1792,25 +1842,26 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QComboBox::drop-down { border:0; width:22px; }
         QComboBox::down-arrow { image:none; width:0; height:0; }
         QComboBox QAbstractItemView { background:%3; color:%7; border:1px solid %6; selection-background-color:%13; selection-color:%20; }
-        QCheckBox, QRadioButton { spacing:7px; color:%7; }
+        QCheckBox, QRadioButton { spacing:6px; color:%7; }
         QCheckBox:disabled, QRadioButton:disabled { color:%15; }
-        QCheckBox::indicator { width:15px; height:15px; border:1.5px solid %9; border-radius:4px; background:%3; }
+        QCheckBox::indicator { width:12px; height:12px; border:1px solid %9; border-radius:3px; background:%3; }
         QCheckBox::indicator:hover, QCheckBox::indicator:focus { border-color:%12; background:%5; }
         QCheckBox::indicator:checked { background:%10; border-color:%10; image:url(:/connection/icons/check.png); }
         QCheckBox::indicator:checked:hover { background:%11; border-color:%11; }
         QCheckBox::indicator:disabled { background:%16; border-color:%6; }
         QCheckBox::indicator:checked:disabled { background:%18; border-color:%18; image:url(:/connection/icons/check.png); }
-        QTableView::indicator, QTableWidget::indicator, QTreeView::indicator, QTreeWidget::indicator, QListView::indicator, QListWidget::indicator { width:15px; height:15px; border:1.5px solid %9; border-radius:4px; background:%3; }
+        QTableView::indicator, QTableWidget::indicator, QTreeView::indicator, QTreeWidget::indicator, QListView::indicator, QListWidget::indicator { width:12px; height:12px; border:1px solid %9; border-radius:3px; background:%3; }
         QTableView::indicator:hover, QTableWidget::indicator:hover, QTreeView::indicator:hover, QTreeWidget::indicator:hover, QListView::indicator:hover, QListWidget::indicator:hover { border-color:%12; background:%5; }
         QTableView::indicator:checked, QTableWidget::indicator:checked, QTreeView::indicator:checked, QTreeWidget::indicator:checked, QListView::indicator:checked, QListWidget::indicator:checked { background:%10; border-color:%10; image:url(:/connection/icons/check.png); }
         QTableView::indicator:checked:hover, QTableWidget::indicator:checked:hover, QTreeView::indicator:checked:hover, QTreeWidget::indicator:checked:hover, QListView::indicator:checked:hover, QListWidget::indicator:checked:hover { background:%11; border-color:%11; }
         QTableView::indicator:disabled, QTableWidget::indicator:disabled, QTreeView::indicator:disabled, QTreeWidget::indicator:disabled, QListView::indicator:disabled, QListWidget::indicator:disabled { background:%16; border-color:%6; }
         QTableView::indicator:checked:disabled, QTableWidget::indicator:checked:disabled, QTreeView::indicator:checked:disabled, QTreeWidget::indicator:checked:disabled, QListView::indicator:checked:disabled, QListWidget::indicator:checked:disabled { background:%18; border-color:%18; image:url(:/connection/icons/check.png); }
-        QRadioButton::indicator { width:15px; height:15px; border:1.5px solid %9; border-radius:8px; background:%3; }
+        QRadioButton::indicator { width:12px; height:12px; border:1px solid %9; border-radius:7px; background:%3; }
         QRadioButton::indicator:hover, QRadioButton::indicator:focus { border-color:%12; background:%5; }
-        QRadioButton::indicator:checked { border:4px solid %10; background:%3; }
+        QRadioButton::indicator:checked { width:6px; height:6px; border:4px solid %10; border-radius:7px; background:%3; }
         QRadioButton::indicator:disabled { background:%16; border-color:%6; }
-        QRadioButton::indicator:checked:disabled { border:4px solid %18; background:%16; }
+        QRadioButton::indicator:checked:disabled { width:6px; height:6px; border:4px solid %18; border-radius:7px; background:%16; }
+        )") + QStringLiteral(R"(
         QGroupBox { border:1px solid %6; border-radius:6px; margin-top:8px; padding-top:10px; color:%8; }
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
@@ -1864,6 +1915,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab:selected { padding-top:1px; }
         QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:3px 5px; }
+        )") + QStringLiteral(R"(
         QPlainTextEdit { background:%31; color:%32; border:0; selection-background-color:%33; selection-color:%34; padding:10px 4px; }
         QDialog QPlainTextEdit { background:%2; color:%7; border:1px solid %17; border-radius:6px; padding:8px 10px; }
         QPlainTextEdit[multiLineInput="true"], QDialog QPlainTextEdit[multiLineInput="true"] { background:%3; color:%7; border:1px solid %6; border-radius:4px; padding:5px 7px; }
@@ -1906,14 +1958,13 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#objectInspectorName { font-size:15px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }
-        QScrollBar:vertical { width:10px; background:%36; }
-        QScrollBar::handle:vertical { background:%37; min-height:30px; border-radius:4px; margin:2px; }
+        QScrollBar:vertical { width:7px; background:%36; }
+        QScrollBar::handle:vertical { background:%37; min-height:28px; border-radius:2px; margin:1px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar:horizontal { height:10px; background:%36; }
-        QScrollBar::handle:horizontal { background:%37; min-width:30px; border-radius:4px; margin:2px; }
+        QScrollBar:horizontal { height:7px; background:%36; }
+        QScrollBar::handle:horizontal { background:%37; min-width:28px; border-radius:2px; margin:1px; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
-    )")
-                                 .arg(menuCss, c.bgCanvas, c.bgSurface, c.bgSubtle, c.bgHover, c.border,
+    )")).arg(menuCss, c.bgCanvas, c.bgSurface, c.bgSubtle, c.bgHover, c.border,
                                       c.textPrimary, c.textSecondary, c.textMuted, c.accent, c.accentHover,
                                       c.borderFocus, c.bgSelected, c.bgToolbar, c.textDisabled, c.bgDisabled,
                                       c.borderSubtle, c.accentDisabledBg, c.accentDisabledFg, c.textSelected,

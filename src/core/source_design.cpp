@@ -2898,7 +2898,11 @@ bool hasCompletePostgresDollarQuotedBlock(const QString &sql) {
             if (c == QLatin1Char('/') && next == QLatin1Char('*')) { inBlock = true; i += 2; continue; }
             if (c == QLatin1Char('\'')) { inSingle = true; ++i; continue; }
             if (c == QLatin1Char('$')) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
                 const auto m = tagRe.match(sql, i, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+#else
+                const auto m = tagRe.match(sql, i, QRegularExpression::NormalMatch, QRegularExpression::AnchoredMatchOption);
+#endif
                 if (m.hasMatch()) {
                     openTag = m.captured(0);
                     i += openTag.size();

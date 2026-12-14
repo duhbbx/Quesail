@@ -36,6 +36,7 @@
 #include <QVariantList>
 #include <QVector>
 #include <QWidget>
+#include <QWidgetAction>
 #include <atomic>
 #include <cstring>
 
@@ -175,9 +176,9 @@ void translateItemRole(ItemType *item,
         setItemRoleData(item, textRole, translated);
 }
 
-void translateAction(QAction *action, QSet<QMenu *> *visitedMenus = nullptr) {
+bool translateAction(QAction *action, QSet<QMenu *> *visitedMenus = nullptr) {
     if (!action || action->isSeparator())
-        return;
+        return false;
 
     bool changed = false;
     if (QMenu *sub = action->menu()) {
@@ -186,25 +187,35 @@ void translateAction(QAction *action, QSet<QMenu *> *visitedMenus = nullptr) {
                 visitedMenus->insert(sub);
             const QString nextMenuTitle = resolveTrackedTranslation(
                 sub->menuAction(), "i18nKey", "_qI18nMenuOut", sub->title(), &changed);
+            bool subChanged = changed;
             if (changed) {
                 sub->setTitle(nextMenuTitle);
                 sub->menuAction()->setText(nextMenuTitle);
             }
             for (QAction *subAct : sub->actions())
-                translateAction(subAct, visitedMenus);
+                subChanged |= translateAction(subAct, visitedMenus);
+            if (subChanged)
+                sub->adjustSize();
+            return subChanged;
         }
-        return;
+        return false;
     }
 
+    bool anyChanged = false;
     const QString nextText = resolveTrackedTranslation(
         action, "i18nKey", "_qI18nActionOut", action->text(), &changed);
-    if (changed)
+    if (changed) {
         action->setText(nextText);
+        anyChanged = true;
+    }
 
     const QString nextTip = resolveTrackedTranslation(
         action, "_qI18nTipKey", "_qI18nTipOut", action->toolTip(), &changed);
-    if (changed)
+    if (changed) {
         action->setToolTip(nextTip);
+        anyChanged = true;
+    }
+    return anyChanged;
 }
 
 void translateSingleWidget(QWidget *w) {
@@ -355,13 +366,17 @@ void translateSingleWidget(QWidget *w) {
     } else if (auto *menu = qobject_cast<QMenu *>(w)) {
         QSet<QMenu *> visited;
         visited.insert(menu);
+        bool menuChanged = false;
         const QString nextTitle = resolveTrackedTranslation(
             menu->menuAction(), "i18nKey", "_qI18nMenuOut", menu->title(), &changed);
-        if (changed)
+        if (changed) {
             menu->setTitle(nextTitle);
+            menuChanged = true;
+        }
         for (QAction *act : menu->actions())
-            translateAction(act, &visited);
-        menu->adjustSize();
+            menuChanged |= translateAction(act, &visited);
+        if (menuChanged)
+            menu->adjustSize();
     } else if (auto *tabs = qobject_cast<QTabWidget *>(w)) {
         if (tabs->inherits("WorkspaceTabs") || tabs->property("i18nSkipTabs").toBool())
             return;
@@ -499,15 +514,34 @@ protected:
         reentrancyGuard_ = true;
         if (type == QEvent::Show) {
             const quint64 gen = currentI18nGeneration();
-            const bool staleLazyPage = gen > 0 && w->property("_qI18nGen").toULongLong() != gen &&
-                                       w->parentWidget() && w->parentWidget()->parentWidget() &&
-                                       qobject_cast<QTabWidget *>(w->parentWidget()->parentWidget()) &&
-                                       w->parentWidget()->parentWidget()->property("_quesailLazyRetranslateTabs").toBool();
-            if (staleLazyPage || w->isWindow() || qobject_cast<QDialog *>(w) || qobject_cast<QMenu *>(w)) {
-                retranslateWidgetTree(w, false);
-                w->setProperty("_qI18nGen", gen);
+            if (auto *menu = qobject_cast<QMenu *>(w)) {
+                bool hasWidgetAction = false;
+                for (QAction *act : menu->actions()) {
+                    if (qobject_cast<QWidgetAction *>(act) != nullptr) {
+                        hasWidgetAction = true;
+                        break;
+                    }
+                }
+                const bool staleGen = !menu->property("_qI18nGen").isValid() ||
+                                      menu->property("_qI18nGen").toULongLong() != gen;
+                if (hasWidgetAction && staleGen) {
+                    retranslateWidgetTree(menu, false);
+                    menu->setProperty("_qI18nGen", gen);
+                } else {
+                    translateSingleWidget(menu);
+                    menu->setProperty("_qI18nGen", gen);
+                }
             } else {
-                translateSingleWidget(w);
+                const bool staleLazyPage = gen > 0 && w->property("_qI18nGen").toULongLong() != gen &&
+                                           w->parentWidget() && w->parentWidget()->parentWidget() &&
+                                           qobject_cast<QTabWidget *>(w->parentWidget()->parentWidget()) &&
+                                           w->parentWidget()->parentWidget()->property("_quesailLazyRetranslateTabs").toBool();
+                if (staleLazyPage || w->isWindow() || qobject_cast<QDialog *>(w)) {
+                    retranslateWidgetTree(w, false);
+                    w->setProperty("_qI18nGen", gen);
+                } else {
+                    translateSingleWidget(w);
+                }
             }
         } else {
             translateSingleWidget(w);
@@ -590,8 +624,12 @@ void retranslateWidgetTree(QWidget *root, bool deferInactiveTabs) {
             continue;
         visitedWidgets.append(w);
         translateSingleWidget(w);
-        for (QAction *act : w->actions())
-            translateAction(act, &visitedMenus);
+        if (auto *menu = qobject_cast<QMenu *>(w)) {
+            visitedMenus.insert(menu);
+        } else {
+            for (QAction *act : w->actions())
+                translateAction(act, &visitedMenus);
+        }
         for (QObject *childObj : w->children()) {
             if (auto *act = qobject_cast<QAction *>(childObj))
                 translateAction(act, &visitedMenus);

@@ -19,6 +19,7 @@
 #include <QButtonGroup>
 #include <QInputDialog>
 #include "components.hpp"
+#include "connection_search.hpp"
 #include "message_dialog.hpp"
 #include "java_launch_dialog.hpp"
 #include "memory_monitor_dialog.hpp"
@@ -41,6 +42,7 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QScopeGuard>
+#include <QStyleFactory>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -5154,15 +5156,31 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *action = window.findChild<QAction*>("importOpenSshConfig");
         QVERIFY(action);
         bool reviewed = false;
+        QWidget *lastModal = nullptr;
+        QElapsedTimer modalAge;
         QTimer timer;
         connect(&timer, &QTimer::timeout, &window, [&] {
-            if (auto *picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
-                picker->selectFile(config.fileName());
-                QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
-            } else if (auto *preview = window.findChild<QDialog*>("openSshImportPreview")) {
+            auto *modal = QApplication::activeModalWidget();
+            if (modal != lastModal) {
+                lastModal = modal;
+                modalAge.start();
+            }
+            if (modal && modalAge.elapsed() > 5000) {
+                modal->close();
+                return;
+            }
+            if (auto *picker = qobject_cast<QFileDialog*>(modal)) {
+                const QFileInfo selected(config.fileName());
+                if (picker->directory().canonicalPath() != selected.dir().canonicalPath())
+                    picker->setDirectory(selected.absolutePath());
+                picker->selectFile(selected.fileName());
+                QMetaObject::invokeMethod(picker, "accept");
+            } else if (auto *preview = qobject_cast<QDialog*>(modal);
+                       preview && preview->objectName() == "openSshImportPreview") {
                 const auto *list = preview->findChild<QListWidget*>();
                 reviewed = list && list->count() == 3;
-                preview->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+                if (auto *ok = preview->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok))
+                    ok->click();
             }
         });
         timer.start(25);
@@ -17598,6 +17616,154 @@ a
         QVERIFY(!actRegex->isChecked() && actWildcard->isChecked());
         search->setText("tes*, !*_bak");
         QTRY_COMPARE(results->topLevelItemCount(), 2);
+    }
+
+    void submenuHoverSwitchingIsResponsiveAndPreservesDiagonalEntry() {
+        const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+        QApplication::setStyle(new quesail::ui::ChromeStyle);
+        const auto restoreStyle = qScopeGuard([prevStyleName] {
+            if (!prevStyleName.isEmpty()) {
+                if (auto *s = QStyleFactory::create(prevStyleName))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        QWidget host;
+        host.resize(240, 180);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        quesail::ui::ContextMenu menu(&host);
+        menu.setStyleSheet(quesail::ui::menuStyleSheet(quesail::activeThemeSpec()));
+
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SloppySubMenus, nullptr, &menu), 1);
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SubMenuPopupDelay, nullptr, &menu), 60);
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SubMenuSloppyCloseTimeout, nullptr, &menu), 160);
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SubMenuSloppySelectOtherActions, nullptr, &menu), 1);
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SubMenuUniDirection, nullptr, &menu), 1);
+        QCOMPARE(menu.style()->styleHint(QStyle::SH_Menu_SubMenuUniDirectionFailCount, nullptr, &menu), 0);
+
+        menu.addAction(QStringLiteral("打开表"));
+        auto *sub = menu.addMenu(QStringLiteral("新建对象"));
+        for (int i = 0; i < 6; ++i)
+            sub->addAction(QStringLiteral("子项 %1").arg(i));
+        auto *refreshAct = menu.addAction(QStringLiteral("刷新"));
+        menu.addAction(QStringLiteral("删除"));
+
+        menu.popup(host.mapToGlobal(QPoint(40, 40)));
+        QTRY_VERIFY(menu.isVisible());
+        QCoreApplication::processEvents();
+        const auto guard = qScopeGuard([&] { menu.hide(); });
+
+        auto sendMove = [&](const QPoint &local) {
+            QMouseEvent ev(QEvent::MouseMove, QPointF(local), QPointF(menu.mapToGlobal(local)),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&menu, &ev);
+        };
+
+        const QPoint subCenter = menu.actionGeometry(sub->menuAction()).center();
+        const QPoint refreshCenter = menu.actionGeometry(refreshAct).center();
+
+        sendMove(subCenter);
+        QTRY_VERIFY_WITH_TIMEOUT(sub->isVisible(), 250);
+        QCOMPARE(menu.activeAction(), sub->menuAction());
+
+        // Moving vertically to a non-submenu item must update activeAction immediately (0 ms lag).
+        sendMove(QPoint(subCenter.x(), refreshCenter.y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(menu.activeAction(), refreshAct);
+
+        // Next vertical move inside the non-submenu item immediately closes the old submenu.
+        sendMove(QPoint(subCenter.x(), refreshCenter.y() + 2));
+        QCoreApplication::processEvents();
+        QVERIFY(!sub->isVisible());
+        QCOMPARE(menu.activeAction(), refreshAct);
+
+        // Diagonal glide toward the open submenu keeps it open without prematurely closing.
+        sendMove(subCenter);
+        QTRY_VERIFY_WITH_TIMEOUT(sub->isVisible(), 250);
+        const int dir = (sub->x() >= menu.x()) ? 1 : -1;
+        sendMove(QPoint(subCenter.x() + 20 * dir, refreshCenter.y() - 4));
+        sendMove(QPoint(subCenter.x() + 45 * dir, refreshCenter.y()));
+        QCoreApplication::processEvents();
+        QVERIFY(sub->isVisible());
+    }
+
+    void compactCheckboxesZeroNavMarginAndThinScrollbars() {
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        MainWindow window(withSqliteFixture(workspace.path()));
+        quesail::ui::applyTheme(&window);
+
+        auto *navigation = window.findChild<NavigationPane *>("navigationPane");
+        QVERIFY(navigation && navigation->layout());
+        QCOMPARE(navigation->layout()->contentsMargins(), QMargins(0, 0, 0, 0));
+
+        const QString css = window.styleSheet();
+        QVERIFY(css.contains(QStringLiteral("QCheckBox::indicator { width:12px; height:12px;")));
+        QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:7px;")));
+        QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:7px;")));
+    }
+
+    void connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi() {
+        using namespace quesail;
+        const auto restoreLang = qScopeGuard([] { setCurrentUiLanguage(UiLanguage::ZhCn); });
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+
+        const auto match = [](const QString &name, const QString &q, UiLanguage lang = UiLanguage::ZhCn) {
+            return ui::matchesConnectionTypeQuery(name, QString(), QString(), q, lang);
+        };
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("hangao")));
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("hano")));
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("hg")));
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("han")));
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("gao")));
+        QVERIFY(match(QStringLiteral("达梦 DM8"), QStringLiteral("dameng")));
+        QVERIFY(match(QStringLiteral("达梦 DM8"), QStringLiteral("dme")));
+        QVERIFY(match(QStringLiteral("达梦 DM8"), QStringLiteral("dm8")));
+        QVERIFY(match(QStringLiteral("金仓 KingbaseES"), QStringLiteral("jincang")));
+        QVERIFY(match(QStringLiteral("金仓 KingbaseES"), QStringLiteral("jc")));
+        QVERIFY(match(QStringLiteral("阿里云 OSS"), QStringLiteral("aliyun")));
+        QVERIFY(match(QStringLiteral("阿里云 OSS"), QStringLiteral("aly")));
+        QVERIFY(match(QStringLiteral("阿里云 OSS"), QStringLiteral("alyoss")));
+        QVERIFY(match(QStringLiteral("阿里云 OSS"), QStringLiteral("aliyun oss")));
+        QVERIFY(match(QStringLiteral("腾讯云 TDSQL MySQL"), QStringLiteral("txy")));
+        QVERIFY(match(QStringLiteral("腾讯云 TDSQL MySQL"), QStringLiteral("tengxun mysql")));
+        QVERIFY(match(QStringLiteral("串口通信"), QStringLiteral("chuankou")));
+        QVERIFY(match(QStringLiteral("串口通信"), QStringLiteral("cktx")));
+        QVERIFY(!match(QStringLiteral("串口通信"), QStringLiteral("hano")));
+        QVERIFY(!match(QStringLiteral("星环 ArgoDB"), QStringLiteral("hano")));
+
+        QVERIFY(!match(QStringLiteral("瀚高 HighGo"), QStringLiteral("hangao"), UiLanguage::EnUs));
+        QVERIFY(!match(QStringLiteral("瀚高 HighGo"), QStringLiteral("hano"), UiLanguage::EnUs));
+        QVERIFY(match(QStringLiteral("瀚高 HighGo"), QStringLiteral("HighGo"), UiLanguage::EnUs));
+
+        QueryService service;
+        ConnectionProfile profile;
+        ConnectionDialog picker(profile, false, {}, service, nullptr, true, false);
+        picker.show();
+        QCoreApplication::processEvents();
+
+        auto *search = picker.findChild<QLineEdit *>(QStringLiteral("connectionTypeSearch"));
+        auto *highgo = picker.findChild<QToolButton *>(QStringLiteral("choose_highgo"));
+        auto *dameng = picker.findChild<QToolButton *>(QStringLiteral("choose_dameng"));
+        auto *serial = picker.findChild<QToolButton *>(QStringLiteral("choose_serial_port"));
+        QVERIFY(search && highgo && dameng && serial);
+
+        search->setText(QStringLiteral("hangao"));
+        QVERIFY(highgo->isVisible());
+        QVERIFY(!dameng->isVisible());
+
+        search->setText(QStringLiteral("hano"));
+        QVERIFY(highgo->isVisible());
+        QVERIFY(!dameng->isVisible());
+        QVERIFY(!serial->isVisible());
+
+        setCurrentUiLanguage(UiLanguage::EnUs);
+        search->setText(QStringLiteral("hangao"));
+        QVERIFY(!highgo->isVisible());
+        search->setText(QStringLiteral("hano"));
+        QVERIFY(!highgo->isVisible());
     }
 };
 QTEST_MAIN(UiTest)

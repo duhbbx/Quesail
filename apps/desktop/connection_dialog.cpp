@@ -3,6 +3,7 @@
 #include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
+#include "connection_search.hpp"
 #include "cloud_secret_dialog.hpp"
 #include "connection_categories.hpp"
 #include "connection_form.hpp"
@@ -244,10 +245,10 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             .arg(c.border, c.bgSurface, c.textPrimary, ed.selectionBg, ed.selectionFg,
                  c.borderFocus, c.bgDisabled, c.textDisabled) +
         QStringLiteral(R"(
-            QDialog#connectionDialog QCheckBox { spacing:7px; color:%1; }
+            QDialog#connectionDialog QCheckBox { spacing:6px; color:%1; }
             QDialog#connectionDialog QCheckBox:disabled { color:%2; }
             QDialog#connectionDialog QCheckBox::indicator {
-                width:15px; height:15px; border:1px solid %3; border-radius:4px; background:%4;
+                width:12px; height:12px; border:1px solid %3; border-radius:3px; background:%4;
             }
             QDialog#connectionDialog QCheckBox::indicator:hover, QDialog#connectionDialog QCheckBox::indicator:focus {
                 border-color:%5;
@@ -258,10 +259,10 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             QDialog#connectionDialog QCheckBox::indicator:disabled { background:%6; border-color:%7; }
             QDialog#connectionDialog QCheckBox::indicator:checked:disabled { background:%8; border-color:%8; }
             QScrollArea#connectionFormScroll QScrollBar:vertical {
-                background:transparent; width:11px; margin:4px 2px 4px 0;
+                background:transparent; width:7px; margin:3px 1px 3px 0;
             }
             QScrollArea#connectionFormScroll QScrollBar::handle:vertical {
-                background:%9; border-radius:4px; min-height:26px;
+                background:%9; border-radius:2px; min-height:24px;
             }
             QScrollArea#connectionFormScroll QScrollBar::handle:vertical:disabled { background:transparent; }
             QScrollArea#connectionFormScroll QScrollBar::add-line:vertical,
@@ -432,7 +433,7 @@ void ConnectionDialog::buildPicker() {
                 maxText = qMax(maxText, metrics.horizontalAdvance(item->text()));
             }
         }
-        const int target = qBound(164, maxText + 54, 272);
+        const int target = qBound(164, maxText + 54, 360);
         categories->setFixedWidth(target);
         const int extra = qMax(0, target - 164);
         setMinimumWidth(850 + extra);
@@ -617,9 +618,8 @@ void ConnectionDialog::buildPicker() {
                                        category == connectionCategory(kinds[i]);
             const bool favoriteMatch = !onlyFavorites || favorites.contains(kinds[i]);
             const bool show = categoryMatch && favoriteMatch &&
-                              (card->text().contains(text, Qt::CaseInsensitive) ||
-                               provider.contains(text, Qt::CaseInsensitive) ||
-                               translatedProvider.contains(text, Qt::CaseInsensitive));
+                              quesail::ui::matchesConnectionTypeQuery(
+                                  card->text(), provider, translatedProvider, text, quesail::currentUiLanguage());
             if (!show && card->isChecked()) {
                 card->setAutoExclusive(false);
                 card->setChecked(false);
