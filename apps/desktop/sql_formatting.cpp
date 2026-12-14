@@ -546,6 +546,8 @@ struct ApplicationSettingsEditor::State {
   std::function<void(const ApplicationSettings &)> applySettings;
   QString committedThemeMode;
   QString committedUiLanguage;
+  QString lastPreviewTheme;
+  QString lastPreviewLang;
   QVector<std::function<void()>> savedControls;
   bool suppressPreview = false;
   QWidget *aiPage = nullptr, *mcpPage = nullptr;
@@ -1530,25 +1532,39 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   };
   state.committedThemeMode = settings.themeMode;
   state.committedUiLanguage = settings.uiLanguage;
+  state.lastPreviewTheme = settings.themeMode;
+  state.lastPreviewLang = settings.uiLanguage;
   state.savedControls = snapshot();
 
   const auto applyLivePreview = [&state, &dialog](const QString &themeMode, const QString &uiLang) {
     if (state.suppressPreview)
       return;
+    const bool themeChanged = (themeMode != state.lastPreviewTheme);
+    const bool langChanged = (uiLang != state.lastPreviewLang);
+    if (!themeChanged && !langChanged)
+      return;
+    state.lastPreviewTheme = themeMode;
+    state.lastPreviewLang = uiLang;
     if (state.previewAppearance) {
       state.previewAppearance(themeMode, uiLang);
     } else {
-      const QString resolved = quesail::ui::resolveThemeId(quesail::normalizeThemeSetting(themeMode));
-      quesail::ui::setCurrentThemeId(resolved);
-      quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(uiLang));
-      quesail::ui::applyTheme(&dialog);
+      if (themeChanged) {
+        const QString resolved = quesail::ui::resolveThemeId(quesail::normalizeThemeSetting(themeMode));
+        quesail::ui::setCurrentThemeId(resolved);
+        quesail::ui::applyTheme(&dialog);
+        quesail::ui::applyPreferencesTheme(dialog);
+      }
+      if (langChanged) {
+        quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(uiLang));
+        quesail::ui::retranslateWidgetTree(&dialog);
+      }
     }
-    quesail::ui::applyPreferencesTheme(dialog);
-    quesail::ui::retranslateWidgetTree(&dialog);
-    for (auto *ro : dialog.findChildren<SqlReadOnlyView *>())
-      ro->refreshTheme();
-    for (auto *ed : dialog.findChildren<SqlEditor *>())
-      ed->refreshTheme();
+    if (themeChanged) {
+      for (auto *ro : dialog.findChildren<SqlReadOnlyView *>())
+        ro->refreshTheme();
+      for (auto *ed : dialog.findChildren<SqlEditor *>())
+        ed->refreshTheme();
+    }
   };
 
   class ComboPopupPreviewFilter final : public QObject {
@@ -1682,6 +1698,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       state.settings = settings;
       state.committedThemeMode = settings.themeMode;
       state.committedUiLanguage = settings.uiLanguage;
+      state.lastPreviewTheme = settings.themeMode;
+      state.lastPreviewLang = settings.uiLanguage;
       state.savedControls = snapshot();
       QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
       if (state.replayGuide)
@@ -1707,6 +1725,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     previewSource->setCurrentIndex(state.sample ? 0 : 1);
     state.committedThemeMode = state.settings.themeMode;
     state.committedUiLanguage = state.settings.uiLanguage;
+    state.lastPreviewTheme = state.settings.themeMode;
+    state.lastPreviewLang = state.settings.uiLanguage;
     state.suppressPreview = true;
     {
       const QString normTheme = quesail::normalizeThemeSetting(state.settings.themeMode);

@@ -97,6 +97,7 @@ private slots:
     void outgoingFkJumpsDialectsAndEscaping();
     void incomingFkReferencesReverseLookup();
     void compositeTranslationCoversStructuredUiStrings();
+    void preloadAndAsyncWarmupCachesAllLanguages();
 };
 
 #ifndef Q_MOC_RUN
@@ -527,6 +528,25 @@ void I18nFkTest::compositeTranslationCoversStructuredUiStrings() {
     QVERIFY(!containsCjk(trText(QStringLiteral("按主键排序"), UiLanguage::EnUs)));
     QCOMPARE(trText(QStringLiteral("对象"), UiLanguage::EnUs), QStringLiteral("Object"));
     QCOMPARE(trText(QStringLiteral("数据"), UiLanguage::EnUs), QStringLiteral("Data"));
+}
+
+void I18nFkTest::preloadAndAsyncWarmupCachesAllLanguages() {
+    preloadUiLanguage(UiLanguage::EnUs);
+    QVERIFY(isUiLanguagePreloaded(UiLanguage::ZhCn));
+    QVERIFY(isUiLanguagePreloaded(UiLanguage::EnUs));
+
+    warmupUiLanguagesAsync();
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        for (const UiLanguage lang : supportedUiLanguages()) {
+            if (!isUiLanguagePreloaded(lang))
+                return false;
+        }
+        return true;
+    }(), 5000);
+
+    QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::EnUs), QStringLiteral("File"));
+    QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::JaJp), QStringLiteral("ファイル"));
+    QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::FrFr), QStringLiteral("Fichier"));
 }
 
 #endif

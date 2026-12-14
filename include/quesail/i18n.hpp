@@ -68,6 +68,22 @@ UiLanguage currentUiLanguage();
 void setCurrentUiLanguage(UiLanguage lang);
 
 /**
+ * Loads and caches the built-in translation pack for `lang` if not already loaded.
+ * Safe to call from a background worker thread without blocking active UI lookups.
+ */
+void preloadUiLanguage(UiLanguage lang);
+
+/**
+ * Returns true if `lang`'s built-in translation pack is resident in memory (always true for ZhCn).
+ */
+bool isUiLanguagePreloaded(UiLanguage lang);
+
+/**
+ * Spawns a one-shot background warmup pass to preload all built-in UI language packs.
+ */
+void warmupUiLanguagesAsync();
+
+/**
  * Returns the ordered list of modular i18n pack IDs ("common", "menu", "connection", "query", "migration", "tools").
  */
 QStringList availableTranslationModules();

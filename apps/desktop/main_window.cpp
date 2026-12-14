@@ -251,6 +251,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connection_->hide();
     tabs_ = new quesail::ui::WorkspaceTabs;
     tabs_->setObjectName("queryTabs");
+    tabs_->setProperty("_quesailLazyRetranslateTabs", true);
     tabs_->setConnectionNameResolver([this](const QWidget *widget) -> QString {
         const auto *pane = dynamic_cast<const WorkspacePane *>(widget);
         if (!pane || pane->profileId.isEmpty())
@@ -678,12 +679,14 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::removeConnection);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
         navigation_->cancelFolderNavigation();
+        QWidget *currentWidget = tabs_->currentWidget();
         if (auto *pane =
-                dynamic_cast<WorkspacePane *>(tabs_->currentWidget())) {
+                dynamic_cast<WorkspacePane *>(currentWidget)) {
             const QSignalBlocker blocker(connection_);
             connection_->setCurrentIndex(
                 connection_->findData(pane->profileId));
         }
+        syncActiveTabAppearance(currentWidget);
         updateWorkspaceActions();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
@@ -4281,9 +4284,71 @@ void MainWindow::rebuildThemeMenu() {
     exportThemeAct->setObjectName(QStringLiteral("menuExportThemeTemplate"));
 }
 
+namespace {
+bool isInInactiveTabPage(const QWidget *w, const QTabWidget *tabs) {
+    if (!w || !tabs)
+        return false;
+    const QWidget *current = tabs->currentWidget();
+    for (const QWidget *p = w; p; p = p->parentWidget()) {
+        if (p == current)
+            return false;
+        if (tabs->indexOf(const_cast<QWidget *>(p)) >= 0)
+            return true;
+    }
+    return false;
+}
+} // namespace
+
+void MainWindow::refreshPaneTheme(QWidget *pane) {
+    if (!pane)
+        return;
+    for (auto *editor : pane->findChildren<SqlEditor *>())
+        editor->refreshTheme();
+    for (auto *view : pane->findChildren<SqlReadOnlyView *>())
+        view->refreshTheme();
+    for (auto *itemView : pane->findChildren<QAbstractItemView *>()) {
+        if (itemView && itemView->viewport())
+            itemView->viewport()->update();
+    }
+}
+
+void MainWindow::syncActiveTabAppearance(QWidget *pane) {
+    if (!pane)
+        return;
+    const bool needTheme = (themeGeneration_ > 0 &&
+                            pane->property("_quesailThemeGen").toULongLong() != themeGeneration_);
+    const quint64 i18nGen = quesail::ui::currentI18nGeneration();
+    const bool needI18n = (i18nGen > 0 &&
+                           pane->property("_quesailI18nGen").toULongLong() != i18nGen);
+    if (!needTheme && !needI18n)
+        return;
+    const bool freezeUpdates = pane->isVisible() && pane->updatesEnabled();
+    if (freezeUpdates)
+        pane->setUpdatesEnabled(false);
+    const auto restoreUpdates = qScopeGuard([pane, freezeUpdates] {
+        if (freezeUpdates && pane)
+            pane->setUpdatesEnabled(true);
+    });
+    if (needTheme) {
+        refreshPaneTheme(pane);
+        pane->setProperty("_quesailThemeGen", themeGeneration_);
+    }
+    if (needI18n) {
+        quesail::ui::retranslateWidgetTree(pane, false);
+        pane->setProperty("_quesailI18nGen", i18nGen);
+    }
+}
+
 void MainWindow::applyActiveTheme(const QString &themeSetting, bool persist) {
     const QString normalized = quesail::normalizeThemeSetting(themeSetting);
     preferences_.themeMode = normalized;
+    const bool freezeMain = isVisible() && updatesEnabled();
+    if (freezeMain)
+        setUpdatesEnabled(false);
+    const auto restoreMain = qScopeGuard([this, freezeMain] {
+        if (freezeMain)
+            setUpdatesEnabled(true);
+    });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     if (auto *hints = QGuiApplication::styleHints()) {
         if (normalized == QLatin1String("system"))
@@ -4301,20 +4366,32 @@ void MainWindow::applyActiveTheme(const QString &themeSetting, bool persist) {
     }
 #endif
     quesail::ui::applyTheme(this);
+    ++themeGeneration_;
 
-    for (auto *editor : findChildren<SqlEditor *>())
-        editor->refreshTheme();
-    for (auto *view : findChildren<SqlReadOnlyView *>())
-        view->refreshTheme();
+    for (auto *editor : findChildren<SqlEditor *>()) {
+        if (!isInInactiveTabPage(editor, tabs_))
+            editor->refreshTheme();
+    }
+    for (auto *view : findChildren<SqlReadOnlyView *>()) {
+        if (!isInInactiveTabPage(view, tabs_))
+            view->refreshTheme();
+    }
     for (auto *itemView : findChildren<QAbstractItemView *>()) {
-        if (itemView && itemView->viewport())
+        if (itemView && itemView->viewport() && !isInInactiveTabPage(itemView, tabs_))
             itemView->viewport()->update();
     }
+    if (QWidget *activePage = tabs_ ? tabs_->currentWidget() : nullptr)
+        activePage->setProperty("_quesailThemeGen", themeGeneration_);
     quesail::ui::notifyThemeRefreshes();
     for (QWidget *top : QApplication::topLevelWidgets()) {
         if (auto *dlg = qobject_cast<QDialog *>(top);
             dlg && dlg->objectName() == QLatin1String("applicationSettings")) {
+            const bool freezeDlg = dlg->isVisible() && dlg->updatesEnabled();
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(false);
             quesail::ui::applyPreferencesTheme(*dlg);
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(true);
         }
     }
 
@@ -4364,16 +4441,29 @@ void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
 
 void MainWindow::refreshDynamicLanguageLabels() {
     refreshConnectionStates();
+    if (navigation_) {
+        for (auto *view : navigation_->findChildren<QAbstractItemView *>()) {
+            if (view && view->viewport())
+                view->viewport()->update();
+        }
+    }
     if (taskCenter_)
         taskCenter_->retranslate();
     for (int i = 0; i < tabs_->count(); ++i) {
-        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i))) {
+        QWidget *page = tabs_->widget(i);
+        if (auto *pane = qobject_cast<QueryPane *>(page)) {
             const int autoIdx = pane->property("_autoQueryTabIndex").toInt();
             if (autoIdx > 0 && pane->script.path.isEmpty()) {
                 const QString nextBase = quesail::trText(QStringLiteral("查询 %1")).arg(autoIdx);
                 pane->setProperty("queryBaseTitle", nextBase);
                 tabs_->setTabText(i, nextBase + (pane->dirty() ? QStringLiteral(" *") : QString()));
             }
+        } else if (auto *dataPane = qobject_cast<DataPane *>(page)) {
+            tabs_->setTabText(i, dataPane->tabTitle());
+        } else if (qobject_cast<ObjectsPane *>(page)) {
+            tabs_->setTabText(i, quesail::trText(QStringLiteral("对象")));
+        } else if (auto *tablePane = qobject_cast<TablePane *>(page)) {
+            tabs_->setTabText(i, tablePane->tabTitle());
         }
     }
 }
@@ -4381,7 +4471,8 @@ void MainWindow::refreshDynamicLanguageLabels() {
 void MainWindow::retranslateUi() {
     setWindowTitle(quesail::trText(primaryInstance_ ? QStringLiteral("Quesail — 数据库工作台")
                                                     : QStringLiteral("Quesail — 数据库工作台（新实例）")));
-    quesail::ui::retranslateAllTopLevelWidgets();
+    quesail::ui::bumpI18nGeneration();
+    quesail::ui::retranslateAllTopLevelWidgets(true);
     refreshDynamicLanguageLabels();
 }
 

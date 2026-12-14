@@ -444,25 +444,35 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
   updateSelection();
 }
 
-void ObjectsPane::configureColumns() {
+void ObjectsPane::retranslateHeaders() {
   QStringList labels{quesail::trText(QStringLiteral("名称"))};
-  QVector<int> widths{showTableStatistics_ ? 220 : 245};
   if (showTableStatistics_) {
     for (const auto &field : quesail::catalogTableFields()) {
       if (!field.listWidth) continue;
       labels << quesail::trText(QString::fromUtf8(field.label));
-      widths << field.listWidth;
     }
   } else {
     labels << quesail::trText(QStringLiteral("类型"))
            << quesail::trText(QStringLiteral("Schema / 数据库"))
            << quesail::trText(QStringLiteral("说明 / 参数"));
-    widths << 84 << 140 << 165;
   }
   model_->setColumnCount(labels.size());
   model_->setHorizontalHeaderLabels(labels);
-  if (showTableStatistics_)
+  if (showTableStatistics_ && model_->horizontalHeaderItem(1))
     model_->horizontalHeaderItem(1)->setToolTip(quesail::trText(QStringLiteral("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。")));
+}
+
+void ObjectsPane::configureColumns() {
+  retranslateHeaders();
+  QVector<int> widths{showTableStatistics_ ? 220 : 245};
+  if (showTableStatistics_) {
+    for (const auto &field : quesail::catalogTableFields()) {
+      if (!field.listWidth) continue;
+      widths << field.listWidth;
+    }
+  } else {
+    widths << 84 << 140 << 165;
+  }
   for (int i = 0; i < widths.size(); ++i)
     list_->setColumnWidth(i, widths.at(i));
   list_->sortByColumn(0, Qt::AscendingOrder);
@@ -487,7 +497,7 @@ void ObjectsPane::updateSelection() {
   open_->setEnabled(!busy_ && selected);
   const bool specialView=driver_==quesail::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
   const bool metadataOnly=(driver_==quesail::DatabaseKind::SQLite && node.kind=="builtin") || (quesail::isRoutineObject(node.kind) && !quesail::supportsSourceDesign(driver_,node.kind) && quesail::supportsObjectProperties(driver_,node.kind));
-  design_->setText(node.kind=="sequence" ? "参数" : node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
+  design_->setText(quesail::trText(node.kind=="sequence" ? QStringLiteral("参数") : node.kind == "materializedView" || metadataOnly ? QStringLiteral("属性") : definitionOnly_ ? QStringLiteral("定义") : QStringLiteral("设计")));
   design_->setEnabled(!busy_ && selected && !specialView && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && quesail::supportsSourceDesign(driver_,"view"))));
   remove_->setEnabled(!busy_ && writable_ && selected && !specialView && !metadataOnly && !quesail::isPackageMember(node) && !((driver_==quesail::DatabaseKind::Inceptor || driver_==quesail::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
   create_->setEnabled(!busy_ && writable_ && contextAvailable_);
@@ -608,6 +618,17 @@ void ObjectsPane::showDetails(const QString &request, const quesail::CatalogObje
 void ObjectsPane::showEvent(QShowEvent *event) {
   WorkspacePane::showEvent(event);
   scheduleDefinition();
+}
+
+void ObjectsPane::changeEvent(QEvent *event) {
+  WorkspacePane::changeEvent(event);
+  if (event && event->type() == QEvent::LanguageChange) {
+    retranslateHeaders();
+    updateSelection();
+    updateProperties();
+    scheduleDefinition();
+    updateCount();
+  }
 }
 QJsonObject ObjectsPane::sessionState() const {
   return {{"kind", "objects"},         {"profileId", profileId},

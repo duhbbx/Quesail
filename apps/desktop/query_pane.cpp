@@ -2127,6 +2127,39 @@ void QueryPane::showEvent(QShowEvent *event) {
 void QueryPane::changeEvent(QEvent *event) {
     WorkspacePane::changeEvent(event);
     if (event && event->type() == QEvent::LanguageChange) {
+        if (resultTabs) {
+            if (table) {
+                const int idx = resultTabs->indexOf(table);
+                if (idx >= 0) {
+                    const bool isDef = (kind == quesail::WorkspaceTabKind::Definition);
+                    resultTabs->setTabText(idx, quesail::trText(isDef ? QStringLiteral("结构") : QStringLiteral("数据")));
+                }
+            }
+            if (messages) {
+                if (const int idx = resultTabs->indexOf(messages); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("消息")));
+            }
+            if (analysis) {
+                if (const int idx = resultTabs->indexOf(analysis); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("SQL 分析")));
+            }
+            if (astView) {
+                if (const int idx = resultTabs->indexOf(astView); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("语法树")));
+            }
+            if (generatedSqlPage_) {
+                if (const int idx = resultTabs->indexOf(generatedSqlPage_); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("规范 SQL")));
+            }
+            if (planView) {
+                if (const int idx = resultTabs->indexOf(planView); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("执行计划视图")));
+            }
+            if (chartView) {
+                if (const int idx = resultTabs->indexOf(chartView); idx >= 0)
+                    resultTabs->setTabText(idx, quesail::trText(QStringLiteral("图表")));
+            }
+        }
         if (limit) {
             const QString rowSuffix = quesail::trText(QStringLiteral(" 行"));
             for (int i = 0; i < limit->count(); ++i) {
