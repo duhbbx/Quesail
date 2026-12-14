@@ -426,7 +426,7 @@ QVector<SchemaRagHit> SchemaRagIndex::search(const QString &query, int topK) con
     if (qTokens.isEmpty())
         return {};
     if (qTokens.size() > kMaxQueryTokens)
-        qTokens.resize(kMaxQueryTokens);
+        qTokens = qTokens.mid(0, kMaxQueryTokens);
 
     struct Accumulator {
         double score = 0.0;

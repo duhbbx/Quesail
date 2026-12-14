@@ -894,7 +894,9 @@ int MruTabOrder::nextTab(int currentTabId, int step) const {
 
 QStringList computeDisambiguatedTabTitles(const QVector<TabTitleCandidate> &tabs) {
     QStringList result;
-    result.resize(tabs.size());
+    result.reserve(tabs.size());
+    for (int i = 0; i < tabs.size(); ++i)
+        result.append(QString());
     QHash<QString, QVector<int>> groupsByTitleLower;
     for (int i = 0; i < tabs.size(); ++i) {
         const QString base = tabs.at(i).baseTitle.trimmed();
