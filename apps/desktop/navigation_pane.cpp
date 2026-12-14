@@ -3339,7 +3339,14 @@ static bool matchesWildcardPatternExpression(const QString &candidateName,
             return !exact.isEmpty() && name.compare(exact, cs) == 0;
         }
         if (pattern.contains(QLatin1Char('*')) || pattern.contains(QLatin1Char('?'))) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
             const QRegularExpression full = QRegularExpression::fromWildcard(pattern, cs);
+#else
+            const QRegularExpression full(
+                QRegularExpression::wildcardToRegularExpression(pattern),
+                cs == Qt::CaseSensitive ? QRegularExpression::NoPatternOption
+                                        : QRegularExpression::CaseInsensitiveOption);
+#endif
             return full.match(name).hasMatch();
         }
         if (wholeWord)

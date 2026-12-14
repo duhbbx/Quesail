@@ -923,8 +923,12 @@ bool loadTableIntoSqlite(Database &db, const QString &alias, const ParsedTable &
 
     const int colCount = table.columns.size();
     const int rowsPerBatch = qBound(1, 900 / qMax(1, colCount), 200);
+    QStringList placeholders;
+    placeholders.reserve(colCount);
+    for (int i = 0; i < colCount; ++i)
+        placeholders.append(QStringLiteral("?"));
     const QString rowPlaceholder = QLatin1Char('(') +
-                                   QStringList(colCount, QStringLiteral("?")).join(QStringLiteral(",")) +
+                                   placeholders.join(QStringLiteral(",")) +
                                    QLatin1Char(')');
 
     for (int offset = 0; offset < table.rows.size(); offset += rowsPerBatch) {
@@ -1698,7 +1702,10 @@ JsonBulkImportPreview parseJsonBulkImportPreview(const QByteArray &jsonBytes,
         }
     }
 
-    QStringList types(out.columns.size(), QString());
+    QStringList types;
+    types.reserve(out.columns.size());
+    for (int i = 0; i < out.columns.size(); ++i)
+        types.append(QString());
     auto mergeType = [](const QString &cur, const QString &next) -> QString {
         if (next.isEmpty())
             return cur;

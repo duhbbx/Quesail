@@ -258,7 +258,7 @@ private:
     QLabel* feedback_;
     QVector<Rule> filters_, sorts_;
 
-    Rule row(const QString& field, const QStringList& fields, const char* objectName, const char* fieldLabel) {
+    Rule row(const QString& field, const QStringList& fields, const char* objectName, const QString& fieldLabel) {
         auto* widget = new QWidget;
         widget->setObjectName(objectName);
         auto* controls = new QHBoxLayout(widget);

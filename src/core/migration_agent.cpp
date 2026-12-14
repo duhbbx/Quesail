@@ -4717,7 +4717,7 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
             single.errorCode = err.errorCode;
             single.sampleMessage = err.rawMessage;
             single.representativeObjectKey = mk;
-            single.memberObjectKeys = {mk};
+            single.memberObjectKeys = QStringList{mk};
             if (tryZeroLlmDependencyReplay(single)) {
                 summary.healSummary.failedObjectKeys.removeAll(mk);
                 summary.healSummary.manualQueueCount = static_cast<int>(summary.healSummary.failedObjectKeys.size());

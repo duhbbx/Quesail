@@ -694,7 +694,7 @@ public:
                 x11Status_ = x11Target_.error;
             } else {
                 if (void **abs = libssh2_session_abstract(session_)) *abs = this;
-#if LIBSSH2_VERSION_NUM >= 0x010b00
+#if LIBSSH2_VERSION_NUM >= 0x010b01
                 libssh2_session_callback_set2(session_, LIBSSH2_CALLBACK_X11,
                                               reinterpret_cast<libssh2_cb_generic *>(onX11Open));
 #else

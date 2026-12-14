@@ -202,7 +202,7 @@ std::optional<DamengTemporalLiteral> damengTemporalValue(const ModelProgram &pro
     if (!shiftGregorianDate(f, unit, *amount)) return {};
     if (unit != "DAY" && unit != "WEEK" && f[2] != sourceDay) return {};
   } else {
-    constexpr std::int64_t second = 1000000, day = 86400 * second;
+    static constexpr std::int64_t second = 1000000, day = 86400 * second;
     const std::int64_t scale = unit == "HOUR" ? 3600 * second : unit == "MINUTE" ? 60 * second :
         unit == "SECOND" ? second : unit == "MILLISECOND" ? 1000 : unit == "MICROSECOND" ? 1 : 0;
     if (!scale) return {};
@@ -270,7 +270,7 @@ std::optional<std::int64_t> damengDistance(const ModelProgram &program, const Mo
       if (x[i] != y[i]) return {};
     return months / width;
   }
-  constexpr std::int64_t second = 1000000, day = 86400 * second;
+  static constexpr std::int64_t second = 1000000, day = 86400 * second;
   const auto micros = [](const std::array<int,7> &f) {
     return *calendarField(f, "DAY", true) * day +
            ((f[3]*60+f[4])*60+f[5]) * second + f[6]/1000;

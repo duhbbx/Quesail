@@ -349,7 +349,9 @@ QueryResult flattenMongoResultTable(const QueryResult &result, int maxColumns) {
     flat.cellTruncated = result.cellTruncated;
     flat.elapsedMs = result.elapsedMs;
     flat.columns = fields;
-    flat.columnTypes = QStringList(fields.size(), QStringLiteral("BSON"));
+    flat.columnTypes.reserve(fields.size());
+    for (int i = 0; i < fields.size(); ++i)
+        flat.columnTypes.append(QStringLiteral("BSON"));
     flat.rows.reserve(parsedRows.size());
 
     for (const QJsonObject &obj : parsedRows) {

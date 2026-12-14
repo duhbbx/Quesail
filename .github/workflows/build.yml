@@ -91,7 +91,7 @@ jobs:
           if [[ "$EDITION" == Universal ]]; then
             # The runner's Homebrew libraries only contain its host architecture.
             dependency_args+=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
-              -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
+              -DQUESAIL_WITH_SSH=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
           fi
           cmake -S . -B "$QUESAIL_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
