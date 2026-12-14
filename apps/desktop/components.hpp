@@ -1850,9 +1850,12 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#brand { font-size:18px; font-weight:600; letter-spacing:-0.2px; }
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:%3; border-bottom:1px solid %17; }
-        QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#erToolbar, QWidget#erViewToolbar, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
-        QWidget#dataFooter { background:%35; border-top:1px solid %17; }
+        QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#erToolbar, QWidget#erViewToolbar, QWidget#dictionaryHeader, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
+        QWidget#dataFooter, QWidget#dictionaryFooter, QWidget#dictionaryZoomBar { background:%35; border-top:1px solid %17; }
         QLabel#erStatus { background:%35; border-top:1px solid %17; color:%9; }
+        QToolButton[dictionaryThemeTile="true"] { background:%3; border:1px solid %6; border-radius:7px; padding:10px; color:%7; }
+        QToolButton[dictionaryThemeTile="true"]:hover { background:%5; border-color:%12; }
+        QToolButton[dictionaryThemeTile="true"]:checked { background:%13; border:2px solid %10; color:%27; }
         QLabel#dataTransactionStatus { background:%4; color:%9; border-top:1px solid %17; padding:4px 10px; }
         QWidget#snippetMetadata { background:%2; border-bottom:1px solid %17; }
         QWidget#snippetEditorToolbar { background:%35; border-bottom:1px solid %17; }
@@ -1860,7 +1863,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#snippetFieldLabel { font-weight:600; color:%8; }
         QLabel#snippetEditorHint { color:%9; border-bottom:1px solid %17; }
         QWidget#snippetEditorToolbar QToolButton:checked { background:%21; border-color:%22; color:%23; }
-        QFrame#objectBrowserDetails { background:%4; border-left:1px solid %17; }
+        QFrame#objectBrowserDetails, QWidget#dictionaryInspector { background:%4; border-left:1px solid %17; }
         QLabel#objectInspectorName { font-size:15px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }

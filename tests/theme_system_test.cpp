@@ -3,6 +3,7 @@
 #include "connection_dialog.hpp"
 #include "data_pane.hpp"
 #include "database_action_form.hpp"
+#include "dictionary_wizard.hpp"
 #include "editor.hpp"
 #include "er_pane.hpp"
 #include "main_window.hpp"
@@ -32,6 +33,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGraphicsView>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QJsonDocument>
@@ -78,6 +80,7 @@ private slots:
     void enUsRuntimeNoUntranslatedCjk();
     void instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes();
     void erPaneAndCanvasFollowAllFourThemes();
+    void dictionaryWizardFollowsAllThemesAndEnUs();
 };
 
 #ifndef Q_MOC_RUN
@@ -1375,6 +1378,97 @@ void ThemeSystemTest::erPaneAndCanvasFollowAllFourThemes() {
         }
     }
     pane.close();
+}
+
+void ThemeSystemTest::dictionaryWizardFollowsAllThemesAndEnUs() {
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    const auto restore = qScopeGuard([] {
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const ThemeSpec darkSpec = themeSpecById(QStringLiteral("dark"));
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    QWidget host;
+    ui::applyTheme(&host, darkSpec);
+    ConnectionProfile pgProf;
+    pgProf.id = QStringLiteral("dict-pg");
+    pgProf.name = QStringLiteral("PG Demo");
+    pgProf.driver = DatabaseKind::PostgreSQL;
+    pgProf.database = QStringLiteral("shop");
+    CatalogNode schemaNode;
+    schemaNode.kind = QStringLiteral("schema");
+    schemaNode.database = QStringLiteral("shop");
+    schemaNode.schema = QStringLiteral("sales");
+
+    ui::showDictionaryWizard(
+        &host, {pgProf}, pgProf.id, schemaNode, localStorePath(dir.path()),
+        [&](const QString &id, const CatalogNode &) -> std::optional<ConnectionProfile> {
+            if (id == pgProf.id)
+                return pgProf;
+            return {};
+        },
+        [](const QString &) -> QVector<CatalogNode> { return {}; });
+
+    auto *wizard = host.findChild<QDialog *>(QStringLiteral("databaseDictionary"));
+    QVERIFY(wizard);
+    ui::applyTheme(wizard, darkSpec);
+    QVERIFY(QTest::qWaitForWindowExposed(wizard));
+    QCoreApplication::processEvents();
+
+    auto *header = wizard->findChild<QWidget *>(QStringLiteral("dictionaryHeader"));
+    auto *footer = wizard->findChild<QWidget *>(QStringLiteral("dictionaryFooter"));
+    auto *inspector = wizard->findChild<QWidget *>(QStringLiteral("dictionaryInspector"));
+    auto *zoomBar = wizard->findChild<QWidget *>(QStringLiteral("dictionaryZoomBar"));
+    auto *paper = wizard->findChild<QGraphicsView *>(QStringLiteral("dictionaryPaperPreview"));
+    QVERIFY(header && footer && inspector && zoomBar && paper);
+    for (QWidget *section : {header, footer, inspector, zoomBar}) {
+        QVERIFY(!section->autoFillBackground());
+        QVERIFY(section->styleSheet().isEmpty());
+    }
+    for (int i = 0; i < 5; ++i) {
+        auto *tile = wizard->findChild<QToolButton *>(QStringLiteral("dictionaryTheme%1").arg(i));
+        QVERIFY(tile);
+        QVERIFY(tile->property("dictionaryThemeTile").toBool());
+        QVERIFY(tile->styleSheet().isEmpty());
+    }
+
+    QCOMPARE(header->grab().toImage().pixelColor(4, 4).name(), QColor(darkSpec.colors.bgPanelHeader).name());
+    QCOMPARE(footer->grab().toImage().pixelColor(4, 4).name(), QColor(darkSpec.colors.bgPanelHeader).name());
+    QCOMPARE(inspector->grab().toImage().pixelColor(4, 4).name(), QColor(darkSpec.colors.bgSubtle).name());
+    QCOMPARE(paper->backgroundBrush().color().name(), QColor(darkSpec.colors.bgCanvas).name());
+
+    bool foundStepText = false;
+    for (auto *lbl : wizard->findChildren<QLabel *>()) {
+        if (lbl->text().contains(QStringLiteral("1 / 5")) && lbl->text().contains(QStringLiteral("Scope")))
+            foundStepText = true;
+    }
+    QVERIFY(foundStepText);
+
+    QStringList violations;
+    collectCjkViolations(wizard, QStringLiteral("DictionaryWizard"), violations);
+    if (!violations.isEmpty()) {
+        for (const QString &v : violations)
+            qWarning().noquote() << " " << v;
+    }
+    QVERIFY(violations.isEmpty());
+
+    for (const QString &themeId :
+         {QStringLiteral("light"), QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        ui::setCurrentThemeId(themeId);
+        const ThemeSpec spec = themeSpecById(themeId);
+        ui::applyTheme(wizard, spec);
+        QCoreApplication::processEvents();
+        QCOMPARE(paper->backgroundBrush().color().name(), QColor(spec.colors.bgCanvas).name());
+    }
+
+    wizard->close();
 }
 
 #endif

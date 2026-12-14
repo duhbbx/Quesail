@@ -7,8 +7,10 @@
 #include "export_paths.hpp"
 #include "task_center.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/ui_theme.hpp"
 
 #include <QButtonGroup>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDialog>
@@ -102,13 +104,25 @@ public:
     PaperPreview() {
         setScene(&scene_);
         setFrameShape(QFrame::NoFrame);
-        setBackgroundBrush(QColor("#E9EFF4"));
         setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-        sheet_ = scene_.addRect({},QPen(QColor("#C5D2DF")),QBrush(Qt::white));
+        sheet_ = scene_.addRect({});
         document_ = scene_.addText({});
         document_->document()->setDocumentMargin(0);
         pageNumber_ = scene_.addSimpleText("1");
-        pageNumber_->setBrush(QColor("#526578"));
+        refreshTheme();
+    }
+    void refreshTheme() {
+        const auto &active = quesail::activeThemeSpec().colors;
+        const auto &paper = quesail::themeSpecById(QStringLiteral("light")).colors;
+        setBackgroundBrush(QColor(active.bgCanvas));
+        if (sheet_) {
+            sheet_->setPen(QPen(QColor(active.border)));
+            sheet_->setBrush(QBrush(QColor(paper.bgSurface)));
+        }
+        if (pageNumber_)
+            pageNumber_->setBrush(QColor(paper.textSecondary));
+        if (viewport())
+            viewport()->update();
     }
     void showPage(const QString& html, const DictionaryLayout& layout, bool cover) {
         const auto page = layout.pageLayout().fullRect(QPageLayout::Point);
@@ -132,6 +146,13 @@ public:
     void changeZoom(qreal factor) { factor_ = qBound(0.4,factor_*factor,3.5); fit(); }
 protected:
     void resizeEvent(QResizeEvent* event) override { QGraphicsView::resizeEvent(event); fit(); }
+    void changeEvent(QEvent* event) override {
+        QGraphicsView::changeEvent(event);
+        if (!event) return;
+        const auto t = event->type();
+        if (t == QEvent::ApplicationPaletteChange || t == QEvent::PaletteChange || t == QEvent::StyleChange)
+            refreshTheme();
+    }
 private:
     void fit() {
         if (!sheet_) return;
@@ -179,12 +200,13 @@ public:
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0,0,0,0);
         root->setSpacing(0);
-        auto* top = strip("#edf3f8");
+        auto* top = new QWidget;
+        top->setObjectName("dictionaryHeader");
         auto* topLayout = new QVBoxLayout(top);
         topLayout->setContentsMargins(22,13,22,12);
         topLayout->setSpacing(5);
         steps_ = new QLabel;
-        steps_->setStyleSheet("color:#4e6880");
+        steps_->setObjectName("muted");
         heading_ = new QLabel;
         auto font = heading_->font();
         font.setPointSize(font.pointSize()+4);
@@ -201,7 +223,8 @@ public:
         buildLayoutPage();
         buildExportPage();
 
-        auto* bottom = strip("#edf3f8");
+        auto* bottom = new QWidget;
+        bottom->setObjectName("dictionaryFooter");
         auto* controls = new QHBoxLayout(bottom);
         controls->setContentsMargins(16,9,16,9);
         save_ = menuButton("保存配置","dictionarySaveConfiguration", [this](QMenu* menu) {
@@ -254,6 +277,25 @@ public:
         Dialog::reject();
     }
 
+protected:
+    void changeEvent(QEvent* event) override {
+        Dialog::changeEvent(event);
+        if (!event) return;
+        const auto t = event->type();
+        if (t == QEvent::LanguageChange) {
+            if (formatTabs_) {
+                static const QStringList tabKeys{"封面","目录","页眉或页脚","正文","纸张"};
+                for (int i = 0; i < formatTabs_->count() && i < tabKeys.size(); ++i)
+                    formatTabs_->setTabText(i, quesail::trText(tabKeys[i]));
+            }
+            showStep(step_);
+            loadLayout();
+        } else if ((t == QEvent::ApplicationPaletteChange || t == QEvent::PaletteChange || t == QEvent::StyleChange) &&
+                   paperPreview_) {
+            paperPreview_->refreshTheme();
+        }
+    }
+
 private:
     struct ProfileInfo { QString name; K driver = K::Unknown; QString defaultDatabase; };
     const QString storePath_;
@@ -281,14 +323,6 @@ private:
     QVector<std::function<void()>> setControls_;
     QMap<QString,QTreeWidgetItem*> profileRoots_;
 
-    QWidget* strip(const QString& color) {
-        auto* bar = new QWidget;
-        bar->setAutoFillBackground(true);
-        auto palette = bar->palette();
-        palette.setColor(QPalette::Window,QColor(color));
-        bar->setPalette(palette);
-        return bar;
-    }
     Button* menuButton(const QString& name,const QString& id,std::function<void(QMenu*)> populate) {
         auto* button = new Button(name,id);
         auto* menu = new QMenu(button);
@@ -345,7 +379,8 @@ private:
         filter->setPlaceholderText(reorder ? "筛选对象" : "筛选连接、数据库或 Schema");
         bar->addWidget(filter,1);
         layout->addLayout(bar);
-        auto* inspector = strip("#f5f8fb");
+        auto* inspector = new QWidget;
+        inspector->setObjectName("dictionaryInspector");
         auto* details = new QVBoxLayout(inspector);
         details->setContentsMargins(18,17,18,17);
         auto* title = new QLabel(reorder ? "对象详情" : "范围详情");
@@ -378,7 +413,8 @@ private:
                 info->setText(node.kind == "schema" ? quesail::trText(QStringLiteral("Schema  ·  %1")).arg(node.schema)
                                                     : quesail::trText(QStringLiteral("数据库  ·  %1")).arg(node.database));
             } else {
-                info->setText(reorder ? "勾选需要写入文档的项目。使用上下箭头调整顺序。" : "勾选要纳入数据字典的范围。");
+                info->setText(quesail::trText(reorder ? QStringLiteral("勾选需要写入文档的项目。使用上下箭头调整顺序。")
+                                                      : QStringLiteral("勾选要纳入数据字典的范围。")));
             }
         });
         page->addWidget(panel);
@@ -488,7 +524,7 @@ private:
         },[this,id,key](std::optional<CatalogResult> result,const QString& error) {
             endWork();
             if (!result || !result->error.isEmpty()) {
-                status_->setText(result ? result->error : error);
+                status_->setText(quesail::trText(result ? result->error : error));
                 return;
             }
             if (result->cancelled) return;
@@ -501,7 +537,7 @@ private:
             }
             for (const auto& child : result->nodes)
                 if (child.kind == "database" || child.kind == "schema") addScope(id,child);
-            status_->setText(result->truncated ? "目录达到读取上限，已显示可用结果" : QString{});
+            status_->setText(result->truncated ? quesail::trText(QStringLiteral("目录达到读取上限，已显示可用结果")) : QString{});
         });
     }
 
@@ -550,7 +586,7 @@ private:
             if (!profile) return;
             todo.push_back({scope,*profile});
         }
-        beginWork("正在读取所选范围的对象和注释…");
+        beginWork(quesail::trText(QStringLiteral("正在读取所选范围的对象和注释…")));
         runDatabaseJob(this,[todo,cancel = cancel_] {
             QVector<LoadedScope> data;
             int count = 0;
@@ -568,7 +604,7 @@ private:
             return data;
         },[this](std::optional<QVector<LoadedScope>> scopes,const QString& error) {
             endWork();
-            if (!scopes) { status_->setText(error); return; }
+            if (!scopes) { status_->setText(quesail::trText(error)); return; }
             loaded_ = std::move(*scopes);
             populateObjects();
             showStep(Objects);
@@ -700,15 +736,12 @@ private:
             button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
             button->setIconSize({106,146});
             button->setMinimumHeight(182);
-            button->setStyleSheet(
-                "QToolButton{background:white;border:1px solid #cbd8e4;border-radius:7px;padding:10px}"
-                "QToolButton:hover{border-color:#729bbe}"
-                "QToolButton:checked{background:#e6f0f9;border:2px solid #3d77a7;color:#1f557d}");
+            button->setProperty("dictionaryThemeTile", true);
             DictionaryLayout sample;
             sample.theme = DictionaryTheme(i);
             const auto colors = dictionaryColors(sample.theme);
             QPixmap page(212,292);
-            page.fill(Qt::white);
+            page.fill(QColor(quesail::themeSpecById(QStringLiteral("light")).colors.bgSurface));
             QPainter painter(&page);
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setPen(QPen(colors.grid,2));
@@ -767,7 +800,9 @@ private:
         auto* button = new Button("字体");
         setControls_.push_back([this,button,member] {
             const auto& font = config_.layout.*member;
-            button->setText(QString("%1 · %2 pt").arg(font.family.isEmpty() ? "默认字体" : font.family).arg(font.size));
+            button->setText(QStringLiteral("%1 · %2 pt")
+                .arg(font.family.isEmpty() ? quesail::trText(QStringLiteral("默认字体")) : font.family)
+                .arg(font.size));
         });
         connect(button,&Button::clicked,this,[this,member] {
             auto& font = config_.layout.*member;
@@ -825,7 +860,8 @@ private:
         setControls_.push_back([this,choose,clear,member] {
             const auto& img = config_.layout.*member;
             clear->setEnabled(!img.isNull());
-            choose->setText(img.isNull() ? "选择图片" : quesail::trText(QString("更换图片 · %1×%2")).arg(img.width()).arg(img.height()));
+            choose->setText(img.isNull() ? quesail::trText(QStringLiteral("选择图片"))
+                                         : quesail::trText(QString("更换图片 · %1×%2")).arg(img.width()).arg(img.height()));
         });
         connect(choose,&Button::clicked,this,[this,member] {
             action([&] {
@@ -907,7 +943,8 @@ private:
         formatTabs_->setObjectName("dictionaryLayoutTabs");
         formatTabs_->setExpanding(false);
         formatTabs_->setDrawBase(false);
-        for (const auto* label : {"封面","目录","页眉或页脚","正文","纸张"}) formatTabs_->addTab(QString::fromUtf8(label));
+        for (const auto* label : {"封面","目录","页眉或页脚","正文","纸张"})
+            formatTabs_->addTab(quesail::trText(QString::fromUtf8(label)));
         column->addWidget(formatTabs_,0,Qt::AlignHCenter);
         auto* split = new QSplitter;
         split->setChildrenCollapsible(false);
@@ -918,7 +955,8 @@ private:
         paperPreview_ = new PaperPreview;
         paperPreview_->setObjectName("dictionaryPaperPreview");
         previewLayout->addWidget(paperPreview_,1);
-        auto* zoom = strip("#eef3f8");
+        auto* zoom = new QWidget;
+        zoom->setObjectName("dictionaryZoomBar");
         auto* zoomLayout = new QHBoxLayout(zoom);
         zoomLayout->setContentsMargins(8,5,8,5);
         auto* more = new Button("+");
@@ -952,7 +990,7 @@ private:
         addText(cover,"备注",&DictionaryLayout::notes,&DictionaryLayout::notesFont,"dictionaryNotes",true);
         auto* hint = new QLabel("可用占位符  [SCOPE] 范围  [DATE] 日期  [TIME] 时间");
         hint->setWordWrap(true);
-        hint->setStyleSheet("color:#536b80");
+        hint->setObjectName("muted");
         cover->addRow(QString{},hint);
         addSelect<DictionaryBackground>(cover,"封面背景",{"模板图案","自定义图片","无"},
             {DictionaryBackground::Theme,DictionaryBackground::Image,DictionaryBackground::None},&DictionaryLayout::background);
@@ -1101,10 +1139,10 @@ private:
                     done.artifacts << output;
                     return done;
                 }, &rejection);
-            if (exportJob_.isEmpty()) { status_->setText(rejection); return; }
+            if (exportJob_.isEmpty()) { status_->setText(quesail::trText(rejection)); return; }
             setAttribute(Qt::WA_DeleteOnClose, false);
             rememberTaskDialog(exportJob_, *this);
-            status_->setText("已提交导出任务。关闭窗口后可从任务列表恢复。");
+            status_->setText(quesail::trText(QStringLiteral("已提交导出任务。关闭窗口后可从任务列表恢复。")));
             updateNavigation();
             auto connection = std::make_shared<QMetaObject::Connection>();
             *connection = connect(tasks, &BackgroundTasks::finished, this,
@@ -1114,38 +1152,42 @@ private:
                 exportJob_.clear();
                 if (!isVisible()) { deleteLater(); return; }
                 setAttribute(Qt::WA_DeleteOnClose);
-                status_->setText(result.error.isEmpty() ? result.detail : result.error);
+                status_->setText(quesail::trText(result.error.isEmpty() ? result.detail : result.error));
                 updateNavigation();
             });
             return;
         }
-        beginWork("正在导出数据字典…");
+        beginWork(quesail::trText(QStringLiteral("正在导出数据字典…")));
         runDatabaseJob(this,[report = report_,settings = config_.layout,path,format,cancel = cancel_] {
             if (format) exportDatabaseDictionary(report,settings,path,*format,cancel);
             else saveFile(path,dictionaryHtml(report,settings,DictionaryPreviewSection::Full,cancel).toUtf8());
             return true;
         },[this](std::optional<bool> result,const QString& error) {
             endWork();
-            status_->setText(result ? "数据字典已导出" : error);
+            status_->setText(result ? quesail::trText(QStringLiteral("数据字典已导出")) : quesail::trText(error));
         });
     }
 
     void previewExport() {
         showStep(Export);
-        exportPreview_->setPlainText("正在生成预览…");
-        beginWork("正在生成预览…");
+        exportPreview_->setPlainText(quesail::trText(QStringLiteral("正在生成预览…")));
+        beginWork(quesail::trText(QStringLiteral("正在生成预览…")));
         runDatabaseJob(this,[report = report_,layout = config_.layout,cancel = cancel_] {
             return dictionaryHtml(report,layout,DictionaryPreviewSection::Full,cancel);
         },[this](std::optional<QString> result,const QString& error) {
             endWork();
             if (result) { exportPreview_->setHtml(*result); status_->clear(); }
-            else { exportPreview_->setPlainText(error); status_->setText(error); }
+            else {
+                const QString msg = quesail::trText(error);
+                exportPreview_->setPlainText(msg);
+                status_->setText(msg);
+            }
         });
     }
 
     void beginWork(const QString& message) {
         cancel_ = cancellation();
-        status_->setText(message);
+        status_->setText(quesail::trText(message));
         updateNavigation();
     }
     void endWork() { cancel_.reset(); updateNavigation(); }
@@ -1165,9 +1207,12 @@ private:
         static const QStringList labels{"范围","对象","模板","版式","导出"};
         step_ = step;
         pages_->setCurrentIndex(int(step));
-        steps_->setText(QString("%1 / %2   ·   %3").arg(1+int(step)).arg(labels.size()).arg(labels[int(step)]));
-        heading_->setText(descriptions[int(step)]);
-        next_->setText(step == Export ? "完成" : "下一步");
+        steps_->setText(QStringLiteral("%1 / %2   ·   %3")
+            .arg(1 + int(step))
+            .arg(labels.size())
+            .arg(quesail::trText(labels[int(step)])));
+        heading_->setText(quesail::trText(descriptions[int(step)]));
+        next_->setText(quesail::trText(step == Export ? QStringLiteral("完成") : QStringLiteral("下一步")));
         status_->setText(step == Scope && !missingScopes_.isEmpty() ? missingScopes_ : QString{});
         updateNavigation();
         schedulePreview();
@@ -1178,7 +1223,7 @@ private:
         if (step_ == Objects) {
             captureObjects();
             if (report_.tables.isEmpty() && report_.sections.isEmpty()) {
-                status_->setText("请选择至少一个对象或信息项。");
+                status_->setText(quesail::trText(QStringLiteral("请选择至少一个对象或信息项。")));
                 return;
             }
         }
@@ -1188,7 +1233,7 @@ private:
     }
 
     void action(const std::function<void()>& perform) {
-        try { perform(); } catch (const std::exception& error) { status_->setText(QString::fromUtf8(error.what())); }
+        try { perform(); } catch (const std::exception& error) { status_->setText(quesail::trText(QString::fromUtf8(error.what()))); }
     }
 
     void captureBeforeSave() {
@@ -1207,7 +1252,9 @@ private:
     void savePreset() {
         action([&] {
             bool ok = false;
-            const auto name = QInputDialog::getText(this,"保存本地方案","方案名称",QLineEdit::Normal,{},&ok).trimmed();
+            const auto name = QInputDialog::getText(
+                this, quesail::trText(QStringLiteral("保存本地方案")),
+                quesail::trText(QStringLiteral("方案名称")), QLineEdit::Normal, {}, &ok).trimmed();
             if (!ok || name.isEmpty()) return;
             captureBeforeSave();
             LocalStore store(storePath_);
@@ -1227,9 +1274,11 @@ private:
         action([&] {
             LocalStore store(storePath_);
             const auto saved = presets(store);
-            if (saved.isEmpty()) { status_->setText("还没有本地配置方案。"); return; }
+            if (saved.isEmpty()) { status_->setText(quesail::trText(QStringLiteral("还没有本地配置方案。"))); return; }
             bool ok = false;
-            const auto name = QInputDialog::getItem(this,"选择本地方案","方案",saved.keys(),0,false,&ok);
+            const auto name = QInputDialog::getItem(
+                this, quesail::trText(QStringLiteral("选择本地方案")),
+                quesail::trText(QStringLiteral("方案")), saved.keys(), 0, false, &ok);
             if (ok) applyConfiguration(dictionaryConfigurationFromJson(saved.value(name).toObject()));
         });
     }
@@ -1239,7 +1288,7 @@ private:
             const auto path = chooseExportFile(this,"保存配置文件",fileContext(),"数据字典配置","数据字典配置 (*.json)");
             if (path.isEmpty()) return;
             saveFile(path,QJsonDocument(dictionaryConfigurationJson(config_)).toJson(QJsonDocument::Indented));
-            status_->setText("配置文件已保存");
+            status_->setText(quesail::trText(QStringLiteral("配置文件已保存")));
         });
     }
     void loadConfigurationFile() {
@@ -1270,7 +1319,7 @@ private:
         rebuildScopes();
         loadLayout();
         showStep(Scope);
-        if (missingScopes_.isEmpty()) status_->setText("配置已加载");
+        if (missingScopes_.isEmpty()) status_->setText(quesail::trText(QStringLiteral("配置已加载")));
     }
 };
 }
