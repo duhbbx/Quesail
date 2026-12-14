@@ -386,7 +386,8 @@ public:
     const auto sourceExtension = quesail::compilerExtensionFor(sourceKind);
     const auto sourceItem = sourceDialect->findData(QVariant::fromValue(sourceKind), Qt::UserRole + 2);
     if (sourceItem >= 0) sourceDialect->setCurrentIndex(sourceItem);
-    else if (sourceExtension != sc::SqlExtension::None) {
+    else if (sourceKind != Kind::Unknown &&
+             (sourceExtension != sc::SqlExtension::None || sourceDialect->findData(int(initial)) < 0)) {
       sourceDialect->addItem(quesail::databaseKindName(sourceKind), int(initial));
       const int index = sourceDialect->count() - 1;
       sourceDialect->setItemData(index, int(sourceExtension), Qt::UserRole + 1);

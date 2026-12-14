@@ -14841,33 +14841,69 @@ a
             pane->connection->setCurrentIndex(idx);
         };
 
-        selectProfile(dm.id);
-        QVERIFY(pane->format->isEnabled());
-        QVERIFY(pane->conversion->isEnabled());
-        QVERIFY(pane->parseAst->isEnabled());
-        QVERIFY(pane->optimize->isEnabled());
-
-        pane->editor->setPlainText(QStringLiteral("SELECT\n\n  \"id\"\nFROM \"test\".\"testddd\";"));
-        pane->format->click();
-        QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->property("sqlFormatting").toBool() &&
-                                 !pane->editor->toPlainText().contains(QStringLiteral("\n\n")) &&
-                                 pane->editor->toPlainText().contains(QStringLiteral("SELECT")) &&
-                                 pane->editor->toPlainText().contains(QStringLiteral("testddd")),
-                                 3000);
-
         QSignalSpy done(&window, &MainWindow::queryFinished);
-        pane->parseAst->click();
-        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
-        QCOMPARE(pane->resultTabs->currentWidget(), pane->astView);
-        pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());
-        QVERIFY(pane->generatedSql->toPlainText().contains(QStringLiteral("SELECT")));
-        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+        int expectedFinished = 0;
+        struct DialectCheck {
+            QString id;
+            DatabaseKind kind;
+            QString rawSql;
+            QString expectedIdent;
+        };
+        const QVector<DialectCheck> checks{
+            {dm.id, DatabaseKind::Dameng,
+             QStringLiteral("SELECT\n\n  \"id\"\nFROM \"test\".\"testddd\";"),
+             QStringLiteral("testddd")},
+            {influx.id, DatabaseKind::InfluxDb3,
+             QStringLiteral("SELECT\n\n  time, value\nFROM cpu;"),
+             QStringLiteral("cpu")},
+            {cassandra.id, DatabaseKind::Cassandra,
+             QStringLiteral("SELECT\n\n  id\nFROM users;"),
+             QStringLiteral("users")},
+        };
 
-        for (const auto& sqlId : {influx.id, cassandra.id}) {
-            selectProfile(sqlId);
+        for (const auto& check : checks) {
+            selectProfile(check.id);
             QVERIFY(pane->format->isEnabled());
             QVERIFY(pane->conversion->isEnabled());
             QVERIFY(pane->parseAst->isEnabled());
+            if (check.kind == DatabaseKind::Dameng || check.kind == DatabaseKind::InfluxDb3)
+                QVERIFY(pane->optimize->isEnabled());
+
+            pane->editor->setPlainText(check.rawSql);
+            pane->format->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->property("sqlFormatting").toBool() &&
+                                     !pane->editor->toPlainText().contains(QStringLiteral("\n\n")) &&
+                                     pane->editor->toPlainText().contains(QStringLiteral("SELECT")) &&
+                                     pane->editor->toPlainText().contains(check.expectedIdent),
+                                     3000);
+
+            pane->parseAst->click();
+            ++expectedFinished;
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), expectedFinished, 3000);
+            QCOMPARE(pane->resultTabs->currentWidget(), pane->astView);
+            pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());
+            QVERIFY(pane->generatedSql->toPlainText().contains(QStringLiteral("SELECT")));
+            QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+
+            bool conversionChecked = false;
+            DatabaseKind selectedSourceKind = DatabaseKind::Unknown;
+            int selectedSourceIndex = -1;
+            QTimer::singleShot(0, &window, [&] {
+                if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    if (auto* sourceCombo = dialog->findChild<QComboBox*>(QStringLiteral("conversionSourceDialect"))) {
+                        selectedSourceIndex = sourceCombo->currentIndex();
+                        if (selectedSourceIndex >= 0) {
+                            selectedSourceKind = sourceCombo->itemData(selectedSourceIndex, Qt::UserRole + 2).value<DatabaseKind>();
+                            conversionChecked = true;
+                        }
+                    }
+                    dialog->reject();
+                }
+            });
+            pane->conversion->click();
+            QVERIFY(conversionChecked);
+            QVERIFY(selectedSourceIndex >= 0);
+            QCOMPARE(selectedSourceKind, check.kind);
         }
 
         selectProfile(redis.id);
