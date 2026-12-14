@@ -1963,7 +1963,7 @@ TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile
             tabs_->setTabText(index, pane->tabTitle());
     });
 
-    const auto index = addWorkspaceTab(pane, existing ? pane->tabTitle() : "新建表");
+    const auto index = addWorkspaceTab(pane, existing ? pane->tabTitle() : quesail::trText(QStringLiteral("新建表")));
     tabs_->setCurrentIndex(index);
     pane->updateWorkspaceActivity({service_.busy(), service_.operationBusy()});
     metadata_->updateContext(*pane);
@@ -4311,6 +4311,8 @@ void MainWindow::refreshPaneTheme(QWidget *pane) {
         if (itemView && itemView->viewport())
             itemView->viewport()->update();
     }
+    if (auto *canvas = pane->findChild<QWidget *>(QStringLiteral("erCanvas")))
+        canvas->update();
 }
 
 void MainWindow::syncActiveTabAppearance(QWidget *pane) {

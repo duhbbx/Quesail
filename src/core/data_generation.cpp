@@ -842,8 +842,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             .arg(rowText(count), sizeText(average * count), QLocale().toString(double(average), 'f', 1),
                  sizeText(dataBytes / samples * count), sizeText(indexBytes / samples * count));
         if (!encoding.isEmpty()) outcome.report += quesail::trText(QStringLiteral(" 字符集 %1。")).arg(encoding);
-        if (fallback) outcome.report += " 未知字符集按 UTF-8 估算。";
-        outcome.report += "\n按生成样本和常见行、索引开销估算。事务日志、压缩和实际空页另计。";
+        if (fallback) outcome.report += quesail::trText(QStringLiteral(" 未知字符集按 UTF-8 估算。"));
+        outcome.report += quesail::trText(QStringLiteral("\n按生成样本和常见行、索引开销估算。事务日志、压缩和实际空页另计。"));
         if (skippedIndexes)
             outcome.report += quesail::trText(QString(" 有 %1 个复杂索引未计入。")).arg(skippedIndexes);
         if (count > maximumGenerationRows)

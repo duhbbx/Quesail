@@ -15890,7 +15890,11 @@ void WorkbenchRegressionTest::testSprintBRFeatures() {
     QVERIFY(quesail::buildDuckDbImportParquetSql("events", "/tmp/events.parquet", true).contains("read_parquet"));
     QVERIFY(quesail::isOracleSystemSchemaName("MDSYS"));
     QVERIFY(!quesail::buildOracleSchemasCatalogSql(false).isEmpty());
-    QCOMPARE(quesail::splitOracleWideTableColumnsForSafeFetch(QStringList(260, QStringLiteral("C")), 128).size(), 3);
+    QStringList wideOracleCols;
+    wideOracleCols.reserve(260);
+    for (int i = 0; i < 260; ++i)
+        wideOracleCols.append(QStringLiteral("C"));
+    QCOMPARE(quesail::splitOracleWideTableColumnsForSafeFetch(wideOracleCols, 128).size(), 3);
 
     // Group 10: Export, Import & Backup Tools
     {

@@ -56,7 +56,7 @@ jobs:
     if: (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos'
     name: macOS ${{ matrix.edition }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.edition == 'Universal' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:

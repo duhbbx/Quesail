@@ -746,7 +746,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         auto* picker = new quesail::ui::ContextSelect(parent);
         picker->setEditable(true);
         picker->setInsertPolicy(QComboBox::NoInsert);
-        picker->setSearchPlaceholder(quesail::trText(QStringLiteral("搜索%1")).arg(title));
+        picker->setSearchPlaceholder(quesail::trText(QStringLiteral("搜索%1")).arg(quesail::trText(title)));
         picker->lineEdit()->setReadOnly(true);
         picker->lineEdit()->setPlaceholderText("使用默认设置");
         picker->addItem(QString{});
@@ -2252,8 +2252,9 @@ void TablePane::updateTools() {
     const auto value = sections->currentWidget()->property("objectKind");
     const bool object = value.isValid();
     const auto type = O(value.toInt());
-    const auto label = column ? QString("字段") : object ?
-        (profile.driver==K::Hive && type==O::Index ? QString("唯一约束") : quesail::tableObjectKindName(type)) : QString{};
+    const auto rawLabel = column ? QStringLiteral("字段") : object ?
+        (profile.driver==K::Hive && type==O::Index ? QStringLiteral("唯一约束") : quesail::tableObjectKindName(type)) : QString{};
+    const auto label = rawLabel.isEmpty() ? QString{} : quesail::trText(rawLabel);
     const bool generic=quesail::isGenericJdbc(profile.driver);
     const bool editable = !workspaceBusy_ && !designInProgress_ && loaded && !profile.readOnly &&
         (!generic || quesail::genericJdbcTableDesignDialect(baseline.node)!=K::Unknown);
@@ -2290,6 +2291,12 @@ void TablePane::updateTools() {
     pasteColumns_->setVisible(column);
     copyColumns_->setEnabled(column && loaded && !model->columns.isEmpty() && hasSelection);
     pasteColumns_->setEnabled(column && editable);
+}
+
+void TablePane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange)
+        updateTools();
 }
 
 QByteArray TablePane::serializeTableColumnsForClipboard(const QVector<quesail::TableColumn> &cols) {

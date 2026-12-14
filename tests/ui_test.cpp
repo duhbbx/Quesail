@@ -14912,6 +14912,69 @@ a
         QVERIFY(!pane->parseAst->isEnabled());
         QVERIFY(!pane->optimize->isEnabled());
     }
+    void newObjectSubmenuUsesObjectSpecificIcons() {
+        using namespace quesail;
+        using Icon = quesail::ui::QuickActionIcon;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile pg;
+        pg.id = "owned-pg-new-object-icons";
+        pg.name = "Owned PostgreSQL";
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = "127.0.0.1";
+        pg.port = 1;
+        pg.database = "owned";
+        pg.credentialSource = CredentialSource::Passwordless;
+        ProfileStore(localStorePath(directory.path())).save({pg});
+
+        MainWindow window(withSqliteFixture(directory.path()));
+        window.show();
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(nav);
+
+        QTreeWidgetItem item;
+        CatalogNode schemaNode;
+        schemaNode.kind = "schema";
+        schemaNode.database = "owned";
+        schemaNode.schema = "public";
+        schemaNode.name = "public";
+        item.setData(0, Qt::UserRole, pg.id);
+        item.setData(0, Qt::UserRole + 2, QVariant::fromValue(schemaNode));
+
+        QMenu menu;
+        nav->populateContextMenu(&menu, &item);
+        auto* submenu = menu.findChild<QMenu*>("contextNewSourceObjects");
+        QVERIFY(submenu);
+
+        const QImage addImg = quesail::ui::quickActionIcon(Icon::Add, false).pixmap(16, 16).toImage();
+        const QMap<QString, Icon> expected{
+            {QStringLiteral("view"), Icon::Views},
+            {QStringLiteral("materializedView"), Icon::Views},
+            {QStringLiteral("function"), Icon::Functions},
+            {QStringLiteral("procedure"), Icon::Procedures},
+            {QStringLiteral("trigger"), Icon::Automation},
+            {QStringLiteral("sequence"), Icon::Sequence},
+        };
+        int checked = 0;
+        for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+            const QString targetKey = quesail::catalogObjectTypeName(it.key());
+            QAction* matched = nullptr;
+            for (auto* act : submenu->actions()) {
+                if (act->property("i18nKey").toString() == targetKey || act->text() == quesail::trText(targetKey)) {
+                    matched = act;
+                    break;
+                }
+            }
+            QVERIFY(matched);
+            QVERIFY(!matched->icon().isNull());
+            const QImage actualImg = matched->icon().pixmap(16, 16).toImage();
+            const QImage expectedImg = quesail::ui::quickActionIcon(it.value(), false).pixmap(16, 16).toImage();
+            QCOMPARE(actualImg, expectedImg);
+            QVERIFY(actualImg != addImg);
+            ++checked;
+        }
+        QCOMPARE(checked, expected.size());
+    }
     void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
         quesail::ConnectionProfile profile;
         profile.name = "本机 MySQL 测试";

@@ -312,7 +312,7 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
     setDefaultDisplayMode(displayMode_);
     autoFormatOnSource_ = (displayMode_ == DdlDisplayMode::Formatted);
     status->setText(quesail::trText(QStringLiteral("已将%1设为默认 DDL 显示方式"))
-        .arg(displayMode_ == DdlDisplayMode::Formatted ? QStringLiteral("格式化") : QStringLiteral("原始")));
+        .arg(quesail::trText(displayMode_ == DdlDisplayMode::Formatted ? QStringLiteral("格式化") : QStringLiteral("原始"))));
   });
   const auto syncModeButtons = [this, rawBtn, format] {
     const QSignalBlocker b1(rawBtn), b2(format);

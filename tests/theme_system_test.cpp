@@ -4,7 +4,10 @@
 #include "data_pane.hpp"
 #include "database_action_form.hpp"
 #include "editor.hpp"
+#include "er_pane.hpp"
 #include "main_window.hpp"
+#include "table_pane.hpp"
+#include "table_task_dialog.hpp"
 #include "message_dialog.hpp"
 #include "migration_copilot_panel.hpp"
 #include "object_dialogs.hpp"
@@ -14,6 +17,7 @@
 #include "query_pane.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/data_generation.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -73,6 +77,7 @@ private slots:
     void darkControlsAndLayoutGuards();
     void enUsRuntimeNoUntranslatedCjk();
     void instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes();
+    void erPaneAndCanvasFollowAllFourThemes();
 };
 
 #ifndef Q_MOC_RUN
@@ -1092,6 +1097,55 @@ void ThemeSystemTest::enUsRuntimeNoUntranslatedCjk() {
     collectCjkViolations(&msgDlg, QStringLiteral("MessageDialog"), violations);
     msgDlg.close();
 
+    // Verify SqlReadOnlyView default-mode status, TablePane column buttons, TableTaskDialog dictionary prompt, and data generation rules under en_US.
+    auto *readonlyPreview = new SqlReadOnlyView;
+    readonlyPreview->setDatabaseKind(DatabaseKind::PostgreSQL);
+    readonlyPreview->setSourceSql(QStringLiteral("SELECT 1;"));
+    QScopedPointer<QWidget> previewPanel(readonlyPreview->withActions());
+    previewPanel->show();
+    QCoreApplication::processEvents();
+    readonlyPreview->setDisplayMode(SqlReadOnlyView::DdlDisplayMode::Formatted);
+    if (auto *setDefaultBtn = previewPanel->findChild<QToolButton *>(QStringLiteral("sqlPreviewSetDefaultMode")))
+        setDefaultBtn->click();
+    auto *previewStatus = previewPanel->findChild<QLabel *>(QStringLiteral("sqlPreviewStatus"));
+    QVERIFY(previewStatus);
+    QVERIFY(!hasCjkChar(previewStatus->text()));
+    QVERIFY(previewStatus->text().contains(QStringLiteral("Format")));
+    collectCjkViolations(previewPanel.data(), QStringLiteral("SqlReadOnlyView"), violations);
+    previewPanel->close();
+
+    CatalogNode newTableNode;
+    newTableNode.kind = QStringLiteral("table");
+    newTableNode.schema = QStringLiteral("sales");
+    TablePane newTablePane(pgProf, newTableNode, false);
+    newTablePane.show();
+    QCoreApplication::processEvents();
+    QVERIFY(newTablePane.add->text().contains(QStringLiteral("Column")));
+    QVERIFY(newTablePane.remove->text().contains(QStringLiteral("Column")));
+    collectCjkViolations(&newTablePane, QStringLiteral("TablePane"), violations);
+    newTablePane.close();
+
+    TableTask dictTask;
+    dictTask.action = TableAction::Dictionary;
+    dictTask.node.kind = QStringLiteral("table");
+    dictTask.node.database = QStringLiteral("shop");
+    TableTaskDialog dictDlg(pgProf, dictTask, qs);
+    dictDlg.show();
+    QCoreApplication::processEvents();
+    auto *taskPreview = dictDlg.findChild<SqlReadOnlyView *>();
+    QVERIFY(taskPreview);
+    QVERIFY(taskPreview->toPlainText().contains(QStringLiteral("Please select a specific table or device")));
+    QVERIFY(!hasCjkChar(taskPreview->toPlainText()));
+    collectCjkViolations(&dictDlg, QStringLiteral("TableTaskDialog"), violations);
+    dictDlg.close();
+
+    for (const QString &ruleLabel : generationRuleLabels())
+        QVERIFY(!hasCjkChar(trText(ruleLabel)));
+    for (const char *distKey : {"均匀", "偏低", "偏高", "钟形"})
+        QVERIFY(!hasCjkChar(trText(QString::fromUtf8(distKey))));
+    QVERIFY(!hasCjkChar(trText(QStringLiteral(" 未知字符集按 UTF-8 估算。"))));
+    QVERIFY(!hasCjkChar(trText(QStringLiteral("\n按生成样本和常见行、索引开销估算。事务日志、压缩和实际空页另计。"))));
+
     if (!violations.isEmpty()) {
         qWarning().noquote() << QStringLiteral("Runtime en_US CJK leak audit found %1 violation(s):")
                                     .arg(violations.size());
@@ -1240,6 +1294,87 @@ void ThemeSystemTest::instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes()
                              .arg(multiThemeMs);
 
     mainWindow.close();
+}
+
+void ThemeSystemTest::erPaneAndCanvasFollowAllFourThemes() {
+    const auto restore = qScopeGuard([] {
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ErPane pane(dir.path());
+    pane.resize(1100, 720);
+
+    quesail::er::Project project;
+    project.driver = DatabaseKind::PostgreSQL;
+    project.database = QStringLiteral("shop");
+
+    quesail::er::Entity users;
+    users.id = 1;
+    users.table.node.kind = QStringLiteral("table");
+    users.table.node.schema = QStringLiteral("sales");
+    users.table.node.object = users.table.node.name = QStringLiteral("users");
+    TableColumn pkCol;
+    pkCol.name = QStringLiteral("id");
+    pkCol.type = QStringLiteral("bigint");
+    pkCol.primaryKey = 1;
+    TableColumn nameCol;
+    nameCol.name = QStringLiteral("email");
+    nameCol.type = QStringLiteral("text");
+    users.table.columns = {pkCol, nameCol};
+
+    quesail::er::Entity summary;
+    summary.id = 2;
+    summary.table.node.kind = QStringLiteral("view");
+    summary.table.node.schema = QStringLiteral("sales");
+    summary.table.node.object = summary.table.node.name = QStringLiteral("v_user_summary");
+    TableColumn cntCol;
+    cntCol.name = QStringLiteral("total_count");
+    cntCol.type = QStringLiteral("bigint");
+    summary.table.columns = {cntCol};
+
+    project.entities = {users, summary};
+    pane.useProject(std::move(project));
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    auto *erToolbar = pane.findChild<QWidget *>(QStringLiteral("erToolbar"));
+    auto *erViewToolbar = pane.findChild<QWidget *>(QStringLiteral("erViewToolbar"));
+    auto *canvas = pane.findChild<QWidget *>(QStringLiteral("erCanvas"));
+    QVERIFY(erToolbar && erToolbar->styleSheet().isEmpty());
+    QVERIFY(erViewToolbar);
+    QVERIFY(canvas);
+
+    const QRgb lightSurfaceRgb = QColor(themeSpecById(QStringLiteral("light")).colors.bgSurface).rgb();
+    const auto imageContainsRgb = [](const QImage &img, QRgb target) {
+        for (int y = 0; y < img.height(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                if (line[x] == target)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    for (const QString &themeId :
+         {QStringLiteral("dark"), QStringLiteral("light"),
+          QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        ui::setCurrentThemeId(themeId);
+        const ThemeSpec spec = themeSpecById(themeId);
+        ui::applyTheme(&pane, spec);
+        QCoreApplication::processEvents();
+
+        const QImage grab = canvas->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        QVERIFY(!grab.isNull());
+        QCOMPARE(grab.pixelColor(2, 2).name(), QColor(spec.colors.bgCanvas).name());
+        QVERIFY(imageContainsRgb(grab, QColor(spec.colors.bgSurface).rgb()));
+        if (spec.isDark) {
+            QVERIFY(!imageContainsRgb(grab, lightSurfaceRgb));
+        }
+    }
+    pane.close();
 }
 
 #endif

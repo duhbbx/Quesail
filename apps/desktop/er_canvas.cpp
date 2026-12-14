@@ -1,7 +1,9 @@
 #include "er_canvas.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/er_routing.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QApplication>
+#include <QEvent>
 #include <QFontMetricsF>
 #include <QImage>
 #include <QKeyEvent>
@@ -19,16 +21,72 @@
 namespace quesail::ui::er {
 namespace {
 namespace m = quesail::er;
-const QColor canvasBackground("#f3f6f9");
-const QColor ink("#213249");
-const QColor muted("#52667d");
-const QColor focus("#0e8790");
 constexpr int previewColumns = 4;
 constexpr qreal columnZoom = .57;
 constexpr qreal headerHeight = 26;
 constexpr qreal columnTop = headerHeight+1;
 constexpr qreal columnHeight = 20;
 constexpr int noteFlags = Qt::AlignLeft | Qt::AlignTop | Qt::TextWrapAnywhere;
+
+QColor blendColor(const QColor& base, const QColor& tint, qreal ratio) {
+    const qreal t = std::clamp(ratio, 0.0, 1.0);
+    const qreal inv = 1.0 - t;
+    QColor out;
+    out.setRedF(base.redF() * inv + tint.redF() * t);
+    out.setGreenF(base.greenF() * inv + tint.greenF() * t);
+    out.setBlueF(base.blueF() * inv + tint.blueF() * t);
+    out.setAlphaF(1.0);
+    return out;
+}
+
+struct ErPalette {
+    QColor canvasBackground;
+    QColor cardBackground;
+    QColor cardOutline;
+    QColor ink;
+    QColor muted;
+    QColor focus;
+    QColor viewAccent;
+    QColor edgeNormal;
+    QColor pkIcon;
+    QColor uniqueIcon;
+    QColor cardHeaderTable;
+    QColor cardHeaderView;
+    QColor cardHeaderSelected;
+    QColor miniCard;
+    QColor groupColors[6];
+    int groupFillAlpha = 18;
+    int groupBorderAlpha = 115;
+};
+
+ErPalette erPaletteFor(const quesail::ThemeSpec& spec) {
+    const auto& c = spec.colors;
+    const auto& e = spec.editor;
+    ErPalette pal;
+    pal.canvasBackground = QColor(c.bgCanvas);
+    pal.cardBackground = QColor(c.bgSurface);
+    pal.cardOutline = QColor(c.border);
+    pal.ink = QColor(c.textPrimary);
+    pal.muted = QColor(c.textMuted);
+    pal.focus = QColor(e.functionName);
+    pal.viewAccent = QColor(e.identifierSchema);
+    pal.edgeNormal = QColor(c.textMuted);
+    pal.pkIcon = QColor(e.gutterWarningMarker);
+    pal.uniqueIcon = QColor(e.identifierSchema);
+    pal.cardHeaderTable = blendColor(pal.cardBackground, pal.focus, spec.isDark ? 0.16 : 0.11);
+    pal.cardHeaderView = blendColor(pal.cardBackground, pal.viewAccent, spec.isDark ? 0.18 : 0.11);
+    pal.cardHeaderSelected = QColor(c.bgSelected);
+    pal.miniCard = blendColor(pal.cardOutline, pal.focus, 0.45);
+    pal.groupColors[0] = QColor(e.functionName);
+    pal.groupColors[1] = QColor(e.identifierSchema);
+    pal.groupColors[2] = QColor(e.stringLiteral);
+    pal.groupColors[3] = QColor(e.keyword);
+    pal.groupColors[4] = QColor(e.identifierAlias);
+    pal.groupColors[5] = QColor(e.variableName);
+    pal.groupFillAlpha = spec.isDark ? 24 : 18;
+    pal.groupBorderAlpha = spec.isDark ? 128 : 115;
+    return pal;
+}
 
 int displayedColumns(const m::Entity& entity,const QRectF& box) {
     const int count = int(entity.table.columns.size());
@@ -42,10 +100,8 @@ bool hasComments(const m::Entity& entity) {
     return !entity.table.comment.isEmpty() || std::any_of(entity.table.columns.cbegin(),entity.table.columns.cend(),
         [](const auto& field) { return !field.comment.isEmpty(); });
 }
-QColor groupColor(const QString& name) {
-    static const QColor colors[] = {QColor("#137782"), QColor("#5b5793"), QColor("#865b3a"),
-                                    QColor("#376889"), QColor("#4e715e"), QColor("#96576a")};
-    return colors[qHash(name, 0) % 6];
+QColor groupColor(const QString& name, const ErPalette& palette) {
+    return palette.groupColors[qHash(name, 0) % 6];
 }
 
 QFont diagramFont(int pixels, bool bold = false) {
@@ -89,7 +145,7 @@ qreal port(const m::Entity& e,const QRectF& box,const QStringList& keys,const Ca
 }
 
 void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
-              bool enabled, bool highlight) {
+              bool enabled, bool highlight, const ErPalette& palette) {
     if (points.size() < 2) return;
     QPainterPath line(points.front());
     for (int i = 1; i + 1 < points.size(); ++i) {
@@ -102,12 +158,12 @@ void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
     line.lineTo(points.back());
     p.setBrush(Qt::NoBrush);
     if (highlight) {
-        QPen halo(canvasBackground, 4.5);
+        QPen halo(palette.canvasBackground, 4.5);
         halo.setCosmetic(true);
         p.setPen(halo);
         p.drawPath(line);
     }
-    QPen pen(highlight ? focus : QColor("#607d96"), highlight ? 2.25 : 1.5);
+    QPen pen(highlight ? palette.focus : palette.edgeNormal, highlight ? 2.25 : 1.5);
     pen.setCosmetic(true);
     if (!enabled) pen.setStyle(Qt::DashLine);
     p.setPen(pen);
@@ -128,27 +184,36 @@ void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
 
 void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& region,
               bool selected, bool columns, bool interactive, const QFont& title, const QFont& field,
-              const CardAnnotations* notes) {
+              const CardAnnotations* notes, const ErPalette& palette) {
     const bool view = e.table.node.kind == "view";
-    const auto accent = view ? QColor("#685c92") : focus;
-    QPen outline(selected ? focus : QColor("#c2cfdd"),selected ? 2 : 1);
+    const auto accent = view ? palette.viewAccent : palette.focus;
+    QPen outline(selected ? palette.focus : palette.cardOutline, selected ? 2 : 1);
     outline.setCosmetic(true);
     p.setPen(outline);
-    p.setBrush(Qt::white);
+    p.setBrush(palette.cardBackground);
     p.drawRoundedRect(box,6,6);
-    p.setPen(Qt::NoPen);
-    p.setBrush(selected ? QColor("#d6edec") : view ? QColor("#eeebf5") : QColor("#e6f1f3"));
-    const QRectF header(box.left()+1,box.top()+1,box.width()-2,headerHeight-1);
-    p.drawRect(header);
+    const QRectF header(box.left(),box.top(),box.width(),headerHeight);
+    QPainterPath cardPath;
+    cardPath.addRoundedRect(box.adjusted(0.5,0.5,-0.5,-0.5),5.5,5.5);
+    p.save();
+    p.setClipPath(cardPath);
+    p.fillRect(header, selected ? palette.cardHeaderSelected : view ? palette.cardHeaderView : palette.cardHeaderTable);
+    p.restore();
+    QPen divider(palette.cardOutline, 1);
+    divider.setCosmetic(true);
+    p.setPen(divider);
+    p.drawLine(QPointF(box.left()+1,box.top()+headerHeight),QPointF(box.right()-1,box.top()+headerHeight));
     p.setPen(accent);
     p.setFont(title);
-    const QString name = (view ? QString("视图 · ") : QString{}) + e.table.node.object;
+    const QString name = view
+        ? QStringLiteral("%1 · %2").arg(quesail::trText(QStringLiteral("视图")), e.table.node.object)
+        : e.table.node.object;
     drawText(p,header.adjusted(9,0,-7,0),name);
     if (!columns) return;
     const auto note = [&](const QRectF& area,const QString& text) {
         const auto target = area.translated(box.topLeft());
         if (!target.intersects(region)) return;
-        p.setPen(muted);
+        p.setPen(palette.muted);
         p.drawText(target,noteFlags,text);
     };
     p.setFont(field);
@@ -170,26 +235,26 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
         const auto& c = e.table.columns[i];
         const auto y = rowsTop+i*columnHeight;
         if (y < region.bottom() && y+columnHeight > region.top()) {
-            p.setPen(c.primaryKey ? accent : ink);
+            p.setPen(c.primaryKey ? accent : palette.ink);
             const bool unique = uniqueColumns.contains(c.name);
             if (c.primaryKey || unique) {
                 const QPointF center(box.left()+15,y+columnHeight/2);
-                p.setPen(QPen(c.primaryKey ? QColor("#b07b12") : QColor("#685c92"),1.5));
+                p.setPen(QPen(c.primaryKey ? palette.pkIcon : palette.uniqueIcon,1.5));
                 p.setBrush(Qt::NoBrush);
                 p.drawEllipse(center-QPointF(3,0),3,3);
                 p.drawLine(center,center+QPointF(6,0));
                 p.drawLine(center+QPointF(4,0),center+QPointF(4,3));
             }
-            p.setPen(c.primaryKey ? accent : ink);
+            p.setPen(c.primaryKey ? accent : palette.ink);
             drawText(p,{box.left()+29,y,137,columnHeight},c.name);
-            p.setPen(muted);
+            p.setPen(palette.muted);
             drawText(p,{box.left()+172,y,106,columnHeight},c.type);
             if (notes) drawText(p,{box.left()+285,y,box.width()-295,columnHeight},c.comment);
         }
 
     }
     if (e.table.columns.size() > shown) {
-        p.setPen(interactive ? accent : muted);
+        p.setPen(interactive ? accent : palette.muted);
         drawText(p,fieldsLink(box),(interactive
                  ? quesail::trText(QStringLiteral("展开其余 %1 个字段"))
                  : quesail::trText(QStringLiteral("另有 %1 个字段")))
@@ -211,17 +276,20 @@ QPointF mousePosition(const QMouseEvent* event) {
 void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
                   const m::Arrangement& scene, const m::SpatialIndex& index,
                   QHash<int, QVector<QPointF>>& routes, const QVector<int>& visible, const QRectF& region,
-                  qreal scale, int selected, const m::Group* only, const QHash<int,CardAnnotations>* annotations) {
+                  qreal scale, int selected, const m::Group* only, const QHash<int,CardAnnotations>* annotations,
+                  const ErPalette& palette) {
     p.setRenderHint(QPainter::Antialiasing,scale >= .26);
     const auto label = diagramFont(15,true);
     const auto title = diagramFont(13,true);
     const auto field = diagramFont(11);
     const auto drawGroup = [&](const m::Group& group) {
         if (!region.intersects(group.bounds)) return;
-        const auto color = groupColor(group.name);
+        const auto color = groupColor(group.name, palette);
         auto shade = color;
-        shade.setAlpha(14);
-        QPen border(color.lighter(168));
+        shade.setAlpha(palette.groupFillAlpha);
+        auto borderColor = color;
+        borderColor.setAlpha(palette.groupBorderAlpha);
+        QPen border(borderColor);
         border.setCosmetic(true);
         p.setPen(border);
         p.setBrush(shade);
@@ -256,7 +324,7 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
                 route = routes.insert(id, m::routeRelation(scene, index, edge.from, edge.to,
                                                           fromY, toY, id % 7 - 3));
             }
-            drawEdge(p, route.value(), edge, key.enabled, highlight);
+            drawEdge(p, route.value(), edge, key.enabled, highlight, palette);
         };
         int edgeBudget = 3000;
         const auto connections = [&](int i) {
@@ -285,10 +353,10 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
         boxes.reserve(visible.size());
         for (int i : visible) if (i != selected) boxes << scene.boxes[i];
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#7296a8"));
+        p.setBrush(palette.miniCard);
         if (!boxes.isEmpty()) p.drawRects(boxes.constData(),int(boxes.size()));
         if (selected >= 0 && scene.boxes[selected].isValid()) {
-            p.setBrush(focus);
+            p.setBrush(palette.focus);
             p.drawRect(scene.boxes[selected]);
         }
         return;
@@ -296,25 +364,26 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
     const bool showColumns = scale >= columnZoom;
     for (int i : visible)
         drawCard(p,project.entities[i],scene.boxes[i],region,i == selected,showColumns,!only,title,field,
-                 annotations && annotations->contains(i) ? &annotations->constFind(i).value() : nullptr);
+                 annotations && annotations->contains(i) ? &annotations->constFind(i).value() : nullptr, palette);
 }
 }
 
 QImage groupImage(const m::Project& project,const m::Graph& graph,const m::Arrangement& scene,
                   const m::SpatialIndex& index,const m::Group& group) {
+    const auto palette = erPaletteFor(quesail::themeSpecById(QStringLiteral("light")));
     const auto region = group.bounds.adjusted(-14,-14,14,14);
     const qreal scale = std::min({2.0,4096.0/region.width(),4096.0/region.height()});
     const QSize pixels(std::max(1,int(std::ceil(region.width()*scale))),
                        std::max(1,int(std::ceil(region.height()*scale))));
     QImage image(pixels,QImage::Format_RGB32);
-    image.fill(canvasBackground);
+    image.fill(palette.canvasBackground);
     QPainter painter(&image);
     painter.scale(scale,scale);
     painter.translate(-region.topLeft());
     QHash<int, QVector<QPointF>> routes;
     QHash<int,CardAnnotations> notes;
     for (int i:group.members) notes.insert(i,{i,{},columnTop,columnTop});
-    paintDiagram(painter,project,graph,scene,index,routes,group.members,region,scale,-1,&group,&notes);
+    paintDiagram(painter,project,graph,scene,index,routes,group.members,region,scale,-1,&group,&notes,palette);
     return image;
 }
 
@@ -479,11 +548,12 @@ void Canvas::zoomAt(qreal factor,const QPointF& point) {
 }
 void Canvas::zoom(qreal factor) { zoomAt(factor,QPointF(width()/2.,height()/2.)); }
 void Canvas::paintEvent(QPaintEvent*) {
+    const auto palette = erPaletteFor(quesail::activeThemeSpec());
     QPainter painter(this);
-    painter.fillRect(rect(),canvasBackground);
+    painter.fillRect(rect(),palette.canvasBackground);
     if (!project_ || !graph_ || graph_->active.isEmpty()) {
         painter.setFont(diagramFont(15,true));
-        painter.setPen(muted);
+        painter.setPen(palette.muted);
         painter.drawText(rect(),Qt::AlignCenter,quesail::trText(QStringLiteral("导入数据库结构，或新建表开始建模")));
         return;
     }
@@ -493,7 +563,16 @@ void Canvas::paintEvent(QPaintEvent*) {
     painter.scale(scale_,scale_);
     painter.translate(-origin_);
     const auto* notes = expanded_ && showComments_ ? &expanded_->annotations : nullptr;
-    paintDiagram(painter,*project_,*graph_,arrangement(),index,routes_,visible,screen,scale_,selection_,nullptr,notes);
+    paintDiagram(painter,*project_,*graph_,arrangement(),index,routes_,visible,screen,scale_,selection_,nullptr,notes,palette);
+}
+void Canvas::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (!event) return;
+    const auto type = event->type();
+    if (type == QEvent::ApplicationPaletteChange || type == QEvent::PaletteChange ||
+        type == QEvent::StyleChange || type == QEvent::LanguageChange) {
+        update();
+    }
 }
 void Canvas::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);

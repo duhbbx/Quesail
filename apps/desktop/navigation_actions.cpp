@@ -57,7 +57,44 @@ using Icon = quesail::ui::QuickActionIcon;
 using quesail::ui::addIconAction;
 using quesail::ui::addIconMenu;
 
-Icon nodeActionIcon(quesail::NodeAction action) {
+Icon objectKindActionIcon(const QString &kind) {
+  if (kind == "view" || kind == "views" || kind == "materializedView" || kind == "materializedViews" ||
+      kind == "indexedView" || kind == "indexedViews" || kind == "mqt" || kind == "mqts" ||
+      kind == "timescaleAggregates")
+    return Icon::Views;
+  if (kind == "function" || kind == "functions" || kind == "package" || kind == "packages" ||
+      kind == "packageSpec")
+    return Icon::Functions;
+  if (kind == "procedure" || kind == "procedures" || kind == "packageBody")
+    return Icon::Procedures;
+  if (kind == "trigger" || kind == "triggers" || kind == "ddlTrigger" || kind == "ddlTriggers")
+    return Icon::Automation;
+  if (kind == "sequence" || kind == "sequences")
+    return Icon::Sequence;
+  if (kind == "event" || kind == "events")
+    return Icon::Events;
+  if (kind == "streamSource" || kind == "streamSink")
+    return Icon::Network;
+  if (kind == "table" || kind == "tables")
+    return Icon::NewTable;
+  if (kind == "column" || kind == "columns")
+    return Icon::Columns;
+  if (kind == "index" || kind == "indexes" || kind == "primaryKey" || kind == "uniqueKey")
+    return Icon::Key;
+  if (kind == "foreignKey" || kind == "foreignKeys" || kind == "synonym" || kind == "synonyms")
+    return Icon::Link;
+  if (kind == "check" || kind == "checks" || kind == "constraint" || kind == "constraints")
+    return Icon::Check;
+  if (kind == "type" || kind == "types" || kind == "domain" || kind == "domains")
+    return Icon::Tables;
+  if (kind == "schema" || kind == "schemas")
+    return Icon::Folder;
+  if (kind == "tablespace" || kind == "tablespaces")
+    return Icon::Database;
+  return Icon::Add;
+}
+
+Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   using A = quesail::NodeAction;
   switch (action) {
   case A::GenerateSql:
@@ -132,19 +169,19 @@ Icon nodeActionIcon(quesail::NodeAction action) {
   case A::EditDb2Mqt: return Icon::Edit;
   case A::RefreshDb2Mqt: return Icon::Refresh;
   case A::DropDb2Mqt: return Icon::Remove;
-  case A::NewDatabase: return Icon::Database;
-  case A::NewSchema:
+  case A::NewDatabase:
+  case A::NewTablespace: return Icon::Database;
+  case A::NewSchema: return Icon::Folder;
   case A::NewCqlTable:
-  case A::AddCqlColumn:
-  case A::NewCqlView:
+  case A::MongoCreateCollection: return Icon::NewTable;
+  case A::AddCqlColumn: return Icon::Columns;
+  case A::NewCqlView: return Icon::Views;
   case A::NewCqlIndex:
+  case A::MongoCreateIndex: return Icon::Key;
+  case A::NewSequence: return Icon::Sequence;
+  case A::NewPackageBody: return Icon::Procedures;
   case A::NewTableChild:
-  case A::MongoCreateCollection:
-  case A::MongoCreateIndex:
-  case A::NewTablespace:
-  case A::NewSequence:
-  case A::NewSource:
-  case A::NewPackageBody:
+  case A::NewSource: return objectKindActionIcon(nodeKind);
   case A::NewSourceList: return Icon::Add;
   case A::NamespaceProperties:
   case A::ObjectProperties: return Icon::Info;
@@ -1940,7 +1977,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if(object=="sequence" && profile!=profiles_.cend() && !quesail::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;
-        addIconAction(*objects, Icon::Add, quesail::catalogObjectTypeName(object), this,
+        addIconAction(*objects, objectKindActionIcon(object), quesail::catalogObjectTypeName(object), this,
                            [this, id, target] { if(target.kind=="sequence") openSequencePane(id,target,false); else openSource(id, target, false); });
       }
       break;
@@ -1976,7 +2013,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       }
       if (quesail::isExtendedObjectFolderKind(kind) || quesail::isExtendedObjectKind(kind)) {
-        const auto label = quesail::trText(QStringLiteral("新建%1")).arg(quesail::catalogObjectTypeName(kind));
+        const auto label = quesail::trText(QStringLiteral("新建%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)));
         auto *act = menu.addAction(label, this, [this, id, node, profile] {
           if (profile == profiles_.cend()) return;
           const auto sql = quesail::extendedObjectCreateTemplate(*profile, node);
@@ -1998,7 +2035,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
       menu.addAction(object=="sequence" ? quesail::trText(QStringLiteral("新建序列（SQL 定义）"))
-                                        : quesail::trText(QStringLiteral("新建%1")).arg(quesail::catalogObjectTypeName(object)),
+                                        : quesail::trText(QStringLiteral("新建%1")).arg(quesail::trText(quesail::catalogObjectTypeName(object))),
                      this, [this, item] { openSource(item, false); })
           ->setEnabled(idle && sourceWritable);
       break;
@@ -2028,7 +2065,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DropSource:
       added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view"
                                  ? quesail::trText(QStringLiteral("删除物化视图"))
-                                 : quesail::trText(QStringLiteral("删除%1")).arg(quesail::catalogObjectTypeName(kind)),
+                                 : quesail::trText(QStringLiteral("删除%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
@@ -2037,7 +2074,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DropCascade:
       added = menu.addAction(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
         ? quesail::trText(QStringLiteral("强制删除数据库")) : kind=="database" && driver==quesail::DatabaseKind::Neo4j
-        ? quesail::trText(QStringLiteral("删除数据库及其别名")) : quesail::trText(QStringLiteral("级联删除%1")).arg(quesail::catalogObjectTypeName(kind)), this,
+        ? quesail::trText(QStringLiteral("删除数据库及其别名")) : quesail::trText(QStringLiteral("级联删除%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, quesail::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
@@ -2722,6 +2759,6 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     const auto entries = menu.actions();
     for (; decoratedCount < entries.size(); ++decoratedCount)
       if (!entries[decoratedCount]->isSeparator())
-        quesail::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action));
+        quesail::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action, node.kind));
   }
 }

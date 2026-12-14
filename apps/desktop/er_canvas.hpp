@@ -38,6 +38,7 @@ public:
     std::function<void()> annotationStateChanged;
 protected:
     void paintEvent(QPaintEvent*) override;
+    void changeEvent(QEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void mousePressEvent(QMouseEvent*) override;

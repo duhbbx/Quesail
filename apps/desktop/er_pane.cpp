@@ -139,7 +139,6 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     layout->setSpacing(0);
     auto* toolbar = new QWidget;
     toolbar->setObjectName("erToolbar");
-    toolbar->setStyleSheet("QWidget#erToolbar{background:#eaf1f5;border-bottom:1px solid #cbd8e4}");
     auto* row = new QHBoxLayout(toolbar);
     ui::compactToolbarRow(row, 5, 5);
     auto button = [&](const QString& label,const QString& name,ui::QuickActionIcon icon,auto slot) {
@@ -159,7 +158,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     save_ = button("保存模型","erSave", quesail::ui::QuickActionIcon::Save,[this] { saveFile(); });
     ddl_ = button("生成 SQL","erDDL", quesail::ui::QuickActionIcon::Query,[this] { showDDL(); });
     ddl_->setProperty("primary",true);
-    ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query, Qt::white);
+    ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query, QColor(quesail::activeThemeSpec().colors.menuPopupSelectedFg));
     export_ = button("导出","erExport", quesail::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
     stop_ = button("停止","erStop", quesail::ui::QuickActionIcon::Stop,[this] { if (cancellation_) cancellation_->store(true); });
     layout->addWidget(toolbar);
@@ -214,7 +213,9 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     auto* drawing = new QVBoxLayout(right);
     drawing->setContentsMargins(0,0,0,0);
     drawing->setSpacing(0);
-    auto* viewTools = new QHBoxLayout;
+    auto* viewToolbar = new QWidget;
+    viewToolbar->setObjectName("erViewToolbar");
+    auto* viewTools = new QHBoxLayout(viewToolbar);
     viewTools->setContentsMargins(10,6,10,6);
     grouping_ = new ui::Select;
     grouping_->setObjectName("erGrouping");
@@ -240,7 +241,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     viewTools->addWidget(zoomOut);
     viewTools->addWidget(zoom_);
     viewTools->addWidget(zoomIn);
-    drawing->addLayout(viewTools);
+    drawing->addWidget(viewToolbar);
     canvas_ = new ui::er::Canvas;
     drawing->addWidget(canvas_,1);
     split->addWidget(right);
@@ -278,7 +279,12 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     canvas_->annotationStateChanged = [this,annotations] {
         const bool visible = canvas_->annotationsVisible();
         annotations->setEnabled(canvas_->canShowAnnotations());
-        annotations->setText(visible ? "隐藏注释" : "显示注释");
+        const QString labelKey = visible ? QStringLiteral("隐藏注释") : QStringLiteral("显示注释");
+        const QString labelText = quesail::trText(labelKey);
+        annotations->setProperty("_qI18nKey", labelKey);
+        annotations->setProperty("_qI18nOut", labelText);
+        annotations->setProperty("_qI18nTouched", true);
+        annotations->setText(labelText);
         annotations->setChecked(visible);
     };
     connect(annotations,&QToolButton::clicked,canvas_,&ui::er::Canvas::setAnnotationsVisible);
@@ -301,6 +307,22 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
 }
 
 ErPane::~ErPane() { if (cancellation_) cancellation_->store(true); }
+
+void ErPane::changeEvent(QEvent* event) {
+    WorkspacePane::changeEvent(event);
+    if (!event) return;
+    const auto type = event->type();
+    if (type == QEvent::ApplicationPaletteChange || type == QEvent::PaletteChange ||
+        type == QEvent::StyleChange) {
+        if (ddl_)
+            ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query,
+                              QColor(quesail::activeThemeSpec().colors.menuPopupSelectedFg));
+        if (canvas_) canvas_->update();
+        if (list_ && list_->viewport()) list_->viewport()->update();
+    } else if (type == QEvent::LanguageChange) {
+        if (canvas_) canvas_->update();
+    }
+}
 
 template<class Work,class Done>
 void ErPane::start(const QString& label,Work work,Done done) {

@@ -1850,8 +1850,9 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#brand { font-size:18px; font-weight:600; letter-spacing:-0.2px; }
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:%3; border-bottom:1px solid %17; }
-        QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
+        QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#erToolbar, QWidget#erViewToolbar, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
         QWidget#dataFooter { background:%35; border-top:1px solid %17; }
+        QLabel#erStatus { background:%35; border-top:1px solid %17; color:%9; }
         QLabel#dataTransactionStatus { background:%4; color:%9; border-top:1px solid %17; padding:4px 10px; }
         QWidget#snippetMetadata { background:%2; border-bottom:1px solid %17; }
         QWidget#snippetEditorToolbar { background:%35; border-bottom:1px solid %17; }

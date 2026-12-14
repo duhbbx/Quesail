@@ -77,25 +77,37 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     name: ASan + UBSan Test Run
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-asan-ubuntu24-${{ github.sha }}
+          restore-keys: |
+            ccache-asan-ubuntu24-
       - name: Install Qt6 & build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 pkg-config \
+            build-essential cmake ninja-build python3 pkg-config ccache \
             qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc-dev
       - name: Configure and build with ASan + UBSan
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
         run: |
-          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=None \
             -DQUESAIL_BUNDLE_HIREDIS=ON \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build build-asan --parallel 3 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan --parallel "$(nproc)" \
             --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests
+          ccache -s || true
       - name: Run sanitizer tests with JUnit XML
         env:
           QT_QPA_PLATFORM: offscreen
@@ -113,7 +125,7 @@ jobs:
   integration-db:
     name: Live PostgreSQL, MySQL & ODBC Integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16-alpine
@@ -144,19 +156,32 @@ jobs:
           --health-retries=15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-int-ubuntu24-${{ github.sha }}
+          restore-keys: |
+            ccache-int-ubuntu24-
       - name: Install Qt6, database dev libs & unixODBC driver
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 pkg-config \
+            build-essential cmake ninja-build python3 pkg-config ccache \
             qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc unixodbc-dev odbc-postgresql
           odbcinst -q -d
       - name: Build security and integration suite
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
         run: |
-          cmake -S . -B build-int -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUESAIL_BUNDLE_HIREDIS=ON
-          cmake --build build-int --parallel 3 --target quesail-security-logging-tests
+          cmake -S . -B build-int -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DQUESAIL_BUNDLE_HIREDIS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-int --parallel "$(nproc)" --target quesail-security-logging-tests
+          ccache -s || true
       - name: Run live PostgreSQL & MySQL integration tests
         env:
           QT_QPA_PLATFORM: offscreen

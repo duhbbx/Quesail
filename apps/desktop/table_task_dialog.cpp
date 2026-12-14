@@ -31,7 +31,32 @@
 #include <QUuid>
 #include <QVBoxLayout>
 
-namespace {using A=quesail::TableAction;bool dangerous(A a){return a==A::Drop || a==A::DeleteRows || a==A::Truncate;}bool fileAction(A a){return a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary;}}
+namespace {using A=quesail::TableAction;bool dangerous(A a){return a==A::Drop || a==A::DeleteRows || a==A::Truncate;}bool fileAction(A a){return a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary;}
+QString distributionDisplayText(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed == QLatin1String("uniform") || trimmed == QStringLiteral("均匀"))
+        return quesail::trText(QStringLiteral("均匀"));
+    if (trimmed == QLatin1String("low") || trimmed == QStringLiteral("偏低"))
+        return quesail::trText(QStringLiteral("偏低"));
+    if (trimmed == QLatin1String("high") || trimmed == QStringLiteral("偏高"))
+        return quesail::trText(QStringLiteral("偏高"));
+    if (trimmed == QLatin1String("bell") || trimmed == QStringLiteral("钟形"))
+        return quesail::trText(QStringLiteral("钟形"));
+    return raw;
+}
+QString distributionCanonicalValue(const QString& input) {
+    const QString trimmed = input.trimmed();
+    if (trimmed.isEmpty() || trimmed == quesail::trText(QStringLiteral("均匀")) || trimmed == QStringLiteral("均匀"))
+        return QStringLiteral("均匀");
+    if (trimmed == quesail::trText(QStringLiteral("偏低")) || trimmed == QStringLiteral("偏低"))
+        return QStringLiteral("偏低");
+    if (trimmed == quesail::trText(QStringLiteral("偏高")) || trimmed == QStringLiteral("偏高"))
+        return QStringLiteral("偏高");
+    if (trimmed == quesail::trText(QStringLiteral("钟形")) || trimmed == QStringLiteral("钟形"))
+        return QStringLiteral("钟形");
+    return input;
+}
+}
 constexpr int GenerationRuleKeysRole = Qt::UserRole;
 
 class GenerationRuleModel final : public QAbstractTableModel {
@@ -82,14 +107,13 @@ public:
         case 0: return role == Qt::DisplayRole && !field.reference.isEmpty()
                        ? field.column.name + "  ↗" : field.column.name;
         case 1: return field.column.type;
-        case 2: return role == Qt::EditRole ? field.kind : labels_.value(keys_.indexOf(field.kind));
+        case 2: return role == Qt::EditRole ? field.kind : quesail::trText(labels_.value(keys_.indexOf(field.kind)));
         case 3:
             if (field.kind == "foreign") return role == Qt::EditRole ? QString{} : field.reference;
             if (field.kind == "enum") return field.enumPreview;
             return field.value;
-        case 4: return role == Qt::DisplayRole && field.distribution.isEmpty() &&
-                       (field.kind == "number" || field.kind == "temporal")
-                       ? QString("均匀") : field.distribution;
+        case 4: return role == Qt::DisplayRole && (field.kind == "number" || field.kind == "temporal")
+                       ? distributionDisplayText(field.distribution) : field.distribution;
         }
         return {};
     }
@@ -197,21 +221,22 @@ public:
         auto* select = new quesail::ui::Select(parent);
         if (index.column() == 4) {
             select->setEditable(true);
-            select->addItems({"均匀", "偏低", "偏高", "钟形"});
+            select->addItems({quesail::trText(QStringLiteral("均匀")), quesail::trText(QStringLiteral("偏低")),
+                              quesail::trText(QStringLiteral("偏高")), quesail::trText(QStringLiteral("钟形"))});
             return select;
         }
         const auto keys = quesail::generationRuleKeys();
         const auto labels = quesail::generationRuleLabels();
         const auto allowed = index.data(GenerationRuleKeysRole).toStringList();
         for (int i = 0; i < keys.size(); ++i)
-            if (allowed.contains(keys[i])) select->addItem(labels[i], keys[i]);
+            if (allowed.contains(keys[i])) select->addItem(quesail::trText(labels[i]), keys[i]);
         return select;
     }
     void setEditorData(QWidget* editor, const QModelIndex& index) const override {
         if (auto* select = qobject_cast<QComboBox*>(editor)) {
             if (index.column() == 4) {
                 const auto text = index.data(Qt::EditRole).toString();
-                select->setEditText(text.isEmpty() ? QString("均匀") : text);
+                select->setEditText(distributionDisplayText(text));
             } else select->setCurrentIndex(select->findData(index.data(Qt::EditRole)));
             return;
         }
@@ -219,7 +244,7 @@ public:
     }
     void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
         if (auto* select = qobject_cast<QComboBox*>(editor)) {
-            model->setData(index, index.column() == 4 ? QVariant(select->currentText()) : select->currentData(),
+            model->setData(index, index.column() == 4 ? QVariant(distributionCanonicalValue(select->currentText())) : select->currentData(),
                            Qt::EditRole);
             return;
         }
@@ -513,8 +538,8 @@ void TableTaskDialog::updatePreview() {
                                                             (ready && !profile_.readOnly && !profile_.http.enabled));
         return;
     }
-    try{auto sql=quesail::tableTaskSql(profile_,t);preview_->setSourceSql(sql.isEmpty()?fileAction(t.action)?"-- 根据所选表的字段及原始结构处理文件。":t.action==A::GenerateData?"-- 按上方字段规则生成并在独立事务中提交。":t.action==A::ReverseModel?"-- 读取真实字段、索引与外键，生成只读模型。":"-- 读取原始表定义后在独立连接中复制。":sql+";");if(fileAction(t.action) && t.path.isEmpty())valid=false;if(dangerous(t.action) && confirmation_->text()!=t.node.object)valid=false;}
-    catch(const std::exception& e){preview_->setSourceSql("-- "+QString::fromUtf8(e.what()));valid=false;}
+    try{auto sql=quesail::tableTaskSql(profile_,t);preview_->setSourceSql(sql.isEmpty()?fileAction(t.action)?quesail::trText(QStringLiteral("-- 根据所选表的字段及原始结构处理文件。")):t.action==A::GenerateData?quesail::trText(QStringLiteral("-- 按上方字段规则生成并在独立事务中提交。")):t.action==A::ReverseModel?quesail::trText(QStringLiteral("-- 读取真实字段、索引与外键，生成只读模型。")):quesail::trText(QStringLiteral("-- 读取原始表定义后在独立连接中复制。")):sql+";");if(fileAction(t.action) && t.path.isEmpty())valid=false;if(dangerous(t.action) && confirmation_->text()!=t.node.object)valid=false;}
+    catch(const std::exception& e){preview_->setSourceSql(QStringLiteral("-- ")+quesail::trText(QString::fromUtf8(e.what())));valid=false;}
     buttons_->button(QDialogButtonBox::Ok)->setEnabled(valid && !running_ && !loading_);
 }
 void TableTaskDialog::addGenerationConfigurationControls(QFormLayout& form) {

@@ -40,6 +40,9 @@ public:
 signals:
     void titleChanged(const QString&);
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     quesail::er::Project project_;
     quesail::er::Graph graph_;

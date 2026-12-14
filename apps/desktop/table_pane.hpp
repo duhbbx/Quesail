@@ -103,6 +103,8 @@ public:
     QString applyDesignResult(const quesail::TableDesignResult &, bool saved);
     QJsonObject sessionState()const override;
     void restoreState(const QJsonObject&);
+protected:
+    void changeEvent(QEvent *event) override;
 private:
     enum class Feedback { Info, Warning, Error };
     void updateDraftTriggerContext(const quesail::TableDefinition&);
