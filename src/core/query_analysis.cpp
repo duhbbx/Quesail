@@ -15,13 +15,13 @@ namespace {
 QString label(SqlAnalysisState state) {
   switch (state) {
   case SqlAnalysisState::Parsed:
-    return "结构已识别";
+    return quesail::trText(QStringLiteral("结构已识别"));
   case SqlAnalysisState::NotCovered:
-    return "本地未能解析";
+    return quesail::trText(QStringLiteral("本地未能解析"));
   case SqlAnalysisState::LimitReached:
-    return "超过本地分析上限";
+    return quesail::trText(QStringLiteral("超过本地分析上限"));
   case SqlAnalysisState::Stopped:
-    return "本地分析已停止";
+    return quesail::trText(QStringLiteral("本地分析已停止"));
   }
   return {};
 }
@@ -321,7 +321,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       }
     } catch (const std::exception &) {
       item.state = SqlAnalysisState::NotCovered;
-      item.detail = "本地分析未完成，请以数据库结果为准";
+      item.detail = quesail::trText(QStringLiteral("本地分析未完成，请以数据库结果为准"));
     }
     report.statements << std::move(item);
   }
@@ -331,26 +331,26 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
 }
 QString queryAnalysisText(const QueryOutcome &outcome) {
   const auto &report = outcome.analysis;
-  QString text = quesail::trText(QString("本地解析 · %1 / %2 条 · %3 "
-                         "ms\n本地解析仅辅助检查，数据库负责最终校验。\n"))
+  QString text = quesail::trText(QStringLiteral("本地解析 · %1 / %2 条 · %3 ms\n本地解析仅辅助检查，数据库负责最终校验。\n"))
                      .arg(report.statements.size())
                      .arg(report.totalStatements)
                      .arg(report.elapsedMs);
   for (const auto &item : report.statements) {
     QString execution;
     if (outcome.analyzedOnly)
-      execution = "仅解析 · 未执行";
+      execution = quesail::trText(QStringLiteral("仅解析 · 未执行"));
     else if (outcome.explained)
-      execution = !outcome.result.error.isEmpty() || outcome.result.cancelled
-                      ? "执行计划未完成"
-                      : "执行计划已返回";
+      execution = quesail::trText(!outcome.result.error.isEmpty() || outcome.result.cancelled
+                      ? QStringLiteral("执行计划未完成")
+                      : QStringLiteral("执行计划已返回"));
     else if (item.index == outcome.failedStatement &&
              item.index < outcome.attemptedStatements)
-      execution = outcome.result.cancelled ? "执行已停止" : "执行失败";
+      execution = quesail::trText(outcome.result.cancelled ? QStringLiteral("执行已停止")
+                                                         : QStringLiteral("执行失败"));
     else if (item.index < outcome.attemptedStatements)
-      execution = "执行成功";
+      execution = quesail::trText(QStringLiteral("执行成功"));
     else
-      execution = "未执行";
+      execution = quesail::trText(QStringLiteral("未执行"));
     text += quesail::trText(QString("\n第 %1 条 · %2 · %3 · %4\n"))
                 .arg(item.index + 1)
                 .arg(item.kind.isEmpty() ? "SQL" : item.kind, label(item.state),
@@ -369,9 +369,7 @@ QString queryAnalysisText(const QueryOutcome &outcome) {
                   .arg(item.detail);
   }
   if (report.truncated)
-    text += "\n部分 SQL "
-            "超出本地分析数量、大小或时间上限；数据库执行结果仍以数据和消息页为"
-            "准。\n";
+    text += quesail::trText(QStringLiteral("\n部分 SQL 超出本地分析数量、大小或时间上限；数据库执行结果仍以数据和消息页为准。\n"));
   return text;
 }
 } // namespace quesail

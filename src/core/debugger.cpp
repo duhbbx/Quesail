@@ -231,14 +231,11 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary="通过 Atelier Web Gateway 调试 ObjectScript 类方法。需配置源码 API 端口和 WebSocket。";
     } else if (k == K::SQLServer) {
         if (version.contains("Azure", Qt::CaseInsensitive)) {
-            c.summary = "Azure SQL 不提供交互式 T-SQL "
-                        "调试，使用输出、日志表和选区执行。";
+            c.summary = QStringLiteral("Azure SQL 不提供交互式 T-SQL 调试，使用输出、日志表和选区执行。");
         } else {
             c.level = DebugLevel::Limited;
             c.backend = DebugBackend::SqlServerExternal;
-            c.summary = "SQL Server T-SQL 交互调试需要 Windows / DCOM "
-                        "调试组件。Quesail 当前驱动不提供该协议，可生成调用 "
-                        "SQL 在 Visual Studio 中调试，或使用输出 / 日志辅助。";
+            c.summary = QStringLiteral("SQL Server T-SQL 交互调试需要 Windows / DCOM 调试组件。Quesail 当前驱动不提供该协议，可生成调用 SQL 在 Visual Studio 中调试，或使用输出 / 日志辅助。");
         }
     } else if (supportsSplFileTrace(k)) {
         c.summary = "使用 SPL 原生 TRACE 输出变量、调用和错误。文件由数据库服务器写入，可下载后在此查看。";

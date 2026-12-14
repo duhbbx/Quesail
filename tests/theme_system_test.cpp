@@ -7,10 +7,12 @@
 #include "dictionary_wizard.hpp"
 #include "editor.hpp"
 #include "er_pane.hpp"
+#include "estimated_plan_view.hpp"
 #include "export_paths.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "source_pane.hpp"
+#include "sql_ast_view.hpp"
 #include "table_pane.hpp"
 #include "table_task_dialog.hpp"
 #include "message_dialog.hpp"
@@ -19,13 +21,16 @@
 #include "objects_pane.hpp"
 #include "popup_surface.hpp"
 #include "preferences_widgets.hpp"
+#include "query_messages.hpp"
 #include "query_pane.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_generation.hpp"
+#include "quesail/debugger.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/infra_connection.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/query_analysis.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/ui_theme.hpp"
 #include "ui_i18n_filter.hpp"
@@ -93,6 +98,7 @@ private slots:
     void dictionaryWizardFollowsAllThemesAndEnUs();
     void i18nAndDependencyGraphRegressions();
     void defaultFileDialogDirectoriesAndSaveFilenames();
+    void additionalI18nLeaksFixedInEnUs();
 };
 
 #ifndef Q_MOC_RUN
@@ -1743,6 +1749,114 @@ void ThemeSystemTest::defaultFileDialogDirectoriesAndSaveFilenames() {
     QCOMPARE(ui::defaultOpenDirectory(nullptr), existingDir);
     QCOMPARE(ui::defaultSaveFilePath(nullptr, QStringLiteral("backup.sql")),
              QDir(existingDir).filePath(QStringLiteral("backup.sql")));
+}
+
+void ThemeSystemTest::additionalI18nLeaksFixedInEnUs() {
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    const auto restore = qScopeGuard([] {
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+
+    // 1. ErPane group filter "全部分组" and default title "ER 模型" translate cleanly.
+    QTemporaryDir erDir;
+    QVERIFY(erDir.isValid());
+    ErPane erPane(erDir.path());
+    QString emittedTitle;
+    connect(&erPane, &ErPane::titleChanged, this, [&](const QString &t) { emittedTitle = t; });
+    er::Project project;
+    erPane.useProject(project);
+    auto *groupsCombo = erPane.findChild<QComboBox *>(QStringLiteral("erGroups"));
+    QVERIFY(groupsCombo && groupsCombo->count() >= 1);
+    QCOMPARE(groupsCombo->itemText(0), QStringLiteral("All Groups"));
+    QCOMPARE(emittedTitle, QStringLiteral("ER Model"));
+
+    // 2. SqlAstView translates "统一 AST", child status, and header labels.
+    SqlAstView astView;
+    SqlExecutionAnalysis analysis;
+    analysis.totalStatements = 1;
+    SqlStatementAnalysis stmt;
+    stmt.index = 0;
+    stmt.kind = QStringLiteral("SELECT");
+    stmt.state = SqlAnalysisState::Parsed;
+    stmt.unifiedAst = QJsonObject{{QStringLiteral("queries"), QJsonArray{QJsonObject{{QStringLiteral("roots"), QJsonArray{1}}}}}};
+    analysis.statements << stmt;
+    astView.setReport(analysis);
+    auto *astTree = astView.findChild<QTreeView *>(QStringLiteral("queryAstTree"));
+    QVERIFY(astTree && astTree->model() && astTree->model()->rowCount() == 1);
+    const QModelIndex rootIdx = astTree->model()->index(0, 0);
+    QVERIFY(astTree->model()->rowCount(rootIdx) >= 1);
+    QCOMPARE(astTree->model()->index(0, 0, rootIdx).data().toString(), QStringLiteral("Unified AST"));
+    QVERIFY(!hasCjkChar(astTree->model()->index(0, 1).data().toString()));
+    QVERIFY(!hasCjkChar(astTree->model()->headerData(0, Qt::Horizontal).toString()));
+
+    // 3. EstimatedPlanView translates tree and table headers under en_US.
+    EstimatedPlanView planView;
+    auto *planTree = planView.findChild<QTreeView *>(QStringLiteral("estimatedPlanTree"));
+    auto *planTable = planView.findChild<QTableView *>(QStringLiteral("estimatedPlanTable"));
+    QVERIFY(planTree && planTree->model() && planTable && planTable->model());
+    for (int c = 0; c < planTree->model()->columnCount(); ++c) {
+        const QString h = planTree->model()->headerData(c, Qt::Horizontal).toString();
+        QVERIFY2(!hasCjkChar(h), qPrintable(h));
+    }
+    for (int c = 0; c < planTable->model()->columnCount(); ++c) {
+        const QString h = planTable->model()->headerData(c, Qt::Horizontal).toString();
+        QVERIFY2(!hasCjkChar(h), qPrintable(h));
+    }
+    QCOMPARE(planTable->model()->headerData(3, Qt::Horizontal).toString(), QStringLiteral("Server COST"));
+
+    // 4. queryAnalysisText & QueryMessages localize analysis lines, failure status, and locate SQL.
+    QueryOutcome outcome;
+    outcome.attemptedStatements = 1;
+    outcome.failedStatement = 0;
+    outcome.result.error = QStringLiteral("syntax error");
+    outcome.analysis.totalStatements = 1;
+    outcome.analysis.truncated = true;
+    SqlStatementAnalysis failedStmt;
+    failedStmt.index = 0;
+    failedStmt.kind = QStringLiteral("SELECT");
+    failedStmt.state = SqlAnalysisState::NotCovered;
+    outcome.analysis.statements << failedStmt;
+    const QString summaryText = queryAnalysisText(outcome);
+    QVERIFY(summaryText.contains(QStringLiteral("Local parse")));
+    QVERIFY(summaryText.contains(QStringLiteral("Failed to parse locally")));
+    QVERIFY(summaryText.contains(QStringLiteral("Execution Failed")));
+    QVERIFY2(!hasCjkChar(summaryText), qPrintable(summaryText));
+
+    SqlEditor editor;
+    editor.setPlainText(QStringLiteral("SELECT * FROM 1;"));
+    QueryMessages messages(editor);
+    QueryMessageSource msgSrc;
+    msgSrc.document = editor.document();
+    msgSrc.revision = editor.document()->revision();
+    msgSrc.length = editor.document()->characterCount();
+    messages.appendSql(QStringLiteral("Execute SQL · Statement 1"), QStringLiteral("SELECT * FROM 1;"), msgSrc, 0, 16);
+    QVERIFY(messages.toPlainText().contains(QStringLiteral("locate SQL")));
+    QVERIFY2(!hasCjkChar(messages.toPlainText()), qPrintable(messages.toPlainText()));
+
+    // 5. Combined debugger strings and bulk-table report notes translate without CJK leaks.
+    const DebugCapabilities mssqlCaps = debugCapabilities(DatabaseKind::SQLServer, QStringLiteral("2022"));
+    const QString mssqlSummary = trText(mssqlCaps.summary);
+    QVERIFY2(!mssqlSummary.isEmpty() && !hasCjkChar(mssqlSummary), qPrintable(mssqlSummary));
+
+    const QString traceNoteText = trText(QStringLiteral(
+        "每批次最多读取 1000 条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能不可见；此处不会自动提交业务事务。"));
+    QVERIFY2(!hasCjkChar(traceNoteText), qPrintable(traceNoteText));
+
+    for (const QString &rawMsg : {
+             QStringLiteral("操作已阻止"),
+             QStringLiteral("当前表存在引用约束，服务器禁止 TRUNCATE。请选择 DELETE。"),
+             QStringLiteral("清空后保留表结构和外键。"),
+             QStringLiteral("TRUNCATE 可能重置自增值，且通常不触发 DELETE 触发器。"),
+         }) {
+        const QString translated = ui::translateErrorText(rawMsg);
+        QVERIFY2(!translated.isEmpty() && !hasCjkChar(translated), qPrintable(translated));
+    }
 }
 
 #endif

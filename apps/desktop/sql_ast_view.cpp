@@ -54,7 +54,8 @@ QString label(const QString &key) {
       {"on", "ON 表达式 ID"},
       {"using", "USING 字段"},
       {"conflict", "冲突处理"}};
-  return labels.value(key, key);
+  const auto it = labels.constFind(key);
+  return it != labels.cend() ? quesail::trText(*it) : key;
 }
 QString preview(const QJsonValue &value) {
   if (value.isObject())
@@ -91,7 +92,7 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   tree_->setAlternatingRowColors(true);
   tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   model_ = new QStandardItemModel(this);
-  model_->setHorizontalHeaderLabels({"节点 / 属性", "值"});
+  model_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("节点 / 属性")), quesail::trText(QStringLiteral("值"))});
   tree_->setModel(model_);
   tree_->setColumnWidth(0, 320);
   tree_->header()->setStretchLastSection(true);
@@ -133,7 +134,7 @@ void SqlAstView::reset() {
   exported_ = {};
   nodes_ = 0;
   sourceHash_.clear();
-  status_->setText("正在后台解析…");
+  status_->setText(quesail::trText(QStringLiteral("正在后台解析…")));
 }
 void SqlAstView::appendValue(QStandardItem *parent, const QString &name,
                              const QJsonValue &value, int offset) {
@@ -169,7 +170,7 @@ void SqlAstView::expandBranch(QStandardItem *item) {
       appendValue(item, QString("[%1]").arg(i), array[i], branch.offset);
   }
   if (nodes_ >= 2500)
-    status_->setText("统一 AST · 树已达到 2500 节点，可复制 JSON 查看完整报告");
+    status_->setText(quesail::trText(QStringLiteral("统一 AST · 树已达到 2500 节点，可复制 JSON 查看完整报告")));
 }
 
 void SqlAstView::setReport(const quesail::SqlExecutionAnalysis &report) {
@@ -182,14 +183,14 @@ void SqlAstView::setReport(const quesail::SqlExecutionAnalysis &report) {
     auto *title = new QStandardItem(quesail::trText(QString("第 %1 条 · %2")).arg(statement.index + 1)
         .arg(statement.kind.isEmpty() ? "SQL" : statement.kind));
     auto *state = new QStandardItem(statement.unifiedAst.isEmpty()
-        ? statement.astTruncated ? "AST 超出展示大小上限"
-          : statement.detail.isEmpty() ? "未能解析 / 超限 / 停止" : statement.detail
-        : "统一语句模型 · 双击有 origin 的节点定位源码");
+        ? statement.astTruncated ? quesail::trText(QStringLiteral("AST 超出展示大小上限"))
+          : statement.detail.isEmpty() ? quesail::trText(QStringLiteral("未能解析 / 超限 / 停止")) : statement.detail
+        : quesail::trText(QStringLiteral("统一语句模型 · 双击有 origin 的节点定位源码")));
     model_->appendRow({title, state});
     ++nodes_;
-    appendValue(title, "统一 AST", statement.unifiedAst, statement.sourceBegin);
+    appendValue(title, quesail::trText(QStringLiteral("统一 AST")), statement.unifiedAst, statement.sourceBegin);
   }
   status_->setText(quesail::trText(QString("统一 AST · %1 条%2")).arg(report.statements.size())
-                       .arg(report.truncated ? " · 部分语句未分析" : ""));
+                       .arg(report.truncated ? quesail::trText(QStringLiteral(" · 部分语句未分析")) : QString()));
   tree_->expandToDepth(0);
 }

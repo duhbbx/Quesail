@@ -128,6 +128,9 @@ void sqlDialect(SqlEditor& editor,K kind) {
     const auto dialect = quesail::sql::compiler::parseDialect(quesail::databaseKindKey(kind).toStdString());
     editor.setHighlightDialect(dialect.value_or(D::SQLite));
 }
+QString displayErTitle(const QString& raw) {
+    return raw == QStringLiteral("ER 模型") ? quesail::trText(QStringLiteral("ER 模型")) : raw;
+}
 }
 
 ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
@@ -320,6 +323,10 @@ void ErPane::changeEvent(QEvent* event) {
         if (canvas_) canvas_->update();
         if (list_ && list_->viewport()) list_->viewport()->update();
     } else if (type == QEvent::LanguageChange) {
+        if (groups_ && groups_->count() > 0 && groups_->itemData(0).toString().isEmpty())
+            groups_->setItemText(0, quesail::trText(QStringLiteral("全部分组")));
+        if (project_.title == QStringLiteral("ER 模型"))
+            emit titleChanged(displayErTitle(project_.title) + (dirty_ ? " *" : ""));
         if (canvas_) canvas_->update();
     }
 }
@@ -367,7 +374,7 @@ void ErPane::useProject(m::Project value,PreparedDiagram diagram) {
     selected_ = -1;
     hasProject_ = true;
     showDiagram(std::move(diagram),true,false);
-    emit titleChanged(project_.title + (dirty_ ? " *" : ""));
+    emit titleChanged(displayErTitle(project_.title) + (dirty_ ? " *" : ""));
 }
 
 void ErPane::rebuild(bool fit) {
@@ -394,7 +401,7 @@ void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
         const QSignalBlocker layoutMode(layouts_);
         const auto previous = groups_->currentData().toString();
         groups_->clear();
-        groups_->addItem("全部分组",QString{});
+        groups_->addItem(quesail::trText(QStringLiteral("全部分组")),QString{});
         for (const auto& group : scene.groups) groups_->addItem(group.name,group.name);
         groups_->setCurrentIndex(std::max(0,groups_->findData(previous)));
         grouping_->setCurrentIndex(int(project_.grouping));
@@ -460,7 +467,7 @@ void ErPane::updateActions() {
 
 void ErPane::changed() {
     dirty_ = true;
-    emit titleChanged(project_.title+" *");
+    emit titleChanged(displayErTitle(project_.title)+" *");
 }
 
 void ErPane::showError(const QString& title,const QString& message) {
@@ -1027,7 +1034,7 @@ bool ErPane::saveFile(bool choosePath) {
         filePath_ = path;
         dirty_ = false;
         draftOrigin_.clear();
-        emit titleChanged(project_.title);
+        emit titleChanged(displayErTitle(project_.title));
         status_->setText(quesail::trText(QStringLiteral("模型已保存到 %1")).arg(path));
         return true;
     } catch (const std::exception& e) {

@@ -8,6 +8,7 @@
 #include <QBuffer>
 #include <QButtonGroup>
 #include <QClipboard>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -65,7 +66,10 @@ public:
   QVariant headerData(int section,Qt::Orientation orientation,int role)const override {
     if(role!=Qt::DisplayRole && role!=Qt::UserRole)return {};
     static const QStringList labels={"算子","对象","估计行数","服务端 COST","估计时间（μs）","行宽（字节）","索引","别名","启动成本","节点 ID","父节点 ID","服务端 ID"};
-    return orientation==Qt::Horizontal && section>=0 && section<labels.size()?QVariant(labels[section]):QVariant(section+1);
+    return orientation==Qt::Horizontal && section>=0 && section<labels.size()?QVariant(quesail::trText(labels[section])):QVariant(section+1);
+  }
+  void notifyHeadersChanged() {
+    emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
   }
   QVariant data(const QModelIndex &index,int role)const override {
     if(!index.isValid() || index.row()<0 || index.row()>=ids_.size() || ids_[index.row()]>=plan_->nodes.size())return {};
@@ -151,7 +155,7 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   layout->addLayout(tools);
   split_=new QSplitter;pages_=new QStackedWidget;pages_->setObjectName("estimatedPlanModes");
   tree_=new QTreeView;tree_->setObjectName("estimatedPlanTree");tree_->setUniformRowHeights(true);tree_->setAlternatingRowColors(true);tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  model_=new QStandardItemModel(tree_);model_->setHorizontalHeaderLabels({"算子","对象 / 索引","估计行数","服务端 COST","行宽（字节）","估计时间（μs）"});
+  model_=new QStandardItemModel(tree_);model_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("算子")),quesail::trText(QStringLiteral("对象 / 索引")),quesail::trText(QStringLiteral("估计行数")),quesail::trText(QStringLiteral("服务端 COST")),quesail::trText(QStringLiteral("行宽（字节）")),quesail::trText(QStringLiteral("估计时间（μs）"))});
   proxy_=new QSortFilterProxyModel(tree_);proxy_->setSourceModel(model_);proxy_->setRecursiveFilteringEnabled(true);proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);proxy_->setFilterKeyColumn(0);proxy_->setFilterRole(Qt::UserRole+1);proxy_->setSortRole(Qt::UserRole+2);
   tree_->setModel(proxy_);tree_->setSortingEnabled(true);tree_->sortByColumn(-1,Qt::AscendingOrder);tree_->header()->resizeSection(0,230);tree_->header()->resizeSection(1,180);pages_->addWidget(tree_);
   table_=new quesail::ui::ObjectGrid;table_->setObjectName("estimatedPlanTable");flat_=new FlatPlanModel(&plan_,table_);
@@ -346,17 +350,17 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
   QString source;
   if(r.issued)source=quesail::trText(QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6"))
     .arg(quesail::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:quesail::trText(QStringLiteral(" · Schema：%1")).arg(r.schema)).arg(r.elapsedMs).arg(r.received?quesail::trText(QStringLiteral(" · 已收到响应")):quesail::trText(QStringLiteral(" · 未取得完整响应")));
-  else source=plan.raw.isEmpty()?"尚未取得数据库执行计划":"来源：已解析的计划文档，未附在线请求记录";
-  if(r.genericParameters)source+=" · 通用参数计划（按占位符估算）";
+  else source=quesail::trText(plan.raw.isEmpty()?QStringLiteral("尚未取得数据库执行计划"):QStringLiteral("来源：已解析的计划文档，未附在线请求记录"));
+  if(r.genericParameters)source+=quesail::trText(QStringLiteral(" · 通用参数计划（按占位符估算）"));
   source_->setText(source);
   QString request=quesail::trText(QStringLiteral("%1\n服务器版本：%2\n请求时间（UTC）：%3\n\n以下为实际交给驱动的计划请求语句；连接初始化 / Schema 设置不在此列表。原 SQL 未作为普通 DML 执行。\n")).arg(source,r.serverVersion,r.requestedAtUtc);
-  if(!r.issued)request="没有在线计划请求记录；不能根据导入的文档推断已经连接过数据库。\n";
+  if(!r.issued)request=quesail::trText(QStringLiteral("没有在线计划请求记录；不能根据导入的文档推断已经连接过数据库。\n"));
   request = "-- " + request.replace('\n', "\n-- ");
   bool truncated = false;
   int i = 0;
   for (const auto &command : r.commands) {
     if (request.size() > 256 * 1024) {
-      request += "\n-- 界面预览达到上限，完整记录在计划 JSON 导出中。";
+      request += quesail::trText(QStringLiteral("\n-- 界面预览达到上限，完整记录在计划 JSON 导出中。"));
       truncated = true;
       break;
     }
@@ -413,8 +417,26 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
     w.parent->appendRow(row);for(auto it=n.children.rbegin();it!=n.children.rend();++it)work.append({*it,w.id,w.depth+1,row[0]});
   }
   flat_->reset(std::move(ids),std::move(parents),std::move(searches), maxCost);
-  status_->setText(quesail::trText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3")).arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
+  status_->setText(quesail::trText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3")).arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?quesail::trText(QStringLiteral(" · 界面显示前 1000 个，导出保留完整结果")):QString{}));
   tree_->expandToDepth(3);if(model_->rowCount())tree_->setCurrentIndex(proxy_->index(0,0));
+}
+
+void EstimatedPlanView::changeEvent(QEvent *event) {
+  QWidget::changeEvent(event);
+  if (!event || event->type() != QEvent::LanguageChange)
+    return;
+  if (model_) {
+    model_->setHorizontalHeaderLabels({
+        quesail::trText(QStringLiteral("算子")),
+        quesail::trText(QStringLiteral("对象 / 索引")),
+        quesail::trText(QStringLiteral("估计行数")),
+        quesail::trText(QStringLiteral("服务端 COST")),
+        quesail::trText(QStringLiteral("行宽（字节）")),
+        quesail::trText(QStringLiteral("估计时间（μs）")),
+    });
+  }
+  if (flat_)
+    flat_->notifyHeadersChanged();
 }
 
 EstimatedPlanView::PlanNodeSeverity EstimatedPlanView::classifyPlanNode(

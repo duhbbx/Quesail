@@ -37,7 +37,7 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
             const auto block = editor_.document()->findBlock(source.start + begin);
             if (block.isValid()) label += quesail::trText(QString(" · 第 %1 行")).arg(block.blockNumber() + 1);
         }
-        label += " · 定位 SQL";
+        label += quesail::trText(QStringLiteral(" · 定位 SQL"));
     }
     appendPlainText(label);
     const auto header = document()->lastBlock();
@@ -70,7 +70,7 @@ bool QueryMessages::locate(const QTextBlock& block) {
     const int end = location->source.start + location->end;
     if (location->source.document != document || location->source.revision != document->revision() ||
         start < 0 || end >= document->characterCount()) {
-        if (statusChanged) statusChanged("SQL 编辑器内容已变化，请重新执行或在编辑器中查找该语句。");
+        if (statusChanged) statusChanged(quesail::trText(QStringLiteral("SQL 编辑器内容已变化，请重新执行或在编辑器中查找该语句。")));
         return true;
     }
     QTextCursor cursor(document);

@@ -2756,17 +2756,23 @@ void NavigationPane::applyCatalogResult(const QString &request,
             reconcileCatalogChildren(item, {}, false);
             item->setData(0, LoadedRole, false);
             item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-            auto *note = new QTreeWidgetItem(
-                {result.cancelled ? "已停止，右键刷新重试" : "加载失败，右键刷新重试"});
+            const QString noteText = result.cancelled ? QStringLiteral("已停止，右键刷新重试")
+                                                      : QStringLiteral("加载失败，右键刷新重试");
+            auto *note = new QTreeWidgetItem({noteText});
+            quesail::CatalogNode noteNode;
+            noteNode.kind = QStringLiteral("note");
+            noteNode.name = noteText;
+            note->setData(0, CatalogRole, QVariant::fromValue(noteNode));
             item->insertChild(catalogInsertionRow(item), note);
-            note->setToolTip(0, result.error);
+            note->setToolTip(0, quesail::ui::translateErrorText(result.error));
             if (locating)
                 cachedLocation_.reset();
-            emit statusChanged(result.cancelled ? "对象加载已停止"
-                                                : "对象加载失败");
+            emit statusChanged(quesail::trText(result.cancelled ? QStringLiteral("对象加载已停止")
+                                                              : QStringLiteral("对象加载失败")));
             updateTreePresentation();
             if (!result.cancelled)
-                emit errorOccurred("对象加载失败", result.error);
+                emit errorOccurred(quesail::trText(QStringLiteral("对象加载失败")),
+                                   quesail::ui::translateErrorText(result.error));
             return;
         }
         item->setData(0, LoadedRole, true);

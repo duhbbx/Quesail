@@ -86,8 +86,8 @@ public:
         return file.profileId == profileId && file.database == database && file.schema == schema;
     }
     void populateGroups(quesail::ui::ContextSelect& picker, bool filter) const {
-        if (filter) picker.addItem("全部分组");
-        picker.addItem("未分组", QString{});
+        if (filter) picker.addItem(quesail::trText(QStringLiteral("全部分组")));
+        picker.addItem(quesail::trText(QStringLiteral("未分组")), QString{});
         const auto& library = controller.library();
         const auto icon = quesail::ui::quickActionIcon(Icon::Folder, false);
         for (const auto& group : library.groups)

@@ -22,7 +22,7 @@ using K = quesail::DatabaseKind;
 
 ErPane* MainWindow::createErPane() {
     auto* pane = new ErPane(QDir(dataDirectory_).filePath("er-drafts"));
-    addWorkspaceTab(pane,"ER 模型");
+    addWorkspaceTab(pane, quesail::trText(QStringLiteral("ER 模型")));
     tabs_->setCurrentWidget(pane);
     connect(pane,&ErPane::titleChanged,this,[this,pane](const QString& title) {
         const int index = tabs_->indexOf(pane);
@@ -141,7 +141,7 @@ void MainWindow::newErProject() {
     auto* form = new QFormLayout(&dialog);
     auto* name = new ui::TextInput;
     name->setObjectName("erProjectName");
-    name->setText("ER 模型");
+    name->setText(quesail::trText(QStringLiteral("ER 模型")));
     auto* dialect = new ui::Select;
     dialect->setObjectName("erProjectDialect");
     auto* version = new ui::Select;

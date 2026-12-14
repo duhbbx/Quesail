@@ -1882,13 +1882,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           table->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
               "table")
         table = table->parent();
-      auto label = kind == "primaryKey" || kind == "primaryKeys"                    ? QString("主键")
-                   : kind == "columns" || kind == "column" ? QString("字段")
-                   : kind == "indexes" || kind == "index"  ? QString("索引")
+      auto label = kind == "primaryKey" || kind == "primaryKeys" ? quesail::trText(QStringLiteral("主键"))
+                   : kind == "columns" || kind == "column"     ? quesail::trText(QStringLiteral("字段"))
+                   : kind == "indexes" || kind == "index"      ? quesail::trText(QStringLiteral("索引"))
                    : kind == "foreignKeys" || kind == "foreignKey"
-                       ? QString("外键")
-                   : kind == "checks" || kind == "check" ? QString("检查")
-                                                         : QString("触发器");
+                       ? quesail::trText(QStringLiteral("外键"))
+                   : kind == "checks" || kind == "check"       ? quesail::trText(QStringLiteral("检查"))
+                                                               : quesail::trText(QStringLiteral("触发器"));
       const int op = action == A::NewTableChild       ? 1
                      : action == A::DeleteTableChild  ? 2
                      : action == A::EnableTableChild  ? 3

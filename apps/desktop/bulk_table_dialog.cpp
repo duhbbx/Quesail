@@ -33,7 +33,7 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
                                          const BulkTableInventory& inventory,bool drop) {
     ui::Dialog dialog(parent);
     dialog.setObjectName("bulkTableConfirmation");
-    const auto title=titleFor(scope,p.driver,drop);
+    const auto title = quesail::trText(titleFor(scope, p.driver, drop));
     dialog.setWindowTitle(title);
     dialog.resize(760,620);
     auto location=scope.schema.isEmpty() ? scope.database : scope.schema;
@@ -82,10 +82,15 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
     const auto updatePlan=[&] {
         const auto action=drop ? A::Drop : A(method->currentData().toInt());
         selected=planBulkTables(p,inventory,action);
-        QStringList report;
-        if (!selected.blockers.isEmpty()) report<<"操作已阻止"<<selected.blockers;
-        report+=selected.notes;
-        notes->setPlainText(report.join('\n'));
+    QStringList report;
+    if (!selected.blockers.isEmpty()) {
+        report << quesail::trText(QStringLiteral("操作已阻止"));
+        for (const auto& blocker : selected.blockers)
+            report << ui::translateErrorText(blocker);
+    }
+    for (const auto& note : selected.notes)
+        report << ui::translateErrorText(note);
+    notes->setPlainText(report.join('\n'));
         notes->setVisible(!report.isEmpty());
         QStringList statements=selected.beforeTransaction;
         for (const auto& rule:selected.sessionExternalConstraints) statements<<rule.first;

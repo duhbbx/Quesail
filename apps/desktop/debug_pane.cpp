@@ -349,9 +349,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     traceTools->addWidget(newRun);
     traceLayout->addLayout(traceTools);
     auto *traceNote =
-        new QLabel("每批次最多读取 1000 "
-                   "条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能"
-                   "不可见；此处不会自动提交业务事务。");
+        new QLabel(QStringLiteral("每批次最多读取 1000 条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能不可见；此处不会自动提交业务事务。"));
     traceNote->setWordWrap(true);
     traceLayout->addWidget(traceNote);
     traceLayout->addWidget(
@@ -452,21 +450,21 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     connect(controller_, &DebugController::capabilitiesReady, this,
             [this](const quesail::DebugCapabilities &c) {
                 capabilities_ = c;
-                capability_->setText(quesail::debugLevelName(c.level) + " · " +
-                                     c.summary);
+                capability_->setText(quesail::trText(quesail::debugLevelName(c.level)) + QStringLiteral(" · ") +
+                                     quesail::trText(c.summary));
                 checks_->removeRows(0, checks_->rowCount());
                 for (const auto &item : c.checks)
                     checks_->appendRow(
-                        {cell(item.name),
-                         cell(item.passed ? (item.required ? "通过" : "提示")
-                                          : "不通过"),
-                         cell(item.guidance + (item.link.isEmpty()
-                                                   ? QString{}
-                                                   : "\n" + item.link))});
+                        {cell(quesail::trText(item.name)),
+                         cell(quesail::trText(item.passed ? (item.required ? QStringLiteral("通过")
+                                                                           : QStringLiteral("提示"))
+                                                          : QStringLiteral("不通过"))),
+                         cell(quesail::trText(item.guidance) +
+                              (item.link.isEmpty() ? QString{} : QStringLiteral("\n") + item.link))});
                 panels_->setCurrentIndex(5);
-                status_->setText(
-                    c.ready ? "环境检查通过，可启动调试"
-                            : "前置条件尚未满足，请按清单处理后重新检查");
+                status_->setText(quesail::trText(
+                    c.ready ? QStringLiteral("环境检查通过，可启动调试")
+                            : QStringLiteral("前置条件尚未满足，请按清单处理后重新检查")));
                 updateControls();
             });
     connect(controller_, &DebugController::snapshotReady, this,
@@ -542,9 +540,10 @@ void DebugPane::setContext(const quesail::ConnectionProfile &profile,
         (!splTrace || quesail::canTraceSplDefinition(definition));
     source_->setDebugAssistanceEnabled(canInsert, splTrace, jdbcTrace);
     if (splTrace)
-        status_->setText(quesail::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
-    capability_->setText(quesail::debugLevelName(capabilities_.level) + " · " +
-                         capabilities_.summary);
+        status_->setText(quesail::trText(quesail::canTraceSplDefinition(definition) ? QStringLiteral("SPL 追踪就绪")
+                                                                                   : QStringLiteral("请读取原生 SPL 例程定义")));
+    capability_->setText(quesail::trText(quesail::debugLevelName(capabilities_.level)) + QStringLiteral(" · ") +
+                         quesail::trText(capabilities_.summary));
     renderBreakpoints();
     updateControls();
 }
@@ -1437,11 +1436,13 @@ void DebugPane::openCallQuery() {
     }
 }
 void DebugPane::showAssistance() {
-    capability_->setText(quesail::debugLevelName(capabilities_.level) + " · " +
-                         capabilities_.summary);
+    capability_->setText(quesail::trText(quesail::debugLevelName(capabilities_.level)) + QStringLiteral(" · ") +
+                         quesail::trText(capabilities_.summary));
     checks_->removeRows(0, checks_->rowCount());
     checks_->appendRow(
-        {cell("交互式调试"), cell("不可用"), cell(capabilities_.summary)});
+        {cell(quesail::trText(QStringLiteral("交互式调试"))),
+         cell(quesail::trText(QStringLiteral("不可用"))),
+         cell(quesail::trText(capabilities_.summary))});
     if (suppressAssistance_) {
         emit activated();
         panels_->setCurrentIndex(7);
@@ -1452,7 +1453,7 @@ void DebugPane::showAssistance() {
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("数据库调试能力说明");
     auto *layout = new QVBoxLayout(dialog);
-    auto *label = new QLabel(capabilities_.summary);
+    auto *label = new QLabel(quesail::trText(capabilities_.summary));
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
     layout->addWidget(label);

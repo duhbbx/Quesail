@@ -25,6 +25,8 @@ public:
   static PlanNodeSeverity classifyPlanNode(const quesail::EstimatedPlanNode &node, double maxCost = 0.0);
   static QColor severityForeground(PlanNodeSeverity severity, bool dark);
   static QColor severityBackground(PlanNodeSeverity severity, bool dark);
+protected:
+  void changeEvent(QEvent *event) override;
 private:
   quesail::EstimatedPlan plan_;
   quesail::ui::ExportContext exportContext_;

@@ -1008,6 +1008,7 @@
     "此连接使用默认 Schema，访问 %1 请在 SQL 中限定对象名。": "Cette connexion utilise le schéma par défaut. Pour accéder à %1, qualifiez les noms d'objets dans le SQL.",
     "每 %1 秒刷新": "Actualiser toutes les %1 s",
     "每批次最多读取 1000 ": "Chaque lot lit au maximum 1000 ",
+    "每批次最多读取 1000 条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能不可见；此处不会自动提交业务事务。": "Lit jusqu’à 1000 lignes par lot, triées par numéro d’insertion. Les journaux partagent la même transaction que le traitement métier ; ils peuvent disparaître en cas de rollback et aucune validation automatique n’est effectuée ici.",
     "每次": "À chaque fois",
     "没有匹配的字段": "Aucune colonne correspondante",
     "没有匹配的选项": "Aucune option correspondante",
