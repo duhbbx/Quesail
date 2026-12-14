@@ -2,6 +2,7 @@
 #include "navigation_pane.hpp"
 #include "components.hpp"
 #include "er_pane.hpp"
+#include "export_paths.hpp"
 #include "query_pane.hpp"
 #include <QDialogButtonBox>
 #include <QDir>
@@ -179,7 +180,8 @@ void MainWindow::newErProject() {
 }
 
 void MainWindow::openErProject() {
-    const auto path = QFileDialog::getOpenFileName(this,"打开 ER 模型",{},"Quesail ER (*.naver.json *.json)");
+    const auto path = QFileDialog::getOpenFileName(
+        this, "打开 ER 模型", quesail::ui::defaultOpenDirectory(this), "Quesail ER (*.naver.json *.json)");
     if (!path.isEmpty()) createErPane()->openFile(path);
 }
 

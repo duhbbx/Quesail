@@ -1,6 +1,7 @@
 #include "memory_monitor_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -741,8 +742,10 @@ void MemoryMonitorDialog::applyProfileResult(const quesail::StackProfileResult &
 void MemoryMonitorDialog::exportFlameGraphHtml() {
     if (lastProfile_.stacks.isEmpty())
         return;
-    const QString path = QFileDialog::getSaveFileName(this, "导出火焰图 HTML",
-        QStringLiteral("quesail-flamegraph.html"), QStringLiteral("HTML 文件 (*.html)"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, "导出火焰图 HTML",
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("quesail-flamegraph.html")),
+        QStringLiteral("HTML 文件 (*.html)"));
     if (path.isEmpty())
         return;
     const QString html = quesail::buildFlameGraphHtml(lastProfile_.stacks, QStringLiteral("Quesail 火焰图"));
@@ -758,8 +761,10 @@ void MemoryMonitorDialog::exportFlameGraphHtml() {
 void MemoryMonitorDialog::exportFoldedStacks() {
     if (lastProfile_.stacks.isEmpty())
         return;
-    const QString path = QFileDialog::getSaveFileName(this, "导出折叠栈",
-        QStringLiteral("quesail-stacks.folded"), QStringLiteral("Folded Stacks (*.folded *.txt)"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, "导出折叠栈",
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("quesail-stacks.folded")),
+        QStringLiteral("Folded Stacks (*.folded *.txt)"));
     if (path.isEmpty())
         return;
     const QString folded = quesail::formatFoldedStacks(lastProfile_.stacks);

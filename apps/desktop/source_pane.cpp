@@ -5,6 +5,7 @@
 #include "quesail/trigger_design.hpp"
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
+#include "export_paths.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -88,7 +89,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
         deploymentDefinition_=new quesail::ui::Button("打开部署 SQL","openRisingWaveDeployment",quesail::ui::QuickActionIcon::Open);
         toolbar->addWidget(deploymentDefinition_);
         connect(deploymentDefinition_,&QToolButton::clicked,this,[this] {
-            const auto path=QFileDialog::getOpenFileName(this,"打开 RisingWave 部署 SQL",{},"SQL 文件 (*.sql);;所有文件 (*)");
+            const auto path=QFileDialog::getOpenFileName(this,"打开 RisingWave 部署 SQL",quesail::ui::defaultOpenDirectory(this),"SQL 文件 (*.sql);;所有文件 (*)");
             if (path.isEmpty()) return;
             try {
                 const auto document=quesail::readScriptDocument(path,1024*1024);
@@ -240,9 +241,10 @@ bool SourcePane::saveSourceToLocalFile(const QString &path) {
         return false;
     QString target = path;
     if (target.isEmpty()) {
-        target = QFileDialog::getSaveFileName(this, QStringLiteral("保存对象源码到本地"),
-                                              suggestedLocalSqlFilename(desiredNode()),
-                                              QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
+        target = QFileDialog::getSaveFileName(
+            this, QStringLiteral("保存对象源码到本地"),
+            quesail::ui::defaultSaveFilePath(this, suggestedLocalSqlFilename(desiredNode())),
+            QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
     }
     if (target.isEmpty())
         return false;

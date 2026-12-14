@@ -71,7 +71,8 @@ void saveFile(const QString& path, const QByteArray& bytes) {
         throw std::runtime_error(file.errorString().toStdString());
 }
 QImage chooseImage(QWidget* parent) {
-    const auto path = QFileDialog::getOpenFileName(parent,"选择图片",{},"图片 (*.png *.jpg *.jpeg *.webp *.bmp)");
+    const auto path = QFileDialog::getOpenFileName(
+        parent, "选择图片", defaultOpenDirectory(parent), "图片 (*.png *.jpg *.jpeg *.webp *.bmp)");
     if (path.isEmpty()) return {};
     QImageReader reader(path);
     reader.setAutoTransform(true);
@@ -1293,7 +1294,8 @@ private:
     }
     void loadConfigurationFile() {
         action([&] {
-            const auto path = QFileDialog::getOpenFileName(this,"加载配置文件",{},"数据字典配置 (*.json)");
+            const auto path = QFileDialog::getOpenFileName(
+                this, "加载配置文件", defaultOpenDirectory(this), "数据字典配置 (*.json)");
             if (path.isEmpty()) return;
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly) || file.size() > configurationBytes)

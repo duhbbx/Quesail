@@ -482,7 +482,8 @@ void FileAnalyticsPane::chooseFiles() {
         "分析数据文件 (*.parquet *.csv *.tsv *.json *.ndjson *.jsonl *.xlsx);;"
         "Parquet (*.parquet);;CSV (*.csv);;TSV (*.tsv);;"
         "JSON / NDJSON (*.json *.ndjson *.jsonl);;Excel (*.xlsx)");
-    const QStringList paths = QFileDialog::getOpenFileNames(this, QStringLiteral("添加本地文件"), {}, filter);
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("添加本地文件"), quesail::ui::defaultOpenDirectory(this), filter);
     if (!paths.isEmpty())
         addFiles(paths);
 }

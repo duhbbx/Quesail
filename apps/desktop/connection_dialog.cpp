@@ -6,6 +6,7 @@
 #include "cloud_secret_dialog.hpp"
 #include "connection_categories.hpp"
 #include "connection_form.hpp"
+#include "export_paths.hpp"
 #include "quesail/comm_tools.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/k8s_ldap_tools.hpp"
@@ -1006,7 +1007,8 @@ void ConnectionDialog::buildSettings() {
     auto *kubeParse = new Button("解析上下文", "parseKubeconfig", QuickActionIcon::Refresh);
     kubeRowLayout->addWidget(kubeParse);
     connect(kubeBrowse, &QPushButton::clicked, this, [this] {
-        const auto file = QFileDialog::getOpenFileName(this, "选择 Kubeconfig 文件", kubeconfigPath_->text());
+        const auto file = QFileDialog::getOpenFileName(
+            this, "选择 Kubeconfig 文件", quesail::ui::defaultOpenDirectory(this, kubeconfigPath_->text()));
         if (!file.isEmpty()) {
             kubeconfigPath_->setText(file);
             refreshKubeContexts(true);
@@ -1245,7 +1247,7 @@ void ConnectionDialog::buildSettings() {
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool){
         updateCredentialInputStates();
     });
-    connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
+    connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",quesail::ui::defaultOpenDirectory(this, database_->text()),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
     connect(save_, &QPushButton::clicked, this, [this] {
         if (!readOnlyView_ && validate()) accept();
     });

@@ -695,7 +695,8 @@ void MainWindow::showQuickBackup() {
         const QString tool = restoring ? "pg_restore" : pg ? "pg_dump" : "mysqldump";
         if (backupClient(tool).isEmpty()) { showError("缺少数据库客户端", quesail::trText(QStringLiteral("请安装并在 PATH 中提供 %1")).arg(tool)); return; }
         const auto file = restoring
-            ? QFileDialog::getOpenFileName(this, "打开 PostgreSQL 归档", {}, "PostgreSQL 归档 (*.dump *.backup);;所有文件 (*)")
+            ? QFileDialog::getOpenFileName(this, "打开 PostgreSQL 归档", quesail::ui::defaultOpenDirectory(this),
+                                           "PostgreSQL 归档 (*.dump *.backup);;所有文件 (*)")
             : quesail::ui::chooseExportFile(this, "保存数据库备份", quesail::ui::exportContext(profile),
                 "数据库备份", pg ? "PostgreSQL 归档 (*.dump)" : "SQL 文件 (*.sql)",
                 nullptr, QFileDialog::DontConfirmOverwrite);
@@ -712,7 +713,8 @@ void MainWindow::showQuickBackup() {
         return;
     }
     const auto source = action == 2 ? selected->database :
-        QFileDialog::getOpenFileName(this, "选择 SQLite 备份", {}, "SQLite 文件 (*.sqlite *.sqlite3 *.db);;所有文件 (*)");
+        QFileDialog::getOpenFileName(this, "选择 SQLite 备份", quesail::ui::defaultOpenDirectory(this),
+                                     "SQLite 文件 (*.sqlite *.sqlite3 *.db);;所有文件 (*)");
     if (source.isEmpty()) return;
     const auto destination = quesail::ui::chooseExportFile(this,
         action == 2 ? "保存 SQLite 备份" : "恢复为新的 SQLite 数据库",
@@ -938,7 +940,8 @@ void MainWindow::showQuickAutomation() {
     run->setEnabled(quickBackup_.isEmpty());
     layout->addWidget(buttons);
     connect(choose, &QPushButton::clicked, &dialog, [&] {
-        const auto path = QFileDialog::getExistingDirectory(&dialog, "选择备份目录", folder->text());
+        const auto path = QFileDialog::getExistingDirectory(
+            &dialog, "选择备份目录", quesail::ui::defaultOpenDirectory(&dialog, folder->text()));
         if (!path.isEmpty()) folder->setText(path);
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

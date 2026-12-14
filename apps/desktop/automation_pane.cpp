@@ -1,6 +1,7 @@
 #include "automation_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -591,7 +592,8 @@ void AutomationPane::loadPipelineFromFile() {
     if (running_ || externalBusy_)
         return;
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("加载流水线配置"), QString(), QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+        this, QStringLiteral("加载流水线配置"), quesail::ui::defaultOpenDirectory(this),
+        QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
     if (path.isEmpty())
         return;
 
@@ -611,7 +613,9 @@ void AutomationPane::savePipelineToFile() {
         return;
     saveEditorToStep();
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("保存流水线配置"), QStringLiteral("pipeline.json"), QStringLiteral("JSON 文件 (*.json)"));
+        this, QStringLiteral("保存流水线配置"),
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("pipeline.json")),
+        QStringLiteral("JSON 文件 (*.json)"));
     if (path.isEmpty())
         return;
 
@@ -820,7 +824,9 @@ void AutomationPane::chooseSqlFile() {
     if (running_ || externalBusy_)
         return;
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择 SQL 脚本文件"), QString(), QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
+        this, QStringLiteral("选择 SQL 脚本文件"),
+        quesail::ui::defaultOpenDirectory(this, sqlInput_->toPlainText().trimmed()),
+        QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
     if (!path.isEmpty())
         sqlInput_->setPlainText(path);
 }
@@ -829,7 +835,9 @@ void AutomationPane::chooseExportFile() {
     if (running_ || externalBusy_)
         return;
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("选择结果输出路径"), QStringLiteral("result.csv"), QStringLiteral("所有文件 (*)"));
+        this, QStringLiteral("选择结果输出路径"),
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("result.csv"), exportPathInput_->text()),
+        QStringLiteral("所有文件 (*)"));
     if (!path.isEmpty())
         exportPathInput_->setText(path);
 }
@@ -939,7 +947,8 @@ void AutomationPane::copyReport() {
 
 void AutomationPane::exportReport() {
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("导出执行报告"), QStringLiteral("automation-report.md"),
+        this, QStringLiteral("导出执行报告"),
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("automation-report.md")),
         QStringLiteral("Markdown 文件 (*.md);;所有文件 (*)"));
     if (path.isEmpty())
         return;

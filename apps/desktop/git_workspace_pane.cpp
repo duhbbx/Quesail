@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -462,10 +463,9 @@ QJsonObject GitWorkspacePane::sessionState() const {
 }
 
 void GitWorkspacePane::chooseDirectory() {
-    const QString startDir = repoPathInput_->text().trimmed().isEmpty()
-                                 ? QDir::homePath()
-                                 : repoPathInput_->text().trimmed();
-    const QString selected = QFileDialog::getExistingDirectory(this, QStringLiteral("选择 Git 仓库目录"), startDir);
+    const QString selected = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择 Git 仓库目录"),
+        quesail::ui::defaultOpenDirectory(this, repoPathInput_->text().trimmed()));
     if (selected.isEmpty())
         return;
     repoPathInput_->setText(selected);

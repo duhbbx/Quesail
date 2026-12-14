@@ -1,6 +1,7 @@
 #include "infra_browser_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -656,9 +657,9 @@ QProcessEnvironment InfraBrowserPane::kubeProcessEnvironment() const {
 
 void InfraBrowserPane::browseKubeconfigFile() {
     const QString current = resolvedKubeconfigPath();
-    const QString initialDir = QFileInfo(current).exists() ? QFileInfo(current).absolutePath() : QDir::homePath();
     const QString chosen = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择 kubeconfig 文件"), initialDir, QStringLiteral("所有文件 (*)"));
+        this, QStringLiteral("选择 kubeconfig 文件"),
+        quesail::ui::defaultOpenDirectory(this, current), QStringLiteral("所有文件 (*)"));
     if (chosen.isEmpty())
         return;
     kubeconfigInput_->setText(chosen);

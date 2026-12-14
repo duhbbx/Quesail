@@ -1,6 +1,7 @@
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/ssh_session.hpp"
 #include <QClipboard>
@@ -53,7 +54,8 @@ public:
         quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         generate_ = add(tools, "生成 Ed25519", "sshGenerateKey", Icon::Add, [this] { generate(); });
         add(tools, "导入已有密钥", "sshImportKey", Icon::Import, [this] {
-            const auto path = QFileDialog::getOpenFileName(this, "选择已有私钥", QDir::home().filePath(".ssh"));
+            const auto path = QFileDialog::getOpenFileName(
+                this, "选择已有私钥", quesail::ui::defaultOpenDirectory(this, QDir::home().filePath(".ssh")));
             if (!path.isEmpty()) registerKey(path);
         });
         copy_ = add(tools, "复制公钥指纹", "sshCopyFingerprint", Icon::Copy, [this] {

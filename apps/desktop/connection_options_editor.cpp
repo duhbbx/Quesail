@@ -3,6 +3,7 @@
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "connection_form.hpp"
+#include "export_paths.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/ssh_tunnel.hpp"
@@ -69,8 +70,9 @@ TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString
     rows_[key] = row;
     watch(edit);
     connect(browse, &QPushButton::clicked, this, [edit, directory, row] {
-        const auto path = directory ? QFileDialog::getExistingDirectory(row, "选择文件夹", edit->text())
-                                    : QFileDialog::getOpenFileName(row, "选择文件", edit->text());
+        const QString startDir = quesail::ui::defaultOpenDirectory(row, edit->text());
+        const auto path = directory ? QFileDialog::getExistingDirectory(row, "选择文件夹", startDir)
+                                    : QFileDialog::getOpenFileName(row, "选择文件", startDir);
         if (!path.isEmpty()) edit->setText(path);
     });
     return edit;

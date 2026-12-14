@@ -1,6 +1,7 @@
 #include "team_sync_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -842,7 +843,8 @@ void TeamSyncDialog::saveExportJsonFile() {
     }
 
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("保存团队配置包"), QStringLiteral("quesail-team-workspace.json"),
+        this, QStringLiteral("保存团队配置包"),
+        quesail::ui::defaultSaveFilePath(this, QStringLiteral("quesail-team-workspace.json")),
         QStringLiteral("JSON 文件 (*.json)"));
     if (path.isEmpty())
         return;
@@ -866,7 +868,8 @@ void TeamSyncDialog::saveExportJsonFile() {
 
 void TeamSyncDialog::openRemoteBundleFile() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择团队配置文件"), QString(), QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+        this, QStringLiteral("选择团队配置文件"), quesail::ui::defaultOpenDirectory(this),
+        QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
     if (path.isEmpty())
         return;
 

@@ -3,6 +3,7 @@
 #include "workspace_pane.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
+#include "export_paths.hpp"
 #include "java_launch_dialog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/http_services.hpp"
@@ -779,7 +780,8 @@ class DriverManagerPane final : public WorkspacePane {
         connect(javaSource_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateJava(); });
         connect(javaPath_, &QLineEdit::textChanged, this, [this] { updateJava(); });
         connect(browse, &QPushButton::clicked, this, [this] {
-            const auto path = QFileDialog::getOpenFileName(this, "选择 Java 可执行文件", javaPath_->text());
+            const auto path = QFileDialog::getOpenFileName(
+                this, "选择 Java 可执行文件", quesail::ui::defaultOpenDirectory(this, javaPath_->text()));
             if (!path.isEmpty()) javaPath_->setText(path);
         });
         connect(javaSave_, &QPushButton::clicked, this, [this] {
@@ -899,7 +901,8 @@ class DriverManagerPane final : public WorkspacePane {
             else if (!entry->vendorUrl.isEmpty()) QDesktopServices::openUrl(entry->vendorUrl);
         });
         connect(localJar_, &QPushButton::clicked, this, [this] {
-            const auto path = QFileDialog::getOpenFileName(this, "选择此连接的厂商 JDBC JAR", {}, "JDBC 驱动 (*.jar)");
+            const auto path = QFileDialog::getOpenFileName(
+                this, "选择此连接的厂商 JDBC JAR", quesail::ui::defaultOpenDirectory(this), "JDBC 驱动 (*.jar)");
             const QFileInfo jar(path);
             if (path.isEmpty()) return;
             if (!jar.isFile() || !jar.isReadable() || jar.suffix().compare("jar", Qt::CaseInsensitive) != 0) {

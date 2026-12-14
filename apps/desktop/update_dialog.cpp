@@ -1,6 +1,7 @@
 #include "update_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QCoreApplication>
@@ -437,7 +438,8 @@ void UpdateDialog::checkRemoteUpdates() {
 
 void UpdateDialog::importLocalManifest() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("导入本地更新清单"), QString(), QStringLiteral("JSON 清单 (*.json);;所有文件 (*)"));
+        this, QStringLiteral("导入本地更新清单"), quesail::ui::defaultOpenDirectory(this),
+        QStringLiteral("JSON 清单 (*.json);;所有文件 (*)"));
     if (path.isEmpty())
         return;
 
@@ -549,7 +551,8 @@ void UpdateDialog::updateCheckBanner() {
 
 void UpdateDialog::selectAndVerifyPackage() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择安装包文件"), QString(), QStringLiteral("安装包与归档 (*.*)"));
+        this, QStringLiteral("选择安装包文件"), quesail::ui::defaultOpenDirectory(this),
+        QStringLiteral("安装包与归档 (*.*)"));
     if (path.isEmpty())
         return;
 

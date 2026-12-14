@@ -6,6 +6,7 @@
 #include "quesail/agent_review.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_management.hpp"
@@ -2155,7 +2156,8 @@ void AiAssistant::saveHistory() {
 void AiAssistant::attachFile() {
     if (isBusy())
         return;
-    const auto path = QFileDialog::getOpenFileName(this, "附带 SQL 文件", {}, "SQL (*.sql);;文本 (*.txt)");
+    const auto path = QFileDialog::getOpenFileName(
+        this, "附带 SQL 文件", quesail::ui::defaultOpenDirectory(this), "SQL (*.sql);;文本 (*.txt)");
     if (path.isEmpty())
         return;
     const QFileInfo info(path);
@@ -2235,7 +2237,9 @@ void AiAssistant::exportTurn() {
         return;
     }
     const auto session = turns_.at(index).session;
-    const auto target = QFileDialog::getSaveFileName(this, "导出 AI 回复", "quesail-answer.md", "Markdown (*.md)");
+    const auto target = QFileDialog::getSaveFileName(
+        this, "导出 AI 回复", quesail::ui::defaultSaveFilePath(this, QStringLiteral("quesail-answer.md")),
+        "Markdown (*.md)");
     if (target.isEmpty())
         return;
     QSaveFile file(target);

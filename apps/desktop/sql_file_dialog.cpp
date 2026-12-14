@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "database_action_form.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
@@ -114,7 +115,8 @@ public:
         connect(exportFailed_, &QPushButton::clicked, this, [this] {
             if (failedSqlExport_.isEmpty()) return;
             const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出失败 SQL"),
-                QStringLiteral("failed-statements.sql"), QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
+                quesail::ui::defaultSaveFilePath(this, QStringLiteral("failed-statements.sql")),
+                QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
             if (path.isEmpty()) return;
             QSaveFile file(path);
             const auto bytes = failedSqlExport_.toUtf8();
@@ -123,7 +125,8 @@ public:
         });
         connect(exportLog_, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出执行日志"),
-                QStringLiteral("sql-execution-log.txt"), QStringLiteral("文本文件 (*.txt);;所有文件 (*)"));
+                quesail::ui::defaultSaveFilePath(this, QStringLiteral("sql-execution-log.txt")),
+                QStringLiteral("文本文件 (*.txt);;所有文件 (*)"));
             if (path.isEmpty()) return;
             QFile file(path);
             if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -362,7 +365,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     };
 
     connect(browse, &QPushButton::clicked, dialog, [=] {
-        auto* picker = new QFileDialog(dialog, "选择 SQL 文件");
+        auto* picker = new QFileDialog(dialog, "选择 SQL 文件", quesail::ui::defaultOpenDirectory(dialog));
         picker->setObjectName("sqlTaskFilePicker");
         picker->setAttribute(Qt::WA_DeleteOnClose);
         picker->setFileMode(QFileDialog::ExistingFiles);

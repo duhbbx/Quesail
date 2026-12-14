@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "debug_controller.hpp"
 #include "editor.hpp"
+#include "export_paths.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/script_document.hpp"
@@ -1407,7 +1408,8 @@ void DebugPane::insertSplTraceSql(const QString &sql) {
     appendOutput("已插入 SPL 追踪语句。请检查定义，并在测试环境中保存和调用。");
 }
 void DebugPane::openSplTrace() {
-    const auto path = QFileDialog::getOpenFileName(this, "打开本地 SPL 追踪文件", {},
+    const auto path = QFileDialog::getOpenFileName(this, "打开本地 SPL 追踪文件",
+        quesail::ui::defaultOpenDirectory(this),
         "追踪文件 (*.trace *.log *.out *.txt);;所有文件 (*)");
     if (path.isEmpty())
         return;

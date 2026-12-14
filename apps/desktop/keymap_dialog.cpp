@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -358,7 +359,8 @@ void KeymapDialog::resetToBuiltinPreset() {
 
 void KeymapDialog::importJson() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("导入快捷键方案"), QString(), QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+        this, QStringLiteral("导入快捷键方案"), quesail::ui::defaultOpenDirectory(this),
+        QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
     if (path.isEmpty())
         return;
 
@@ -391,7 +393,8 @@ void KeymapDialog::importJson() {
 void KeymapDialog::exportJson() {
     const QString suggested = QStringLiteral("quesail-keymap-%1.json").arg(quesail::keymapPresetKey(profile_.preset));
     const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("导出快捷键方案"), suggested, QStringLiteral("JSON 文件 (*.json)"));
+        this, QStringLiteral("导出快捷键方案"), quesail::ui::defaultSaveFilePath(this, suggested),
+        QStringLiteral("JSON 文件 (*.json)"));
     if (path.isEmpty())
         return;
 

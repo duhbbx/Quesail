@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quick_action_icons.hpp"
 #include <QAbstractTableModel>
@@ -1113,7 +1114,7 @@ void LineagePlanPane::loadPlanJsonFile(bool isBefore) {
         this,
         isBefore ? QStringLiteral("选择 Before 执行计划 JSON 文件")
                  : QStringLiteral("选择 After 执行计划 JSON 文件"),
-        {},
+        quesail::ui::defaultOpenDirectory(this),
         QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
     if (path.isEmpty())
         return;

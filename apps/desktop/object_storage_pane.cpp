@@ -1,6 +1,7 @@
 #include "object_storage_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "quesail/local_store.hpp"
 
 #include <QApplication>
@@ -564,7 +565,10 @@ void ObjectStoragePane::downloadSelectedObject() {
     if (!idx.isValid() || idx.row() >= entries_.size() || currentBucket_.isEmpty()) return;
     const auto &entry = entries_.at(idx.row());
     if (entry.folder) return;
-    const QString savePath = QFileDialog::getSaveFileName(this, "下载对象", entry.displayName);
+    const QString savePath = QFileDialog::getSaveFileName(
+        this, "下载对象",
+        quesail::ui::defaultSaveFilePath(
+            this, entry.displayName.trimmed().isEmpty() ? QStringLiteral("download") : entry.displayName.trimmed()));
     if (savePath.isEmpty()) return;
     abortActiveReply();
     try {
@@ -603,7 +607,8 @@ void ObjectStoragePane::uploadObjectFile() {
         statusLabel_->setText("请先选择一个存储桶");
         return;
     }
-    const QString localPath = QFileDialog::getOpenFileName(this, "选择要上传的文件");
+    const QString localPath = QFileDialog::getOpenFileName(
+        this, "选择要上传的文件", quesail::ui::defaultOpenDirectory(this));
     if (localPath.isEmpty()) return;
     QFile file(localPath);
     if (!file.open(QIODevice::ReadOnly)) {

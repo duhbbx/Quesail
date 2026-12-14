@@ -7,6 +7,7 @@
 #include "dictionary_wizard.hpp"
 #include "editor.hpp"
 #include "er_pane.hpp"
+#include "export_paths.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "source_pane.hpp"
@@ -64,6 +65,11 @@
 #include <QTreeWidget>
 #include <QtTest>
 
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 using namespace quesail;
 
 class ThemeSystemTest : public QObject {
@@ -86,6 +92,7 @@ private slots:
     void erPaneAndCanvasFollowAllFourThemes();
     void dictionaryWizardFollowsAllThemesAndEnUs();
     void i18nAndDependencyGraphRegressions();
+    void defaultFileDialogDirectoriesAndSaveFilenames();
 };
 
 #ifndef Q_MOC_RUN
@@ -1657,6 +1664,85 @@ void ThemeSystemTest::i18nAndDependencyGraphRegressions() {
         QVERIFY2(!hasCjkChar(translated), qPrintable(translated));
     }
     QVERIFY(!NavigationPane::isTranslatableNode(sshConn));
+}
+
+void ThemeSystemTest::defaultFileDialogDirectoriesAndSaveFilenames() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString homePath = QDir::cleanPath(QDir::homePath());
+    const QString existingDir = QDir::cleanPath(tempDir.filePath(QStringLiteral("configured-downloads")));
+    const QString missingDir = QDir::cleanPath(tempDir.filePath(QStringLiteral("missing-downloads")));
+    QVERIFY(QDir().mkpath(existingDir));
+
+    const QVariant prevAppProp = qApp->property("quesailExportDirectory");
+    const auto restoreApp = qScopeGuard([prevAppProp] {
+        qApp->setProperty("quesailExportDirectory", prevAppProp);
+    });
+    qApp->setProperty("quesailExportDirectory", QVariant());
+
+    // 1. Existing configured download directory is used for both Open and Save with sanitized default filename.
+    QWidget host;
+    ui::setExportDirectory(host, existingDir);
+    QCOMPARE(ui::exportDirectory(&host), existingDir);
+    QCOMPARE(ui::defaultOpenDirectory(&host), existingDir);
+    QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("report.sql")),
+             QDir(existingDir).filePath(QStringLiteral("report.sql")));
+    QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("../sub/bad:name*.sql")),
+             QDir(existingDir).filePath(QStringLiteral("bad_name_.sql")));
+    QCOMPARE(ui::defaultSaveFilePath(&host, QString()),
+             QDir(existingDir).filePath(QStringLiteral("quesail-export")));
+
+    // 2. Missing configured download directory falls back to user home directory (not OS Downloads).
+    ui::setExportDirectory(host, missingDir);
+    QCOMPARE(ui::exportDirectory(&host), homePath);
+    QCOMPARE(ui::defaultOpenDirectory(&host), homePath);
+    QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("export.json")),
+             QDir(homePath).filePath(QStringLiteral("export.json")));
+
+    // 3. Unset configured directory uses accessible OS downloads, or falls back to home when OS downloads cannot open.
+    const QString fakeHome = QDir::cleanPath(tempDir.filePath(QStringLiteral("fake-home")));
+    QVERIFY(QDir().mkpath(fakeHome));
+    QCOMPARE(ui::resolveDownloadDirectory(QString(), existingDir, false, fakeHome), existingDir);
+    QCOMPARE(ui::resolveDownloadDirectory(QString(), missingDir, false, fakeHome), fakeHome);
+    QCOMPARE(ui::resolveDownloadDirectory(QString(), missingDir, true, fakeHome), fakeHome);
+
+#ifndef Q_OS_WIN
+    if (::geteuid() != 0) {
+        const QString lockedDir = QDir::cleanPath(tempDir.filePath(QStringLiteral("locked-downloads")));
+        const QString readOnlyDir = QDir::cleanPath(tempDir.filePath(QStringLiteral("readonly-downloads")));
+        QVERIFY(QDir().mkpath(lockedDir));
+        QVERIFY(QDir().mkpath(readOnlyDir));
+        const auto restorePerms = qScopeGuard([&] {
+            ::chmod(QFile::encodeName(lockedDir).constData(), 0755);
+            ::chmod(QFile::encodeName(readOnlyDir).constData(), 0755);
+        });
+
+        // Unreadable / non-traversable directory cannot be opened -> falls back to home for both Open & Save.
+        QCOMPARE(::chmod(QFile::encodeName(lockedDir).constData(), 0000), 0);
+        ui::setExportDirectory(host, lockedDir);
+        QCOMPARE(ui::exportDirectory(&host), homePath);
+        QCOMPARE(ui::defaultOpenDirectory(&host), homePath);
+        QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("query.sql")),
+                 QDir(homePath).filePath(QStringLiteral("query.sql")));
+        QCOMPARE(ui::defaultOpenDirectory(&host, lockedDir), homePath);
+        QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("query.sql"), lockedDir),
+                 QDir(homePath).filePath(QStringLiteral("query.sql")));
+
+        // Read-only directory can still be opened, but Save falls back to home.
+        QCOMPARE(::chmod(QFile::encodeName(readOnlyDir).constData(), 0555), 0);
+        ui::setExportDirectory(host, readOnlyDir);
+        QCOMPARE(ui::defaultOpenDirectory(&host), readOnlyDir);
+        QCOMPARE(ui::defaultSaveFilePath(&host, QStringLiteral("query.sql")),
+                 QDir(homePath).filePath(QStringLiteral("query.sql")));
+    }
+#endif
+
+    // 4. Parentless dialogs inherit configured download directory propagated from MainWindow.
+    QMainWindow mainWindow;
+    ui::setExportDirectory(mainWindow, existingDir);
+    QCOMPARE(ui::defaultOpenDirectory(nullptr), existingDir);
+    QCOMPARE(ui::defaultSaveFilePath(nullptr, QStringLiteral("backup.sql")),
+             QDir(existingDir).filePath(QStringLiteral("backup.sql")));
 }
 
 #endif

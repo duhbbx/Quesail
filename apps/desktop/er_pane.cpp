@@ -873,7 +873,8 @@ void ErPane::exportDocuments() {
     if (type == "矢量 SVG（标准 ER 图）" || type == "矢量 SVG（陈氏 ER 图）") {
         const auto filePath = QFileDialog::getSaveFileName(
             this, "导出完整画布 SVG",
-            QDir(ui::exportDirectory(this)).filePath(
+            ui::defaultSaveFilePath(
+                this,
                 (project_.title.trimmed().isEmpty() ? QStringLiteral("er-model") : project_.title.trimmed()) + ".svg"),
             "SVG 矢量图 (*.svg)");
         if (filePath.isEmpty()) return;

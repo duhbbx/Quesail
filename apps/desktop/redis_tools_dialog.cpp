@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/query_service.hpp"
 #include "result_model.hpp"
@@ -360,8 +361,9 @@ private:
         if (busy_ || (!wholeDatabase_ && (keys_.isEmpty() || keys_.size()>keyLimit))) return;
         live_->setChecked(false);
         const auto extension = csv ? QStringLiteral(".csv") : QStringLiteral(".json");
-        auto path = QFileDialog::getSaveFileName(this, "导出 Redis 数据", "redis-backup" + extension,
-                                                 csv ? "CSV (*.csv)" : "JSON (*.json)");
+        auto path = QFileDialog::getSaveFileName(
+            this, "导出 Redis 数据", quesail::ui::defaultSaveFilePath(this, QStringLiteral("redis-backup") + extension),
+            csv ? "CSV (*.csv)" : "JSON (*.json)");
         if (path.isEmpty()) return;
         if (!path.endsWith(extension, Qt::CaseInsensitive)) path += extension;
         RedisOperationRequest request;
@@ -400,7 +402,8 @@ private:
     void importBackup() {
         if (busy_ || readOnly_) return;
         live_->setChecked(false);
-        const auto path = QFileDialog::getOpenFileName(this, "导入 Redis 备份", {}, "Quesail Redis JSON (*.json)");
+        const auto path = QFileDialog::getOpenFileName(
+            this, "导入 Redis 备份", quesail::ui::defaultOpenDirectory(this), "Quesail Redis JSON (*.json)");
         if (path.isEmpty()) return;
         QFile file(path);
         auto entries = readBackup(file);
@@ -445,7 +448,8 @@ private:
         live_->setChecked(false);
         const auto executable = redisExecutable("redis-check-rdb");
         if (executable.isEmpty()) { status_->setText("未找到 redis-check-rdb"); return; }
-        const auto path = QFileDialog::getOpenFileName(this, "分析 Redis RDB", {}, "Redis RDB (*.rdb);;所有文件 (*)");
+        const auto path = QFileDialog::getOpenFileName(
+            this, "分析 Redis RDB", quesail::ui::defaultOpenDirectory(this), "Redis RDB (*.rdb);;所有文件 (*)");
         if (path.isEmpty()) return;
         const QFileInfo info(path);
         const qint64 fileLimit = restore ? backupLimit : 256 * 1024 * 1024;

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractItemView>
@@ -588,7 +589,8 @@ void PluginManagerDialog::importPluginPackage() {
     if (busy_)
         return;
 
-    const QString dirPath = QFileDialog::getExistingDirectory(this, QStringLiteral("选择插件包目录"));
+    const QString dirPath = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择插件包目录"), quesail::ui::defaultOpenDirectory(this));
     if (dirPath.isEmpty())
         return;
 

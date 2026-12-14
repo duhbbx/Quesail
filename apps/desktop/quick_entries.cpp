@@ -838,7 +838,8 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         } catch (const std::exception& e) { showError("移动查询失败", QString::fromUtf8(e.what())); }
     });
     connect(import, &QToolButton::clicked, pane, [this, pane] {
-        const auto path = QFileDialog::getOpenFileName(this, "导入 SQL 到查询库", {}, "SQL 文件 (*.sql)");
+        const auto path = QFileDialog::getOpenFileName(
+            this, "导入 SQL 到查询库", quesail::ui::defaultOpenDirectory(this), "SQL 文件 (*.sql)");
         if (path.isEmpty()) return;
         const auto name = askQueryName(this, QFileInfo(path).completeBaseName());
         if (name.isEmpty()) return;

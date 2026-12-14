@@ -7,6 +7,7 @@
 #include "task_center.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/types.hpp"
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -47,6 +48,43 @@ QString suffixFor(const QString &filter) {
 QString filename(const QString &stem, const QString &suffix) {
   return suffix.isEmpty() ? stem : stem + '.' + suffix;
 }
+
+QString expandUserPath(QString raw) {
+  raw = raw.trimmed();
+  if (raw == QLatin1String("~"))
+    return QDir::homePath();
+  if (raw.startsWith(QStringLiteral("~/")))
+    return QDir::home().filePath(raw.mid(2));
+  return raw;
+}
+
+bool hasControlChars(const QString &value) {
+  for (const QChar ch : value) {
+    if (ch.unicode() < 32)
+      return true;
+  }
+  return false;
+}
+
+QString sanitizeFileName(QString raw) {
+  raw = QFileInfo(raw.trimmed()).fileName();
+  const QString cleaned = namePart(raw);
+  return cleaned.isEmpty() ? QStringLiteral("quesail-export") : cleaned;
+}
+
+QString configuredDirectoryProperty(const QWidget *widget) {
+  for (; widget; widget = widget->parentWidget()) {
+    const auto setting = widget->property(directoryProperty);
+    if (setting.isValid())
+      return setting.toString();
+  }
+  if (qApp) {
+    const auto appSetting = qApp->property(directoryProperty);
+    if (appSetting.isValid())
+      return appSetting.toString();
+  }
+  return {};
+}
 } // namespace
 
 ExportContext exportContext(const ConnectionProfile &profile, QString database, QString schema) {
@@ -68,21 +106,86 @@ QString systemDownloadDirectory() {
   return path.isEmpty() ? QDir::home().filePath("Downloads") : path;
 }
 
+bool isAccessibleDirectory(const QString &directoryPath, bool forWrite) {
+  const QString expanded = expandUserPath(directoryPath);
+  if (expanded.isEmpty() || hasControlChars(expanded))
+    return false;
+  const QFileInfo info(QDir::cleanPath(expanded));
+  if (!info.exists() || !info.isDir() || !info.isReadable())
+    return false;
+#ifndef Q_OS_WIN
+  if (!info.isExecutable())
+    return false;
+#endif
+  if (forWrite && !info.isWritable())
+    return false;
+  return true;
+}
+
+QString resolveDownloadDirectory(const QString &configuredDir,
+                                 const QString &systemDownloadDir,
+                                 bool forWrite,
+                                 const QString &homeDir) {
+  const QString fallbackHome = homeDir.trimmed().isEmpty()
+      ? QDir::homePath()
+      : QDir::cleanPath(expandUserPath(homeDir));
+  const QString configured = expandUserPath(configuredDir);
+  if (!configured.isEmpty()) {
+    if (isAccessibleDirectory(configured, forWrite))
+      return QDir::cleanPath(QFileInfo(configured).absoluteFilePath());
+    return fallbackHome;
+  }
+  const QString systemDir = expandUserPath(systemDownloadDir);
+  if (isAccessibleDirectory(systemDir, forWrite))
+    return QDir::cleanPath(QFileInfo(systemDir).absoluteFilePath());
+  return fallbackHome;
+}
+
 void setExportDirectory(QWidget &widget, const QString &customDirectory) {
   widget.setProperty(directoryProperty, customDirectory);
+  if (qApp && widget.inherits("QMainWindow"))
+    qApp->setProperty(directoryProperty, customDirectory);
+}
+
+QString resolveDefaultFileDirectory(const QWidget *widget, bool forWrite) {
+  return resolveDownloadDirectory(configuredDirectoryProperty(widget), systemDownloadDirectory(), forWrite);
 }
 
 QString exportDirectory(const QWidget *widget) {
-  for (; widget; widget = widget->parentWidget()) {
-    const auto setting = widget->property(directoryProperty);
-    if (!setting.isValid())
-      continue;
-    const auto directory = setting.toString();
-    if (!directory.isEmpty() && QFileInfo(directory).isDir())
-      return directory;
-    break;
+  return resolveDefaultFileDirectory(widget, true);
+}
+
+QString defaultOpenDirectory(const QWidget *widget, const QString &preferredPath) {
+  const QString expanded = expandUserPath(preferredPath);
+  if (!expanded.isEmpty() && !hasControlChars(expanded)) {
+    const QFileInfo pref(expanded);
+    if (pref.isDir()) {
+      if (isAccessibleDirectory(pref.absoluteFilePath(), false))
+        return QDir::cleanPath(pref.absoluteFilePath());
+    } else if ((pref.isFile() || pref.isAbsolute()) && isAccessibleDirectory(pref.absolutePath(), false)) {
+      return QDir::cleanPath(pref.absolutePath());
+    }
   }
-  return systemDownloadDirectory();
+  return resolveDefaultFileDirectory(widget, false);
+}
+
+QString defaultSaveFilePath(const QWidget *widget, const QString &defaultFileName,
+                            const QString &preferredPath) {
+  const QString sanitizedDefault = sanitizeFileName(defaultFileName);
+  const QString expanded = expandUserPath(preferredPath);
+  if (!expanded.isEmpty() && !hasControlChars(expanded)) {
+    const QFileInfo pref(expanded);
+    if (pref.isDir()) {
+      if (isAccessibleDirectory(pref.absoluteFilePath(), true))
+        return QDir(QDir::cleanPath(pref.absoluteFilePath())).filePath(sanitizedDefault);
+    } else if (pref.isAbsolute() && isAccessibleDirectory(pref.absolutePath(), true)) {
+      const QString prefName = pref.fileName().trimmed();
+      return QDir(QDir::cleanPath(pref.absolutePath()))
+          .filePath(prefName.isEmpty() ? sanitizedDefault : sanitizeFileName(prefName));
+    }
+  }
+  const QString baseDir = resolveDefaultFileDirectory(widget, true);
+  return QDir(baseDir).filePath(sanitizedDefault);
 }
 
 QString exportStem(const ExportContext &context, const QString &purpose, const QDateTime &time) {

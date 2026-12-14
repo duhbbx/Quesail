@@ -275,7 +275,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
             const auto context = quesail::ui::exportContext(profile_, original_.node.database,
                                                               original_.node.schema);
             const auto path = action == A::ImportCsv
-                ? QFileDialog::getOpenFileName(this, "导入 CSV", {}, filter)
+                ? QFileDialog::getOpenFileName(this, "导入 CSV", quesail::ui::defaultOpenDirectory(this), filter)
                 : quesail::ui::chooseExportFile(this, "保存文件", context, purpose, filter);
             if (!path.isEmpty()) file_->setText(path);
         });
@@ -619,8 +619,8 @@ void TableTaskDialog::selectGenerationConfiguration() {
     if (ok) applyGenerationConfiguration(quesail::generationConfigurationFromJson(entries.value(name).toObject()));
 }
 void TableTaskDialog::importGenerationConfiguration() {
-    const auto path = QFileDialog::getOpenFileName(this, "导入数据生成配置", quesail::ui::exportDirectory(this),
-                                                   "数据生成配置 (*.json)");
+    const auto path = QFileDialog::getOpenFileName(
+        this, "导入数据生成配置", quesail::ui::defaultOpenDirectory(this), "数据生成配置 (*.json)");
     if (!path.isEmpty()) applyGenerationConfiguration(quesail::importGenerationConfiguration(path));
 }
 void TableTaskDialog::exportGenerationConfiguration() {

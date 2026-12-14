@@ -3,6 +3,7 @@
 #include "ssh_terminal.hpp"
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/local_store.hpp"
 #include <algorithm>
@@ -1004,7 +1005,8 @@ private:
         localPath_->setAccessibleName("本地目录");
         row->addWidget(localPath_, 1);
         button(row, "选择目录", "sftpChooseLocalDirectory", Icon::Folder, [this] {
-            const auto path = QFileDialog::getExistingDirectory(pane_, "选择本地目录", localDirectory_);
+            const auto path = QFileDialog::getExistingDirectory(
+                pane_, "选择本地目录", quesail::ui::defaultOpenDirectory(pane_, localDirectory_));
             if (!path.isEmpty()) showLocalDirectory(path);
         });
         layout->addLayout(row);
@@ -1545,7 +1547,10 @@ quesail_cwd)OSC7"));
     void upload() {
         QStringList paths;
         for (const auto &item : localFiles_->selectionModel()->selectedRows()) paths << localModel_->filePath(item);
-        if (paths.isEmpty()) paths = QFileDialog::getOpenFileNames(pane_, "选择要上传的文件", localDirectory_);
+        if (paths.isEmpty()) {
+            paths = QFileDialog::getOpenFileNames(
+                pane_, "选择要上传的文件", quesail::ui::defaultOpenDirectory(pane_, localDirectory_));
+        }
         uploadFiles(paths, directory_);
     }
 
@@ -1585,7 +1590,10 @@ quesail_cwd)OSC7"));
         const auto name = item->data(0, Qt::UserRole).toString();
         const auto source = childPath(directory_, name);
         const auto size = item->data(0, Qt::UserRole + 3).toLongLong();
-        const auto target = QFileDialog::getSaveFileName(pane_, "另存远程文件", QDir(localDirectory_).filePath(name));
+        const auto target = QFileDialog::getSaveFileName(
+            pane_, "另存远程文件",
+            quesail::ui::defaultSaveFilePath(
+                pane_, name.trimmed().isEmpty() ? QStringLiteral("remote-file") : name.trimmed(), localDirectory_));
         if (!target.isEmpty()) runTransfer({{source, target, size, QFileInfo::exists(target)}}, false);
     }
 

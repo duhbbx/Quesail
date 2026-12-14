@@ -1,6 +1,7 @@
 #include "migration_copilot_panel.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -888,7 +889,8 @@ void MigrationCopilotPanel::openMemoryInspector() {
 
     connect(kbImportBtn, &QToolButton::clicked, &dlg, [&] {
         const QString path = QFileDialog::getOpenFileName(
-            &dlg, QStringLiteral("导入 L4 方言知识库 JSON"), QString{}, QStringLiteral("JSON 文件 (*.json)"));
+            &dlg, QStringLiteral("导入 L4 方言知识库 JSON"), quesail::ui::defaultOpenDirectory(&dlg),
+            QStringLiteral("JSON 文件 (*.json)"));
         if (path.isEmpty())
             return;
         int importedCount = 0;
@@ -906,7 +908,8 @@ void MigrationCopilotPanel::openMemoryInspector() {
 
     connect(kbExportBtn, &QToolButton::clicked, &dlg, [&] {
         const QString path = QFileDialog::getSaveFileName(
-            &dlg, QStringLiteral("导出 L4 方言知识库 JSON"), QStringLiteral("migration_kb.json"),
+            &dlg, QStringLiteral("导出 L4 方言知识库 JSON"),
+            quesail::ui::defaultSaveFilePath(&dlg, QStringLiteral("migration_kb.json")),
             QStringLiteral("JSON 文件 (*.json)"));
         if (path.isEmpty())
             return;

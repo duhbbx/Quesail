@@ -3990,7 +3990,7 @@ void MainWindow::setupMenus() {
     languageMenu_->addSeparator();
     auto *importLangAct = addIconAction(*languageMenu_, Icon::Import, "导入语言包", this, [this] {
         const QString filePath = QFileDialog::getOpenFileName(
-            this, quesail::trText("导入语言包"), dataDirectory_, QStringLiteral("JSON (*.json)"));
+            this, quesail::trText("导入语言包"), quesail::ui::defaultOpenDirectory(this), QStringLiteral("JSON (*.json)"));
         if (filePath.isEmpty())
             return;
         QFile f(filePath);
@@ -4028,8 +4028,8 @@ void MainWindow::setupMenus() {
     importLangAct->setObjectName("menuImportLanguagePack");
     auto *exportLangAct = addIconAction(*languageMenu_, Icon::Export, "导出翻译模板", this, [this] {
         const auto lang = quesail::currentUiLanguage();
-        const QString suggested = QDir(dataDirectory_).filePath(
-            QStringLiteral("quesail-i18n-%1.json").arg(quesail::uiLanguageKey(lang)));
+        const QString suggested = quesail::ui::defaultSaveFilePath(
+            this, QStringLiteral("quesail-i18n-%1.json").arg(quesail::uiLanguageKey(lang)));
         const QString filePath = QFileDialog::getSaveFileName(
             this, quesail::trText("导出翻译模板"), suggested, QStringLiteral("JSON (*.json)"));
         if (filePath.isEmpty())
@@ -4241,7 +4241,7 @@ void MainWindow::rebuildThemeMenu() {
     themeMenu_->addSeparator();
     auto *importThemeAct = addIconAction(*themeMenu_, Icon::Import, "导入主题 JSON", this, [this] {
         const QString filePath = QFileDialog::getOpenFileName(
-            this, quesail::trText("导入主题 JSON"), dataDirectory_, QStringLiteral("JSON (*.json)"));
+            this, quesail::trText("导入主题 JSON"), quesail::ui::defaultOpenDirectory(this), QStringLiteral("JSON (*.json)"));
         if (filePath.isEmpty())
             return;
         QFile f(filePath);
@@ -4269,7 +4269,7 @@ void MainWindow::rebuildThemeMenu() {
 
     auto *exportThemeAct = addIconAction(*themeMenu_, Icon::Export, "导出当前主题模板", this, [this] {
         const auto spec = quesail::activeThemeSpec();
-        const QString suggested = QDir(dataDirectory_).filePath(spec.id + QStringLiteral(".json"));
+        const QString suggested = quesail::ui::defaultSaveFilePath(this, spec.id + QStringLiteral(".json"));
         const QString filePath = QFileDialog::getSaveFileName(
             this, quesail::trText("导出当前主题模板"), suggested, QStringLiteral("JSON (*.json)"));
         if (filePath.isEmpty())
@@ -4769,7 +4769,7 @@ void MainWindow::restoreSession() {
 
 void MainWindow::openSqlFile() {
     auto paths = QFileDialog::getOpenFileNames(
-        this, "打开 SQL 文件", {}, "SQL 文件 (*.sql);;所有文件 (*)");
+        this, "打开 SQL 文件", quesail::ui::defaultOpenDirectory(this), "SQL 文件 (*.sql);;所有文件 (*)");
     if (paths.isEmpty())
         return;
     constexpr int kMaxMultiSqlFiles = 20;

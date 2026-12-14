@@ -1,6 +1,6 @@
 #include "third_party_import_dialog.hpp"
 #include "quesail/i18n.hpp"
-
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
@@ -413,7 +413,7 @@ void ThirdPartyImportDialog::chooseConfigFile() {
     const auto path = QFileDialog::getOpenFileName(
         this,
         QStringLiteral("选择第三方客户端配置文件"),
-        currentFilePath_.isEmpty() ? QString() : QFileInfo(currentFilePath_).absolutePath(),
+        quesail::ui::defaultOpenDirectory(this, currentFilePath_),
         QStringLiteral("支持的配置 (*.ncx *.json *.xml *.plist);;Navicat (*.ncx);;DBeaver (*.json);;DataGrip (*.xml);;TablePlus (*.plist);;所有文件 (*)"));
     if (path.isEmpty())
         return;

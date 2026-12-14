@@ -1,5 +1,6 @@
 #include "namespace_dialog.hpp"
 #include "database_action_form.hpp"
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include <QFileDialog>
@@ -190,8 +191,14 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
     line->addWidget(browse);
     fields->addRow("数据库文件", pathRow);
     connect(browse, &QPushButton::clicked, this, [this] {
+      QString defaultName = name_->text().trimmed();
+      if (defaultName.isEmpty())
+        defaultName = QStringLiteral("new-database.db");
+      else if (!defaultName.contains(QLatin1Char('.')))
+        defaultName += QStringLiteral(".db");
       auto file = QFileDialog::getSaveFileName(
-          this, "新建 SQLite 数据库", path_->text(),
+          this, "新建 SQLite 数据库",
+          quesail::ui::defaultSaveFilePath(this, defaultName, path_->text()),
           "SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)", nullptr,
           QFileDialog::DontConfirmOverwrite);
       if (!file.isEmpty())

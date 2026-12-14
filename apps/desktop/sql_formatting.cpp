@@ -731,7 +731,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(chooseDirectory, &QPushButton::clicked, &dialog, [&dialog, exportDirectory] {
     const auto current = exportDirectory->text().trimmed();
     const auto chosen = QFileDialog::getExistingDirectory(&dialog, "选择默认保存目录",
-        QFileInfo(current).isDir() ? current : quesail::ui::systemDownloadDirectory());
+        quesail::ui::defaultOpenDirectory(&dialog, current));
     if (!chosen.isEmpty())
       exportDirectory->setText(QDir::toNativeSeparators(chosen));
   });

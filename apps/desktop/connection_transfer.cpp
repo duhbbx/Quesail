@@ -433,7 +433,12 @@ quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const 
 }
 
 void ConnectionController::importOpenSshConfig() {
-    const auto path = QFileDialog::getOpenFileName(owner_, "导入 OpenSSH 配置", QDir::home().filePath(".ssh/config"));
+    const QString sshConfig = QDir::home().filePath(QStringLiteral(".ssh/config"));
+    const QString initialPath = (QFileInfo(sshConfig).isFile() &&
+                                 quesail::ui::isAccessibleDirectory(QFileInfo(sshConfig).absolutePath()))
+                                    ? sshConfig
+                                    : quesail::ui::defaultOpenDirectory(owner_, QDir::home().filePath(QStringLiteral(".ssh")));
+    const auto path = QFileDialog::getOpenFileName(owner_, "导入 OpenSSH 配置", initialPath);
     if (path.isEmpty()) return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024) {
@@ -481,7 +486,7 @@ void ConnectionController::importOpenSshConfig() {
 }
 
 void ConnectionController::importConnections() {
-    const auto path = QFileDialog::getOpenFileName(owner_, "导入连接", exportDirectory(owner_),
+    const auto path = QFileDialog::getOpenFileName(owner_, "导入连接", quesail::ui::defaultOpenDirectory(owner_),
                                                    "Quesail 连接 (*.json *.ndconn)");
     if (path.isEmpty()) return;
     try {

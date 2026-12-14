@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "export_paths.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql_editor_helpers.hpp"
@@ -298,7 +299,8 @@ void SqlEditor::saveCodeScreenshot() {
     const QString code = selectedSqlOrAll();
     if (code.trimmed().isEmpty())
         return;
-    const QString path = QFileDialog::getSaveFileName(this, "保存代码截图", "query.png", "PNG 图片 (*.png)");
+    const QString path = QFileDialog::getSaveFileName(
+        this, "保存代码截图", quesail::ui::defaultSaveFilePath(this, QStringLiteral("query.png")), "PNG 图片 (*.png)");
     if (path.isEmpty())
         return;
     const bool dark = QApplication::instance() &&

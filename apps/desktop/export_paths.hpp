@@ -18,8 +18,17 @@ struct ExportContext {
 
 ExportContext exportContext(const ConnectionProfile &, QString database = {}, QString schema = {});
 QString systemDownloadDirectory();
+bool isAccessibleDirectory(const QString &directoryPath, bool forWrite = false);
+QString resolveDownloadDirectory(const QString &configuredDir,
+                                 const QString &systemDownloadDir,
+                                 bool forWrite = false,
+                                 const QString &homeDir = {});
 void setExportDirectory(QWidget &, const QString &customDirectory);
+QString resolveDefaultFileDirectory(const QWidget *, bool forWrite = false);
 QString exportDirectory(const QWidget *);
+QString defaultOpenDirectory(const QWidget *, const QString &preferredPath = {});
+QString defaultSaveFilePath(const QWidget *, const QString &defaultFileName,
+                            const QString &preferredPath = {});
 QString exportStem(const ExportContext &, const QString &purpose,
                    const QDateTime &time = QDateTime::currentDateTime());
 QString chooseExportFile(QWidget *, const QString &title, const ExportContext &,

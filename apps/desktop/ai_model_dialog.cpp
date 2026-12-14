@@ -1,6 +1,7 @@
 #include "ai_model_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 #include "preferences_widgets.hpp"
 #include <QCloseEvent>
 #include <QDoubleValidator>
@@ -426,7 +427,8 @@ public:
         });
         QObject::connect(&finishEdit, &QPushButton::clicked, this, [this] { commitEditor(); });
         QObject::connect(&chooseExecutable, &QPushButton::clicked, this, [this] {
-            const auto path = QFileDialog::getOpenFileName(this, "选择 AI CLI");
+            const auto path = QFileDialog::getOpenFileName(
+                this, "选择 AI CLI", quesail::ui::defaultOpenDirectory(this, executable.text()));
             if (!path.isEmpty())
                 executable.setText(path);
         });
@@ -805,7 +807,8 @@ private:
         settings.addRow("附加目录", directory, {}, true);
         connect(&customSkillDirectory, &QCheckBox::toggled, this, &AiModelsPage::updateSkillDirectory);
         connect(&browseSkillDirectory, &QPushButton::clicked, this, [this] {
-            const auto selected = QFileDialog::getExistingDirectory(this, "选择 Skill 目录", skillDirectory.text());
+            const auto selected = QFileDialog::getExistingDirectory(
+                this, "选择 Skill 目录", quesail::ui::defaultOpenDirectory(this, skillDirectory.text()));
             if (!selected.isEmpty())
                 skillDirectory.setText(selected);
         });

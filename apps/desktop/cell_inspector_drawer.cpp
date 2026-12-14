@@ -1,6 +1,7 @@
 #include "cell_inspector_drawer.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -734,8 +735,10 @@ bool CellInspectorDrawer::exportCurrentValueToFile(const QString &path) {
     }
     QString target = path;
     if (target.isEmpty()) {
+        const QString defaultName =
+            (baseName.trimmed().isEmpty() ? QStringLiteral("cell-value") : baseName.trimmed()) + QLatin1Char('.') + ext;
         target = QFileDialog::getSaveFileName(this, QStringLiteral("导出单元格内容"),
-                                              baseName + QLatin1Char('.') + ext, filter);
+                                              quesail::ui::defaultSaveFilePath(this, defaultName), filter);
     }
     if (target.isEmpty())
         return false;

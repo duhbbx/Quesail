@@ -1,6 +1,6 @@
 #include "import_wizard_dialog.hpp"
 #include "quesail/i18n.hpp"
-
+#include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
@@ -971,7 +971,7 @@ void ImportWizardDialog::chooseFile() {
     const QStringList paths = QFileDialog::getOpenFileNames(
         this,
         QStringLiteral("选择导入文件（可多选 CSV/TSV）"),
-        QDir::homePath(),
+        quesail::ui::defaultOpenDirectory(this),
         QStringLiteral("数据文件 (*.xlsx *.csv *.tsv);;Excel 工作簿 (*.xlsx);;CSV 文件 (*.csv);;TSV 文件 (*.tsv);;所有文件 (*)"));
     if (paths.isEmpty())
         return;
