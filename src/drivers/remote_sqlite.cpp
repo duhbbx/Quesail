@@ -1,4 +1,5 @@
 #include "quesail/remote_sqlite.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 
 #include <QDir>
@@ -171,7 +172,7 @@ SqlitePathValidation validateSqliteDatabasePath(const QString& rawPath, bool cre
         return res;
     }
     if (!res.exists && !createIfMissing) {
-        res.error = QStringLiteral("SQLite 数据库文件不存在：%1").arg(res.normalizedPath);
+        res.error = quesail::trText(QStringLiteral("SQLite 数据库文件不存在：%1")).arg(res.normalizedPath);
         return res;
     }
     res.createEmptyAllowed = createIfMissing;

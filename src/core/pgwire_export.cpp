@@ -893,7 +893,7 @@ PgDumpVersionCompatibility validatePgDumpVersionCompatibility(int clientMajor, i
     }
     if (clientMajor < serverMajor) {
         out.compatible = false;
-        out.message = QStringLiteral("pg_dump 客户端版本 (%1) 低于服务端主版本 (%2)，请升级客户端工具。")
+        out.message = quesail::trText(QStringLiteral("pg_dump 客户端版本 (%1) 低于服务端主版本 (%2)，请升级客户端工具。"))
                           .arg(clientMajor)
                           .arg(serverMajor);
         return out;
@@ -901,7 +901,7 @@ PgDumpVersionCompatibility validatePgDumpVersionCompatibility(int clientMajor, i
     if (clientMajor > serverMajor) {
         out.compatible = true;
         out.warningOnly = true;
-        out.message = QStringLiteral("pg_dump 客户端版本 (%1) 高于服务端版本 (%2)，兼容备份模式已启用。")
+        out.message = quesail::trText(QStringLiteral("pg_dump 客户端版本 (%1) 高于服务端版本 (%2)，兼容备份模式已启用。"))
                           .arg(clientMajor)
                           .arg(serverMajor);
         return out;

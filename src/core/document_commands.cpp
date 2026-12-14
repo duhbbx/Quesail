@@ -1028,7 +1028,7 @@ QString formatMongoLegacyUuidBinarySubtype3(const QByteArray& raw16Bytes) {
         .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
 }
 
-ParsedMongoConnectionUri parseMongoConnectionUri(const QString& uri) {
+ParsedMongoConnectionUri parseDetailedMongoConnectionUri(const QString& uri) {
     ParsedMongoConnectionUri out;
     const QString raw = uri.trimmed();
     if (raw.isEmpty()) {

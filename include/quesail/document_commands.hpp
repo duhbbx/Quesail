@@ -141,7 +141,7 @@ struct ParsedMongoConnectionUri {
     bool tls = false;
     QString error;
 };
-ParsedMongoConnectionUri parseMongoConnectionUri(const QString& uri);
+ParsedMongoConnectionUri parseDetailedMongoConnectionUri(const QString& uri);
 struct MongoShellStatementInfo {
     bool recognized = false;
     QString collection;

@@ -659,18 +659,18 @@ QString diagnoseAiEndpointHttpError(int httpStatusCode,
                                     const QString &responseSnippet) {
     Q_UNUSED(requestUrl);
     if (httpStatusCode == 404) {
-        return QStringLiteral("AI 服务端点返回 404 Not Found：请确认 Base URL 是否包含 /v1（或 Azure 部署名/api-version 是否正确）。%1")
+        return quesail::trText(QStringLiteral("AI 服务端点返回 404 Not Found：请确认 Base URL 是否包含 /v1（或 Azure 部署名/api-version 是否正确）。%1"))
             .arg(responseSnippet.trimmed().left(120));
     }
     if (httpStatusCode == 401 || httpStatusCode == 403) {
-        return QStringLiteral("AI 服务端点鉴权失败（HTTP %1）：请检查会话密钥、Bearer Header 或本地模型权限设置。")
+        return quesail::trText(QStringLiteral("AI 服务端点鉴权失败（HTTP %1）：请检查会话密钥、Bearer Header 或本地模型权限设置。"))
             .arg(httpStatusCode);
     }
     if (httpStatusCode == 429) {
         return QStringLiteral("AI 服务端点触发限流（HTTP 429）：请稍后重试或降低并发请求频率。");
     }
     if (httpStatusCode >= 500) {
-        return QStringLiteral("AI 服务端点内部错误（HTTP %1）：请检查模型服务或本地 Ollama 进程状态。")
+        return quesail::trText(QStringLiteral("AI 服务端点内部错误（HTTP %1）：请检查模型服务或本地 Ollama 进程状态。"))
             .arg(httpStatusCode);
     }
     return {};
@@ -702,7 +702,7 @@ QString parseGeminiApiError(const QByteArray &responseBody, int httpStatus) {
             return status.isEmpty() ? msg : QStringLiteral("[%1] %2").arg(status, msg);
     }
     if (httpStatus >= 400)
-        return QStringLiteral("Google Gemini 请求失败（HTTP %1）。").arg(httpStatus);
+        return quesail::trText(QStringLiteral("Google Gemini 请求失败（HTTP %1）。")).arg(httpStatus);
     return {};
 }
 

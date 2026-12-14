@@ -2681,7 +2681,7 @@ SshPrivateKeyInspection inspectSshPrivateKeyPem(const QString &pemText) {
         return out;
     }
 
-    out.error = QStringLiteral("不支持的 PEM 私钥头部: %1").arg(beginLine);
+    out.error = quesail::trText(QStringLiteral("不支持的 PEM 私钥头部: %1")).arg(beginLine);
     return out;
 }
 

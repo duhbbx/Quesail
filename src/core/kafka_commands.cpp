@@ -339,14 +339,14 @@ QStringList normalizeKafkaBootstrapServers(const QString &rawBootstrapSpec,
             port = tok.mid(colonIdx + 1).toInt(&ok);
             if (!ok || port < 1 || port > 65535) {
                 if (error)
-                    *error = QStringLiteral("Kafka 端口无效: %1").arg(tok);
+                    *error = quesail::trText(QStringLiteral("Kafka 端口无效: %1")).arg(tok);
                 return {};
             }
         }
 
         if (host.isEmpty() || host.contains(QChar::Null)) {
             if (error)
-                *error = QStringLiteral("Kafka 主机名无效: %1").arg(rawTok);
+                *error = quesail::trText(QStringLiteral("Kafka 主机名无效: %1")).arg(rawTok);
             return {};
         }
 

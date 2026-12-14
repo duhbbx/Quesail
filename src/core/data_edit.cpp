@@ -6053,7 +6053,7 @@ bool validateSingleRowMutationSafety(const QStringList &primaryKeyColumns,
         return false;
     }
     if (expectedAffectedRows > 1) {
-        if (errorOut) *errorOut = QStringLiteral("预期影响行数为 %1（超过单行安全上限），已阻止执行以防误删。").arg(expectedAffectedRows);
+        if (errorOut) *errorOut = quesail::trText(QStringLiteral("预期影响行数为 %1（超过单行安全上限），已阻止执行以防误删。")).arg(expectedAffectedRows);
         return false;
     }
     return true;

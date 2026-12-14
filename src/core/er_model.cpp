@@ -792,7 +792,7 @@ QString buildPostgresTableInheritsClause(const QStringList& parentTableNames,
         const QString lowerP = p.toLower();
         if (!childKey.isEmpty() && lowerP == childKey) {
             if (error)
-                *error = QStringLiteral("表不能继承自身: %1").arg(p);
+                *error = quesail::trText(QStringLiteral("表不能继承自身: %1")).arg(p);
             return {};
         }
         if (seenParents.contains(lowerP))
@@ -1195,7 +1195,7 @@ bool validateErDiagramBuildInputs(const QStringList &tableNames,
         const QString dst = fk.second.trimmed().toLower();
         if (src.isEmpty() || dst.isEmpty() || !knownTables.contains(src) || !knownTables.contains(dst)) {
             if (warningsOut) {
-                warningsOut->append(QStringLiteral("忽略悬空外键引用：%1 -> %2")
+                warningsOut->append(quesail::trText(QStringLiteral("忽略悬空外键引用：%1 -> %2"))
                                         .arg(fk.first.trimmed(), fk.second.trimmed()));
             }
         }

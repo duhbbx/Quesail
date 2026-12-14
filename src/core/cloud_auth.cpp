@@ -1308,7 +1308,7 @@ AwsSsoRoleCredentialsCheck evaluateAwsSsoGetRoleCredentialsResult(
     }
     if (lower.contains(QLatin1String("timed out")) || lower.contains(QLatin1String("timeout"))) {
         res.timedOut = true;
-        res.diagnostic = QStringLiteral("AWS IAM Identity Center GetRoleCredentials 请求超时（当前超时阈值 %1 ms），请检查网络或代理设置后重试。")
+        res.diagnostic = quesail::trText(QStringLiteral("AWS IAM Identity Center GetRoleCredentials 请求超时（当前超时阈值 %1 ms），请检查网络或代理设置后重试。"))
             .arg(res.effectiveTimeoutMs);
         return res;
     }
@@ -1320,7 +1320,7 @@ AwsSsoRoleCredentialsCheck evaluateAwsSsoGetRoleCredentialsResult(
         return res;
     }
     res.diagnostic = errorText.trimmed().isEmpty()
-        ? QStringLiteral("AWS SSO 获取角色凭据失败（HTTP %1）。").arg(httpStatus)
+        ? quesail::trText(QStringLiteral("AWS SSO 获取角色凭据失败（HTTP %1）。")).arg(httpStatus)
         : errorText.trimmed();
     return res;
 }

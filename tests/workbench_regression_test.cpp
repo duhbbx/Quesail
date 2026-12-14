@@ -16705,7 +16705,7 @@ void WorkbenchRegressionTest::testSprintBVFeatures() {
         QByteArray legacyUuidBytes = QByteArray::fromHex("00112233445566778899aabbccddeeff");
         QCOMPARE(quesail::formatMongoLegacyUuidBinarySubtype3(legacyUuidBytes),
                  QStringLiteral("33221100-5544-7766-8899-aabbccddeeff"));
-        const auto mUri = quesail::parseMongoConnectionUri(
+        const auto mUri = quesail::parseDetailedMongoConnectionUri(
             "mongodb://db1.internal:27017,db2.internal:27017/orders?replicaSet=rs0&authSource=admin&tls=true");
         QVERIFY(mUri.valid && mUri.hosts.size() == 2 && mUri.replicaSet == QStringLiteral("rs0") && mUri.tls);
         const auto projected = quesail::projectMongoDocumentFieldsForExport(

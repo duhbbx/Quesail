@@ -3000,18 +3000,18 @@ BackupPreflightReport validateAndPrepareBackupTarget(DatabaseKind kind,
     QDir parentDir = fi.dir();
     if (!parentDir.exists()) {
         if (!ensureParentDir || !parentDir.mkpath(QStringLiteral("."))) {
-            report.error = QStringLiteral("备份输出目录不存在且无法创建：%1").arg(parentDir.absolutePath());
+            report.error = quesail::trText(QStringLiteral("备份输出目录不存在且无法创建：%1")).arg(parentDir.absolutePath());
             return report;
         }
         report.createdMissingDirectory = true;
     }
     if (fi.exists())
-        report.warnings << QStringLiteral("目标备份文件已存在，将被安全覆盖：%1").arg(fi.fileName());
+        report.warnings << quesail::trText(QStringLiteral("目标备份文件已存在，将被安全覆盖：%1")).arg(fi.fileName());
     const QString bin = binaryPath.trimmed();
     if (bin.isEmpty()) {
         report.warnings << QStringLiteral("未指定原生备份可执行文件，将回退至内置 SQL 转储引擎。");
     } else if (!QFileInfo::exists(bin) && bin.contains(QLatin1Char('/'))) {
-        report.error = QStringLiteral("指定的备份工具路径不存在：%1").arg(bin);
+        report.error = quesail::trText(QStringLiteral("指定的备份工具路径不存在：%1")).arg(bin);
         return report;
     }
     const QString toolLabel = bin.isEmpty()
@@ -3121,10 +3121,10 @@ QString diagnoseMySqlRestoreExitCode(int exitCode, const QString& stderrText) {
         return {};
     const QString err = stderrText.trimmed();
     if (exitCode == 12) {
-        return QStringLiteral("MySQL/MariaDB 恢复进程返回退出码 12（客户端中断或内存/数据包超限）：请检查 max_allowed_packet 与目标字符集设置。%1")
+        return quesail::trText(QStringLiteral("MySQL/MariaDB 恢复进程返回退出码 12（客户端中断或内存/数据包超限）：请检查 max_allowed_packet 与目标字符集设置。%1"))
             .arg(err.isEmpty() ? QString() : (QLatin1Char(' ') + err));
     }
-    return QStringLiteral("数据库恢复进程异常退出（退出码 %1）：%2").arg(exitCode).arg(err);
+    return quesail::trText(QStringLiteral("数据库恢复进程异常退出（退出码 %1）：%2")).arg(exitCode).arg(err);
 }
 
 bool validateCrossDialectBackupOptions(DatabaseKind kind,

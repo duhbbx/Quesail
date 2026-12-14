@@ -1,4 +1,5 @@
 #include "quesail/background_tasks.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -250,7 +251,7 @@ WatchdogTimeoutDecision evaluateOperationWatchdogTimeout(const QString& operatio
         dec.timedOut = true;
         dec.shouldAutoCancel = true;
         const QString op = operationKind.trimmed().isEmpty() ? QStringLiteral("后台操作") : operationKind.trimmed();
-        dec.message = QStringLiteral("%1 已运行 %2 秒并超过预设超时阈值（%3 秒），已自动触发中止。")
+        dec.message = quesail::trText(QStringLiteral("%1 已运行 %2 秒并超过预设超时阈值（%3 秒），已自动触发中止。"))
             .arg(op).arg(elapsedSeconds).arg(effectiveLimit);
     }
     return dec;

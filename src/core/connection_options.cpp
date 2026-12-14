@@ -2343,7 +2343,7 @@ QString formatConnectionTimeoutDiagnostic(const QString &host,
                                           int timeoutSeconds) {
     const int sec = qMax(1, timeoutSeconds);
     const QString h = host.trimmed().isEmpty() ? QStringLiteral("<unknown>") : host.trimmed();
-    return QStringLiteral("连接 %1:%2 超时（已等待 %3 秒），请检查网络连通性、防火墙规则或超时设置。")
+    return quesail::trText(QStringLiteral("连接 %1:%2 超时（已等待 %3 秒），请检查网络连通性、防火墙规则或超时设置。"))
         .arg(h)
         .arg(port)
         .arg(sec);
@@ -2410,7 +2410,7 @@ QString diagnoseSqliteDatabaseLockedError(const QString &errorText,
         e.contains(QLatin1String("sqlite_busy")) ||
         e.contains(QLatin1String("sqlite_locked"))) {
         const QString name = dbPath.trimmed().isEmpty() ? QStringLiteral("SQLite 数据库") : dbPath.trimmed();
-        return QStringLiteral("%1 当前正被其他进程写入锁定（SQLITE_BUSY），请关闭占用程序或开启只读模式后重试。")
+        return quesail::trText(QStringLiteral("%1 当前正被其他进程写入锁定（SQLITE_BUSY），请关闭占用程序或开启只读模式后重试。"))
             .arg(name);
     }
     return {};
@@ -2534,7 +2534,7 @@ SqlServerReconnectDecision evaluateSqlServerAutoReconnect(const QString &errorTe
     out.shouldReconnect = true;
     const int shift = qBound(0, attemptCount, 4);
     out.delayMs = qMin(16000, 500 * (1 << shift));
-    out.reason = QStringLiteral("检测到 SQL Server 网络瞬断，将在 %1 ms 后重连。").arg(out.delayMs);
+    out.reason = quesail::trText(QStringLiteral("检测到 SQL Server 网络瞬断，将在 %1 ms 后重连。")).arg(out.delayMs);
     return out;
 }
 
@@ -2569,15 +2569,15 @@ TlsProfileValidation validateTlsCertificateAndProtocol(const QString &sslMode,
          mode == QLatin1String("verify_ca") || mode == QLatin1String("verify_identity") ||
          mode == QLatin1String("truststore")) &&
         ca.isEmpty()) {
-        res.error = QStringLiteral("启用 %1 证书校验模式时必须指定 CA 证书或 Truststore 路径。").arg(sslMode.trimmed());
+        res.error = quesail::trText(QStringLiteral("启用 %1 证书校验模式时必须指定 CA 证书或 Truststore 路径。")).arg(sslMode.trimmed());
         return res;
     }
     if (ver == QLatin1String("TLSV1") || ver == QLatin1String("TLSV1.0") ||
         ver == QLatin1String("TLSV1.1")) {
         res.legacyProtocolWarning = true;
-        res.warning = QStringLiteral("检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。").arg(ver);
+        res.warning = quesail::trText(QStringLiteral("检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。")).arg(ver);
     } else if (!ver.isEmpty() && ver != QLatin1String("TLSV1.2") && ver != QLatin1String("TLSV1.3")) {
-        res.error = QStringLiteral("不支持的最低 TLS 协议版本：%1。").arg(minTlsVersion);
+        res.error = quesail::trText(QStringLiteral("不支持的最低 TLS 协议版本：%1。")).arg(minTlsVersion);
         return res;
     }
     res.valid = true;
@@ -2702,10 +2702,10 @@ QString diagnoseDockerPostgresConnectionError(const QString &errorText,
         err.contains(QLatin1String("timeout expired"))) {
         const QString h = host.trimmed().toLower();
         if (h == QLatin1String("localhost") || h == QLatin1String("127.0.0.1")) {
-            return QStringLiteral("无法连接到本地 PostgreSQL（端口 %1）：若服务运行在 Docker 容器中，请确认已映射 `-p %1:5432`；在容器内互连请使用 `host.docker.internal`。")
+            return quesail::trText(QStringLiteral("无法连接到本地 PostgreSQL（端口 %1）：若服务运行在 Docker 容器中，请确认已映射 `-p %1:5432`；在容器内互连请使用 `host.docker.internal`。"))
                 .arg(port > 0 ? port : 5432);
         }
-        return QStringLiteral("连接 PostgreSQL 容器（%1:%2）超时或被拒绝：请检查 Docker 端口映射与 pg_hba.conf 监听配置。")
+        return quesail::trText(QStringLiteral("连接 PostgreSQL 容器（%1:%2）超时或被拒绝：请检查 Docker 端口映射与 pg_hba.conf 监听配置。"))
             .arg(host.trimmed())
             .arg(port > 0 ? port : 5432);
     }
@@ -2850,7 +2850,7 @@ QString diagnoseMalformedPacketError(DatabaseKind kind, const QString &errorText
         !l.contains(QLatin1String("incomplete message"))) {
         return {};
     }
-    return QStringLiteral("[%1] 检测到协议报文格式异常（Malformed packet）：请核对端口与协议是否匹配、SSL/TLS 开关或服务端版本兼容性。")
+    return quesail::trText(QStringLiteral("[%1] 检测到协议报文格式异常（Malformed packet）：请核对端口与协议是否匹配、SSL/TLS 开关或服务端版本兼容性。"))
         .arg(databaseKindName(kind));
 }
 
@@ -2887,7 +2887,7 @@ QString formatCopyableRedactedConnectionUrl(DatabaseKind kind,
 }
 
 QString formatMissingDriverLibraryHint(DatabaseKind kind) {
-    return QStringLiteral("未找到 %1 所需的客户端库或 JDBC 驱动，请打开“驱动管理”安装或指定驱动包。")
+    return quesail::trText(QStringLiteral("未找到 %1 所需的客户端库或 JDBC 驱动，请打开“驱动管理”安装或指定驱动包。"))
         .arg(databaseKindName(kind));
 }
 

@@ -802,10 +802,10 @@ QString wrapOracleProcedureCallWithSavepoint(const QString& callPlSql,
     const QString sp = safeSpRe.match(savepointName.trimmed()).hasMatch()
         ? savepointName.trimmed()
         : QStringLiteral("quesail_sp_call");
-    return QStringLiteral(
+    return quesail::trText(QStringLiteral(
         "SAVEPOINT %1;\n"
         "%2\n"
-        "-- 如需回滚本次过程调用，可执行: ROLLBACK TO SAVEPOINT %1;")
+        "-- 如需回滚本次过程调用，可执行: ROLLBACK TO SAVEPOINT %1;"))
         .arg(sp, call);
 }
 

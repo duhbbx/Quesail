@@ -2032,7 +2032,7 @@ QVector<ThirdPartyImportItem> parseIdeaNonStandardDataSourcesXml(const QByteArra
                 item.profile.host = hm.captured(1);
         }
         if (item.profile.host.isEmpty() && warnings) {
-            warnings->append(QStringLiteral("连接 \"%1\" 缺少有效主机地址。").arg(item.profile.name));
+            warnings->append(quesail::trText(QStringLiteral("连接 \"%1\" 缺少有效主机地址。")).arg(item.profile.name));
         }
         items.append(item);
         insideDataSource = false;

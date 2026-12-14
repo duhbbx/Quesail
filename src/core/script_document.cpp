@@ -540,7 +540,7 @@ bool validateSavedScriptFileReference(const QString& scriptFilePath, QString* di
     const QString p = scriptFilePath.trimmed();
     if (p.isEmpty() || !QFileInfo::exists(p)) {
         if (diagnosticOut)
-            *diagnosticOut = QStringLiteral("关联脚本文件已移动或不存在：%1").arg(p);
+            *diagnosticOut = quesail::trText(QStringLiteral("关联脚本文件已移动或不存在：%1")).arg(p);
         return false;
     }
     return true;

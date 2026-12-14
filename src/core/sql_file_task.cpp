@@ -1520,7 +1520,7 @@ QVector<CsvImportValidationIssue> validateCsvImportRowWidths(const QString& csvC
             issue.lineNumber = i + 1;
             issue.expectedColumns = expected;
             issue.actualColumns = cols.size();
-            issue.message = QStringLiteral("第 %1 行列数不一致：期望 %2 列，实际 %3 列。")
+            issue.message = quesail::trText(QStringLiteral("第 %1 行列数不一致：期望 %2 列，实际 %3 列。"))
                                 .arg(i + 1)
                                 .arg(expected)
                                 .arg(cols.size());
