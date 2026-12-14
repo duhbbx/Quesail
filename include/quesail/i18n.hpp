@@ -2,6 +2,9 @@
 
 #include <QByteArray>
 #include <QMetaType>
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#include <qhashfunctions.h>
+#endif
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -22,6 +25,12 @@ enum class UiLanguage {
     KoKr,
     EsEs
 };
+
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+inline uint qHash(UiLanguage key, uint seed = 0) noexcept {
+    return ::qHash(static_cast<int>(key), seed);
+}
+#endif
 
 /**
  * Coverage report for a given UI language and optional module.

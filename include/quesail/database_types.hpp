@@ -1,5 +1,8 @@
 #pragma once
 #include <QMetaType>
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#include <qhashfunctions.h>
+#endif
 #include <QString>
 #include <QVector>
 #include <optional>
@@ -13,6 +16,12 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
     Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres,
     AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap };
+
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
+    return ::qHash(static_cast<int>(key), seed);
+}
+#endif
 constexpr bool isObjectStorage(DatabaseKind kind) {
     return kind == DatabaseKind::AliyunOss || kind == DatabaseKind::TencentCos ||
            kind == DatabaseKind::AmazonS3 || kind == DatabaseKind::QiniuKodo;
