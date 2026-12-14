@@ -696,10 +696,11 @@ std::optional<QString> decodeMongoBinaryUuidBase64(const QString& base64Data, in
     QByteArray ordered = raw;
     if (binarySubtype == 3) {
         // Subtype 3 legacy mixed-endian / C# GUID layout first 3 segments if desired, or canonical hex display
-        std::swap(ordered[0], ordered[3]);
-        std::swap(ordered[1], ordered[2]);
-        std::swap(ordered[4], ordered[5]);
-        std::swap(ordered[6], ordered[7]);
+        char *buf = ordered.data();
+        std::swap(buf[0], buf[3]);
+        std::swap(buf[1], buf[2]);
+        std::swap(buf[4], buf[5]);
+        std::swap(buf[6], buf[7]);
     }
     const QByteArray hex = ordered.toHex();
     return QString::fromLatin1(

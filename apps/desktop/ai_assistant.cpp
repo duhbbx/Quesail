@@ -2581,6 +2581,7 @@ QWidget *AiAssistant::createQuestionPage() {
     question_->setObjectName("aiQuestion");
     question_->setAccessibleName("提问");
     question_->setFrameShape(QFrame::NoFrame);
+    question_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     question_->setMinimumHeight(44);
     question_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     question_->setStyleSheet(R"(
@@ -3688,6 +3689,7 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     script->setFrameShape(QFrame::NoFrame);
     installSqlTextAppearance(*script);
     script->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    script->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     static_cast<ChatTranscript *>(transcriptScroll_)->watch(script);
     auto *preview = new QVBoxLayout;
     preview->setSpacing(0);

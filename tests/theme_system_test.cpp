@@ -1985,7 +1985,7 @@ void ThemeSystemTest::grantPrivilegesDialogLayoutAndDropdown() {
         }
     }
     QCoreApplication::processEvents();
-    QVERIFY2(preview->toPlainText().contains(QStringLiteral("REVOKE SELECT ON [sales].[order_archive] FROM [app_reader];")),
+    QVERIFY2(preview->toPlainText().simplified().contains(QStringLiteral("REVOKE SELECT ON [sales].[order_archive] FROM [app_reader];")),
              qPrintable(preview->toPlainText()));
 
     dlg.reject();

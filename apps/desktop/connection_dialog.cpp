@@ -433,7 +433,7 @@ void ConnectionDialog::buildPicker() {
                 maxText = qMax(maxText, metrics.horizontalAdvance(item->text()));
             }
         }
-        const int target = qBound(164, maxText + 54, 360);
+        const int target = qBound(164, maxText + 56, 420);
         categories->setFixedWidth(target);
         const int extra = qMax(0, target - 164);
         setMinimumWidth(850 + extra);
@@ -446,7 +446,9 @@ void ConnectionDialog::buildPicker() {
         CategoryWidthSync(std::function<void()> update, QObject* parent)
             : QObject(parent), update_(std::move(update)) {}
         bool eventFilter(QObject* obj, QEvent* ev) override {
-            if (ev->type() == QEvent::LanguageChange || ev->type() == QEvent::FontChange)
+            if (ev->type() == QEvent::LanguageChange || ev->type() == QEvent::FontChange ||
+                ev->type() == QEvent::StyleChange || ev->type() == QEvent::Polish ||
+                ev->type() == QEvent::Show)
                 update_();
             return QObject::eventFilter(obj, ev);
         }

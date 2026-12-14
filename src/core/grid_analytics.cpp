@@ -25,7 +25,7 @@
 #include <QXmlStreamWriter>
 #include <algorithm>
 #include <cmath>
-#if __has_include(<zlib.h>)
+#ifdef QUESAIL_GRID_ZLIB
 #include <zlib.h>
 #endif
 
@@ -941,7 +941,7 @@ BlobDecompressionResult decompressBlobPayload(const QByteArray &raw, int maxOutp
         return result;
 
     result.algorithm = isGzip ? QStringLiteral("GZIP") : QStringLiteral("ZLIB");
-#if __has_include(<zlib.h>)
+#ifdef QUESAIL_GRID_ZLIB
     z_stream zs{};
     zs.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(raw.constData()));
     zs.avail_in = static_cast<uInt>(raw.size());
@@ -1385,10 +1385,11 @@ std::optional<QString> formatRaw16AsGuid(const QByteArray &bytes,
         return std::nullopt;
     QByteArray reordered = bytes;
     if (order == RawGuidByteOrder::DotNetMixedEndian) {
-        std::swap(reordered[0], reordered[3]);
-        std::swap(reordered[1], reordered[2]);
-        std::swap(reordered[4], reordered[5]);
-        std::swap(reordered[6], reordered[7]);
+        char *raw = reordered.data();
+        std::swap(raw[0], raw[3]);
+        std::swap(raw[1], raw[2]);
+        std::swap(raw[4], raw[5]);
+        std::swap(raw[6], raw[7]);
     }
     QString hex = QString::fromLatin1(reordered.toHex());
     if (uppercase)

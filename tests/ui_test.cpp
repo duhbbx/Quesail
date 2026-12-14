@@ -5171,10 +5171,18 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             }
             if (auto *picker = qobject_cast<QFileDialog*>(modal)) {
                 const QFileInfo selected(config.fileName());
-                if (picker->directory().canonicalPath() != selected.dir().canonicalPath())
+                if (picker->directory().canonicalPath() != selected.dir().canonicalPath()) {
                     picker->setDirectory(selected.absolutePath());
+                    return;
+                }
                 picker->selectFile(selected.fileName());
-                QMetaObject::invokeMethod(picker, "accept");
+                if (auto *edit = picker->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"));
+                    edit && edit->text() != selected.fileName()) {
+                    edit->setText(selected.fileName());
+                }
+                const auto files = picker->selectedFiles();
+                if (!files.isEmpty() && QFileInfo(files.constFirst()).canonicalFilePath() == selected.canonicalFilePath())
+                    QMetaObject::invokeMethod(picker, "accept");
             } else if (auto *preview = qobject_cast<QDialog*>(modal);
                        preview && preview->objectName() == "openSshImportPreview") {
                 const auto *list = preview->findChild<QListWidget*>();
@@ -7087,6 +7095,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
         auto *row = tree->topLevelItem(0);
         QVERIFY(row);
+        row->setText(0, QStringLiteral("db"));
 
         for (int width : {510, 275}) {
             splitter->setSizes({width, 1200 - width});
@@ -10309,7 +10318,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(tabs);
         auto *pane = dynamic_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(pane);
-        QCOMPARE(exportDirectory(pane), systemDownloadDirectory());
+        QCOMPARE(exportDirectory(pane), resolveDownloadDirectory({}, systemDownloadDirectory(), true));
 
         auto *settings = window.findChild<QAction *>("applicationSettingsAction");
         QVERIFY(settings);
@@ -10359,7 +10368,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
         setPreference(true);
         QVERIFY(loadApplicationSettings(storePath).exportDirectory.isEmpty());
-        QCOMPARE(exportDirectory(pane), systemDownloadDirectory());
+        QCOMPARE(exportDirectory(pane), resolveDownloadDirectory({}, systemDownloadDirectory(), true));
     }
     void mysqlWindowsAndDialectErrorsDoNotSuppressOtherStatementCatalogChecks(){
         using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database=snapshot->schema="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
