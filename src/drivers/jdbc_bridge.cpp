@@ -409,7 +409,7 @@ QString bundleFingerprint(const Bundle &bundle) {
     const auto add = [&](const QString &value) {
         const auto utf8 = value.toUtf8();
         hash.addData(utf8);
-        hash.addData(QByteArrayView("\0", 1));
+        hash.addData("\0", 1);
     };
     add(bundle.java);
     add(bundle.bridge);

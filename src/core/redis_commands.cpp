@@ -1054,7 +1054,7 @@ RedisHScanNextStep buildRedisHScanNextStep(const QString& key,
     const int safeCount = qBound(10, count, 5000);
     step.nextCursor = cur;
     step.hasMore = (cur != QLatin1String("0"));
-    step.commandArgs = {
+    step.commandArgs = QStringList{
         QStringLiteral("HSCAN"), key, cur,
         QStringLiteral("MATCH"), pat,
         QStringLiteral("COUNT"), QString::number(safeCount)
@@ -1076,7 +1076,7 @@ RedisFuzzySearchScanPlan planRedisFuzzySearchScanStep(const QString& keyword,
         return plan;
     plan.shouldContinue = true;
     const QString pat = normalizeRedisKeySearchPattern(keyword, false);
-    plan.scanCommandArgs = {
+    plan.scanCommandArgs = QStringList{
         QStringLiteral("SCAN"), cur,
         QStringLiteral("MATCH"), pat.isEmpty() ? QStringLiteral("*") : pat,
         QStringLiteral("COUNT"), QString::number(qBound(50, scanCount, 5000))

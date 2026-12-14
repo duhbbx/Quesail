@@ -703,7 +703,7 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
                 resultPages_<<part;
             } else if (!part.rows.isEmpty()) {
                 quesail::QueryResult tablePart;
-                tablePart.columns = {"序号", "结果"};
+                tablePart.columns = QStringList{"序号", "结果"};
                 tablePart.truncated = part.truncated;
                 tablePart.cellTruncated = part.cellTruncated;
                 for (qsizetype i = 0; i < part.rows.size(); ++i)

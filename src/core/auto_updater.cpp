@@ -626,7 +626,7 @@ UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,
     const QString baseName = targetInfo.fileName().isEmpty() ? QStringLiteral("Quesail") : targetInfo.fileName();
     plan.backupPath = QDir(cleanBackupDir).filePath(baseName + QStringLiteral(".backup"));
 
-    plan.steps = {
+    plan.steps = QStringList{
         QStringLiteral("1. 检查工作区安全状态（无未保存草稿、无运行中后台任务）"),
         quesail::trText(QStringLiteral("2. 校验暂存安装包完整性：%1")).arg(plan.stagedPackagePath),
         quesail::trText(QStringLiteral("3. 备份当前安装目标 %1 至 %2")).arg(plan.targetPath, plan.backupPath),
