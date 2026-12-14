@@ -3781,6 +3781,7 @@
     "请选择当前数据库中的 Redshift 用户视图。": "Veuillez sélectionner une vue utilisateur Redshift dans la base de données actuelle.",
     "请选择当前数据库的用户物化视图。": "Veuillez sélectionner une vue matérialisée utilisateur dans la base de données actuelle.",
     "请选择当前键空间中的源表。": "Veuillez sélectionner une table source dans l'espace de clés actuel.",
+    "请选择或输入用户 / 角色": "Veuillez sélectionner ou saisir un utilisateur / rôle",
     "请选择所在数据库明确且名称不包含点或逗号的物化视图。": "Veuillez sélectionner une vue matérialisée dont la base de données est explicite et dont le nom ne contient ni point ni virgule.",
     "请选择手动刷新或提交时刷新。": "Veuillez sélectionner l'actualisation manuelle ou l'actualisation à la validation.",
     "请选择托管表。": "Veuillez sélectionner une table gérée.",

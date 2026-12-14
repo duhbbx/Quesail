@@ -3781,6 +3781,7 @@
     "请选择当前数据库中的 Redshift 用户视图。": "Bitte wählen Sie eine Redshift-Benutzeransicht in der aktuellen Datenbank aus.",
     "请选择当前数据库的用户物化视图。": "Bitte wählen Sie eine materialisierte Benutzersicht in der aktuellen Datenbank aus.",
     "请选择当前键空间中的源表。": "Bitte wählen Sie eine Quelltabelle im aktuellen Keyspace aus.",
+    "请选择或输入用户 / 角色": "Bitte Benutzer / Rolle auswählen oder eingeben",
     "请选择所在数据库明确且名称不包含点或逗号的物化视图。": "Bitte wählen Sie eine materialisierte Sicht mit eindeutiger Datenbank und einem Namen ohne Punkte oder Kommas aus.",
     "请选择手动刷新或提交时刷新。": "Bitte wählen Sie manuelle Aktualisierung oder Aktualisierung bei Commit aus.",
     "请选择托管表。": "Bitte wählen Sie eine verwaltete Tabelle aus.",

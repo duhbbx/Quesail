@@ -23,6 +23,7 @@
 #include "preferences_widgets.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
+#include "result_model.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/data_generation.hpp"
@@ -99,6 +100,7 @@ private slots:
     void i18nAndDependencyGraphRegressions();
     void defaultFileDialogDirectoriesAndSaveFilenames();
     void additionalI18nLeaksFixedInEnUs();
+    void grantPrivilegesDialogLayoutAndDropdown();
 };
 
 #ifndef Q_MOC_RUN
@@ -1187,6 +1189,7 @@ void ThemeSystemTest::instantThemeAndLanguageSwitchDeferredTabsAndDynamicPanes()
 
     const auto restore = qScopeGuard([] {
         resetCustomThemes();
+        resetCustomTranslations();
         setCurrentUiLanguage(UiLanguage::ZhCn);
         ui::setCurrentThemeId(QStringLiteral("light"));
     });
@@ -1857,6 +1860,130 @@ void ThemeSystemTest::additionalI18nLeaksFixedInEnUs() {
         const QString translated = ui::translateErrorText(rawMsg);
         QVERIFY2(!translated.isEmpty() && !hasCjkChar(translated), qPrintable(translated));
     }
+}
+
+void ThemeSystemTest::grantPrivilegesDialogLayoutAndDropdown() {
+    resetCustomThemes();
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    preloadUiLanguage(UiLanguage::EnUs);
+    const auto restore = qScopeGuard([] {
+        resetCustomThemes();
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+    setCurrentUiLanguage(UiLanguage::EnUs);
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+
+    ConnectionProfile mssqlProf;
+    mssqlProf.id = QStringLiteral("test-mssql");
+    mssqlProf.name = QStringLiteral("Local SQL Server");
+    mssqlProf.driver = DatabaseKind::SQLServer;
+    mssqlProf.advanced.connectTimeout = 1;
+
+    TableTask grantTask;
+    grantTask.action = TableAction::GrantPrivileges;
+    grantTask.node.kind = QStringLiteral("table");
+    grantTask.node.database = QStringLiteral("QuesailDemo");
+    grantTask.node.schema = QStringLiteral("sales");
+    grantTask.node.object = QStringLiteral("order_archive");
+    grantTask.node.name = QStringLiteral("order_archive");
+
+    bool threwExpectedGranteeError = false;
+    try {
+        (void)tableTaskSql(mssqlProf, grantTask);
+    } catch (const std::exception &e) {
+        const QString msg = QString::fromUtf8(e.what());
+        QCOMPARE(msg, QStringLiteral("请选择或输入用户 / 角色"));
+        threwExpectedGranteeError = true;
+    }
+    QVERIFY(threwExpectedGranteeError);
+
+    TableTask sampleGrant = grantTask;
+    sampleGrant.grantee = QStringLiteral("app_reader");
+    sampleGrant.privileges = {QStringLiteral("SELECT")};
+    QCOMPARE(tableTaskSql(mssqlProf, sampleGrant),
+             QStringLiteral("GRANT SELECT ON [sales].[order_archive] TO [app_reader]"));
+
+    QueryService qs;
+    TableTaskDialog dlg(mssqlProf, grantTask, qs);
+    ui::applyTheme(&dlg);
+    dlg.show();
+    QCoreApplication::processEvents();
+
+    auto *grantee = dlg.findChild<QComboBox *>(QStringLiteral("taskGrantee"));
+    QVERIFY(grantee);
+    QVERIFY(grantee->isEditable());
+    QVERIFY(grantee->lineEdit());
+    QVERIFY(grantee->lineEdit()->isClearButtonEnabled());
+    QVERIFY(!grantee->lineEdit()->placeholderText().isEmpty());
+    QVERIFY2(!hasCjkChar(grantee->lineEdit()->placeholderText()),
+             qPrintable(grantee->lineEdit()->placeholderText()));
+
+    auto *revoke = dlg.findChild<QCheckBox *>(QStringLiteral("taskRevokePrivileges"));
+    QVERIFY(revoke);
+    QVERIFY2(revoke->height() >= revoke->sizeHint().height(),
+             qPrintable(QStringLiteral("revoke height=%1 hint=%2")
+                            .arg(revoke->height())
+                            .arg(revoke->sizeHint().height())));
+    QVERIFY(revoke->geometry().bottom() <= revoke->parentWidget()->rect().bottom());
+
+    auto *preview = dlg.findChild<SqlReadOnlyView *>(QStringLiteral("taskSqlPreview"));
+    QVERIFY(preview);
+    QVERIFY(!preview->toPlainText().contains(QStringLiteral("valid table name"), Qt::CaseInsensitive));
+    QVERIFY2(preview->toPlainText().contains(QStringLiteral("user / role"), Qt::CaseInsensitive),
+             qPrintable(preview->toPlainText()));
+    QVERIFY2(!hasCjkChar(preview->toPlainText()), qPrintable(preview->toPlainText()));
+
+    auto *resultView = dlg.findChild<QTableView *>(QStringLiteral("taskResult"));
+    QVERIFY(resultView);
+    QVERIFY(resultView->isVisible());
+    QVERIFY(resultView->verticalHeader()->isHidden());
+    QVERIFY(resultView->horizontalHeader()->minimumSectionSize() >= 110);
+
+    auto *resultModel = dynamic_cast<ResultModel *>(resultView->model());
+    QVERIFY(resultModel);
+    QueryResult fakePrivs;
+    fakePrivs.columns = {QStringLiteral("grantee"), QStringLiteral("permission_name"), QStringLiteral("state_desc")};
+    fakePrivs.columnTypes = {QStringLiteral("nvarchar"), QStringLiteral("nvarchar"), QStringLiteral("nvarchar")};
+    fakePrivs.rows = {{QStringLiteral("app_reader"), QStringLiteral("SELECT"), QStringLiteral("GRANT")}};
+    resultModel->setResult(fakePrivs);
+    QCoreApplication::processEvents();
+    const int permHeaderWidth = resultView->horizontalHeader()->fontMetrics().horizontalAdvance(
+        QStringLiteral("permission_name"));
+    QVERIFY2(resultView->columnWidth(1) >= permHeaderWidth + 16,
+             qPrintable(QStringLiteral("permission_name col width=%1 header=%2")
+                            .arg(resultView->columnWidth(1))
+                            .arg(permHeaderWidth)));
+
+    QStringList violations;
+    collectCjkViolations(&dlg, QStringLiteral("TableTaskDialog-GrantPrivileges"), violations);
+    if (!violations.isEmpty()) {
+        qWarning().noquote() << QStringLiteral("GrantPrivileges en_US CJK leak audit found %1 violation(s):")
+                                    .arg(violations.size());
+        for (const QString &v : violations)
+            qWarning().noquote() << " " << v;
+    }
+    QVERIFY2(violations.isEmpty(),
+             qPrintable(QStringLiteral("Found %1 untranslated CJK item(s) under en_US")
+                            .arg(violations.size())));
+
+    grantee->setEditText(QStringLiteral("app_reader"));
+    revoke->setChecked(true);
+    for (auto *cb : dlg.findChildren<QCheckBox *>()) {
+        if (cb->text() == QLatin1String("SELECT")) {
+            cb->setChecked(true);
+            break;
+        }
+    }
+    QCoreApplication::processEvents();
+    QVERIFY2(preview->toPlainText().contains(QStringLiteral("REVOKE SELECT ON [sales].[order_archive] FROM [app_reader];")),
+             qPrintable(preview->toPlainText()));
+
+    dlg.reject();
+    qs.cancel();
+    QTRY_VERIFY_WITH_TIMEOUT(!qs.busy(), 10000);
 }
 
 #endif

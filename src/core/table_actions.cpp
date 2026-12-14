@@ -160,6 +160,14 @@ void validName(const QString& name,K k) {
     if (length > limit) fail("对象名称超过该数据库长度限制");
     if(mysql(k) && (name.contains('.') || name.contains('/') || name.contains('\\') || name.endsWith(' ')))fail("表名包含不支持的字符");
 }
+void validGranteeName(const QString& name,K k) {
+    if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请选择或输入用户 / 角色");
+    const bool postgres = usesNativePostgres(k) || isStreamingSql(k);
+    const auto length = postgres || typedTableData(k) ? name.toUtf8().size() : name.size();
+    const int limit = (k==K::Snowflake || k==K::DatabricksSql) ? 255 : k == K::YashanDb ? 64 : postgres ? 63 :
+        (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
+    if (length > limit) fail("对象名称超过该数据库长度限制");
+}
 QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,QueryLimits limits={}) {
     if(cancel->load())fail("操作已停止");auto r=db.execute(sql,limits,cancel);
     if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
@@ -1054,7 +1062,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return "SELECT unnest(t.acl) AS privilege FROM rw_catalog.rw_tables t JOIN rw_catalog.rw_schemas s ON s.id=t.schema_id "
                 "WHERE s.name="+literal(task.node.schema,k)+" AND t.name="+literal(task.node.object,k)+" ORDER BY privilege";
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
                     [](const auto& permission){return !QStringList{"SELECT","INSERT","UPDATE","DELETE"}.contains(permission);}))
                 fail("请选择 RisingWave 表权限。");
@@ -1121,7 +1129,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID WHERE s.SCHEMANAME="+schema+" AND t.TABLENAME="+name+
                 " ORDER BY p.GRANTEE,p.GRANTOR";
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"};
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
                 [&](const auto& privilege){return !allowed.contains(privilege);}))
@@ -1148,7 +1156,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return "SELECT GRANTOR,GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA="+
                 literal(task.node.schema,k)+" AND TABLE_NAME="+literal(task.node.object,k)+" ORDER BY GRANTEE,PRIVILEGE_TYPE,GRANTOR";
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
                 [&](const auto& privilege){return !allowed.contains(privilege);}))
@@ -1174,7 +1182,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return "SELECT GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA="+
                 literal(task.node.schema,k)+" AND TABLE_NAME="+literal(task.node.object,k)+" ORDER BY GRANTEE,PRIVILEGE_TYPE";
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE"};
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
                 [&](const auto& privilege){return !allowed.contains(privilege);}))
@@ -1228,7 +1236,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::Analyze) return "ANALYZE "+table;
         if (task.action==A::TablePrivileges) return "SHOW GRANTS ON TABLE "+table;
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const QStringList allowed=k==K::PrestoSql ? QStringList{"SELECT","INSERT","DELETE"} :
                 QStringList{"SELECT","INSERT","UPDATE","DELETE"};
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
@@ -1269,7 +1277,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (actions.isEmpty()) fail("请选择至少一项 HBase 权限。");
             const bool group=task.grantee.startsWith('@');
             const auto name=group?task.grantee.mid(1).trimmed():task.grantee.trimmed();
-            validName(name,k);
+            validGranteeName(name,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+phoenixLiteral(actions)+" ON TABLE "+table+
                 (task.revoke?" FROM ":" TO ")+(group?"GROUP ":"")+phoenixLiteral(name);
         }
@@ -1299,7 +1307,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请选择表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("GBase 8a 不支持所选的表权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const auto host=task.granteeHost.isEmpty()?QString("%"):task.granteeHost;
             validName(host,k);
             const auto principal=quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(host,k);
@@ -1312,7 +1320,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请选择表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("此连接不支持所选权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
                 (task.revoke?" FROM ":" TO ")+quoteIdentifier(task.grantee,k);
         }
@@ -1410,7 +1418,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::TablePrivileges)
             return "SELECT * FROM active_grants() WHERE table_name = " + literal(task.node.object,k);
         if (task.action==A::GrantPrivileges) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             const QSet<QString> allowed{"SELECT","INSERT","UPDATE","TRUNCATE TABLE","DROP TABLE",
                                         "ADD COLUMN","DROP COLUMN","VACUUM TABLE"};
             if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
@@ -1445,7 +1453,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请选择要变更的表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("该引擎不支持所选权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+
                 (k==K::StarRocks?"TABLE ":"")+table+(task.revoke?" FROM ROLE ":" TO ROLE ")+quoteIdentifier(task.grantee,k);
         }
@@ -1473,7 +1481,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请至少选择一项 Databend 表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("此对象不支持所选权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
                 (task.revoke?" FROM ROLE ":" TO ROLE ")+databendString(task.grantee);
         }
@@ -1510,7 +1518,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请选择 ClickHouse 表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("此表不支持所选权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
                 (task.revoke?" FROM ":" TO ")+quoteIdentifier(task.grantee,k);
         }
@@ -1576,7 +1584,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.privileges.isEmpty()) fail("请至少选择一项 SAP HANA 表权限。");
             for (const auto& privilege : task.privileges)
                 if (!allowed.contains(privilege)) fail("此 SAP HANA 表不支持所选权限。");
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
                 (task.revoke?" FROM ":" TO ")+quoteIdentifier(task.grantee,k);
         }
@@ -1655,7 +1663,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     switch(task.action) {
     case A::GrantPrivileges:{
         if (k==K::Impala) {
-            validName(task.grantee,k);
+            validGranteeName(task.grantee,k);
             static const QSet<QString> allowed{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"};
             if (task.privileges.size()!=1) fail("请选择一项要变更的 Impala 权限。");
             for (const auto& privilege:task.privileges)
@@ -1677,7 +1685,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return QString(task.revoke?"REVOKE ":"GRANT ")+privileges.front()+" ON TABLE "+table+
                 (task.revoke?" FROM ":" TO ")+literal(task.grantee,k);
         }
-        validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
+        validGranteeName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
         if (k==K::Db2) return QString(task.revoke ? "REVOKE " : "GRANT ")+task.privileges.join(", ") +
             " ON TABLE "+table+(task.revoke ? " FROM USER " : " TO USER ")+principal;

@@ -1,6 +1,7 @@
 #pragma once
 #include "components.hpp"
 #include "quesail/query_service.hpp"
+#include <QSet>
 class QLabel;
 class QFormLayout;
 class SqlReadOnlyView;
@@ -14,6 +15,7 @@ class TableTaskDialog final : public quesail::ui::Dialog {
 public:
     TableTaskDialog(const quesail::ConnectionProfile&,quesail::TableTask,quesail::QueryService&,
                     QWidget* parent=nullptr, QString configurationStorePath={});
+    ~TableTaskDialog() override;
     quesail::TableTask task() const;
     bool succeeded() const {return succeeded_;}
     const quesail::TableTaskResult& outcome() const{return outcome_;}
@@ -34,10 +36,12 @@ private:
     QString requestId_,catalogId_,metadataId_,metadataTable_;
     bool running_=false,loading_=false,succeeded_=false,metadataReady_=true,estimating_=false;
     QWidget* fields_;
-    quesail::ui::Select *table_,*dimension_;
-    quesail::ui::TextInput *grantee_,*granteeHost_;
+    quesail::ui::Select *table_,*dimension_,*grantee_;
+    quesail::ui::TextInput *granteeHost_;
     quesail::ui::CheckBox* revoke_;
     QVector<quesail::ui::CheckBox*> privileges_;
+    quesail::Cancellation accountCancel_;
+    QSet<QString> granteeKeys_;
     GenerationRuleModel* rules_=nullptr;
     quesail::ui::Select* generationMode_=nullptr;
     quesail::ui::TextInput *generationSize_=nullptr, *generationSeed_=nullptr;
@@ -51,10 +55,17 @@ private:
     quesail::ui::CheckBox* data_;
     QDialogButtonBox* buttons_;
     SqlReadOnlyView* preview_;
+    QLabel* resultTitle_=nullptr;
     QLabel* message_;
     QTableView* result_;
     ResultModel* model_;
     void updatePreview();
+    void loadGrantees();
+    void addGranteeOption(const QString& name, const QString& host, bool isRole, bool isCurrent);
+    void applyGranteeChoice(int index);
+    void seedGranteesFromResult(const quesail::QueryResult& result);
+    void fitResultColumns();
+    void setMessage(const QString& text);
     void loadTableMetadata();
     void startTask(bool preview);
     void updateRuleHelp();

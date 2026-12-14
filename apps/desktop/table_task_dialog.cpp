@@ -8,19 +8,28 @@
 #include "quesail/generation_configuration.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/navigation_display.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/server_accounts.hpp"
+#include <QCompleter>
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QApplication>
 #include <QLocale>
 #include <QStyledItemDelegate>
 #include <QAbstractTableModel>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include "message_dialog.hpp"
+#include <QPointer>
 #include <QProgressBar>
 #include <QFileInfo>
+#include <QRunnable>
+#include <QThreadPool>
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -32,6 +41,30 @@
 #include <QVBoxLayout>
 
 namespace {using A=quesail::TableAction;bool dangerous(A a){return a==A::Drop || a==A::DeleteRows || a==A::Truncate;}bool fileAction(A a){return a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary;}
+QThreadPool* tableTaskAccountPool() {
+    static auto* pool = [] {
+        auto* app = QCoreApplication::instance();
+        auto* worker = new QThreadPool(app);
+        worker->setMaxThreadCount(4);
+        QObject::connect(app, &QCoreApplication::aboutToQuit, worker, [worker] { worker->waitForDone(); });
+        return worker;
+    }();
+    return pool;
+}
+std::pair<QString, QString> parseGranteeCell(const QString& raw, bool usesHost) {
+    auto value = raw.trimmed();
+    if (!usesHost) return {value, {}};
+    const int at = value.lastIndexOf('@');
+    if (at <= 0) return {value, {}};
+    auto stripQuotes = [](QString part) {
+        part = part.trimmed();
+        if (part.size() >= 2 && ((part.startsWith('\'') && part.endsWith('\'')) ||
+                                  (part.startsWith('`') && part.endsWith('`'))))
+            part = part.mid(1, part.size() - 2);
+        return part;
+    };
+    return {stripQuotes(value.left(at)), stripQuotes(value.mid(at + 1))};
+}
 QString distributionDisplayText(const QString& raw) {
     const QString trimmed = raw.trimmed();
     if (trimmed.isEmpty() || trimmed == QLatin1String("uniform") || trimmed == QStringLiteral("均匀"))
@@ -258,9 +291,22 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
       configurationStorePath_(std::move(configurationStorePath)) {
     if (task.action == A::GenerateData) profile_.advanced.initialSql.clear();
     if (quesail::tableActionRunsInBackground(task.action)) tasks_ = quesail::ui::backgroundTasksFor(parent);
-    setObjectName("tableTaskDialog");setWindowTitle(p.driver==quesail::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : quesail::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
+    setObjectName("tableTaskDialog");setWindowTitle(p.driver==quesail::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : quesail::tableActionName(task.action));
+    resize(task.action==A::GrantPrivileges ? QSize(740, 640) : QSize(680, 580));
+    if (task.action == A::GrantPrivileges) setMinimumSize(640, 540);
+    auto* layout=new QVBoxLayout(this);
+    layout->setContentsMargins(20, 16, 20, 16);
+    layout->setSpacing(10);
     auto* context=new QLabel(p.name+" / "+task.node.database+(task.node.schema.isEmpty()?QString{}:" / "+task.node.schema));context->setWordWrap(true);context->setTextFormat(Qt::PlainText);context->setObjectName("muted");layout->addWidget(context);
-    fields_=new QWidget;auto* form=new QFormLayout(fields_);form->setContentsMargins(0,0,0,0);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);layout->addWidget(fields_);
+    fields_=new QWidget;
+    fields_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* form=new QFormLayout(fields_);
+    form->setContentsMargins(0, 2, 0, 4);
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
+    form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    layout->addWidget(fields_);
     table_=new quesail::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table" && task.node.kind!="iotdbDevice");form->addRow(task.node.kind=="iotdbDevice"?"设备：":"表：",table_);
     target_=new quesail::ui::TextInput(fields_);target_->setObjectName("taskTargetName");
     if(task.action==A::Rename || task.action==A::CopyData || task.action==A::CopyStructure){target_->setText(task.targetName.isEmpty()?(task.action==A::Rename?task.node.object:quesail::defaultCloneTableName(task.node.object)):task.targetName);form->addRow("新表名：",target_);}else target_->hide();
@@ -287,7 +333,11 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     if (task.action==A::BuildBI) form->addRow("分组字段：",dimension_);
     else if (collectTeradataStats) form->addRow("统计范围",dimension_);
     else dimension_->hide();
-    grantee_=new quesail::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new quesail::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new quesail::ui::CheckBox("撤销所选权限",fields_);
+    grantee_=new quesail::ui::Select(fields_);grantee_->setObjectName("taskGrantee");
+    granteeHost_=new quesail::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");
+    revoke_=new quesail::ui::CheckBox("撤销所选权限",fields_);
+    revoke_->setObjectName("taskRevokePrivileges");
+    revoke_->setMinimumHeight(24);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==quesail::DatabaseKind::Impala;
         const bool phoenix=p.driver==quesail::DatabaseKind::Phoenix;
@@ -297,14 +347,28 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         const bool spanner=quesail::isSpanner(p.driver);
         const bool cql=quesail::isCqlFamily(p.driver);
         const bool hive=p.driver==quesail::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
-        if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
-        if (phoenix) grantee_->setPlaceholderText("HBase 用户名或 @用户组");
+        grantee_->setEditable(true);
+        grantee_->setInsertPolicy(QComboBox::NoInsert);
+        grantee_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        grantee_->setMinimumContentsLength(24);
+        grantee_->enableTextFilter();
+        if (auto* line = grantee_->lineEdit()) {
+            line->setClearButtonEnabled(true);
+            line->setPlaceholderText(bigquery ? "user:name@example.com" :
+                phoenix ? "HBase 用户名或 @用户组" :
+                spanner ? "选择或输入数据库角色" :
+                hive || impala || manticore ? "选择或输入用户" :
+                quest ? "选择或输入用户 / 用户组" : "选择或输入用户 / 角色");
+        }
+        if (!task.grantee.isEmpty()) grantee_->setEditText(task.grantee);
         form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : quest ? "用户 / 用户组：" : "用户 / 角色：",grantee_);
         if (quesail::isMySqlFamily(p.driver) || p.driver==quesail::DatabaseKind::GBase8a) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
-        auto* choices=new QWidget;
-        auto* line=new QHBoxLayout(choices);
-        line->setContentsMargins(0,0,0,0);
+        auto* choices=new QWidget(fields_);
+        auto* grid=new QGridLayout(choices);
+        grid->setContentsMargins(0, 2, 0, 2);
+        grid->setHorizontalSpacing(18);
+        grid->setVerticalSpacing(8);
         auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
         const bool clickhouse=p.driver==quesail::DatabaseKind::ClickHouse;
         const auto available=phoenix ? QStringList{"READ","WRITE","EXEC","CREATE","ADMIN"} :
@@ -320,19 +384,29 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
             p.driver==quesail::DatabaseKind::Derby ? QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"} :
             quesail::isInterSystems(p.driver) ? QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","%ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+        const int columns = bigquery ? 1 : (available.size() > 5 ? 4 : 5);
+        int index = 0;
         for (const auto& privilege:available) {
             if ((p.driver==quesail::DatabaseKind::PolarDbX || hive || spanner || quesail::isTrinoFamily(p.driver)) &&
                 privilege=="REFERENCES") continue;
             if (p.driver==quesail::DatabaseKind::PrestoSql && privilege=="UPDATE") continue;
             if (quesail::isH2Family(p.driver) && !QStringList{"SELECT","INSERT","UPDATE","DELETE"}.contains(privilege)) continue;
-            auto* check=new quesail::ui::CheckBox(privilege);
+            auto* check=new quesail::ui::CheckBox(privilege, choices);
+            check->setMinimumHeight(24);
             privileges_<<check;
             if (group) group->addButton(check);
-            line->addWidget(check);
+            grid->addWidget(check, index / columns, index % columns);
+            ++index;
             connect(check,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);
         }
+        grid->setColumnStretch(columns, 1);
         form->addRow("权限：",choices);
-        form->addRow({},revoke_);
+        auto* revokeRow = new QWidget(fields_);
+        auto* revokeLayout = new QHBoxLayout(revokeRow);
+        revokeLayout->setContentsMargins(0, 2, 0, 2);
+        revokeLayout->addWidget(revoke_);
+        revokeLayout->addStretch();
+        form->addRow("操作：", revokeRow);
     } else {
         grantee_->hide();
         granteeHost_->hide();
@@ -372,7 +446,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         connect(generationSize_, &QLineEdit::textChanged, this, &TableTaskDialog::updatePreview);
         connect(generationSeed_, &QLineEdit::textChanged, this, &TableTaskDialog::updatePreview);
     }
-    data_=new quesail::ui::CheckBox("包含表数据",fields_);data_->setObjectName("taskWithData");data_->setChecked(task.withData);if(task.action==A::ExportSql)form->addRow({},data_);else data_->hide();
+    data_=new quesail::ui::CheckBox("包含表数据",fields_);data_->setObjectName("taskWithData");data_->setMinimumHeight(24);data_->setChecked(task.withData);if(task.action==A::ExportSql)form->addRow({},data_);else data_->hide();
     confirmation_=new quesail::ui::TextInput(fields_);confirmation_->setObjectName("taskConfirmName");if(dangerous(task.action)){confirmation_->setPlaceholderText("输入完整表名确认");form->addRow("确认表名：",confirmation_);}else confirmation_->hide();
     QString note;
     if(task.action==A::DeleteRows)note="执行 DELETE，保留表结构；会触发相关 DELETE 触发器，外键约束由数据库检查。";
@@ -417,7 +491,13 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     if (p.driver==quesail::DatabaseKind::BigQuery && (task.action==A::GenerateData || task.action==A::ImportCsv))
         note+=" BigQuery 单次写入上限为 1000 行和 10000 个显式值。主键和外键由服务器作为元数据记录。";
     if(task.action==A::BuildBI)note="按选定字段统计记录数，显示最多 20 个分组；此版提供本地分布图与数据表。";
-    if(!note.isEmpty()){auto* label=new QLabel(note);label->setWordWrap(true);label->setTextFormat(Qt::PlainText);layout->addWidget(label);}
+    if(!note.isEmpty()){
+        auto* label=new QLabel(note);
+        label->setWordWrap(true);
+        label->setTextFormat(Qt::PlainText);
+        if (task.action==A::GrantPrivileges) label->setObjectName("muted");
+        layout->addWidget(label);
+    }
     if (task.action == A::GenerateData) {
         auto* grid = new quesail::ui::ObjectGrid(this);
         grid->setObjectName("generationRules");
@@ -441,12 +521,42 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         connect(rules_, &QAbstractItemModel::dataChanged, this, [this] { updateRuleHelp(); updatePreview(); });
         updateRuleHelp();
     }
-    auto* sqlPreview=new SqlReadOnlyView(this);sqlPreview->setDatabaseKind(p.driver);preview_=sqlPreview;preview_->setObjectName("taskSqlPreview");preview_->setMaximumHeight(120);
+    auto* sqlPreview=new SqlReadOnlyView(this);sqlPreview->setDatabaseKind(p.driver);preview_=sqlPreview;preview_->setObjectName("taskSqlPreview");
+    if (task.action == A::GrantPrivileges) { preview_->setMinimumHeight(76); preview_->setMaximumHeight(96); }
+    else preview_->setMaximumHeight(120);
     auto* sqlActions = preview_->withActions();
     if (rules_) sqlActions->hide();
     else layout->addWidget(sqlActions);
-    result_=new QTableView;result_->setObjectName("taskResult");model_=new ResultModel(result_);result_->setModel(model_);result_->setEditTriggers(QAbstractItemView::NoEditTriggers);result_->horizontalHeader()->setStretchLastSection(true);result_->hide();layout->addWidget(result_,1);
-    message_=new QLabel;message_->setObjectName("taskMessage");message_->setTextFormat(Qt::PlainText);message_->setWordWrap(true);layout->addWidget(message_);layout->addStretch();
+    if (task.action == A::GrantPrivileges) {
+        resultTitle_ = new QLabel("当前表权限", this);
+        resultTitle_->setObjectName("taskResultTitle");
+        auto titleFont = resultTitle_->font();
+        titleFont.setWeight(QFont::DemiBold);
+        resultTitle_->setFont(titleFont);
+        layout->addWidget(resultTitle_);
+    }
+    result_=new QTableView;result_->setObjectName("taskResult");model_=new ResultModel(result_);result_->setModel(model_);
+    connect(model_, &QAbstractItemModel::modelReset, this, &TableTaskDialog::fitResultColumns);
+    result_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    result_->setAlternatingRowColors(true);
+    result_->verticalHeader()->hide();
+    result_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    result_->setSelectionMode(QAbstractItemView::SingleSelection);
+    result_->setWordWrap(false);
+    result_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    result_->horizontalHeader()->setMinimumSectionSize(110);
+    result_->horizontalHeader()->setStretchLastSection(true);
+    if (task.action == A::GrantPrivileges) {
+        result_->setMinimumHeight(160);
+        result_->show();
+    } else {
+        result_->hide();
+    }
+    layout->addWidget(result_,1);
+    message_=new QLabel;message_->setObjectName("taskMessage");message_->setTextFormat(Qt::PlainText);message_->setWordWrap(true);
+    if (task.action == A::GrantPrivileges) message_->hide();
+    layout->addWidget(message_);
+    if (!rules_ && task.action != A::GrantPrivileges) layout->addStretch();
     buttons_=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons_->button(QDialogButtonBox::Ok)->setText("执行");buttons_->button(QDialogButtonBox::Ok)->setProperty("primary",true);buttons_->button(QDialogButtonBox::Cancel)->setText("取消");layout->addWidget(buttons_);
     if (tasks_ || rules_) {
         taskProgress_ = new QProgressBar(this);
@@ -495,11 +605,46 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
             }
         });
     }
-    connect(grantee_,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(granteeHost_,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(revoke_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);connect(dimension_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);
+    connect(grantee_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);
+    connect(grantee_,qOverload<int>(&QComboBox::activated),this,&TableTaskDialog::applyGranteeChoice);
+    if (auto* completer = grantee_->completer()) {
+        connect(completer, qOverload<const QModelIndex&>(&QCompleter::activated), this, [this] {
+            QTimer::singleShot(0, this, [this] {
+                if (!grantee_) return;
+                const int idx = grantee_->findText(grantee_->currentText());
+                if (idx >= 0) applyGranteeChoice(idx);
+            });
+        });
+    }
+    connect(granteeHost_,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(revoke_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);connect(dimension_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);
     connect(buttons_,&QDialogButtonBox::accepted,this,&TableTaskDialog::accept);connect(buttons_,&QDialogButtonBox::rejected,this,&TableTaskDialog::reject);
     for(auto* input:{target_,file_,confirmation_})connect(input,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(table_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);connect(data_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);
+    if (task.action == A::GrantPrivileges) {
+        connect(result_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+            if (!index.isValid() || !model_) return;
+            const bool usesHost = granteeHost_->isVisible();
+            const int cols = model_->columnCount();
+            int targetCol = 0;
+            for (int c = 0; c < cols; ++c) {
+                const auto hdr = model_->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString()
+                    .section('\n', 0, 0).trimmed().toLower();
+                if (hdr == "grantee" || hdr == "user_name" || hdr == "role_name") {
+                    if (!model_->index(index.row(), c).data(Qt::DisplayRole).toString().trimmed().isEmpty()) {
+                        targetCol = c;
+                        break;
+                    }
+                }
+            }
+            const auto raw = model_->index(index.row(), targetCol).data(Qt::DisplayRole).toString();
+            const auto [name, host] = parseGranteeCell(raw, usesHost);
+            if (name.isEmpty()) return;
+            grantee_->setEditText(name);
+            if (usesHost && !host.isEmpty()) granteeHost_->setText(host);
+            updatePreview();
+        });
+    }
     connect(&service_,&quesail::QueryService::tableTaskCompleted,this,[this](const QString& id,const quesail::TableTaskResult& outcome){
-        if(id==metadataId_){loading_=false;message_->setText(outcome.error);if(outcome.error.isEmpty()){model_->setResult(outcome.result);result_->show();}updatePreview();return;}
+        if(id==metadataId_){loading_=false;setMessage(outcome.error);if(outcome.error.isEmpty()){model_->setResult(outcome.result);seedGranteesFromResult(outcome.result);result_->show();fitResultColumns();}updatePreview();return;}
         if (id == requestId_) finishRequest(outcome);
     });
     if(task.node.kind!="table" && task.node.kind!="iotdbDevice") {
@@ -512,10 +657,142 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         auto* retry=new quesail::ui::PushButton("重新读取字段");retry->setObjectName("taskMetadataRetry");layout->insertWidget(2,retry);connect(retry,&QPushButton::clicked,this,&TableTaskDialog::loadTableMetadata);
         if(original_.node.kind=="table")QTimer::singleShot(0,this,&TableTaskDialog::loadTableMetadata);
         else {connect(table_,QOverload<int>::of(&QComboBox::activated),this,[this]{loadTableMetadata();});connect(table_->lineEdit(),&QLineEdit::returnPressed,this,&TableTaskDialog::loadTableMetadata);}
-    }else if(task.action==A::GrantPrivileges){loading_=true;metadataId_=QUuid::createUuid().toString();QTimer::singleShot(0,this,[this]{auto view=original_;view.action=A::TablePrivileges;if(!service_.tableTask(profile_,view,metadataId_)){loading_=false;updatePreview();}});}
+    }else if(task.action==A::GrantPrivileges){
+        loading_=true;metadataId_=QUuid::createUuid().toString();
+        QTimer::singleShot(0,this,[this]{
+            loadGrantees();
+            auto view=original_;view.action=A::TablePrivileges;
+            if(!service_.tableTask(profile_,view,metadataId_)){loading_=false;updatePreview();}
+        });
+    }
     updatePreview();
 }
-quesail::TableTask TableTaskDialog::task() const {auto t=original_;if(t.node.kind!="iotdbDevice")t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=profile_.driver==quesail::DatabaseKind::Teradata && t.action==A::Analyze ? dimension_->currentData().toString() : dimension_->currentText();t.grantee=grantee_->text();t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
+TableTaskDialog::~TableTaskDialog() {
+    if (accountCancel_) accountCancel_->store(true);
+}
+void TableTaskDialog::setMessage(const QString& text) {
+    message_->setText(text);
+    if (original_.action == A::GrantPrivileges)
+        message_->setVisible(!text.trimmed().isEmpty());
+}
+void TableTaskDialog::fitResultColumns() {
+    if (!result_ || !model_ || model_->columnCount() == 0) return;
+    if (!rules_ || model_->columnCount() <= 64) result_->resizeColumnsToContents();
+    const auto fm = result_->horizontalHeader()->fontMetrics();
+    for (int c = 0; c < model_->columnCount(); ++c) {
+        const auto header = model_->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+        int maxLineWidth = 0;
+        for (const auto& line : header.split('\n'))
+            maxLineWidth = qMax(maxLineWidth, fm.horizontalAdvance(line));
+        const int minWidth = qMax(120, maxLineWidth + 28);
+        if (result_->columnWidth(c) < minWidth) result_->setColumnWidth(c, minWidth);
+    }
+}
+void TableTaskDialog::addGranteeOption(const QString& name, const QString& host, bool isRole, bool isCurrent) {
+    const auto trimmed = name.trimmed();
+    if (trimmed.isEmpty()) return;
+    const bool usesHost = granteeHost_ && granteeHost_->isVisible();
+    const auto normalizedHost = usesHost ? host.trimmed() : QString{};
+    const auto key = trimmed + QChar(0) + normalizedHost;
+    if (granteeKeys_.contains(key)) return;
+    granteeKeys_.insert(key);
+    const QSignalBlocker blocker(grantee_);
+    const auto previousText = grantee_->currentText();
+    const auto display = (usesHost && !normalizedHost.isEmpty()) ? (trimmed + QLatin1Char('@') + normalizedHost) : trimmed;
+    const auto icon = quesail::ui::quickActionIcon(
+        isRole ? quesail::ui::QuickActionIcon::Protection : quesail::ui::QuickActionIcon::Users, false);
+    grantee_->addItem(icon, display, trimmed);
+    const int row = grantee_->count() - 1;
+    grantee_->setItemData(row, normalizedHost, Qt::UserRole + 1);
+    QString tip = isRole ? quesail::trText(QStringLiteral("角色")) : quesail::trText(QStringLiteral("用户"));
+    if (isCurrent) {
+        tip += QStringLiteral(" · ") + quesail::trText(QStringLiteral("当前账号"));
+        auto itemFont = grantee_->font();
+        itemFont.setWeight(QFont::DemiBold);
+        grantee_->setItemData(row, itemFont, Qt::FontRole);
+    }
+    grantee_->setItemData(row, tip, Qt::ToolTipRole);
+    grantee_->setCurrentIndex(-1);
+    grantee_->setEditText(previousText);
+}
+void TableTaskDialog::applyGranteeChoice(int index) {
+    if (index < 0 || index >= grantee_->count()) return;
+    const auto rawName = grantee_->itemData(index, Qt::UserRole).toString();
+    const auto rawHost = grantee_->itemData(index, Qt::UserRole + 1).toString();
+    if (!rawName.isEmpty()) {
+        const QSignalBlocker blocker(grantee_);
+        grantee_->setEditText(rawName);
+    }
+    if (granteeHost_ && granteeHost_->isVisible() && !rawHost.isEmpty()) {
+        const QSignalBlocker blocker(granteeHost_);
+        granteeHost_->setText(rawHost);
+    }
+    updatePreview();
+}
+void TableTaskDialog::seedGranteesFromResult(const quesail::QueryResult& result) {
+    if (result.columns.isEmpty()) return;
+    const bool usesHost = granteeHost_ && granteeHost_->isVisible();
+    QVector<int> cols;
+    for (int c = 0; c < result.columns.size(); ++c) {
+        const auto col = result.columns.at(c).trimmed().toLower();
+        if (col == "grantee" || col == "user_name" || col == "role_name") cols << c;
+    }
+    if (cols.isEmpty()) return;
+    for (const auto& row : result.rows) {
+        for (int c : cols) {
+            if (c >= row.size()) continue;
+            const auto raw = row.at(c).toString();
+            const bool isRoleCol = result.columns.at(c).trimmed().compare(QLatin1String("role_name"), Qt::CaseInsensitive) == 0;
+            const auto [name, host] = parseGranteeCell(raw, usesHost);
+            if (!name.isEmpty()) addGranteeOption(name, host, isRoleCol, false);
+        }
+    }
+}
+void TableTaskDialog::loadGrantees() {
+    const auto engine = quesail::accountEngine(profile_.driver);
+    if (engine == quesail::AccountEngine::None || engine == quesail::AccountEngine::File ||
+        profile_.driver == quesail::DatabaseKind::Ignite3 || quesail::isGenericJdbc(profile_.driver))
+        return;
+    if (profile_.host.trimmed().isEmpty() && profile_.database.trimmed().isEmpty()) return;
+    if (accountCancel_) accountCancel_->store(true);
+    accountCancel_ = quesail::cancellation();
+    auto target = quesail::scopeDatabase(profile_, original_.node);
+    target.advanced.initialSql.clear();
+    target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 10);
+    target.advanced.readTimeout = qBound(1, target.advanced.readTimeout ? target.advanced.readTimeout : 12, 20);
+    tableTaskAccountPool()->start(QRunnable::create(
+        [guard = QPointer<TableTaskDialog>(this), app = QCoreApplication::instance(),
+         token = accountCancel_, target = std::move(target)]() mutable {
+            QVector<quesail::ServerPrincipal> principals;
+            try {
+                auto db = quesail::connectDatabase(target);
+                if (!token->load()) {
+                    const auto catalog = quesail::readServerAccounts(*db, target, token, quesail::AccountRealm::Database);
+                    principals = catalog.principals;
+                }
+            } catch (...) {
+                return;
+            }
+            if (!app || token->load()) return;
+            QMetaObject::invokeMethod(app, [guard, token, principals = std::move(principals)] {
+                if (!guard || token->load()) return;
+                for (const auto& principal : principals) {
+                    guard->addGranteeOption(principal.name, principal.host,
+                                            principal.kind == quesail::PrincipalKind::Role, principal.current);
+                }
+            }, Qt::QueuedConnection);
+        }));
+}
+quesail::TableTask TableTaskDialog::task() const {auto t=original_;if(t.node.kind!="iotdbDevice")t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=profile_.driver==quesail::DatabaseKind::Teradata && t.action==A::Analyze ? dimension_->currentData().toString() : dimension_->currentText();
+    auto granteeText = grantee_->currentText().trimmed();
+    if (granteeHost_->isVisible()) {
+        const int idx = grantee_->findText(granteeText);
+        if (idx >= 0) {
+            const auto raw = grantee_->itemData(idx, Qt::UserRole).toString();
+            if (!raw.isEmpty()) granteeText = raw;
+        }
+    }
+    t.grantee=granteeText;t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
         t.generationRules = rules_->rules();
         t.generation.size = generationSize_->text();
         t.generation.sizeMode = generationMode_->currentIndex() == 1
@@ -670,11 +947,11 @@ void TableTaskDialog::finishRequest(const quesail::TableTaskResult& outcome) {
     if (!outcome.result.columns.isEmpty()) {
         model_->setResult(outcome.result);
         result_->show();
-        if (!rules_ || outcome.result.columns.size() <= 64) result_->resizeColumnsToContents();
+        fitResultColumns();
     }
     const bool estimated = std::exchange(estimating_, false);
     if (!outcome.error.isEmpty()) {
-        message_->setText(outcome.error + (outcome.rolledBack ? "\n本批修改已回滚。" : "") +
+        setMessage(outcome.error + (outcome.rolledBack ? "\n本批修改已回滚。" : "") +
             (outcome.partial ? "\n数据库可能已发生部分变更，请刷新核对。" : "") +
             (outcome.commitUnknown ? "\n提交结果未确认，请核对数据库后再操作。" : ""));
         if (tasks_ && !isVisible()) { QDialog::reject(); return; }
@@ -682,7 +959,7 @@ void TableTaskDialog::finishRequest(const quesail::TableTaskResult& outcome) {
         if ((!tasks_ || estimated) && original_.action != A::Drop) quesail::ui::MessageDialog::warning(this, "操作失败", message_->text());
         return;
     }
-    message_->setText(outcome.report);
+    setMessage(outcome.report);
     if (estimated) { updatePreview(); return; }
     succeeded_ = outcome.applied;
     if (estimate_) estimate_->setEnabled(false);
@@ -754,13 +1031,13 @@ void TableTaskDialog::startTask(bool isPreview) {
                 result.payload = QVariant::fromValue(std::move(outcome));
                 return result;
             }, &rejection);
-        if (requestId_.isEmpty()) { message_->setText(rejection); return; }
+        if (requestId_.isEmpty()) { setMessage(rejection); return; }
         backgroundRequest_ = request;
         emit backgroundStarted(requestId_);
     } else {
         requestId_ = QUuid::createUuid().toString();
         if (!service_.tableTask(profile_, request, requestId_)) {
-            message_->setText("数据库正在处理其他操作。");
+            setMessage("数据库正在处理其他操作。");
             return;
         }
     }
@@ -774,15 +1051,16 @@ void TableTaskDialog::startTask(bool isPreview) {
         stop_->show();
         stop_->setEnabled(true);
         if (const auto* info = tasks_->info(requestId_)) showProgress(*info);
-    } else message_->setText(isPreview ? "正在生成样本并估算容量…" : "正在执行，请稍候…");
+    } else setMessage(isPreview ? "正在生成样本并估算容量…" : "正在执行，请稍候…");
     updatePreview();
 }
 void TableTaskDialog::reject() {
+    if (accountCancel_) accountCancel_->store(true);
     if (running_) {
         if (backgroundRequest_) { hide(); return; }
         service_.cancel();
         buttons_->button(QDialogButtonBox::Cancel)->setEnabled(false);
-        message_->setText(estimating_ ? "正在停止估算…" : "正在停止并核对事务结果…");
+        setMessage(estimating_ ? "正在停止估算…" : "正在停止并核对事务结果…");
         return;
     }
     if (loading_) service_.cancel();

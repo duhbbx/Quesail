@@ -3781,6 +3781,7 @@
     "请选择当前数据库中的 Redshift 用户视图。": "Please select a Redshift user view in the current database.",
     "请选择当前数据库的用户物化视图。": "Please select a user materialized view in the current database.",
     "请选择当前键空间中的源表。": "Please select a source table in the current keyspace.",
+    "请选择或输入用户 / 角色": "Please select or enter a user / role",
     "请选择所在数据库明确且名称不包含点或逗号的物化视图。": "Please select a materialized view with an explicit database and a name that does not contain periods or commas.",
     "请选择手动刷新或提交时刷新。": "Please select manual refresh or refresh on commit.",
     "请选择托管表。": "Please select a managed table.",
