@@ -27,6 +27,22 @@
 #include <utility>
 
 namespace quesail::sql::compiler {
+void applyMySqlRoutineScope(const RoutineAst &ast, NameResolutionContext &names) {
+  if (!isMySqlDialect(ast.dialect) || ast.dialect == Dialect::TiDB ||
+      ast.extension == SqlExtension::HighGoMySql || names.separateMySqlSchema) return;
+  const auto &owner = ast.mySqlTrigger && ast.mySqlTrigger->header.target.size() == 2
+      ? ast.mySqlTrigger->header.target : ast.name;
+  // A trigger's subject determines the namespace for both OLD and NEW.
+  // Keep an omitted schema empty, but never use an unrelated editor schema.
+  if (ast.mySqlTrigger && !names.schema.empty()) names.schema = names.database;
+  if (owner.size() == 2 && owner.front() != names.database) {
+    if (!names.database.empty() && names.schema == names.database) names.schema = owner.front();
+    else names.schema.clear();
+    names.database = owner.front();
+    names.routines.clear();
+  }
+}
+
 const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
   switch (event) {
   case FirebirdDatabaseEvent::Connect: return "CONNECT";
@@ -181,6 +197,8 @@ class RoutineParser {
   bool mariaOracle() const { return lexed.options.extension == SqlExtension::MariaDbOracle; }
   bool edbProfile() const { return lexed.options.extension == SqlExtension::EdbAdvancedServer; }
   bool securityModeWritten = false;
+  bool postgresVolatilityWritten = false;
+  bool postgresLanguageWritten = false, postgresBodyWritten = false;
   bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
@@ -216,8 +234,16 @@ class RoutineParser {
   static const std::set<std::string> &sqlServerScalarStops() {
     static const std::set<std::string> keywords = {
         ";", "DECLARE", "SET", "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "RETURN", "IF",
-        "WHILE", "BEGIN", "END", "ELSE", "EXEC", "EXECUTE", "THROW", "BREAK", "CONTINUE", "OPEN",
+        "WHILE", "BEGIN", "END", "ELSE", "EXEC", "EXECUTE", "THROW", "PRINT", "BREAK", "CONTINUE", "OPEN",
         "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK", "WITH"};
+    return keywords;
+  }
+  // Embedded DML may contain SELECT, SET, UPDATE, etc. Those boundaries
+  // belong to the SQL parser. Hand the following procedural statement back
+  // to the routine parser, outside calls, quoted text and CASE expressions.
+  static const std::set<std::string> &sqlServerSqlStops() {
+    static const std::set<std::string> keywords = {
+        ";", "END", "ELSE", "PRINT", "RETURN", "IF", "WHILE", "BREAK", "CONTINUE"};
     return keywords;
   }
   static const std::set<std::string> &sqlServerDeclarationStops() {
@@ -232,21 +258,22 @@ class RoutineParser {
     if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
       return;
     if (lexed.dialect == Dialect::SQLServer &&
-        (is("END") || is("ELSE") || (out.ast.anonymousBlock && token().kind == TokenKind::End) ||
-         (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
+        (is("END") || is("ELSE") || token().kind == TokenKind::End ||
+         (!is(";") && !is("THROW") && (scalar ? sqlServerScalarStops() : sqlServerSqlStops())
+              .count(structuralSpelling(token())))))
       return;
     need(";");
   }
   SourceRange statementExpression(bool scalar = false) {
     if (lexed.dialect == Dialect::SQLServer)
-      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END", "ELSE"});
+      return expressionUntil(scalar ? sqlServerScalarStops() : sqlServerSqlStops());
     return expressionUntil({";"});
   }
   SourceRange sqlServerControlPredicate() {
     return expressionUntil(sqlServerScalarStops(), false, jumpTargets.empty()
         ? std::initializer_list<const char *>{}
         : std::initializer_list<const char *>{"BEGIN", "IF", "WHILE", "SELECT", "SET", "EXEC",
-                                               "RETURN", "BREAK", "CONTINUE"});
+                                               "PRINT", "RETURN", "BREAK", "CONTINUE"});
   }
   std::string name(bool variable = true) {
     auto t = token();
@@ -4028,6 +4055,13 @@ class RoutineParser {
         n.kind = ProceduralKind::Rethrow;
         need(";");
       }
+    } else if (lexed.dialect == Dialect::SQLServer && token().kind == TokenKind::Word && eat("PRINT")) {
+      if (out.ast.function)
+        failAt(tokens[at - 1].range, "PRINT is not allowed in SQL Server functions",
+               DiagnosticCode::InvalidQueryShape);
+      n.kind = ProceduralKind::TsqlPrint;
+      n.expression = statementExpression(true);
+      statementEnd(true);
     } else if (lexed.dialect == Dialect::SQLServer && is("THROW")) {
       tsqlThrow(n);
     } else if (eat("REPEAT")) {
@@ -4099,7 +4133,7 @@ class RoutineParser {
         postgresDynamicCommand(n, false);
       else if (!is(";") && !(lexed.dialect == Dialect::SQLServer &&
                (sqlServerScalarStops().count(structuralSpelling(token())) ||
-                (out.ast.anonymousBlock && token().kind == TokenKind::End))))
+                token().kind == TokenKind::End)))
         n.expression = statementExpression(true);
       statementEnd(true);
       const bool value = n.expression.begin != n.expression.end;
@@ -4117,7 +4151,7 @@ class RoutineParser {
                     : "scalar function RETURN requires a value",
                bare ? DiagnosticCode::InvalidQueryShape : DiagnosticCode::ExpectedToken);
       }
-      if (!functionContext() && value && !(lexed.dialect == Dialect::SQLServer && out.ast.anonymousBlock))
+      if (!functionContext() && value && lexed.dialect != Dialect::SQLServer)
         fail("procedure RETURN values are dialect-specific", DiagnosticCode::UnsupportedSyntax);
     } else if (my && is("DO") && is("0", 1) && (is(";", 2) || (eventBody && token(2).kind == TokenKind::End))) {
       n.kind = ProceduralKind::Null;
@@ -4432,7 +4466,13 @@ class RoutineParser {
     if (atCompletionSite()) completionSite->keywords.assign(words.begin(), words.end());
   }
   bool sqlRoutineLanguage() {
-    if (edbProfile()) completionKeywords({"SQL", "plpgsql", "edbspl"});
+    if (out.ast.anonymousBlock && !edbProfile())
+      completionKeywords({"plpgsql"});
+    else if (edbProfile())
+      completionKeywords({"SQL", "plpgsql", "edbspl"});
+    else
+      completionKeywords({"SQL", "plpgsql"});
+    postgresLanguageWritten = true;
     if (edbProfile() && (is("EDBSPL") ||
         ((token().kind == TokenKind::Identifier || token().kind == TokenKind::String) &&
          asciiUpper(token().value) == "EDBSPL"))) {
@@ -4811,6 +4851,7 @@ class RoutineParser {
     if (body.kind != TokenKind::String || lexed.source.text()[body.range.begin] != '$')
       failAt(body.range, "quoted PostgreSQL routine bodies require a dollar delimiter",
              DiagnosticCode::UnsupportedSyntax);
+    postgresBodyWritten = true;
     attributes();
     if (eat("LANGUAGE")) {
       if (sqlLanguage) fail("LANGUAGE was specified twice");
@@ -4918,12 +4959,14 @@ class RoutineParser {
       if (sqlRoutineLanguage())
         fail("LANGUAGE SQL does not support an anonymous DO block", DiagnosticCode::UnsupportedSyntax);
     };
+    completionKeywords({"LANGUAGE plpgsql"});
     const bool leadingLanguage = eat("LANGUAGE");
     if (leadingLanguage) language();
     const auto body = take();
     if (body.kind != TokenKind::String || lexed.source.text()[body.range.begin] != '$')
       failAt(body.range, "PostgreSQL DO requires a dollar-quoted PL/pgSQL body in this parser",
              DiagnosticCode::UnsupportedSyntax);
+    if (!leadingLanguage) completionKeywords({"LANGUAGE plpgsql"});
     if (eat("LANGUAGE")) {
       if (leadingLanguage) fail("DO can specify LANGUAGE only once");
       language();
@@ -4968,7 +5011,43 @@ class RoutineParser {
     return macro;
   }
 
+  void sqlServerInlineBody() {
+    completionKeywords({"WITH", "AS", "RETURN"});
+    if (eat("WITH")) {
+      auto &binding = out.ast.sqlServerSchemaBinding;
+      auto &encryption = out.ast.sqlServerEncryption;
+      do {
+        if (atCompletionSite()) {
+          completionSite->keywords.clear();
+          if (!binding) completionSite->keywords.emplace_back("SCHEMABINDING");
+          if (!encryption) completionSite->keywords.emplace_back("ENCRYPTION");
+        }
+        if (!is("SCHEMABINDING") && !is("ENCRYPTION"))
+          fail("expected SCHEMABINDING or ENCRYPTION for an inline table-valued function");
+        auto &option = is("SCHEMABINDING") ? binding : encryption;
+        if (option) fail("repeated inline function option");
+        option = take().range;
+      } while (eat(","));
+      completionKeywords({"AS", "RETURN"});
+    }
+    if (eat("AS")) completionKeywords({"RETURN"});
+    ProceduralAstNode body;
+    body.kind = ProceduralKind::ReturnQuery;
+    body.scope = scope;
+    body.origin.begin = token().range.begin;
+    need("RETURN");
+    const bool wrapped = eat("(");
+    if (atCompletionSite()) completionSite->returnQueryStart = true;
+    if (!is("SELECT") && !is("WITH") && !atCompletionSite())
+      fail("an inline table-valued function must return a SELECT query");
+    body.expression = expressionUntil({";"});
+    if (wrapped && !(completionSite && token().kind == TokenKind::End))
+      need(")");
+    body.origin.end = tokens[at - 1].range.end;
+    out.ast.body = node(std::move(body));
+  }
   void attributes(bool offerDamengEncryption = false) {
+    const bool nativePg = lexed.dialect == Dialect::PostgreSQL && lexed.options.extension == SqlExtension::None;
     std::optional<SourceRange> incompatibleOracleAttribute;
     while (token().kind != TokenKind::End) {
       if (lexed.dialect == Dialect::Oracle && atCompletionSite()) {
@@ -4991,13 +5070,35 @@ class RoutineParser {
         else words.insert(words.end(), {"SELECT", "SET", "CALL", "INSERT", "UPDATE", "DELETE"});
       }
       if (lexed.dialect == Dialect::PostgreSQL && atCompletionSite()) {
-        completionKeywords({"AS", "LANGUAGE", "IMMUTABLE", "STABLE", "VOLATILE", "SECURITY"});
+        auto &choices = completionSite->keywords;
+        choices.clear();
+        if (!postgresBodyWritten) choices.emplace_back("AS");
+        if (!postgresLanguageWritten) choices.emplace_back("LANGUAGE");
+        if (!securityModeWritten) choices.emplace_back("SECURITY");
+        if (out.ast.function && !postgresVolatilityWritten)
+          choices.insert(choices.end(), {"IMMUTABLE", "STABLE", "VOLATILE"});
         if (out.ast.function && !out.ast.postgresStrict) {
           auto &words = completionSite->keywords;
           words.insert(words.end(), {"STRICT", "CALLED ON NULL INPUT", "RETURNS NULL ON NULL INPUT"});
         }
       }
       const auto &attribute = token();
+      // PostgreSQL attributes may precede or follow LANGUAGE and the body.
+      // Check all three positions together, including explicit VOLATILE.
+      if (nativePg) {
+        if (is("VOLATILE") || is("IMMUTABLE") || is("STABLE")) {
+          if (!out.ast.function)
+            failAt(attribute.range, "volatility attributes apply to functions", DiagnosticCode::InvalidQueryShape);
+          if (postgresVolatilityWritten)
+            failAt(attribute.range, "duplicate or conflicting volatility attribute", DiagnosticCode::InvalidQueryShape);
+          postgresVolatilityWritten = true;
+        }
+        if (securityModeWritten && is("SECURITY"))
+          failAt(attribute.range, "duplicate or conflicting SECURITY attribute", DiagnosticCode::InvalidQueryShape);
+        if (is("AUTHID") || is("DETERMINISTIC") || (is("NOT") && is("DETERMINISTIC", 1)) ||
+            (is("SQL") && is("SECURITY", 1)) || is("READS") || is("MODIFIES") || is("CONTAINS") || is("NO"))
+          failAt(attribute.range, "invalid PostgreSQL routine attribute", DiagnosticCode::InvalidQueryShape);
+      }
       if (lexed.dialect == Dialect::PostgreSQL &&
           (is("STRICT") || is("CALLED") || (is("RETURNS") && is("NULL", 1)))) {
         if (!out.ast.function)
@@ -5056,6 +5157,7 @@ class RoutineParser {
       } else if (is("SECURITY") || (edbProfile() && is("EXTERNAL") && is("SECURITY", 1))) {
         eat("EXTERNAL");
         need("SECURITY");
+        completionKeywords({"DEFINER", "INVOKER"});
         securityModeWritten = true;
         if (eat("DEFINER"))
           out.ast.securityDefiner = true;
@@ -5993,8 +6095,12 @@ public:
         } else {
           need(lexed.dialect == Dialect::Oracle || mariaOracle() ? "RETURN" : "RETURNS");
         }
+        if (lexed.dialect == Dialect::SQLServer) completionKeywords({"TABLE"});
         if (lexed.dialect == Dialect::PostgreSQL) postgresResult();
-        else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
+        else if (lexed.dialect == Dialect::SQLServer && eat("TABLE")) {
+          out.ast.sqlServerInlineTable = true;
+          out.ast.result.origin = tokens[at - 1].range;
+        } else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
         const auto &result = out.ast.result;
         const bool triggerType = lexed.dialect == Dialect::PostgreSQL && !out.ast.postgresSetReturning &&
             !result.arrayDimensions && result.anchor == TypeAnchor::None &&
@@ -6011,8 +6117,10 @@ public:
                  "a PostgreSQL trigger function takes no formal arguments; use TG_ARGV"});
         }
       }
-      attributes(offerEncryption);
-      if (lexed.dialect == Dialect::PostgreSQL) {
+      if (!out.ast.sqlServerInlineTable) attributes(offerEncryption);
+      if (out.ast.sqlServerInlineTable) {
+        sqlServerInlineBody();
+      } else if (lexed.dialect == Dialect::PostgreSQL) {
         postgresRoutine();
       } else {
         bool oracleHeader = false;
@@ -6022,14 +6130,22 @@ public:
           oracleHeader = !is("BEGIN") && (!is("<") || mariaOracle());
         } else if (lexed.dialect == Dialect::SQLServer)
           need("AS");
-        if ((mysql(lexed.dialect) && !mariaOracle() && !is("BEGIN") && !mysqlBlockLabelAhead()) ||
+        // A T-SQL procedure may use an unwrapped statement list. Its
+        // scope extends to the client batch boundary supplied by the caller.
+        const bool bareProcedure = lexed.dialect == Dialect::SQLServer && !out.ast.function && !is("BEGIN");
+        if (bareProcedure || (mysql(lexed.dialect) && !mariaOracle() && !is("BEGIN") && !mysqlBlockLabelAhead()) ||
             (lexed.dialect == Dialect::SQLServer && is("BEGIN") && is("TRY", 1))) {
           const auto bodyScope = enter();
           ProceduralAstNode body;
           body.kind = ProceduralKind::Block;
           body.scope = bodyScope;
           body.origin.begin = token().range.begin;
-          body.children.push_back(statement());
+          if (bareProcedure) {
+            body.children = list({});
+            if (body.children.empty()) fail("expected a statement in SQL Server procedure");
+          } else {
+            body.children.push_back(statement());
+          }
           body.origin.end = tokens[at - 1].range.end;
           leave();
           out.ast.body = node(std::move(body));
@@ -6107,6 +6223,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   const auto damengRow = [&](ProceduralSymbolId symbol) {
     return damengTrigger && symbol && (symbol == damengTrigger->oldRow || symbol == damengTrigger->newRow);
   };
+  applyMySqlRoutineScope(out.ast, names);
   std::shared_ptr<const TableDefinition> triggerRows;
   if (mySqlTrigger) {
     const auto &header = mySqlTrigger->header;
@@ -6115,9 +6232,6 @@ void lower(RoutineCompilation &out, const std::string &source,
                      header.name.front() == header.target.front()))
       report({DiagnosticCode::InvalidQueryShape, header.targetOrigin,
               "MySQL trigger and its subject table must belong to the same database"});
-    const auto database = header.target.size() == 2 ? header.target.front()
-        : header.name.size() == 2 ? header.name.front() : names.database;
-    if (!database.empty()) names.database = names.schema = database;
     if (catalog) {
       if (auto table = catalog->findTable(names, header.target)) {
         if (!completionAt && (table->kind != ObjectKind::Table || table->sessionTemporary))
@@ -6242,17 +6356,13 @@ void lower(RoutineCompilation &out, const std::string &source,
   }
   const bool mariaDb = out.ast.dialect == Dialect::MariaDB;
   const auto mariaDbVersion = opts.mariaDbVersion.value_or(std::pair{11, 4});
-  if ((out.ast.mysqlEvent || mariaDb) && out.ast.name.size() == 2) {
-    if (names.database != out.ast.name.front()) names.routines.clear();
-    names.database = out.ast.name.front();
-    names.schema.clear();
-  }
   if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger && !mySqlTrigger &&
       !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
     declared.schema = names.schema;
-    if (out.ast.name.size() > 1 && !mariaDb)
+    if (out.ast.name.size() > 1 && (!mysql(out.ast.dialect) || names.separateMySqlSchema ||
+                                    out.ast.extension == SqlExtension::HighGoMySql))
       declared.schema = out.ast.name[out.ast.name.size() - 2];
     if (out.ast.name.size() > 2)
       declared.database = out.ast.name[0];
@@ -7636,12 +7746,14 @@ void lower(RoutineCompilation &out, const std::string &source,
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
       const bool postgresScalar = scalar && !postgresSql && out.ast.dialect == Dialect::PostgreSQL;
-      const bool sqlServerPredicate = out.ast.dialect == Dialect::SQLServer &&
-          (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While);
-      // SELECT @x = ... is an assignment in T-SQL. The wrapper must bind a predicate.
-      const std::string prefix = node.oracleProcedureInvocation ? "CALL " : sqlServerPredicate ? "SELECT ("
+      // Keep predicates out of SELECT assignment syntax, and require a
+      // single expression (no SELECT aliases or clauses) for messages and status.
+      const bool sqlServerScalar = out.ast.dialect == Dialect::SQLServer &&
+          (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While ||
+           node.kind == ProceduralKind::TsqlPrint || (node.kind == ProceduralKind::Return && !out.ast.function));
+      const std::string prefix = node.oracleProcedureInvocation ? "CALL " : sqlServerScalar ? "SELECT ("
                                  : scalar || node.discardRows ? "SELECT " : "";
-      const std::string suffix = sqlServerPredicate ? ")" :
+      const std::string suffix = sqlServerScalar ? ")" :
                                     node.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "()"
                                   : scalar && out.ast.dialect == Dialect::Oracle && !dameng ? " FROM SYS.DUAL"
                                   : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
@@ -7796,7 +7908,12 @@ void lower(RoutineCompilation &out, const std::string &source,
           context.localScope = stable->bindings;
         }
       }
-      if (!scalar && out.ast.dialect == Dialect::SQLServer)
+      // The routine parser removes delimiters from embedded SQL. Restore
+      // only real terminators: adding one before PRINT/END would silently
+      // accept MERGE without its mandatory semicolon.
+      if (!scalar && out.ast.dialect == Dialect::SQLServer &&
+          (completionAt || (node.origin.end > node.expression.end && node.origin.end <= source.size() &&
+                            source[node.origin.end - 1] == ';')))
         text += ';';
       const bool schedule = node.kind == ProceduralKind::EventScheduleExpression;
       if (schedule) context.routines.clear();
@@ -7809,7 +7926,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           selectIntoRecordShape && selectIntoRecordShape->complete;
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth || node.oracleBulkSelect ||
           (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
-      queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
+      queryOptions.describeQueryOutput = (out.ast.sqlServerInlineTable && returnQuery) ||
+          (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
           (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
@@ -7923,6 +8041,15 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
         out.model.nodes.push_back(std::move(lowered));
         continue;
+      }
+      if (sqlServerScalar && !completionAt && c->ok() &&
+          (node.kind == ProceduralKind::TsqlPrint || node.kind == ProceduralKind::Return)) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        if (query.projections.size() != 1 ||
+            query.expressions.at(query.projections.front().expression).kind == ExprKind::Row ||
+            query.expressions.at(query.projections.front().expression).kind == ExprKind::Star)
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "SQL Server PRINT and RETURN require one scalar expression"});
       }
       if (triggerCondition && !completionAt && c->ok()) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
@@ -8224,6 +8351,63 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
+      if (!completionAt && out.ast.sqlServerInlineTable && returnQuery) {
+        const auto &root = c->model.at(c->model.roots.front() - 1);
+        if (c->model.roots.size() != 1 || root.kind != StatementKind::Select || root.selectInto ||
+            root.target || root.sqlServerAssignsFromSelect() || !c->queryOutput) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "an inline table-valued function requires a single row-producing SELECT"});
+        } else if (!root.orderBy.empty() && !root.limit && !root.offset) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "ORDER BY in an inline table-valued function requires TOP or OFFSET"});
+        } else if (!root.sqlServerQueryHints.empty()) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "apply OPTION to the caller of an inline table-valued function"});
+        } else if (std::any_of(c->model.queries.begin(), c->model.queries.end(), [](const auto &query) {
+                     return std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+                       return !table.query && !table.name.empty() && table.name.back().find('#') == 0;
+                     });
+                   })) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "an inline table-valued function cannot read a temporary table"});
+        } else {
+          if (out.ast.sqlServerSchemaBinding) {
+            // Derived inputs and CTE names are local. Walk their queries
+            // separately so that base objects inside them are checked too.
+            for (const auto &query : c->model.queries) {
+              for (const auto &table : query.tables) {
+                if (table.query || table.pseudo || table.sqlServerTableVariable ||
+                    (table.sqlServerFunction && table.sqlServerFunction->kind != SqlServerRowFunction::UserDefined) ||
+                    table.name.empty() || table.name.size() == 2)
+                  continue;
+                const auto name = table.sourceNameOrigin;
+                const auto range = name.end && name.begin >= prefix.size()
+                    ? SourceRange{node.expression.begin + (name.begin - prefix.size()),
+                                  node.expression.begin + (name.end - prefix.size())}
+                    : node.expression;
+                report({DiagnosticCode::InvalidQueryShape, range,
+                        "schema-bound function relation requires a two-part schema and object name"});
+              }
+            }
+          }
+          const bool insensitive = catalog && catalog->columnNameEquals("a", "A");
+          std::set<std::string> fields;
+          for (const auto &field : c->queryOutput->columns) {
+            if (!charge(sizeof(ColumnDefinition) + field.name.size(), node.expression)) return;
+            if (field.name.empty()) {
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "each inline function output must have a column name"});
+              break;
+            }
+            if (!fields.insert(insensitive ? asciiUpper(field.name) : field.name).second) {
+              report({DiagnosticCode::DuplicateAlias, node.expression,
+                      "duplicate inline function output: " + field.name});
+              break;
+            }
+          }
+          out.model.sqlServerInlineResult = c->queryOutput;
+        }
+      }
       if (cursorQuery || cursorOpenQuery) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         const bool postgres = out.ast.dialect == Dialect::PostgreSQL;
@@ -8424,6 +8608,13 @@ void lower(RoutineCompilation &out, const std::string &source,
                       "a Dameng FOR CALCULATE function can only call system or calculation functions"});
           }
       }
+      // The embedded parser may have recognized another statement after
+      // an implicit T-SQL boundary, e.g. SELECT 1 USE other_database.
+      if (!completionAt && out.ast.dialect == Dialect::SQLServer)
+        for (const auto id : lowered.code.roots)
+          if (lowered.code.at(id - 1).useSchema)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "USE requires a top-level SQL Server statement"});
       if (!completionAt && out.ast.dialect == Dialect::SQLServer && out.ast.function &&
           !lowered.code.roots.empty()) {
         const auto &root = lowered.code.at(lowered.code.roots.front() - 1);
@@ -8436,7 +8627,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                       [](const auto &query) { return bool(query.transaction); }))
         report({DiagnosticCode::InvalidQueryShape, node.expression,
                 "SQL functions cannot execute transaction control statements"});
-      if (!completionAt && returnQuery) {
+      if (!completionAt && returnQuery && !out.ast.sqlServerInlineTable) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
         if (!((query.kind == StatementKind::Select && !query.target) || !query.returning.empty()))
           report({DiagnosticCode::InvalidQueryShape, node.expression,
@@ -9140,14 +9331,14 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     result.kind = RoutineKind::TriggerFunction;
   else if (ast.postgresEventTrigger)
     result.kind = RoutineKind::EventTriggerFunction;
-  if (ast.postgresSetReturning)
+  if (ast.postgresSetReturning || ast.sqlServerInlineTable)
     result.kind = RoutineKind::TableFunction;
   if (ast.oracleSqlMacro)
     result.oracleSqlMacro = ast.oracleSqlMacro->kind;
   result.minArguments = result.maxArguments = 0;
   const bool nativeTypes = ast.extension == SqlExtension::MariaDbOracle || ast.extension == SqlExtension::EdbAdvancedServer;
   const DialectProfile signatureProfile{ast.dialect, nativeTypes ? ast.extension : SqlExtension::None};
-  if (ast.function && ast.result.anchor == TypeAnchor::None) {
+  if (ast.function && !ast.sqlServerInlineTable && ast.result.anchor == TypeAnchor::None) {
     result.sqlType = std::make_shared<const SqlType>(
         resolveDeclaredType(ast.result, signatureProfile, TypeUse::Signature).type);
     if (nativeTypes) result.resultType = valueCategory(*result.sqlType);
@@ -9386,6 +9577,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
+  if (c.ast.sqlServerInlineTable) out << ",\"sqlServerInlineTable\":true";
+  if (const auto &range = c.ast.sqlServerSchemaBinding)
+    out << ",\"sqlServerSchemaBinding\":[" << range->begin << ',' << range->end << ']';
+  if (const auto &range = c.ast.sqlServerEncryption)
+    out << ",\"sqlServerEncryption\":[" << range->begin << ',' << range->end << ']';
   if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
   if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
   if (!c.ast.postgresOutputColumns.empty()) {

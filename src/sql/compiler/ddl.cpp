@@ -88,20 +88,22 @@ void Parser::ifNotExists(DdlSyntax &d) {
 void Parser::ifExists(DdlSyntax &d) {
   const bool oracleGuard = ddlGrammar().oracle && oracleExistenceGuardObject(d.object) &&
       featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard) == FeatureStatus::Available;
-  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF EXISTS"};
+  const bool offerGuard = oracleGuard ||
+      (isOlapExtension(context_.options.extension) && d.object == ObjectKind::MaterializedView);
+  if (offerGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF EXISTS"};
   if (!at("IF"))
     return;
   if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
   take();
-  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
+  if (offerGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
   d.ifExists = true;
 }
-void Parser::columnList(std::vector<NamePart> &columns) {
+void Parser::columnList(std::vector<NamePart> &columns, bool declareAliases) {
   expect("(");
   do {
     syntaxNode();
-    columns.push_back(namePart());
+    columns.push_back(declareAliases ? declaredAlias() : namePart());
   } while (eat(","));
   expect(")");
 }
@@ -293,12 +295,23 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     type.arrayDimensions = static_cast<int>(type.firebirdArrayBounds.size());
     if (at("[")) fail("Firebird array dimensions use one comma-separated bracket list");
   }
+  // PostgreSQL does not enforce declared sizes. Keep rank in the syntax.
+  // The standard ARRAY spelling allows only one optional, non-empty bound.
+  const bool nativePg = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+  const bool arrayKeyword = nativePg && eat("ARRAY");
   while (context_.dialect != Dialect::GoogleSql && eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");
+    if (arrayKeyword && type.arrayDimensions)
+      fail("ARRAY accepts only one explicit bound");
+    if (nativePg && (arrayKeyword || !at("]"))) {
+      if (ddlUnsignedInteger() > std::numeric_limits<std::int32_t>::max())
+        fail("array bound exceeds the PostgreSQL integer range");
+    }
     expect("]");
     ++type.arrayDimensions;
   }
+  if (arrayKeyword) type.arrayDimensions = 1;
   if (ddlGrammar().h2) {
     while (eat("ARRAY")) {
       if (++type.arrayDimensions > 32) fail("H2 array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -2983,6 +2996,20 @@ Parser::routineIdentity(const QualifiedName &routine, ObjectKind kind) {
 }
 void Parser::dropDdl(DdlSyntax &d) {
   const auto g = ddlGrammar();
+  if (isOlapExtension(context_.options.extension) && eat("MATERIALIZED")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"VIEW"};
+    expect("VIEW");
+    d.object = ObjectKind::MaterializedView;
+    ifExists(d);
+    d.name = referencedName(NameCompletionKind::MaterializedView);
+    if (d.name.size() > 2 || at(","))
+      fail("DROP MATERIALIZED VIEW accepts a single [database.]view");
+    if (at("ON") || at("FORCE"))
+      fail("synchronous or forced materialized view drops are not implemented", DiagnosticCode::UnsupportedSyntax);
+    if (at("CASCADE") || at("RESTRICT")) fail("DROP MATERIALIZED VIEW has no drop behavior clause");
+    d.names = {d.name};
+    return;
+  }
   if ((at("MACRO") || at("FUNCTION")) &&
       hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::DuckDbMacros)) {
     duckDbDropMacro(d);

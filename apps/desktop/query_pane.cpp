@@ -27,12 +27,34 @@
 #include <QThread>
 #include <QWheelEvent>
 #include <atomic>
+#include <string_view>
 #include <utility>
 
 namespace {
 constexpr int draftByteLimit = quesail::editableScriptBytes * 2;
 constexpr int maxEditableSqlLines = 2'000'000;
 constexpr int maxEditableSqlLineLength = 2 * 1024 * 1024;
+
+// The splitter attaches comments after a semicolon to the following
+// statement. Keep the caret on the preceding statement while it is in
+// whitespace or a comment on the terminator line, up to the next SQL token.
+bool onStatementTail(std::string_view source, std::size_t end, std::size_t caret,
+                     quesail::sql::Dialect dialect) {
+    if (end >= caret || source[end] != ';') return false;
+    const auto tail = source.substr(end + 1);
+    const auto pos = caret - end - 1;
+    const auto first = tail.find_first_not_of(" \t");
+    if (first > pos) return true;
+    if (tail[first] == '\r' || tail[first] == '\n') return first == pos;
+    if (tail[first] != '-' && tail[first] != '#' && tail[first] != '/') return false;
+    const auto line = tail.substr(0, tail.find_first_of("\r\n"));
+    if (pos > line.size()) return false;
+    // Use the dialect lexer so e.g. MySQL --5 isn't treated as a comment.
+    const auto tokens = quesail::sql::lex(line, dialect);
+    return std::none_of(tokens.tokens.begin(), tokens.tokens.end(), [pos](const auto &token) {
+        return token.begin <= pos && token.kind != quesail::sql::TokenKind::Comment;
+    });
+}
 
 bool validateEditorSize(const QString &source) {
     int lines = 1;
@@ -145,6 +167,25 @@ protected:
 } // namespace
 
 void QueryPane::connectControls() {
+    // Diagnostics finish asynchronously. Keep the current INSERT position
+    // visible and restore the most recent check when the cursor leaves it.
+    checkStatus_->setTextFormat(Qt::PlainText);
+    currentCheckMessage_ = checkStatus_->text();
+    const auto updateCheckStatus = [this, help = checkStatus_->toolTip()] {
+        checkStatus_->setText(insertColumnHint_.isEmpty() ? currentCheckMessage_ : insertColumnHint_);
+        checkStatus_->setToolTip(insertColumnHint_.isEmpty() ? help :
+            QStringLiteral("<qt>%1<br/>%2<br/><br/>%3</qt>").arg(insertColumnHint_.toHtmlEscaped(),
+                currentCheckMessage_.toHtmlEscaped(), help.toHtmlEscaped()));
+    };
+    connect(editor, &SqlEditor::diagnosticStatusChanged, checkStatus_, [this, updateCheckStatus](const QString &text) {
+        currentCheckMessage_ = text;
+        updateCheckStatus();
+    });
+    connect(editor, &SqlEditor::insertPairHintChanged, checkStatus_, [this, updateCheckStatus](const QString &hint) {
+        insertColumnHint_ = hint;
+        updateCheckStatus();
+    });
+
     resultTabs->tabBar()->setExpanding(false);
     resultTabs->tabBar()->setUsesScrollButtons(true);
     resultTabs->tabBar()->installEventFilter(new TabWheelScrollFilter(resultTabs->tabBar()));
@@ -828,17 +869,24 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
     }
     const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
-    const auto spans = quesail::sql::splitStatements(bytes.toStdString(), statementDialect_,
+    const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+    const auto spans = quesail::sql::splitStatements(source, statementDialect_,
         {quesail::sql::ScriptLimits{}.bytes, quesail::sql::maxQueryStatements});
     if (spans.empty())
         return {};
     const auto offset = std::size_t(sql.left(editor->textCursor().position()).toUtf8().size());
-    const auto span = std::find_if(spans.begin(), spans.end(), [offset](const auto &entry) {
+    auto span = std::find_if(spans.begin(), spans.end(), [offset](const auto &entry) {
         return offset <= entry.end;
     });
-    const auto &current = span == spans.end() ? spans.back() : *span;
-    if (documentStart) *documentStart = int(QString::fromUtf8(bytes.constData(), int(current.begin)).size());
-    return QString::fromUtf8(bytes.mid(current.begin, current.end - current.begin));
+    if (span != spans.begin() && (span == spans.end() ||
+        onStatementTail(source, (span - 1)->end, offset, statementDialect_)))
+        --span;
+    const auto &current = *span;
+    if (documentStart) *documentStart = quesail::ui::editorLength(source.substr(0, current.begin));
+    // Use the same dialect-aware source range as script execution. In
+    // particular, SQL Server MERGE needs its original semicolon.
+    const auto statement = quesail::sql::statementSource(source, current, statementDialect_);
+    return QString::fromUtf8(statement.data(), int(statement.size()));
 }
 
 void QueryPane::explainCurrent() {
@@ -846,9 +894,9 @@ void QueryPane::explainCurrent() {
         statementDriver_ == quesail::DatabaseKind::Unknown || !allowSqlAction())
         return;
 
-    auto sql = editor->textCursor().selectedText();
-    int begin = editor->textCursor().selectionStart();
-    sql.replace(QChar::ParagraphSeparator, '\n');
+    const auto cursor = editor->textCursor();
+    auto sql = cursor.hasSelection() ? editor->selectedSqlOrAll() : QString{};
+    int begin = cursor.selectionStart();
     if (sql.trimmed().isEmpty()) {
         try {
             sql = statementAtCursor(&begin);

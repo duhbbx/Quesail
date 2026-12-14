@@ -835,6 +835,16 @@ int main() {
   try {
     sqlGlotPredicateSimplification();
     {
+      sc::LanguageOptions polar;
+      polar.extension = sc::SqlExtension::PolarDbPostgres;
+      const auto query = sc::compile(sc::Dialect::PostgreSQL, "SELECT /*+ SET(polar_csi.enable_query on) */ 1", polar);
+      const auto plan = opt::optimize(query->model);
+      check(query->ok() && !plan.ok() && !plan.diagnostics.empty() &&
+                plan.diagnostics.front().range.begin == 7 &&
+                plan.diagnostics.front().message.find("PolarDB") != std::string::npos,
+            "local optimization ignored an opaque optimizer hint");
+    }
+    {
       const auto parsed = sc::compile(sc::Dialect::MySQL, "SELECT (SELECT @saved := 8);");
       const auto plan = opt::optimize(parsed->model);
       check(parsed->ok() && !plan.ok() && !plan.diagnostics.empty() &&

@@ -15,9 +15,12 @@
 
 QString SqlEditor::selectedSqlOrAll() const {
     const auto cursor = textCursor();
-    return cursor.hasSelection()
-        ? cursor.selectedText().replace(QChar::ParagraphSeparator, '\n')
-        : toPlainText();
+    if (!cursor.hasSelection()) return toPlainText();
+    // QTextCursor retains soft line breaks as U+2028. Match toPlainText()
+    // so a leading -- comment cannot swallow the next line of a selection.
+    auto text = cursor.selectedText();
+    text.replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n');
+    return text;
 }
 
 void SqlEditor::indentLines(bool remove){transformLines(remove?1:0);}

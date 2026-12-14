@@ -220,7 +220,7 @@ TableSource DrillParser::dialectRowSource() {
   source.drillFileRead = std::move(read);
   source.alias = alias(true);
   if (source.alias && at("(")) {
-    columnList(source.columnAliases);
+    columnList(source.columnAliases, true);
     if (source.columnAliases.size() != 1)
       fail("Apache Drill file macros expose one dynamic placeholder for a column alias list");
   }

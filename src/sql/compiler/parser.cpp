@@ -6,6 +6,7 @@
 #include "local_scope.hpp"
 #include "oracle_collection.hpp"
 #include "parser.hpp"
+#include "stack_budget.hpp"
 #include "postgresql_keywords.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_syntax.hpp"
@@ -194,12 +195,45 @@ bool reserved(std::string_view value) {
                                                         "CYCLE"};
   return words.count(asciiUpper(value)) != 0;
 }
+bool timeOrSessionValue(Dialect dialect, const std::string &word, bool oracle, bool followedByDot) {
+  if (dialect == Dialect::SQLServer && (word == "LOCALTIME" || word == "LOCALTIMESTAMP"))
+    return false;
+  return word == "CURRENT_TIMESTAMP" || word == "CURRENT_DATE" || word == "CURRENT_TIME" ||
+         word == "CURRENT_USER" || word == "SESSION_USER" || word == "SYSTEM_USER" ||
+         word == "LOCALTIME" || word == "LOCALTIMESTAMP" ||
+         (oracle && (word == "SYSDATE" || word == "SYSTIMESTAMP" ||
+                     (!followedByDot && (word == "SESSIONTIMEZONE" || word == "DBTIMEZONE"))));
+}
 struct DepthGuard {
   std::size_t &depth;
   explicit DepthGuard(std::size_t &d) : depth(d) { ++depth; }
   ~DepthGuard() { --depth; }
 };
 } // namespace
+bool needsIdentifierDelimiter(Dialect dialect, const std::string &upper) {
+  if (dialect == Dialect::PostgreSQL) {
+    const auto kind = postgresKeywordClass(upper);
+    return kind == PostgreSqlKeywordClass::Reserved || kind == PostgreSqlKeywordClass::TypeFunction;
+  }
+  if (isMySqlDialect(dialect)) {
+    if (upper == "VALUE") return false;
+    if (upper == "XOR" || upper == "UTC_DATE" || upper == "UTC_TIME" || upper == "UTC_TIMESTAMP")
+      return true;
+  } else if (dialect == Dialect::SQLServer) {
+    if (upper == "TRUE" || upper == "FALSE" || upper == "VALUE" || upper == "TYPE") return false;
+    if (upper == "IDENTITYCOL" || upper == "ROWGUIDCOL") return true;
+  } else if (dialect == Dialect::Oracle) {
+    if (upper == "VALUE") return false;
+    if (upper == "LEVEL" || upper == "ROWNUM") return true;
+  } else if (dialect == Dialect::SQLite) {
+    if (upper == "VALUE" || upper == "TRUE" || upper == "FALSE") return false;
+  } else {
+    // Other frontends have their own contextual identifier rules.
+    return false;
+  }
+  return upper == "INTERVAL" || reserved(upper) ||
+         timeOrSessionValue(dialect, upper, dialect == Dialect::Oracle, false);
+}
 void Parser::checkCaseDepth() const {
   if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None && caseDepth_ >= 10)
     fail("SQL Server allows up to 10 nested CASE or IIF expressions", DiagnosticCode::ResourceLimit);
@@ -327,6 +361,13 @@ NamePart Parser::namePart(bool qualified) {
   }
   return {context_.ast.intern(token.value), token.kind == TokenKind::Identifier,
           token.range};
+}
+NamePart Parser::declaredAlias() {
+  // The completion marker becomes a real output name during lowering.
+  // Classify the declaration first so it cannot suggest itself as a column.
+  if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+    nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
+  return namePart();
 }
 QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
   noteReferencedName(kind);
@@ -639,7 +680,7 @@ QualifiedName Parser::collationName() {
   return {namePart()};
 }
 ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosingCollation) {
-  if (depth_ >= context_.options.limits.nesting)
+  if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
   auto begin = current().range.begin;
@@ -1256,7 +1297,7 @@ ExprId Parser::typedLiteral() {
 }
 ExprId Parser::arrayConstructor(bool named) {
   const auto start=current().range.begin;
-  if (depth_>=context_.options.limits.nesting)
+  if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("array constructor nesting limit exceeded",DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
   if (named) expect("ARRAY");
@@ -1686,15 +1727,7 @@ ExprId Parser::primary() {
       return node({ExprKind::Call,part.range,"",
                    {{context_.ast.intern(word),false,part.range}}, {}});
     }
-    const bool ordinarySqlServerTimeName=context_.dialect==Dialect::SQLServer &&
-        (word=="LOCALTIME" || word=="LOCALTIMESTAMP");
-    if (!ordinarySqlServerTimeName && (word == "CURRENT_TIMESTAMP" || word == "CURRENT_DATE" ||
-        word == "CURRENT_TIME" || word == "CURRENT_USER" ||
-        word == "SESSION_USER" || word == "SYSTEM_USER" ||
-        word == "LOCALTIME" || word == "LOCALTIMESTAMP" ||
-        (ddlGrammar().oracle &&
-         (word == "SYSDATE" || word == "SYSTIMESTAMP" ||
-          (!at(".", 1) && (word == "SESSIONTIMEZONE" || word == "DBTIMEZONE")))))) {
+    if (timeOrSessionValue(context_.dialect, word, ddlGrammar().oracle, at(".", 1))) {
       const auto token = take();
       return node({ExprKind::Call,
                    token.range,
@@ -2355,7 +2388,8 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   if (eat("AS")) {
     if (isTable && !tableAliasWithAS())
       fail("AS is not allowed for table aliases in this dialect");
-    if (!isTable && context_.dialect == Dialect::PostgreSQL)
+    if (isTable) return declaredAlias();
+    if (context_.dialect == Dialect::PostgreSQL)
       return namePart(true);
     return aliasName();
   }
@@ -2393,6 +2427,19 @@ ClickHouseSampleRatio Parser::clickHouseSampleRatio() {
 }
 
 void Parser::namedTableReference(TableSource &table, bool allowWildcard, NameCompletionKind role) {
+  // T-SQL database..object keeps an omitted schema slot. Restrict it to
+  // relation references. Other name grammars have separate rules.
+  if (context_.dialect == Dialect::SQLServer && at(".", 1) && at(".", 2)) {
+    noteReferencedName(role);
+    table.name.push_back(namePart());
+    expect(".");
+    const auto gap = current().range.begin;
+    table.name.push_back({context_.ast.intern(""), false, {gap, gap}});
+    expect(".");
+    noteReferencedName(role);
+    table.name.push_back(namePart(true));
+    return;
+  }
   table.name = qualifiedName(allowWildcard, role);
 }
 
@@ -2409,6 +2456,15 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         !at("RETURN", 1) && !at("RETURNING", 1))
       return {};
     return alias(true);
+  };
+  const auto readColumnAliases = [&] {
+    expect("(");
+    do {
+      if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+        fail("relation column alias limit exceeded", DiagnosticCode::ResourceLimit);
+      source.columnAliases.push_back(declaredAlias());
+    } while (eat(","));
+    expect(")");
   };
   if (context_.dialect == Dialect::H2 && rowSource)
     if (const auto function = h2RowFunctionAhead()) return h2RowFunctionSource(kind, *function);
@@ -2430,7 +2486,10 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     tableRevisionAfterAlias(source, rowSource);
     const bool aliasAfterTransform=context_.dialect==Dialect::Oracle ||
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
-    if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
+    // A completion probe can use the output of a derived source while
+    // the alias is still unwritten. Normal parsing keeps the dialect rule.
+    if (!source.alias && !(rowSource && nameCompletionProbe_) &&
+        context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
         context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
         !isWarehouseSql(context_.dialect) && !isLakehouseSql(context_.dialect) && context_.dialect != Dialect::Snowflake &&
         context_.dialect != Dialect::Kylin && context_.dialect != Dialect::SapHana && context_.dialect != Dialect::Phoenix &&
@@ -2443,13 +2502,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       if (!allowsDerivedColumnAliases(context_.dialect))
         fail("derived table column aliases are unavailable for this dialect baseline",
              DiagnosticCode::UnsupportedSyntax);
-      take();
-      do {
-        if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
-          fail("derived column alias limit exceeded", DiagnosticCode::ResourceLimit);
-        source.columnAliases.push_back(namePart());
-      } while (eat(","));
-      expect(")");
+      readColumnAliases();
     }
     if (constructor && source.columnAliases.empty())
       fail("SQL Server derived VALUES requires a name for each output column",
@@ -2488,6 +2541,11 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
           !(context_.dialect == Dialect::SQLServer && at("WITH")) && !tiDbSnapshotAhead())
         source.alias = relationAlias();
+  // Named FROM items (including CTE references) can rename a prefix of
+  // their output columns. DML targets have a different alias grammar.
+  if (rowSource && context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+      source.alias && at("("))
+    readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
   if (rowSource) tiDbTableSnapshot(source, false);
   if (deletePartitionAfterAlias) {
@@ -2584,21 +2642,26 @@ void Parser::valueRows(Statement &s) {
   } while (eat(","));
 }
 QueryId Parser::nestedCteBody() {
-  if (context_.options.extension == SqlExtension::FabricWarehouse && at("WITH")) {
-    const auto begin = current().range.begin;
-    bool recursive = false;
-    DepthGuard guard(depth_);
-    if (depth_ >= context_.options.limits.nesting)
-      fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    CompletionCteScope completionCtes(completionCtes_);
-    auto ctes = withClause(recursive);
-    auto body = select(true, false, false, false, std::string::npos,
-                       SelectWith{begin, recursive, std::move(ctes)});
-    return storeQuery(std::move(body));
-  }
-  if (context_.dialect!=Dialect::PostgreSQL || (queryAhead() && !at("WITH")))
-    return nestedQuery();
-  if (depth_>=context_.options.limits.nesting)
+  // Only the active dialect should reserve a statement on each recursive path.
+  if (context_.options.extension == SqlExtension::FabricWarehouse && at("WITH"))
+    return fabricCteBody();
+  if (context_.dialect == Dialect::PostgreSQL && (!queryAhead() || at("WITH")))
+    return postgresCteBody();
+  return nestedQuery();
+}
+QueryId Parser::fabricCteBody() {
+  const auto begin = current().range.begin;
+  bool recursive = false;
+  DepthGuard guard(depth_);
+  if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
+    fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  CompletionCteScope completionCtes(completionCtes_);
+  auto ctes = withClause(recursive);
+  return storeQuery(select(true, false, false, false, std::string::npos,
+                           SelectWith{begin, recursive, std::move(ctes)}));
+}
+QueryId Parser::postgresCteBody() {
+  if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("CTE statement nesting limit exceeded",DiagnosticCode::ResourceLimit);
   if (at("MERGE") && !context_.options.postgresAtLeast(17))
     fail("MERGE in a CTE requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
@@ -2613,7 +2676,7 @@ QueryId Parser::nestedCteBody() {
 }
 SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult,
                                std::size_t mySqlCteBase, std::optional<SelectWith> prefix, bool setDestinationAllowed) {
-  if (depth_ >= context_.options.limits.nesting)
+  if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
   windowScopes_.push_back(std::make_unique<WindowScope>());
@@ -2630,7 +2693,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   bool recursive = prefix && prefix->recursive;
   CompletionCteScope completionCtes(completionCtes_, mySqlCteBase != std::string::npos);
   if (nativeMysql && mySqlCteBase == std::string::npos) mySqlCteBase = completionCtes.size;
-  auto outerCtes = prefix ? std::move(prefix->ctes) : withClause(recursive, mySqlCteBase);
+  ClickHouseScalars scalars;
+  auto outerCtes = prefix ? std::move(prefix->ctes) : withClause(recursive, mySqlCteBase, &scalars);
   const bool supportsLayeredTail = nativeMysql &&
       featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) == FeatureStatus::Available;
   if (specializedSelect(s)) {
@@ -2668,10 +2732,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       const bool queryRecursive = !withBoundary && std::exchange(s.recursiveWith, false);
       const SourceRange group{open, previous().range.end};
       TableSource input;
-      input.query = storeQuery(std::move(s));
+      const auto storeInner = [&] {
+        const auto id = storeQuery(std::move(s));
+        s = {};
+        return id;
+      };
+      input.query = storeInner();
       input.range = group;
       input.alias = NamePart{context_.ast.intern("__quesail_query_result"), false, {}};
-      s = {};
       s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;
@@ -2819,14 +2887,15 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (compound) {
     resolveWindows(s);
     const bool allowDestination = !nested && !embedded && context_.options.extension == SqlExtension::FabricWarehouse;
-    s = setTail(std::move(s), 0, mysqlOuterResult, mySqlCteBase, allowDestination);
+    setTail(s, 0, mysqlOuterResult, mySqlCteBase, allowDestination);
   }
-  if (!outerCtes.empty()) {
-    if (!s.ctes.empty())
+  if (!outerCtes.empty() || !scalars.empty()) {
+    if (!s.ctes.empty() || !s.clickHouseScalars.empty())
       fail("nested WITH scopes on a parenthesized query require a separate "
            "wrapper",
            DiagnosticCode::UnsupportedSyntax);
     s.ctes = std::move(outerCtes);
+    s.clickHouseScalars = std::move(scalars);
     s.recursiveWith = recursive;
   }
   if (setOperand) {

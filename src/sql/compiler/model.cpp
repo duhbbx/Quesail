@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "db2i.hpp"
+#include "polardb_postgres.hpp"
 #include "vitess_vschema.hpp"
 #include "vitess_inspection.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -7,11 +8,14 @@
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
+#include "query_name_rules.hpp"
 #include "local_scope.hpp"
 #include "trino_prepared.hpp"
 #include "trino_types.hpp"
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
+#include "stack_budget.hpp"
+#include "oracle_sequence.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_ndb.hpp"
 #include "mysql_signal.hpp"
@@ -191,14 +195,19 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
     database = name[0];
     schema = name[1];
   } else if (name.size() == 2) {
-    if ((isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) ||
-        ctx.dialect == Dialect::SQLite || ctx.dialect == Dialect::CnosDb)
+    if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) {
       database = name[0];
-    else
-      schema = name[0];
+      if (!ctx.database.empty() && ctx.schema == ctx.database) schema = database;
+    } else if (ctx.dialect == Dialect::CnosDb) database = name[0];
+    else schema = name[0];
   }
+  // A SQLite qualifier denotes a schema (main/temp/attached), not a
+  // different connection. Keep the database identity exact.
+  const auto matches = [&](const std::string &a, const std::string &b) {
+    return a == b || (ctx.dialect == Dialect::SQLite && asciiUpper(a) == asciiUpper(b));
+  };
   for (const auto &t : tables)
-    if (t.database == database && t.schema == schema && t.name == name.back())
+    if (t.database == database && matches(t.schema, schema) && matches(t.name, name.back()))
       return t;
   return {};
 }
@@ -209,8 +218,10 @@ MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
   std::vector<RoutineDefinition> found;
   if (name.empty() || name.size() > 3)
     return found;
-  const auto database = name.size() == 3 ? name[0] : ctx.database;
-  const auto schema = name.size() > 1 ? name[name.size() - 2] : ctx.schema;
+  const bool mysqlOwner = isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && name.size() == 2;
+  const auto database = name.size() == 3 || mysqlOwner ? name[0] : ctx.database;
+  const auto schema = mysqlOwner ? (!ctx.database.empty() && ctx.schema == ctx.database ? database : ctx.schema)
+                                 : name.size() > 1 ? name[name.size() - 2] : ctx.schema;
   for (const auto &routine : routines)
     if (routine.procedure == procedure && (routine.packageName.empty()
         ? routine.database == database && routine.schema == schema && routine.name == name.back()
@@ -346,7 +357,21 @@ struct Ctes {
   std::unordered_map<std::string, CteBinding> local;
   std::size_t mySqlWithClauses = 0;
 
-  const Ctes *visibleScope() const { return local.empty() ? parent : this; }
+  struct Scalar {
+    ClickHouseScalarReference reference;
+    std::size_t visibleFrom;
+  };
+  std::unique_ptr<std::unordered_map<std::string, Scalar>> scalars{};
+  const Ctes *visibleScope() const { return local.empty() && !scalars ? parent : this; }
+  ClickHouseScalarReference findScalar(const std::string &name, std::size_t at) const {
+    for (auto *scope = visibleScope(); scope; scope = scope->parent) {
+      if (!scope->scalars) continue;
+      auto found = scope->scalars->find(name);
+      if (found != scope->scalars->end() && found->second.visibleFrom <= at)
+        return found->second.reference;
+    }
+    return {};
+  }
   const CteBinding *find(const std::string &key) const {
     for (auto *scope = visibleScope(); scope; scope = scope->parent) {
       const auto found = scope->local.find(key);
@@ -385,14 +410,14 @@ public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
-        foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
-                    c.options.extension == SqlExtension::DuckDb ||
+        foldCteCase(detail::foldQueryNames(c.dialect, c.options.extension) ||
                     (c.dialect != Dialect::CouchbaseSql && catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr) {
     checkStop(c);
+    if (detail::lowCompilerStack()) limit("insufficient stack for query lowering");
     if (++loweringDepth > c.options.limits.nesting)
       limit("query lowering depth limit exceeded");
     struct LeaveDepth {
@@ -596,7 +621,7 @@ public:
     if (m.informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     if (s.useSchema) {
       m.useSchema = identifier(c, *s.useSchema);
-      if (c.dialect == Dialect::H2 || c.dialect == Dialect::MonetDb ||
+      if (c.dialect == Dialect::H2 || c.dialect == Dialect::MonetDb || c.dialect == Dialect::SQLServer ||
           (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None))
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
@@ -921,6 +946,7 @@ public:
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
         script->applyLanguageOptions(language);
         const auto batch = script->namesAtStatement({});
+        if (!batch.database.empty()) names.database = batch.database;
         names.sqlServerTables = batch.sqlServerTables;
         names.sqlServerScalars = batch.sqlServerScalars;
         names.sqlServerScalarsComplete = batch.sqlServerScalarsComplete;
@@ -1880,6 +1906,20 @@ public:
       }
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
+    if (!s.clickHouseScalars.empty()) {
+      ctes.scalars = std::make_unique<std::unordered_map<std::string, Ctes::Scalar>>();
+      for (const auto &item : s.clickHouseScalars) {
+        checkStop(c);
+        auto name = identifier(c, item.name);
+        const auto value = ids.at(item.expression);
+        // Keep a reference to the defining query instead of cloning the
+        // expression into every use (especially chains of repeated aliases).
+        const Ctes::Scalar symbol{{m.id, value}, item.origin.end};
+        if (!ctes.scalars->emplace(name, symbol).second)
+          c.report(DiagnosticCode::DuplicateAlias, item.name.range, "duplicate scalar WITH name: " + name);
+        m.clickHouseScalars.push_back({std::move(name), value, item.origin});
+      }
+    }
     std::unordered_set<std::string> localCtes;
     if (!s.ctes.empty()) ctes.local.reserve(s.ctes.size());
     if (s.recursiveWith)
@@ -1902,12 +1942,21 @@ public:
                  "a data-modifying CTE must belong to a top-level statement");
       const bool fabric = c.options.extension == SqlExtension::FabricWarehouse;
       if (fabric) fabricCteDefinitions.push_back(key);
-      out.query = run(body, ctes, outer,
-                      s.recursiveWith ? &syntax : nullptr);
+      // For implicit recursion, build a working descriptor only when the
+      // step actually names this CTE. Schema-qualified tables remain physical.
+      bool recursiveStep = s.recursiveWith;
+      if (!recursiveStep && body.setOperation && body.ctes.empty() &&
+          detail::allowsRecursiveStep(c.dialect, c.options.extension, false, !syntax.columns.empty(), *body.setOperation)) {
+        const auto &step = c.ast.query(body.setOperation->right);
+        recursiveStep = std::any_of(step.tables.begin(), step.tables.end(), [&](const auto &table) {
+          return table.name.size() == 1 && cteKey(identifier(c, table.name.front())) == key;
+        });
+      }
+      out.query = run(body, ctes, outer, recursiveStep ? &syntax : nullptr);
       if (fabric) fabricCteDefinitions.pop_back();
       const auto &lowered=c.model.queries[out.query-1];
       const bool returns=!writes || !lowered.returning.empty();
-      auto definition = output(lowered);
+      auto definition = output(lowered, OutputUse::Relation);
       deduplicateDuckDbColumns(definition);
       definition.name = out.name;
       if (!syntax.columns.empty()) {
@@ -2290,7 +2339,7 @@ public:
                                    !t.couchbaseSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
-      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink && !out.informixLocation &&
+      const auto *cte = out.name.size() == 1 && !t.clickHouseMerge && !out.oracleDatabaseLink && !out.informixLocation &&
           !(out.couchbaseSource && out.couchbaseSource->nameSpace)
           ? ctes.find(cteKey(out.name.front())) : nullptr;
       if (!fabricCteDefinitions.empty() && !cte && out.name.size() == 1 &&
@@ -2329,6 +2378,14 @@ public:
         }
         m.catalogChecked = false;
       } else if (out.couchbaseSource && out.couchbaseSource->nameSpace == "system") {
+        m.catalogChecked = false;
+      } else if (t.clickHouseMerge) {
+        out.clickHouseMerge = t.clickHouseMerge;
+        auto &merge = *out.clickHouseMerge;
+        if (merge.database) merge.database = ids.at(merge.database);
+        merge.tablePattern = ids.at(merge.tablePattern);
+        // Only the server can enumerate the tables selected by this pattern.
+        // A cached physical table called merge is unrelated to this source.
         m.catalogChecked = false;
       } else if (t.drillFileRead) {
         out.drillFileRead = t.drillFileRead;
@@ -2679,7 +2736,7 @@ public:
         }
         out.query = run(c.ast.query(t.query), ctes, std::move(frames), nullptr, false, false,
                         s.mySqlQueryGroup ? mySqlQueryCtes : nullptr);
-        auto definition = output(c.model.queries[out.query - 1]);
+        auto definition = output(c.model.queries[out.query - 1], OutputUse::Relation);
         if (out.ordinalityColumn) {
           chargeColumns(1);
           SqlType type;
@@ -2758,6 +2815,13 @@ public:
           informixDatabase->database = *out.informixLocation->database;
         }
         const auto &lookupContext = informixDatabase ? *informixDatabase : names;
+        // Keep the hole in the model for native printing. A different
+        // database can assign a different default schema to the same login.
+        const bool omittedSchema = c.dialect == Dialect::SQLServer &&
+                                   out.name.size() == 3 && out.name[1].empty();
+        const auto resolved = omittedSchema ? sqlServerRelationCatalogName(out.name, names)
+                                            : std::vector<std::string>{};
+        const auto &lookupName = omittedSchema ? resolved : out.name;
         const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
         if ((c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) || edb) {
           if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
@@ -2768,8 +2832,23 @@ public:
           } else if (catalog) {
             definition = catalog->findTable(names, out.name);
           }
+          // Resolve the public Oracle DUAL synonym only after catalog objects
+          // and explicit synonyms. A private synonym can shadow it, even when
+          // its target is broken or remote. Do not rewrite the source name.
+          if (!edb && catalog && !definition && out.oracleSynonym == OracleSynonymResolution::None &&
+              !out.name.empty() && out.name.back() == "DUAL" &&
+              ((out.name.size() == 2 && out.name.front() == "SYS") ||
+               (out.name.size() == 1 && catalog->tableLookupComplete(names, out.name)))) {
+            definition.emplace();
+            definition->database = names.database;
+            definition->schema = "SYS";
+            definition->name = "DUAL";
+            definition->columns.push_back({"DUMMY", ValueType::String});
+          }
+        } else if (omittedSchema && lookupName.empty()) {
+          m.catalogChecked = false;
         } else if (catalog) {
-          definition = catalog->findTable(lookupContext, out.name);
+          definition = catalog->findTable(lookupContext, lookupName);
         }
         if (!definition && informixDatabase) m.catalogChecked = false;
         const bool ivoryDual = c.options.extension == SqlExtension::IvorySql &&
@@ -2863,7 +2942,8 @@ public:
           c.report(DiagnosticCode::ResourceLimit, out.sourceNameOrigin,
                    "synonym chain exceeds the local resolution limit");
         else if (out.oracleSynonym == Synonym::None && catalog && !out.definition &&
-                 !(s.rowPolicy && s.rowPolicy->ifExists) && catalog->tableLookupComplete(lookupContext, out.name))
+                 (!omittedSchema || !lookupName.empty()) && !(s.rowPolicy && s.rowPolicy->ifExists) &&
+                 catalog->tableLookupComplete(lookupContext, lookupName))
           c.report(DiagnosticCode::UnknownTable,
                    t.name.empty() ? t.range : out.sourceNameOrigin,
                    "table not found in supplied catalog snapshot");
@@ -2873,6 +2953,11 @@ public:
         if (out.definition && out.definition->kind == ObjectKind::View && !out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                    "partition selection is unavailable on views");
+      }
+      if (c.dialect == Dialect::PostgreSQL && !t.name.empty() && !t.query &&
+          !t.columnAliases.empty() && out.columnAliases.empty()) {
+        renamePostgresRelationColumns(t, out);
+        if (!out.definition->complete) m.catalogChecked = false;
       }
       if (out.hsqlDbHistory) {
         const auto &definition = out.definition;
@@ -2976,11 +3061,15 @@ public:
           couchbaseOuterName(outer, symbol))
         c.report(DiagnosticCode::DuplicateAlias, t.range,
                  "Couchbase SQL++ source name is already in an enclosing scope: " + symbol);
-      for (const auto &existing : m.scope.tables)
-        if (!symbol.empty() && existing.name == symbol &&
-            (c.dialect != Dialect::Informix || !distinctInformixRelations(m, m.tables[existing.table], out)))
-          c.report(DiagnosticCode::DuplicateAlias, t.range,
-                   "duplicate table alias: " + symbol);
+      for (const auto &existing : m.scope.tables) {
+        if (symbol.empty() || existing.name != symbol) continue;
+        const auto &previous = m.tables[existing.table];
+        if (c.dialect == Dialect::Informix && distinctInformixRelations(m, previous, out)) continue;
+        const auto left = detail::baseTableOwner(c.dialect, c.options.extension, previous);
+        const auto right = detail::baseTableOwner(c.dialect, c.options.extension, out);
+        if (!left.empty() && !right.empty() && !relationEquals(left, right)) continue;
+        c.report(DiagnosticCode::DuplicateAlias, t.range, "duplicate table alias: " + symbol);
+      }
       m.scope.tables.push_back({symbol, m.tables.size()});
       m.tables.push_back(std::move(out));
     }
@@ -3297,15 +3386,17 @@ public:
           }
         }
       }
-      if (c.dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView &&
+      const bool olapDrop = isOlapExtension(c.options.extension) && s.kind == StatementKind::Drop;
+      if ((c.dialect == Dialect::Trino || olapDrop) && ddl.object == ObjectKind::MaterializedView &&
           s.kind != StatementKind::Create && catalog && catalog->current()) {
         const auto &parts = s.ddl->name;
         const SourceRange range{parts.front().range.begin, parts.back().range.end};
         const auto target = catalog->findTable(names, ddl.name);
-        if (target && target->kindKnown && target->kind != ObjectKind::MaterializedView)
-          c.report(DiagnosticCode::InvalidQueryShape, range, "Trino materialized view command targets a different relation type");
+        if (target && target->kindKnown && target->kind != ObjectKind::MaterializedView &&
+            (!olapDrop || catalog->tableLookupComplete(names, ddl.name)))
+          c.report(DiagnosticCode::InvalidQueryShape, range, "materialized view command targets a different relation type");
         else if (!target && !ddl.ifExists && catalog->tableLookupComplete(names, ddl.name))
-          c.report(DiagnosticCode::UnknownTable, range, "Trino materialized view does not exist");
+          c.report(DiagnosticCode::UnknownTable, range, "materialized view does not exist");
       }
       if (ddl.object == ObjectKind::Type && c.dialect != Dialect::SQLServer) {
         std::set<std::string> names;
@@ -4088,10 +4179,14 @@ public:
           targetName.back() += *inspection.pinotTableType == PinotTableType::Offline ? "_OFFLINE" : "_REALTIME";
         if (inspection.database && targetName.size() == 1)
           targetName.insert(targetName.begin(), *inspection.database);
-        if (!catalog->findTable(names, targetName) && catalog->tableLookupComplete(names, targetName))
-          c.report(DiagnosticCode::UnknownTable,
-                   {in.target.front().range.begin, in.target.back().range.end},
-                   "inspection target not found in supplied catalog snapshot");
+        const auto target = catalog->findTable(names, targetName);
+        const SourceRange range{in.target.front().range.begin, in.target.back().range.end};
+        if (!target && catalog->tableLookupComplete(names, targetName))
+          c.report(DiagnosticCode::UnknownTable, range, "inspection target not found in supplied catalog snapshot");
+        else if (target && target->kindKnown && isOlapExtension(c.options.extension) &&
+                 in.object == InspectionObject::MaterializedView && target->kind != ObjectKind::MaterializedView &&
+                 catalog->tableLookupComplete(names, targetName))
+          c.report(DiagnosticCode::InvalidQueryShape, range, "SHOW CREATE MATERIALIZED VIEW requires a materialized view");
       }
       addInspectionOutput(m, inspectionOutput(inspection, names, c.options));
       m.inspection = std::move(inspection);
@@ -4394,10 +4489,8 @@ public:
         }
         names.postgresPreparedParameters = std::move(declared);
       }
-      const bool oracleSequenceSource = c.dialect == Dialect::Oracle &&
-          ((s.kind == StatementKind::Insert && !s.oracleMultiInsert) ||
-           (s.kind == StatementKind::Create && s.ddl &&
-            (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::MaterializedView)));
+      const bool oracleSequenceSource = detail::oracleSequenceProfile(activeProfile()) &&
+                                        detail::oracleSequenceSource(s);
       if (m.mysqlExplain && m.mysqlExplain->schema)
         names.database = names.schema = *m.mysqlExplain->schema;
       const bool oracleViewSource = c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
@@ -4645,21 +4738,22 @@ public:
     }
     if (m.source && m.ddl && m.ddl->verticaProjection)
       validateVerticaProjection(m, c.model.queries.at(m.source - 1));
-    if (m.source && m.ddl && m.ddl->sapAseSelectInto) {
-      const auto &into = *m.ddl->sapAseSelectInto;
+    if (m.source && m.ddl && (m.ddl->sapAseSelectInto || m.ddl->sqlServerSelectInto)) {
+      const auto origin = m.ddl->sqlServerSelectInto ? *m.ddl->sqlServerSelectInto : m.ddl->sapAseSelectInto->origin;
+      const std::string operation = m.ddl->sqlServerSelectInto ? "SQL Server SELECT INTO" : "SAP ASE SELECT INTO";
       auto definition = output(c.model.queries.at(m.source - 1));
       if (catalog && catalog->findTable(names, m.ddl->name))
-        c.report(DiagnosticCode::DuplicateAlias, into.origin, "SAP ASE SELECT INTO destination already exists");
+        c.report(DiagnosticCode::DuplicateAlias, origin, operation + " destination already exists");
       std::unordered_set<std::string> columns;
       for (const auto &column : definition.columns) {
         checkStop(c);
         if (column.name.empty()) {
           if (definition.arityKnown)
-            c.report(DiagnosticCode::InvalidQueryShape, into.origin, "SAP ASE SELECT INTO requires named output columns");
+            c.report(DiagnosticCode::InvalidQueryShape, origin, operation + " requires named output columns");
         } else if (!columns.insert(c.options.sqlServerCaseSensitiveIdentifiers.value_or(false)
                        ? column.name : asciiUpper(column.name)).second)
-          c.report(DiagnosticCode::DuplicateAlias, into.origin,
-                   "duplicate SAP ASE SELECT INTO output column: " + column.name);
+          c.report(DiagnosticCode::DuplicateAlias, origin,
+                   "duplicate " + operation + " output column: " + column.name);
       }
       m.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(definition));
     }
@@ -4820,6 +4914,8 @@ public:
       }
     }
     const bool couchbaseQuery = c.dialect == Dialect::CouchbaseSql && m.kind == StatementKind::Select;
+    for (const auto &item : m.clickHouseScalars)
+      bind(m, item.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
     if (couchbaseQuery)
       bindCouchbaseDeclarations(m, visible, ctes, outer, pendingQueries, visibleShape);
     for (auto &p : m.projections) {
@@ -6091,7 +6187,7 @@ public:
     if (c.options.extension == SqlExtension::Dameng)
       validateDamengIdentityWrites(m, s);
     auto id = m.id;
-    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+    if (detail::oracleSequenceProfile(activeProfile()))
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
     if (activeProfile() == DialectProfile{Dialect::SQLServer})
       validateSqlServerSequenceDefaults(m);
@@ -6126,7 +6222,7 @@ public:
               (c.dialect == Dialect::QuestDb && !p.alias.empty()) ||
               (c.options.extension == SqlExtension::DuckDb && m.expressions.at(p.expression).kind == ExprKind::Star);
         }))
-      (void)output(m, true);
+      (void)output(m, OutputUse::CheckExclusions);
     if (c.dialect == Dialect::Exasol) bindExasolLocalAliases(c, m);
     validateMariaDbSequenceOptions(c, m);
     if (m.ddl && m.ddl->couchbaseNamespace) validateCouchbaseNamespace(c, m);
@@ -6442,48 +6538,7 @@ private:
     if (std::none_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
           return expression.kind == ExprKind::OracleSequenceValue;
         })) return;
-    std::vector<bool> allowed(query.expressions.size());
-    std::vector<ExprId> roots;
-    const auto assignments = [&](const auto &items) {
-      for (const auto &assignment : items) roots.push_back(assignment.value);
-    };
-    const bool selectProjection = query.kind == StatementKind::Select && allowProjection && !query.distinct &&
-        !query.setOperation && !query.groupByAll && query.groupBy.empty() && query.groupingSets.empty() &&
-        !query.having && query.orderBy.empty() && query.limitSyntax == LimitSyntax::None;
-    if (selectProjection) {
-      const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
-      checkStop(c);
-      if (features && !features->aggregate)
-        for (const auto &projection : query.projections) roots.push_back(projection.expression);
-    }
-    if (query.kind == StatementKind::Insert)
-      for (const auto &row : query.rows) roots.insert(roots.end(), row.begin(), row.end());
-    if (query.oracleMultiInsert)
-      for (const auto &branch : query.oracleMultiInsert->branches)
-        for (const auto &target : branch.targets)
-          roots.insert(roots.end(), target.values.begin(), target.values.end());
-    if (query.kind == StatementKind::Update) assignments(query.assignments);
-    for (const auto &clause : query.mergeClauses) {
-      assignments(clause.assignments);
-      roots.insert(roots.end(), clause.values.begin(), clause.values.end());
-    }
-    if (query.ddl && query.ddl->object == ObjectKind::Table) {
-      for (const auto &column : query.ddl->definitions) roots.push_back(column.defaultValue);
-      for (const auto &action : query.ddl->actions) {
-        if (action.column) roots.push_back(action.column->defaultValue);
-        if (action.kind == AlterKind::SetDefault) roots.push_back(action.value);
-      }
-    }
-    while (!roots.empty()) {
-      checkStop(c);
-      const auto id = roots.back();
-      roots.pop_back();
-      if (!id || allowed[id]) continue;
-      const auto &expression = query.expressions.at(id);
-      allowed[id] = true;
-      if (expression.kind != ExprKind::Window && callKind(expression, c.dialect) != RoutineKind::Aggregate)
-        roots.insert(roots.end(), expression.operands.begin(), expression.operands.end());
-    }
+    const auto allowed = detail::oracleSequenceSlots(query, allowProjection, c.options, [&] { checkStop(c); });
     for (std::size_t id = 1; id < query.expressions.size(); ++id) {
       const auto &expression = query.expressions[id];
       if (expression.kind == ExprKind::OracleSequenceValue && !allowed[id])
@@ -6814,6 +6869,7 @@ private:
       work.push_back(s.sqlServerCreateStatistics->filter);
     if (s.postgresStatistics)
       for (const auto &element : s.postgresStatistics->elements) work.push_back(element.expression);
+    for (const auto &item : s.clickHouseScalars) work.push_back(item.expression);
     for (const auto &cte : s.ctes)
       if (cte.cycle) {
         work.push_back(cte.cycle->markValue);
@@ -6903,6 +6959,10 @@ private:
         work.insert(work.end(), t.sparkGenerator->arguments.begin(), t.sparkGenerator->arguments.end());
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
+      if (t.clickHouseMerge) {
+        work.push_back(t.clickHouseMerge->database);
+        work.push_back(t.clickHouseMerge->tablePattern);
+      }
       work.push_back(t.derbyTableFunction);
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.snowflakeTimeTravel) work.push_back(t.snowflakeTimeTravel->value);
@@ -7915,7 +7975,7 @@ private:
       if (fts.relation.size() == 4 && !fts.relation.front().empty())
         c.report(DiagnosticCode::InvalidQueryShape, fts.relationOrigin,
                  "SQL Server full-text row sources cannot query a linked server");
-      const auto source = sqlServerFullTextCatalogName(fts.relation, names);
+      const auto source = sqlServerRelationCatalogName(fts.relation, names);
       if (catalog && !source.empty()) {
         const auto definition = catalog->findTable(names, source);
         if (!definition && catalog->tableLookupComplete(names, source))
@@ -8645,6 +8705,49 @@ private:
       }
     }
   }
+  void renamePostgresRelationColumns(const TableSource &source, ModelTable &table) {
+    table.columnAliases = qualified(c, source.columnAliases);
+    const SourceRange range{source.columnAliases.front().range.begin, source.columnAliases.back().range.end};
+    // Two scans of a CTE may expose different names. Never mutate its shared
+    // shape or the catalog. Without a known shape only the prefix is known.
+    chargeColumns(std::max(table.columnAliases.size(),
+                           table.definition ? table.definition->columns.size() : std::size_t{0}));
+    TableDefinition shape;
+    if (table.definition) shape = *table.definition;
+    else shape.complete = shape.arityKnown = false;
+    const bool complete = shape.complete;
+    applyDerivedColumnAliases(shape, table.columnAliases, range);
+    if (!table.query && !complete) shape.complete = false;
+    if (!shape.arityKnown) {
+      shape.primaryKeyKnown = false;
+      shape.primaryKey.clear();
+      shape.strictUniqueKeys.clear();
+    } else if (!shape.primaryKey.empty() || !shape.strictUniqueKeys.empty()) {
+      // Map keys in one pass by original position, including swaps like
+      // t(b, a). A repeated output label cannot prove uniqueness by name.
+      std::map<std::string_view, std::string_view> renamed;
+      std::map<std::string_view, std::size_t> labels;
+      for (std::size_t i = 0; i < shape.columns.size(); ++i) {
+        const auto &label = shape.columns[i].name;
+        ++labels[label];
+        renamed.emplace(table.definition->columns[i].name, label);
+      }
+      const auto remap = [&](auto &key) {
+        for (auto &column : key) {
+          const auto it = renamed.find(column);
+          if (it == renamed.end() || labels.at(it->second) != 1) return false;
+          column = it->second;
+        }
+        return true;
+      };
+      if (!remap(shape.primaryKey)) shape.primaryKey.clear();
+      auto &keys = shape.strictUniqueKeys;
+      for (auto &key : keys)
+        if (!remap(key)) key.clear();
+      keys.erase(std::remove_if(keys.begin(), keys.end(), [](const auto &key) { return key.empty(); }), keys.end());
+    }
+    table.definition = std::make_shared<const TableDefinition>(std::move(shape));
+  }
   void applyDerivedColumnAliases(TableDefinition &definition, const std::vector<std::string> &aliases,
                                  SourceRange origin) {
     const bool exact = c.dialect != Dialect::PostgreSQL;
@@ -8731,7 +8834,7 @@ private:
   std::unordered_set<std::string> scalarDeclarationNames;
   std::unordered_set<std::string> mysqlWrittenNames;
   std::vector<MySqlExpressionWrite> mysqlExpressionWrites;
-  std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
+  std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0, inheritedCommentBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
   std::unordered_map<QueryId, std::map<std::string_view, std::size_t, std::less<>>> couchbaseLocalNames;
@@ -9306,9 +9409,7 @@ private:
   }
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
-           ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
-             c.dialect == Dialect::GoogleSql || c.dialect == Dialect::SparkSql ||
-             c.options.extension == SqlExtension::DuckDb || caseInsensitiveIdentifiers(c.dialect)) &&
+           ((mysqlColumnNames() || detail::foldQueryNames(c.dialect, c.options.extension)) &&
             asciiUpper(a) == asciiUpper(b));
   }
   bool declaredColumnEquals(const ColumnDefinition &column, std::string_view name) const {
@@ -9581,9 +9682,7 @@ private:
                "INSERT supplies more values than the target has columns");
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
-    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
-        c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::DuckDb ||
-        caseInsensitiveIdentifiers(c.dialect))
+    if (detail::foldQueryNames(c.dialect, c.options.extension))
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }
@@ -9635,6 +9734,10 @@ private:
     if (c.dialect == Dialect::Informix && !prefix.empty() && t.alias.empty() && t.informixLocation &&
         !m.context.database.empty() && !relationEquals(informixDatabase(m, t), m.context.database))
       return false;
+    if (prefix.size() == 2 && t.name.size() == 1 && relationEquals(t.name.back(), prefix.back())) {
+      const auto owner = detail::baseTableOwner(c.dialect, c.options.extension, t);
+      if (!owner.empty() && relationEquals(owner, prefix.front())) return true;
+    }
     if (c.dialect == Dialect::Trino && t.alias.empty() && !t.name.empty() &&
         prefix.size() > 1 && prefix.size() <= 3) {
       if (prefix.size() <= t.name.size())
@@ -10552,8 +10655,24 @@ private:
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "DuckDB COLUMNS is unavailable in this clause");
     }
   }
-  TableDefinition output(const ModelSelect &m, bool diagnoseExclusions = false) {
+  enum class OutputUse { Shape, Relation, CheckExclusions };
+  TableDefinition output(const ModelSelect &m, OutputUse use = OutputUse::Shape) {
     TableDefinition result;
+    const bool diagnoseExclusions = use == OutputUse::CheckExclusions;
+    // Only pass catalog comments through a CTE or derived table when the
+    // slot has a single direct source. An output name is not proof of origin.
+    const auto inheritComment = [&](const ColumnBinding &binding) {
+      if (use != OutputUse::Relation || m.kind != StatementKind::Select || m.setOperation ||
+          binding.scope != m.id || binding.table >= m.tables.size()) return;
+      const auto &table = m.tables[binding.table];
+      if (!table.definition || binding.column >= table.definition->columns.size()) return;
+      const auto &comment = table.definition->columns[binding.column].comment;
+      // Repeated projections can multiply a large metadata string. Losing
+      // an optional description must never make a valid query fail.
+      if (comment.empty() || comment.size() > c.options.limits.sourceBytes - inheritedCommentBytes) return;
+      result.columns.back().comment = comment;
+      inheritedCommentBytes += comment.size();
+    };
     if (m.googleSqlValueTable && !m.setOperation && m.googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
       auto type = googleSqlEarlyValueType(m);
       if (type.structured && !type.arrayDimensions) {
@@ -10699,6 +10818,7 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
+            if (col.bindings.size() == 1) inheritComment(col.bindings.front());
             addQuestDbName(result.columns.back().name, true, false, e.origin);
             if ((returning || c.dialect == Dialect::QuestDb || c.dialect == Dialect::Teradata || c.options.extension == SqlExtension::Athena ||
                  c.options.extension == SqlExtension::SapAse ||
@@ -10817,8 +10937,16 @@ private:
           result.complete = false;
         addQuestDbName(name, false, !p.alias.empty(), e.origin);
         auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
-        if (!sqlType && (c.dialect == Dialect::Teradata || c.dialect == Dialect::QuestDb) &&
-            e.binding && e.binding->scope == m.id) {
+        // ScriptContext needs declared widths before the final type pass, e.g.
+        // when a SELECT INTO reads a projection through one or more CTEs.
+        const bool tsql = c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None;
+        if (!sqlType && tsql && e.castType) {
+          auto cast = resolveDeclaredType(*e.castType, activeProfile(), TypeUse::Cast);
+          if (cast.error.empty()) sqlType = std::make_shared<const SqlType>(std::move(cast.type));
+        }
+        if (!sqlType && (c.dialect == Dialect::Teradata || c.dialect == Dialect::QuestDb ||
+                         (tsql && e.kind == ExprKind::Name)) &&
+            e.binding && e.binding->scope == m.id && e.binding->table < m.tables.size()) {
           const auto &table = m.tables.at(e.binding->table);
           if (table.definition && e.binding->column < table.definition->columns.size())
             sqlType = table.definition->columns[e.binding->column].sqlType;
@@ -10844,6 +10972,8 @@ private:
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
         result.columns.push_back({std::move(name),
             typedCategory == ValueType::Unknown ? e.type : typedCategory, sqlType});
+        if (e.kind == ExprKind::Name && e.binding && e.coalescedBindings.empty())
+          inheritComment(*e.binding);
       }
     }
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
@@ -10852,7 +10982,7 @@ private:
   }
   struct Lookup {
     std::vector<ColumnBinding> bindings;
-    bool qualifier = false, complete = true;
+    bool qualifier = false, complete = true, ambiguousQualifier = false;
   };
   Lookup lookup(const Frame &frame, const ModelExpression &e) const {
     Lookup result;
@@ -10892,6 +11022,11 @@ private:
       const auto &t = m.tables[i];
       if (qualified && !matchesTable(m, i, prefix, e.informixLocation.get()))
         continue;
+      // PostgreSQL resolves the relation name before looking up the field.
+      // SQLite and MySQL can instead match the table/column pair.
+      if (qualified && result.qualifier && prefix.size() == 1 && c.dialect == Dialect::PostgreSQL &&
+          !detail::baseTableOwner(c.dialect, c.options.extension, t).empty())
+        result.ambiguousQualifier = true;
       result.qualifier |= qualified;
       const bool inlineDrillField = qualified && bool(t.drillFileRead);
       if (!t.definition || (!t.definition->complete && !inlineDrillField)) {
@@ -11209,7 +11344,7 @@ private:
       return;
     auto local = e.localSymbol;
     const auto bindSequence = [&] {
-      if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
+      if (!detail::oracleSequenceProfile(activeProfile()) ||
           e.kind != ExprKind::Name || local || iterand || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
           !isOracleSequenceMember(e.name.back())) return false;
       if (returningColumn) {
@@ -11235,6 +11370,7 @@ private:
     const bool rowLocator = returningRowid || (oracleImplicit && e.name.back() == "ROWID");
     const std::vector<std::string> prefix = (versionColumn || rowLocator) && qualified
         ? std::vector<std::string>(e.name.begin(), e.name.end() - 1) : std::vector<std::string>{};
+    bool sqliteQualifierFound = false;
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
       if (c.dialect == Dialect::GoogleSql && e.name.size() <= 2) {
         const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](const auto index) {
@@ -11265,6 +11401,10 @@ private:
         }
       }
       auto found = lookup(*it, e);
+      if (found.ambiguousQualifier) {
+        c.report(DiagnosticCode::AmbiguousColumn, e.origin, "ambiguous table qualifier: " + e.name.front());
+        return;
+      }
       if (c.dialect == Dialect::Trino && !star && qualified && found.complete && found.bindings.empty() &&
           e.trinoNameRanges && bindTrinoRowPath(*it, e)) return;
       if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty()) {
@@ -11319,16 +11459,23 @@ private:
         const bool wholeRow = !star && !qualified &&
             hasFeatureGrammar(activeProfile(), SqlFeature::PostgresCompositeFields);
         if (!it->query->postgresReturning && !it->query->firebirdReturning && !triggerRow && !wholeRow) return false;
+        std::optional<std::size_t> matched;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
           const auto alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
           if ((table.rowVersion || (triggerRow && table.pseudo) || (wholeRow && !table.pseudo)) &&
               !alias.empty() && relationEquals(alias, e.name.front())) {
-            e.rowBinding = RowBinding{index, it->query->id};
-            return true;
+            if (matched) {
+              c.report(DiagnosticCode::AmbiguousColumn, e.origin, "ambiguous whole-row name: " + e.name.front());
+              return true;
+            }
+            matched = index;
+            if (!wholeRow || detail::baseTableOwner(c.dialect, c.options.extension, table).empty()) break;
           }
         }
-        return false;
+        if (!matched) return false;
+        e.rowBinding = RowBinding{*matched, it->query->id};
+        return true;
       };
       if (star) {
         if (e.localRecordMember && m.context.localPolicy == LocalNamePolicy::ErrorOnConflict)
@@ -11387,6 +11534,30 @@ private:
         e.localRecordMembers = 0;
         e.localRecord.reset();
       }
+      // SQLite applies USING/NATURAL to a shared short qualifier too.
+      // Use the join's actual output (including right/full join semantics)
+      // only when this qualifier names the entire visible input.
+      if (c.dialect == Dialect::SQLite && e.name.size() == 2 && found.bindings.size() > 1 &&
+          it->shape && it->shape->complete &&
+          std::all_of(it->visible.begin(), it->visible.end(), [&](auto index) {
+            return relationEquals(e.name.front(), it->query->scope.tables.at(index).name);
+          })) {
+        const ShapeColumn *merged = nullptr;
+        for (const auto &column : it->shape->columns) {
+          if (!columnEquals(column.name, e.name.back())) continue;
+          if (merged) {
+            merged = nullptr;
+            break;
+          }
+          merged = &column;
+        }
+        if (merged && !merged->bindings.empty()) {
+          if (merged->bindings.size() == 1) e.binding = merged->bindings.front();
+          else e.coalescedBindings = merged->bindings;
+          e.type = merged->type;
+          return;
+        }
+      }
       if (found.bindings.size() > 1) {
         c.report(DiagnosticCode::AmbiguousColumn, e.origin,
                  "ambiguous column: " + e.name.back());
@@ -11410,6 +11581,13 @@ private:
         return;
       }
       if (qualified) {
+        // SQLite looks up the qualifier and column as a pair. Even if the
+        // alias exists here, the matching column may be in an outer SELECT.
+        // Incomplete metadata and ambiguous matches have already stopped us.
+        if (c.dialect == Dialect::SQLite && e.name.size() == 2) {
+          sqliteQualifierFound = true;
+          continue;
+        }
         if (local || iterand)
           return;
         if (bindSequence()) return;
@@ -11425,6 +11603,10 @@ private:
     if (e.localRecord && e.localRecord->complete) {
       c.report(DiagnosticCode::UnknownColumn, e.origin,
                "field not found in procedural record: " + e.name.back());
+      return;
+    }
+    if (sqliteQualifierFound) {
+      c.report(DiagnosticCode::UnknownColumn, e.origin, "column not found in matching SQLite scopes: " + e.name.back());
       return;
     }
     // For an unresolved a.column, highlight just a (including its quotes).
@@ -12360,6 +12542,10 @@ private:
       // optional double-quoted string fallback without changing its spelling.
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
+      if (c.options.extension == SqlExtension::ClickHouse && e.kind == ExprKind::Name && e.name.size() == 1) {
+        e.clickHouseScalar = ctes.findScalar(e.name.front(), e.origin.begin);
+        if (e.clickHouseScalar.scope) continue;
+      }
       if (proceduralIndex && !returningColumn && e.kind == ExprKind::Name && !collectionMember) {
         // The SQL compiler delegates the subscript expression to PL/SQL.
         // Even an identically named SQL column cannot stand in for a local.
@@ -12415,6 +12601,11 @@ private:
 } // namespace
 void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
                      const NameResolutionContext &initialNames) {
+  if (c.options.extension == SqlExtension::PolarDbPostgres) {
+    for (const auto &token : c.tokens)
+      if (token.kind == TokenKind::Comment && polarDbHintAt(c, token.range.begin))
+        c.model.polarDbHints.push_back(token.range);
+  }
   auto names = initialNames;
   if (c.options.extension == SqlExtension::HighGoMySql) names.separateMySqlSchema = true;
   if (c.options.extension == SqlExtension::Db2ForISystem && names.schema.empty() && !names.db2SchemaUnknown)

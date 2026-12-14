@@ -22,6 +22,15 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class ClickHouseParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool scalarWithAhead() const override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
+};
 class VitessParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;
@@ -1566,6 +1575,9 @@ protected:
   void queryTail(SelectStatement &) override;
   void pagination(SelectStatement &) override;
 
+  void selectAfterProjections(SelectStatement &, bool) override;
+  void finishDialectStatement(Statement &) override;
+
 private:
   Statement triggerModeStatement();
   ExprId postfix(ExprId base) override;
@@ -1616,7 +1628,6 @@ private:
   bool customTableOption(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void validateDialectStatement(const Statement &) override;
-  void finishDialectStatement(Statement &) override;
   void selectAfterProjections(SelectStatement &, bool) override;
   void typePrefix(BasicTypeSpec<QualifiedName> &) override;
   ExprId unsignedCount(std::string_view clause);
@@ -1664,7 +1675,6 @@ private:
   void selectAfterProjections(SelectStatement &, bool embedded) override;
   std::optional<Statement> dialectStatement() override;
   void queryTail(SelectStatement &) override;
-  void finishDialectStatement(Statement &) override;
 };
 // Distinct product frontends share the supported MySQL-compatible grammar.
 class MariaDBParser : public MySQLParser {

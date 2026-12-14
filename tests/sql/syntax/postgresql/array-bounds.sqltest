@@ -1,0 +1,35 @@
+case array-keyword-and-brackets valid <<SQL
+CREATE TABLE schedule (week int ARRAY[7], slots integer[2][4], names character varying(16) ARRAY, tags text[]);
+SQL
+
+case array-casts valid <<SQL
+SELECT CAST($1 AS int ARRAY[4]), $2::text ARRAY, $3::numeric(12, 2)[3][];
+SQL
+
+case array-in-function routine-valid <<SQL
+CREATE FUNCTION echo_array(a integer ARRAY[4]) RETURNS integer ARRAY LANGUAGE sql AS $$ SELECT a $$;
+SQL
+
+case array-alter valid <<SQL
+ALTER TABLE schedule ADD COLUMN grid numeric(5,1)[2][2];
+SQL
+
+case array-empty-keyword-size syntax-error <<SQL
+CREATE TABLE schedule (slots integer ARRAY[]);
+SQL
+
+case array-extra-keyword-size syntax-error <<SQL
+CREATE TABLE schedule (slots integer ARRAY[2][4]);
+SQL
+
+case array-negative-size syntax-error <<SQL
+SELECT CAST($1 AS int[-1]);
+SQL
+
+case array-fractional-size syntax-error <<SQL
+SELECT $1::int[1.2];
+SQL
+
+case array-bound-overflow syntax-error <<SQL
+CREATE TABLE schedule (slots int[2147483648]);
+SQL

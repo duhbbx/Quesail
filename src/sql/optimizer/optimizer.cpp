@@ -782,6 +782,8 @@ bool movableExpression(PlannerContext &c, ExpressionRef ref) {
 void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) {
   const auto &options = context.options;
   context.stop();
+  if (!model.polarDbHints.empty())
+    context.fail(model.polarDbHints.front(), "local optimization cannot model PolarDB optimizer hints");
   if (model.queries.size() > options.maxNodes || model.roots.size() != 1)
     context.fail({}, "local optimization requires one bounded statement");
   context.charge(model.types.accountedBytes());
@@ -897,12 +899,12 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
     if (q.prewhere || q.qualify || q.systemTime || q.context.cockroachHistoricalRead || q.limitBy || q.groupByAll ||
-        q.clickHouseInterpolation ||
+        !q.clickHouseScalars.empty() || q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);
         }) ||
         std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
-          return table.finalRead || table.clickHouseSampling || !table.partitionSelection.empty();
+          return table.finalRead || table.clickHouseSampling || table.clickHouseMerge || !table.partitionSelection.empty();
         }))
       context.fail(q.origin, "vendor query modifiers require the database optimizer");
     if (q.ddl || q.expressions.size() > 65536 ||

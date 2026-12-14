@@ -1,4 +1,5 @@
 #include "quesail/sql_folding.hpp"
+#include "quesail/sql/sqlserver_control.hpp"
 
 #include <QByteArray>
 #include <QStringList>
@@ -69,12 +70,131 @@ struct ParenEntry {
     bool isQuery = false;
 };
 
-struct BlockEntry {
-    int startLine = 0;
-    bool isCase = false;
-};
-
+// Only descend one level into an explicit PostgreSQL procedural body.
+// Ordinary strings, comments and quoted identifiers stay opaque.
+void collectBlocks(std::string_view src, sql::Dialect dialect, const std::vector<sql::Token> &tokens,
+                   std::size_t base, std::vector<SqlBlockPair> &pairs) {
+    using Kind = sql::TokenKind;
+    using Dialect = sql::Dialect;
+    struct Frame { sql::Token opening; std::string kind; };
+    std::vector<Frame> stack;
+    const bool mysql = dialect == Dialect::MySQL;
+    const bool tsql = dialect == Dialect::SQLServer;
+    const bool procedural = mysql || dialect == Dialect::Oracle || (base && dialect == Dialect::PostgreSQL);
+    const auto text = [&](std::size_t i) { return tokenSlice(src, tokens[i]); };
+    const auto code = [&](std::size_t i) {
+        while (i < tokens.size() && tokens[i].kind == Kind::Comment) ++i;
+        return i;
+    };
+    const auto word = [&](std::size_t i) {
+        if (i >= tokens.size() || tokens[i].kind != Kind::Word || text(i).size() > 16) return std::string{};
+        return toUpperAscii(text(i));
+    };
+    const auto joined = [&](sql::Token first, std::size_t last) {
+        if (src.substr(first.end, tokens[last].begin - first.end).find_first_not_of(" \t") == std::string_view::npos)
+            first.end = tokens[last].end;
+        return first;
+    };
+    std::string previous;
+    bool dollarDelimiter = false;
+    bool routine = false, plpgsql = false, doLanguage = false;
+    for (auto i = code(0); i < tokens.size(); i = code(i + 1)) {
+        auto tok = tokens[i];
+        auto current = word(i);
+        if (current == "DELIMITER" && mysql) {
+            const auto pos = src.find_first_not_of(" \t", tok.end);
+            dollarDelimiter = pos != std::string_view::npos && src.substr(pos, 2) == "$$";
+        }
+        if (dollarDelimiter && current == "END$$") {
+            current = "END";
+            tok.end -= 2;
+        }
+        if (tsql && current == "GO" && !stack.empty()) {
+            auto pos = tok.begin;
+            while (pos && (src[pos - 1] == ' ' || src[pos - 1] == '\t')) --pos;
+            if (!pos || src[pos - 1] == '\n' || src[pos - 1] == '\r') {
+                const auto end = src.find_first_of("\r\n", tok.end);
+                if (sql::detail::sqlServerGoLine(src.substr(tok.begin, end - tok.begin))) stack.clear();
+            }
+        }
+        if (!base && dialect == Dialect::PostgreSQL) {
+            if (current == "FUNCTION" || current == "PROCEDURE") routine = true;
+            if (tok.kind == Kind::Symbol && text(i) == ";") routine = plpgsql = false;
+            if (current == "LANGUAGE") doLanguage = previous == "DO";
+            if (previous == "LANGUAGE") plpgsql = current == "PLPGSQL";
+            const auto next = tok.kind == Kind::String ? code(i + 1) : tokens.size();
+            const bool hasLanguage = word(next) == "LANGUAGE";
+            const bool proceduralBody = hasLanguage ? word(code(next + 1)) == "PLPGSQL" : plpgsql;
+            if (tok.kind == Kind::String && ((previous == "DO" && (!hasLanguage || proceduralBody)) ||
+                (doLanguage && previous == "PLPGSQL" && plpgsql) || (routine && previous == "AS" && proceduralBody)) &&
+                !text(i).empty() && text(i).front() == '$') {
+                const auto end = text(i).find('$', 1);
+                if (end != std::string_view::npos && text(i).size() >= 2 * (end + 1) &&
+                    text(i).substr(0, end + 1) == text(i).substr(text(i).size() - end - 1)) {
+                    const auto body = text(i).substr(end + 1, text(i).size() - 2 * (end + 1));
+                    collectBlocks(body, dialect, sql::lex(body, dialect).tokens, tok.begin + end + 1, pairs);
+                }
+                routine = false;
+            }
+        }
+        if (current == "BEGIN") {
+            const auto j = code(i + 1);
+            const auto next = word(j);
+            if (next != "TRANSACTION" && next != "TRAN" && next != "WORK" && next != "ISOLATION" &&
+                !(dialect == Dialect::SQLite && (next == "IMMEDIATE" || next == "DEFERRED" || next == "EXCLUSIVE")) &&
+                !(tsql && (next == "DISTRIBUTED" || next == "DIALOG" || next == "CONVERSATION")) &&
+                !(j < tokens.size() && text(j) == ";")) {
+                if (tsql && (next == "TRY" || next == "CATCH")) {
+                    stack.push_back({joined(tok, j), next});
+                    i = j;
+                } else stack.push_back({tok, "BEGIN"});
+            }
+        } else if (current == "CASE") {
+            stack.push_back({tok, current});
+        } else if (current == "END") {
+            const auto j = code(i + 1);
+            const auto suffix = word(j);
+            // A pasted END IF; must not consume an outer BEGIN even under a different
+            // dialect. In T-SQL, a new IF condition can also follow a plain END.
+            const bool control = suffix == "IF" || suffix == "LOOP" || suffix == "WHILE" ||
+                                 suffix == "REPEAT" || suffix == "FOR";
+            const auto after = control ? code(j + 1) : tokens.size();
+            const bool named = suffix == "CASE" || (tsql && (suffix == "TRY" || suffix == "CATCH")) ||
+                (control && (procedural || (after < tokens.size() && text(after) == ";")));
+            if (named) {
+                tok = joined(tok, j);
+                i = j;
+            }
+            if (!stack.empty() && (named ? stack.back().kind == suffix :
+                    stack.back().kind == "BEGIN" || stack.back().kind == "CASE")) {
+                auto start = stack.back().opening;
+                stack.pop_back();
+                start.begin += base;
+                start.end += base;
+                tok.begin += base;
+                tok.end += base;
+                pairs.push_back({start, tok});
+            }
+        } else if (procedural && !stack.empty()) {
+            // IF(...) in a SELECT is a scalar expression, not a block.
+            const bool statement = previous == "BEGIN" || previous == ";" || previous == ":" ||
+                previous == "THEN" || previous == "ELSE" || previous == "LOOP" || previous == "DO" ||
+                previous == "REPEAT";
+            if ((statement && (current == "IF" || (mysql && (current == "WHILE" || current == "REPEAT")))) ||
+                (current == "LOOP" && (!mysql || statement)))
+                stack.push_back({tok, current});
+        }
+        previous = tok.kind == Kind::Symbol ? std::string(text(i)) : current;
+    }
+}
 } // namespace
+
+std::vector<SqlBlockPair> sqlBlockPairs(std::string_view source, sql::Dialect dialect,
+                                        const std::vector<sql::Token> &tokens) {
+    std::vector<SqlBlockPair> pairs;
+    collectBlocks(source, dialect, tokens, 0, pairs);
+    return pairs;
+}
 
 QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect dialect) {
     if (sql.isEmpty())
@@ -250,7 +370,6 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
 
     // 3. Matched (...) CTE/Subquery/Block and BEGIN/CASE ... END blocks.
     std::vector<ParenEntry> parenStack;
-    std::vector<BlockEntry> blockStack;
     bool insideWithClause = false;
 
     for (std::size_t cp = 0; cp < codeTokenIndices.size(); ++cp) {
@@ -316,45 +435,11 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
             insideWithClause = false;
         }
 
-        const auto nextCodeWord = [&](std::size_t lookPos) -> std::string {
-            if (lookPos + 1 >= codeTokenIndices.size())
-                return {};
-            const auto &nt = tokens[codeTokenIndices[lookPos + 1]];
-            return nt.kind == sql::TokenKind::Word ? toUpperAscii(tokenSlice(src, nt)) : std::string{};
-        };
-        const auto nextCodeSymbol = [&](std::size_t lookPos) -> std::string_view {
-            if (lookPos + 1 >= codeTokenIndices.size())
-                return {};
-            const auto &nt = tokens[codeTokenIndices[lookPos + 1]];
-            return nt.kind == sql::TokenKind::Symbol ? tokenSlice(src, nt) : std::string_view{};
-        };
-
-        if (upper == "BEGIN") {
-            const std::string nextW = nextCodeWord(cp);
-            const std::string_view nextS = nextCodeSymbol(cp);
-            if (nextW == "TRANSACTION" || nextW == "TRAN" || nextW == "WORK" || nextS == ";")
-                continue;
-            blockStack.push_back(BlockEntry{lineAt(tok.begin), false});
-        } else if (upper == "CASE") {
-            blockStack.push_back(BlockEntry{lineAt(tok.begin), true});
-        } else if (upper == "END") {
-            const std::string nextW = nextCodeWord(cp);
-            if (nextW == "IF" || nextW == "LOOP" || nextW == "WHILE" || nextW == "FOR" || nextW == "REPEAT") {
-                ++cp; // Skip END <control> suffix without popping BEGIN/CASE.
-                continue;
-            }
-            if (!blockStack.empty()) {
-                const auto entry = blockStack.back();
-                blockStack.pop_back();
-                int endLine = lineAt(tok.end > 0 ? tok.end - 1 : tok.begin);
-                if (nextW == "CASE" || nextW == "TRY" || nextW == "CATCH") {
-                    const auto &suffixTok = tokens[codeTokenIndices[++cp]];
-                    endLine = lineAt(suffixTok.end > 0 ? suffixTok.end - 1 : suffixTok.begin);
-                }
-                addRegion(entry.startLine, endLine, SqlFoldKind::Block,
-                          entry.isCase ? QStringLiteral("CASE ... END") : QStringLiteral("BEGIN ... END"));
-            }
-        }
+    }
+    for (const auto &pair : sqlBlockPairs(src, dialect, tokens)) {
+        const auto head = toUpperAscii(tokenSlice(src, pair.opening));
+        addRegion(lineAt(pair.opening.begin), lineAt(pair.closing.end - 1), SqlFoldKind::Block,
+                  QString::fromStdString(head + " ... " + toUpperAscii(tokenSlice(src, pair.closing))));
     }
 
     // 4. Sort by (startLine, -endLine, -priority) and deduplicate identical (startLine, endLine).

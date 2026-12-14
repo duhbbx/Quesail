@@ -972,7 +972,7 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
+void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
                           bool setDestinationAllowed) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
@@ -1070,7 +1070,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
       fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
-      right = setTail(std::move(right), precedence + 1, mysqlOuterResult, mySqlCteBase, setDestinationAllowed);
+      setTail(right, precedence + 1, mysqlOuterResult, mySqlCteBase, setDestinationAllowed);
     Statement parent;
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};
@@ -1089,7 +1089,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
       if (leftDestination) parent.ddl = std::exchange(left.ddl, std::nullopt);
       if (rightDestination) parent.ddl = std::exchange(right.ddl, std::nullopt);
     }
-    if (left.ddl && left.ddl->sapAseSelectInto) {
+    if (left.ddl && (left.ddl->sapAseSelectInto || left.ddl->sqlServerSelectInto)) {
       parent.ddl = std::move(left.ddl);
       left.ddl.reset();
     }
@@ -1103,7 +1103,6 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     syntaxNode();
     left = std::move(parent);
   }
-  return left;
 }
 
 ExprId Parser::caseExpression(std::size_t begin) {

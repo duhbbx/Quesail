@@ -110,12 +110,13 @@ public:
   quesail::sql::compiler::ServerVersionOptions versions;
   quint64 revision;
   quesail::MetadataSnapshotPtr snapshot;
+  QVector<quesail::MetadataSnapshotPtr> related;
   quesail::QuerySafetyPolicy safety;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
     auto result = kind == quesail::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
         checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                       versions);
+                       versions, related);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -154,7 +155,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               quesail::MetadataSnapshotPtr snapshot,
-                              bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
+                              bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions,
+                              const QVector<quesail::MetadataSnapshotPtr> &related) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -392,7 +394,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       if (dialect == Dialect::SQLServer && source[token.begin] == '@') dynamicBatch = true;
       if (token.kind == quesail::sql::TokenKind::Word) {
         auto word = QString::fromUtf8(source.data() + token.begin, int(token.end - token.begin)).toUpper();
-        dynamicBatch |= dialect == Dialect::SQLServer && word == "GO";
+        dynamicBatch |= dialect == Dialect::SQLServer && (word == "GO" || word == "USE");
         if (statementStart) {
           procedural |= (dialect == Dialect::PostgreSQL && word == "DO") ||
                         (dialect == Dialect::Oracle && (word == "BEGIN" || word == "DECLARE"));
@@ -430,7 +432,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                                snapshot->database == database &&
                                snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
-      quesail::MetadataCatalog catalog(snapshot);
+      quesail::MetadataCatalog catalog(snapshot, related);
       NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
       scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
       auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr, std::move(scope));
@@ -501,7 +503,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           unknownContext = true;
       }
       if (safe) {
-        quesail::MetadataCatalog catalog(snapshot);
+        quesail::MetadataCatalog catalog(snapshot, related);
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (!checkable[i])
             continue;
@@ -741,8 +743,11 @@ SqlDiagnosticController::SqlDiagnosticController(
   timer_.setInterval(350);
   connect(&timer_, &QTimer::timeout, this, &SqlDiagnosticController::launch);
   expiry_.setSingleShot(true);
-  connect(&expiry_, &QTimer::timeout, this,
-          &SqlDiagnosticController::invalidate);
+  expiry_.setTimerType(Qt::PreciseTimer);
+  connect(&expiry_, &QTimer::timeout, this, [this] {
+    scheduleExpiry();
+    invalidate();
+  });
 }
 SqlDiagnosticController::~SqlDiagnosticController() {
   if (cancel_)
@@ -759,6 +764,7 @@ void SqlDiagnosticController::setContext(quesail::DatabaseKind kind,
     return;
   if (!sameScope) {
     snapshot_.reset();
+    related_.clear();
     expiry_.stop();
   }
   kind_ = kind;
@@ -808,6 +814,7 @@ void SqlDiagnosticController::launch() {
   task->revision = revision_;
   task->cancel = std::make_shared<std::atomic_bool>(false);
   task->snapshot = snapshot_;
+  task->related = related_;
   task->safety = safety_;
   connect(
       task, &CheckTask::checked, this,
@@ -829,16 +836,26 @@ void SqlDiagnosticController::launch() {
   }
 }
 void SqlDiagnosticController::setMetadataSnapshot(
-    quesail::MetadataSnapshotPtr snapshot) {
-  if (snapshot_ == snapshot)
+    quesail::MetadataSnapshotPtr snapshot, QVector<quesail::MetadataSnapshotPtr> related) {
+  if (!snapshot || kind_ != quesail::DatabaseKind::SQLServer)
+    related.clear();
+  if (snapshot_ == snapshot && related_ == related)
     return;
   snapshot_ = std::move(snapshot);
-  expiry_.stop();
-  if (snapshot_ && snapshot_->usable())
-    expiry_.start(int(std::max<qint64>(
-        1, snapshot_->refreshedMs + quesail::MetadataSnapshot::ttlMs -
-               QDateTime::currentMSecsSinceEpoch())));
+  related_ = std::move(related);
+  scheduleExpiry();
   invalidate();
+}
+void SqlDiagnosticController::scheduleExpiry() {
+  expiry_.stop();
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (!snapshot_ || !snapshot_->usable(now)) return;
+  // A USE or a three-part name can depend on an older snapshot. Drop
+  // its diagnostics when it expires even if the user hasn't typed again.
+  auto oldest = snapshot_->refreshedMs;
+  for (const auto &peer : related_)
+    if (peer && peer->usable(now)) oldest = std::min(oldest, peer->refreshedMs);
+  expiry_.start(int(quesail::MetadataSnapshot::ttlMs - (now - oldest)));
 }
 
 int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, int stopAtDepth) {

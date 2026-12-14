@@ -1,4 +1,7 @@
 #include "parser.hpp"
+#include "../source_prefix.hpp"
+#include "../postgres_parameter.hpp"
+#include "polardb_postgres.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
@@ -273,7 +276,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -335,7 +338,14 @@ public:
           if (s[start + 1] == '0')
             error(start,
                   "parameter index must be positive without leading zeroes");
-          else
+          else if (pg && c.options.extension == SqlExtension::None &&
+                   sql::detail::postgresParameterHasJunk(s, i, c.options.postgresMajor)) {
+            while (i < s.size() && word(s[i])) {
+              if ((i & 4095u) == 0) checkStop(c);
+              ++i;
+            }
+            error(start, "trailing identifier after positional parameter");
+          } else
             emit(TokenKind::Parameter, start);
           continue;
         }
@@ -359,19 +369,19 @@ public:
       if (const auto delimiter = (oracle || c.dialect == Dialect::Firebird)
               ? quesail::sql::detail::alternativeQuoteOffset(std::string_view(s).substr(i), oracle) : 0) {
         const char open = s[i + delimiter];
-        const auto payload = i + delimiter + 1;
-        const char close = oracleAlternativeQuoteCloser(open);
+        const auto quote = quesail::sql::detail::alternativeQuote(std::string_view(s).substr(i), delimiter);
+        const auto payload = i + quote.payloadOffset;
         if (space(open) || open == '\'') {
           i = payload;
           error(start, "invalid alternative quote delimiter");
           continue;
         }
-        auto end = s.find(std::string(1, close) + "'", payload);
+        const auto end = s.find(quote.terminator, payload);
         if (end == std::string::npos) {
           i = s.size();
           error(start, "unterminated alternative string");
         } else {
-          i = end + 2;
+          i = end + quote.terminator.size();
           emit(TokenKind::String, start, s.substr(payload, end - payload));
         }
         continue;
@@ -518,7 +528,11 @@ public:
           while (i < s.size() && word(s[i]))
             ++i;
         }
-        if (i == nameStart || s[i - 1] == '.') {
+        if (i == nameStart && recoverSymbols) {
+          // The client pre-scan can encounter a standalone @@ terminator.
+          // Normal SQL lexing still validates any unmasked system variable.
+          emit(TokenKind::Symbol, start);
+        } else if (i == nameStart || s[i - 1] == '.') {
           c.report(
               DiagnosticCode::UnsupportedSyntax, {start, i},
               "quoted or incomplete MySQL variable spelling is not supported");
@@ -1135,7 +1149,7 @@ private:
   RolePrefix rolePrefix = RolePrefix::Start;
   enum class AthenaLex { Start, Create, External, Table, Alter, AlterTable, PartitionAction, Hive, Query };
   AthenaLex athenaLex = AthenaLex::Start;
-  std::size_t i = 0, trailingSignsEnd = 0;
+  std::size_t i = ::quesail::sql::detail::sqlTextStart(s), trailingSignsEnd = 0;
   void tidbFeatureComment() {
     const auto begin = i;
     const auto end = s.find("*/", i + 4);
@@ -1306,12 +1320,12 @@ private:
           rolePrefix = RolePrefix::Create;
         else if (rolePrefix == RolePrefix::Start && keyword == "ALTER")
           rolePrefix = RolePrefix::Definition;
-        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
+        else if (rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
           rolePrefix = RolePrefix::AccountAction;
         else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && keyword == "CHANGE")
           rolePrefix = RolePrefix::Accounts;
-        else if (c.dialect == Dialect::MySQL &&
-                 (rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
+        // Account hosts are not @ variables in any MySQL-family lexer.
+        else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
                  (keyword == "USER" || keyword == "ROLE"))
           rolePrefix = RolePrefix::Accounts;
         else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition) &&
@@ -1333,7 +1347,7 @@ private:
           rolePrefix = RolePrefix::Accounts;
         else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Set && keyword == "PASSWORD")
           rolePrefix = RolePrefix::Accounts;
-        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "GRANT" || keyword == "REVOKE"))
+        else if (rolePrefix == RolePrefix::Start && (keyword == "GRANT" || keyword == "REVOKE"))
           rolePrefix = RolePrefix::Accounts;
         else
           rolePrefix = RolePrefix::Other;

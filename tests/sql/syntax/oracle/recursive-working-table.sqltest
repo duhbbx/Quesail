@@ -1,0 +1,32 @@
+catalog existing <<DDL
+CREATE TABLE seeds (physical_id INT);
+DDL
+
+case working-table-hides-physical-name valid catalog=existing <<SQL
+WITH seeds(step_no) AS (
+  SELECT 1 FROM dual
+  UNION ALL SELECT s.step_no + 1 FROM seeds s WHERE s.step_no < 5
+)
+SELECT step_no FROM seeds;
+SQL
+
+case physical-column-not-in-recursive-input semantic-error UnknownColumn catalog=existing <<SQL
+WITH seeds(step_no) AS (
+  SELECT 1 FROM dual
+  UNION ALL SELECT s.physical_id + 1 FROM seeds s WHERE s.step_no < 5
+)
+SELECT step_no FROM seeds;
+SQL
+
+case unknown-recursive-field semantic-error UnknownColumn <<SQL
+WITH seeds(step_no) AS (
+  SELECT 1 FROM dual
+  UNION ALL SELECT s.step_no + 1 FROM seeds s WHERE s.missing < 5
+)
+SELECT step_no FROM seeds;
+SQL
+
+case nonrecursive-union-unaffected valid catalog=existing <<SQL
+WITH steps(step_no) AS (SELECT 1 FROM dual UNION ALL SELECT physical_id FROM seeds)
+SELECT step_no FROM steps;
+SQL

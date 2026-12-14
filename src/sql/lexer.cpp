@@ -1,4 +1,6 @@
 #include "quesail/sql.hpp"
+#include "script_lines.hpp"
+#include "source_prefix.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
@@ -10,9 +12,10 @@
 namespace quesail::sql {
 static bool wordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
 static bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) || c == '$'; }
-LexResult lex(std::string_view s, Dialect dialect) {
+static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientLineHandler *lines) {
     LexResult out;
-    std::size_t i = 0;
+    const auto first = detail::sqlTextStart(s);
+    std::size_t i = first;
     const bool h2 = isH2LexicalDialect(dialect);
     const bool tdengine = dialect == Dialect::Tdengine;
     bool h2BracketIdentifiers = dialect == Dialect::H2MsSqlServer;
@@ -24,7 +27,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             [](unsigned char a, char b) { return std::toupper(a) == b; });
     };
     auto emit = [&](TokenKind kind, std::size_t start) {
-        out.tokens.push_back({kind, start, i, h2BracketIdentifiers});
+        if (!lines) out.tokens.push_back({kind, start, i, h2BracketIdentifiers});
         if (!h2 || kind == TokenKind::Comment) return;
         auto token = s.substr(start, i - start);
         if (kind == TokenKind::Symbol && token == ";") {
@@ -61,6 +64,15 @@ LexResult lex(std::string_view s, Dialect dialect) {
     const bool impala = dialect == Dialect::Impala;
     const bool warehouse = google || dialect == Dialect::SparkSql || impala;
     while (i < s.size()) {
+        if (lines && (i == first || s[i - 1] == '\n')) {
+            const auto newline = s.find('\n', i);
+            auto end = newline == std::string_view::npos ? s.size() : newline;
+            if (end > i && s[end - 1] == '\r') --end;
+            if (end > i && (*lines)(i, end)) {
+                i = newline == std::string_view::npos ? s.size() : newline + 1;
+                continue;
+            }
+        }
         if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
         const auto start = i;
         if (warehouse) {
@@ -75,7 +87,8 @@ LexResult lex(std::string_view s, Dialect dialect) {
              (dialect != Dialect::MySQL || i + 2 == s.size() ||
               std::isspace(static_cast<unsigned char>(s[i + 2])))) ||
             ((dialect == Dialect::MySQL || google) && s[i] == '#') || (h2 && s.substr(i, 2) == "//")) {
-            while (i < s.size() && s[i] != '\n' && (!(google || h2) || s[i] != '\r')) ++i;
+            const bool crEndsComment = google || h2 || dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL;
+            while (i < s.size() && s[i] != '\n' && (!crEndsComment || s[i] != '\r')) ++i;
             emit(TokenKind::Comment, start);
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
             i += 2; int depth = 1;
@@ -108,9 +121,13 @@ LexResult lex(std::string_view s, Dialect dialect) {
             const bool pgEscape = dialect == Dialect::PostgreSQL && opening == '\'' && start > 0 &&
                 (s[start - 1] == 'e' || s[start - 1] == 'E') &&
                 (start == 1 || !wordPart(s[start - 2]));
+            // MySQL backticks delimit identifiers (including @-variables).
+            // Only a doubled backtick escapes the delimiter, as in the compiler.
+            const bool backslashEscapes = pgEscape ||
+                ((dialect == Dialect::MySQL || tdengine) && opening != '`') ||
+                ((snowflake || databend) && opening == '\'');
             while (i < s.size()) {
-                if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape || (tdengine && opening != '`') || ((snowflake || databend) && opening == '\'')) &&
-                    i + 1 < s.size()) { i += 2; continue; }
+                if (s[i] == '\\' && backslashEscapes && i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
                     if (opening != '#' && (opening != '[' || dialect == Dialect::SQLServer || dialect == Dialect::Access) && i < s.size() && s[i] == closing) { ++i; continue; }
                     closed = true; break;
@@ -122,15 +139,29 @@ LexResult lex(std::string_view s, Dialect dialect) {
             emit(string ? TokenKind::String : TokenKind::Identifier, start);
         } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
                        ? detail::alternativeQuoteOffset(s.substr(i), dialect == Dialect::Oracle) : 0) {
-            const char opening = s[i + delimiter];
-            const char closing = opening == '[' ? ']' : opening == '{' ? '}' : opening == '(' ? ')' : opening == '<' ? '>' : opening;
-            i += delimiter + 1; bool closed = false;
-            while (i + 1 < s.size()) {
-                if (s[i] == closing && s[i+1] == '\'') { i += 2; closed = true; break; }
-                ++i;
+            const auto quote = detail::alternativeQuote(s.substr(i), delimiter);
+            const auto end = s.find(quote.terminator, i + quote.payloadOffset);
+            if (end == std::string_view::npos) {
+                i = s.size();
+                out.diagnostics.push_back({start, "替代引号字符串未闭合"});
+            } else {
+                i = end + quote.terminator.size();
             }
-            if (!closed) { i = s.size(); out.diagnostics.push_back({start, "替代引号字符串未闭合"}); }
             emit(TokenKind::String, start);
+        } else if (dialect == Dialect::SQLServer && s[i] == '@') {
+            // A T-SQL local variable or system register is a single token.
+            // Its suffix must not open a control block or end a transaction.
+            ++i;
+            while (i < s.size() && (wordPart(s[i]) || s[i] == '@' || s[i] == '#')) ++i;
+            emit(i == start + 1 ? TokenKind::Symbol : TokenKind::Word, start);
+        } else if (dialect == Dialect::SQLServer && s[i] == '#') {
+            // Keep temp table names intact. The suffix may itself be a keyword
+            // (e.g. #end) or begin with digits.
+            ++i;
+            if (i < s.size() && s[i] == '#') ++i;
+            const auto name = i;
+            while (i < s.size() && wordPart(s[i])) ++i;
+            emit(i == name ? TokenKind::Symbol : TokenKind::Word, start);
         } else if (wordStart(s[i])) {
             while (i < s.size() && wordPart(s[i])) ++i;
             emit(TokenKind::Word, start);
@@ -150,6 +181,14 @@ LexResult lex(std::string_view s, Dialect dialect) {
     }
     return out;
 }
+LexResult lex(std::string_view s, Dialect dialect) {
+    return scan(s, dialect, nullptr);
+}
+
+void detail::visitScriptLines(std::string_view source, Dialect dialect, const ClientLineHandler &lines) {
+    scan(source, dialect, &lines);
+}
+
 bool isCreateTrigger(std::string_view source,Dialect dialect) {
     const auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())return false;
     if (dialect == Dialect::PostgreSQL) {

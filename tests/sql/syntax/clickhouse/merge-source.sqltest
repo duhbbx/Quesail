@@ -1,0 +1,31 @@
+case current-database valid <<SQL
+SELECT _table, count(*) FROM merge('^events_[0-9]+') GROUP BY _table;
+SQL
+
+case qualified-pattern valid <<SQL
+SELECT m.ts FROM merge(/* source */ 'events', 'log_.*') AS m WHERE m.ts > 0;
+SQL
+
+case joined-patterns valid <<SQL
+SELECT a.id FROM merge('a_.*') a JOIN merge('db', 'b_.*') b ON a.id=b.id;
+SQL
+
+case missing-pattern syntax-error <<SQL
+SELECT * FROM merge();
+SQL
+
+case missing-second-pattern syntax-error <<SQL
+SELECT * FROM merge('db',);
+SQL
+
+case extra-argument syntax-error <<SQL
+SELECT * FROM merge('db','orders',1);
+SQL
+
+case wrong-type syntax-error <<SQL
+SELECT * FROM merge('db',123);
+SQL
+
+case not-an-update-target unsupported <<SQL
+UPDATE merge('db','orders') SET amount=0;
+SQL

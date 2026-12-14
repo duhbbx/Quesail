@@ -31,7 +31,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               quesail::MetadataSnapshotPtr snapshot = {},
-                              bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
+                              bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {},
+                              const QVector<quesail::MetadataSnapshotPtr> &related = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -44,7 +45,7 @@ public:
                   const QString &schema, bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions = {});
   void invalidate();
   void setSuspended(bool suspended);
-  void setMetadataSnapshot(quesail::MetadataSnapshotPtr);
+  void setMetadataSnapshot(quesail::MetadataSnapshotPtr, QVector<quesail::MetadataSnapshotPtr> related = {});
   void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
 signals:
   void updated(const SqlCheckResult &);
@@ -53,7 +54,9 @@ private:
   void launch();
   std::function<QString()> source_;
   QTimer timer_, expiry_;
+  void scheduleExpiry();
   quesail::MetadataSnapshotPtr snapshot_;
+  QVector<quesail::MetadataSnapshotPtr> related_;
   quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
   QString database_, schema_;
   bool calciteExtensions_ = false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "compiler.hpp"
+#include "formatter.hpp"
 namespace quesail::sql::compiler {
 enum class CompletionKind {
   Keyword,
@@ -29,6 +30,13 @@ struct CompletionOptions {
   std::size_t maxItems = 128, maxCatalogEntries = 4096;
   bool snippets = true;
   bool columnListOnly = false; // Punctuation in a recognized list or SQL clause.
+  // Contiguous new text immediately left of the caret, in UTF-8 bytes.
+  // Without edit history, never split an existing name such as valid_from.
+  std::size_t recentInputBytes = 0;
+  // Prefer a declared relation alias in SELECT expressions even when
+  // the short column name would be unambiguous.
+  bool qualifyColumnsWithAlias = false;
+  KeywordCase keywordCase = KeywordCase::Upper;
 };
 struct CompletionResult {
   std::vector<CompletionItem> items;

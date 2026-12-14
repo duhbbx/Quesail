@@ -23,6 +23,13 @@ struct SqlFoldRegion {
     QString label;
 };
 
+// Ranges are UTF-8 byte offsets into the same SQL used for lexing.
+struct SqlBlockPair {
+    sql::Token opening, closing;
+};
+std::vector<SqlBlockPair> sqlBlockPairs(std::string_view source, sql::Dialect dialect,
+                                        const std::vector<sql::Token> &tokens);
+
 /// Finds multi-line lexical fold regions (`endLine > startLine`), sorted by `(startLine, -endLine)`
 /// with identical `(startLine, endLine)` pairs deduplicated.
 QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect dialect = sql::Dialect::PostgreSQL);

@@ -1,0 +1,18 @@
+case pg-join-schemas script-valid <<SQL
+CREATE TABLE sales.items (id int, title varchar(32));
+CREATE TABLE "earlier sales".items (id int);
+SELECT sales.items.id, "earlier sales".items.id, title
+FROM sales.items JOIN "earlier sales".items ON sales.items.id = "earlier sales".items.id;
+SQL
+
+case pg-conflicting-short-name script-error AmbiguousColumn <<SQL
+CREATE TABLE sales.items (id int, title varchar(32));
+CREATE TABLE archive.items (id int);
+SELECT items.title FROM sales.items JOIN archive.items ON true;
+SQL
+
+case pg-duplicate-explicit-alias script-error DuplicateAlias <<SQL
+CREATE TABLE sales.items (id int);
+CREATE TABLE archive.items (id int);
+SELECT 1 FROM sales.items a JOIN archive.items a ON true;
+SQL

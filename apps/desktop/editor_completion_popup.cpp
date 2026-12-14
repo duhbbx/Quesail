@@ -1,4 +1,5 @@
 #include "editor_completion_popup.hpp"
+#include "quesail/sql/compiler/completion_match.hpp"
 #include "popup_surface.hpp"
 
 #include <QAbstractItemModel>
@@ -47,6 +48,8 @@ KindBadgeStyle badgeStyleForKind(const QString &kind) {
         return {"@", "#fbeee6", "#f2d2be", "#ab5224"};
     if (kind == QLatin1String("type"))
         return {"T", "#e5f3f2", "#c0e2df", "#28726d"};
+    if (kind == QLatin1String("sequence"))
+        return {"N", "#e0f4f1", "#a8dcd5", "#15665e"};
     if (kind == QLatin1String("index"))
         return {"I", "#eef1f6", "#d2dae6", "#53647a"};
     if (kind == QLatin1String("trigger") || kind == QLatin1String("event"))
@@ -72,19 +75,32 @@ QVector<bool> computeMatchedChars(const QString &label, const QString &prefix) {
             matched[partStart + i] = true;
         return matched;
     }
-    const int subAt = label.indexOf(prefix, partStart, Qt::CaseInsensitive);
-    if (subAt >= 0) {
-        const int count = qMin(label.size() - subAt, prefix.size());
-        for (int i = 0; i < count; ++i)
-            matched[subAt + i] = true;
-        return matched;
-    }
     // Fuzzy subsequence match (ignoring underscores in needle, matching SQL compiler fuzzyPenalty).
     QString needle;
     needle.reserve(prefix.size());
     for (const QChar ch : prefix) {
         if (ch != QLatin1Char('_'))
             needle.append(ch.toUpper());
+    }
+    // Use the compiler's word boundaries instead of highlighting an earlier
+    // occurrence in the middle of a word. These positions are ASCII offsets
+    // relative to the last component, after any Unicode owner.
+    if (needle.size() > 1) {
+        namespace sc = quesail::sql::compiler;
+        std::vector<std::size_t> positions;
+        if (sc::matchIdentifierInitials(label.mid(partStart).toStdString(), needle.toStdString(), &positions)
+                != sc::InitialsMatch::None) {
+            for (const auto pos : positions)
+                matched[partStart + int(pos)] = true;
+            return matched;
+        }
+    }
+    const int subAt = label.indexOf(prefix, partStart, Qt::CaseInsensitive);
+    if (subAt >= 0) {
+        const int count = qMin(label.size() - subAt, prefix.size());
+        for (int i = 0; i < count; ++i)
+            matched[subAt + i] = true;
+        return matched;
     }
     if (needle.isEmpty())
         return {};

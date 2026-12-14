@@ -15,6 +15,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
+#include "oracle_sequence.hpp"
 #include "firebird_numeric.hpp"
 #include "firebird_session.hpp"
 #include "firebird_temporal.hpp"
@@ -1037,7 +1038,9 @@ class Printer {
         put(e.value);
         break;
       case ExprKind::OracleSequenceValue:
-        if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+        if (!detail::oracleSequenceProfile(program.sourceProfile()) ||
+            program.sourceProfile() != DialectProfile{dialect, targetExtension} ||
+            (e.oracleSequenceDatabaseLink && targetExtension != SqlExtension::None) ||
             e.name.empty() || e.name.size() > 2 || !isOracleSequenceMember(e.value) || !e.operands.empty())
           fail("Oracle sequence values require the native sequence and session semantics");
         name(e.name);
@@ -2295,7 +2298,11 @@ class Printer {
     } else {
       if (table.informixLocation)
         fail("Informix database and server qualifiers require the original statement");
-      name(table.name);
+      const bool omittedSchema = program.sourceDialect == Dialect::SQLServer &&
+                                 table.name.size() == 3 && table.name[1].empty();
+      if (omittedSchema && !mssql())
+        fail("SQL Server database..table requires an explicit schema for a different target dialect");
+      name(table.name, omittedSchema);
     }
     if (table.oracleDatabaseLink) {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
@@ -3023,6 +3030,8 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.clickHouseMerge)
+      fail("ClickHouse merge requires native table selection");
     if (t.derbyTableFunction)
       fail("Derby table functions require the original statement");
     if (t.firebirdProcedure) {
@@ -3400,8 +3409,9 @@ class Printer {
     indexHints(t);
     sqlServerTableHints(t);
     if (!t.columnAliases.empty()) {
+      const bool namedPostgresSource = pg() && program.sourceDialect == Dialect::PostgreSQL && !t.name.empty();
       if (!allowsDerivedColumnAliases(dialect) || inputAlias.empty() ||
-          (!t.sqlServerFunction && !t.postgresJsonTable && (!t.query || !t.name.empty())))
+          (!namedPostgresSource && !t.sqlServerFunction && !t.postgresJsonTable && (!t.query || !t.name.empty())))
         fail("target does not support this derived table column alias list");
       if (dialect != program.sourceDialect && !pg() &&
           (!t.definition || !t.definition->arityKnown || t.definition->columns.size() != t.columnAliases.size()))
@@ -4337,7 +4347,7 @@ class Printer {
     const auto end = leaf->rowLocks.size() - outerLocks;
     emitRowLocks(leaf->rowLocks, end - count, end);
   }
-  void setQuery(const ModelStatement &q, std::size_t outerLocks) {
+  void setQuery(const ModelStatement &q, std::size_t outerLocks, const ModelDdl *into) {
     const auto &set = *q.setOperation;
     const auto tailLocks = set.mySqlTrailingRowLocks;
     if (set.mySqlSharedCtes && (dialect != Dialect::MySQL || targetExtension != SqlExtension::None))
@@ -4366,7 +4376,7 @@ class Printer {
              "wrapper");
       if (grouped)
         put("(");
-      statement(id, skippedLocks);
+      statement(id, skippedLocks, right ? nullptr : into);
       if (grouped)
         put(")");
     };
@@ -4500,7 +4510,7 @@ class Printer {
     if (field != assignment.fields.end())
       fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
   }
-  void select(const ModelStatement &q, std::size_t outerLocks) {
+  void select(const ModelStatement &q, std::size_t outerLocks, const ModelDdl *into) {
     if (q.distinctSelection) {
       rankedDistinctSelection(q);
       return;
@@ -4514,7 +4524,7 @@ class Printer {
       return;
     }
     if (q.setOperation) {
-      setQuery(q, outerLocks);
+      setQuery(q, outerLocks, into);
       return;
     }
     if (q.mySqlQueryGroup) {
@@ -4591,6 +4601,10 @@ class Printer {
     top(q);
     if (!q.projections.empty() || !pg() || q.distinct)
       projections(q, q.projections);
+    if (into) {
+      put(" INTO ");
+      name(into->name);
+    }
     mySqlFileOutput(q, MySqlFileOutputPlacement::Projection);
     mySqlVariableDestination(q, MySqlIntoPlacement::Projection);
     if (!firebird()) selectAssignment(q);
@@ -5374,12 +5388,16 @@ public:
           ExpressionColumnResolver resolver = {}, ExpressionQueryResolver queries = {})
       : program(p), dialect(target.dialect), targetExtension(target.extension),
         options(std::move(opts)), columns(std::move(resolver)), subqueries(std::move(queries)) {}
-  void statement(QueryId id, std::size_t outerLocks = 0) {
+  void statement(QueryId id, std::size_t outerLocks = 0, const ModelDdl *into = nullptr) {
     tick();
     if (active.size() >= options.maxNesting ||
         std::find(active.begin(), active.end(), id) != active.end())
       fail("cyclic or excessive query nesting", DiagnosticCode::ResourceLimit);
     const auto &q = query(id);
+    if (into && (q.kind != StatementKind::Select || q.distinctSelection || q.valuesQuery ||
+                 q.tableQuery != TableQuerySyntax::None || q.mySqlQueryGroup || q.h2TableCall ||
+                 (!q.setOperation && q.projections.empty())))
+      fail("expected a SELECT projection for INTO", DiagnosticCode::InvalidQueryShape);
     const auto oldOrigin = origin;
     origin = q.origin;
     if (targetExtension == SqlExtension::PrestoSql && (q.kind == StatementKind::Update ||
@@ -5390,6 +5408,15 @@ public:
       const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
           hasFeatureGrammar(target, SqlFeature::OceanBaseTableGroup) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
+      // Keep the general OceanBase query emitter gated. Only the plain
+      // sequence projection over DUAL has a same-profile round trip here.
+      const bool oceanBaseSequenceRead = targetExtension == SqlExtension::OceanBaseOracle &&
+          q.kind == StatementKind::Select && !q.selectInto && !q.setOperation && !q.where && !q.hierarchy &&
+          q.ctes.empty() && q.tables.size() == 1 && q.tables.front().name == std::vector<std::string>{"DUAL"} &&
+          !q.tables.front().query && !q.projections.empty() &&
+          std::all_of(q.projections.begin(), q.projections.end(), [&](const auto &field) {
+            return expression(q, field.expression).kind == ExprKind::OracleSequenceValue;
+          });
       const bool oceanBaseOracleDdl = targetExtension == SqlExtension::OceanBaseOracle && q.ddl &&
           (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::Sequence) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
@@ -5419,6 +5446,10 @@ public:
            (q.oracleRoutineAlter && q.oracleRoutineAlter->object == OracleRoutineObject::Trigger) ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
+      const bool olapViewDefinition = isOlapExtension(targetExtension) &&
+          ((q.kind == StatementKind::Inspect && q.inspection && q.inspection->kind == InspectionKind::CreateDefinition &&
+            q.inspection->object == InspectionObject::MaterializedView) ||
+           (q.kind == StatementKind::Drop && q.ddl && q.ddl->object == ObjectKind::MaterializedView));
       const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
            q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
@@ -5426,12 +5457,12 @@ public:
                (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                 q.ddl->object == ObjectKind::Schema || q.ddl->object == ObjectKind::MaterializedView)));
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !oceanBaseOracleDdl &&
+          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !oceanBaseOracleDdl && !oceanBaseSequenceRead &&
            !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
-           !cockroachStatement && !yugabyteStatement)))
+           !cockroachStatement && !yugabyteStatement && !olapViewDefinition)))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
-    if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
+    if (!q.clickHouseScalars.empty() || q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
         q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
         q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
@@ -6035,10 +6066,10 @@ public:
       fail("Informix database session commands require native database selection");
     case StatementKind::UseSchema:
       if (program.sourceDialect != dialect || !q.useSchema ||
-          (dialect != Dialect::MonetDb && (dialect != Dialect::MySQL ||
+          (dialect != Dialect::MonetDb && ((dialect != Dialect::MySQL && dialect != Dialect::SQLServer) ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None)))
         fail("schema selection requires native session semantics");
-      put(dialect == Dialect::MySQL ? "USE " : "SET SCHEMA ");
+      put(dialect == Dialect::MonetDb ? "SET SCHEMA " : "USE ");
       identifier(*q.useSchema);
       break;
     case StatementKind::MySqlDo:
@@ -7171,6 +7202,9 @@ public:
       if ((!mysql() && !trino() && !cnosDb) || program.sourceDialect != dialect || !q.inspection)
         fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
+      if (mysql() && inspection.object == InspectionObject::MaterializedView &&
+          (!isOlapExtension(targetExtension) || targetExtension != program.sourceExtension))
+        fail("SHOW CREATE MATERIALIZED VIEW requires the original analytical MySQL profile");
       if (cnosDb) {
         if (inspection.kind == InspectionKind::Describe) {
           put("DESCRIBE "); put(inspectionObjectName(inspection.object));
@@ -7394,7 +7428,7 @@ public:
       }
       break;
     case StatementKind::Select:
-      select(q, outerLocks);
+      select(q, outerLocks, into);
       break;
     case StatementKind::Insert:
       insert(q);
@@ -7490,6 +7524,11 @@ public:
     active.pop_back();
     origin = oldOrigin;
   }
+  void checkSourceHints() {
+    if (program.polarDbHints.empty()) return;
+    origin = program.polarDbHints.front();
+    fail("SQL generation cannot preserve PolarDB optimizer hints");
+  }
   GeneratedSql runExpression(QueryId queryId, ExprId value) {
     // The caller owns the surrounding SELECT and its declarations. Standalone
     // expressions must carry their resolved window instead of a source name.
@@ -7497,6 +7536,7 @@ public:
     GeneratedSql result;
     try {
       poll();
+      checkSourceHints();
       origin = query(queryId).origin;
       const auto &statement = query(queryId);
       expr(statement, value, firebird() && statement.context.firebirdPsql
@@ -7524,6 +7564,7 @@ public:
     GeneratedSql result;
     try {
       poll();
+      checkSourceHints();
       if (program.roots.empty())
         fail("IR has no top-level statements",
              DiagnosticCode::InvalidQueryShape);
@@ -9866,6 +9907,16 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
 }
 
 void Printer::ddl(const ModelStatement &q) {
+  if (q.ddl && q.ddl->sqlServerSelectInto) {
+    if (!mssql() || targetExtension != SqlExtension::None ||
+        program.sourceDialect != Dialect::SQLServer || program.sourceExtension != SqlExtension::None)
+      fail("SQL Server SELECT INTO requires native table creation semantics");
+    if (q.kind != StatementKind::Create || q.ddl->object != ObjectKind::Table ||
+        !q.source || query(q.source).kind != StatementKind::Select)
+      fail("invalid SELECT INTO source or target", DiagnosticCode::InvalidQueryShape);
+    statement(q.source, 0, &*q.ddl);
+    return;
+  }
   if (const auto &partition = q.sqlServerPartitionDdl) {
     if (!mssql() || targetExtension != SqlExtension::None ||
         program.sourceProfile() != DialectProfile{Dialect::SQLServer})
@@ -11409,6 +11460,9 @@ void Printer::ddl(const ModelStatement &q) {
       }
     }
   } else if (q.kind == StatementKind::Drop) {
+    if (d.object == ObjectKind::MaterializedView &&
+        (isOlapExtension(program.sourceExtension) || mysql()) && program.sourceProfile() != DialectProfile{dialect, targetExtension})
+      fail("DROP MATERIALIZED VIEW requires the original analytical MySQL profile");
     put("DROP ");
     if (d.temporary)
       put("TEMPORARY ");

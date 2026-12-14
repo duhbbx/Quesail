@@ -1,0 +1,138 @@
+case inline-schema-bound routine-valid <<SQL
+CREATE FUNCTION dbo.f(@n int) RETURNS TABLE WITH SCHEMABINDING AS RETURN
+(SELECT p.id FROM dbo.products p WHERE p.id = @n);
+SQL
+
+case inline-schema-cte script-valid <<SQL
+CREATE OR ALTER FUNCTION dbo.f(@n int) RETURNS TABLE WITH SCHEMABINDING RETURN
+(WITH s AS (SELECT @n AS id) SELECT s.id FROM s);
+GO
+SELECT x.id FROM dbo.f(1) x;
+SQL
+
+case inline-binding-unqualified routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH SCHEMABINDING AS RETURN
+(SELECT id FROM products);
+SQL
+
+case inline-binding-cross-db routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH SCHEMABINDING AS RETURN
+(SELECT id FROM warehouse.dbo.products);
+SQL
+
+case inline-binding-nested routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH SCHEMABINDING AS RETURN
+(WITH s AS (SELECT id FROM products) SELECT id FROM s);
+SQL
+
+case inline-binding-duplicate routine-error ExpectedToken <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH SCHEMABINDING, SCHEMABINDING AS RETURN SELECT 1 AS id;
+SQL
+
+case inline-binding-missing-option routine-error ExpectedToken <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH AS RETURN SELECT 1 AS id;
+SQL
+
+case inline-binding-and-encryption routine-valid <<SQL
+ALTER FUNCTION dbo.f() RETURNS TABLE WITH ENCRYPTION, SCHEMABINDING AS RETURN SELECT 1 AS id;
+SQL
+
+case inline-encryption-only routine-valid <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH ENCRYPTION AS RETURN SELECT id FROM products;
+SQL
+
+case inline-binding-outer-derived routine-valid <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH SCHEMABINDING AS RETURN
+SELECT t.id FROM (SELECT id FROM dbo.products) t;
+SQL
+
+case inline-binding-execute-as routine-error ExpectedToken <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE WITH EXECUTE AS OWNER AS RETURN SELECT 1 AS id;
+SQL
+
+case inline-named-projection routine-valid <<SQL
+CREATE FUNCTION dbo.stock_for(@item_id INT) RETURNS TABLE
+AS RETURN (SELECT @item_id AS item_code, 1 AS units);
+SQL
+
+case inline-optional-as routine-valid <<SQL
+ALTER FUNCTION dbo.stock_for(@item_id INT) RETURNS TABLE RETURN SELECT @item_id AS item_code;
+SQL
+
+case inline-ordered-top routine-valid <<SQL
+CREATE FUNCTION dbo.first_id() RETURNS TABLE AS RETURN (SELECT TOP (1) 1 AS id ORDER BY id);
+SQL
+
+case inline-cte-apply script-valid <<SQL
+CREATE OR ALTER FUNCTION dbo.stock_for(@item_id INT) RETURNS TABLE AS RETURN
+(WITH t AS (SELECT @item_id AS k) SELECT k AS item_code FROM t);
+GO
+SELECT s.item_code FROM (VALUES (1)) AS p(id) CROSS APPLY dbo.stock_for(p.id) AS s;
+SQL
+
+case inline-missing-result-column script-error UnknownColumn <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 1 AS id;
+GO
+SELECT f.missing FROM dbo.f() AS f;
+SQL
+
+case inline-undeclared-parameter routine-error UnknownColumn <<SQL
+CREATE FUNCTION dbo.f(@id INT) RETURNS TABLE AS RETURN (SELECT @missing AS id);
+SQL
+
+case inline-anonymous-column routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 1;
+SQL
+
+case inline-duplicate-column routine-error DuplicateAlias <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 1 AS id, 2 AS id;
+SQL
+
+case inline-assignment routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f(@id INT) RETURNS TABLE AS RETURN (SELECT @id = 42);
+SQL
+
+case inline-into routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN (SELECT 1 AS id INTO #tmp);
+SQL
+
+case inline-order-by-without-row-bound routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN (SELECT 1 AS id ORDER BY id);
+SQL
+
+case inline-unclosed routine-error ExpectedToken <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN (SELECT 1 AS id;
+SQL
+
+case inline-temp-table-in-cte routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN
+(WITH t AS (SELECT id FROM #scratch) SELECT id FROM t);
+SQL
+
+case inline-option routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN (SELECT 1 AS id OPTION (RECOMPILE));
+SQL
+
+case inline-wildcard-incomplete-catalog script-valid <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT * FROM dbo.products;
+GO
+SELECT f.sku FROM dbo.f() AS f;
+SQL
+
+case inline-drop-hides-previous-result script-error UnknownRoutine <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 1 AS id;
+GO
+DROP FUNCTION IF EXISTS dbo.f;
+GO
+SELECT s.id FROM dbo.f() AS s;
+SQL
+
+case inline-recreated-result script-valid <<SQL
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 1 AS id;
+GO
+DROP FUNCTION dbo.f;
+GO
+CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT 2 AS new_id;
+GO
+SELECT s.new_id FROM dbo.f() AS s;
+SQL

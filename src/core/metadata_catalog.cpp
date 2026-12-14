@@ -218,24 +218,35 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
     return;
   lookup_=std::move(built);
 }
+// USE and database-qualified routines can move the active context to a
+// related snapshot. An explicit reference can still point back to the editor.
+static const std::string &lookupDatabase(const sql::compiler::NameResolutionContext &ctx,
+                                         const std::vector<std::string> &name) {
+  if ((sql::compiler::isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && name.size() == 2) ||
+      (ctx.dialect == sql::compiler::Dialect::SQLServer && name.size() == 3))
+    return name.front();
+  return ctx.database;
+}
+static bool compatibleSnapshot(const MetadataSnapshotPtr &current, const MetadataSnapshotPtr &candidate) {
+  return candidate && !candidate->invalidated &&
+         (!current || (current->profileId == candidate->profileId && current->identity == candidate->identity &&
+                       current->driver == candidate->driver));
+}
 MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(std::string_view database) const {
   if (database.empty() || (snapshot_ && database == snapshot_->database.toStdString()))
     return {};
-  for (const auto &alternate : related_) {
-    if (!alternate || alternate->invalidated || database != alternate->database.toStdString()) continue;
-    if (snapshot_ && (alternate->profileId != snapshot_->profileId ||
-                     alternate->identity != snapshot_->identity || alternate->driver != snapshot_->driver))
-      continue;
-    return alternate;
-  }
+  for (const auto &alternate : related_)
+    if (compatibleSnapshot(snapshot_, alternate) && database == alternate->database.toStdString())
+      return alternate;
   return {};
 }
 MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   using namespace sql::compiler;
-  if ((isMySqlDialect(ctx.dialect) && name.size() == 2) ||
-      (ctx.dialect == Dialect::SQLServer && name.size() == 3))
-    return relatedSnapshot(name.front());
+  if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && (name.size() == 1 || name.size() == 2))
+    return relatedSnapshot(lookupDatabase(ctx, name));
+  if (ctx.dialect == Dialect::SQLServer && !name.empty() && name.size() <= 3)
+    return relatedSnapshot(lookupDatabase(ctx, name));
   if (ctx.dialect == Dialect::Informix)
     return relatedSnapshot(ctx.database);
   return {};
@@ -305,9 +316,20 @@ std::vector<std::string> MetadataCatalog::tableIndexKeys(
 std::vector<sql::compiler::CatalogObjectDefinition>
 MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     sql::compiler::CatalogObjectKind kind,std::size_t limit) const {
-  if (auto alternate = relatedSnapshot(ctx.database))
-    return MetadataCatalog(std::move(alternate)).listObjects(ctx, kind, limit);
   using K=sql::compiler::CatalogObjectKind;
+  const bool peerDatabases = kind == K::Database &&
+      ((sql::compiler::isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) ||
+       ctx.dialect == sql::compiler::Dialect::SQLServer);
+  if (auto alternate = relatedSnapshot(ctx.database)) {
+    // USE changes the active database, but the original and its peers
+    // remain valid qualifiers for the next statement.
+    if (peerDatabases) {
+      auto peers = related_;
+      peers.prepend(snapshot_);
+      return MetadataCatalog(std::move(alternate), std::move(peers)).listObjects(ctx, kind, limit);
+    }
+    return MetadataCatalog(std::move(alternate)).listObjects(ctx, kind, limit);
+  }
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
     {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"},
@@ -329,6 +351,19 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
                    composite ? "composite type" : enumeration ? "enumeration" :
                    tableType ? "SQL Server table type" : kind == K::Sequence ? o.type.toStdString() : ""});
     out.back().comment = o.comments.toStdString();
+  }
+  // The connection can have per-database snapshots without an explicit
+  // database listing. Use the same identity checks as qualified lookups.
+  if (peerDatabases && out.size() < limit && !related_.isEmpty()) {
+    std::set<std::string> seen;
+    for (const auto &entry : out) seen.insert(entry.name);
+    for (const auto &candidate : related_) {
+      if (out.size() >= limit) break;
+      if (!compatibleSnapshot(snapshot_, candidate) || candidate->database.isEmpty() ||
+          candidate->database == snapshot_->database) continue;
+      const auto name = candidate->database.toStdString();
+      if (seen.insert(name).second) out.push_back({kind, name, {}, name, {}, {}});
+    }
   }
   return out;
 }
@@ -501,7 +536,7 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
     const sql::compiler::NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
   if (!snapshot_ || name.empty() || name.size() > 3 ||
-      ctx.database != snapshot_->database.toStdString())
+      lookupDatabase(ctx, name) != snapshot_->database.toStdString())
     return {};
   if (name.size() == 3 && name[0] != snapshot_->database.toStdString())
     return {};
@@ -667,7 +702,7 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
   }
   std::vector<sql::compiler::RoutineDefinition> result;
   if (!snapshot_ || !snapshot_->usable() || name.empty() ||
-      ctx.database != snapshot_->database.toStdString())
+      lookupDatabase(ctx, name) != snapshot_->database.toStdString())
     return result;
   const auto append = [&](const std::string &key) {
     const auto found = lookup_->names.find(key);

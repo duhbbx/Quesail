@@ -27,6 +27,7 @@ protected:
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void showEvent(QShowEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
     void updateMargins();
     void setGutterBlockCountHint(int count) { gutterBlockCountHint_ = count; }
     void observeSqlDocument();

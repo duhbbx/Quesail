@@ -1,6 +1,7 @@
 #include "quesail/operation_timing.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_conversion.hpp"
+#include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include <QApplication>
@@ -542,15 +543,14 @@ public:
           if (!item->data(Qt::UserRole).isValid())
             return;
           const auto bytes = source->toPlainText().toUtf8();
+          const int begin = item->data(Qt::UserRole).toInt();
+          const int end = item->data(Qt::UserRole + 1).toInt();
+          if (begin < 0 || end < begin || end > bytes.size()) return;
           auto cursor = source->textCursor();
-          cursor.setPosition(
-              QString::fromUtf8(bytes.left(item->data(Qt::UserRole).toInt()))
-                  .size());
-          cursor.setPosition(
-              QString::fromUtf8(
-                  bytes.left(item->data(Qt::UserRole + 1).toInt()))
-                  .size(),
-              QTextCursor::KeepAnchor);
+          const auto start = quesail::ui::editorLength({bytes.constData(), std::size_t(begin)});
+          cursor.setPosition(start);
+          cursor.setPosition(start + quesail::ui::editorLength({bytes.constData() + begin, std::size_t(end - begin)}),
+                             QTextCursor::KeepAnchor);
           source->setTextCursor(cursor);
           source->setFocus();
         };

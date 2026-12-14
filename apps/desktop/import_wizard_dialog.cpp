@@ -1156,15 +1156,6 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
     updateControls();
 }
 
-QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
-    const QString trimmed = filePath.trimmed();
-    if (trimmed.isEmpty())
-        return QStringLiteral("原文件：未选择导入文件");
-    const QFileInfo info(trimmed);
-    const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
-    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
-}
-
 void ImportWizardDialog::updateControls() {
     const bool busy = importing_ || loadingPreview_;
     sheetLabel_->setVisible(isXlsx_);
@@ -1698,13 +1689,4 @@ void ImportWizardDialog::finishImport(qint64 imported,
             QStringLiteral("已成功导入 %1 行数据。").arg(imported));
     }
     updateControls();
-}
-
-QString ImportWizardDialog::formatImportSourceBanner(const QString &filePath) {
-    const QString trimmed = filePath.trimmed();
-    if (trimmed.isEmpty())
-        return QStringLiteral("原文件：未选择导入文件");
-    const QFileInfo info(trimmed);
-    const QString nativePath = QDir::toNativeSeparators(info.absoluteFilePath().isEmpty() ? trimmed : info.absoluteFilePath());
-    return QStringLiteral("原文件：%1 · %2").arg(info.fileName().isEmpty() ? trimmed : info.fileName(), nativePath);
 }

@@ -1,0 +1,55 @@
+catalog shop <<DDL
+CREATE TABLE orders(id int PRIMARY KEY, owner_id int, label varchar(64));
+DDL
+
+case pg-base-alias-prefix valid catalog=shop <<SQL
+SELECT x.order_key, x.account_key, x.label FROM orders AS x(order_key, account_key);
+SQL
+
+case pg-base-alias-hidden-name semantic-error UnknownColumn catalog=shop <<SQL
+SELECT x.id FROM orders x(order_key);
+SQL
+
+case pg-base-alias-extra-column semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * FROM orders AS x(a, b, c, d);
+SQL
+
+case pg-base-alias-ambiguous-name semantic-error AmbiguousColumn catalog=shop <<SQL
+SELECT x.label FROM orders x(label);
+SQL
+
+case pg-base-alias-two-instances valid catalog=shop <<SQL
+SELECT p.key_a, q.id FROM orders p(key_a) JOIN orders q ON q.id = p.owner_id;
+SQL
+
+case pg-base-alias-cte valid catalog=shop <<SQL
+WITH recent AS (SELECT id, label FROM orders)
+SELECT r.k, r.label, s.id FROM recent AS r(k) JOIN recent AS s ON r.k = s.id;
+SQL
+
+case pg-base-alias-cte-inner-name semantic-error UnknownColumn catalog=shop <<SQL
+WITH recent AS (SELECT id, label FROM orders)
+SELECT r.id FROM recent r(k);
+SQL
+
+case pg-base-alias-group-key script-valid <<SQL
+CREATE TABLE orders(id int PRIMARY KEY, label text);
+SELECT x.label FROM orders AS x(order_key) GROUP BY x.order_key;
+SQL
+
+case pg-base-alias-group-key-swapped script-error InvalidQueryShape <<SQL
+CREATE TABLE orders(id int PRIMARY KEY, label text);
+SELECT x.label FROM orders AS x(label, id) GROUP BY x.id;
+SQL
+
+case pg-base-alias-only-sample valid catalog=shop <<SQL
+SELECT x.k FROM ONLY (orders) AS x(k) TABLESAMPLE BERNOULLI (10);
+SQL
+
+case pg-base-alias-empty syntax-error <<SQL
+SELECT * FROM orders AS x();
+SQL
+
+case pg-base-alias-target syntax-error <<SQL
+UPDATE orders AS x(k) SET owner_id = 3;
+SQL

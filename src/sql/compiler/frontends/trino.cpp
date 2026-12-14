@@ -622,7 +622,7 @@ TableSource TrinoParser::dialectRowSource() {
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("Trino UNNEST column alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(namePart());
+      source.columnAliases.push_back(declaredAlias());
     } while (eat(","));
     expect(")");
   }
@@ -688,7 +688,7 @@ bool TrinoParser::customWildcardProjection(Projection &projection, std::size_t b
   }
   projection.expression = node({kind, {begin, end}, {}, {}, {operand}});
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AS (");
-  if (eat("AS")) columnList(projection.trinoWildcardAliases);
+  if (eat("AS")) columnList(projection.trinoWildcardAliases, true);
   else if (at("(") || nameToken())
     fail("Trino row wildcard output aliases use AS (alias, ...)");
   return true;

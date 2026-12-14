@@ -1,0 +1,138 @@
+case procedure-message-status routine-valid <<SQL
+CREATE OR ALTER PROC dbo.check_stock @qty int AS
+BEGIN
+  IF @qty < 0 PRINT N'库存不足' ELSE PRINT @qty;
+  RETURN @qty;
+END;
+SQL
+
+case batch-message-scope script-valid <<SQL
+DECLARE @qty int = 3
+PRINT @qty
+RETURN @qty
+GO
+PRINT @@VERSION;
+SQL
+
+case procedure-print-missing routine-error UnknownColumn <<SQL
+ALTER PROCEDURE dbo.check_stock AS BEGIN PRINT @missing; END;
+SQL
+
+case procedure-status-missing routine-error UnknownColumn <<SQL
+ALTER PROC dbo.check_stock AS BEGIN RETURN @missing; END;
+SQL
+
+case function-print-invalid routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.f() RETURNS int AS BEGIN PRINT N'no'; RETURN 1; END;
+SQL
+
+case procedure-message-list routine-error InvalidQueryShape <<SQL
+CREATE PROC dbo.p AS BEGIN PRINT 1, 2; END;
+SQL
+
+case procedure-message-star routine-error InvalidQueryShape <<SQL
+ALTER PROC dbo.p AS BEGIN PRINT *; END;
+SQL
+
+case procedure-status-list routine-error InvalidQueryShape <<SQL
+ALTER PROC dbo.p AS BEGIN RETURN 1, 2; END;
+SQL
+
+case bare-procedures-go-scope script-valid <<SQL
+CREATE PROC dbo.check_qty @qty int AS
+DECLARE @copy int = @qty;
+PRINT @copy;
+IF @copy < 0 RETURN 1 ELSE RETURN 0
+GO -- next
+ALTER PROCEDURE dbo.check_qty @qty int AS SELECT @qty
+GO
+SELECT 42;
+SQL
+
+case bare-procedure-undeclared routine-error UnknownColumn <<SQL
+ALTER PROC dbo.check_qty @qty int AS PRINT @qty; RETURN @typo;
+SQL
+
+case bare-procedure-empty routine-error ExpectedToken <<SQL
+CREATE PROC dbo.bad AS ;
+SQL
+
+case bare-procedure-invalid-function routine-error ExpectedToken <<SQL
+CREATE FUNCTION dbo.bad() RETURNS int AS RETURN 1;
+SQL
+
+case implicit-query-and-message routine-valid <<SQL
+CREATE PROC dbo.stock @qty int AS
+BEGIN
+  SELECT CASE WHEN @qty > 0 THEN N'PRINT' ELSE N'RETURN' END AS [IF]
+  PRINT @qty
+  RETURN @qty
+END;
+SQL
+
+case implicit-query-and-missing-message routine-error UnknownColumn <<SQL
+ALTER PROCEDURE dbo.stock AS BEGIN SELECT N'PRINT' PRINT @missing END;
+SQL
+
+case implicit-write-and-condition script-valid <<SQL
+UPDATE dbo.stock SET qty = 2 /* PRINT */
+IF @@ROWCOUNT > 0 PRINT N'done'
+GO
+SET ANSI_NULLS ON
+PRINT N'hello'
+RETURN 1
+SQL
+
+case implicit-execute-and-select script-valid <<SQL
+EXEC dbo.refresh_stock
+SELECT 1;
+GO
+EXEC dbo.refresh_stock
+PRINT N'refreshed'
+SQL
+
+case missing-execute-argument-before-select syntax-error ExpectedToken <<SQL
+EXEC dbo.refresh_stock @qty=1, SELECT 2;
+SQL
+
+case implicit-break-in-loop routine-valid <<SQL
+CREATE PROCEDURE dbo.read_once @qty int AS
+BEGIN
+  WHILE @qty > 0 BEGIN
+    SELECT @qty
+    BREAK
+  END
+  RETURN @qty
+END;
+SQL
+
+case implicit-throw-still-needs-terminator routine-error ExpectedToken <<SQL
+CREATE PROC dbo.bad AS BEGIN SELECT x FROM t THROW 50001, 'bad', 1; END;
+SQL
+
+case implicit-control-inside-malformed-expression routine-error ExpectedToken <<SQL
+CREATE PROC dbo.bad AS BEGIN SELECT (1 PRINT 4 END;
+SQL
+
+case implicit-print-after-merge-without-terminator script-error ExpectedToken <<SQL
+MERGE INTO dbo.t AS t USING dbo.s AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET val=s.val
+PRINT @@ROWCOUNT;
+SQL
+
+case implicit-print-after-cte-merge-without-terminator routine-error ExpectedToken <<SQL
+CREATE PROC dbo.apply_data AS BEGIN
+  WITH a AS (SELECT * FROM dbo.s)
+  MERGE INTO dbo.t AS t USING a AS s ON t.id = s.id
+  WHEN MATCHED THEN UPDATE SET val=s.val /* ; */
+  PRINT @@ROWCOUNT;
+END;
+SQL
+
+case implicit-print-after-terminated-merge routine-valid <<SQL
+CREATE PROC dbo.apply_data AS BEGIN
+  MERGE INTO dbo.t AS t USING dbo.s AS s ON t.id = s.id
+  WHEN MATCHED THEN UPDATE SET val=s.val /* end */ ;
+  PRINT @@ROWCOUNT
+END;
+SQL

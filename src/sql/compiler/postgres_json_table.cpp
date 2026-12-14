@@ -57,7 +57,7 @@ TableSource Parser::postgresJsonTableSource() {
   TableSource table;
   table.name = {{context_.ast.intern("json_table"), false, function.range}};
   table.alias = alias(true);
-  if (table.alias && at("(")) columnList(table.columnAliases);
+  if (table.alias && at("(")) columnList(table.columnAliases, true);
   table.postgresJsonTable = std::move(syntax);
   table.range = {function.range.begin, previous().range.end};
   return table;

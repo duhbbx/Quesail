@@ -88,3 +88,19 @@ case postgres-execute-after-deallocate-all semantic-error InvalidQueryShape <<SQ
 DEALLOCATE PREPARE ALL;
 EXECUTE unknown_handle;
 SQL
+
+case postgres-ordinal-trailing-name syntax-error LexicalError <<SQL
+SELECT $1name;
+SQL
+
+case postgres-ordinal-trailing-underscore syntax-error LexicalError <<SQL
+PREPARE sample(integer) AS SELECT $1_x;
+SQL
+
+case postgres-ordinal-trailing-utf8 syntax-error LexicalError <<SQL
+SELECT $32中文;
+SQL
+
+case postgres-ordinal-delimiters valid <<SQL
+SELECT $1::int, $2 label, $3/* separator */other_label, '$1abc', $$ $4中文 $$;
+SQL

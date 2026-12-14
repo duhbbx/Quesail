@@ -198,6 +198,14 @@ struct FirebirdClientToken {
   SourceRange range;
   bool directive;
 };
+// Both script analysis and formatting must skip client directives and
+// separators inside opaque tokens. The MySQL lexer canonicalizes all
+// quoted @ variables to @`name`. A bare @name$$ still exposes the separator.
+inline bool protectsClientDelimiter(Dialect dialect, const Token &token) {
+  return token.kind == TokenKind::String || token.kind == TokenKind::Identifier ||
+         token.kind == TokenKind::Comment ||
+         (token.kind == TokenKind::Variable && isMySqlDialect(dialect) && token.value.rfind("@`", 0) == 0);
+}
 std::string normalizeConversionScript(Dialect, const std::string &,
                                       LanguageOptions,
                                       std::vector<Diagnostic> &,
@@ -206,6 +214,7 @@ std::string normalizeConversionScript(Dialect, const std::string &,
 RoutineCompilation compileRoutinePrefix(Dialect, std::string, LanguageOptions,
                                         const CatalogSnapshot *, NameResolutionContext = {},
                                         bool sqlServerBatch = false);
+std::size_t sqlServerUsePrefixEnd(const std::vector<Token> &, std::size_t start, const LanguageOptions &);
 bool sqlServerControlSyntax(const std::vector<Token> &, std::size_t start, std::size_t end,
                             const LanguageOptions &);
 inline bool oracleRefcursor(const ProceduralSymbol &symbol) {
@@ -288,6 +297,8 @@ struct RoutineCompletionSite {
 RoutineCompilation parseRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                              RoutineCompletionSite * = nullptr, bool sqlServerBatch = false,
                                              const CatalogSnapshot * = nullptr, const NameResolutionContext * = nullptr);
+// Set the body lookup context without changing the enclosing script session.
+void applyMySqlRoutineScope(const RoutineAst &, NameResolutionContext &);
 struct NameCompletionProbe;
 RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                               const CatalogSnapshot *, NameResolutionContext,

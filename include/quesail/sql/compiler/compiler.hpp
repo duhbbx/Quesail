@@ -887,6 +887,10 @@ struct ClickHouseSampleRatio {
   std::string numerator, denominator;
   SourceRange origin;
 };
+struct ClickHouseMergeSource {
+  ExprId database = 0, tablePattern = 0;
+  SourceRange origin;
+};
 struct ClickHouseSampling {
   ClickHouseSampleRatio size;
   std::optional<ClickHouseSampleRatio> offset;
@@ -1197,6 +1201,7 @@ struct TableSource {
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
+  std::optional<ClickHouseMergeSource> clickHouseMerge = {};
   std::shared_ptr<const JsonTableSyntax> jsonTable;
   std::shared_ptr<const PostgresJsonTableSyntax> postgresJsonTable = {};
   std::vector<NamePart> columnAliases = {};
@@ -1511,6 +1516,16 @@ struct BasicCteCycle {
   Name markColumn, pathColumn;
   ExprId markValue = 0, defaultValue = 0;
   SourceRange origin;
+};
+template<class Name> struct BasicClickHouseScalar {
+  Name name;
+  ExprId expression;
+  SourceRange origin;
+};
+using ClickHouseScalars = std::vector<BasicClickHouseScalar<NamePart>>;
+struct ClickHouseScalarReference {
+  QueryId scope = 0;
+  ExprId expression = 0;
 };
 struct CommonTableExpression {
   NamePart name;
@@ -5557,6 +5572,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<bool> sapIqRlvStore;
   std::optional<SapIqIndex> sapIqIndex;
   std::optional<SourceRange> auroraDsqlAsync;
+  std::optional<SourceRange> sqlServerSelectInto;
   std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
   std::shared_ptr<const BasicYellowbrickLayout<Name>> yellowbrickLayout;
   std::optional<BasicOlapLayout<Name>> olap;
@@ -6017,6 +6033,7 @@ struct Statement {
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::shared_ptr<const TeradataSample> teradataSample;
   std::vector<CommonTableExpression> ctes;
+  ClickHouseScalars clickHouseScalars;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
   bool valuesQuery = false;
@@ -6626,6 +6643,7 @@ struct ModelExpression {
   }
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
   std::optional<SourceRange> exasolLocalAlias;
+  ClickHouseScalarReference clickHouseScalar;
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
@@ -6702,6 +6720,7 @@ struct ModelTable {
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
+  std::optional<ClickHouseMergeSource> clickHouseMerge = {};
   std::shared_ptr<const ModelJsonTable> jsonTable;
   std::shared_ptr<const ModelPostgresJsonTable> postgresJsonTable = {};
   std::vector<std::string> columnAliases = {};
@@ -7019,6 +7038,7 @@ struct ModelStatement {
     std::optional<BasicCteCycle<std::string>> cycle;
   };
   std::vector<CTE> ctes;
+  std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
   bool valuesQuery = false;
@@ -7052,6 +7072,9 @@ struct ModelProgram {
   std::vector<ModelSelect> queries;
   std::vector<QueryId> roots;
   SqlExtension sourceExtension = SqlExtension::None;
+  // PolarDB for PostgreSQL interprets /*+ ... */ on the server. Ranges
+  // refer to the original source; canonical emitters must not drop them.
+  std::vector<SourceRange> polarDbHints;
   DialectProfile sourceProfile() const { return {sourceDialect, sourceExtension}; }
   DialectProfile sourceProfile(const ModelStatement &statement) const {
     return {sourceDialect, statement.h2ActiveMode.value_or(sourceExtension)};

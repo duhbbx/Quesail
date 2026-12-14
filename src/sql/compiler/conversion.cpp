@@ -5,10 +5,14 @@
 #include "quesail/sql/compiler/mysql_temporal.hpp"
 #include "quesail/sql/compiler/qualified_interval.hpp"
 #include "bounded_output.hpp"
+#include "polardb_postgres.hpp"
 #include "calendar_fields.hpp"
 #include "quesail/sql/compiler/null_comparison.hpp"
 #include "conversion_internal.hpp"
+#include "quesail/sql/client_line.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
+#include "../oracle_script.hpp"
+#include "../source_prefix.hpp"
 #include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -626,6 +630,16 @@ std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> 
 }
 } // namespace
 
+std::optional<std::size_t> oracleAnonymousBlockEnd(std::string_view source) {
+  LanguageOptions options;
+  if (source.size() > options.limits.sourceBytes) return {};
+  const auto parsed = parseRoutineForCompletion(Dialect::Oracle, std::string(source), options);
+  const auto end = parsed.ast.origin.end;
+  if (!parsed.diagnostics.empty() || !parsed.ast.anonymousBlock || !end ||
+      end > source.size() || source[end - 1] != ';') return {};
+  return end;
+}
+
 std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
   LanguageOptions options;
   options.extension = SqlExtension::HighGo;
@@ -652,6 +666,25 @@ std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
   const auto index = statementEndIndex({Dialect::PostgreSQL, options.extension}, tokens, 0);
   if (index < tokens.size() && statementSeparator(tokens[index])) return tokens[index].range.end;
   return {};
+}
+
+// Keep a leading USE outside a following procedural batch. The ordinary
+// statement parser validates the name. This analysis boundary must not
+// reset variables, split client execution or introduce a GO.
+std::size_t sqlServerUsePrefixEnd(const std::vector<Token> &tokens, std::size_t start,
+                                  const LanguageOptions &options) {
+  if (options.extension != SqlExtension::None || start + 2 >= tokens.size() ||
+      tokens[start].kind != TokenKind::Word || asciiUpper(tokens[start].value) != "USE")
+    return 0;
+  const auto &name = tokens[start + 1];
+  if (name.kind != TokenKind::Word && name.kind != TokenKind::Identifier) return 0;
+  const auto &next = tokens[start + 2];
+  if (statementSeparator(next)) return next.range.end;
+  if (next.kind == TokenKind::Word &&
+      (sqlServerImplicitStatementStart(next) ||
+       ::quesail::sql::detail::sqlServerControlKeyword(asciiUpper(next.value), {}, {})))
+    return next.range.begin;
+  return 0;
 }
 
 bool sqlServerControlSyntax(const std::vector<Token> &tokens, std::size_t start, std::size_t end,
@@ -875,8 +908,7 @@ std::string normalizeConversionScript(Dialect dialect,
     return normalizeFirebirdScript(c, source, errors, clientSeparators, firebirdTokens);
   std::vector<SourceRange> opaque;
   for (const auto &t : c.tokens)
-    if (t.kind == TokenKind::String || t.kind == TokenKind::Identifier ||
-        t.kind == TokenKind::Comment)
+    if (protectsClientDelimiter(dialect, t))
       opaque.push_back(t.range);
   auto protectedAt = [&](std::size_t i) {
     auto it = std::upper_bound(
@@ -885,8 +917,9 @@ std::string normalizeConversionScript(Dialect dialect,
     return it != opaque.begin() && i < (--it)->end;
   };
   std::string result = source, delimiter = ";";
-  for (std::size_t line = 0; line < source.size();) {
-    auto end = source.find('\n', line);
+  for (auto line = ::quesail::sql::detail::sqlTextStart(source); line < source.size();) {
+    auto end = dialect == Dialect::SQLServer || dialect == Dialect::Oracle || mysqlFamily(dialect)
+                   ? ::quesail::sql::detail::clientLineEnd(source, line) : source.find('\n', line);
     if (end == std::string::npos)
       end = source.size();
     auto begin = line;
@@ -905,32 +938,38 @@ std::string normalizeConversionScript(Dialect dialect,
       delimiter = text.substr(10);
       auto start = delimiter.find_first_not_of(" \t");
       delimiter = start == std::string::npos ? "" : delimiter.substr(start);
-      if (delimiter.empty() || delimiter.size() > 16 ||
-          delimiter.find_first_of(" \t'\"`\\") != std::string::npos ||
-          delimiter == "/*" || delimiter == "--") {
+      if (!::quesail::sql::detail::supportedMySqlDelimiter(delimiter)) {
         issue(errors, {begin, last}, "unsupported client delimiter");
         return {};
       }
       directive = true;
     }
-    if (!protectedAt(begin) && dialect == Dialect::SQLServer && up == "GO")
-      directive = true;
-    if (!protectedAt(begin) && dialect == Dialect::SQLServer &&
-        up.rfind("GO ", 0) == 0) {
+    using ::quesail::sql::detail::GoLine;
+    const auto batchLine = dialect == Dialect::SQLServer && !protectedAt(begin)
+        ? ::quesail::sql::detail::classifyGoLine(text) : GoLine::Other;
+    const bool go = batchLine == GoLine::Separator;
+    if (go) directive = true;
+    if (batchLine == GoLine::Unsupported) {
       issue(errors, {begin, last},
-            "GO repetition counts/comments are not supported; split the batch "
+            "unsupported GO arguments; split the batch "
             "explicitly");
       return {};
     }
-    if (!protectedAt(begin) && dialect == Dialect::Oracle && text == "/")
-      directive = true;
+    const bool slash = dialect == Dialect::Oracle && !text.empty() && text.front() == '/' &&
+        !protectedAt(begin) && [&] {
+          auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), begin,
+              [](const Token &t, auto at) { return t.range.begin < at; });
+          while (token != c.tokens.begin() && (token - 1)->kind == TokenKind::Comment) --token;
+          return ::quesail::sql::detail::oracleSlashLine(text,
+              token != c.tokens.begin() && statementSeparator(*(token - 1)));
+        }();
+    if (slash) directive = true;
     if (directive) {
-      if (clientSeparators && dialect == Dialect::SQLServer && up == "GO")
+      if (clientSeparators && go)
         clientSeparators->push_back(begin);
       for (auto i = begin; i < end; ++i)
         result[i] = ' ';
-      if ((dialect == Dialect::SQLServer && up == "GO") ||
-          (dialect == Dialect::Oracle && text == "/"))
+      if (go || slash)
         result[begin] = ';';
     } else if (mysqlFamily(dialect) && delimiter != ";") {
       for (auto i = begin; i < end;) {
@@ -1027,7 +1066,9 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i);
     bool highGoPackage = false;
     bool controlBatch = false;
-    if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
+    const auto useEnd = dialect == Dialect::SQLServer && begin >= scannedBatch
+        ? sqlServerUsePrefixEnd(tokens, i, options) : 0;
+    if (!useEnd && dialect == Dialect::SQLServer && begin >= scannedBatch) {
       scannedBatch = batch == separators.end() ? normalized.size() : *batch;
       if (!routineStart) {
         try {
@@ -1042,8 +1083,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     if (routineStart || controlBatch) {
       if (controlBatch) ++result.sqlServerControlBatches;
       else ++result.routines;
-      auto routine = compileRoutinePrefix(dialect, controlBatch ? normalized.substr(begin, scannedBatch - begin)
-                                                               : normalized.substr(begin),
+      auto routine = compileRoutinePrefix(dialect, normalized.substr(begin,
+          dialect == Dialect::SQLServer ? scannedBatch - begin : std::string::npos),
                                           options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
@@ -1079,7 +1120,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         break;
       }
     } else {
-      end = scriptStatementEnd({dialect, options.extension}, tokens, i, normalized.size(),
+      end = useEnd ? useEnd : scriptStatementEnd({dialect, options.extension}, tokens, i, normalized.size(),
                                batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
@@ -1126,12 +1167,11 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       ++i;
     if (highGoPackage && i < tokens.size() && tokens[i].kind == TokenKind::Symbol && tokens[i].value == "/") {
       const auto slash = tokens[i].range.begin;
-      const auto line = normalized.find_last_of('\n', slash - 1);
+      const auto line = normalized.find_last_of("\r\n", slash - 1);
       const auto lineStart = line == std::string::npos ? 0 : line + 1;
-      const auto tail = normalized.find('\n', slash);
-      if (normalized.find_first_not_of(" \t\r", lineStart) == slash &&
-          normalized.substr(slash + 1, tail == std::string::npos ? tail : tail - slash - 1)
-              .find_first_not_of(" \t\r") == std::string::npos)
+      const auto tail = ::quesail::sql::detail::clientLineEnd(normalized, slash);
+      if (normalized.find_first_not_of(" \t", lineStart) == slash &&
+          ::quesail::sql::detail::oracleSlashLine(std::string_view(normalized).substr(slash, tail - slash), true))
         ++i;
     }
     if (end <= begin) {
@@ -2367,6 +2407,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.db2Explain && source != target)
       issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
+    if (q.useSchema && (source == Dialect::SQLServer || target == Dialect::SQLServer) &&
+        (source != target || model.sourceExtension != targetLanguage.extension))
+      issue(errors, q.origin, "database selection requires native SQL Server session semantics");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
     if (q.sqlServerExecute && q.sqlServerExecute->resultSets != SqlServerResultSets::Default) {
@@ -2422,6 +2465,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         (source != target || targetLanguage.extension != SqlExtension::None))
       issue(errors, q.mysqlExpressionWrites->front().origin,
             "MySQL expression assignments require preserving session state and evaluation order");
+    if (q.ddl && q.ddl->sqlServerSelectInto && (target != Dialect::SQLServer || targetLanguage.extension != SqlExtension::None))
+      issue(errors, *q.ddl->sqlServerSelectInto, "SQL Server SELECT INTO requires native table creation semantics");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
     if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->system) {
@@ -4219,6 +4264,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "SQL Server CLR type methods require an equivalent target type and method mapping");
         continue;
       }
+      if (e.kind == ExprKind::OracleSequenceValue) {
+        // The program is relabelled with the target profile after this pass.
+        // Check session-sensitive reads while the source profile is intact.
+        if (source != target || model.sourceExtension != targetLanguage.extension)
+          issue(errors, e.origin, "sequence values require an explicit mapping of target session and allocation semantics");
+        else if (!e.oracleSequenceDatabaseLink)
+          mappedName(e.name, e.origin);
+        continue;
+      }
       if (e.kind == ExprKind::SequenceValue) {
         if (source == Dialect::SQLServer) {
           if (source != target || targetLanguage.extension != SqlExtension::None)
@@ -5163,9 +5217,15 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       return result;
     }
     std::vector<Token> stream;
-    for (auto t : tokens.tokens)
+    for (const auto &t : tokens.tokens) {
       if (t.kind != TokenKind::Comment)
         stream.push_back(t);
+      else if (polarDbHintAt(tokens, t.range.begin)) {
+        // Statement splitting would discard a leading hint before lowering.
+        issue(result.diagnostics, t.range, "conversion cannot preserve PolarDB optimizer hints");
+        return result;
+      }
+    }
     ConversionCatalog catalog(options.catalog);
     ScriptContext context(source, &catalog, options.names);
     ScriptLexicalHazards lexicalHazards;
@@ -5231,7 +5291,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       };
       const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor);
       bool controlBatch = false;
-      if (source == Dialect::SQLServer && begin >= scannedBatch) {
+      const auto useEnd = source == Dialect::SQLServer && begin >= scannedBatch
+          ? sqlServerUsePrefixEnd(stream, cursor, options.language) : 0;
+      if (!useEnd && source == Dialect::SQLServer && begin >= scannedBatch) {
         scannedBatch = batch == separators.end() ? normalized.size() : *batch;
         controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
       }
@@ -5248,8 +5310,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         const auto sourceNames = context.namesAtStatement(options.names);
-        auto routine = compileRoutinePrefix(source, controlBatch ? normalized.substr(begin, scannedBatch - begin)
-                                                               : normalized.substr(begin),
+        auto routine = compileRoutinePrefix(source, normalized.substr(begin,
+          source == Dialect::SQLServer ? scannedBatch - begin : std::string::npos),
                                             options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
@@ -5323,7 +5385,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           return dumpRoutineModel(routine, remaining, options.language.shouldStop);
         });
       } else {
-        end = scriptStatementEnd({source, options.language.extension}, stream, cursor, normalized.size(),
+        end = useEnd ? useEnd : scriptStatementEnd({source, options.language.extension}, stream, cursor, normalized.size(),
                                  batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
         if (!checkLexicalMode(false)) break;
         auto sourceNames = context.namesAtStatement(options.names);

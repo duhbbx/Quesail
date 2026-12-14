@@ -777,6 +777,18 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
 #else
   editor->addRow(completion, "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
 #endif
+  auto *acceptOnEnter = new PreferenceSwitch("回车键接受补全");
+  acceptOnEnter->setObjectName("settingsCompletionAcceptOnEnter");
+  acceptOnEnter->setChecked(settings.completionAcceptOnEnter);
+  editor->addRow(acceptOnEnter, "关闭后，候选列表显示时按回车换行，按 Tab 接受候选。");
+  auto *qualifyWithAlias = new PreferenceSwitch("补全查询字段时带上表别名");
+  qualifyWithAlias->setObjectName("settingsCompletionQualifyWithAlias");
+  qualifyWithAlias->setChecked(settings.completionQualifyWithAlias);
+  editor->addRow(qualifyWithAlias, "例如，FROM users u 中的 name 会补全为 u.name。关闭后只在需要区分字段时添加前缀。");
+  auto *prefixOnly = new PreferenceSwitch("仅在输入名称前缀时自动补全");
+  prefixOnly->setObjectName("settingsCompletionPrefixOnly");
+  prefixOnly->setChecked(settings.completionPrefixOnly);
+  editor->addRow(prefixOnly, "开启后，空格、句点、逗号和左括号等符号不再自动弹出列表。仍可通过快捷键手动补全。");
   editor->addRow("自动补全的最短前缀", prefix);
   editor->addRow("自动补全激活延迟", completionDelay);
   auto *hoverDdlPreview = new PreferenceSwitch("悬停 SQL 标识符时预览对象定义");
@@ -1485,6 +1497,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
+      settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
+      settings.completionQualifyWithAlias = qualifyWithAlias->isChecked();
+      settings.completionPrefixOnly = prefixOnly->isChecked();
       settings.completionMinPrefix = prefix->value();
       settings.completionTriggerDelayMs = completionDelay->value();
       settings.editorLineSpacing = lineSpacing->value();

@@ -9,6 +9,7 @@
 #include "editor_completion.hpp"
 #include <functional>
 #include <optional>
+struct ApplicationSettings;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
@@ -96,6 +97,7 @@ public:
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 
+    void applyPreferences(const ApplicationSettings &, int fontSizeOverride = 0);
     void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1,
                           int completionDelayMs=150, double lineSpacing=1.0);
     void setCompletionTriggerDelayMs(int ms);
@@ -184,6 +186,7 @@ protected:
     void keyPressEvent(QKeyEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
     bool handleCompletionKey(QKeyEvent*);
+    bool completionVisible() const;
     int markerWidth() const override { return debugGutter_ ? 20 : 4; }
     QColor paintLineMarker(QPainter &, const QTextBlock &, int) override;
     void markerClicked(const QTextBlock &, Qt::KeyboardModifiers) override;
@@ -210,6 +213,8 @@ private:
     quesail::sql::compiler::Dialect highlightDialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
     int indentWidth_=4;
     bool completionEnabled_=true;
+    bool completionAcceptOnEnter_ = true;
+    bool completionPrefixOnly_ = false;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;
     bool conversionEnabled_=false,optimizationEnabled_=false;
@@ -238,7 +243,7 @@ private:
     QPointer<QTreeView> completionList_;
     SqlCompletionController* completionController_;
     int completionRevision_=0;
-    void acceptCompletion(const QModelIndex&);
+    bool acceptCompletion(const QModelIndex&);
     void showCompletionList();
     void dismissCompletion();
     QDialog* findDialog_=nullptr;

@@ -94,10 +94,12 @@ public:
 
 protected:
     void keyPressEvent(QKeyEvent* event) override {
+        // A declined completion must never fall through to executing the buffer.
+        const bool choosing = completionVisible();
         if (handleCompletionKey(event)) return;
         const int key = event->key();
         if (key == Qt::Key_Return || key == Qt::Key_Enter) {
-            if (event->modifiers().testFlag(Qt::ShiftModifier)) {
+            if (choosing || event->modifiers().testFlag(Qt::ShiftModifier)) {
                 if (allowInsertion("\n")) insertPlainText("\n");
             } else if (submit) {
                 submit();
@@ -437,9 +439,7 @@ public:
         const auto &console = settings.databaseConsole;
         input_->maxLines = console.inputLines;
         resultRows_ = console.resultRows;
-        input_->applyPreferences(console.inputFontSize, settings.editorIndentWidth, settings.editorWordWrap,
-                                 settings.editorCompletion, settings.completionMinPrefix,
-                                 settings.completionTriggerDelayMs, settings.editorLineSpacing);
+        input_->applyPreferences(settings, console.inputFontSize);
         setSqlTextAppearance(*input_, settings.editorFontFamily, console.inputFontSize, settings.editorIndentWidth);
         const auto oldOutputFont = output_->font();
         setSqlTextAppearance(*output_, settings.editorFontFamily, console.outputFontSize, settings.editorIndentWidth);

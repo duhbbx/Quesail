@@ -2,6 +2,10 @@
 #include "db2_registers.hpp"
 #include "firebird_session.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/client_line.hpp"
+#include "quesail/sql/sqlserver_control.hpp"
+#include "../oracle_script.hpp"
+#include "../source_prefix.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -131,9 +135,7 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
     if (it == first.tokens.begin())
       return false;
     --it;
-    return pos < it->range.end && (it->kind == TokenKind::String ||
-                                   it->kind == TokenKind::Identifier ||
-                                   it->kind == TokenKind::Comment);
+    return pos < it->range.end && protectsClientDelimiter(d, *it);
   };
   struct Segment {
     std::size_t begin, end;
@@ -141,12 +143,10 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
   };
   std::vector<Segment> segments;
   std::string delimiter = ";";
-  std::size_t segmentBegin = 0;
+  auto segmentBegin = ::quesail::sql::detail::sqlTextStart(source);
   if (mysql(d))
-    for (std::size_t begin = 0; begin < source.size();) {
-      auto end = source.find('\n', begin);
-      if (end == std::string::npos)
-        end = source.size();
+    for (auto begin = segmentBegin; begin < source.size();) {
+      const auto end = ::quesail::sql::detail::clientLineEnd(source, begin);
       auto contentEnd = end;
       if (contentEnd > begin && source[contentEnd - 1] == '\r')
         --contentEnd;
@@ -158,8 +158,7 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
           !protectedAt(begin + source.substr(begin, contentEnd - begin)
                                    .find_first_not_of(" \t"))) {
         auto next = trim(std::string_view(text).substr(9));
-        if (next.empty() || next.size() > 16 ||
-            next.find_first_of(" \t\r\n") != std::string::npos)
+        if (!::quesail::sql::detail::supportedMySqlDelimiter(next))
           throw Failure{DiagnosticCode::UnsupportedSyntax,
                         "unsupported DELIMITER directive",
                         {begin, contentEnd}};
@@ -269,6 +268,13 @@ public:
       atStart = false;
     }
   }
+  // Trailing spaces in line comments belong to the token. Only trim
+  // whitespace introduced by layout, including at the end of the file.
+  std::size_t commentEnd = 0;
+  void comment(std::string_view value) {
+    raw(value);
+    commentEnd = text.size();
+  }
   void indent(unsigned amount) {
     if (amount > 4096)
       throw Failure{DiagnosticCode::ResourceLimit,
@@ -288,7 +294,7 @@ public:
       raw(" ");
   }
   void line(unsigned empty = 0) {
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+    while (text.size() > commentEnd && (text.back() == ' ' || text.back() == '\t'))
       text.pop_back();
     if (!text.empty() && text.back() != '\n')
       raw(eol);
@@ -866,6 +872,24 @@ class Layout {
     out.line(empty);
     indent = target;
   }
+  static bool lineComment(const FToken &t) {
+    return t.kind == TokenKind::Comment && (t.raw.rfind("--", 0) == 0 ||
+           t.raw.rfind('#', 0) == 0 || t.raw.rfind("//", 0) == 0);
+  }
+  bool trailingComment(std::size_t i) const {
+    if (i + 1 >= tokens.size() || tokens[i + 1].kind != TokenKind::Comment) return false;
+    const auto &comment = tokens[i + 1];
+    const auto gap = std::string_view(source).substr(tokens[i].range.end, comment.range.begin - tokens[i].range.end);
+    if (gap.find_first_of("\r\n") != std::string_view::npos) return false;
+    if (lineComment(comment) || i + 2 == tokens.size()) return true;
+    // Do not move a block comment introducing the next column or a hint.
+    const auto after = std::string_view(source).substr(comment.range.end, tokens[i + 2].range.begin - comment.range.end);
+    return after.find_first_of("\r\n") != std::string_view::npos;
+  }
+  void emitTrailingComment(std::size_t &i) {
+    out.space();
+    out.comment(tokens[++i].raw);
+  }
   bool vertical(ListLayout layout, std::size_t begin, std::size_t end,
                 unsigned base) const {
     return layout == ListLayout::Vertical ||
@@ -1168,7 +1192,7 @@ public:
         continue;
       }
       if (t.kind == TokenKind::Comment) {
-        const bool line = t.raw.rfind("--", 0) == 0 || t.raw.rfind('#', 0) == 0;
+        const bool line = lineComment(t);
         const bool originalNewline =
             gap.find('\n') != std::string_view::npos || i == 0;
         if (originalNewline && !out.atStart)
@@ -1176,7 +1200,7 @@ public:
         if (!out.atStart)
           out.space();
         out.indent(indent);
-        out.raw(t.raw);
+        out.comment(t.raw);
         if (line || t.raw.find('\n') != std::string::npos)
           newLine(indent);
         else
@@ -1248,11 +1272,14 @@ public:
                            ? style.indentWidth
                            : style.continuationIndentWidth)
                 : state.base + style.indentWidth;
-        if (multi && style.commaPosition == CommaPosition::Leading)
+        const bool trailing = trailingComment(i);
+        const bool afterComment = i && lineComment(tokens[i - 1]);
+        if (multi && !trailing && (style.commaPosition == CommaPosition::Leading || afterComment))
           newLine(target);
         emit(i);
-        if (multi && style.commaPosition == CommaPosition::Trailing)
-          newLine(target);
+        if (trailing) emitTrailingComment(i);
+        if (trailing || (multi && !afterComment && style.commaPosition == CommaPosition::Trailing))
+          newLine(multi ? target : indent);
         else if (style.spaceAfterComma)
           out.space();
         statementStart = false;
@@ -1261,6 +1288,7 @@ public:
       if (t.symbol(";")) {
         trinoPrepareHeader = false;
         emit(i);
+        if (trailingComment(i)) emitTrailingComment(i);
         if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
           newLine(blockIndent());
           state = {};
@@ -1276,25 +1304,26 @@ public:
         between.clear();
         continue;
       }
-      const bool lineOnly =
-          ((dialect == Dialect::SQLServer && t.is("GO")) ||
-           (dialect == Dialect::Oracle && t.symbol("/"))) &&
-          [&] {
-            const auto before = i ? tokens[i - 1].range.end : 0;
-            const auto after = i + 1 < tokens.size() ? tokens[i + 1].range.begin
-                                                     : source.size();
-            const auto left =
-                std::string_view(source).substr(before, t.range.begin - before);
-            const auto right = std::string_view(source).substr(
-                t.range.end, after - t.range.end);
-            return (!i || left.find('\n') != std::string_view::npos) &&
-                   (i + 1 == tokens.size() ||
-                    right.find('\n') != std::string_view::npos);
-          }();
-      if ((dialect == Dialect::SQLServer && t.is("GO") && lineOnly) ||
-          (dialect == Dialect::Oracle && t.symbol("/") && lineOnly)) {
+      // Without a preceding semicolon the query parser can classify GO
+      // as a projection alias. Its original line determines the batch boundary.
+      const bool go = dialect == Dialect::SQLServer && t.kind == TokenKind::Word && t.up == "GO" &&
+          (!i || gap.find_first_of("\r\n") != std::string_view::npos) &&
+          ::quesail::sql::detail::sqlServerGoLine(std::string_view(source).substr(
+              t.range.begin, ::quesail::sql::detail::sqlServerLineEnd(source, t.range.end) - t.range.begin));
+      const bool slash = dialect == Dialect::Oracle && t.symbol("/") &&
+          (!i || gap.find_first_of("\r\n") != std::string_view::npos) &&
+          ::quesail::sql::detail::oracleSlashLine(std::string_view(source).substr(
+              t.range.begin, ::quesail::sql::detail::clientLineEnd(source, t.range.end) - t.range.begin),
+              sym(previousCodeToken(i), ";"));
+      if (go || slash) {
         newLine(0);
         emit(i);
+        if (go) {
+          const auto end = ::quesail::sql::detail::sqlServerLineEnd(source, t.range.end);
+          while (i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Comment &&
+                 tokens[i + 1].range.begin < end)
+            emitTrailingComment(i);
+        } else if (trailingComment(i)) emitTrailingComment(i);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
         statementStart = true;
@@ -1713,11 +1742,11 @@ public:
       } else
         emit(i);
     }
-    out.align();
-    while (!out.text.empty() &&
+    while (out.text.size() > out.commentEnd &&
            (out.text.back() == ' ' || out.text.back() == '\t' ||
             out.text.back() == '\r' || out.text.back() == '\n'))
       out.text.pop_back();
+    out.align();
     if (style.finalNewline && !out.text.empty())
       out.raw(out.eol);
     return std::move(out.text);
@@ -1783,7 +1812,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
                  token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
                  (dialect == Dialect::PostgreSQL && token.is("DO")) ||
                  (dialect == Dialect::SQLServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
-                                                   token.is("THROW") || token.is("RETURN"))) ||
+                                                   token.is("PRINT") || token.is("THROW") || token.is("RETURN"))) ||
                  (dialect == Dialect::Oracle && (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });

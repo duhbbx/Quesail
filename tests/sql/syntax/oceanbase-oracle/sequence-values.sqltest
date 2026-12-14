@@ -1,0 +1,23 @@
+# Local references only. Session state is never read by these cases.
+case local-sequence-select valid <<SQL
+SELECT invoice_seq.NEXTVAL, sales.invoice_seq.CURRVAL FROM dual;
+SELECT NVL(invoice_seq.CURRVAL, 0) FROM dual;
+SQL
+
+case local-sequence-dml valid <<SQL
+INSERT INTO invoices(id) VALUES (invoice_seq.NEXTVAL);
+INSERT INTO invoices(id) SELECT invoice_seq.NEXTVAL FROM dual;
+UPDATE invoices SET id = invoice_seq.NEXTVAL WHERE id = 0;
+SQL
+
+case column-shadows-sequence valid <<SQL
+SELECT s.nextval FROM (SELECT 1 AS nextval FROM dual) s ORDER BY s.nextval;
+SQL
+
+case local-sequence-filter semantic-error InvalidQueryShape <<SQL
+SELECT * FROM invoices WHERE id = invoice_seq.NEXTVAL;
+SQL
+
+case local-sequence-group semantic-error InvalidQueryShape <<SQL
+SELECT invoice_seq.NEXTVAL, COUNT(*) FROM dual;
+SQL

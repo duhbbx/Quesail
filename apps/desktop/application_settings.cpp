@@ -121,6 +121,9 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.resultsBeside = flag("resultsBeside", false);
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
+    s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
+    s.completionQualifyWithAlias = flag("completionQualifyWithAlias", false);
+    s.completionPrefixOnly = flag("completionPrefixOnly", false);
     s.completionMinPrefix = number("completionMinPrefix", 1, 1, 4);
     s.completionTriggerDelayMs = number("completionTriggerDelayMs", 150, 0, 2000);
     {
@@ -288,6 +291,9 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"resultsBeside", s.resultsBeside},
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
+                     {"completionAcceptOnEnter", s.completionAcceptOnEnter},
+                     {"completionQualifyWithAlias", s.completionQualifyWithAlias},
+                     {"completionPrefixOnly", s.completionPrefixOnly},
                      {"completionMinPrefix", s.completionMinPrefix},
                      {"completionTriggerDelayMs", s.completionTriggerDelayMs},
                      {"editorLineSpacing", s.editorLineSpacing},

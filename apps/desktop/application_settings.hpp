@@ -44,6 +44,9 @@ struct ApplicationSettings {
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true;
     QString damengVarcharUnit = QStringLiteral("auto");
+    bool completionAcceptOnEnter = true;
+    bool completionQualifyWithAlias = false;
+    bool completionPrefixOnly = false;
     int completionMinPrefix = 1;
     int completionTriggerDelayMs = 150;
     double editorLineSpacing = 1.0;

@@ -149,6 +149,45 @@ void firebirdSessionEmission() {
   bad(fb, fb, "SELECT SUM(CAST(1 AS BIGINT)) FROM RDB$DATABASE;", newer);
 }
 
+void polarDbQueryHints() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  ConversionOptions native;
+  native.language.extension = SqlExtension::PolarDbPostgres;
+  native.targetLanguage = native.language;
+  FormatOptions formatting;
+  formatting.language = native.language;
+  const std::string first = "/*+ SET(polar_csi.enable_query on) */";
+  const std::string second = "/*+ IndexScan(t idx) /* ; */ */";
+  const std::string text = "/* 订单 */ " + first + " select " + second + " t.id from items t;";
+  const auto query = compile(pg, text, native.language);
+  require(query->ok() && query->model.polarDbHints.size() == 2 &&
+              query->source.slice(query->model.polarDbHints[0]) == first &&
+              query->source.slice(query->model.polarDbHints[1]) == second &&
+              dumpAST(*query).find("\"polarDbHints\"") != std::string::npos &&
+              dumpModel(*query).find("\"polarDbHints\"") != std::string::npos,
+          "PolarDB hints lost their source locations");
+  const auto formatted = formatSql(pg, text, {}, formatting);
+  require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find(first) < formatted.sql.find("SELECT") &&
+              formatted.sql.find(second) != std::string::npos && formatted.sql.find("SELECT") < formatted.sql.find(second) &&
+              formatSql(pg, formatted.sql, {}, formatting).sql == formatted.sql,
+          "PolarDB formatting moved or modified a hint");
+  const auto generated = generateSql(query->model, query->model.sourceProfile());
+  require(!generated.ok() && generated.sql.empty() && generated.diagnostics.front().range.begin == text.find(first),
+          "canonical generation discarded a PolarDB hint");
+  for (const std::string statement : {first + " SELECT 1;", "SELECT " + first + " 1;",
+                                      "SELECT 1;\n" + first + " SELECT 2;"}) {
+    const auto converted = convertSql(pg, pg, statement, native);
+    require(!converted.ok() && converted.sql.empty() && !converted.diagnostics.empty() &&
+                converted.diagnostics.front().range.begin == statement.find(first),
+            "conversion silently removed a PolarDB hint");
+  }
+  const auto literal = compile(pg, "SELECT '/*+ text */', $$/*+ payload */$$ /* /*+ nested */ */;", native.language);
+  require(literal->ok() && literal->model.polarDbHints.empty(), "quoted text was treated as an optimizer hint");
+  require(!compile(pg, text)->ok() && !compile(Dialect::Oracle, "SELECT /*+ X */ 1 FROM dual")->ok() &&
+              !compile(pg, "SELECT /*! 1 */ 2", native.language)->ok(),
+          "PolarDB hint handling leaked into another comment grammar");
+}
+
 void polarDbPartitionAttach() {
   constexpr auto pg = Dialect::PostgreSQL;
   const auto polar = parseDialectProfile("polardb-postgres");
@@ -1065,6 +1104,27 @@ void mysqlDoEmission() {
       "BEGIN DO ABS(seed_value); RETURN seed_value + 1; END;");
 }
 
+void sqlServerDatabaseSelection() {
+  constexpr auto ms = Dialect::SQLServer;
+  const std::string sql = "USE [year]]end]; SELECT 1;";
+  const auto parsed = compile(ms, sql, {}, nullptr, {"app", "dbo", ms});
+  require(parsed->ok() && parsed->model.roots.size() == 2, "missing USE or subsequent query");
+  const auto &use = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &select = parsed->model.at(parsed->model.roots.back() - 1);
+  require(use.kind == StatementKind::UseSchema && use.useSchema == "year]end" &&
+          use.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit &&
+          select.context.database == "year]end" && select.context.schema == "dbo",
+          "USE must change only the resolved database");
+  require(good(ms, ms, sql).sql.find("USE [year]]end]") != std::string::npos,
+          "native USE lost its escaped database name");
+  bad(ms, Dialect::MySQL, sql);
+  bad(ms, Dialect::PostgreSQL, sql);
+  bad(Dialect::MySQL, ms, "USE archive;");
+  LanguageOptions fabric;
+  fabric.extension = SqlExtension::FabricWarehouse;
+  require(!compile(ms, "USE archive;", fabric)->ok(), "native USE leaked into the warehouse profile");
+}
+
 void sqlServerExecuteResultDefinitions() {
   constexpr auto ms = Dialect::SQLServer;
   const std::string sql = "EXEC dbo.report @year = 2026 WITH RESULT SETS "
@@ -1230,6 +1290,7 @@ int main() {
   try {
     firebirdRoutineEmission();
     firebirdSessionEmission();
+    polarDbQueryHints();
     polarDbPartitionAttach();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
@@ -1362,6 +1423,7 @@ int main() {
                   unavailable.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "a target before MySQL 8.0.29 accepted trigger IF NOT EXISTS");
     }
+    sqlServerDatabaseSelection();
     sqlServerExecuteResultDefinitions();
     {
       constexpr auto engine = Dialect::SQLServer;
@@ -2883,6 +2945,16 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      for (const auto *sql : {"SELECT TOP (1) id INTO #stage FROM dbo.items ORDER BY id;",
+                              "WITH x AS (SELECT 1 AS id) SELECT id INTO [#stage] FROM x UNION ALL SELECT 2;",
+                              "SELECT 1 AS id INTO #stage UNION ALL SELECT 2 UNION ALL SELECT 3;"}) {
+        const auto generated = good(mssql, mssql, sql);
+        const auto into = generated.sql.find(" INTO [#stage]");
+        require(into != std::string::npos && generated.sql.find(" INTO ", into + 1) == std::string::npos &&
+                    into < generated.sql.find(" UNION ") && checkSqlScript(mssql, generated.sql).ok(),
+                "SQL Server SELECT INTO lost the destination or moved it to another operand");
+        bad(mssql, Dialect::PostgreSQL, sql);
+      }
       const std::string declarations = "DECLARE @x INT = 3, @y INT = 2; ";
       const auto converted = good(mssql, mssql, declarations +
           "SELECT @x = MAX(i), @y += MIN(i) FROM (VALUES (5), (4)) AS v(i); SELECT @x, @y;");
@@ -2910,6 +2982,57 @@ int main() {
       require(checked->ok() && checked->model.front().sqlServerAssignsFromSelect() &&
                   !checked->selectArity && !checked->queryOutput,
               "SELECT assignment was presented as returning rows");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string header = "CREATE OR ALTER FUNCTION dbo.stock_for(@item_id INT) RETURNS TABLE AS RETURN ";
+      for (const auto *body : {"SELECT @item_id AS item_code", "(SELECT @item_id AS item_code)",
+                               "(WITH t AS (SELECT @item_id AS k) SELECT k AS item_code FROM t)"}) {
+        const auto sql = header + body + ";";
+        const auto outline = outlineSql(mssql, sql);
+        require(outline.roots.size() == 1 && outline.roots.front().label == "CREATE OR ALTER FUNCTION dbo.stock_for" &&
+                    outline.roots.front().children.size() >= 2, "inline TVF outline lost the definition or return body");
+        const auto function = compileRoutine(mssql, sql);
+        const auto &result = function.model.sqlServerInlineResult;
+        require(function.ok() && function.ast.sqlServerInlineTable && result && result->columns.size() == 1 &&
+                    result->columns.front().name == "item_code" && result->columns.front().type == ValueType::Integer,
+                "inline TVF lost its typed projection");
+        const auto generated = good(mssql, mssql, sql);
+        require(generated.sql.find("RETURNS TABLE") != std::string::npos &&
+                    generated.sql.find("RETURN (") != std::string::npos &&
+                    generated.sql.find("RETURN QUERY") == std::string::npos && checkSqlScript(mssql, generated.sql).ok(),
+                "inline TVF round trip changed the return syntax");
+        const auto formatted = formatSql(mssql, sql);
+        require(formatted.ok() && compileRoutine(mssql, formatted.sql).ok(), "formatted TVF did not reparse");
+        bad(mssql, Dialect::PostgreSQL, sql);
+      }
+      const std::string boundHeader = "CREATE FUNCTION dbo.f(@n INT) RETURNS TABLE "
+                                      "WITH ENCRYPTION, SCHEMABINDING AS RETURN ";
+      const auto boundSql = boundHeader + "(SELECT @n AS id);";
+      const auto bound = compileRoutine(mssql, boundSql);
+      const auto &binding = bound.model.syntax.sqlServerSchemaBinding;
+      require(bound.ok() && binding && binding->begin == boundSql.find("SCHEMABINDING") &&
+                  bound.model.syntax.sqlServerEncryption &&
+                  dumpRoutineModel(bound).find("\"sqlServerSchemaBinding\":[") != std::string::npos,
+              "inline options lost their source ranges or model representation");
+      const auto printed = good(mssql, mssql, boundSql);
+      // The script emitter adds the client batch separator, which is not part of a routine.
+      require(checkSqlScript(mssql, printed.sql).ok(), "inline table function script did not reparse");
+      const auto again = compileRoutine(mssql, printed.sql.substr(0, printed.sql.rfind("\nGO")));
+      require(again.ok() && again.ast.sqlServerSchemaBinding && again.ast.sqlServerEncryption,
+              "inline table function options disappeared in the SQL Server emitter");
+      bad(mssql, Dialect::PostgreSQL, boundSql);
+      const auto wrongName = boundHeader + "(SELECT id FROM products);";
+      const auto unqualified = compileRoutine(mssql, wrongName);
+      require(!unqualified.ok() && unqualified.diagnostics.front().code == DiagnosticCode::InvalidQueryShape &&
+                  unqualified.diagnostics.front().range.begin == wrongName.find("products"),
+              "schema binding did not identify the unqualified relation");
+      const auto sql = header + "(SELECT @missing AS item_code);";
+      const auto invalid = compileRoutine(mssql, sql);
+      require(!invalid.ok() && invalid.diagnostics.front().code == DiagnosticCode::UnknownColumn &&
+                  invalid.diagnostics.front().range.begin == sql.find("@missing"),
+              "inline TVF parameter error lost its source location");
     }
 
     {
@@ -3572,6 +3695,22 @@ int main() {
               "Oracle sequence references did not round trip");
       require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
               "Oracle sequence values must not silently become PostgreSQL columns");
+      for (const auto extension : {SqlExtension::Dameng, SqlExtension::OceanBaseOracle}) {
+        ConversionOptions options;
+        options.language.extension = extension;
+        options.targetLanguage = options.language;
+        const std::string local = "SELECT invoice_seq.NEXTVAL, sales.invoice_seq.CURRVAL FROM dual;";
+        const auto input = compile(ora, local, options.language);
+        require(input->ok() && dumpModel(*input).find("oracleSequenceValue") != std::string::npos,
+                "local sequence mistaken for an unbound table");
+        const auto output = good(ora, ora, local, options);
+        require(output.sql.find(".NEXTVAL") != std::string::npos && output.sql.find(".CURRVAL") != std::string::npos,
+                "lost sequence access in same-profile SQL");
+        options.targetLanguage->extension = SqlExtension::None;
+        bad(ora, ora, local, options);
+        require(!compile(ora, "SELECT invoice_seq.NEXTVAL@remote FROM dual", options.language)->ok(),
+                "remote sequence syntax escaped the native Oracle profile");
+      }
       const std::string partitions = "CREATE TABLE events (bucket NUMBER, category VARCHAR2(20)) "
           "PARTITION BY RANGE (bucket) INTERVAL (5) STORE IN (users) "
           "SUBPARTITION BY LIST (category) SUBPARTITION TEMPLATE "
@@ -3728,6 +3867,45 @@ int main() {
       require(routineExport.ok() && routineExport.sql.find("INTO DUMPFILE 'one.bin'") != std::string::npos,
               "MySQL routine file output was confused with a local variable destination");
 
+      for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
+        for (const std::string eol : {"\r", "\n", "\r\n"}) {
+          const auto routine = "DELIMITER @@" + eol + "CREATE PROCEDURE p() BEGIN SELECT 'a@@b'; SELECT 2; END@@" +
+                               eol + "DELIMITER ;" + eol + "CALL p();";
+          const auto checked = checkSqlScript(dialect, routine);
+          const auto formatted = formatSql(dialect, routine);
+          require(checked.ok() && checked.statements == 2 && checked.routines == 1 && formatted.ok(),
+                  "standalone @@ client delimiter was parsed as a system variable");
+          const auto again = checkSqlScript(dialect, formatted.sql);
+          require(again.ok() && again.statements == 2 && again.routines == 1,
+                  "formatted script lost the procedure boundary");
+          const auto conflict = "DELIMITER ##" + eol + "SELECT 1##";
+          require(!formatSql(dialect, conflict).ok() && !checkSqlScript(dialect, conflict).ok(),
+                  "comment delimiter swallowed client SQL");
+        }
+        require(!checkSqlScript(dialect, "SELECT @@;").ok() && !compile(dialect, "SELECT @@;")->ok(),
+                "incomplete system variable survived ordinary SQL lexing");
+      }
+      for (const std::string delimiter : {"$$", "//", ";;", "@@"}) {
+        const auto prefix = "DELIMITER " + delimiter + "\nSELECT 1 INTO ";
+        const auto suffix = delimiter + "\nDELIMITER ;\nSELECT 2;";
+        for (const std::string quote : {"`", "'", "\""}) {
+          for (const auto &name : {std::string("a\nDELIMITER something\nb"), "a" + delimiter + "b"}) {
+            const auto script = prefix + "@" + quote + name + quote + suffix;
+            const auto checked = checkSqlScript(mysql, script);
+            const auto native = convertSql(mysql, mysql, script);
+            require(checked.ok() && checked.statements == 2 && native.ok() &&
+                        native.sql.find("@`" + name + "`") != std::string::npos,
+                    "client delimiter changed the quoted variable name");
+            const auto formatted = formatSql(mysql, script);
+            require(formatted.ok() && formatted.sql.find("@" + quote + name + quote) != std::string::npos &&
+                        formatSql(mysql, formatted.sql).sql == formatted.sql,
+                    "formatter treated part of a variable as a client directive");
+          }
+        }
+        const auto bare = convertSql(mysql, mysql, prefix + "@customer.id" + suffix);
+        require(bare.ok() && bare.sql.find("INTO @customer.id;") != std::string::npos,
+                "bare user variable hid a client separator");
+      }
       const auto assignments = "SELECT 1, 'note' INTO @test, @'quoted.destination'; "
           "SELECT 1 UNION ALL SELECT 2 INTO @test LIMIT 1; "
           "VALUES ROW(3, 4) INTO @test, @second;";
@@ -6058,6 +6236,32 @@ END;
             "invalid quoted SET option accepted");
     require(!compileRoutine(ms, "CREATE FUNCTION dbo.f() RETURNS INT AS BEGIN SET NOCOUNT ON; RETURN 1; END;").ok(),
             "session-setting statement accepted in a T-SQL function");
+    {
+      const std::string status = "ALTER PROC dbo.p @qty INT AS BEGIN PRINT N'库存'; PRINT @qty; RETURN @qty; END;";
+      const auto compiled = compileRoutine(ms, status);
+      require(compiled.ok() && std::count_if(compiled.model.nodes.begin(), compiled.model.nodes.end(),
+              [](const auto &node) { return node.syntax.kind == ProceduralKind::TsqlPrint && !node.code.empty(); }) == 2,
+              "T-SQL messages lost their scalar model");
+      const auto native = good(ms, ms, status);
+      require(native.sql.find("PRINT N'库存';") != std::string::npos &&
+              native.sql.find("PRINT @qty;") != std::string::npos && native.sql.find("RETURN @qty;") != std::string::npos,
+              "T-SQL message or return status changed");
+      const std::string bare = "ALTER PROC dbo.p @qty INT AS PRINT @qty; RETURN @qty\nGO\nSELECT 42;";
+      const auto checked = checkSqlScript(ms, bare);
+      require(checked.ok() && checked.statements == 2 && checked.routines == 1,
+              "unwrapped procedure crossed a GO separator");
+      const auto wrapped = good(ms, ms, bare);
+      const auto split = wrapped.sql.find("\nGO\n");
+      require(split != std::string::npos && wrapped.sql.find("RETURN @qty;") < split &&
+              wrapped.sql.find("SELECT 42", split) != std::string::npos,
+              "unwrapped procedure swallowed or displaced the next batch");
+      bad(ms, pg, "CREATE PROC dbo.p AS BEGIN PRINT N'hello'; END;");
+      bad(ms, pg, "CREATE PROC dbo.p AS BEGIN RETURN 1; END;");
+      require(!checkSqlScript(ms, "DECLARE @qty int=1; PRINT @qty;\nGO\nPRINT @qty;").ok(),
+              "PRINT read a variable from a previous GO batch");
+      require(!compileRoutine(ms, "CREATE PROC dbo.p AS BEGIN PRINT; END;").ok(),
+              "PRINT accepted a missing operand");
+    }
     const std::string tryCatchSql="CREATE PROC dbo.p AS BEGIN TRY DECLARE @prior INT = 7; "
         "SELECT @prior END TRY BEGIN CATCH BEGIN TRY SELECT ERROR_NUMBER(), @prior; "
         "END TRY BEGIN CATCH SELECT ERROR_MESSAGE() END CATCH; THROW END CATCH;";

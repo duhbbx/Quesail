@@ -1,10 +1,14 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/document_commands.hpp"
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include "editor_completion.hpp"
+#include "editor_offsets.hpp"
 #include <QRunnable>
 #include <QSemaphore>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -31,18 +35,94 @@ class CompletionTask final : public QObject, public QRunnable {
 public:
   QString text, database, schema;
   QVector<QByteArray> redisKeys;
-  int cursor = 0;
+  int cursor = 0, recentInputLength = 0;
   quesail::DatabaseKind kind;
   bool calciteExtensions = false;
+  bool qualifyColumnsWithAlias = false;
+  sc::KeywordCase keywordCase = sc::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions versions;
   quesail::MetadataSnapshotPtr metadata;
   QVector<quesail::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override;
+  void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &,
+                          int begin, int end) const;
 signals:
   void completed(const EditorCompletionResult &);
 };
+
+// A federated snapshot can encode the namespace as either (catalog, schema)
+// or ("catalog.schema", schema). A schema match alone never identifies a catalog.
+void CompletionTask::appendCatalogItems(EditorCompletionResult &result, const sc::CompletionOptions &options,
+                                        const QStringList &qualifiers, int begin, int end) const {
+  const auto &catalog = qualifiers.front();
+  const auto catalogDot = catalog + '.';
+  const bool schemas = qualifiers.size() == 1;
+  const QString quote = quesail::isTrinoFamily(kind) ? "\"" : "`";
+  const bool quoted = begin < end && text.at(begin) == quote.front();
+  auto prefix = text.mid(begin, cursor - begin);
+  if (quoted) {
+    prefix.remove(0, 1);
+    if (cursor == end && prefix.endsWith(quote)) prefix.chop(1);
+    prefix.replace(quote + quote, quote);
+  }
+  QSet<QString> seen;
+  for (const auto &existing : result.items) seen.insert(existing.label.toCaseFolded());
+  QVector<EditorCompletionItem> items;
+  const auto add = [&](const QString &name, const quesail::MetadataObject *object = nullptr) {
+    if (name.isEmpty() || !name.startsWith(prefix, Qt::CaseInsensitive)) return;
+    const auto key = name.toCaseFolded();
+    if (seen.contains(key)) return;
+    seen.insert(key);
+    EditorCompletionItem item;
+    item.label = name;
+    item.insertText = quesail::quoteIdentifier(name, kind, quoted ? quesail::IdentifierQuoting::Always
+                                                                 : quesail::IdentifierQuoting::Minimal);
+    item.kind = object ? object->kind : QStringLiteral("schema");
+    item.detail = object ? qualifiers.join('.') + " · " + object->kind : catalog + " 数据库";
+    if (object) item.comment = object->comments.trimmed();
+    item.begin = begin;
+    item.end = end;
+    item.cursor = item.insertText.size();
+    items.push_back(std::move(item));
+  };
+  const auto schemaInCatalog = [&](const QString &db, const QString &schemaName) {
+    if (db.compare(catalog, Qt::CaseInsensitive) == 0) return schemaName;
+    return db.startsWith(catalogDot, Qt::CaseInsensitive) ? db.mid(catalogDot.size()) : QString{};
+  };
+  const auto done = [&] { return items.size() >= int(options.maxItems) || options.language.shouldStop(); };
+  const auto visit = [&](const quesail::MetadataSnapshotPtr &snap) {
+    if (!snap || snap->invalidated || snap->driver != kind || done()) return;
+    if (schemas) add(schemaInCatalog(snap->database, snap->schema));
+    for (const auto &obj : snap->objects) {
+      if (done()) break;
+      // SHOW CATALOGS entries have no schema. Never borrow the active
+      // schema for those entries or a different database's objects.
+      if (obj.kind == "database") continue;
+      const bool local = obj.database.isEmpty() || obj.database.compare(snap->database, Qt::CaseInsensitive) == 0;
+      const auto ns = schemaInCatalog(local ? snap->database : obj.database,
+                                      local && obj.schema.isEmpty() ? snap->schema : obj.schema);
+      if (ns.isEmpty()) continue;
+      if (schemas) add(ns);
+      else if (ns.compare(qualifiers.back(), Qt::CaseInsensitive) == 0 &&
+               (obj.kind == "table" || obj.kind == "view" || obj.kind == "materializedView"))
+        add(obj.name, &obj);
+    }
+  };
+  visit(metadata);
+  for (const auto &snap : related) {
+    if (done()) break;
+    visit(snap);
+  }
+  if (!items.isEmpty()) {
+    for (auto &item : result.items) {
+      if (items.size() >= int(options.maxItems)) break;
+      items.push_back(std::move(item));
+    }
+    result.items = std::move(items);
+  }
+}
 
 void CompletionTask::run() {
   EditorCompletionResult result;
@@ -180,6 +260,8 @@ void CompletionTask::run() {
     options.language.limits.sourceBytes = 256 * 1024;
     options.language.limits.tokens = 20000;
     options.maxItems = 128;
+    options.qualifyColumnsWithAlias = qualifyColumnsWithAlias;
+    options.keywordCase = keywordCase;
     options.columnListOnly = activation == SqlCompletionController::Activation::ColumnList;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
@@ -193,18 +275,27 @@ void CompletionTask::run() {
       return;
     }
     const auto byteCursor = text.left(cursor).toUtf8().size();
+    if (recentInputLength)
+      options.recentInputBytes = text.mid(cursor - recentInputLength, recentInputLength).toUtf8().size();
     const bool hasMetadata = metadata || !related.isEmpty();
     quesail::MetadataCatalog catalog(metadata, related);
     sc::NameResolutionContext context{database.toStdString(),
                                       schema.toStdString(), dialect};
+    auto analysis = quesail::completionParameterSql(kind, bytes.toStdString(), std::size_t(byteCursor));
+    if (!analysis) {
+      result.status = "参数名称内不补全 SQL";
+      emit completed(result);
+      completionSlots.release();
+      return;
+    }
     auto completed =
-        sc::completeSql(dialect, bytes.toStdString(), std::size_t(byteCursor),
+        sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor),
                         hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {
       auto [entry,inserted]=positions.try_emplace(offset);
       if (inserted)
-        entry->second=int(QString::fromUtf8(bytes.constData(),qsizetype(offset)).size());
+        entry->second = quesail::ui::editorLength({bytes.constData(), offset});
       return entry->second;
     };
     for (const auto &item : completed.items) {
@@ -216,275 +307,36 @@ void CompletionTask::run() {
       EditorCompletionItem out;
       out.label = QString::fromStdString(item.label);
       out.kind = QString::fromLatin1(sc::completionKindName(item.kind));
-      out.insertText = SqlCompletionController::normalizeCteColumnInsertText(text, cursor, QString::fromStdString(item.insertText), out.kind);
+      // The compiler has already resolved CTE shadowing, ambiguous columns,
+      // assignment targets and identifier quoting. Convert offsets only.
+      out.insertText = QString::fromStdString(item.insertText);
       out.detail = QString::fromStdString(item.detail);
       out.comment = QString::fromStdString(item.comment).trimmed();
-      out.begin=documentPosition(item.replacement.begin);
-      out.end=documentPosition(item.replacement.end);
-      const QByteArray finalInsertUtf8 = out.insertText.toUtf8();
-      if (out.insertText != QString::fromStdString(item.insertText)) {
-        out.cursor = out.insertText.size();
-        out.selection = 0;
-      } else {
-        out.cursor =
-            QString::fromUtf8(item.insertText.data(), int(item.cursor)).size();
-        out.selection = QString::fromUtf8(item.insertText.data() + item.cursor,
-                                          int(item.selection))
-                            .size();
-      }
-      Q_UNUSED(finalInsertUtf8);
+      out.begin = documentPosition(item.replacement.begin);
+      out.end = documentPosition(item.replacement.end);
+      out.cursor = QString::fromUtf8(item.insertText.data(), int(item.cursor)).size();
+      out.selection = QString::fromUtf8(item.insertText.data() + item.cursor, int(item.selection)).size();
       result.items.push_back(std::move(out));
     }
-    if (!completed.suppressed && hasMetadata &&
-        activation != SqlCompletionController::Activation::ColumnList) {
-      const auto targets = quesail::findSelectOrSetCompletionTargets(
-          text, cursor, quesail::scriptDialect(kind, versions));
-      if (targets.active && !targets.tables.isEmpty()) {
-        int begin = cursor, end = cursor;
-        while (begin > 0 && (text.at(begin - 1).isLetterOrNumber() || text.at(begin - 1) == '_'))
-          --begin;
-        while (end < text.size() && (text.at(end).isLetterOrNumber() || text.at(end) == '_'))
-          ++end;
-        const auto prefix = text.mid(begin, cursor - begin);
-
-        QSet<QString> seenColumns;
-        seenColumns.reserve(result.items.size());
-        for (const auto &existing : result.items)
-          seenColumns.insert(existing.label.toLower());
-
-        QVector<EditorCompletionItem> columnItems;
-        const auto collectFromSnapshot = [&](const quesail::MetadataSnapshotPtr &snap,
-                                             const QString &refSchema,
-                                             const QString &refName,
-                                             bool matchActiveSchema) -> bool {
-          if (!snap)
-            return false;
-          bool matchedAny = false;
-          for (const auto &obj : snap->objects) {
-            if (obj.columns.isEmpty())
-              continue;
-            if (obj.kind != QLatin1String("table") &&
-                obj.kind != QLatin1String("view") &&
-                obj.kind != QLatin1String("materializedView")) {
-              continue;
-            }
-            if (obj.name.compare(refName, Qt::CaseInsensitive) != 0)
-              continue;
-            if (!refSchema.isEmpty()) {
-              if (obj.schema.compare(refSchema, Qt::CaseInsensitive) != 0 &&
-                  obj.database.compare(refSchema, Qt::CaseInsensitive) != 0) {
-                continue;
-              }
-            } else if (matchActiveSchema && !schema.isEmpty()) {
-              if (obj.schema.compare(schema, Qt::CaseInsensitive) != 0)
-                continue;
-            }
-            matchedAny = true;
-            for (const auto &col : obj.columns) {
-              if (col.hidden || col.name.isEmpty())
-                continue;
-              if (!prefix.isEmpty() && !col.name.startsWith(prefix, Qt::CaseInsensitive))
-                continue;
-              const QString key = col.name.toLower();
-              if (seenColumns.contains(key))
-                continue;
-              seenColumns.insert(key);
-              EditorCompletionItem item;
-              item.label = col.name;
-              item.insertText = col.name;
-              item.detail = col.type.isEmpty()
-                  ? obj.name
-                  : (obj.name + QStringLiteral(" · ") + col.type);
-              item.comment = col.comments.trimmed();
-              item.kind = QStringLiteral("column");
-              item.begin = begin;
-              item.end = end;
-              item.cursor = item.insertText.size();
-              columnItems.push_back(std::move(item));
-              if (columnItems.size() >= int(options.maxItems))
-                return true;
-            }
-          }
-          return matchedAny;
-        };
-
-        for (const auto &tableRef : targets.tables) {
-          if (columnItems.size() >= int(options.maxItems))
-            break;
-          const QStringList parts = tableRef.split(QLatin1Char('.'), Qt::SkipEmptyParts);
-          if (parts.isEmpty())
-            continue;
-          const QString refName = parts.back();
-          const QString refSchema = parts.size() >= 2 ? parts.at(parts.size() - 2) : QString{};
-          const QString refDb = parts.size() >= 3 ? parts.at(parts.size() - 3) : QString{};
-
-          bool matched = false;
-          if (metadata && refDb.isEmpty()) {
-            if (refSchema.isEmpty() && !schema.isEmpty())
-              matched = collectFromSnapshot(metadata, {}, refName, true);
-            if (!matched)
-              matched = collectFromSnapshot(metadata, refSchema, refName, false);
-          }
-          if (!matched) {
-            for (const auto &rel : related) {
-              if (!rel)
-                continue;
-              if (!refDb.isEmpty() && rel->database.compare(refDb, Qt::CaseInsensitive) != 0)
-                continue;
-              if (collectFromSnapshot(rel, refSchema, refName, false))
-                break;
-            }
-          }
-        }
-
-        if (!columnItems.isEmpty()) {
-          int insertPos = 0;
-          while (insertPos < result.items.size() &&
-                 result.items.at(insertPos).kind == QLatin1String("column")) {
-            ++insertPos;
-          }
-          QVector<EditorCompletionItem> merged;
-          merged.reserve(std::min(int(options.maxItems),
-                                  int(result.items.size() + columnItems.size())));
-          for (int i = 0; i < insertPos && merged.size() < int(options.maxItems); ++i)
-            merged.push_back(std::move(result.items[i]));
-          for (auto &colItem : columnItems) {
-            if (merged.size() >= int(options.maxItems))
-              break;
-            merged.push_back(std::move(colItem));
-          }
-          for (int i = insertPos; i < result.items.size() && merged.size() < int(options.maxItems); ++i)
-            merged.push_back(std::move(result.items[i]));
-          result.items = std::move(merged);
+    const auto range = completed.replacement;
+    if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList &&
+        range.begin <= std::size_t(byteCursor) && std::size_t(byteCursor) <= range.end &&
+        range.end <= std::size_t(bytes.size()) && !options.language.shouldStop()) {
+      const int begin = documentPosition(range.begin), end = documentPosition(range.end);
+      int previous = begin;
+      while (previous && text.at(previous - 1).isSpace()) --previous;
+      bool qualified = previous && text.at(previous - 1) == '.';
+      const bool possibleComment = previous >= 2 && text.at(previous - 2) == '*' && text.at(previous - 1) == '/';
+      if ((qualified || possibleComment) && hasMetadata &&
+          (kind == quesail::DatabaseKind::StarRocks || kind == quesail::DatabaseKind::Doris ||
+           quesail::isTrinoFamily(kind))) {
+        const auto path = quesail::extractQualifiedCompletionPrefix(text, begin, quesail::scriptDialect(kind, versions));
+        if (path) {
+          qualified = true;
+          if (path->afterTableKeyword && !path->qualifiers.isEmpty() && path->qualifiers.size() <= 2)
+            appendCatalogItems(result, options, path->qualifiers, begin, end);
         }
       }
-      if ((kind == quesail::DatabaseKind::StarRocks || kind == quesail::DatabaseKind::Doris ||
-           quesail::isTrinoFamily(kind)) &&
-          hasMetadata) {
-        const auto qPrefix = quesail::extractQualifiedCompletionPrefix(
-            text, cursor, quesail::scriptDialect(kind, versions));
-        if (qPrefix && qPrefix->afterTableKeyword && !qPrefix->qualifiers.isEmpty()) {
-          QVector<quesail::MetadataSnapshotPtr> snapshots;
-          if (metadata)
-            snapshots << metadata;
-          for (const auto &rel : related)
-            if (rel)
-              snapshots << rel;
-          const int endPos = cursor;
-          const int beginPos = qPrefix->replacementStart;
-          const QString partial = qPrefix->partial;
-          QSet<QString> seenFed;
-          for (const auto &existing : result.items)
-            seenFed.insert(existing.label.toLower());
-          QVector<EditorCompletionItem> fedItems;
-
-          if (qPrefix->qualifiers.size() == 1) {
-            const QString cat = qPrefix->qualifiers.first();
-            const QString catDot = cat + QLatin1Char('.');
-            for (const auto &snap : snapshots) {
-              if (!snap)
-                continue;
-              QString candidateDb;
-              if (snap->database.startsWith(catDot, Qt::CaseInsensitive))
-                candidateDb = snap->database.mid(catDot.size());
-              else if (snap->database.compare(cat, Qt::CaseInsensitive) == 0 && !snap->schema.isEmpty())
-                candidateDb = snap->schema;
-              if (!candidateDb.isEmpty() &&
-                  (partial.isEmpty() || candidateDb.startsWith(partial, Qt::CaseInsensitive)) &&
-                  !seenFed.contains(candidateDb.toLower())) {
-                seenFed.insert(candidateDb.toLower());
-                EditorCompletionItem item;
-                item.label = candidateDb;
-                item.insertText = candidateDb;
-                item.detail = cat + QStringLiteral(" 数据库");
-                item.kind = QStringLiteral("schema");
-                item.begin = beginPos;
-                item.end = endPos;
-                item.cursor = item.insertText.size();
-                fedItems.push_back(std::move(item));
-              }
-              for (const auto &obj : snap->objects) {
-                QString dbName;
-                if (obj.database.startsWith(catDot, Qt::CaseInsensitive))
-                  dbName = obj.database.mid(catDot.size());
-                else if (obj.database.compare(cat, Qt::CaseInsensitive) == 0 && !obj.schema.isEmpty())
-                  dbName = obj.schema;
-                if (!dbName.isEmpty() &&
-                    (partial.isEmpty() || dbName.startsWith(partial, Qt::CaseInsensitive)) &&
-                    !seenFed.contains(dbName.toLower())) {
-                  seenFed.insert(dbName.toLower());
-                  EditorCompletionItem item;
-                  item.label = dbName;
-                  item.insertText = dbName;
-                  item.detail = cat + QStringLiteral(" 数据库");
-                  item.kind = QStringLiteral("schema");
-                  item.begin = beginPos;
-                  item.end = endPos;
-                  item.cursor = item.insertText.size();
-                  fedItems.push_back(std::move(item));
-                }
-              }
-            }
-          } else {
-            const QString cat = qPrefix->qualifiers.at(qPrefix->qualifiers.size() - 2);
-            const QString db = qPrefix->qualifiers.back();
-            const QString compoundDb = cat + QLatin1Char('.') + db;
-            for (const auto &snap : snapshots) {
-              if (!snap)
-                continue;
-              const bool snapMatchesScope =
-                  snap->database.compare(compoundDb, Qt::CaseInsensitive) == 0 ||
-                  (snap->database.compare(cat, Qt::CaseInsensitive) == 0 &&
-                   snap->schema.compare(db, Qt::CaseInsensitive) == 0) ||
-                  snap->database.compare(db, Qt::CaseInsensitive) == 0;
-              for (const auto &obj : snap->objects) {
-                if (obj.kind != QLatin1String("table") &&
-                    obj.kind != QLatin1String("view") &&
-                    obj.kind != QLatin1String("materializedView"))
-                  continue;
-                const bool objMatches = snapMatchesScope ||
-                    obj.database.compare(compoundDb, Qt::CaseInsensitive) == 0 ||
-                    (obj.database.compare(cat, Qt::CaseInsensitive) == 0 &&
-                     obj.schema.compare(db, Qt::CaseInsensitive) == 0) ||
-                    obj.schema.compare(db, Qt::CaseInsensitive) == 0;
-                if (!objMatches || obj.name.isEmpty())
-                  continue;
-                if (!partial.isEmpty() && !obj.name.startsWith(partial, Qt::CaseInsensitive))
-                  continue;
-                const QString k = obj.name.toLower();
-                if (seenFed.contains(k))
-                  continue;
-                seenFed.insert(k);
-                EditorCompletionItem item;
-                item.label = obj.name;
-                item.insertText = obj.name;
-                item.detail = compoundDb + QStringLiteral(" · ") + obj.kind;
-                item.comment = obj.comments.trimmed();
-                item.kind = obj.kind;
-                item.begin = beginPos;
-                item.end = endPos;
-                item.cursor = item.insertText.size();
-                fedItems.push_back(std::move(item));
-                if (fedItems.size() >= int(options.maxItems))
-                  break;
-              }
-              if (fedItems.size() >= int(options.maxItems))
-                break;
-            }
-          }
-          if (!fedItems.isEmpty()) {
-            QVector<EditorCompletionItem> merged = std::move(fedItems);
-            for (auto &orig : result.items) {
-              if (merged.size() >= int(options.maxItems))
-                break;
-              merged.push_back(std::move(orig));
-            }
-            result.items = std::move(merged);
-          }
-        }
-      }
-    }
-    if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList) {
       using K = quesail::DatabaseKind;
       QStringList additions;
       switch (kind) {
@@ -496,11 +348,9 @@ void CompletionTask::run() {
       case K::YugabyteDb: additions = QStringList{"yb_servers","yb_table_properties"}; break;
       default: break;
       }
-      int begin = cursor, end = cursor;
-      while (begin > 0 && (text.at(begin-1).isLetterOrNumber() || text.at(begin-1) == '_')) --begin;
-      while (end < text.size() && (text.at(end).isLetterOrNumber() || text.at(end) == '_')) ++end;
       const auto prefix = text.mid(begin, cursor - begin);
-      if (!prefix.isEmpty()) for (const auto& word : additions) {
+      if (!qualified && !prefix.isEmpty()) for (const auto& word : additions) {
+        if (result.items.size() >= int(options.maxItems)) break;
         if (!word.startsWith(prefix, Qt::CaseInsensitive)) continue;
         const bool exists = std::any_of(result.items.cbegin(),result.items.cend(),[&](const auto& option) {
             return option.label.compare(word,Qt::CaseInsensitive) == 0;
@@ -590,6 +440,12 @@ void SqlCompletionController::setMetadataSnapshot(
   if (refresh)
     request(activation);
 }
+// Store only the span, never the SQL. Cursor movement alone is not
+// evidence that the left half of an existing identifier was just typed.
+void SqlCompletionController::noteEdit(int position, int removed, int added) {
+  if (removed || position != insertionEnd_) insertionStart_ = position;
+  insertionEnd_ = position + added;
+}
 void SqlCompletionController::invalidate() {
   ++generation_;
   timer_.stop();
@@ -598,6 +454,16 @@ void SqlCompletionController::invalidate() {
   if (cancel_)
     cancel_->store(true);
   emit cleared();
+}
+void SqlCompletionController::setKeywordCase(quesail::sql::compiler::KeywordCase value) {
+  if (keywordCase_ == value) return;
+  keywordCase_ = value;
+  invalidate();
+}
+void SqlCompletionController::setQualifyColumnsWithAlias(bool enabled) {
+  if (qualifyColumnsWithAlias_ == enabled) return;
+  qualifyColumnsWithAlias_ = enabled;
+  invalidate();
 }
 void SqlCompletionController::setAutoTriggerDelayMs(int ms) {
   autoTriggerDelayMs_ = qBound(0, ms, 2000);
@@ -708,6 +574,54 @@ void SqlCompletionController::request(Activation activation) {
   if (!running_)
     timer_.start(activation == Activation::Manual ? 0 : autoTriggerDelayMs_);
 }
+namespace {
+// An unfinished reference can contain spaces and punctuation. Match the
+// library's normalized names, but keep all edit offsets in the original UTF-16.
+QString snippetKey(const QString &name) {
+  return name.normalized(QString::NormalizationForm_C).toCaseFolded();
+}
+
+int snippetReplacementEnd(const QString &text, int nameStart, int caret,
+                          const QVector<QPair<QString, QString>> &snippets, bool typedPrefix) {
+  static const QRegularExpression suffix(QStringLiteral(R"(^[\p{L}\p{N}\p{M}_$]*)"));
+  // Snippet names are limited to 140 UTF-16 units. Stay on this line and
+  // never cross into another reference while looking for a closing brace.
+  const auto tail = text.mid(caret, 142).section('\n', 0, 0).section('{', 0, 0);
+  const int end = caret + int(suffix.match(tail).capturedLength());
+  const auto close = tail.indexOf('}');
+  if (close >= 0) {
+    const int brace = caret + int(close);
+    const auto name = snippetKey(text.mid(nameStart, brace - nameStart).trimmed());
+    const bool simple = brace >= end && text.mid(end, brace - end).trimmed().isEmpty();
+    if (simple || (!name.isEmpty() && std::any_of(snippets.cbegin(), snippets.cend(), [&](const auto &entry) {
+          return snippetKey(entry.first).startsWith(name);
+        })))
+      return brace + (text.mid(brace, 2) == "}}" ? 2 : 1);
+  }
+  if (caret - nameStart > 280 || tail.isEmpty()) return end;
+  // For an unclosed multiword name, consume extra words only if the
+  // complete name is in this library. The temporary index is bounded by
+  // the lookahead, not by the number of saved snippets.
+  QHash<QString, int> endings;
+  for (int i = end - caret; i < tail.size() && tail.at(i) != '}'; ++i) {
+    const auto next = i + 1;
+    if (next < tail.size() && (tail.at(next).isLetterOrNumber() || tail.at(next).isMark() ||
+                               tail.at(next).isLowSurrogate() || tail.at(next) == '_' || tail.at(next) == '$')) continue;
+    endings.insert(snippetKey(text.mid(nameStart, caret + next - nameStart)), caret + next);
+  }
+  const auto word = snippetKey(text.mid(nameStart, end - nameStart));
+  int result = typedPrefix ? caret : end;
+  for (const auto &entry : snippets) {
+    const auto key = snippetKey(entry.first);
+    // Preserve an adjacent clause when it cannot be part of a freshly
+    // typed reference, e.g. the WHERE in "{{snippet: ac|WHERE id = 1".
+    if (key.startsWith(word)) result = std::max(result, end);
+    result = std::max(result, endings.value(key, 0));
+  }
+  return result;
+}
+} // namespace
+
 void SqlCompletionController::start() {
   if (!requested_ || running_)
     return;
@@ -736,15 +650,19 @@ void SqlCompletionController::start() {
           (token.kind == quesail::sql::TokenKind::String || token.kind == quesail::sql::TokenKind::Identifier || token.kind == quesail::sql::TokenKind::Comment)) {
         completionSlots.release(); requested_ = false; emit ready(result); return;
       }
-      const auto prefix = match.captured(1);
-      auto end = snapshot.second;
-      while (end < snapshot.first.size() && snapshot.first.at(end) != '}' && snapshot.first.at(end) != '\n') ++end;
-      if (snapshot.first.mid(end,2) == "}}") end += 2;
+      const auto prefix = snippetKey(match.captured(1));
+      const int start = int(match.capturedStart(1));
+      const bool typed = insertionEnd_ == snapshot.second && insertionStart_ <= start &&
+                         insertionStart_ < insertionEnd_;
+      const int end = snippetReplacementEnd(snapshot.first, start, snapshot.second, snippets_, typed);
       for (const auto &s : snippets_) {
-        if (!s.first.startsWith(prefix,Qt::CaseInsensitive)) continue;
+        if (!snippetKey(s.first).startsWith(prefix)) continue;
         EditorCompletionItem item;
         item.label = s.first; item.insertText = "{{snippet: " + s.first + "}}"; item.kind = "snippet";
         item.detail = s.second; item.begin = match.capturedStart(); item.end = end; item.cursor = item.insertText.size();
+        if (typed && end == snapshot.second && end < snapshot.first.size() &&
+            (snapshot.first.at(end).isLetterOrNumber() || snapshot.first.at(end) == '_'))
+          item.insertText += ' ';
         result.items << item;
         if (result.items.size() >= 128) break;
       }
@@ -754,8 +672,12 @@ void SqlCompletionController::start() {
   auto *task = new CompletionTask;
   task->text = std::move(snapshot.first);
   task->cursor = snapshot.second;
+  if (insertionEnd_ == task->cursor)
+    task->recentInputLength = insertionEnd_ - insertionStart_;
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
+  task->qualifyColumnsWithAlias = qualifyColumnsWithAlias_;
+  task->keywordCase = keywordCase_;
   task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;
   task->schema = schema_;

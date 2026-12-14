@@ -170,7 +170,23 @@ struct ScriptContext::Impl {
   };
   std::map<std::vector<std::string>, std::vector<IoTDbMeasurement>> iotDbDevices;
   bool iotDbCatalogInherited = true;
-  std::vector<RoutineDefinition> routines;
+  // Keep DROP in the script overlay so a deleted routine cannot reappear
+  // through the immutable catalog. An unmodeled rollback clears the overlay.
+  struct RoutineEntry : RoutineDefinition {
+    bool dropped = false;
+  };
+  std::vector<RoutineEntry> routines;
+  std::optional<Diagnostic> recordRoutine(RoutineDefinition definition, bool dropped, SourceRange origin) {
+    auto charge = sizeof(RoutineEntry) + definition.database.size() + definition.schema.size() + definition.name.size();
+    if (definition.tableResult)
+      for (const auto &column : definition.tableResult->columns)
+        charge += sizeof(column) + column.name.size();
+    if (routines.size() >= 1024 || charge > 8 * 1024 * 1024 - bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, origin, "script routine declaration budget exceeded"};
+    bytes += charge;
+    routines.push_back({std::move(definition), dropped});
+    return {};
+  }
   struct Package {
     std::vector<RoutineDefinition> routines;
     std::vector<PackageVariableDefinition> variables;
@@ -237,7 +253,10 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<std::string> trinoCatalog, trinoSchema;
-  std::optional<std::string> selectedSchema, drillPlugin;
+  std::optional<std::string> selectedSchema, drillPlugin, sqlServerDatabase;
+  const std::string &currentSqlServerDatabase() const {
+    return sqlServerDatabase ? *sqlServerDatabase : names.database;
+  }
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   bool vitessInTransaction = false;
   std::unique_ptr<VitessScriptVSchema> vitessVSchema;
@@ -442,6 +461,18 @@ struct ScriptContext::Impl {
   }
   Key relationKey(const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
     auto identity = key(ctx, name);
+    // One physical entry for #t, dbo.#t, tempdb..#t and tempdb.dbo.#t.
+    // Do not borrow a script table for another database or a custom schema.
+    if (dialect == Dialect::SQLServer && !identity.name.empty() && identity.name.front() == '#') {
+      const bool dbo = fold(identity.schema) == "dbo";
+      const bool current = identity.database == canonical(currentSqlServerDatabase());
+      const bool tempdb = fold(identity.database) == "tempdb";
+      if (name.size() == 1 || (tempdb && (identity.schema.empty() || dbo)) ||
+          (!tempdb && current && (dbo || identity.schema == canonical(names.schema)))) {
+        identity.database = "tempdb";
+        identity.schema = "dbo";
+      }
+    }
     if (db2iSystemRelations.empty()) return identity;
     const auto alias = db2iSystemRelations.find(identity);
     if (alias == db2iSystemRelations.end()) return identity;
@@ -1272,8 +1303,8 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->insensitive = dialect != Dialect::CouchbaseSql &&
       dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
       dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
-      (caseInsensitiveIdentifiers(dialect) ||
-       (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
+      (dialect == Dialect::SQLite || caseInsensitiveIdentifiers(dialect) ||
+       (base ? base->relationNameEquals("A", "a") : dialect == Dialect::SQLServer));
   if (d->names.fabricWarehouseCaseSensitive) d->insensitive = !*d->names.fabricWarehouseCaseSensitive;
   if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
 }
@@ -1297,6 +1328,7 @@ void ScriptContext::invalidate() {
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
   d->selectedSchema.reset();
+  d->sqlServerDatabase.reset();
   d->names.informixDatabaseScope = InformixDatabaseScope::Inherited;
   d->vitessTarget.reset();
   d->vitessInTransaction = false;
@@ -1346,6 +1378,7 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->sqlServerDatabase) result.database = *d->sqlServerDatabase;
   if (d->selectedSchema) {
     result.schema = *d->selectedSchema;
     if (d->dialect == Dialect::MySQL && !result.separateMySqlSchema) result.database = *d->selectedSchema;
@@ -1513,10 +1546,9 @@ bool ScriptContext::relationNameEquals(std::string_view a,
 bool ScriptContext::columnNameEquals(std::string_view a,
                                      std::string_view b) const {
   if (d->names.fabricWarehouseCaseSensitive) return relationNameEquals(a, b);
-  if (d->base)
+  if (d->base && d->dialect != Dialect::SQLite)
     return d->base->columnNameEquals(a, b);
-  return mysql(d->dialect) || d->dialect == Dialect::SQLServer ||
-                 d->dialect == Dialect::SQLite
+  return mysql(d->dialect) || d->dialect == Dialect::SQLServer || d->dialect == Dialect::SQLite
              ? fold(std::string(a)) == fold(std::string(b))
              : a == b;
 }
@@ -2771,7 +2803,9 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     const auto exposed = d->pgSchemaOrigins.empty() ? &schema
         : d->postgresVisibleSchema(moves, database, schema);
     if (!exposed || d->cqlShadowsBase(*exposed) || (accept && !accept(database,*exposed,name,kind))) return false;
-    const auto key = d->key({database,*exposed,d->dialect},{name});
+    const auto key = d->dialect == Dialect::SQLServer && !name.empty() && name.front() == '#'
+        ? d->relationKey(ctx, {database, *exposed, name})
+        : d->key({database,*exposed,d->dialect},{name});
     if (d->relations.count(key) || d->couchbaseShadowsBase(key)) return false;
     if (d->layeredRelation(key)) {
       auto local = key;
@@ -2786,15 +2820,32 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
   if (!moves.empty())
     for (auto &relation : out)
       if (const auto moved = moves.find(relation.schema); moved != moves.end()) relation.schema = moved->second;
-  for (const auto &entry : d->relations)
-    if (out.size() < limit && entry.second.state == State::Present &&
-        entry.first.database == d->canonical(ctx.database) &&
-        (!accept || accept(entry.second.table.database,entry.second.table.schema,entry.second.table.name,entry.second.table.kind))) {
-      if (d->layeredRelation(entry.first) && !entry.first.localTemporary)
-        if (const auto *local = d->scopedRelation(entry.first, true);
-            local && local->state == State::Present) continue;
-      out.push_back(entry.second.table);
+  const auto database = d->canonical(ctx.database);
+  const bool tempdb = d->dialect == Dialect::SQLServer && fold(database) == "tempdb";
+  const bool currentSqlServer = d->dialect == Dialect::SQLServer &&
+      (database == d->canonical(d->currentSqlServerDatabase()) || (tempdb && fold(d->currentSqlServerDatabase()) == "tempdb"));
+  for (const auto &entry : d->relations) {
+    if (out.size() >= limit) break;
+    if (entry.second.state != State::Present) continue;
+    const auto &table = entry.second.table;
+    // Complete session tables without inserting "tempdb.dbo." in ordinary
+    // FROM lists. Only an external tempdb lookup needs the physical schema.
+    if ((currentSqlServer || tempdb) && table.sessionTemporary) {
+      const auto &schema = currentSqlServer ? ctx.schema : table.schema;
+      if (!accept || accept(ctx.database, schema, table.name, table.kind)) {
+        out.push_back(table);
+        out.back().database = ctx.database;
+        out.back().schema = schema;
+      }
+      continue;
     }
+    if (entry.first.database != database ||
+        (accept && !accept(table.database, table.schema, table.name, table.kind))) continue;
+    if (d->layeredRelation(entry.first) && !entry.first.localTemporary)
+      if (const auto *local = d->scopedRelation(entry.first, true);
+          local && local->state == State::Present) continue;
+    out.push_back(table);
+  }
   if (out.size() > limit)
     out.resize(limit);
   return out;
@@ -2962,6 +3013,8 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
           ? d->canonical(routine.database) == key.database && d->canonical(std::string(*schema)) == key.schema &&
             (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
           : oraclePackagedRoutineMatches(ctx, routine, name))) {
+      if (d->dialect == Dialect::SQLServer) out.clear();
+      if (routine.dropped) continue;
       out.push_back(routine);
       if (out.back().schema != *schema) out.back().schema = *schema;
     }
@@ -2997,6 +3050,12 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
   }
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
+  if (d->dialect == Dialect::SQLServer) {
+    const auto key = d->key(ctx, name);
+    for (const auto &entry : d->routines)
+      if (entry.dropped && entry.procedure == procedure && entry.database == key.database &&
+          entry.schema == key.schema && relationNameEquals(entry.name, key.name)) return true;
+  }
   if (d->dialect == Dialect::Oracle && !name.empty() && name.size() <= 3) {
     const auto schema = name.size() == 2 ? name.front() : ctx.schema;
     if (name.size() <= 2 && d->oracleSignatureStale(ctx.database, schema, {}, name.back(), procedure))
@@ -3026,10 +3085,16 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
                                 const RoutineNameFilter &accept) const {
   if (!informixCatalogVisible(ctx)) return {};
   const auto moves = d->postgresSchemaMoves(ctx.database);
+  std::map<Key, const RoutineDefinition *> latest;
+  if (d->dialect == Dialect::SQLServer)
+    for (const auto &routine : d->routines)
+      if (routine.procedure == procedure)
+        latest[d->key(ctx, {routine.database, routine.schema, routine.name})] = &routine;
   auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
       [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
         const auto exposed = d->pgSchemaOrigins.empty() ? &schema
             : d->postgresVisibleSchema(moves, database, schema);
+        if (!latest.empty() && latest.count(d->key(ctx, {database, schema, name}))) return false;
         return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
                !d->oracleSignatureStale(database, schema, package, name, procedure) &&
                (!accept || accept(database, *exposed, package, name));
@@ -3059,6 +3124,8 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   for (std::size_t index = 0; index < d->routines.size() && out.size() < limit; ++index) {
     const auto &routine = d->routines[index];
     const auto schema = d->postgresRoutineSchema(index);
+    if (routine.dropped || (!latest.empty() && routine.procedure == procedure &&
+        latest.at(d->key(ctx, {routine.database, routine.schema, routine.name})) != &routine)) continue;
     if (schema && routine.procedure == procedure && relationNameEquals(routine.database, ctx.database) &&
         (!accept || accept(routine.database, std::string(*schema), routine.packageName, routine.name))) {
       out.push_back(routine);
@@ -3090,19 +3157,11 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
         !routineLookupComplete(d->names, name, definition.procedure))
       return {};
   }
-  std::size_t charge = sizeof(definition);
-  for (const auto &part : name)
-    charge += part.size();
-  if (d->routines.size() >= 1024 || charge > 8 * 1024 * 1024 - d->bytes)
-    return Diagnostic{DiagnosticCode::ResourceLimit, origin,
-                      "script routine declaration budget exceeded"};
   auto key = d->key(d->names, name);
   definition.database = key.database;
   definition.schema = key.schema;
   definition.name = name.back();
-  d->bytes += charge;
-  d->routines.push_back(std::move(definition));
-  return {};
+  return d->recordRoutine(std::move(definition), false, origin);
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   if (d->babelfishEstimatedPlan) return {};
@@ -3114,7 +3173,9 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
     return {};
   }
   if (!ast.anonymousBlock) {
-    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin,
+    auto signature = routineSignature(ast);
+    if (ast.sqlServerInlineTable) signature.tableResult = routine.model.sqlServerInlineResult;
+    auto result = declareRoutine(ast.name, std::move(signature), ast.origin,
                                  ast.ifNotExists && ast.action != RoutineDefinitionAction::CreateOrReplace);
     if (!result && d->dialect == Dialect::Oracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
@@ -3920,7 +3981,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (d->dialect == Dialect::Cassandra && d->cqlKeyspaceState(*q.useSchema) == State::Absent)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "CQL keyspace was dropped earlier in this script: " + *q.useSchema};
-    d->selectedSchema = *q.useSchema;
+    // In T-SQL USE selects a database, not a schema. GO only ends the
+    // batch, so preserve the database and the configured schema separately.
+    if (d->dialect == Dialect::SQLServer) d->sqlServerDatabase = *q.useSchema;
+    else d->selectedSchema = *q.useSchema;
     return {};
   }
   if (q.kind == StatementKind::UseSchema && d->dialect == Dialect::Derby && !q.arguments.empty()) {
@@ -4887,6 +4951,22 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  if (d->dialect == Dialect::SQLServer && q.kind == StatementKind::Drop &&
+      (ddl.object == ObjectKind::Function || ddl.object == ObjectKind::Procedure)) {
+    const auto drop = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
+      const auto key = d->key(q.context, name);
+      RoutineDefinition entry;
+      entry.database = key.database;
+      entry.schema = key.schema;
+      entry.name = key.name;
+      entry.procedure = ddl.object == ObjectKind::Procedure;
+      return d->recordRoutine(std::move(entry), true, q.origin);
+    };
+    if (ddl.names.empty()) return drop(ddl.name);
+    for (const auto &name : ddl.names)
+      if (auto diagnostic = drop(name)) return diagnostic;
+    return {};
+  }
   if (ddl.mySqlTablespace) return d->observeMySqlTablespace(q);
   if (program.sourceProfile(q) == DialectProfile{Dialect::MySQL} && ddl.object == ObjectKind::Table) {
     const auto checkTablespace = [&](const std::string &name, SourceRange origin) -> std::optional<Diagnostic> {
@@ -5426,7 +5506,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         return d->relationKey(ddlNames, {target->schema, name.front()});
     return d->relationKey(ddlNames, name);
   };
-  auto key = q.kind == StatementKind::Create ? d->key(ddlNames, ddl.name) : targetKey(ddl.name);
+  auto key = q.kind == StatementKind::Create && d->dialect != Dialect::SQLServer
+      ? d->key(ddlNames, ddl.name) : targetKey(ddl.name);
   if (d->dialect == Dialect::SqlAnywhere && !ddl.name.empty() && ddl.object == ObjectKind::Table) {
     const auto *local = d->scopedRelation(key, true);
     const bool localExists = local && local->state == State::Present;
@@ -6018,6 +6099,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
+    if (d->dialect == Dialect::SQLServer && key.database == "tempdb" && key.schema == "dbo" &&
+        !key.name.empty() && key.name.front() == '#' && ddl.object == ObjectKind::Table)
+      table.sessionTemporary = true;
     if (d->dialect == Dialect::Teradata && ddl.globalTemporary) table.sessionTemporary = false;
     if (d->dialect == Dialect::Snowflake) {
       table.snowflakeDynamicTable.reset();

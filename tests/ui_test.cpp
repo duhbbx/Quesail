@@ -9477,6 +9477,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 check(wrap->isChecked(), "toggle changes the setting");
                 spin->setValue(4);
                 dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);
+                auto *acceptOnEnter = dialog->findChild<QCheckBox*>("settingsCompletionAcceptOnEnter");
+                check(acceptOnEnter && acceptOnEnter->isChecked(), "Enter accepts candidates by default");
+                if (acceptOnEnter) acceptOnEnter->setChecked(false);
+                auto *qualify = dialog->findChild<QCheckBox*>("settingsCompletionQualifyWithAlias");
+                check(qualify && !qualify->isChecked(), "optional alias qualification is off by default");
+                if (qualify) qualify->setChecked(true);
+                auto *prefixOnly = dialog->findChild<QCheckBox*>("settingsCompletionPrefixOnly");
+                check(prefixOnly && !prefixOnly->isChecked(), "prefix-only completion is opt-in");
+                if (prefixOnly) prefixOnly->setChecked(true);
                 dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);
                 auto *queryStatements = dialog->findChild<QSpinBox*>("settingsQueryStatementLimit");
                 auto *fileStatements = dialog->findChild<QSpinBox*>("settingsSqlFileStatementLimit");
@@ -9515,6 +9524,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
         QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
         QVERIFY(!saved.sshCursorBlink);
+        QVERIFY(!saved.completionAcceptOnEnter);
+        QVERIFY(saved.completionQualifyWithAlias);
+        QVERIFY(saved.completionPrefixOnly);
         QCOMPARE(saved.databaseConsole.inputFontSize, 15);
         QCOMPARE(saved.databaseConsole.outputFontSize, 18);
         QCOMPARE(saved.databaseConsole.inputLines, 410);
@@ -13569,6 +13581,7 @@ a
         QTemporaryDir directory;
         ApplicationSettings settings;
         settings.databaseConsole = {15, 17, 2, 2, 50};
+        settings.automaticUpdateCheck = false;
         saveApplicationSettings(quesail::localStorePath(directory.path()), settings);
         quesail::ConnectionProfile fixture;
         fixture.driver = quesail::DatabaseKind::SQLite;
@@ -13638,6 +13651,16 @@ a
         QTRY_VERIFY(popup->isVisible());
         QTest::keyClick(command, Qt::Key_Return);
         QVERIFY(command->toPlainText().startsWith("SELECT", Qt::CaseInsensitive));
+        QVERIFY(output->toPlainText().isEmpty() && consoleFinished.isEmpty());
+
+        // With Enter acceptance off, a visible popup must never cause submission.
+        settings.completionAcceptOnEnter = false;
+        command->applyPreferences(settings, settings.databaseConsole.inputFontSize);
+        command->clear();
+        QTest::keyClicks(command, "SEL");
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(command, Qt::Key_Return);
+        QCOMPARE(command->toPlainText(), QStringLiteral("SEL\n"));
         QVERIFY(output->toPlainText().isEmpty() && consoleFinished.isEmpty());
 
         const auto completeCandidate = [command, popup](const QString& text, const QString& candidate) {

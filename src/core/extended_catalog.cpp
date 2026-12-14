@@ -28,6 +28,12 @@ QString scopeName(const ConnectionProfile& profile, const CatalogNode& node) {
     return (usesPostgresCompatibleSql(profile.driver) || profile.driver == DatabaseKind::DuckDb) ?
         node.schema : (node.database.isEmpty() ? profile.database : node.database);
 }
+QString olapMaterializedViewsSql(DatabaseKind kind, const QString& scope) {
+    if (kind == DatabaseKind::StarRocks)
+        return "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA=" +
+               olapString(scope) + " AND REFRESH_TYPE='ASYNC' ORDER BY TABLE_NAME";
+    return "SELECT Name FROM mv_infos('database'=" + olapString(scope) + ") ORDER BY Name";
+}
 QString tableListSql(DatabaseKind kind, const QString& scope, bool includeComments = false,
                      bool includeSystem = false) {
     const auto match = literal(scope, kind);
@@ -131,6 +137,34 @@ QueryResult checked(Database& db, const QString& sql, int rows, const Cancellati
     auto result = db.execute(sql, {rows, 8 * 1024 * 1024, 8192}, token);
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     return result;
+}
+// A materialized view can also appear as a regular table or view. Merge
+// before attaching columns, including names missing from information_schema.tables.
+bool mergeOlapViews(MetadataSnapshot& out, QHash<QString, int>& indexes,
+                    const QueryResult& views, const QString& scope) {
+    if (views.cancelled || views.cellTruncated) return false;
+    bool complete = !views.truncated;
+    for (const auto& row : views.rows) {
+        const auto name = row.value(0).toString();
+        if (name.isEmpty()) continue;
+        int index = indexes.value(name, -1);
+        if (index < 0) {
+            if (out.objects.size() >= 15000) {
+                complete = false;
+                continue;
+            }
+            index = out.objects.size();
+            indexes.insert(name, index);
+            MetadataObject view;
+            view.database = scope;
+            view.name = name;
+            out.objects << std::move(view);
+        }
+        auto& view = out.objects[index];
+        view.kind = "materializedView";
+        view.key = scope + ':' + view.kind + ':' + name;
+    }
+    return complete;
 }
 QString firebirdRoutinesSql(bool procedure, bool includePackages) {
     const QString source = procedure ? "PROCEDURE" : "FUNCTION";
@@ -413,13 +447,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node=="functions" && usesOlapRoutines(kind)) {
         return loadOlapRoutines(db,profile,parent,cancel);
     } else if (node=="materializedViews" && hasOlapWorkbench(kind)) {
-        if (kind==DatabaseKind::StarRocks) {
-            for (const auto& row:rows("SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA="+
-                                         olapString(parent.database)+" AND REFRESH_TYPE='ASYNC' ORDER BY TABLE_NAME"))
-                add("materializedView",row.value(0).toString());
-        } else {
-            for (const auto& row:rows("SELECT Name FROM mv_infos('database'="+olapString(parent.database)+") ORDER BY Name"))
-                add("materializedView",row.value(0).toString());
+        QSet<QString> seen;
+        for (const auto& row : rows(olapMaterializedViewsSql(kind, scopeName(profile, parent)))) {
+            const auto name = row.value(0).toString();
+            if (seen.contains(name)) continue;
+            seen.insert(name);
+            add("materializedView", name);
         }
     } else if (node == "materializedViews" && kind == DatabaseKind::ClickHouse) {
         const auto database = literal(scopeName(profile, parent), kind);
@@ -478,13 +511,13 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
         QSet<QString> materialized;
-        if (node=="tables" && hasOlapWorkbench(kind)) {
-            const auto query=kind==DatabaseKind::StarRocks ?
-                "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA="+olapString(scope)+" AND REFRESH_TYPE='ASYNC'" :
-                "SELECT Name FROM mv_infos('database'="+olapString(scope)+")";
+        if (hasOlapWorkbench(kind)) {
+            const auto query = olapMaterializedViewsSql(kind, scope);
             const auto objects=db.execute(query,{10000,8*1024*1024,8192},cancel);
             if (objects.cancelled || cancel->load()) {result.cancelled=true;return result;}
-            for (const auto& row:objects.rows) materialized.insert(row.value(0).toString());
+            result.truncated |= objects.truncated || objects.cellTruncated;
+            if (!objects.cellTruncated)
+                for (const auto& row : objects.rows) materialized.insert(row.value(0).toString());
         }
         if (node=="views" && kind==DatabaseKind::GBase8a && !isSystemCatalogNode(kind,parent) &&
             gbaseMaterializedViewsEnabled(db,cancel)) {
@@ -497,7 +530,9 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             }
         }
         for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
-            const auto view = row.value(1).toString().contains("VIEW", Qt::CaseInsensitive);
+            const auto type = row.value(1).toString();
+            if (hasOlapWorkbench(kind) && type.compare("MATERIALIZED VIEW", Qt::CaseInsensitive) == 0) continue;
+            const auto view = type.contains("VIEW", Qt::CaseInsensitive);
             if (view == (node == "views") && !materialized.contains(row.value(0).toString()))
                 add(view ? "view" : "table", row.value(0).toString(), row.value(2).toString(), true, row.value(3).toString());
         }
@@ -683,12 +718,30 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         object.database = p.database;
         if (schemaLayer) object.schema = scope;
         else object.database = scope;
-        object.kind = kind == DatabaseKind::ClickHouse && row.value(2).toString() == "MaterializedView" ?
-            "materializedView" : row.value(1).toString().contains("VIEW",Qt::CaseInsensitive) ? "view" : "table";
+        const auto type = row.value(1).toString();
+        const bool materialized = (kind == DatabaseKind::ClickHouse && row.value(2).toString() == "MaterializedView") ||
+            (hasOlapWorkbench(kind) && type.compare("MATERIALIZED VIEW", Qt::CaseInsensitive) == 0);
+        object.kind = materialized ? "materializedView" : type.contains("VIEW", Qt::CaseInsensitive) ? "view" : "table";
         object.name = row.value(0).toString();
         object.key = scope + ':' + object.kind + ':' + object.name;
         indexes.insert(object.name,out.objects.size());
         out.objects << std::move(object);
+    }
+    out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
+    if (hasOlapWorkbench(kind)) {
+        bool complete = false;
+        if (!cancel->load() && !tables.cancelled && !columns.cancelled && elapsed.elapsed() < 12000) {
+            try {
+                const auto views = checked(db, olapMaterializedViewsSql(kind, scope), 15000, cancel);
+                if (!cancel->load()) complete = mergeOlapViews(out, indexes, views, scope);
+            } catch (const std::exception&) {
+                if (cancel->load()) throw;
+            }
+        }
+        if (!complete) {
+            out.tablesComplete = false;
+            out.objectWarning = "物化视图目录未完整返回";
+        }
     }
     for (const auto& row : columns.rows) {
         const auto it = indexes.constFind(row.value(0).toString());
@@ -698,7 +751,6 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
             out.objects[*it].columns << std::move(column);
         }
     }
-    out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
     if (firebird && !searchOnly && out.columnsComplete && !cancel->load() && elapsed.elapsed() < 12000) {
         try {

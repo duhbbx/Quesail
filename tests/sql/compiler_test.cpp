@@ -36,6 +36,40 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void postgresParameterTokens() {
+  const std::string head = "SELECT 1, ";
+  const std::string token = "$11名称_2";
+  LanguageOptions options;
+  options.postgresMajor = 15;
+  const auto parsed = compile(Dialect::PostgreSQL, head + token + " FROM t", options);
+  CHECK(!parsed->syntaxValid && has(*parsed, DiagnosticCode::LexicalError));
+  CHECK(parsed->diagnostics.front().range.begin == head.size());
+  CHECK(parsed->diagnostics.front().range.end == head.size() + token.size());
+  options.postgresMajor = 14;
+  success(*compile(Dialect::PostgreSQL, "SELECT $1label", options));
+}
+void postgresArrayBounds() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const std::string sql = "CREATE TABLE measurements(ids int ARRAY, scores numeric(8,2)[4][2], tags text ARRAY[8])";
+  const auto table = compile(pg, sql);
+  success(*table);
+  const auto &columns = table->model.front().ddl->definitions;
+  CHECK(columns.at(0).type.arrayDimensions == 1);
+  CHECK(columns.at(1).type.arrayDimensions == 2);
+  CHECK(columns.at(2).type.arrayDimensions == 1);
+  const auto span = columns.at(1).type.origin;
+  CHECK(sql.substr(span.begin, span.end - span.begin) == "numeric(8,2)[4][2]");
+  const auto cast = compile(pg, "SELECT CAST($1 AS int ARRAY[3]), $2::varchar(8)[5]");
+  success(*cast);
+  for (const auto i : {0, 1})
+    CHECK(cast->model.types.get(projection(*cast, i).sqlType).arrayDimensions == 1);
+  const auto printed = convertSql(pg, pg, sql);
+  CHECK(printed.ok());
+  const auto roundTrip = compile(pg, printed.sql);
+  success(*roundTrip);
+  CHECK(roundTrip->model.front().ddl->definitions.at(1).type.arrayDimensions == 2);
+  CHECK(!compile(Dialect::MySQL, "CREATE TABLE t(a integer ARRAY[4])")->syntaxValid);
+}
 void structuredEditorErrors() {
   const std::string sql = "SELECT '中文😀' FROM parcels WHERE mass = AND ok = 1;\r\nSELECT 3 WHERE 3 =";
   for (auto d : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite, Dialect::SQLServer}) {
@@ -122,6 +156,10 @@ void tableCommentAndHintRoundTrips() {
   CHECK(!generateSql(implicit->model, Dialect::PostgreSQL).ok());
   const auto national = roundTrip(Dialect::Oracle, "SELECT NQ'[don't; split 你好]', n'甲''乙' FROM dual");
   CHECK(projection(*national).unicodeString && projection(*national).value == "don't; split 你好");
+  const auto multibyte = roundTrip(Dialect::Oracle, "SELECT q'éa';bé', NQ'界你好;界', q'😀甲😀' FROM dual");
+  CHECK(projection(*multibyte).value == "a';b");
+  CHECK(projection(*multibyte, 1).unicodeString && projection(*multibyte, 1).value == "你好;");
+  CHECK(projection(*multibyte, 2).value == "甲");
   CHECK(projection(*national, 1).unicodeString && projection(*national, 1).value == "甲'乙");
   const auto invalid = compile(Dialect::SQLServer, "SELECT 1 OPTION (MAXRECURSION 32768)");
   CHECK(!invalid->syntaxValid && !invalid->diagnostics.empty());
@@ -3240,6 +3278,109 @@ void drillQuoteModesFollowTheScript() {
   CHECK(dumpModel(*script).find("\"scope\":\"system\"") != std::string::npos);
   CHECK(dumpModel(*script).find("\"mode\":\"bracket\"") != std::string::npos);
 }
+void clickHouseScalarScopes() {
+  constexpr auto dialect = Dialect::MySQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::ClickHouse;
+  const std::string sql = "WITH 1 AS threshold, threshold + 2 AS upper_bound, "
+                          "source AS (SELECT threshold AS id) "
+                          "SELECT threshold, upper_bound, s.id FROM source s WHERE s.id >= threshold";
+  const auto verify = [&](const std::string &text) {
+    auto parsed = compile(dialect, text, options);
+    success(*parsed);
+    const auto &root = parsed->model.front();
+    CHECK(root.ctes.size() == 1 && root.clickHouseScalars.size() == 2);
+    CHECK(root.clickHouseScalars.at(0).name == "threshold");
+    CHECK(root.clickHouseScalars.at(1).name == "upper_bound");
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto &value = projection(*parsed, i);
+      CHECK(!value.binding && value.clickHouseScalar.scope == root.id);
+      CHECK(value.clickHouseScalar.expression == root.clickHouseScalars.at(i).expression);
+    }
+    CHECK(parsed->model.types.get(projection(*parsed).sqlType).family == TypeFamily::Integer);
+    const auto &nested = parsed->model.at(1);
+    const auto &ref = nested.expressions.at(nested.projections.at(0).expression).clickHouseScalar;
+    CHECK(ref.scope == root.id && ref.expression == root.clickHouseScalars.front().expression);
+    CHECK(dumpAST(*parsed).find("\"clickHouseScalars\":") != std::string::npos);
+    const auto model = dumpModel(*parsed);
+    CHECK(model.find("\"clickHouseScalars\":") != std::string::npos);
+    CHECK(model.find("\"clickHouseScalar\":") != std::string::npos);
+  };
+  verify(sql);
+  FormatOptions formatting;
+  formatting.language = options;
+  const auto formatted = formatSql(dialect, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+  CHECK(!compile(dialect, sql)->syntaxValid);
+
+  auto shadow = compile(dialect, "WITH 1 AS x SELECT x, (WITH 2 AS x SELECT x), (SELECT x)", options);
+  success(*shadow);
+  for (const auto &query : shadow->model.queries) {
+    const auto &ref = query.expressions.at(query.projections.front().expression).clickHouseScalar;
+    CHECK(ref.scope == (query.clickHouseScalars.empty() ? shadow->model.front().id : query.id));
+  }
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "events", {{"id", ValueType::Integer}}});
+  const auto qualified = compile(dialect, "WITH 1 AS id SELECT e.id FROM events e",
+                                 options, &catalog, {"app", "app", dialect});
+  success(*qualified);
+  CHECK(projection(*qualified).binding && !projection(*qualified).clickHouseScalar.scope);
+  auto duplicate = compile(dialect, "WITH 1 AS v, 2 AS v SELECT v", options);
+  CHECK(duplicate->syntaxValid && has(*duplicate, DiagnosticCode::DuplicateAlias));
+
+  // Each use is a reference, even when the fully expanded tree would double at every step.
+  std::string chain = "WITH 1 AS x0";
+  for (int i = 1; i <= 24; ++i) {
+    const auto previous = "x" + std::to_string(i - 1);
+    chain += ", " + previous + " + " + previous + " AS x" + std::to_string(i);
+  }
+  auto linear = compile(dialect, chain + " SELECT x24", options);
+  success(*linear);
+  const auto &q = linear->model.front();
+  CHECK(q.expressions.size() < 100 && q.clickHouseScalars.size() == 25);
+  for (std::size_t i = 1; i < q.clickHouseScalars.size(); ++i) {
+    const auto &sum = q.expressions.at(q.clickHouseScalars[i].expression);
+    CHECK(sum.operands.size() == 2);
+    for (const auto operand : sum.operands)
+      CHECK(q.expressions.at(operand).clickHouseScalar.expression == q.clickHouseScalars[i - 1].expression);
+  }
+}
+
+void clickHouseMergeSources() {
+  constexpr auto dialect = Dialect::MySQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::ClickHouse;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "merge", {{"unrelated", ValueType::Integer}}});
+  const std::string sql = "SELECT m.id FROM merge('app', '^orders_.*') AS m WHERE m.qty > 0";
+  const auto verify = [&](const std::string &source) {
+    auto parsed = compile(dialect, source, options, &catalog, {"app", "app", dialect});
+    success(*parsed);
+    const auto &query = parsed->model.front();
+    const auto &table = query.tables.at(0);
+    CHECK(table.clickHouseMerge && !table.definition && !query.catalogChecked);
+    CHECK(table.alias == "m");
+    const auto &merge = *table.clickHouseMerge;
+    CHECK(merge.database && merge.tablePattern && merge.database != merge.tablePattern);
+    CHECK(parsed->source.slice(query.expressions.at(merge.database).origin) == "'app'");
+    CHECK(parsed->source.slice(query.expressions.at(merge.tablePattern).origin) == "'^orders_.*'");
+    CHECK(dumpAST(*parsed).find("\"clickHouseMerge\":") != std::string::npos);
+    CHECK(dumpModel(*parsed).find("\"clickHouseMerge\":") != std::string::npos);
+  };
+  verify(sql);
+  FormatOptions formatting;
+  formatting.language = options;
+  const auto formatted = formatSql(dialect, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+  const auto pattern = compile(dialect, "SELECT * FROM merge('^log_')", options);
+  success(*pattern);
+  CHECK(pattern->model.front().tables.front().clickHouseMerge);
+  CHECK(!pattern->model.front().tables.front().clickHouseMerge->database);
+  CHECK(!compile(dialect, sql)->syntaxValid);
+}
+
 void drillFileTableRetainsInlineTypes() {
   const auto dialect = Dialect::Drill;
   const std::string sql =
@@ -3779,6 +3920,14 @@ void highGoLegacyCompatibility() {
   options.extension = SqlExtension::HighGo;
   options.nativeProductVersion = parseEngineVersion("9.0");
   options.postgresMajor = 9;
+  const std::string package = "CREATE OR REPLACE PACKAGE quesail.pkg AS PROCEDURE log_event(p_id IN number); END pkg;";
+  for (const std::string eol : {"\n", "\r\n", "\r"}) {
+    for (const std::string slash : {"/", "/ -- done", "/ /* done */"}) {
+      const auto checked = checkSqlScript(dialect, package + eol + "  " + slash + eol + "SELECT 1;", options);
+      CHECK(checked.ok() && checked.statements == 2);
+    }
+    CHECK(!checkSqlScript(dialect, package + eol + "/ 2" + eol + "SELECT 1;", options).ok());
+  }
   const auto tags = compileRoutine(dialect, R"SQL(
 CREATE FUNCTION fn_split_tags(p_tags text[])
 RETURNS TABLE (tag text, tag_len integer) LANGUAGE sql IMMUTABLE AS $$
@@ -5722,6 +5871,193 @@ void cockroachExplainModes() {
            "EXPLAIN (OPT, REDACT, ENV) SELECT 1", "EXPLAIN (DDL) SELECT 1"})
     CHECK(!run(text)->ok());
 }
+void sqlServerSelectInto() {
+  constexpr auto tsql = Dialect::SQLServer;
+  const auto compiled = compile(tsql, R"sql(
+    CREATE TABLE dbo.items(id BIGINT PRIMARY KEY, label NVARCHAR(40));
+    WITH inventory AS (SELECT id, label FROM dbo.items)
+    SELECT TOP (1) id AS sku, label, CAST(1 AS DECIMAL(10,2)) AS price
+      INTO [#stage] FROM inventory ORDER BY id;
+    SELECT s.sku, s.label FROM #stage s;
+  )sql");
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 3);
+  const auto &create = compiled->model.at(roots.at(1) - 1);
+  CHECK(create.kind == StatementKind::Create && create.ddl && create.ddl->sqlServerSelectInto && create.source);
+  CHECK(create.ddl->temporary && !create.ddl->globalTemporary);
+  CHECK(compiled->source.slice(*create.ddl->sqlServerSelectInto) == "INTO [#stage]");
+  CHECK(dumpAST(*compiled).find("\"sqlServerSelectInto\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sqlServerSelectInto\":") != std::string::npos);
+  const auto &source = compiled->model.at(create.source - 1);
+  CHECK(source.ctes.size() == 1 && source.limitSyntax == LimitSyntax::Top && !source.ddl);
+  const auto &table = compiled->model.at(roots.back() - 1).tables.front().definition;
+  CHECK(table && table->columns.size() == 3 && table->columns[0].name == "sku");
+  CHECK(table->columns[0].sqlType && table->columns[0].sqlType->bits == 64);
+  CHECK(table->columns[1].sqlType && table->columns[1].sqlType->length == 40);
+  CHECK(table->columns[2].sqlType && table->columns[2].sqlType->precision == 10 &&
+        table->columns[2].sqlType->scale == 2);
+  CHECK(table->primaryKey.empty());
+
+  LanguageOptions sensitive;
+  sensitive.sqlServerCaseSensitiveIdentifiers = true;
+  success(*compile(tsql, "SELECT 1 AS price, 2 AS Price INTO #stage;", sensitive));
+  const auto qualified = compile(tsql, "SELECT 1 AS sku INTO #stage; SELECT s.sku FROM tempdb..#stage s;");
+  success(*qualified);
+  const auto &sourceTable = qualified->model.at(qualified->model.roots.back() - 1).tables.front();
+  CHECK(sourceTable.name == std::vector<std::string>({"tempdb", "", "#stage"}));
+  CHECK(sourceTable.definition && sourceTable.definition->sessionTemporary);
+  CHECK(sourceTable.definition->database == "tempdb" && sourceTable.definition->schema == "dbo");
+  const auto roundTrip = generateSql(qualified->model, tsql);
+  CHECK(roundTrip.ok() && roundTrip.sql.find("[tempdb]..[#stage]") != std::string::npos);
+  success(*compile(tsql, roundTrip.sql));
+  const auto global = compile(tsql, "SELECT 1 AS n INTO ##shared_stage;");
+  success(*global);
+  CHECK(global->model.front().ddl && global->model.front().ddl->globalTemporary);
+}
+
+void sqlServerOmittedSchema() {
+  constexpr auto tsql = Dialect::SQLServer;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "sales", "items", {{"id", ValueType::Integer}}, true, true});
+  catalog.tables.push_back({"app", "dbo", "items", {{"other_id", ValueType::Integer}}, true, true});
+  catalog.tables.push_back({"archive", "dbo", "items", {{"backup_id", ValueType::Integer}}, true, true});
+  auto run = [&](std::string text) { return compile(tsql, text, {}, &catalog, {"app", "sales", tsql}); };
+  const auto local = run("SELECT i.id FROM [app]..[items] AS i");
+  success(*local);
+  CHECK(projection(*local).binding);
+  CHECK(local->model.front().tables.front().name == std::vector<std::string>({"app", "", "items"}));
+  const auto &definition = local->model.front().tables.front().definition;
+  CHECK(definition && definition->schema == "sales");
+  CHECK(has(*run("SELECT i.other_id FROM app..items i"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*run("SELECT 1 FROM app..missing"), DiagnosticCode::UnknownTable));
+  const auto remote = run("SELECT i.backup_id FROM archive..items i");
+  success(*remote);
+  CHECK(!remote->model.front().catalogChecked && !remote->model.front().tables.front().definition);
+  CHECK(!generateSql(remote->model, Dialect::PostgreSQL).ok());
+  const auto explicitSchema = run("SELECT i.backup_id FROM archive.dbo.items i");
+  success(*explicitSchema);
+  CHECK(projection(*explicitSchema).binding);
+  for (const auto *text : {"SELECT i.id FROM app..items i", "INSERT INTO app..items(id) VALUES (7)",
+                           "UPDATE app..items SET id = 7", "DELETE FROM app..items WHERE id = 7"}) {
+    const auto query = run(text);
+    success(*query);
+    const auto printed = generateSql(query->model, tsql);
+    CHECK(printed.ok() && printed.sql.find("[app]..[items]") != std::string::npos);
+    success(*run(printed.sql));
+    const auto formatted = formatSql(tsql, text);
+    CHECK(formatted.ok() && formatted.sql.find("app..items") != std::string::npos);
+    success(*run(formatted.sql));
+  }
+  for (const auto *invalid : {"SELECT * FROM app..", "SELECT * FROM app..items.extra",
+                              "SELECT * FROM app..[]", "SELECT a..id FROM app..items a"})
+    CHECK(!run(invalid)->syntaxValid);
+  for (auto dialect : {Dialect::MySQL, Dialect::PostgreSQL, Dialect::Oracle})
+    CHECK(!compile(dialect, "SELECT * FROM app..items")->syntaxValid);
+}
+
+void oracleBatchAndCommentLayout() {
+  constexpr auto oracle = Dialect::Oracle;
+  const std::string block = "DECLARE PROCEDURE p IS BEGIN NULL; END p; BEGIN p; END;";
+  for (const std::string eol : {"\n", "\r\n", "\r"}) {
+    for (const auto *line : {"/ -- done;  ", "/ /* end */", "/\t-- 注释\t"}) {
+      const auto script = block + eol + "  " + line + eol + "SELECT 1 FROM dual;";
+      const auto checked = checkSqlScript(oracle, script);
+      CHECK(checked.ok() && checked.routines == 1 && checked.statements == 2);
+      const auto formatted = formatSql(oracle, script);
+      CHECK(formatted.ok() && checkSqlScript(oracle, formatted.sql).ok());
+      CHECK(formatted.sql.find("\n/ ") != std::string::npos);
+      CHECK(formatSql(oracle, formatted.sql).sql == formatted.sql);
+    }
+  }
+  CHECK(checkSqlScript(oracle, "SELECT 8\n/ -- divisor\n2 FROM dual;").ok());
+  CHECK(!checkSqlScript(oracle, block + "\n/ 2 -- unsupported\nSELECT 1 FROM dual;").ok());
+  for (auto dialect : {Dialect::Oracle, Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite,
+                       Dialect::SQLServer, Dialect::H2}) {
+    const std::string sql = "-- header \t\r\nselect a, -- first  \r\n b, /* second */\r\n c from t; -- last \t";
+    for (const auto *preset : {"Readable", "Compact", "Expanded"}) {
+      for (auto commas : {CommaPosition::Leading, CommaPosition::Trailing}) {
+        auto style = formatPreset(preset);
+        style.commaPosition = commas;
+        const auto formatted = formatSql(dialect, sql, style);
+        CHECK(formatted.ok());
+        CHECK(formatted.sql.find("-- header \t") != std::string::npos);
+        CHECK(formatted.sql.find("a, -- first  ") != std::string::npos);
+        CHECK(formatted.sql.find("b, /* second */") != std::string::npos);
+        CHECK(formatted.sql.find("t; -- last \t") != std::string::npos);
+        CHECK(formatSql(dialect, formatted.sql, style).sql == formatted.sql);
+      }
+    }
+  }
+  const auto h2 = formatSql(Dialect::H2, "SELECT 1 // note \t\n+ 2;");
+  CHECK(h2.ok() && h2.sql.find("// note \t\n") != std::string::npos);
+  const auto leading = formatSql(oracle, "select a -- first\n,b from t", formatPreset("Expanded"));
+  CHECK(leading.ok() && leading.sql.find(", b") != std::string::npos);
+}
+
+void sqlServerBatchComments() {
+  constexpr auto tsql = Dialect::SQLServer;
+  for (const std::string input : {"SELECT 1\nGO\nSELECT 2", "SELECT 1\nGO -- end ;\nSELECT 2",
+                                  "SELECT 'GO -- literal'\r\n  go\t-- batch\r\nSELECT 2;"}) {
+    CHECK(checkSqlScript(tsql, input).ok());
+    const auto formatted = formatSql(tsql, input, {});
+    CHECK(formatted.ok());
+    CHECK(checkSqlScript(tsql, formatted.sql).ok());
+    CHECK(formatted.sql.find("\nGO") != std::string::npos || formatted.sql.find("\ngo") != std::string::npos);
+    if (input.find("-- end ;") != std::string::npos)
+      CHECK(formatted.sql.find("GO -- end ;") != std::string::npos);
+  }
+  const std::string body = "BEGIN TRY SELECT 1; SELECT 2; END TRY BEGIN CATCH SELECT ERROR_MESSAGE(); END CATCH;";
+  for (const std::string tail : {"/* end */", "/* outer /* GO */ ; */", "/* a */ /* b */ -- note"}) {
+    const auto input = body + "\r\n GO " + tail + "\r\nSELECT 3;";
+    const auto checked = checkSqlScript(tsql, input);
+    CHECK(checked.ok() && checked.sqlServerControlBatches == 1);
+    const auto formatted = formatSql(tsql, input, {});
+    CHECK(formatted.ok() && formatted.sql.find("GO " + tail) != std::string::npos);
+    CHECK(checkSqlScript(tsql, formatted.sql).ok());
+    CHECK(formatSql(tsql, formatted.sql, {}).sql == formatted.sql);
+  }
+  CHECK(checkSqlScript(tsql, "SELECT N'a\nGO 2\nb';\nGO/* outer */\nSELECT 2;").ok());
+  const std::string cr = "-- intro\rSELECT 1\rGO -- end\rSELECT 2;";
+  const auto split = checkSqlScript(tsql, cr);
+  CHECK(split.ok() && split.statements == 2);
+  const auto physicalLines = formatSql(tsql, cr, {});
+  CHECK(physicalLines.ok() && physicalLines.sql.find("\nGO -- end\n") != std::string::npos);
+  CHECK(!checkSqlScript(tsql, "SELECT 1\nGO/* end */ 3\nSELECT 2").ok());
+  CHECK(!checkSqlScript(tsql, "SELECT 1\nGO 2\nSELECT 2").ok());
+  CHECK(!checkSqlScript(tsql, "SELECT 1\nGO\t2\nSELECT 2").ok());
+  const auto alias = formatSql(tsql, "SELECT 1 AS go", {});
+  CHECK(alias.ok() && alias.sql.find('\n') == std::string::npos);
+}
+
+void oracleDualAndAliasShadowing() {
+  constexpr auto ora = Dialect::Oracle;
+  MemoryCatalog catalog;
+  auto query = [&](std::string text) { return compile(ora, text, {}, &catalog, {"APP","LOCAL",ora}); };
+  const auto dual = query("SELECT d.dummy FROM dual d");
+  success(*dual);
+  CHECK(projection(*dual).binding);
+  CHECK(dual->model.front().tables.front().definition->schema == "SYS");
+  success(*query("SELECT dummy FROM SYS.DUAL"));
+  CHECK(has(*query("SELECT missing FROM dual"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*query("SELECT dummy FROM other.dual"), DiagnosticCode::UnknownTable));
+  CHECK(has(*query("SELECT dummy FROM \"dual\""), DiagnosticCode::UnknownTable));
+  catalog.tables.push_back({"APP","LOCAL","DUAL",{{"CUSTOM",ValueType::Integer}}});
+  success(*query("SELECT custom FROM dual"));
+  CHECK(has(*query("SELECT dummy FROM dual"), DiagnosticCode::UnknownColumn));
+  success(*query("SELECT dummy FROM sys.dual"));
+  success(*query("WITH dual AS (SELECT custom AS x FROM LOCAL.dual) SELECT x FROM dual"));
+  catalog.tables = {{"app","public","users",{{"id", ValueType::Integer}}},
+                    {"app","public","orders",{{"amount", ValueType::Decimal}}}};
+  const auto pg = Dialect::PostgreSQL;
+  for (auto *field : {"id", "amount"}) {
+    auto checked = compile(pg, std::string("WITH cte AS (SELECT a.") + field +
+        " FROM users a) SELECT a.amount AS total FROM orders a ORDER BY total", {}, &catalog, {"app","public",pg});
+    if (std::string(field) == "id") success(*checked);
+    else CHECK(has(*checked, DiagnosticCode::UnknownColumn));
+  }
+}
+
 void cockroachNativeBuiltinProfiles() {
   constexpr auto pg = Dialect::PostgreSQL;
   const DialectProfile profile{pg, SqlExtension::CockroachDb};
@@ -6172,6 +6508,50 @@ void sqlitePaginationExpressions() {
   const auto outer=compile(sqlite,"SELECT (SELECT 17 LIMIT audit_items.item_id) FROM audit_items;",
       {},&catalog,{"owned","main",sqlite});
   CHECK(outer->syntaxValid && has(*outer,DiagnosticCode::UnknownColumn));
+}
+void postgresRelationColumnAliases() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"", "", "orders", {{"id", ValueType::Integer}, {"label", ValueType::String},
+                                              {"amount", ValueType::Decimal}}});
+  auto &original = catalog.tables.front();
+  original.primaryKeyKnown = true;
+  original.primaryKey = {"id"};
+  original.strictUniqueKeys = {{"label", "id"}};
+  const std::string sql = "SELECT a.label, a.id, a.amount, b.id FROM orders AS a(label, id) "
+                          "JOIN orders AS b ON a.label = b.id";
+  const auto parsed = compile(pg, sql, {}, &catalog);
+  success(*parsed);
+  const auto &a = parsed->model.front().tables.front();
+  CHECK(a.columnAliases == std::vector<std::string>({"label", "id"}));
+  CHECK(a.definition && a.definition->columns.size() == 3);
+  CHECK(a.definition->primaryKey == std::vector<std::string>{"label"});
+  CHECK(a.definition->strictUniqueKeys.at(0) == std::vector<std::string>({"id", "label"}));
+  CHECK(a.definition->columns.at(0).type == ValueType::Integer);
+  CHECK(a.definition->columns.at(1).type == ValueType::String);
+  CHECK(original.columns.front().name == "id" && original.primaryKey.front() == "id");
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto &reference = projection(*parsed, i).binding;
+    CHECK(reference && reference->table == i / 3 && reference->column == i % 3);
+  }
+  const auto generated = generateSql(parsed->model, pg);
+  CHECK(generated.ok());
+  const auto roundTrip = compile(pg, generated.sql, {}, &catalog);
+  success(*roundTrip);
+  CHECK(roundTrip->model.front().tables.front().columnAliases == a.columnAliases);
+  CHECK(!generateSql(parsed->model, Dialect::MySQL).ok());
+  CHECK(!compile(Dialect::MySQL, sql)->ok());
+  const auto formatted = formatSql(pg, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(pg, formatted.sql, {}, &catalog));
+  CHECK(formatSql(pg, formatted.sql).sql == formatted.sql);
+  const auto offline = compile(pg, "SELECT x.key_id, x.other FROM events x(key_id)");
+  success(*offline);
+  const auto &shape = offline->model.front().tables.front().definition;
+  CHECK(shape && !shape->complete && !shape->arityKnown && shape->columns.front().name == "key_id");
+  LanguageOptions options;
+  options.limits.columnsPerQuery = 1;
+  CHECK(has(*compile(pg, "SELECT * FROM orders AS x(a,b)", options), DiagnosticCode::ResourceLimit));
 }
 void postgresAnonymousDerivedTables() {
   const auto pg=Dialect::PostgreSQL;
@@ -6898,6 +7278,79 @@ void explicitLikeEscape() {
   CHECK(oracleEmpty->model.types.get(oracleQuery.expressions.at(oracleQuery.where).sqlType).nullability==Nullability::Nullable);
   CHECK(!generateSql(oracleEmpty->model,Dialect::PostgreSQL).ok());
 }
+void sameNameJoinResolution() {
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::MySQL, Dialect::MariaDB,
+                             Dialect::TiDB, Dialect::OceanBase}) {
+    const bool db = isMySqlDialect(dialect);
+    const std::string here = db ? "app" : "public";
+    MemoryCatalog catalog;
+    catalog.tables = {{"app", "public", "users", {{"id", ValueType::Integer}, {"name", ValueType::String}}},
+                      {db ? "archive" : "app", db ? "public" : "archive", "users",
+                       {{"id", ValueType::Integer}, {"external_key", ValueType::String}}}};
+    const auto analyze = [&](std::string sql) {
+      return compile(dialect, std::move(sql), {}, &catalog, {"app", "public", dialect});
+    };
+    for (const auto &left : {std::string("users"), here + ".users"}) {
+      const auto join = " FROM " + left + " JOIN archive.users ON " + here + ".users.id=archive.users.id";
+      const auto q = analyze("SELECT archive.users.id, " + here + ".users.id, name, external_key" + join);
+      success(*q);
+      for (std::size_t i = 0; i < 4; ++i) {
+        const auto &expr = projection(*q, i);
+        CHECK(expr.binding && expr.binding->table == (i == 0 || i == 3 ? 1u : 0u));
+      }
+      CHECK(has(*analyze("SELECT id" + join), DiagnosticCode::AmbiguousColumn));
+      CHECK(has(*analyze("SELECT users.id" + join), DiagnosticCode::AmbiguousColumn));
+      CHECK(has(*analyze("SELECT archive.users.name" + join), DiagnosticCode::UnknownColumn));
+      if (dialect == Dialect::PostgreSQL) {
+        CHECK(has(*analyze("SELECT users.name" + join), DiagnosticCode::AmbiguousColumn));
+        CHECK(has(*analyze("SELECT users.*" + join), DiagnosticCode::AmbiguousColumn));
+        CHECK(has(*analyze("SELECT users" + join), DiagnosticCode::AmbiguousColumn));
+      } else {
+        success(*analyze("SELECT users.name, users.external_key" + join));
+      }
+    }
+    if (dialect == Dialect::SQLite) {
+      const auto merged = analyze("SELECT users.id FROM users FULL JOIN archive.users USING(id)");
+      success(*merged);
+      CHECK(projection(*merged).coalescedBindings.size() == 2);
+      const auto right = analyze("SELECT users.id FROM users NATURAL RIGHT JOIN archive.users");
+      success(*right);
+      CHECK(projection(*right).binding && projection(*right).binding->table == 1);
+    } else {
+      CHECK(has(*analyze("SELECT 1 FROM users JOIN " + here + ".users ON 1=1"), DiagnosticCode::DuplicateAlias));
+      CHECK(has(*analyze("SELECT 1 FROM users a JOIN archive.users a ON 1=1"), DiagnosticCode::DuplicateAlias));
+    }
+    CHECK(has(*analyze("SELECT archive.users.id FROM users a JOIN archive.users b ON 1=1"),
+              DiagnosticCode::UnknownColumn));
+  }
+}
+
+void sqliteMixedCaseResolution() {
+  constexpr auto dialect = Dialect::SQLite;
+  MemoryCatalog catalog;
+  catalog.tables = {{"work", "main", "Users", {{"DisplayName", ValueType::String}}, true, true},
+                    {"work", "main", "Orders", {{"Amount", ValueType::Decimal}}, true, true},
+                    {"main", "main", "Users", {{"unrelated", ValueType::Integer}}, true, true}};
+  const auto analyze = [&](std::string sql) {
+    return compile(dialect, std::move(sql), {}, &catalog, {"work", "main", dialect});
+  };
+  const auto projected = analyze("SELECT u.displayNAME FROM MAIN.users AS U");
+  success(*projected);
+  CHECK(projection(*projected).binding);
+  CHECK(projected->model.front().tables.front().definition->name == "Users");
+  CHECK(has(*analyze("SELECT unrelated FROM main.Users"), DiagnosticCode::UnknownColumn));
+  const auto correlated = analyze("SELECT * FROM users a WHERE EXISTS (SELECT a.DisplayName FROM Orders A)");
+  success(*correlated);
+  const auto &child = correlated->model.queries.back();
+  const auto &field = child.expressions.at(child.projections.at(0).expression);
+  CHECK(field.binding && field.binding->scope == correlated->model.front().id);
+  CHECK(has(*analyze("SELECT * FROM users a WHERE EXISTS (SELECT a.absent FROM Orders A)"),
+            DiagnosticCode::UnknownColumn));
+  success(*analyze("CREATE TABLE MixedCase (UserKey INTEGER); SELECT userkey FROM mixedcase;"));
+  success(*analyze("WITH SourceRows AS (SELECT displayname FROM USERS) SELECT DISPLAYNAME FROM sourcerows"));
+  CHECK(has(*analyze("SELECT name FROM absent"), DiagnosticCode::UnknownTable));
+}
+
 void sqliteEmptyInAndNullTests() {
   const auto d = Dialect::SQLite;
   for (const auto *query : {"SELECT NULL IN ();", "SELECT NULL NOT IN ();"}) {
@@ -9867,6 +10320,24 @@ void sourceAndRecovery() {
     CHECK(emitted.ok() && emitted.sql.find("WITH RECURSIVE") != std::string::npos);
     success(*compile(dialect, emitted.sql));
   }
+  for (const auto dialect : {Dialect::SQLServer, Dialect::Oracle, Dialect::SQLite}) {
+    const std::string source = std::string("WITH seq(n) AS (SELECT 1") +
+        (dialect == Dialect::Oracle ? " FROM dual" : "") +
+        " UNION ALL SELECT s.n+1 FROM seq s WHERE s.n < 6) SELECT n FROM seq;";
+    MemoryCatalog catalog;
+    auto compiled = compile(dialect, source, {}, &catalog);
+    success(*compiled);
+    const auto &root = compiled->model.front();
+    CHECK(!root.recursiveWith && root.ctes.size() == 1);
+    const auto &cte = compiled->model.at(root.ctes.front().query - 1);
+    CHECK(cte.setOperation && cte.setOperation->recursive);
+    const auto &member = compiled->model.at(cte.setOperation->right - 1);
+    CHECK(member.tables.size() == 1 && member.tables.front().workingTableOf == cte.id);
+    CHECK(member.tables.front().query == cte.setOperation->left);
+    const auto emitted = generateSql(compiled->model, dialect);
+    CHECK(emitted.ok() && emitted.sql.find("WITH RECURSIVE") == std::string::npos);
+    success(*compile(dialect, emitted.sql, {}, &catalog));
+  }
   auto nonrecursive = compile(Dialect::PostgreSQL, "WITH RECURSIVE t(n) AS (SELECT 1) SELECT n FROM t;");
   success(*nonrecursive);
   CHECK(nonrecursive->model.front().recursiveWith);
@@ -10063,7 +10534,43 @@ void correlatedScopeAndOwnership() {
   success(*arena);
   CHECK(arena->model.size() == 181);
   CHECK(projection(*arena).binding.has_value());
+
+  // A nested WITH recurses through the statement dispatcher. Each level
+  // contributes a query to the model and consumes the same nesting budget.
+  std::string nestedWith = "SELECT 1 AS n";
+  for (int i = 0; i < 8; ++i) {
+    const auto name = "cte_" + std::to_string(i);
+    nestedWith = "WITH " + name + " AS (" + nestedWith + ") SELECT n FROM " + name;
+  }
+  auto nested = compile(Dialect::PostgreSQL, nestedWith);
+  success(*nested);
+  CHECK(nested->model.size() == 9);
+  CHECK(projection(*nested).binding.has_value());
+#if defined(__APPLE__) || (defined(__linux__) && defined(_GNU_SOURCE)) || defined(_WIN32)
+  // Near the syntax limit the query may fit the parser stack but exhaust
+  // the lowering stack. Never publish a partially filled model in that case.
+  auto nearLimit = nestedWith;
+  for (int i = 8; i < 126; ++i) {
+    const auto name = "cte_" + std::to_string(i);
+    nearLimit = "WITH " + name + " AS (" + nearLimit + ") SELECT n FROM " + name;
+  }
+  auto guarded = compile(Dialect::PostgreSQL, nearLimit);
+  if (guarded->ok()) {
+    CHECK(guarded->model.size() == 127);
+    CHECK(projection(*guarded).binding.has_value());
+  } else {
+    CHECK(has(*guarded, DiagnosticCode::ResourceLimit));
+    CHECK(guarded->model.empty());
+  }
+#endif
   LanguageOptions options;
+  options.limits.nesting = 4;
+  for (const auto &sql : {nestedWith, std::string("SELECT 1 UNION ALL (SELECT 2 UNION ALL "
+                                                 "(SELECT 3 UNION ALL (SELECT 4 UNION ALL (SELECT 5))))")}) {
+    auto limited = compile(Dialect::PostgreSQL, sql, options);
+    CHECK(has(*limited, DiagnosticCode::ResourceLimit));
+    CHECK(limited->model.empty());
+  }
   options.limits.nesting = 12;
   std::string deep = "1";
   for (int i = 0; i < 20; ++i)
@@ -11613,6 +12120,58 @@ void tableLockStatements() {
   catalog.tables.front().name = "records";
   catalog.tables.front().kind = ObjectKind::MaterializedView;
   CHECK(has(*compile(pg, "LOCK TABLE records;", {}, &catalog), DiagnosticCode::InvalidQueryShape));
+}
+void olapViewDefinition() {
+  constexpr auto dialect = Dialect::MySQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "", "daily", {}, true, true, ObjectKind::MaterializedView});
+  catalog.tables.push_back({"app", "", "orders", {}});
+  const NameResolutionContext names{"app", "", dialect};
+  const std::string sql = "SHOW CREATE MATERIALIZED VIEW `app`.`daily`;";
+  for (const auto extension : {SqlExtension::Doris, SqlExtension::SelectDb, SqlExtension::StarRocks}) {
+    LanguageOptions language;
+    language.extension = extension;
+    const auto result = compile(dialect, sql, language, &catalog, names);
+    success(*result);
+    const auto &root = result->model.front();
+    CHECK(root.kind == StatementKind::Inspect && root.inspection);
+    CHECK(root.inspection->object == InspectionObject::MaterializedView);
+    CHECK(root.inspection->target == (std::vector<std::string>{"app", "daily"}));
+    CHECK(root.transactionEffect == TransactionEffect::PreservesTransaction);
+    const auto &fields = root.tables.at(0).definition->columns;
+    CHECK(fields.size() == 2 && fields[0].name == "Materialized View" && fields[1].name == "Create Materialized View");
+    const auto printed = generateSql(result->model, DialectProfile{dialect, extension});
+    CHECK(printed.ok() && printed.sql == sql);
+    CHECK(!generateSql(result->model, dialect).ok());
+    CHECK(!generateSql(result->model, DialectProfile{dialect, extension == SqlExtension::Doris
+        ? SqlExtension::StarRocks : SqlExtension::Doris}).ok());
+    FormatOptions options;
+    options.language = language;
+    const auto formatted = formatSql(dialect, sql, {}, options);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(dialect, formatted.sql, language, &catalog, names));
+    const std::string drop = "DROP MATERIALIZED VIEW IF EXISTS `app`.`daily`;";
+    const auto removal = compile(dialect, drop, language, &catalog, names);
+    success(*removal);
+    const auto &ddl = *removal->model.front().ddl;
+    CHECK(ddl.object == ObjectKind::MaterializedView && ddl.ifExists && ddl.names.size() == 1);
+    CHECK(ddl.name == root.inspection->target);
+    CHECK(generateSql(removal->model, DialectProfile{dialect, extension}).sql == drop);
+    CHECK(!generateSql(removal->model, dialect).ok());
+    CHECK(!generateSql(removal->model, Dialect::PostgreSQL).ok());
+    success(*compile(dialect, "DROP MATERIALIZED VIEW IF EXISTS absent", language, &catalog, names));
+    CHECK(has(*compile(dialect, "DROP MATERIALIZED VIEW absent", language, &catalog, names), DiagnosticCode::UnknownTable));
+    CHECK(has(*compile(dialect, "DROP MATERIALIZED VIEW IF EXISTS orders", language, &catalog, names),
+              DiagnosticCode::InvalidQueryShape));
+    const auto wrong = compile(dialect, "SHOW CREATE MATERIALIZED VIEW app.orders", language, &catalog, names);
+    CHECK(has(*wrong, DiagnosticCode::InvalidQueryShape));
+    CHECK(has(*compile(dialect, "SHOW CREATE MATERIALIZED VIEW missing", language, &catalog, names),
+              DiagnosticCode::UnknownTable));
+    catalog.tables.back().kindKnown = false;
+    success(*compile(dialect, "SHOW CREATE MATERIALIZED VIEW app.orders", language, &catalog, names));
+    catalog.tables.back().kindKnown = true;
+  }
+  CHECK(has(*compile(dialect, sql), DiagnosticCode::UnsupportedSyntax));
 }
 void mysqlInspectionStatements() {
   const std::vector<std::string> statements = {
@@ -14461,6 +15020,15 @@ void invisibleColumnOrdinals() {
 }
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
+      {"SQL Server SELECT INTO creates a typed table", sqlServerSelectInto},
+      {"SQL Server relation with omitted schema", sqlServerOmittedSchema},
+      {"Oracle slash boundaries and end-of-line comments", oracleBatchAndCommentLayout},
+      {"SQL Server batch separators with trailing comments", sqlServerBatchComments},
+      {"Same-name base tables in different namespaces", sameNameJoinResolution},
+      {"SQLite schema, table and alias case resolution", sqliteMixedCaseResolution},
+      {"Oracle DUAL fallback and query-local aliases", oracleDualAndAliasShadowing},
+      {"PostgreSQL parameter tokens", postgresParameterTokens},
+      {"PostgreSQL array bounds", postgresArrayBounds},
       {"editor syntax details and alias ranges", structuredEditorErrors},
       {"SQL Server IIF lowers to searched CASE", sqlServerConditionals},
       {"table comments and query hint round trips", tableCommentAndHintRoundTrips},
@@ -14543,6 +15111,8 @@ int main() {
       {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"Drill quote options affect script lexing, formatting and resumed sessions", drillQuoteModesFollowTheScript},
+      {"ClickHouse scalar WITH aliases retain lexical origin and scope", clickHouseScalarScopes},
+      {"ClickHouse merge keeps pattern arguments separate from physical tables", clickHouseMergeSources},
       {"Drill file macro schema types and source ranges reach the model", drillFileTableRetainsInlineTypes},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"CrateDB object fields, projected arrays and the effective key policy reach the model", crateDbObjectExpressionModel},
@@ -14720,6 +15290,7 @@ int main() {
       {"PostgreSQL column, function, type and relation name contexts",postgresIdentifierContexts},
       {"PostgreSQL pagination expressions, binding and primary grammar",postgresPaginationExpressions},
       {"SQLite pagination expressions, comma order and isolated scope",sqlitePaginationExpressions},
+      {"PostgreSQL named relation column aliases and key metadata", postgresRelationColumnAliases},
       {"PostgreSQL 16+ anonymous derived-table binding and generation",postgresAnonymousDerivedTables},
       {"PostgreSQL non-associative operators and restricted BETWEEN bounds",postgresNonAssociativeExpressions},
       {"Oracle 19c literal/arithmetic row limiting and explicit scope",oraclePaginationLiterals},
@@ -14775,6 +15346,7 @@ int main() {
       {"condition types and quoted routines",conditionTypesAndQuotedRoutines},
       {"output aliases and clause scopes",outputAliasScopes},
       {"operator catalog and resolved routine facts",operatorCatalogAndRoutineFacts},
+      {"OLAP materialized view definitions",olapViewDefinition},
       {"MySQL typed inspection statements",mysqlInspectionStatements},
       {"PostgreSQL and Oracle table lock model",tableLockStatements},
       {"DDL maintenance actions round-trip through the IR", alterTableMaintenanceModel},

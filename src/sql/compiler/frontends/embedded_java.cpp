@@ -656,7 +656,7 @@ TableSource DerbyParser::dialectRowSource() {
   expect(")");
   source.alias = alias(true);
   if (!source.alias) fail("Derby TABLE(function) requires a correlation name");
-  if (at("(")) columnList(source.columnAliases);
+  if (at("(")) columnList(source.columnAliases, true);
   source.range.end = previous().range.end;
   return source;
 }

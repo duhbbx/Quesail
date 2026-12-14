@@ -187,20 +187,21 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     const auto kind = profile->driver;
     const auto catalogDatabase = database.isEmpty() ? profile->database : database;
     const auto lexicalDialect = quesail::connectionScriptDialect(*profile);
+    const auto versions = quesail::compilerServerVersions(*profile);
     auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : quesail::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);
     emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
     const auto expand = workspace_.expandSnippets;
     parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
-                                              kind, catalogDatabase, metadata, lexicalDialect, mode, action, source] {
+                                              kind, catalogDatabase, metadata, lexicalDialect, versions, mode, action, source] {
         quesail::QueryParameterPlan plan;
         QString sql = inputSql;
         auto resolvedSource = source;
         QString error;
         try {
             if (templates && expand) sql = expand(id,catalogDatabase,inputSql);
-            plan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect);
+            plan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect, versions);
             if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
         } catch (const std::exception& failure) {

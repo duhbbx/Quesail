@@ -1,9 +1,12 @@
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
+#include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
+#include "editor_offsets.hpp"
 #include "components.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql_folding.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
@@ -276,10 +279,9 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
     for (auto token : tokens.tokens) {
       if (token.begin > previousEnd)
         prevAt = false;
-      position += QString::fromUtf8(bytes.constData() + previousEnd,
-                                    token.begin - previousEnd).size();
-      const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
-                                              token.end - token.begin);
+      position += quesail::ui::editorLength({bytes.constData() + previousEnd, token.begin - previousEnd});
+      const auto length = quesail::ui::editorLength({bytes.constData() + token.begin, token.end - token.begin});
+      const auto spelling = text.mid(position, length);
       LexedTokenInfo info;
       info.kind = token.kind;
       info.position = position;
@@ -832,7 +834,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         showCompletionList();
       });
   connect(popup, &QTreeView::clicked, this, [this](const QModelIndex &index) {
-    acceptCompletion(index.sibling(index.row(), 0));
+    if (!acceptCompletion(index)) dismissCompletion();
   });
   // Typing can scroll the caret into view after the edit event. Hide any
   // previous list while scrolling, but keep the request for the current text.
@@ -845,19 +847,21 @@ SqlEditor::~SqlEditor() {
   delete completionList_.data();
 }
 
-void SqlEditor::acceptCompletion(const QModelIndex &index) {
-  if (!index.isValid()) return;
-  if (isReadOnly() || document()->revision() != completionRevision_)
-    return;
-  const auto insert = index.data(Qt::UserRole).toString();
-  const auto begin = index.data(Qt::UserRole + 1).toInt(),
-             end = index.data(Qt::UserRole + 2).toInt(),
-             offset = index.data(Qt::UserRole + 3).toInt(),
-             selection = index.data(Qt::UserRole + 4).toInt();
-  if (begin < 0 || end < begin ||
+bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
+  if (!selected.isValid() || isReadOnly() || document()->revision() != completionRevision_)
+    return false;
+  // The second column only displays details. Both click and keyboard
+  // activation must use replacement data from the first column.
+  const auto index = selected.sibling(selected.row(), 0);
+  const auto insert = index.data(CompletionInsertRole).toString();
+  const auto begin = index.data(CompletionBeginRole).toInt(),
+             end = index.data(CompletionEndRole).toInt(),
+             offset = index.data(CompletionCursorRole).toInt(),
+             selection = index.data(CompletionSelectionRole).toInt();
+  if (insert.isEmpty() || begin < 0 || end < begin ||
       end > document()->characterCount() - 1 || offset < 0 ||
-      offset + selection > insert.size())
-    return;
+      offset > insert.size() || selection < 0 || selection > insert.size() - offset)
+    return false;
   auto cursor = textCursor();
   cursor.beginEditBlock();
   cursor.setPosition(begin);
@@ -868,6 +872,7 @@ void SqlEditor::acceptCompletion(const QModelIndex &index) {
   cursor.setPosition(begin + offset + selection, QTextCursor::KeepAnchor);
   setTextCursor(cursor);
   dismissCompletion();
+  return true;
 }
 
 void SqlEditor::dismissCompletion() {
@@ -1106,40 +1111,21 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
       insertPlainText("    ");
     return;
   }
-  const bool completionWasVisible = completionList_ && completionList_->isVisible();
+  const bool completionWasVisible = completionVisible();
   QPlainTextEdit::keyPressEvent(event);
   if (event->key() == Qt::Key_Backspace &&
       !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
-    if (completionWasVisible && completionEnabled_ && !largeDocument_) {
-      const auto caret = textCursor();
-      const int offset = caret.positionInBlock();
-      const auto blockText = caret.block().text();
-      const QChar prev = offset > 0 ? blockText.at(offset - 1) : QChar();
-      if (prev == QLatin1Char('(') || prev == QLatin1Char(',') ||
-          (offset >= 2 && blockText.mid(offset - 2, 2) == QLatin1String("=>"))) {
-        completionController_->request(SqlCompletionController::Activation::ColumnList);
-      } else {
-        auto cursor = caret;
-        cursor.select(QTextCursor::WordUnderCursor);
-        const auto word = cursor.selectedText();
-        const bool spaceAfterToken = prev == QLatin1Char(' ') && offset >= 2 &&
-            !blockText.at(offset - 2).isSpace();
-        if (prev == QLatin1Char('.') || prev == QLatin1Char('%') ||
-            prev == QLatin1Char('{') || prev == QLatin1Char(':') ||
-            spaceAfterToken ||
-            (word.size() >= completionPrefix_ && !prev.isNull() &&
-             (prev.isLetterOrNumber() || prev == QLatin1Char('_') ||
-              prev == QLatin1Char('@') || prev == QLatin1Char('$') ||
-              prev == QLatin1Char('#')))) {
-          completionController_->request();
-        }
-      }
-    }
+    if (completionWasVisible && textCursor().positionInBlock() > 0)
+      requestCompletionForText(QString(document()->characterAt(textCursor().position() - 1)));
     return;
   }
   if (!(event->modifiers() &
         (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
     requestCompletionForText(event->text());
+}
+
+bool SqlEditor::completionVisible() const {
+  return completionList_ && completionList_->isVisible();
 }
 
 bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
@@ -1153,7 +1139,7 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
 #endif
       ) &&
       (event->key() == Qt::Key_N || event->key() == Qt::Key_P);
-  if (isReadOnly() || !completionList_ || !completionList_->isVisible() ||
+  if (isReadOnly() || !completionVisible() ||
       (maskedModifiers && !emacsPopupNav))
     return false;
   const auto key = event->key();
@@ -1161,12 +1147,11 @@ bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
     dismissCompletion();
     return false;
   }
-  if (shouldAcceptCompletionOnKey(key, maskedModifiers, true)) {
-    const auto selected = completionList_->currentIndex();
-    if (selected.isValid() && document()->revision() == completionRevision_)
-      acceptCompletion(selected);
-    else
+  if (shouldAcceptCompletionOnKey(key, maskedModifiers, completionAcceptOnEnter_)) {
+    if (!acceptCompletion(completionList_->currentIndex())) {
       dismissCompletion();
+      return false; // Let the editor handle Tab or Enter normally.
+    }
   } else if (key == Qt::Key_Down || key == Qt::Key_Up ||
              key == Qt::Key_PageDown || key == Qt::Key_PageUp ||
              emacsPopupNav) {
@@ -1294,23 +1279,35 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
     return;
   const auto caret = textCursor();
   const auto offset = caret.positionInBlock();
-  const bool namedArgument = inserted == ">" && offset >= 2 &&
-      caret.block().text().mid(offset - 2, 2) == "=>";
-  if (inserted == "(" || inserted == "," || namedArgument) {
-    completionController_->request(SqlCompletionController::Activation::ColumnList);
-    return;
+  if (!completionPrefixOnly_) {
+    const bool namedArgument = inserted == ">" && offset >= 2 &&
+        document()->characterAt(caret.position() - 2) == QLatin1Char('=');
+    if (inserted == "(" || inserted == "," || namedArgument) {
+      completionController_->request(SqlCompletionController::Activation::ColumnList);
+      return;
+    }
+    if (inserted == "." || inserted == "%" || inserted == "{" || inserted == ":" ||
+        (inserted == " " && shouldAutoTriggerCompletionOnSpace(inserted, caret.block().text(), offset))) {
+      completionController_->request();
+      return;
+    }
   }
-  auto cursor = textCursor();
-  cursor.select(QTextCursor::WordUnderCursor);
-  const auto word = cursor.selectedText();
-  const auto spaceAfterToken = shouldAutoTriggerCompletionOnSpace(
-      inserted, caret.block().text(), caret.positionInBlock());
-  if (inserted == "." || inserted == "%" || inserted == "{" || inserted == ":" ||
-      (word.size() >= completionPrefix_ &&
-       (inserted.back().isLetterOrNumber() || inserted.back() == '_' ||
-        inserted.back() == '@' || inserted.back() == '$' || inserted.back() == '#')) ||
-      spaceAfterToken)
-    completionController_->request();
+  // Only count code points already to the left of the caret. WordUnderCursor
+  // includes a prefilled suffix and may scan the entire line for a short prefix.
+  int pos = caret.position();
+  const int begin = pos - offset;
+  for (int count = 0; count < completionPrefix_; ++count) {
+    if (pos <= begin) return;
+    const auto ch = document()->characterAt(--pos);
+    if (ch.isLowSurrogate() && pos > begin) {
+      const auto high = document()->characterAt(--pos);
+      if (!high.isHighSurrogate() || !QChar::isLetterOrNumber(QChar::surrogateToUcs4(high, ch))) return;
+    } else if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') &&
+               (completionPrefixOnly_ || (ch != '@' && ch != '$' && ch != '#'))) {
+      return;
+    }
+  }
+  completionController_->request();
 }
 
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
@@ -1550,6 +1547,39 @@ void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
   diffLineHighlights_ = std::move(highlights);
   updateEditorSelections();
 }
+// Only scan a small document when the caret actually touches a block
+// keyword. Quoted text, transaction openers and comments are filtered by
+// the same token matcher as the fold gutter.
+static void highlightSqlBlockPair(const QString &source, QTextCursor caret, quesail::sql::Dialect dialect,
+                                  QList<QTextEdit::ExtraSelection> &selections) {
+  if (caret.hasSelection()) return;
+  auto word = caret;
+  word.select(QTextCursor::WordUnderCursor);
+  if (word.selectionEnd() - word.selectionStart() > 8) return;
+  const auto key = word.selectedText().toUpper();
+  if (key != "BEGIN" && key != "END" && key != "IF" && key != "WHILE" && key != "LOOP" &&
+      key != "CASE" && key != "REPEAT" && key != "TRY" && key != "CATCH") return;
+  const auto bytes = source.toUtf8();
+  const std::string_view text(bytes.constData(), std::size_t(bytes.size()));
+  const auto at = std::size_t(source.left(caret.position()).toUtf8().size());
+  const auto lexed = quesail::sql::lex(text, dialect);
+  for (const auto &pair : quesail::sqlBlockPairs(text, dialect, lexed.tokens)) {
+    if (!(pair.opening.begin <= at && at <= pair.opening.end) &&
+        !(pair.closing.begin <= at && at <= pair.closing.end)) continue;
+    for (const auto &token : {pair.opening, pair.closing}) {
+      // Paired tokens only contain ASCII keywords and horizontal spaces.
+      const int start = quesail::ui::editorLength(text.substr(0, token.begin));
+      QTextEdit::ExtraSelection mark;
+      mark.cursor = caret;
+      mark.cursor.setPosition(start);
+      mark.cursor.setPosition(start + int(token.end - token.begin), QTextCursor::KeepAnchor);
+      mark.format.setBackground(QColor("#d6eaff"));
+      selections << mark;
+    }
+    break;
+  }
+}
+
 void SqlEditor::updateEditorSelections() {
   QList<QTextEdit::ExtraSelection> selections;
   QTextEdit::ExtraSelection line;
@@ -1568,6 +1598,8 @@ void SqlEditor::updateEditorSelections() {
     diffMark.format.setBackground(color);
     selections << diffMark;
   }
+  if (!largeDocument_ && document()->characterCount() <= 65536)
+    highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_), selections);
   for (const auto &diagnostic : diagnostics_) {
     QTextEdit::ExtraSelection mark;
     mark.cursor = QTextCursor(document());
@@ -1854,6 +1886,16 @@ bool SqlEditor::viewportEvent(QEvent *event) {
   return QPlainTextEdit::viewportEvent(event);
 }
 
+void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSizeOverride) {
+  completionAcceptOnEnter_ = settings.completionAcceptOnEnter;
+  completionPrefixOnly_ = settings.completionPrefixOnly;
+  completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
+  completionController_->setKeywordCase(settings.formatting.keywordCase);
+  applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
+                   settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
+                   settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);
+}
+
 void SqlEditor::applyPreferences(int size, int indent, bool wrap,
                                  bool completion, int prefix,
                                  int completionDelayMs, double lineSpacing) {
@@ -1929,7 +1971,7 @@ void SqlEditor::setRedisKeys(QVector<QByteArray> keys) {
 void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
                                     QVector<quesail::MetadataSnapshotPtr> related) {
   compilerMetadata_ = snapshot;
-  diagnosticController_->setMetadataSnapshot(snapshot);
+  diagnosticController_->setMetadataSnapshot(snapshot, related);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }
 
@@ -2009,6 +2051,7 @@ void SqlEditor::observeDocument() {
           [this](int position, int removed, int added) {
             if (!removed && !added)
               return;
+            completionController_->noteEdit(position, removed, added);
             checkDocumentSize(position);
             if (largeDocument_) {
               highlightInvalidated_ = true;

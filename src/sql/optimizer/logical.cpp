@@ -524,11 +524,15 @@ public:
         context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
       if (table.trinoUnnest)
         context.fail(table.trinoUnnest->syntax.origin, "Trino collection expansion requires native evaluation");
+      if (table.clickHouseMerge)
+        context.fail(table.clickHouseMerge->origin, "ClickHouse merge requires native table selection");
       if (table.derbyTableFunction)
         context.fail(q.expressions.at(table.derbyTableFunction).origin, "Derby table functions require native evaluation");
       if (table.firebirdProcedure)
         context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
     }
+    if (!q.clickHouseScalars.empty())
+      context.fail(q.origin, "ClickHouse scalar WITH aliases require native expression scope");
     if (analysisOnlyProfile(plan.program.sourceProfile()))
       context.fail(q.origin, "this SQL profile requires the database's native planner");
     for (const auto &expression : q.expressions)

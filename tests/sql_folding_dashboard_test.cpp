@@ -91,6 +91,46 @@ private slots:
         QVERIFY(hasRegion(regions, 20, 23, SqlFoldKind::Block));
     }
 
+    void foldProceduralPairs() {
+        using Dialect = sql::Dialect;
+        const auto mysql = findSqlFoldRegions(QStringLiteral(
+            "DELIMITER $$\nCREATE PROCEDURE x()\nBEGIN\n IF 1 THEN\n WHILE 1 DO\n"
+            " SELECT IF(1,2,3);\n END WHILE;\n END IF;\nEND$$\nDELIMITER ;"), Dialect::MySQL);
+        QVERIFY(hasRegion(mysql, 2, 8, SqlFoldKind::Block));
+        QVERIFY(hasRegion(mysql, 3, 7, SqlFoldKind::Block));
+        QVERIFY(hasRegion(mysql, 4, 6, SqlFoldKind::Block));
+        const auto oracle = findSqlFoldRegions(QStringLiteral(
+            "BEGIN\n IF x THEN\n FOR i IN 1..5 LOOP\n SELECT 'END' FROM dual;\n END LOOP;\n END IF;\nEND;"),
+            Dialect::Oracle);
+        QVERIFY(hasRegion(oracle, 0, 6, SqlFoldKind::Block));
+        QVERIFY(hasRegion(oracle, 1, 5, SqlFoldKind::Block));
+        QVERIFY(hasRegion(oracle, 2, 4, SqlFoldKind::Block));
+        const auto pg = findSqlFoldRegions(QStringLiteral(
+            "DO $body$\nBEGIN\n IF true THEN\n PERFORM 1;\n END IF;\nEND;\n$body$;"), Dialect::PostgreSQL);
+        QVERIFY(hasRegion(pg, 1, 5, SqlFoldKind::Block));
+        QVERIFY(hasRegion(pg, 2, 4, SqlFoldKind::Block));
+        const auto pairs = [](std::string_view src, Dialect dialect) {
+            return sqlBlockPairs(src, dialect, sql::lex(src, dialect).tokens);
+        };
+        const auto guarded = pairs("BEGIN TRY\n BEGIN TRANSACTION; SELECT 1;\n END TRY\n"
+                                   "BEGIN CATCH\n THROW;\n END CATCH", Dialect::SQLServer);
+        QCOMPARE(guarded.size(), std::size_t(2));
+        QVERIFY(pairs("BEGIN\nGO -- next batch\nEND", Dialect::SQLServer).empty());
+        QVERIFY(pairs("BEGIN DISTRIBUTED TRANSACTION; SELECT 2; END", Dialect::SQLServer).empty());
+        QCOMPARE(pairs("BEGIN SELECT 1 END\nIF 1=1 BEGIN SELECT 2 END", Dialect::SQLServer).size(),
+                 std::size_t(2));
+        QCOMPARE(pairs("DO LANGUAGE plpgsql $$ BEGIN NULL; END $$;", Dialect::PostgreSQL).size(),
+                 std::size_t(1));
+        QVERIFY(pairs("DO LANGUAGE plpythonu $$ BEGIN NULL; END $$;", Dialect::PostgreSQL).empty());
+        QVERIFY(pairs("SELECT $$ BEGIN IF true THEN END IF; END $$", Dialect::PostgreSQL).empty());
+        QVERIFY(pairs("CREATE FUNCTION f() RETURNS text AS $$ BEGIN END $$ LANGUAGE plpythonu",
+                      Dialect::PostgreSQL).empty());
+        QCOMPARE(pairs("CREATE FUNCTION f() RETURNS void AS $$ BEGIN NULL; END $$ LANGUAGE plpgsql",
+                       Dialect::PostgreSQL).size(), std::size_t(1));
+        QVERIFY(pairs("SELECT 'BEGIN', `END`; /* BEGIN END */", Dialect::MySQL).empty());
+        QVERIFY(pairs("BEGIN IF 1 THEN SELECT 2; END LOOP;", Dialect::Oracle).empty());
+    }
+
     void foldBeginEndBlockAndIgnoresTransactionBegin() {
         const QString sql = QStringLiteral(
             "BEGIN TRANSACTION;\n"          // 0

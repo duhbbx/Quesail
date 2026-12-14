@@ -109,11 +109,17 @@ void Parser::sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &funct
   spec.language = language != 0;
   spec.limit = limit != 0;
 }
-std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string> relation,
+std::vector<std::string> sqlServerRelationCatalogName(std::vector<std::string> relation,
                                                      const NameResolutionContext &names) {
   while (relation.size() > 1 && relation.front().empty()) relation.erase(relation.begin());
   if (relation.size() > 3 || relation.empty()) return {};
   if (relation.size() == 3 && relation[1].empty()) {
+    // The temp table namespace does not depend on the login's default
+    // schema. Preserve the omitted part in the AST and IR, not this lookup.
+    if (asciiUpper(relation[0]) == "TEMPDB" && !relation[2].empty() && relation[2].front() == '#') {
+      relation[1] = "dbo";
+      return relation;
+    }
     if (names.schema.empty() || asciiUpper(relation[0]) != asciiUpper(names.database)) return {};
     relation[1] = names.schema;
   }
