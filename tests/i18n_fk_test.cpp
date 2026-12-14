@@ -100,6 +100,7 @@ private slots:
     void compositeTranslationCoversStructuredUiStrings();
     void preloadAndAsyncWarmupCachesAllLanguages();
     void queryAnalysisTextEnglishAndObjectList();
+    void versionedWindowTitleTranslations();
 };
 
 #ifndef Q_MOC_RUN
@@ -577,6 +578,17 @@ void I18nFkTest::queryAnalysisTextEnglishAndObjectList() {
     QVERIFY(text.contains(QStringLiteral("1 statement / subquery node(s)")));
     QVERIFY(text.contains(QStringLiteral("1 expression(s)")));
     QVERIFY(text.contains(QStringLiteral("test.test, sales.orders")));
+}
+
+void I18nFkTest::versionedWindowTitleTranslations() {
+    QCOMPARE(trText(QStringLiteral("Quesail v%1 — 数据库工作台"), UiLanguage::ZhCn).arg(QStringLiteral("0.60.22")),
+             QStringLiteral("Quesail v0.60.22 — 数据库工作台"));
+    QCOMPARE(trText(QStringLiteral("Quesail v%1 — 数据库工作台"), UiLanguage::EnUs).arg(QStringLiteral("0.60.22")),
+             QStringLiteral("Quesail v0.60.22 — Database Workbench"));
+    QCOMPARE(trText(QStringLiteral("Quesail v%1 — 数据库工作台（新实例）"), UiLanguage::ZhCn).arg(QStringLiteral("0.60.22")),
+             QStringLiteral("Quesail v0.60.22 — 数据库工作台（新实例）"));
+    QCOMPARE(trText(QStringLiteral("Quesail v%1 — 数据库工作台（新实例）"), UiLanguage::EnUs).arg(QStringLiteral("0.60.22")),
+             QStringLiteral("Quesail v0.60.22 — Database Workbench (New Instance)"));
 }
 
 #endif

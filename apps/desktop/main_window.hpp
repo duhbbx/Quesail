@@ -408,6 +408,7 @@ class MainWindow final : public QMainWindow {
     void applyActiveLanguage(quesail::UiLanguage lang, bool persist = true);
     void retranslateUi();
     void refreshDynamicLanguageLabels();
+    void updateWindowTitle();
     void applyEditorSettings();
     void exportCurrent();
     QueryPane *currentPane() const;

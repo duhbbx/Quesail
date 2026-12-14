@@ -190,8 +190,6 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     mark("application_settings");
 
     // 设置界面的宽高
-    setWindowTitle(primaryInstance_ ? "Quesail — 数据库工作台"
-                                    : "Quesail — 数据库工作台（新实例）");
     setMinimumSize(980, 680);
     resize(1380, 900);
 
@@ -204,6 +202,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     quesail::ui::setCurrentThemeId(quesail::ui::resolveThemeId(preferences_.themeMode));
     setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
     quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage));
+    updateWindowTitle();
     keymapProfile_ = quesail::builtinKeymapProfile(quesail::keymapPresetFromKey(preferences_.keymapPreset));
     quesail::ui::applyTheme(this);
     aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
@@ -4460,7 +4459,25 @@ void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
     }
 }
 
+void MainWindow::updateWindowTitle() {
+    QString version = QCoreApplication::applicationVersion().trimmed();
+    if (version.isEmpty())
+        version = quesail::versionString();
+    const QString title = version.isEmpty()
+        ? quesail::trText(primaryInstance_
+              ? QStringLiteral("Quesail — 数据库工作台")
+              : QStringLiteral("Quesail — 数据库工作台（新实例）"))
+        : quesail::trText(primaryInstance_
+              ? QStringLiteral("Quesail v%1 — 数据库工作台")
+              : QStringLiteral("Quesail v%1 — 数据库工作台（新实例）"))
+              .arg(version);
+    setProperty("_qI18nTitleKey", QVariant());
+    setProperty("_qI18nTitleOut", QVariant());
+    setWindowTitle(title);
+}
+
 void MainWindow::refreshDynamicLanguageLabels() {
+    updateWindowTitle();
     refreshConnectionStates();
     if (navigation_) {
         for (auto *view : navigation_->findChildren<QAbstractItemView *>()) {
@@ -4493,8 +4510,6 @@ void MainWindow::refreshDynamicLanguageLabels() {
 }
 
 void MainWindow::retranslateUi() {
-    setWindowTitle(quesail::trText(primaryInstance_ ? QStringLiteral("Quesail — 数据库工作台")
-                                                    : QStringLiteral("Quesail — 数据库工作台（新实例）")));
     quesail::ui::bumpI18nGeneration();
     quesail::ui::retranslateAllTopLevelWidgets(true);
     refreshDynamicLanguageLabels();
