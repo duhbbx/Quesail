@@ -57,3 +57,34 @@ case oracle-table-name-hidden-by-alias semantic-error UnknownColumn <<SQL
 CREATE TABLE app.local_items (id NUMBER);
 SELECT app.local_items.id FROM app.local_items items;
 SQL
+
+case oracle-owners-distinguish-implicit-names valid <<SQL
+CREATE TABLE app.employees (id NUMBER, local_key NUMBER);
+CREATE TABLE hr.employees (id NUMBER, manager_id NUMBER);
+SELECT app.employees.id, hr.employees.manager_id
+FROM app.employees JOIN hr.employees ON app.employees.id = hr.employees.id;
+SQL
+
+case oracle-quoted-owner-case valid <<SQL
+CREATE TABLE hr.employees (id NUMBER);
+CREATE TABLE "hr".employees (id NUMBER);
+SELECT hr.employees.id, "hr".employees.id
+FROM hr.employees JOIN "hr".employees ON hr.employees.id = "hr".employees.id;
+SQL
+
+case oracle-cross-owner-common-field semantic-error AmbiguousColumn <<SQL
+CREATE TABLE app.employees (id NUMBER);
+CREATE TABLE hr.employees (id NUMBER);
+SELECT id FROM app.employees JOIN hr.employees ON 1 = 1;
+SQL
+
+case oracle-cross-owner-same-explicit-alias semantic-error DuplicateAlias <<SQL
+CREATE TABLE app.employees (id NUMBER);
+CREATE TABLE hr.employees (id NUMBER);
+SELECT 1 FROM app.employees e JOIN hr.employees e ON 1 = 1;
+SQL
+
+case oracle-same-owner-still-needs-alias semantic-error DuplicateAlias <<SQL
+CREATE TABLE app.employees (id NUMBER);
+SELECT 1 FROM app.employees JOIN APP.employees ON 1 = 1;
+SQL

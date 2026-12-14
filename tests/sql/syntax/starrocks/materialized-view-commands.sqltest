@@ -1,0 +1,19 @@
+case qualified-view valid <<SQL
+SHOW CREATE MATERIALIZED VIEW `analytics`.`daily-orders`;
+SQL
+
+case extra-qualifier syntax-error ExpectedToken <<SQL
+SHOW CREATE MATERIALIZED VIEW sales.analytics.mv_daily;
+SQL
+
+case drop-qualified valid <<SQL
+DROP MATERIALIZED VIEW `analytics`.`daily-orders`;
+SQL
+
+case drop-force-not-silent unsupported <<SQL
+DROP MATERIALIZED VIEW mv_orders FORCE;
+SQL
+
+case cascade-not-allowed syntax-error ExpectedToken <<SQL
+DROP MATERIALIZED VIEW mv_daily CASCADE;
+SQL

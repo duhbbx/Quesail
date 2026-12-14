@@ -1,0 +1,52 @@
+catalog shop <<SQL
+CREATE TABLE events (id BIGINT, tenant_id INT);
+SQL
+
+case number valid <<SQL
+WITH 1 AS x SELECT x;
+SQL
+
+case call valid <<SQL
+WITH toDate('2024-01-01') AS d SELECT d;
+SQL
+
+case grouped valid <<SQL
+WITH (1 + 2) AS bias SELECT bias + 1;
+SQL
+
+case mixed valid catalog=shop <<SQL
+WITH 1 AS threshold, filtered AS (SELECT id FROM events WHERE tenant_id > threshold)
+SELECT id FROM filtered WHERE id > threshold;
+SQL
+
+case scalar-and-pattern valid <<SQL
+WITH 1 AS threshold SELECT * FROM merge('app','events_.*') WHERE id >= threshold;
+SQL
+
+case cte-column-list valid <<SQL
+WITH 1 AS threshold, data_source(n) AS (SELECT threshold) SELECT n FROM data_source;
+SQL
+
+case qualified-column valid catalog=shop <<SQL
+WITH 1 AS id SELECT e.id, id FROM events AS e;
+SQL
+
+case repeated semantic-error DuplicateAlias catalog=shop <<SQL
+WITH 1 AS amount, 2 AS amount SELECT amount FROM events;
+SQL
+
+case absent-as syntax-error <<SQL
+WITH 1 x SELECT x;
+SQL
+
+case missing-name syntax-error <<SQL
+WITH 1 AS , 2 AS y SELECT y;
+SQL
+
+case wildcard unsupported <<SQL
+WITH * AS x SELECT x;
+SQL
+
+case non-query unsupported <<SQL
+WITH 1 AS x UPDATE events SET id = x;
+SQL

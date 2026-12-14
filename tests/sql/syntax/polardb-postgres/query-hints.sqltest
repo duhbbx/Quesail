@@ -1,0 +1,25 @@
+case hint-before-statement valid <<SQL
+/*+ SET(polar_csi.enable_query on) */ SELECT 1;
+SQL
+
+case hint-after-keyword valid <<SQL
+SELECT /*+ SET(polar_csi.enable_query on) */ t.id FROM items AS t;
+SQL
+
+case hint-in-cte valid <<SQL
+WITH q AS (SELECT /*+ IndexScan(t idx) */ t.id FROM items t)
+SELECT q.id FROM q;
+SQL
+
+case hint-does-not-mask-missing-column semantic-error UnknownColumn <<SQL
+WITH q AS (SELECT 1 AS id) SELECT /*+ SET(polar_csi.enable_query on) */ q.missing FROM q;
+SQL
+
+case nested-comment-in-hint script-valid <<SQL
+SELECT /*+ SET(polar_csi.enable_query on) /* ; */ */ 1;
+SELECT 2;
+SQL
+
+case unterminated-hint syntax-error LexicalError <<SQL
+SELECT /*+ SET(polar_csi.enable_query on) 1;
+SQL

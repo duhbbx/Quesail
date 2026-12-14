@@ -124,7 +124,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   }
   function.origin.end = previous().range.end;
   source.alias = alias(true);
-  if (source.alias && at("(")) columnList(source.columnAliases);
+  if (source.alias && at("(")) columnList(source.columnAliases, true);
   source.range.end = previous().range.end;
   return source;
 }

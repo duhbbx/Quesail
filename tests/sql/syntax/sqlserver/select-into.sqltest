@@ -1,0 +1,112 @@
+catalog inventory <<DDL
+CREATE TABLE dbo.items(id INT PRIMARY KEY, label NVARCHAR(40));
+CREATE TABLE dbo.stock(item_id INT, qty INT);
+DDL
+
+case tsql-into-join-star valid catalog=inventory <<SQL
+SELECT TOP (5) i.*, s.qty INTO #stage FROM dbo.items i
+JOIN dbo.stock s ON i.id = s.item_id ORDER BY i.id;
+SELECT t.label, t.qty FROM #stage AS t;
+SQL
+
+case tsql-into-cte-set valid catalog=inventory <<SQL
+WITH source_items AS (SELECT id FROM dbo.items)
+SELECT id AS sku INTO dbo.snapshot_items FROM source_items
+UNION ALL SELECT item_id FROM dbo.stock;
+SELECT sku FROM dbo.snapshot_items;
+SQL
+
+case tsql-into-crosses-batch script-valid <<SQL
+SELECT 1 AS id INTO [#stage];
+GO
+SELECT id FROM #stage;
+SQL
+
+case tsql-into-global-temp valid <<SQL
+SELECT item_id = 3, 4 AS qty INTO ##inventory;
+SELECT qty, item_id FROM ##inventory;
+SQL
+
+case tsql-into-missing-source-column semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT i.missing INTO #stage FROM dbo.items i;
+SQL
+
+case tsql-into-unknown-star valid <<SQL
+SELECT * INTO #stage FROM dbo.unknown_items;
+SELECT maybe_present FROM #stage;
+SQL
+
+case tsql-into-generated-column-alias semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT id AS item_key INTO #stage FROM dbo.items;
+SELECT id FROM #stage;
+SQL
+
+case tsql-into-existing-table semantic-error DuplicateAlias catalog=inventory <<SQL
+SELECT id INTO dbo.stock FROM dbo.items;
+SQL
+
+case tsql-into-existing-temp semantic-error DuplicateAlias <<SQL
+SELECT 1 AS n INTO #stage;
+SELECT 2 AS m INTO #stage;
+SQL
+
+case tsql-into-unnamed-expression semantic-error InvalidQueryShape <<SQL
+SELECT 1 + 2 INTO #stage;
+SQL
+
+case tsql-into-duplicate-columns semantic-error DuplicateAlias <<SQL
+SELECT 1 AS amount, 2 AS AMOUNT INTO #stage;
+SQL
+
+case tsql-into-nested syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT 1 AS n INTO #stage) AS nested_query;
+SQL
+
+case tsql-into-insert-source syntax-error ExpectedToken catalog=inventory <<SQL
+INSERT INTO dbo.items(id) SELECT 1 AS n INTO #stage;
+SQL
+
+case tsql-into-set-right syntax-error ExpectedToken <<SQL
+SELECT 1 AS n UNION ALL SELECT 2 AS n INTO #stage;
+SQL
+
+case tsql-into-remote syntax-error ExpectedToken <<SQL
+SELECT 1 AS n INTO srv.db.dbo.items;
+SQL
+
+case tsql-tempdb-lifetime script-valid <<SQL
+SELECT 1 AS id INTO #stage;
+GO
+SELECT s.id FROM tempdb..#stage s;
+DROP TABLE tempdb.dbo.#stage;
+CREATE TABLE tempdb.dbo.#stage (sku INT);
+SELECT s.sku FROM #stage s;
+SQL
+
+case tsql-tempdb-local-column script-error UnknownColumn <<SQL
+SELECT 1 AS id INTO #stage;
+SELECT s.missing FROM tempdb..#stage s;
+SQL
+
+case tsql-tempdb-global-column script-error UnknownColumn <<SQL
+CREATE TABLE ##stage (sku INT);
+SELECT s.missing FROM [tempdb].[dbo].[##stage] s;
+SQL
+
+case tsql-tempdb-mutation script-error UnknownColumn <<SQL
+CREATE TABLE #stage (id INT);
+UPDATE tempdb..#stage SET missing = 42;
+SQL
+
+case tsql-tempdb-drop script-error UnknownTable <<SQL
+CREATE TABLE #stage (id INT);
+DROP TABLE tempdb.dbo.#stage;
+SELECT id FROM #stage;
+SQL
+
+case tsql-tempdb-recreated-column script-error UnknownColumn <<SQL
+CREATE TABLE #stage (id INT);
+DROP TABLE #stage;
+CREATE TABLE tempdb.dbo.#stage (sku INT);
+SELECT id FROM #stage;
+SQL

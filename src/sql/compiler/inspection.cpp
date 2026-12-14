@@ -314,6 +314,10 @@ Statement MySQLParser::inspectionStatement() {
     out.kind = InspectionKind::CreateDefinition;
     if (eat("TABLE")) out.object = InspectionObject::Table;
     else if (eat("VIEW")) out.object = InspectionObject::View;
+    else if (isOlapExtension(context_.options.extension) && eat("MATERIALIZED")) {
+      expect("VIEW");
+      out.object = InspectionObject::MaterializedView;
+    }
     else if (eat("DATABASE") || eat("SCHEMA")) out.object = InspectionObject::Database;
     else if (eat("FUNCTION")) out.object = InspectionObject::Function;
     else if (eat("PROCEDURE")) out.object = InspectionObject::Procedure;
@@ -333,6 +337,7 @@ Statement MySQLParser::inspectionStatement() {
          out.object == InspectionObject::Trigger || out.object == InspectionObject::Event))
       fail("TiDB has no such stored object type", DiagnosticCode::UnsupportedSyntax);
     const auto kind = out.object == InspectionObject::View ? NameCompletionKind::View
+        : out.object == InspectionObject::MaterializedView ? NameCompletionKind::MaterializedView
         : out.object == InspectionObject::Function ? NameCompletionKind::FunctionObject
         : out.object == InspectionObject::Procedure ? NameCompletionKind::ProcedureObject
         : out.object == InspectionObject::Sequence ? NameCompletionKind::Sequence
@@ -530,6 +535,9 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     if (inspection.object == InspectionObject::Sequence) {
       add("Table");
       add("Create Table");
+    } else if (inspection.object == InspectionObject::MaterializedView) {
+      add("Materialized View");
+      add("Create Materialized View");
     }
     break;
   case InspectionKind::Catalogs: case InspectionKind::Schemas: case InspectionKind::Functions:

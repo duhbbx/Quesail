@@ -930,11 +930,7 @@ QueryPane *MainWindow::currentPane() const {
 int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const QIcon &icon) {
     for (auto *editor : pane->findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
-        editor->applyPreferences(
-            preferences_.editorFontSize, preferences_.editorIndentWidth,
-            preferences_.editorWordWrap, preferences_.editorCompletion,
-            preferences_.completionMinPrefix, preferences_.completionTriggerDelayMs,
-            preferences_.editorLineSpacing);
+        editor->applyPreferences(preferences_);
     }
     using Icon = quesail::ui::QuickActionIcon;
     using Kind = quesail::WorkspaceTabKind;
@@ -3448,11 +3444,7 @@ void MainWindow::applyEditorSettings() {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
         editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
-        editor->applyPreferences(
-            preferences_.editorFontSize, preferences_.editorIndentWidth,
-            preferences_.editorWordWrap, preferences_.editorCompletion,
-            preferences_.completionMinPrefix, preferences_.completionTriggerDelayMs,
-            preferences_.editorLineSpacing);
+        editor->applyPreferences(preferences_);
     }
     applyDatabaseConsoleSettings();
     querySessions_->refreshLiveSafety();

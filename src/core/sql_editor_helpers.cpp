@@ -1,4 +1,5 @@
 #include "quesail/sql_editor_helpers.hpp"
+#include "quesail/sql/sqlserver_control.hpp"
 
 #include <QByteArray>
 #include <QSet>
@@ -72,7 +73,47 @@ QVector<MappedToken> lexAllTokens(const QString &sql, sql::Dialect dialect, int 
     return all;
 }
 
-QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffset, sql::Dialect dialect) {
+bool isWord(const MappedToken &tok, const char *kw) {
+    return tok.kind == sql::TokenKind::Word && tok.upper == QLatin1String(kw);
+}
+
+bool isSymbol(const MappedToken &tok, const char *sym) {
+    return tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(sym);
+}
+
+bool isWordIn(const MappedToken &tok, std::initializer_list<const char *> words) {
+    if (tok.kind != sql::TokenKind::Word)
+        return false;
+    for (const char *w : words) {
+        if (tok.upper == QLatin1String(w))
+            return true;
+    }
+    return false;
+}
+
+bool isSelectProjectionTerminator(const MappedToken &tok) {
+    return isWordIn(tok, {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
+                          "UNION", "INTERSECT", "EXCEPT", "MINUS", "INTO", "FOR", "WINDOW",
+                          "QUALIFY", "PREWHERE"});
+}
+
+bool isBatchSeparator(const QString &text, const MappedToken &token) {
+    if (!isWord(token, "GO"))
+        return false;
+    int first = token.start16;
+    while (first && (text[first - 1] == ' ' || text[first - 1] == '\t'))
+        --first;
+    if (first && text[first - 1] != '\n' && text[first - 1] != '\r')
+        return false;
+    int end = token.end16;
+    while (end < text.size() && text[end] != '\n' && text[end] != '\r')
+        ++end;
+    const auto line = text.mid(token.start16, end - token.start16).toUtf8();
+    return sql::detail::sqlServerGoLine({line.constData(), size_t(line.size())});
+}
+
+QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffset, sql::Dialect dialect,
+                                             int *endOffset = nullptr) {
     if (cursorOffset < 0 || cursorOffset > sql.size())
         return {};
     const QVector<MappedToken> all = lexAllTokens(sql, dialect, 262144);
@@ -83,20 +124,22 @@ QVector<MappedToken> lexSignificantStatement(const QString &sql, int cursorOffse
     int stmtEnd = all.size();
     int depth = 0;
     for (int i = 0; i < all.size(); ++i) {
-        if (all[i].kind == sql::TokenKind::Symbol) {
-            if (all[i].raw == QLatin1String("("))
-                ++depth;
-            else if (all[i].raw == QLatin1String(")") && depth > 0)
-                --depth;
-            else if (all[i].raw == QLatin1String(";") && depth == 0) {
-                if (cursorOffset <= all[i].end16) {
-                    stmtEnd = i;
-                    break;
-                }
-                stmtStart = i + 1;
+        if (isSymbol(all[i], "("))
+            ++depth;
+        else if (isSymbol(all[i], ")") && depth > 0)
+            --depth;
+        else if ((!depth && isSymbol(all[i], ";")) ||
+                 (dialect == sql::Dialect::SQLServer && isBatchSeparator(sql, all[i]))) {
+            if (cursorOffset <= all[i].end16) {
+                stmtEnd = i;
+                break;
             }
+            stmtStart = i + 1;
+            depth = 0;
         }
     }
+    if (endOffset)
+        *endOffset = stmtEnd < all.size() ? all[stmtEnd].start16 : int(sql.size());
     if (stmtStart >= stmtEnd)
         return {};
     return all.mid(stmtStart, stmtEnd - stmtStart);
@@ -110,49 +153,119 @@ struct TupleSlot {
     QString label;
 };
 
-int parseParenTuple(const QVector<MappedToken> &tokens, int openIndex, QVector<TupleSlot> &slotsOut) {
-    slotsOut.clear();
-    if (openIndex < 0 || openIndex >= tokens.size() || tokens[openIndex].raw != QLatin1String("("))
-        return -1;
-    int depth = 1;
-    int i = openIndex + 1;
-    int itemFirstTok = i;
-    int hitStart = tokens[openIndex].end16;
-    while (i < tokens.size() && depth > 0) {
-        const auto &tok = tokens[i];
-        const bool isOpen = tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String("(");
-        const bool isClose = tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(")");
-        const bool isComma = tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(",");
-        if (isOpen) {
-            ++depth;
-        } else if (isClose) {
-            --depth;
-            if (depth == 0) {
-                if (itemFirstTok < i) {
-                    TupleSlot slot;
-                    slot.start16 = tokens[itemFirstTok].start16;
-                    slot.end16 = tokens[i - 1].end16;
-                    slot.hitStart16 = hitStart;
-                    slot.hitEnd16 = tok.start16;
-                    slot.label = unquoteIdentifier(tokens[itemFirstTok].raw);
-                    slotsOut.push_back(slot);
+// Shared by INSERT targets, VALUES rows and SELECT projections. Separators
+// delimit hit areas, but only actual expression tokens are highlighted.
+enum class InsertList { Columns, Values, Projection };
+int parseInsertList(const QVector<MappedToken> &tokens, int first, InsertList kind,
+                    int statementEnd, QVector<TupleSlot> &out) {
+    const bool projection = kind == InsertList::Projection;
+    int hitStart = tokens[first - 1].end16;
+    int depth = 0;
+    for (int i = first; i <= tokens.size(); ++i) {
+        bool end = i == tokens.size();
+        if (!end) {
+            const auto &tok = tokens[i];
+            if (isSymbol(tok, "(") || isSymbol(tok, "[")) {
+                ++depth;
+                continue;
+            }
+            if (isSymbol(tok, ")") || isSymbol(tok, "]")) {
+                if (depth) {
+                    --depth;
+                    continue;
                 }
-                return i;
+                end = true;
+            } else if (depth) {
+                continue;
+            } else if (projection && (isSelectProjectionTerminator(tok) ||
+                       isWordIn(tok, {"RETURNING", "ON", "SELECT", "INSERT", "OPTION"}))) {
+                end = true;
+            } else if (!isSymbol(tok, ",")) {
+                continue;
             }
-        } else if (isComma && depth == 1) {
-            if (itemFirstTok < i) {
-                TupleSlot slot;
-                slot.start16 = tokens[itemFirstTok].start16;
-                slot.end16 = tokens[i - 1].end16;
-                slot.hitStart16 = hitStart;
-                slot.hitEnd16 = tok.start16;
-                slot.label = unquoteIdentifier(tokens[itemFirstTok].raw);
-                slotsOut.push_back(slot);
-            }
-            itemFirstTok = i + 1;
-            hitStart = tok.end16;
         }
-        ++i;
+        if (!projection && (i == tokens.size() || (end && !isSymbol(tokens[i], ")"))))
+            return -1;
+        // A star may expand to multiple columns. Do not guess its width,
+        // or the ordinal of any following expression in the same arm.
+        if (projection && i > first && isSymbol(tokens[i - 1], "*") &&
+            (i == first + 1 || isSymbol(tokens[i - 2], ".")))
+            return i;
+        const int hitEnd = i < tokens.size() ? tokens[i].start16 : statementEnd;
+        const int start = first < i ? tokens[first].start16 : hitEnd;
+        const int finish = first < i ? tokens[i - 1].end16 : hitEnd;
+        const auto name = kind == InsertList::Columns && first < i
+            ? unquoteIdentifier(tokens[first].raw) : QString{};
+        // Preserve empty positions while typing, including the trailing comma.
+        out.push_back({start, finish, hitStart, hitEnd, name});
+        if (end)
+            return i;
+        first = i + 1;
+        hitStart = tokens[i].end16;
+    }
+    return -1;
+}
+
+int afterParentheses(const QVector<MappedToken> &tokens, int pos) {
+    int depth = 0;
+    for (; pos < tokens.size(); ++pos) {
+        if (isSymbol(tokens[pos], "("))
+            ++depth;
+        else if (isSymbol(tokens[pos], ")") && --depth == 0)
+            return pos + 1;
+    }
+    return -1;
+}
+
+int projectionBegin(const QVector<MappedToken> &tokens, int pos, sql::Dialect dialect) {
+    const auto take = [&](const char *word) {
+        if (pos >= tokens.size() || !isWord(tokens[pos], word))
+            return false;
+        ++pos;
+        return true;
+    };
+    if (take("DISTINCT")) {
+        if (dialect == sql::Dialect::PostgreSQL && take("ON")) {
+            if (pos >= tokens.size() || !isSymbol(tokens[pos], "("))
+                return -1;
+            return afterParentheses(tokens, pos);
+        }
+    } else if (!take("ALL") && dialect == sql::Dialect::MySQL) {
+        take("DISTINCTROW");
+    }
+    if (dialect == sql::Dialect::SQLServer && take("TOP")) {
+        if (pos >= tokens.size())
+            return -1;
+        pos = isSymbol(tokens[pos], "(") ? afterParentheses(tokens, pos) : pos + 1;
+        if (pos < 0)
+            return -1;
+        take("PERCENT");
+        if (take("WITH") && !take("TIES"))
+            return -1;
+    }
+    return pos;
+}
+
+// Ignore nested SELECTs in CTE definitions, scalar subqueries and FROM.
+// Only set operators introduce another projection for this INSERT.
+int findInsertSelect(const QVector<MappedToken> &tokens, int pos, bool first) {
+    bool expectSelect = first;
+    if (first && !isWordIn(tokens[pos], {"WITH", "SELECT"}))
+        return -1;
+    for (; pos < tokens.size(); ++pos) {
+        const auto &tok = tokens[pos];
+        if (isSymbol(tok, "(")) {
+            pos = afterParentheses(tokens, pos);
+            if (pos < 0)
+                return -1;
+            --pos;
+        } else if (isWord(tok, "SELECT")) {
+            return expectSelect ? pos : -1;
+        } else if (isWordIn(tok, {"UNION", "INTERSECT", "EXCEPT", "MINUS"})) {
+            expectSelect = true;
+        } else if (isSymbol(tok, ")") || isWordIn(tok, {"RETURNING", "INSERT", "UPDATE", "DELETE"})) {
+            return -1;
+        }
     }
     return -1;
 }
@@ -176,122 +289,54 @@ InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorO
         !sql.contains(QLatin1String("insert"), Qt::CaseInsensitive))
         return {};
 
-    // Bound lexing to a local statement window around cursorOffset when the buffer is large.
-    constexpr int kMaxWindowChars = 16384;
-    int sliceStart = 0;
-    int sliceEnd = sql.size();
-    if (sql.size() > kMaxWindowChars) {
-        const int searchFrom = qMax(0, cursorOffset - kMaxWindowChars / 2);
-        const int prevSemi = sql.lastIndexOf(QLatin1Char(';'), qMax(0, cursorOffset - 1));
-        if (prevSemi >= searchFrom)
-            sliceStart = prevSemi + 1;
-        else if (searchFrom > 0)
-            sliceStart = searchFrom;
-
-        const int nextSemi = sql.indexOf(QLatin1Char(';'), cursorOffset);
-        const int maxEnd = qMin(sql.size(), sliceStart + kMaxWindowChars);
-        sliceEnd = (nextSemi >= 0 && nextSemi < maxEnd) ? (nextSemi + 1) : maxEnd;
-    }
-
-    const QString sliceSql = (sliceStart == 0 && sliceEnd == sql.size())
-                                 ? sql
-                                 : sql.mid(sliceStart, sliceEnd - sliceStart);
-    if (!sliceSql.contains(QLatin1String("insert"), Qt::CaseInsensitive))
-        return {};
-    const int localCursor = cursorOffset - sliceStart;
-    const QVector<MappedToken> tokens = lexSignificantStatement(sliceSql, localCursor, dialect);
-    if (tokens.isEmpty())
-        return {};
-
+    int statementEnd = 0;
+    const auto tokens = lexSignificantStatement(sql, cursorOffset, dialect, &statementEnd);
     for (int idx = 0; idx < tokens.size(); ++idx) {
-        if (tokens[idx].kind != sql::TokenKind::Word || tokens[idx].upper != QLatin1String("INSERT"))
+        if (!isWord(tokens[idx], "INSERT"))
             continue;
-
-        int colOpen = -1;
-        int depth = 0;
-        for (int j = idx + 1; j < tokens.size(); ++j) {
-            if (tokens[j].kind == sql::TokenKind::Symbol) {
-                if (tokens[j].raw == QLatin1String("(") && depth == 0) {
-                    colOpen = j;
-                    break;
-                }
-                if (tokens[j].raw == QLatin1String("("))
-                    ++depth;
-                else if (tokens[j].raw == QLatin1String(")") && depth > 0)
-                    --depth;
-            } else if (depth == 0 && tokens[j].kind == sql::TokenKind::Word &&
-                       (tokens[j].upper == QLatin1String("VALUES") ||
-                        tokens[j].upper == QLatin1String("VALUE") ||
-                        tokens[j].upper == QLatin1String("SELECT"))) {
-                break;
-            }
-        }
-        if (colOpen < 0)
+        int open = idx + 1;
+        while (open < tokens.size() && !isSymbol(tokens[open], "(") &&
+               !isWordIn(tokens[open], {"VALUES", "VALUE", "SELECT", "INSERT", "SET"}))
+            ++open;
+        if (open >= tokens.size() || !isSymbol(tokens[open], "(") ||
+            isWordIn(tokens[open - 1], {"WITH", "PARTITION", "TOP"}))
             continue;
 
         QVector<TupleSlot> columns;
-        const int colClose = parseParenTuple(tokens, colOpen, columns);
-        if (colClose < 0 || columns.isEmpty())
+        const int close = parseInsertList(tokens, open + 1, InsertList::Columns, statementEnd, columns);
+        if (close < 0 || close + 1 >= tokens.size())
             continue;
 
-        const int valuesKw = colClose + 1;
-        if (valuesKw >= tokens.size() || tokens[valuesKw].kind != sql::TokenKind::Word ||
-            (tokens[valuesKw].upper != QLatin1String("VALUES") &&
-             tokens[valuesKw].upper != QLatin1String("VALUE"))) {
-            continue;
-        }
-
-        QVector<QVector<TupleSlot>> tuples;
-        int pos = valuesKw + 1;
-        while (pos < tokens.size()) {
-            if (tokens[pos].kind != sql::TokenKind::Symbol || tokens[pos].raw != QLatin1String("("))
+        const int colHit = findHitSlot(columns, cursorOffset);
+        int pos = close + 1;
+        const bool values = isWordIn(tokens[pos], {"VALUES", "VALUE"});
+        pos = values ? pos + 1 : findInsertSelect(tokens, pos, true);
+        while (pos >= 0 && pos < tokens.size()) {
+            if (values && !isSymbol(tokens[pos], "("))
+                break;
+            const int first = values ? pos + 1 : projectionBegin(tokens, pos + 1, dialect);
+            if (first < 0)
                 break;
             QVector<TupleSlot> row;
-            const int rowClose = parseParenTuple(tokens, pos, row);
-            if (rowClose < 0)
+            const int end = parseInsertList(tokens, first, values ? InsertList::Values : InsertList::Projection,
+                                            statementEnd, row);
+            if (end < 0)
                 break;
-            tuples.push_back(std::move(row));
-            pos = rowClose + 1;
-            if (pos < tokens.size() && tokens[pos].kind == sql::TokenKind::Symbol &&
-                tokens[pos].raw == QLatin1String(",")) {
-                ++pos;
+            const int hit = colHit >= 0 ? colHit : findHitSlot(row, cursorOffset);
+            if (hit >= 0) {
+                if (hit >= row.size() || hit >= columns.size() || columns[hit].label.isEmpty())
+                    break;
+                const auto &col = columns[hit];
+                const auto &val = row[hit];
+                return {true, hit, int(columns.size()), col.label, col.start16, col.end16 - col.start16,
+                        val.start16, val.end16 - val.start16};
+            }
+            if (values) {
+                if (end + 1 >= tokens.size() || !isSymbol(tokens[end + 1], ","))
+                    break;
+                pos = end + 2;
             } else {
-                break;
-            }
-        }
-        if (tuples.isEmpty())
-            continue;
-
-        if (const int colHit = findHitSlot(columns, localCursor); colHit >= 0) {
-            const QVector<TupleSlot> &row0 = tuples.first();
-            if (colHit < row0.size()) {
-                InsertColumnValueMatch match;
-                match.valid = true;
-                match.columnIndex = colHit;
-                match.columnCount = columns.size();
-                match.columnName = columns[colHit].label;
-                match.colStart = sliceStart + columns[colHit].start16;
-                match.colLength = columns[colHit].end16 - columns[colHit].start16;
-                match.valStart = sliceStart + row0[colHit].start16;
-                match.valLength = row0[colHit].end16 - row0[colHit].start16;
-                return match;
-            }
-        }
-
-        for (const QVector<TupleSlot> &row : tuples) {
-            if (const int valHit = findHitSlot(row, localCursor); valHit >= 0) {
-                if (valHit < columns.size()) {
-                    InsertColumnValueMatch match;
-                    match.valid = true;
-                    match.columnIndex = valHit;
-                    match.columnCount = columns.size();
-                    match.columnName = columns[valHit].label;
-                    match.colStart = sliceStart + columns[valHit].start16;
-                    match.colLength = columns[valHit].end16 - columns[valHit].start16;
-                    match.valStart = sliceStart + row[valHit].start16;
-                    match.valLength = row[valHit].end16 - row[valHit].start16;
-                    return match;
-                }
+                pos = findInsertSelect(tokens, end, false);
             }
         }
     }
@@ -333,24 +378,6 @@ ObjectIdentifierAtCursor findObjectIdentifierAtCursor(const QString &sql, int cu
 }
 
 namespace {
-
-bool isWord(const MappedToken &tok, const char *kw) {
-    return tok.kind == sql::TokenKind::Word && tok.upper == QLatin1String(kw);
-}
-
-bool isSymbol(const MappedToken &tok, const char *sym) {
-    return tok.kind == sql::TokenKind::Symbol && tok.raw == QLatin1String(sym);
-}
-
-bool isWordIn(const MappedToken &tok, std::initializer_list<const char *> words) {
-    if (tok.kind != sql::TokenKind::Word)
-        return false;
-    for (const char *w : words) {
-        if (tok.upper == QLatin1String(w))
-            return true;
-    }
-    return false;
-}
 
 int parseQualifiedTable(const QVector<MappedToken> &tokens, int idx, int limit, QString &tableOut) {
     if (idx < 0 || idx >= limit || !isIdentToken(tokens[idx]))
@@ -429,12 +456,6 @@ QStringList extractFromClauseTables(const QVector<MappedToken> &tokens, int from
         }
     }
     return tables;
-}
-
-bool isSelectProjectionTerminator(const MappedToken &tok) {
-    return isWordIn(tok, {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
-                          "UNION", "INTERSECT", "EXCEPT", "MINUS", "INTO", "FOR", "WINDOW",
-                          "QUALIFY", "PREWHERE"});
 }
 
 bool isSetListTerminator(const MappedToken &tok) {

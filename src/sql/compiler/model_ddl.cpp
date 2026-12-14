@@ -1315,6 +1315,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.yellowbrickLayout = std::move(layout);
   }
   out.sapAseTableLock = in.sapAseTableLock;
+  out.sqlServerSelectInto = in.sqlServerSelectInto;
   if (in.sapAseSelectInto) {
     const auto &source = *in.sapAseSelectInto;
     auto &selectInto = out.sapAseSelectInto.emplace();

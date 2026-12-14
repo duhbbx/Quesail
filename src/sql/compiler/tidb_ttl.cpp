@@ -54,7 +54,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
     if (rule) {
       if (completionNameAhead()) {
         noteTableColumn(ddl.name);
-        auto &candidates = nameCompletionProbe_->tiDbTtlColumns.emplace();
+        auto &candidates = nameCompletionProbe_->ttlColumns.emplace();
         for (const auto &column : ddl.definitions) {
           checkStop(context_);
           const auto type = lowerTypeSpec(context_, column.type);

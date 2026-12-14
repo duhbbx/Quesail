@@ -1,0 +1,23 @@
+case async-view valid <<SQL
+SHOW CREATE MATERIALIZED VIEW mv_daily;
+SQL
+
+case missing-view-keyword syntax-error ExpectedToken <<SQL
+SHOW CREATE MATERIALIZED mv_daily;
+SQL
+
+case missing-view-name syntax-error ExpectedToken <<SQL
+SHOW CREATE MATERIALIZED VIEW;
+SQL
+
+case drop-async-view valid <<SQL
+DROP MATERIALIZED VIEW IF EXISTS analytics.mv_daily;
+SQL
+
+case drop-multiple syntax-error ExpectedToken <<SQL
+DROP MATERIALIZED VIEW mv_sales, mv_orders;
+SQL
+
+case sync-view-not-an-async-view unsupported <<SQL
+DROP MATERIALIZED VIEW mv_daily ON orders;
+SQL

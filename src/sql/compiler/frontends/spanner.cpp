@@ -788,8 +788,32 @@ bool SpannerPostgresParser::customColumnOption(BasicColumnSpec<NamePart, Qualifi
   return true;
 }
 
+void Parser::spannerKeyword(std::string_view keyword, std::size_t ahead) {
+  if (nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
+      tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset)
+    nameCompletionProbe_->keywords.emplace_back(keyword);
+}
+
+void Parser::noteSpannerTtlColumns(const DdlSyntax &ddl) {
+  if (!completionNameAhead()) return;
+  noteTableColumn(ddl.name);
+  auto &columns = nameCompletionProbe_->ttlColumns.emplace();
+  for (const auto &column : ddl.definitions) {
+    checkStop(context_);
+    const auto type = resolveDeclaredType(lowerTypeSpec(context_, column.type),
+        {context_.dialect, context_.options.extension}, TypeUse::Declaration).type;
+    if (possibleSpannerTtlColumn(&type))
+      columns.push_back(canonicalIdentifier(context_.dialect,
+          context_.ast.identifier(column.name.identifier), column.name.quoted));
+  }
+}
+
 bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
+  if (!ddl.spannerTtl) {
+    if (!ddl.spannerInterleave) spannerKeyword("INTERLEAVE IN");
+    spannerKeyword("TTL INTERVAL");
+  }
   if (at("TTL")) {
     if (ddl.spannerTtl) fail("duplicate Spanner TTL clause");
     ttl(ddl, SpannerTtlAction::Create, current().range.begin);
@@ -805,18 +829,27 @@ bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
 BasicSpannerInterleave<QualifiedName> Parser::spannerInterleaveClause() {
   const auto begin = current().range.begin;
   expect("INTERLEAVE");
+  spannerKeyword("IN");
   expect("IN");
+  spannerKeyword("PARENT");
   BasicSpannerInterleave<QualifiedName> layout;
   layout.enforceParent = eat("PARENT");
   layout.parent = referencedName(NameCompletionKind::Table);
+  if (layout.enforceParent) {
+    spannerKeyword("ON DELETE");
+    if (at("ON")) spannerKeyword("DELETE", 1);
+  }
   if (at("ON") && at("DELETE", 1)) {
     take();
     take();
     if (!layout.enforceParent)
       fail("Spanner ON DELETE requires INTERLEAVE IN PARENT", DiagnosticCode::InvalidQueryShape);
+    spannerKeyword("CASCADE");
+    spannerKeyword("NO ACTION");
     if (eat("CASCADE")) layout.onDelete = ReferenceAction::Cascade;
     else {
       expect("NO");
+      spannerKeyword("ACTION");
       expect("ACTION");
       layout.onDelete = ReferenceAction::NoAction;
     }
@@ -853,12 +886,27 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     if (!eat(",")) break;
   }
   expect(")");
-  if (completionNameAhead())
-    nameCompletionProbe_->keywords = {"PRIMARY KEY", ", INTERLEAVE IN", ", ROW DELETION POLICY"};
+  if (completionNameAhead()) {
+    const auto hasKey = [](const auto &constraints) {
+      return std::any_of(constraints.begin(), constraints.end(),
+          [](const auto &key) { return key.kind == ConstraintKind::PrimaryKey; });
+    };
+    if (!hasKey(ddl.constraints) && std::none_of(ddl.definitions.begin(), ddl.definitions.end(),
+          [&](const auto &column) { return hasKey(column.constraints); }))
+      spannerKeyword("PRIMARY KEY");
+  }
+  if (at("PRIMARY")) spannerKeyword("KEY", 1);
   if (at("PRIMARY")) ddl.constraints.push_back(constraintSpec());
+  spannerKeyword(", INTERLEAVE IN");
+  if (at(",")) spannerKeyword("INTERLEAVE IN", 1);
   if (at(",") && at("INTERLEAVE", 1)) {
     take();
     ddl.spannerInterleave = spannerInterleaveClause();
+  }
+  spannerKeyword(", ROW DELETION POLICY");
+  if (at(",")) {
+    spannerKeyword("ROW DELETION POLICY", 1);
+    if (at("ROW", 1)) spannerKeyword("DELETION POLICY", 2);
   }
   if (at(",") && at("ROW", 1) && at("DELETION", 2)) {
     take();
@@ -875,17 +923,20 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
   expect("ROW");
   expect("DELETION");
+  spannerKeyword("POLICY");
   expect("POLICY");
   auto &policy = ddl.spannerTtl.emplace();
   policy.action = action;
   if (action != SpannerTtlAction::Drop) {
     expect("(");
+    spannerKeyword("OLDER_THAN");
     expect("OLDER_THAN");
     expect("(");
-    noteTableColumn(ddl.name);
+    noteSpannerTtlColumns(ddl);
     policy.column = namePart();
     policy.columnOrigin = policy.column->range;
     expect(",");
+    spannerKeyword("INTERVAL");
     expect("INTERVAL");
     policy.intervalOrigin.begin = current().range.begin;
     const bool negative = eat("-");
@@ -895,6 +946,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
     auto amount = take();
     policy.interval = negative ? "-" + amount.value : std::move(amount.value);
     policy.intervalOrigin.end = amount.range.end;
+    spannerKeyword("DAY");
     expect("DAY");
     expect(")");
     expect(")");
@@ -905,6 +957,8 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
 bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto begin = current().range.begin;
+  if ((at("ADD") || at("REPLACE") || at("DROP")) && at("ROW", 1))
+    spannerKeyword("DELETION POLICY", 2);
   if (at("ROW", 1) && at("DELETION", 2)) {
     if (eat("ADD")) rowDeletionPolicy(ddl, SpannerTtlAction::Add, begin);
     else if (eat("REPLACE")) rowDeletionPolicy(ddl, SpannerTtlAction::Alter, begin);
@@ -987,13 +1041,16 @@ void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::si
   auto &policy = ddl.spannerTtl.emplace();
   policy.action = action;
   if (action != SpannerTtlAction::Drop) {
+    spannerKeyword("INTERVAL");
     expect("INTERVAL");
     if (current().kind != TokenKind::String) fail("Spanner TTL requires a quoted interval");
     if (current().value.size() > 4096) fail("Spanner TTL interval is too long", DiagnosticCode::ResourceLimit);
     auto interval = take();
     policy.interval = std::move(interval.value);
     policy.intervalOrigin = interval.range;
+    spannerKeyword("ON");
     expect("ON");
+    noteSpannerTtlColumns(ddl);
     policy.column = namePart();
     policy.columnOrigin = policy.column->range;
   }
@@ -1014,6 +1071,7 @@ bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 void SpannerPostgresParser::customIndexTail(DdlSyntax &ddl) {
   if (!eat("INTERLEAVE")) return;
   const auto begin = previous().range.begin;
+  spannerKeyword("IN");
   expect("IN");
   auto &layout = ddl.spannerIndexInterleave.emplace();
   layout.parent = referencedName(NameCompletionKind::Table);

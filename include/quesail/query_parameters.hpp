@@ -27,9 +27,13 @@ struct QueryParameterPlan {
     QVector<ParameterizedStatement> statements;
 };
 bool mayHaveQueryParameters(DatabaseKind, const QString&);
+// Completion only. Preserve byte offsets and suppress SQL candidates inside
+// a client parameter. Never use this temporary buffer for execution or checks.
+std::optional<std::string> completionParameterSql(DatabaseKind, std::string source, std::size_t cursor);
 QueryParameterPlan inspectQueryParameters(DatabaseKind, const QString& sql, const QString& database,
                                           const QString& schema, MetadataSnapshotPtr metadata = {},
-                                          std::optional<sql::Dialect> lexicalDialect = {});
+                                          std::optional<sql::Dialect> lexicalDialect = {},
+                                          const sql::compiler::ServerVersionOptions& versions = {});
 // Lower MySQL template parameters to native markers, preserving names, shared
 // values and marker ranges for execution analysis and write-safety previews.
 QString nativeQueryParameterSql(DatabaseKind, const QString &, QueryParameterPlan &);

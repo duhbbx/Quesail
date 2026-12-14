@@ -83,7 +83,8 @@ enum class ProceduralKind {
   OracleCollectionIndex,
   OracleForall,
   OracleForallSource,
-  OracleAssignmentTarget
+  OracleAssignmentTarget,
+  TsqlPrint
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -559,6 +560,9 @@ struct RoutineAst {
   BasicTypeSpec<std::vector<std::string>> result;
   ProceduralSymbolId resultTypeSource = 0;
   bool postgresSetReturning = false;
+  bool sqlServerInlineTable = false; // RETURNS TABLE [WITH ...] AS RETURN <query>
+  std::optional<SourceRange> sqlServerSchemaBinding;
+  std::optional<SourceRange> sqlServerEncryption;
   std::shared_ptr<const MariaDbRowType> mariaDbRowResult;
   std::vector<RoutineOutputColumn> postgresOutputColumns;
   std::optional<OraclePackageBody> oraclePackageBody;
@@ -596,6 +600,8 @@ struct ProceduralModelNode {
 struct RoutineModel {
   RoutineAst syntax;
   std::vector<ProceduralModelNode> nodes;
+  // Inferred from the bound SELECT, without executing the function.
+  std::shared_ptr<const TableDefinition> sqlServerInlineResult;
 };
 struct RoutineCompilation {
   RoutineAst ast;

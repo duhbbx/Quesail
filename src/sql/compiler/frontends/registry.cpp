@@ -81,7 +81,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"n1ql", {Dialect::CouchbaseSql, SqlExtension::None}, nullptr},
     {"couchbase-sql++", {Dialect::CouchbaseSql, SqlExtension::None}, nullptr},
     {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
-    {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, nullptr},
+    {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, makeParser<ClickHouseParser>},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}, nullptr},
     {"selectdb", {Dialect::MySQL, SqlExtension::SelectDb}, nullptr},

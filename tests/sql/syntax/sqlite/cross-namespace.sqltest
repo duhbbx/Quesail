@@ -1,0 +1,13 @@
+case sqlite-attached-schema-join script-valid <<SQL
+CREATE TABLE main.items (id integer, title text);
+CREATE TABLE archive.items (id integer, previous_key integer);
+SELECT main.items.id, archive.items.id, items.title, items.previous_key
+FROM main.items JOIN archive.items ON main.items.id = archive.items.id;
+SELECT items.id FROM main.items FULL JOIN archive.items USING(id);
+SQL
+
+case sqlite-conflicting-short-key script-error AmbiguousColumn <<SQL
+CREATE TABLE main.items (id integer);
+CREATE TABLE archive.items (id integer);
+SELECT items.id FROM main.items JOIN archive.items ON 1=1;
+SQL

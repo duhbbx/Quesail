@@ -377,6 +377,8 @@ class RoutineEmitter {
       if (!ast().postgresDirectives.empty())
         fail(ast().postgresDirectives.front().origin,
              "PL/pgSQL compilation directives require PostgreSQL binding and diagnostic semantics");
+      if (ast().sqlServerInlineTable)
+        fail(ast().result.origin, "inline table-valued functions require an explicit target mapping");
       if (postgresSql || ast().postgresSetReturning)
         fail(ast().origin, "PostgreSQL routine result sets require an explicit target mapping");
       if (ast().postgresTrigger)
@@ -526,6 +528,11 @@ class RoutineEmitter {
       auto &node = model.nodes[i];
       returns |= node.syntax.kind == ProceduralKind::Return && !nestedSubprogram[node.syntax.scope];
       if (target != ast().dialect) {
+        if (node.syntax.kind == ProceduralKind::TsqlPrint)
+          fail(node.syntax.origin, "PRINT requires a target message channel");
+        if (ast().dialect == Dialect::SQLServer && !ast().function &&
+            node.syntax.kind == ProceduralKind::Return && !node.code.empty())
+          fail(node.syntax.expression, "SQL Server procedure return status requires an explicit target mapping");
         if (node.postgresScalarQuery)
           fail(node.syntax.expression, "PL/pgSQL SELECT-tail expressions require explicit target cardinality and null semantics");
         const auto implicit = [&](ProceduralSymbolId symbol) {
@@ -646,10 +653,10 @@ class RoutineEmitter {
           !lowerTarget(node.code, target, options, errors))
         throw EmitFailure{errors.front()};
     }
-    if (ast().function && !postgresSql && !returns &&
+    if (ast().function && !ast().sqlServerInlineTable && !postgresSql && !returns &&
         !(ast().dialect == Dialect::PostgreSQL && postgresFunctionAllowsBareReturn(ast())))
       fail(ast().origin, "scalar function has no RETURN");
-    if (ast().function && mssql()) {
+    if (ast().function && mssql() && !ast().sqlServerInlineTable) {
       const auto &body = ast().nodes.at(ast().body);
       if (body.children.empty() ||
           ast().nodes.at(body.children.back()).kind != ProceduralKind::Return)
@@ -1520,6 +1527,9 @@ class RoutineEmitter {
     case ProceduralKind::Null:
       line(mysql() ? "DO 0;" : mssql() ? ";" : "NULL;");
       break;
+    case ProceduralKind::TsqlPrint:
+      line("PRINT " + scalar(node) + ";");
+      break;
     case ProceduralKind::SetNoCountOn:
     case ProceduralKind::SetNoCountOff:
       if (!mssql() || ast().dialect != Dialect::SQLServer || ast().function)
@@ -1566,7 +1576,12 @@ class RoutineEmitter {
           fail(n.origin, "PERFORM needs a SELECT projection in this subset");
         sql.sql.replace(0, 6, "PERFORM");
       }
-      line((n.kind == ProceduralKind::ReturnQuery ? "RETURN QUERY " : "") + sql.sql);
+      if (ast().sqlServerInlineTable) {
+        if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
+        line("RETURN (" + sql.sql + ");");
+      } else {
+        line((n.kind == ProceduralKind::ReturnQuery ? "RETURN QUERY " : "") + sql.sql);
+      }
       break;
     }
     case ProceduralKind::If:
@@ -2385,7 +2400,9 @@ public:
         header += ')';
       if (ast().function) {
         header += oracle() ? " RETURN " : " RETURNS ";
-        if (!ast().postgresOutputColumns.empty()) {
+        if (ast().sqlServerInlineTable) {
+          header += "TABLE";
+        } else if (!ast().postgresOutputColumns.empty()) {
           header += "TABLE (";
           bool comma = false;
           for (const auto &column : ast().postgresOutputColumns) {
@@ -2431,8 +2448,15 @@ public:
         --indent;
         line("END;");
       } else if (mssql()) {
+        if (ast().sqlServerSchemaBinding)
+          line(ast().sqlServerEncryption ? "WITH SCHEMABINDING, ENCRYPTION" : "WITH SCHEMABINDING");
+        else if (ast().sqlServerEncryption)
+          line("WITH ENCRYPTION");
         line("AS");
-        block(ast().body, true);
+        if (ast().sqlServerInlineTable)
+          emit(ast().body);
+        else
+          block(ast().body, true);
       } else {
         if (ast().function)
           line(ast().deterministic ? "DETERMINISTIC" : "NOT DETERMINISTIC");

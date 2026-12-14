@@ -28,9 +28,12 @@ public:
   void setContext(quesail::DatabaseKind, const QString &, const QString &, bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions = {});
   void setMetadataSnapshot(quesail::MetadataSnapshotPtr, QVector<quesail::MetadataSnapshotPtr> related);
   void invalidate();
+  void noteEdit(int position, int removed, int added);
   void setRedisKeys(QVector<QByteArray> keys) { redisKeys_ = std::move(keys); invalidate(); }
   void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
   void setAutoTriggerDelayMs(int ms);
+  void setQualifyColumnsWithAlias(bool enabled);
+  void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
   static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
   static QString normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
@@ -50,10 +53,13 @@ private:
   quesail::MetadataSnapshotPtr metadata_;
   QVector<quesail::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
+  bool qualifyColumnsWithAlias_ = false;
+  quesail::sql::compiler::KeywordCase keywordCase_ = quesail::sql::compiler::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0;
   bool running_ = false, requested_ = false, activeRequest_ = false;
   int autoTriggerDelayMs_ = 150;
+  int insertionStart_ = 0, insertionEnd_ = 0;
   Activation activation_ = Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel_;
   void start();

@@ -89,6 +89,9 @@ struct ApplicationSettings {
         bool associateCsv = false;
         bool associateParquet = false;
     } fileAssociations;
+    bool completionAcceptOnEnter = true;
+    bool completionQualifyWithAlias = false;
+    bool completionPrefixOnly = false;
     int completionMinPrefix = 1;
     int completionTriggerDelayMs = 150;
     double editorLineSpacing = 1.0;

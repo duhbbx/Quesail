@@ -1,0 +1,69 @@
+case select-database valid <<SQL
+USE [archive]]2026];
+SQL
+
+case database-name-required syntax-error ExpectedToken <<SQL
+USE;
+SQL
+
+case database-name-not-a-path syntax-error ExpectedToken <<SQL
+USE archive.dbo;
+SQL
+
+case database-name-not-a-parameter syntax-error ExpectedToken <<SQL
+USE @target;
+SQL
+
+case database-name-not-a-string syntax-error ExpectedToken <<SQL
+USE 'archive';
+SQL
+
+case two-databases-same-schema-and-table script-valid <<SQL
+USE app;
+CREATE TABLE dbo.stock (current_qty int);
+USE [archive]
+GO
+CREATE TABLE dbo.stock (old_qty int);
+SELECT a.current_qty, b.old_qty FROM app.dbo.stock a JOIN dbo.stock b ON a.current_qty = b.old_qty;
+USE app
+SELECT current_qty FROM dbo.stock;
+SQL
+
+case database-change-survives-go script-error UnknownColumn <<SQL
+USE app;
+CREATE TABLE dbo.stock (current_qty int);
+USE archive;
+CREATE TABLE dbo.stock (old_qty int);
+GO
+SELECT current_qty FROM dbo.stock;
+SQL
+
+case temporary-table-and-local-survive-use script-valid <<SQL
+CREATE TABLE #stage (qty int);
+DECLARE @qty int = 1;
+USE [archive];
+SELECT qty + @qty FROM #stage;
+GO
+SELECT qty FROM tempdb.dbo.#stage;
+SQL
+
+case batch-variables-still-expire script-error InvalidQueryShape <<SQL
+DECLARE @qty int = 1;
+USE archive;
+GO
+SELECT @qty;
+SQL
+
+case leading-use-before-control script-valid <<SQL
+USE [archive]
+PRINT DB_NAME();
+IF 1 = 1 PRINT N'connected';
+SQL
+
+case no-switch-in-procedure routine-error ExpectedToken <<SQL
+CREATE PROC report AS BEGIN USE archive; END;
+SQL
+
+case no-implicit-switch-in-procedure routine-error InvalidQueryShape <<SQL
+CREATE PROC report AS BEGIN SELECT 1 USE archive; END;
+SQL

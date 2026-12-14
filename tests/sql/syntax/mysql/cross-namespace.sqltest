@@ -1,0 +1,40 @@
+case mysql-join-databases script-valid <<SQL
+CREATE TABLE sales.items (id int, title varchar(32));
+CREATE TABLE archive.items (id int, previous_key int);
+SELECT sales.items.id, archive.items.id, items.title, items.previous_key
+FROM sales.items JOIN archive.items ON sales.items.id = archive.items.id;
+SQL
+
+case mysql-conflicting-short-key script-error AmbiguousColumn <<SQL
+CREATE TABLE sales.items (id int);
+CREATE TABLE archive.items (id int);
+SELECT items.id FROM sales.items JOIN archive.items ON 1=1;
+SQL
+
+case mysql-qualified-procedure script-valid <<SQL
+CREATE TABLE orders (app_qty int);
+CREATE TABLE archive.orders (archive_qty int);
+DELIMITER $$
+CREATE PROCEDURE archive.load_orders(IN p_id INT)
+BEGIN
+  DECLARE v_qty INT;
+  SELECT o.archive_qty INTO v_qty FROM orders o WHERE o.archive_qty = p_id;
+END$$
+DELIMITER ;
+SELECT app_qty FROM orders;
+SQL
+
+case mysql-qualified-procedure-wrong-owner script-error UnknownColumn <<SQL
+CREATE TABLE orders (app_qty int);
+CREATE TABLE archive.orders (archive_qty int);
+DELIMITER //
+CREATE PROCEDURE archive.load_orders() BEGIN SELECT o.app_qty FROM orders o; END//
+DELIMITER ;
+SQL
+
+case mysql-qualified-function-wrong-owner script-error UnknownColumn <<SQL
+CREATE TABLE orders (app_qty int);
+CREATE TABLE archive.orders (archive_qty int);
+CREATE FUNCTION archive.order_qty() RETURNS INT READS SQL DATA
+RETURN (SELECT MAX(o.app_qty) FROM orders o);
+SQL

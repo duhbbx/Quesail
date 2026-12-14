@@ -1,0 +1,7 @@
+case not-analytical unsupported <<SQL
+SHOW CREATE MATERIALIZED VIEW mv_daily;
+SQL
+
+case not-analytical-drop unsupported <<SQL
+DROP MATERIALIZED VIEW mv_orders;
+SQL

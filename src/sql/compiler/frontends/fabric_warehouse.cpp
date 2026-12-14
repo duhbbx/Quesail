@@ -276,19 +276,6 @@ void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool 
   ddl.fabricWarehouseTable = std::move(layout);
 }
 
-void FabricWarehouseParser::finishDialectStatement(Statement &statement) {
-  if (statement.kind != StatementKind::Select || !statement.ddl || !statement.ddl->fabricWarehouseTable ||
-      !statement.ddl->fabricWarehouseTable->selectInto) return;
-  auto target = std::move(statement.ddl);
-  statement.ddl.reset();
-  Statement result;
-  result.kind = StatementKind::Create;
-  result.range = statement.range;
-  result.source = storeQuery(std::move(statement));
-  result.ddl = std::move(target);
-  statement = std::move(result);
-}
-
 namespace {
 bool fabricUtcTimestamp(std::string_view time) {
   if (time.size() < 19 || time.size() > 23 || time[4] != '-' || time[7] != '-' ||

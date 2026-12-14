@@ -2710,6 +2710,10 @@ class Inference {
       type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
+    else if (e.clickHouseScalar.scope) {
+      type = expression(e.clickHouseScalar.scope, e.clickHouseScalar.expression, depth + 1);
+      e.type = valueCategory(type);
+    }
     else if (e.couchbaseName && e.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
              e.name.size() == 1) {
       const auto &binding = *e.couchbaseName;

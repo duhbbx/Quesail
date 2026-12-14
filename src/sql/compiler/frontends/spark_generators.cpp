@@ -129,7 +129,7 @@ TableSource SparkSqlParser::dialectRowSource() {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table-valued function column alias limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
-      source.columnAliases.push_back(namePart());
+      source.columnAliases.push_back(declaredAlias());
     } while (eat(","));
     expect(")");
   }
@@ -152,7 +152,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("LATERAL VIEW output alias limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
-      source.columnAliases.push_back(namePart());
+      source.columnAliases.push_back(declaredAlias());
     } while (eat(","));
     if (hive && nameToken()) fail("Hive LATERAL VIEW column aliases require AS");
     source.lateralLeft = query.from;

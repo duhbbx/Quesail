@@ -1,5 +1,6 @@
 #pragma once
 #include "workspace_pane.hpp"
+#include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "sql_outline.hpp"
@@ -48,6 +49,7 @@ class QueryPane : public WorkspacePane {
         return new quesail::ui::Button(text, name, icon);
     }
     void connectControls();
+    QString currentCheckMessage_, insertColumnHint_;
     void requestConversion();
     void requestOptimization();
     void requestDatabaseChange();
@@ -426,7 +428,13 @@ public:
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
-            auto cursor=editor->textCursor();cursor.setPosition(QString::fromUtf8(bytes.left(begin)).size());cursor.setPosition(QString::fromUtf8(bytes.left(end)).size(),QTextCursor::KeepAnchor);editor->setTextCursor(cursor);editor->ensureCursorVisible();
+            auto cursor = editor->textCursor();
+            const auto start = quesail::ui::editorLength({bytes.constData(), std::size_t(begin)});
+            cursor.setPosition(start);
+            cursor.setPosition(start + quesail::ui::editorLength({bytes.constData() + begin, std::size_t(end - begin)}),
+                               QTextCursor::KeepAnchor);
+            editor->setTextCursor(cursor);
+            editor->ensureCursorVisible();
         };
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(table), definition ? "结构" : "数据");

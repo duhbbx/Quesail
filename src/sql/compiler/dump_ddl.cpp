@@ -2075,6 +2075,10 @@ public:
       }
       out << '}';
     }
+    if (d.sqlServerSelectInto) {
+      key("sqlServerSelectInto");
+      range(*d.sqlServerSelectInto);
+    }
     if (d.sapAseSelectInto) {
       key("sapAseSelectInto");
       out << "{\"segment\":";

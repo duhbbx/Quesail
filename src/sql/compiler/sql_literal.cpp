@@ -558,10 +558,11 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       return {};
   } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
                  ? quesail::sql::detail::alternativeQuoteOffset(text, dialect == Dialect::Oracle) : 0) {
-    opening = delimiter + 1;
-    closing = 2;
-    if (text.size() < opening + closing || text.back() != '\'' ||
-        text[text.size() - 2] != oracleAlternativeQuoteCloser(text[delimiter])) return {};
+    const auto quote = quesail::sql::detail::alternativeQuote(text, delimiter);
+    opening = quote.payloadOffset;
+    closing = quote.terminator.size();
+    if (text.size() < opening + closing || text.substr(text.size() - closing) != quote.terminator)
+      return {};
     map.delimiter = text.substr(text.size() - closing);
   } else if ((dialect == Dialect::PostgreSQL && (initial == 'E' || initial == 'e')) ||
              ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && (initial == 'N' || initial == 'n'))) {

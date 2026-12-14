@@ -3,6 +3,34 @@ SET @code.id = 1, @'search-key' := CONCAT('desk', '-', 2), @"A""B" = 3, @`C``D` 
 SELECT @code.id, @'search-key', @"A""B", @`C``D`;
 SQL
 
+case variable-name-preserves-directive-and-delimiter script-valid <<SQL
+DELIMITER $$
+SELECT 1, 2 INTO @'left$$right', @`value
+DELIMITER //
+end`$$
+DELIMITER ;
+SELECT @'left$$right';
+SQL
+
+case bare-variable-followed-by-client-separator script-valid <<SQL
+DELIMITER $$
+SELECT 1 INTO @customer.id$$
+DELIMITER ;
+SELECT @customer.id;
+SQL
+
+case backticks-escape-only-by-doubling script-valid <<SQL
+DELIMITER $$
+SELECT 1 AS `suffix\`, @`a\``$$?\`, 'a\';?', "b\";?"$$
+DELIMITER ;
+SELECT 2;
+SQL
+
+case unfinished-variable-is-not-executable script-error LexicalError <<SQL
+SET @'search-key' = 1;
+SELECT @`sea;
+SQL
+
 case single-select-reads-variables valid <<SQL
 SELECT @left., @.right, @`contains a space`, @@session.sql_mode;
 SQL

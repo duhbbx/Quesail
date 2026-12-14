@@ -1,9 +1,13 @@
 #include "quesail/sql.hpp"
+#include "oracle_script.hpp"
+#include "source_prefix.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/firebird_terminator.hpp"
+#include "quesail/sql/client_line.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <stdexcept>
 #include <sstream>
 namespace quesail::sql {
@@ -29,6 +33,118 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     if (!eat("CREATE")) return false;
     if (eat("OR") && !eat("REPLACE")) return false;
     return eat("FUNCTION") || eat("PROCEDURE");
+}
+// Gauss-family connections share the PostgreSQL client lexer. Their unquoted
+// AS/IS bodies can contain declarations before the first BEGIN. Resolve the
+// boundary once, before an internal statement can escape as a separate query.
+std::optional<std::size_t> postgresRoutineEnd(std::string_view source, const std::vector<Token> &tokens,
+                                                std::size_t first, std::size_t separator) {
+    const auto next = [&](std::size_t i) {
+        while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
+        return i;
+    };
+    const auto text = [&](std::size_t i) {
+        return source.substr(tokens[i].begin, tokens[i].end - tokens[i].begin);
+    };
+    const auto word = [&](std::size_t i, std::string_view value) {
+        return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
+               tokens[i].end - tokens[i].begin == value.size() && upper(text(i)) == value;
+    };
+    if (!word(first, "CREATE")) return {};
+    auto i = next(first + 1);
+    if (word(i, "OR")) {
+        i = next(i + 1);
+        if (!word(i, "REPLACE")) return {};
+        i = next(i + 1);
+    }
+    const bool function = word(i, "FUNCTION");
+    if (!function && !word(i, "PROCEDURE")) return {};
+    bool returnStartsExpression = false, singularReturn = false;
+    std::size_t parentheses = 0;
+    for (i = next(i + 1); i < separator; i = next(i + 1)) {
+        if (text(i) == "(") ++parentheses;
+        else if (text(i) == ")" && parentheses) --parentheses;
+        else if (!parentheses && word(i, "BEGIN")) return {}; // SQL BEGIN ATOMIC
+        else if (!parentheses && function && (word(i, "RETURNS") || word(i, "LANGUAGE")))
+            returnStartsExpression = true;
+        // RETURN type IS ... declares a Gauss function. In PostgreSQL
+        // RETURNS type RETURN expr, IS belongs to the expression instead.
+        else if (!parentheses && function && word(i, "RETURN")) {
+            if (returnStartsExpression) return {};
+            singularReturn = true;
+        }
+        else if (!parentheses && (word(i, "AS") || word(i, "IS"))) break;
+    }
+    if (i >= separator) return {};
+    const bool isClause = word(i, "IS");
+    i = next(i + 1);
+    // OUT parameters can supply the result type without a RETURNS clause.
+    if (singularReturn && isClause &&
+        (word(i, "NOT") || word(i, "NULL") || word(i, "TRUE") || word(i, "FALSE") ||
+         word(i, "DISTINCT") || word(i, "UNKNOWN"))) return {};
+    // Native PostgreSQL bodies are strings (including $tags$ and E'...').
+    if (i >= separator || tokens[i].kind == TokenKind::String ||
+        ((word(i, "E") || word(i, "N")) && i + 1 < separator && tokens[i + 1].kind == TokenKind::String) ||
+        (word(i, "U") && i + 2 < separator && text(i + 1) == "&" && tokens[i + 2].kind == TokenKind::String))
+        return {};
+
+    // A declared local routine has its own BEGIN/END before the outer
+    // block. Forward declarations end at ';' without opening an AS/IS body.
+    std::size_t blocks = 0, localBodies = 0, headerParens = 0;
+    bool statementStart = true, localHeader = false, branchStart = false;
+    for (; i < tokens.size(); i = next(i + 1)) {
+        if (text(i) == ";") {
+            statementStart = true;
+            localHeader = false;
+            continue;
+        }
+        if (statementStart && text(i) == "/") break;
+        if (statementStart && (word(i, "FUNCTION") || word(i, "PROCEDURE"))) {
+            localHeader = true;
+            headerParens = 0;
+        }
+        // AS in CAST(...) and IS in a default predicate do not introduce
+        // the local body. A forward declaration may have both and no body.
+        if (localHeader && text(i) == "(") ++headerParens;
+        if (localHeader && text(i) == ")" && headerParens) --headerParens;
+        if (localHeader && !headerParens && (word(i, "IS") || word(i, "AS"))) {
+            // Only a local body preceding the outermost BEGIN can return
+            // the block depth to zero. Nested DECLARE blocks already have
+            // an enclosing BEGIN, so their END must not delay the outer END.
+            if (!blocks) ++localBodies;
+            localHeader = false;
+            statementStart = true;
+            continue;
+        }
+        // Only a procedural boundary can introduce a block. In particular,
+        // SELECT ... AS end must never release the remaining body as SQL.
+        if ((statementStart || branchStart) && word(i, "BEGIN")) {
+            ++blocks;
+            statementStart = true;
+            continue;
+        }
+        if (statementStart && word(i, "END")) {
+            auto end = next(i + 1);
+            // END in a CASE expression is not at the start of a statement.
+            if (word(end, "IF") || word(end, "CASE") || word(end, "LOOP") || word(end, "WHILE")) {
+                i = end;
+            } else {
+                if (!blocks) break;
+                if (end < tokens.size() && (tokens[end].kind == TokenKind::Word ||
+                                            tokens[end].kind == TokenKind::Identifier))
+                    end = next(end + 1);
+                if (end >= tokens.size() || text(end) != ";") break;
+                if (--blocks == 0) {
+                    if (!localBodies) return tokens[end].end;
+                    --localBodies;
+                }
+            }
+        }
+        statementStart = (statementStart || branchStart) && word(i, "DECLARE");
+        branchStart = word(i, "THEN") || word(i, "ELSE") || word(i, "LOOP") ||
+                      (i && text(i) == ">" && text(i - 1) == ">");
+    }
+    throw std::runtime_error("函数或存储过程缺少匹配的 BEGIN … END;，请检查例程体和结束符");
 }
 // Vertica SQL functions contain one RETURN expression terminated before the final END.
 bool verticaFunctionReturnEnd(std::string_view source,const std::vector<Token>& tokens,
@@ -66,8 +182,14 @@ bool verticaFunctionReturnEnd(std::string_view source,const std::vector<Token>& 
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
 std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const std::vector<Token> &tokens) {
     std::vector<std::size_t> batches;
-    std::size_t begin = 0;
-    bool control = false, routine = false;
+    std::size_t begin = detail::sqlTextStart(source), statement = begin;
+    bool control = false, routine = false, first = true;
+    std::optional<std::size_t> declaration;
+    const auto finish = [&] {
+        if (control) batches.push_back(begin);
+        else if (declaration) batches.push_back(*declaration);
+        declaration.reset();
+    };
     std::string previous;
     const auto word = [&](std::size_t index) {
         while (index < tokens.size() && tokens[index].kind == TokenKind::Comment) ++index;
@@ -79,14 +201,19 @@ std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const 
         const auto &token = tokens[i];
         if (token.kind == TokenKind::Comment) continue;
         const auto keyword = word(i);
-        if (keyword == "GO") {
-            const auto newline = token.begin ? source.rfind('\n', token.begin - 1) : std::string_view::npos;
-            const auto line = newline == std::string_view::npos ? 0 : newline + 1;
-            auto end = source.find('\n', token.end);
-            if (end == std::string_view::npos) end = source.size();
-            if (white(source.substr(line, token.begin - line)) && white(source.substr(token.end, end - token.end))) {
-                if (control) batches.push_back(begin);
-                begin = end;
+        // The lexer skips only whitespace. Check the gap, including after
+        // comments, before scanning the line tail. Repeated GO identifiers
+        // on a long SELECT line must not rescan that line for every column.
+        if (keyword == "GO" && (!i || source.substr(tokens[i - 1].end, token.begin - tokens[i - 1].end)
+                                          .find_first_of("\r\n") != std::string_view::npos)) {
+            const auto end = detail::sqlServerLineEnd(source, token.end);
+            const auto action = detail::classifyGoLine(source.substr(token.begin, end - token.begin));
+            if (action == detail::GoLine::Unsupported)
+                throw std::runtime_error("GO 后仅支持同行注释，不支持重复次数或其他参数");
+            if (action == detail::GoLine::Separator) {
+                finish();
+                begin = statement = end;
+                first = true;
                 control = routine = false;
                 previous.clear();
                 continue;
@@ -100,9 +227,18 @@ std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const 
         if (!control && !routine && !keyword.empty())
             control = detail::sqlServerControlKeyword(keyword, previous,
                 keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "");
+        // Sending the declaration separately would destroy its variables
+        // before the next execution. Keep earlier independent statements
+        // (in particular USE) separate when no control block owns the batch.
+        if (!control && !routine && !declaration && first && keyword == "DECLARE") {
+            const auto variable = word(i + 1);
+            if (variable.size() > 1 && variable.front() == '@') declaration = statement;
+        }
+        first = token.kind == TokenKind::Symbol && source[token.begin] == ';';
+        if (first) statement = token.end;
         previous = keyword;
     }
-    if (control) batches.push_back(begin);
+    finish();
     return batches;
 }
 template<class Word> bool firebirdModulePrefix(Word word) {
@@ -180,7 +316,7 @@ std::string_view statementSource(std::string_view source,StatementSpan span,Dial
 }
 std::vector<StatementSpan> splitStatements(std::string_view source,Dialect dialect,ScriptLimits limits){
     if(source.size()>limits.bytes)throw std::runtime_error("SQL 脚本超过 " + std::to_string(limits.bytes / (1024 * 1024)) + " MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
-    std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
+    std::vector<StatementSpan> result;std::size_t start=detail::sqlTextStart(source),index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
     const auto controlBatches = dialect == Dialect::SQLServer ? sqlServerControlBatches(source, parsed.tokens)
                                                               : std::vector<std::size_t>{};
     const auto controlBatch = [&] { return std::binary_search(controlBatches.begin(), controlBatches.end(), start); };
@@ -202,7 +338,48 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         return upper(source.substr(token.begin,token.end-token.begin));
     };
     bool plsqlUseSlash = false;
-    bool postgresPackageEnded = false, postgresPackageNeedsSlash = false;
+    // Once a slash/batch-delimited definition is identified, its header is
+    // stable. Re-lexing the growing prefix at every internal ';' is quadratic.
+    bool compoundHeader = false, oracleAnonymous = false;
+    std::size_t checkedThrough = 0;
+    const auto previousCode = [&](std::size_t pos) {
+        while (pos && parsed.tokens[pos - 1].kind == TokenKind::Comment) --pos;
+        return pos ? pos - 1 : parsed.tokens.size();
+    };
+    const auto tokenText = [&](std::size_t pos) {
+        if (pos >= parsed.tokens.size()) return std::string_view{};
+        const auto &token = parsed.tokens[pos];
+        return source.substr(token.begin, token.end - token.begin);
+    };
+    const auto anonymousBoundary = [&](std::size_t separator) -> std::optional<std::size_t> {
+        const auto &tokens = parsed.tokens;
+        if (separator >= tokens.size() || tokenText(separator) != ";") return {};
+        const auto isEnd = [&](std::size_t pos) {
+            return pos < tokens.size() && tokens[pos].kind == TokenKind::Word &&
+                   tokenText(pos).size() == 3 && upper(tokenText(pos)) == "END";
+        };
+        auto end = previousCode(separator);
+        if (!isEnd(end) && end < tokens.size() &&
+            (tokens[end].kind == TokenKind::Identifier || tokens[end].kind == TokenKind::Word))
+            end = previousCode(end); // END label;
+        if (!isEnd(end)) return {};
+        auto next = separator + 1;
+        while (next < tokens.size() && tokens[next].kind == TokenKind::Comment) ++next;
+        if (next == tokens.size() || tokenText(next) == "/") return {};
+
+        // A local subprogram or nested block may also have ended here.
+        // Parse a growing window of whole tokens, so even many nested ENDs
+        // do not trigger a full parse for every potential boundary.
+        const auto at = tokens[separator].end;
+        const auto limit = at + std::min(at - start, source.size() - at);
+        const auto after = std::upper_bound(tokens.begin() + separator, tokens.end(), limit,
+            [](auto offset, const Token &t) { return offset < t.end; });
+        checkedThrough = (after - 1)->end;
+        const auto boundary = compiler::oracleAnonymousBlockEnd(source.substr(start, checkedThrough - start));
+        if (!boundary || *boundary < at - start) return {};
+        return start + *boundary;
+    };
+    bool postgresDefinitionEnded = false, postgresPackageNeedsSlash = false;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
@@ -231,12 +408,18 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             const auto h2BracketIdentifiers = isH2LexicalDialect(dialect) && firstToken(start)->h2BracketIdentifiers;
             result.push_back({start, end, compound, h2BracketIdentifiers});
         }
+        compoundHeader = oracleAnonymous = false;
+        checkedThrough = 0;
         triggerDepth = 0;
         triggerBody = false;
         sqliteTrigger = false;
     };
-    for(std::size_t i=0;i<source.size();){
-        bool atLine=leading;if(source[i]=='\n')leading=true;else if(!std::isspace(static_cast<unsigned char>(source[i])))leading=false;
+    const bool clientLines = dialect == Dialect::SQLServer || dialect == Dialect::MySQL ||
+                             dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle;
+    for(std::size_t i=start;i<source.size();){
+        const bool atLine = leading;
+        if (source[i] == '\n' || (clientLines && source[i] == '\r')) leading = true;
+        else if (!std::isspace(static_cast<unsigned char>(source[i]))) leading = false;
         while(index<parsed.tokens.size() && parsed.tokens[index].end<=i)++index;
         if(index<parsed.tokens.size() && parsed.tokens[index].begin==i){auto token=parsed.tokens[index];if(token.kind==TokenKind::Comment || token.kind==TokenKind::String || token.kind==TokenKind::Identifier){if(token.kind!=TokenKind::Comment)firebirdAtStatementStart=false;i=token.end;continue;}}
         if (firebirdAtStatementStart && index + 1 < parsed.tokens.size() && parsed.tokens[index].begin == i) {
@@ -268,7 +451,11 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 return std::string{};
             });
         }
-        if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g' || source[i]=='!')){auto lineEnd=source.find('\n',i);if(lineEnd==std::string_view::npos)lineEnd=source.size();auto line=source.substr(i,lineEnd-i);auto word=upper(line);
+        if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g' || source[i]=='!')){
+            auto lineEnd = clientLines ? detail::clientLineEnd(source, i) : source.find('\n', i);
+            if (lineEnd == std::string_view::npos) lineEnd = source.size();
+            const auto line = source.substr(i, lineEnd - i);
+            const auto word = upper(line);
             if((dialect==Dialect::MySQL || dialect==Dialect::SparkSql) && !line.empty() && line[0]=='!') {
                 std::istringstream command(word);std::string operation,key,value,trailing;
                 if((command>>operation>>key>>value) && !(command>>trailing) && operation=="!SET" && key=="PLSQLUSESLASH" && (value=="TRUE" || value=="FALSE")) {
@@ -276,15 +463,34 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                     plsqlUseSlash=value=="TRUE";start=lineEnd;i=lineEnd;continue;
                 }
             }
-            if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
-            const bool packageSlash = dialect == Dialect::PostgreSQL && !line.empty() && line[0] == '/' &&
-                ((postgresPackageEnded && !content(start, i)) ||
+            if (dialect == Dialect::MySQL && word.rfind("DELIMITER", 0) == 0 && line.size() > 9 &&
+                std::isspace(static_cast<unsigned char>(line[9]))) {
+                if (content(start, i)) throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");
+                auto value = line.substr(10);
+                while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.remove_prefix(1);
+                while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.remove_suffix(1);
+                if (!detail::supportedMySqlDelimiter(value))
+                    throw std::runtime_error("DELIMITER 结束符无效");
+                delimiter = std::string(value);
+                start = lineEnd;
+                i = lineEnd;
+                continue;
+            }
+            const bool postgresSlash = dialect == Dialect::PostgreSQL && !line.empty() && line[0] == '/' &&
+                ((postgresDefinitionEnded && !content(start, i)) ||
                  isPackageDefinition(source.substr(start, i - start), Dialect::Oracle));
-            bool slash=(plsqlUseSlash || dialect==Dialect::Oracle || (exasol && (exasolFunction || (exasolEnded && !content(start,i)))) || packageSlash) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){
+            const bool slash = (plsqlUseSlash || dialect == Dialect::Oracle || postgresSlash ||
+                (exasol && (exasolFunction || (exasolEnded && !content(start,i))))) &&
+                !line.empty() && line[0] == '/' &&
+                (white(line.substr(1)) ||
+                 (dialect == Dialect::Oracle && detail::oracleSlashLine(line, tokenText(previousCode(index)) == ";")) ||
+                 (postgresSlash && detail::oracleSlashLine(line, true)));
+            const bool go = dialect == Dialect::SQLServer && detail::sqlServerGoLine(line);
+            if (slash || go) {
                 append(i);
                 start=lineEnd;
                 i=lineEnd;
-                postgresPackageEnded = false;
+                postgresDefinitionEnded = false;
                 postgresPackageNeedsSlash = false;
                 if (exasol) {
                     exasolFunction=exasolBodyStarted=exasolEnded=false;
@@ -303,11 +509,14 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
             const auto token = parsed.tokens[index];
             const auto word = upper(source.substr(token.begin, token.end - token.begin));
-            if (postgresAtomicDepth) {
-                if (word == "CASE") ++postgresAtomicDepth;
-                else if (word == "END") --postgresAtomicDepth;
-            } else if (word == "BEGIN" && postgresAtomicStart(source, parsed.tokens, start, index)) {
-                postgresAtomicDepth = 1;
+            if (word == "BEGIN" && postgresAtomicStart(source, parsed.tokens, start, index)) {
+                ++postgresAtomicDepth;
+            } else if (postgresAtomicDepth && word == "END") {
+                // Only a statement boundary closes an atomic body. END
+                // can also close a CASE expression or name a SELECT alias.
+                const auto before = tokenText(previousCode(index));
+                if (before == ";" || (before.size() == 6 && upper(before) == "ATOMIC"))
+                    --postgresAtomicDepth;
             }
         }
         if (dialect==Dialect::HsqlDb && index<parsed.tokens.size() &&
@@ -412,23 +621,48 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 continue;
             }
             if (postgresPackageNeedsSlash) { i += delimiter.size(); continue; }
-            bool compound=isCompoundDefinition(part,dialect) || (plsqlUseSlash && isCompoundDefinition(part,Dialect::Oracle));
+            const bool compound = compoundHeader || isCompoundDefinition(part, dialect) ||
+                (plsqlUseSlash && isCompoundDefinition(part, Dialect::Oracle));
+            if (dialect == Dialect::PostgreSQL && compound) {
+                const auto first = static_cast<std::size_t>(firstToken(start) - parsed.tokens.begin());
+                if (const auto end = postgresRoutineEnd(source, parsed.tokens, first, index)) {
+                    append(*end);
+                    i = start = *end;
+                    postgresDefinitionEnded = true;
+                    continue;
+                }
+            }
             if (dialect == Dialect::PostgreSQL && compound && isPackageDefinition(part, Dialect::Oracle)) {
                 if (const auto end = compiler::highGoPackageDefinitionEnd(source.substr(start)); end && *end > i - start) {
                     append(start + *end);
                     i = start = start + *end;
-                    postgresPackageEnded = true;
+                    postgresDefinitionEnded = true;
                     continue;
                 }
                 postgresPackageNeedsSlash = true;
                 i += delimiter.size();
                 continue;
             }
-            if((plsqlUseSlash || dialect==Dialect::Oracle || dialect==Dialect::SQLServer) && compound){i+=delimiter.size();continue;}
+            if ((plsqlUseSlash || dialect == Dialect::Oracle || dialect == Dialect::SQLServer) && compound) {
+                if (!compoundHeader && dialect == Dialect::Oracle) {
+                    const auto first = static_cast<std::size_t>(firstToken(start) - parsed.tokens.begin());
+                    oracleAnonymous = upper(tokenText(first)) != "CREATE";
+                }
+                compoundHeader = true;
+                if (oracleAnonymous && i >= checkedThrough) {
+                    if (const auto end = anonymousBoundary(index)) {
+                        append(*end);
+                        i = start = *end;
+                        continue;
+                    }
+                }
+                i += delimiter.size();
+                continue;
+            }
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}
             if(dialect==Dialect::MySQL && delimiter==";" && compound){auto prefixWords=lex(part,dialect).tokens;bool begin=false;for(auto token:prefixWords)if(token.kind==TokenKind::Word && upper(part.substr(token.begin,token.end-token.begin))=="BEGIN")begin=true;if(begin)throw std::runtime_error("MySQL 复合定义请使用 DELIMITER，例如 DELIMITER $$ … END$$ 再恢复 DELIMITER ;");}
             append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;
-            postgresPackageEnded = false;
+            postgresDefinitionEnded = false;
             firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
             sparkPrevious.clear();

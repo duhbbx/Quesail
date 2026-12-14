@@ -6,6 +6,7 @@
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QRunnable>
 #include <QScopedValueRollback>
@@ -108,7 +109,15 @@ QMap<int, int> findFolds(const QByteArray &source, sc::Dialect dialect, lex::Dia
     // Lexical pairs supplement the outline when the SQL is still being
     // edited. Strings, quoted names and comment contents cannot start pairs.
     std::vector<std::size_t> parens;
-    for (const auto &token : lex::lex(bytes, lexicalDialect).tokens) {
+    const auto lexed = lex::lex(bytes, lexicalDialect);
+    if (cancel->load()) return {};
+    for (const auto &pair : quesail::sqlBlockPairs(bytes, lexicalDialect, lexed.tokens)) {
+        if (cancel->load()) return {};
+        auto end = pair.closing.end;
+        if (lexicalDialect == lex::Dialect::MySQL && bytes.substr(end, 2) == "$$") end += 2;
+        add(pair.opening.begin, end);
+    }
+    for (const auto &token : lexed.tokens) {
         if (cancel->load())
             return {};
         if (token.kind == lex::TokenKind::Comment && token.end >= token.begin + 4 &&
@@ -246,6 +255,51 @@ void SqlTextView::showEvent(QShowEvent *event) {
     QPlainTextEdit::showEvent(event);
     if (foldingEnabled_ && !foldsCurrent_ && !foldBusy_)
         foldTimer_.start(0);
+}
+
+void SqlTextView::mouseDoubleClickEvent(QMouseEvent *event) {
+    QPlainTextEdit::mouseDoubleClickEvent(event);
+    // Qt treats # and @ as punctuation. Extend a normal word selection only
+    // for actual T-SQL names, never lookalikes inside strings or comments.
+    constexpr int maxSelectionChars = 256 * 1024;
+    if (lexicalDialect_ != lex::Dialect::SQLServer || event->button() != Qt::LeftButton ||
+        event->modifiers() != Qt::NoModifier || document()->characterCount() > maxSelectionChars + 1)
+        return;
+    auto hit = cursorForPosition(event->pos());
+    const auto line = hit.block().text();
+    if (!line.contains('#') && !line.contains('@')) return;
+    if (hit.positionInBlock() && event->pos().x() < cursorRect(hit).left())
+        hit.movePosition(QTextCursor::PreviousCharacter);
+    if (hit.atBlockEnd()) return;
+
+    // Scan through the hit line to preserve multiline quote/comment state.
+    // Convert only the clicked token from UTF-8 bytes to Qt positions.
+    const auto text = toPlainText().left(hit.block().position() + hit.block().length() - 1);
+    const auto bytes = text.toUtf8();
+    const auto offset = std::size_t(text.left(hit.position()).toUtf8().size());
+    const auto source = std::string_view(bytes.constData(), std::size_t(bytes.size()));
+    for (const auto &token : lex::lex(source, lexicalDialect_).tokens) {
+        if (token.begin > offset) break;
+        if (offset >= token.end) continue;
+        auto begin = token.begin;
+        auto end = token.end;
+        if (token.kind == lex::TokenKind::Identifier && source[begin] == '[' && source[end - 1] == ']') {
+            // Leave brackets intact so pasting another table name stays quoted.
+            ++begin;
+            --end;
+            if (offset < begin || offset >= end || source[begin] != '#') return;
+        } else if (token.kind != lex::TokenKind::Word || (source[begin] != '#' && source[begin] != '@')) {
+            return;
+        }
+        const auto toUtf16 = [&](std::size_t from, std::size_t to) {
+            return int(QString::fromUtf8(bytes.constData() + from, int(to - from)).size());
+        };
+        const int start = hit.position() - toUtf16(begin, offset);
+        hit.setPosition(start);
+        hit.setPosition(start + toUtf16(begin, end), QTextCursor::KeepAnchor);
+        setTextCursor(hit);
+        return;
+    }
 }
 
 void SqlTextView::setPlainText(const QString &text) {

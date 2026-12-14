@@ -688,6 +688,30 @@ void samplingJson(std::ostream &out,const std::optional<TableSampling> &sampling
   if (sampling->repeatable) out << ",\"repeatable\":" << *sampling->repeatable;
   out << '}';
 }
+template<class Items, class WriteName>
+void clickHouseScalarsJson(std::ostream &out, const Items &items, WriteName writeName) {
+  if (items.empty()) return;
+  out << ",\"clickHouseScalars\":[";
+  bool comma = false;
+  for (const auto &item : items) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":";
+    writeName(item.name);
+    out << ",\"expression\":" << item.expression << ",\"range\":";
+    range(out, item.origin);
+    out << '}';
+  }
+  out << ']';
+}
+void clickHouseMergeJson(std::ostream &out, const std::optional<ClickHouseMergeSource> &merge) {
+  if (!merge) return;
+  out << ",\"clickHouseMerge\":{\"tablePattern\":" << merge->tablePattern;
+  if (merge->database) out << ",\"database\":" << merge->database;
+  out << ",\"range\":";
+  range(out, merge->origin);
+  out << '}';
+}
 void clickHouseSamplingJson(std::ostream &out, const std::optional<ClickHouseSampling> &sample) {
   if (!sample) return;
   const auto ratio = [&](const ClickHouseSampleRatio &value) {
@@ -3908,6 +3932,16 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
 void header(std::ostream &out, const Compilation &c) {
   out << "{\"dialect\":" << json(dialectName(c.dialect))
       << ",\"dialectProfile\":" << json(dialectProfileName({c.dialect, c.options.extension}));
+  if (!c.model.polarDbHints.empty()) {
+    out << ",\"polarDbHints\":[";
+    bool separator = false;
+    for (const auto span : c.model.polarDbHints) {
+      if (separator) out << ',';
+      range(out, span);
+      separator = true;
+    }
+    out << ']';
+  }
   if (c.options.extension == SqlExtension::OpenGauss && c.options.openGaussMode)
     out << ",\"openGaussMode\":" << json(openGaussModeName(*c.options.openGaussMode));
   out << ",\"syntaxValid\":" << (c.syntaxValid ? "true" : "false")
@@ -5332,6 +5366,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     dumpDdl(out, c, *s.ddl);
   else
     out << "null";
+  clickHouseScalarsJson(out, s.clickHouseScalars, [&](const auto &name) { alias(out, c, name); });
   out << ",\"distinct\":" << (s.distinct ? "true" : "false")
       << ",\"fixedJoinOrder\":" << (s.fixedJoinOrder ? "true" : "false")
       << ",\"tableQuery\":" << int(s.tableQuery)
@@ -5441,6 +5476,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { alias(out, c, entry); },
                        [&](const auto &entries) { names(out, c, entries); });
     clickHouseSamplingJson(out, t.clickHouseSampling);
+    clickHouseMergeJson(out, t.clickHouseMerge);
     if (t.finalRead) out << ",\"finalRead\":true";
     rowMatchJson(out,t.rowMatch,[&](const auto &field) { names(out,c,{field}); });
     if (t.postgresFunction==PostgresRowFunction::Unnest) out << ",\"unnestFunction\":true";
@@ -5917,6 +5953,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         }
         out << ']';
       }
+      if (e.clickHouseScalar.scope)
+        out << ",\"clickHouseScalar\":{\"scope\":" << e.clickHouseScalar.scope
+            << ",\"expression\":" << e.clickHouseScalar.expression << '}';
       if (e.binding)
         out << ",\"binding\":{\"table\":" << e.binding->table
             << ",\"column\":" << e.binding->column
@@ -5925,7 +5964,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"rowBinding\":{\"table\":" << e.rowBinding->table << ",\"scope\":" << e.rowBinding->scope << '}';
       out << '}';
     }
-    out << "],\"tableQuery\":" << int(m.tableQuery)
+    out << ']';
+    clickHouseScalarsJson(out, m.clickHouseScalars, [&](const auto &name) { out << json(name); });
+    out << ",\"tableQuery\":" << int(m.tableQuery)
         << ",\"valuesQuery\":" << (m.valuesQuery ? "true" : "false")
         << ",\"sqlServerValueConstructor\":" << (m.sqlServerValueConstructor ? "true" : "false")
         << ",\"recursiveWith\":" << (m.recursiveWith ? "true" : "false") << ",\"ctes\":[";
@@ -6052,6 +6093,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { out << json(entry); },
                          [&](const auto &entries) { strings(out, entries); });
       clickHouseSamplingJson(out, t.clickHouseSampling);
+      clickHouseMergeJson(out, t.clickHouseMerge);
       if (t.finalRead) out << ",\"finalRead\":true";
       rowMatchJson(out,t.rowMatch,[&](const auto &field) { out << json(field); });
       if (t.postgresFunction==PostgresRowFunction::Unnest) out << ",\"unnestFunction\":true";

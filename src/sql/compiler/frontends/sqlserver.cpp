@@ -387,7 +387,7 @@ Statement Parser::sqlServerExecuteStatement() {
     execute.spExecuteSql.emplace();
 
   const bool arguments = execute.dynamic ? eat(",")
-      : !at(";") && !at("WITH") && current().kind != TokenKind::End;
+      : !at(";") && !at("WITH") && current().kind != TokenKind::End && !sqlServerImplicitStatementStart(current());
   if (arguments) {
     std::unordered_set<std::string> named;
     do {
@@ -679,7 +679,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
       syntaxNode();
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table function output alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(namePart());
+      source.columnAliases.push_back(declaredAlias());
     } while (eat(","));
     expect(")");
   }
@@ -799,6 +799,37 @@ Parser::DmlGrammar SQLServerParser::dmlGrammar() const {
   g.naturalUsing = false;
   return g;
 }
+void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+  if (context_.options.extension != SqlExtension::None || !eat("INTO")) return;
+  if (embedded) fail("SQL Server SELECT INTO belongs to the first SELECT of the outer statement");
+  if (!query.projections.empty() && query.projections.front().sqlServerAssignment)
+    fail("SELECT INTO cannot assign local variables", DiagnosticCode::InvalidQueryShape);
+  const auto begin = previous().range.begin;
+  auto &ddl = query.ddl.emplace();
+  ddl.object = ObjectKind::Table;
+  ddl.name = qualifiedName(false, NameCompletionKind::AliasDeclaration);
+  if (ddl.name.size() > 3) fail("SELECT INTO cannot create a table on a remote server");
+  const auto &name = context_.ast.identifier(ddl.name.back().identifier);
+  ddl.temporary = !name.empty() && name.front() == '#';
+  ddl.globalTemporary = name.compare(0, 2, "##") == 0;
+  ddl.sqlServerSelectInto = SourceRange{begin, previous().range.end};
+}
+
+void SQLServerParser::finishDialectStatement(Statement &statement) {
+  if (statement.kind != StatementKind::Select || !statement.ddl) return;
+  const auto &ddl = *statement.ddl;
+  if (!ddl.sqlServerSelectInto && !ddl.sapAseSelectInto &&
+      !(ddl.fabricWarehouseTable && ddl.fabricWarehouseTable->selectInto)) return;
+  // Wrap the complete source (including WITH and set operands) as a write.
+  Statement command;
+  command.kind = StatementKind::Create;
+  command.range = statement.range;
+  command.ddl = std::move(statement.ddl);
+  statement.ddl.reset();
+  command.source = storeQuery(std::move(statement));
+  statement = std::move(command);
+}
+
 void SQLServerParser::selectPrefix(SelectStatement &s) {
   if (at("TOP")) s.limit = sqlServerTopLimit(true);
 }

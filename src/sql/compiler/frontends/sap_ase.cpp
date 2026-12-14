@@ -58,18 +58,6 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
   into.origin = {begin, previous().range.end};
 }
 
-void SapAseParser::finishDialectStatement(Statement &statement) {
-  if (statement.kind != StatementKind::Select || !statement.ddl || !statement.ddl->sapAseSelectInto) return;
-  auto ddl = std::move(*statement.ddl);
-  statement.ddl.reset();
-  Statement command;
-  command.kind = StatementKind::Create;
-  command.range = statement.range;
-  command.source = storeQuery(std::move(statement));
-  command.ddl = std::move(ddl);
-  statement = std::move(command);
-}
-
 void SapAseParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
   if (!eat("UNSIGNED")) return;
   if (!at("BIGINT") && !at("INT") && !at("INTEGER") && !at("SMALLINT"))

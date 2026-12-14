@@ -1,0 +1,43 @@
+catalog events <<DDL
+CREATE TABLE visits (user_id INT, region VARCHAR(80), cost DECIMAL(12,2));
+DDL
+
+case mysql-output-alias-group-filter-order valid catalog=events <<SQL
+SELECT LOWER(region) AS area_key, COUNT(*) AS visit_count
+FROM visits GROUP BY area_key
+HAVING COALESCE(visit_count, 0) >= 3
+ORDER BY ABS(visit_count) DESC;
+SQL
+
+case mysql-output-alias-group-scalar valid catalog=events <<SQL
+SELECT region AS area_key FROM visits GROUP BY region, UPPER(area_key);
+SQL
+
+case mysql-output-alias-shadow-nongrouped-column valid catalog=events <<SQL
+SELECT SUM(cost) AS cost FROM visits HAVING cost > 0;
+SQL
+
+case mysql-output-alias-hidden-in-where semantic-error UnknownColumn catalog=events <<SQL
+SELECT region AS area_key FROM visits WHERE area_key = 'west';
+SQL
+
+case mysql-output-alias-hidden-in-inner-query semantic-error UnknownColumn catalog=events <<SQL
+SELECT COUNT(*) AS visit_count FROM visits
+HAVING EXISTS (SELECT 1 FROM visits v WHERE v.user_id = visit_count);
+SQL
+
+case mysql-output-alias-ambiguous semantic-error AmbiguousColumn catalog=events <<SQL
+SELECT COUNT(*) AS visit_count, SUM(cost) AS visit_count FROM visits HAVING visit_count > 1;
+SQL
+
+case mysql-output-alias-group-aggregate semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT COUNT(*) AS visit_count FROM visits GROUP BY visit_count;
+SQL
+
+case mysql-output-alias-nested-aggregate semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT COUNT(*) AS visit_count FROM visits HAVING SUM(visit_count) > 0;
+SQL
+
+case mysql-output-alias-having-window semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY user_id) AS position_no FROM visits HAVING position_no > 1;
+SQL

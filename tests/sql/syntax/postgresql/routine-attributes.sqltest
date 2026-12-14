@@ -1,0 +1,55 @@
+case procedure-immutable routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN NULL; END; $$;
+SQL
+
+case procedure-volatile routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() VOLATILE LANGUAGE plpgsql AS $$ BEGIN NULL; END; $$;
+SQL
+
+case procedure-trailing-stable routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN NULL; END; $$ STABLE;
+SQL
+
+case procedure-security-conflict routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() SECURITY DEFINER LANGUAGE plpgsql SECURITY INVOKER AS $$ BEGIN NULL; END; $$;
+SQL
+
+case function-volatility-conflict routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURNS integer STABLE LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
+SQL
+
+case function-volatility-repeat routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$ STABLE STABLE;
+SQL
+
+case function-mysql-deterministic routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql DETERMINISTIC AS $$ SELECT 1 $$;
+SQL
+
+case function-mysql-security routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql SQL SECURITY DEFINER AS $$ SELECT 1 $$;
+SQL
+
+case procedure-mysql-reads routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() LANGUAGE plpgsql READS SQL DATA AS $$ BEGIN NULL; END; $$;
+SQL
+
+case procedure-oracle-authid routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p() AUTHID CURRENT_USER LANGUAGE plpgsql AS $$ BEGIN NULL; END; $$;
+SQL
+
+case procedure-security-invoker routine-valid <<SQL
+CREATE PROCEDURE p() LANGUAGE plpgsql SECURITY INVOKER AS $$ BEGIN NULL; END; $$;
+SQL
+
+case function-sql-stable routine-valid <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql STABLE AS $$ SELECT 1 $$;
+SQL
+
+case function-trailing-attributes routine-valid <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$ IMMUTABLE SECURITY DEFINER;
+SQL
+
+case function-strict-stable routine-valid <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql STRICT STABLE AS $$ SELECT 1 $$;
+SQL

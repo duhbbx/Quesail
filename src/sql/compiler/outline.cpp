@@ -692,7 +692,7 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
     return false;
   const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
       ast.action == RoutineDefinitionAction::Recreate ? "RECREATE" :
-      ast.firebirdModule && ast.action == RoutineDefinitionAction::CreateOrAlter ? "CREATE OR ALTER" : "CREATE";
+      ast.action == RoutineDefinitionAction::CreateOrAlter ? "CREATE OR ALTER" : "CREATE";
   auto range = shifted(ast.origin, offset);
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;

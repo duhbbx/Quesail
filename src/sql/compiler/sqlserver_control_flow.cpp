@@ -218,7 +218,7 @@ class Description {
       }
       if (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
           node.kind == ProceduralKind::SqlServerTableDeclaration || node.kind == ProceduralKind::SetNoCountOn ||
-          node.kind == ProceduralKind::SetNoCountOff) continue;
+          node.kind == ProceduralKind::SetNoCountOff || node.kind == ProceduralKind::TsqlPrint) continue;
       Paths interrupted;
       for (auto &path : paths) {
         if (path.state != PathState::Active) continue;

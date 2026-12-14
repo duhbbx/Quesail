@@ -15,6 +15,7 @@
 #include <QLocale>
 #include <QProgressBar>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QTextCursor>
@@ -114,12 +115,10 @@ public:
             const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出失败 SQL"),
                 QStringLiteral("failed-statements.sql"), QStringLiteral("SQL 文件 (*.sql);;所有文件 (*)"));
             if (path.isEmpty()) return;
-            QFile file(path);
-            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QSaveFile file(path);
+            const auto bytes = failedSqlExport_.toUtf8();
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
                 MessageDialog::warning(this, QStringLiteral("导出失败 SQL"), file.errorString());
-                return;
-            }
-            file.write(failedSqlExport_.toUtf8());
         });
         connect(exportLog_, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("导出执行日志"),

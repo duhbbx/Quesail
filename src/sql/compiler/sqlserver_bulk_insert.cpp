@@ -65,6 +65,14 @@ const char *sqlServerBulkOptionName(SqlServerBulkOptionKind kind) {
 }
 
 std::optional<Statement> SQLServerParser::dialectStatement() {
+  if (context_.options.extension == SqlExtension::None && eat("USE")) {
+    Statement statement;
+    statement.kind = StatementKind::UseSchema;
+    const auto database = referencedName(NameCompletionKind::Database);
+    if (database.size() != 1) fail("SQL Server USE requires a single database name");
+    statement.useSchema = database.front();
+    return statement;
+  }
   if (context_.options.extension == SqlExtension::None &&
       (at("ENABLE") || at("DISABLE")) && at("TRIGGER", 1))
     return triggerModeStatement();

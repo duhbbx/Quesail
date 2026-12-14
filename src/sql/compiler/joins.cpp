@@ -90,10 +90,10 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   const NamePart defaultName{context_.ast.intern(unnest?"unnest":"generate_series"),false,location};
   auto field=source.alias.value_or(defaultName);
   if (source.alias && eat("(")) {
-    field=namePart();
+    field=declaredAlias();
     source.functionColumnAliases=1;
     if (source.ordinalityColumn && eat(",")) {
-      source.ordinalityColumn=namePart();
+      source.ordinalityColumn=declaredAlias();
       source.functionColumnAliases=2;
     }
     expect(")");
@@ -140,7 +140,7 @@ void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Co
     const SourceRange origin{name.range.begin, type.origin.end};
     columns.push_back({std::move(name), std::move(type), origin});
     if (!eat(",")) break;
-    name = namePart();
+    name = declaredAlias();
   }
   expect(")");
 }
@@ -174,7 +174,7 @@ TableSource Parser::postgresTableFunctionSource() {
     if (function->rowsFrom && eat("AS")) {
       if (multiUnnest) fail("multiple-array UNNEST takes output aliases, not typed record columns");
       expect("(");
-      postgresFunctionColumns(member.columns, namePart());
+      postgresFunctionColumns(member.columns, declaredAlias());
     }
   } while (function->rowsFrom && eat(","));
   if (function->rowsFrom) expect(")");
@@ -194,11 +194,11 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
     if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
         !function->members.front().columns.empty())
       fail("put typed column definitions on the individual ROWS FROM member");
-    postgresFunctionColumns(function->members.front().columns, namePart());
+    postgresFunctionColumns(function->members.front().columns, declaredAlias());
   } else {
     source.alias = alias(true);
     if (source.alias && eat("(")) {
-      auto first = namePart();
+      auto first = declaredAlias();
       if (!at(",") && !at(")")) {
         if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
             !function->members.front().columns.empty())
@@ -209,7 +209,7 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
         while (eat(",")) {
           if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
             fail("function output column alias limit exceeded", DiagnosticCode::ResourceLimit);
-          source.columnAliases.push_back(namePart());
+          source.columnAliases.push_back(declaredAlias());
         }
         expect(")");
       }
@@ -250,6 +250,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   if (json && !pgJson && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const bool productSource = dialectRowSourceAhead();
+  if (productSource && context_.options.extension == SqlExtension::ClickHouse && s.kind != StatementKind::Select)
+    fail("ClickHouse merge is only supported as a SELECT source", DiagnosticCode::UnsupportedSyntax);
   const auto function = productSource ? PostgresRowFunction::None : postgresRowFunctionAhead();
   const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
   const bool postgresFunction = builtin || (!productSource && postgresTableFunctionAhead());

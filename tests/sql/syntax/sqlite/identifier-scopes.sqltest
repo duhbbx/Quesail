@@ -1,0 +1,35 @@
+# Anonymous sources, case folding and nested alias visibility.
+case sqlite-folded-schema-local script-valid <<SQL
+CREATE TABLE Inventory (ItemKey integer, ItemName text);
+SELECT i.itemKEY FROM inventory AS "I";
+WITH Items AS (SELECT ItemName FROM INVENTORY)
+SELECT x.itemName FROM ITEMS x;
+SQL
+
+case sqlite-nearest-anonymous-source valid <<SQL
+SELECT (SELECT itemkey FROM (SELECT 7 AS ItemKey))
+FROM (SELECT 5 AS ItemKey) outer_row;
+SQL
+
+case sqlite-correlated-qualified-pair valid <<SQL
+SELECT * FROM (SELECT 1 AS parent_key) a
+WHERE EXISTS (SELECT a.parent_key FROM (SELECT 2 AS child_key) "A");
+SQL
+
+case sqlite-missing-qualified-pair semantic-error UnknownColumn <<SQL
+SELECT * FROM (SELECT 1 AS parent_key) a
+WHERE EXISTS (SELECT a.absent FROM (SELECT 2 AS child_key) "A");
+SQL
+
+case sqlite-sibling-case-collision semantic-error AmbiguousColumn <<SQL
+SELECT item_key FROM (SELECT 1 AS Item_Key) l JOIN (SELECT 2 AS ITEM_KEY) r ON 1=1;
+SQL
+
+case sqlite-merged-case-fold valid <<SQL
+SELECT item_key FROM (SELECT 1 AS Item_Key) l JOIN (SELECT 2 AS ITEM_KEY) r USING (item_key);
+SQL
+
+case sqlite-shadow-with-distinct-outer-alias valid <<SQL
+SELECT * FROM (SELECT 1 AS parent_key) p
+WHERE EXISTS (SELECT P.parent_key FROM (SELECT 2 AS child_key) c);
+SQL

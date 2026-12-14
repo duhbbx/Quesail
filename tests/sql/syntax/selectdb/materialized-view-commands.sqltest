@@ -1,0 +1,15 @@
+case qualified-view valid <<SQL
+SHOW CREATE MATERIALIZED VIEW analytics.mv_daily;
+SQL
+
+case invalid-modifier syntax-error ExpectedToken <<SQL
+SHOW FULL CREATE MATERIALIZED VIEW mv_daily;
+SQL
+
+case drop-async-view valid <<SQL
+DROP MATERIALIZED VIEW mv_orders;
+SQL
+
+case incomplete-guard syntax-error ExpectedToken <<SQL
+DROP MATERIALIZED VIEW IF mv_orders;
+SQL
