@@ -169,6 +169,8 @@ private:
                             const quesail::AiConversionSuggestion &suggestion,
                             bool iterativeAutoRetry,
                             int remainingAutoRounds);
+    void runAdversarialRefineForActiveObjectAsync();
+    void runAiPreConvertManualObjectsAsync();
     void syncAiPanelForActiveObject();
     void clearAiSuggestions();
     void applyAcceptedAiChanges();
@@ -413,6 +415,8 @@ private:
     quesail::ui::Button *copyDdlButton_ = nullptr;
     quesail::ui::Button *copyPreviewDiagnosticButton_ = nullptr;
     quesail::ui::Button *aiSuggestButton_ = nullptr;
+    quesail::ui::Button *adversarialRefineButton_ = nullptr;
+    quesail::ui::Button *aiPreConvertButton_ = nullptr;
     quesail::ui::Button *testCompileButton_ = nullptr;
     QTabWidget *previewRightTabs_ = nullptr;
     SqlEditor *sourceDdlEditor_ = nullptr;

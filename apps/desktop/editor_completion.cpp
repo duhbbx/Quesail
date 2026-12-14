@@ -569,11 +569,14 @@ void SqlCompletionController::setContext(quesail::DatabaseKind kind,
 }
 void SqlCompletionController::setMetadataSnapshot(
     quesail::MetadataSnapshotPtr metadata, QVector<quesail::MetadataSnapshotPtr> related) {
+  const auto matchesDriver = [this](const quesail::MetadataSnapshot &entry) {
+    return entry.driver == kind_ || quesail::isGenericJdbc(entry.driver);
+  };
   if (metadata &&
-      (metadata->driver != kind_ || metadata->database != database_))
+      (!matchesDriver(*metadata) || metadata->database != database_))
     metadata.reset();
   related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &candidate) {
-    return !candidate || candidate->driver != kind_ || candidate->database == database_ ||
+    return !candidate || !matchesDriver(*candidate) || candidate->database == database_ ||
         candidate->invalidated || (metadata && (candidate->profileId != metadata->profileId ||
                                                candidate->identity != metadata->identity));
   }), related.end());

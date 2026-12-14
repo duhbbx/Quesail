@@ -348,9 +348,23 @@ void MigrationCopilotPanel::setupUi() {
                                                      ctrlBox);
     roundRow->addWidget(roundsLbl);
     roundRow->addWidget(maxRoundsSpin_);
+    auto *parallelLbl = new QLabel(QStringLiteral("多 Agent 并发"), ctrlBox);
+    parallelAgentsSpin_ = new quesail::ui::NumberInput(ctrlBox);
+    parallelAgentsSpin_->setObjectName(QStringLiteral("copilotParallelAgentsSpin"));
+    parallelAgentsSpin_->setRange(1, 6);
+    parallelAgentsSpin_->setValue(3);
+    parallelAgentsSpin_->setSuffix(QStringLiteral(" 个"));
+    roundRow->addWidget(parallelLbl);
+    roundRow->addWidget(parallelAgentsSpin_);
     roundRow->addStretch();
     roundRow->addWidget(memoryInspectorButton_);
     ctrlLayout->addLayout(roundRow);
+
+    adversarialCriticCheck_ = new quesail::ui::CheckBox(
+        QStringLiteral("复杂例程/包启用转换-审查对抗精修"), ctrlBox);
+    adversarialCriticCheck_->setObjectName(QStringLiteral("copilotAdversarialCheck"));
+    adversarialCriticCheck_->setChecked(true);
+    ctrlLayout->addWidget(adversarialCriticCheck_);
 
     sampleInspectCheck_ = new quesail::ui::CheckBox(
         QStringLiteral("允许排障时读取脱敏样本（最多 5 行）"), ctrlBox);
@@ -413,6 +427,12 @@ void MigrationCopilotPanel::setupUi() {
         memory_.maxAutoRetryRounds = qBound(1, val, 3);
         emit maxAutoRetryRoundsChanged(memory_.maxAutoRetryRounds);
     });
+    connect(parallelAgentsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int val) {
+        emit parallelAgentCountChanged(qBound(1, val, 6));
+    });
+    connect(adversarialCriticCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        emit adversarialCriticEnabledChanged(checked);
+    });
     connect(sampleInspectCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         if (memory_.archivedReadOnly)
             return;
@@ -435,6 +455,14 @@ void MigrationCopilotPanel::setMemory(const quesail::MigrationTaskMemory &memory
 void MigrationCopilotPanel::setKnowledgeBase(const quesail::MigrationDialectKnowledgeBase &kb) {
     knowledgeBase_ = kb;
     refreshDisplay();
+}
+
+int MigrationCopilotPanel::parallelAgentCount() const {
+    return parallelAgentsSpin_ ? qBound(1, parallelAgentsSpin_->value(), 6) : 3;
+}
+
+bool MigrationCopilotPanel::adversarialCriticEnabled() const {
+    return !adversarialCriticCheck_ || adversarialCriticCheck_->isChecked();
 }
 
 void MigrationCopilotPanel::setCurrentStage(const QString &stageLabel, const QString &objectKey) {
@@ -522,6 +550,10 @@ void MigrationCopilotPanel::updateActionStates() {
         modeSelect_->setEnabled(editable);
     if (maxRoundsSpin_)
         maxRoundsSpin_->setEnabled(editable);
+    if (parallelAgentsSpin_)
+        parallelAgentsSpin_->setEnabled(editable);
+    if (adversarialCriticCheck_)
+        adversarialCriticCheck_->setEnabled(editable);
     if (sampleInspectCheck_)
         sampleInspectCheck_->setEnabled(editable);
     if (batchHealButton_)

@@ -9,7 +9,8 @@ namespace quesail {
 sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
     sql::compiler::ServerVersionOptions versions, DatabaseKind kind, const QString &database,
     const MetadataSnapshotPtr &snapshot) {
-  if (!snapshot || snapshot->driver != kind || snapshot->database != database || !snapshot->usable())
+  if (!snapshot || (snapshot->driver != kind && !isGenericJdbc(snapshot->driver)) ||
+      snapshot->database != database || !snapshot->usable())
     return versions;
   if (kind == DatabaseKind::SQLServer) {
     if (!versions.sqlServerCompatibilityLevel)

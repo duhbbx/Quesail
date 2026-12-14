@@ -60,6 +60,7 @@ private:
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
   quint64 revision_ = 0;
   bool running_ = false;
+  bool waiting_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;
   bool suspended_ = false;
   quesail::QuerySafetyPolicy safety_;

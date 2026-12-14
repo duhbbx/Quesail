@@ -15,6 +15,7 @@ QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
 void installSqlTextAppearance(QWidget &);
 void refreshSqlTextAppearances(QWidget &);
+void bindLiveSqlDiagnosticStatus(class SqlEditor *editor, class QLabel *statusLabel, bool includeInsertHint = false);
 void appendSqlToLog(QPlainTextEdit &, const QString &, quesail::DatabaseKind, const QString &prefix = {},
                     const std::shared_ptr<const QString> &copyText = {});
 void appendQueryFailureToLog(QPlainTextEdit &, const QString &timestamp, const QString &summary);
@@ -240,6 +241,7 @@ private:
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
+    QString lastEmittedDiagnosticStatus_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
     QString diagnosticDatabase_, diagnosticSchema_;
@@ -251,6 +253,8 @@ private:
     bool handleEmacsKey(QKeyEvent*);
     bool handCursorActive_ = false;
     QString lastInsertPairHint_;
+    mutable bool insertKeywordScanDirty_ = true;
+    mutable bool docHasInsertKeyword_ = false;
     std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
     QVector<QTextCursor> snippetTabStops_;
     void updateEditorSelections();

@@ -562,7 +562,8 @@ bool statementSeparator(const Token &token) {
   return token.kind == TokenKind::Symbol && token.value == ";";
 }
 } // namespace
-std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &tokens, std::size_t start) {
+std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &tokens, std::size_t start,
+                              bool postgresPackages) {
   const auto dialect = profile.dialect;
   const auto word = [&](std::size_t index, std::string_view value) {
     return index < tokens.size() && tokens[index].kind == TokenKind::Word &&
@@ -571,12 +572,22 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
   bool trigger = dialect == Dialect::SQLite && word(start, "CREATE") &&
       (word(start+1, "TRIGGER") || ((word(start+1, "TEMP") || word(start+1, "TEMPORARY")) && word(start+2, "TRIGGER")));
   bool package=false;
-  if ((dialect == Dialect::Oracle || profile.extension == SqlExtension::EdbAdvancedServer ||
-       profile.extension == SqlExtension::HighGo) && word(start, "CREATE")) {
+  const bool oracleCompatPackage =
+      dialect == Dialect::Oracle ||
+      profile.extension == SqlExtension::EdbAdvancedServer ||
+      profile.extension == SqlExtension::HighGo ||
+      profile.extension == SqlExtension::OpenGauss ||
+      profile.extension == SqlExtension::MariaDbOracle ||
+      (dialect == Dialect::PostgreSQL && postgresPackages);
+  if (oracleCompatPackage && word(start, "CREATE")) {
     auto next=start+1;
     if(word(next,"OR") && word(next+1,"REPLACE"))next+=2;
     if (profile.extension != SqlExtension::EdbAdvancedServer &&
         (word(next,"EDITIONABLE") || word(next,"NONEDITIONABLE"))) ++next;
+    if (profile.extension == SqlExtension::MariaDbOracle && word(next, "DEFINER")) {
+      while (next < start + 10 && next < tokens.size() && !word(next, "PACKAGE") &&
+             !statementSeparator(tokens[next])) ++next;
+    }
     package=word(next,"PACKAGE") && !word(next+1,"BODY");
   }
   if(mysqlFamily(dialect) && word(start,"CREATE")) {
@@ -616,8 +627,9 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
 }
 namespace {
 std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> &tokens, std::size_t first,
-                               std::size_t sourceSize, std::optional<std::size_t> nextBatch) {
-  const auto next = statementEndIndex(profile, tokens, first);
+                               std::size_t sourceSize, std::optional<std::size_t> nextBatch,
+                               bool postgresPackages = false) {
+  const auto next = statementEndIndex(profile, tokens, first, postgresPackages);
   if (next >= tokens.size()) return sourceSize;
   // A normalized GO separates client batches without terminating a native statement.
   if (profile.dialect == Dialect::SQLServer && nextBatch && tokens[next].range.begin == *nextBatch)
@@ -643,13 +655,13 @@ std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
   std::size_t object = word(1, "OR") && word(2, "REPLACE") ? 3 : 1;
   if (word(object, "EDITIONABLE") || word(object, "NONEDITIONABLE")) ++object;
   if (!word(object, "PACKAGE")) return {};
-  if (isRoutineStart({Dialect::PostgreSQL, options.extension}, tokens)) {
+  if (isRoutineStart({Dialect::PostgreSQL, options.extension}, tokens, 0, options.postgresPackages)) {
     const auto parsed = parseRoutineForCompletion(Dialect::PostgreSQL, std::string(source), options,
                                                   nullptr, false, nullptr, nullptr);
     if (parsed.ast.oraclePackageBody && parsed.ast.origin.end) return parsed.ast.origin.end;
     return {};
   }
-  const auto index = statementEndIndex({Dialect::PostgreSQL, options.extension}, tokens, 0);
+  const auto index = statementEndIndex({Dialect::PostgreSQL, options.extension}, tokens, 0, options.postgresPackages);
   if (index < tokens.size() && statementSeparator(tokens[index])) return tokens[index].range.end;
   return {};
 }
@@ -1024,7 +1036,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             result.oracleReturningModifiers.push_back({begin + expression.origin.begin,
                                                         begin + expression.origin.begin + expression.value.size()});
     };
-    const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i);
+    const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i, options.postgresPackages);
     bool highGoPackage = false;
     bool controlBatch = false;
     if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
@@ -1042,8 +1054,9 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     if (routineStart || controlBatch) {
       if (controlBatch) ++result.sqlServerControlBatches;
       else ++result.routines;
-      auto routine = compileRoutinePrefix(dialect, controlBatch ? normalized.substr(begin, scannedBatch - begin)
-                                                               : normalized.substr(begin),
+      auto routine = compileRoutinePrefix(dialect, dialect == Dialect::SQLServer
+                                                       ? normalized.substr(begin, scannedBatch - begin)
+                                                       : normalized.substr(begin),
                                           options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
@@ -1062,7 +1075,9 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
           for (const auto &node : routine.model.nodes) recordReturningModifiers(node.code);
       }
       errors = routine.diagnostics;
-      highGoPackage = options.extension == SqlExtension::HighGo && routine.ast.oraclePackageBody.has_value();
+      highGoPackage = (options.extension == SqlExtension::HighGo ||
+                       options.extension == SqlExtension::OpenGauss || options.postgresPackages) &&
+                      routine.ast.oraclePackageBody.has_value();
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
@@ -1070,7 +1085,10 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       if (routine.ok() && !controlBatch)
         if (auto error = context.observe(routine))
           errors.push_back(*error);
-      end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
+      end = controlBatch ? scannedBatch
+                         : (dialect == Dialect::SQLServer
+                                ? std::min(scannedBatch, begin + routine.ast.origin.end)
+                                : begin + routine.ast.origin.end);
       if (!routine.ok() && end <= begin) {
         shift(errors, begin);
         result.diagnostics.insert(result.diagnostics.end(), errors.begin(),
@@ -1080,13 +1098,16 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       }
     } else {
       end = scriptStatementEnd({dialect, options.extension}, tokens, i, normalized.size(),
-                               batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
+                               batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch},
+                               options.postgresPackages);
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
       if (dialect == Dialect::Oracle && options.extension == SqlExtension::None) recordReturningModifiers(c->model);
       for (const auto &statement : c->statements)
         if (const auto &package = statement.package) {
-          highGoPackage |= options.extension == SqlExtension::HighGo && !package->drop;
+          highGoPackage |= (options.extension == SqlExtension::HighGo ||
+                            options.extension == SqlExtension::OpenGauss || options.postgresPackages) &&
+                           !package->drop;
           for (const auto &member : package->declarations)
             recordMacro(member.oracleSqlMacro);
         }
@@ -5229,7 +5250,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         return true;
       };
-      const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor);
+      const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor,
+                                               options.language.postgresPackages);
       bool controlBatch = false;
       if (source == Dialect::SQLServer && begin >= scannedBatch) {
         scannedBatch = batch == separators.end() ? normalized.size() : *batch;
@@ -5248,15 +5270,19 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         const auto sourceNames = context.namesAtStatement(options.names);
-        auto routine = compileRoutinePrefix(source, controlBatch ? normalized.substr(begin, scannedBatch - begin)
-                                                               : normalized.substr(begin),
+        auto routine = compileRoutinePrefix(source, source == Dialect::SQLServer
+                                                        ? normalized.substr(begin, scannedBatch - begin)
+                                                        : normalized.substr(begin),
                                             options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
           shift(result.diagnostics, begin);
           break;
         }
-        end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
+        end = controlBatch ? scannedBatch
+                           : (source == Dialect::SQLServer
+                                  ? std::min(scannedBatch, begin + routine.ast.origin.end)
+                                  : begin + routine.ast.origin.end);
         if (!checkLexicalMode(true)) break;
         if (!controlBatch)
           if (auto error = context.observe(routine)) {

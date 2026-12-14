@@ -172,7 +172,34 @@ bool isIdentToken(const MappedToken &tok) {
 } // namespace
 
 InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorOffset, sql::Dialect dialect) {
-    const QVector<MappedToken> tokens = lexSignificantStatement(sql, cursorOffset, dialect);
+    if (cursorOffset < 0 || cursorOffset > sql.size() ||
+        !sql.contains(QLatin1String("insert"), Qt::CaseInsensitive))
+        return {};
+
+    // Bound lexing to a local statement window around cursorOffset when the buffer is large.
+    constexpr int kMaxWindowChars = 16384;
+    int sliceStart = 0;
+    int sliceEnd = sql.size();
+    if (sql.size() > kMaxWindowChars) {
+        const int searchFrom = qMax(0, cursorOffset - kMaxWindowChars / 2);
+        const int prevSemi = sql.lastIndexOf(QLatin1Char(';'), qMax(0, cursorOffset - 1));
+        if (prevSemi >= searchFrom)
+            sliceStart = prevSemi + 1;
+        else if (searchFrom > 0)
+            sliceStart = searchFrom;
+
+        const int nextSemi = sql.indexOf(QLatin1Char(';'), cursorOffset);
+        const int maxEnd = qMin(sql.size(), sliceStart + kMaxWindowChars);
+        sliceEnd = (nextSemi >= 0 && nextSemi < maxEnd) ? (nextSemi + 1) : maxEnd;
+    }
+
+    const QString sliceSql = (sliceStart == 0 && sliceEnd == sql.size())
+                                 ? sql
+                                 : sql.mid(sliceStart, sliceEnd - sliceStart);
+    if (!sliceSql.contains(QLatin1String("insert"), Qt::CaseInsensitive))
+        return {};
+    const int localCursor = cursorOffset - sliceStart;
+    const QVector<MappedToken> tokens = lexSignificantStatement(sliceSql, localCursor, dialect);
     if (tokens.isEmpty())
         return {};
 
@@ -235,7 +262,7 @@ InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorO
         if (tuples.isEmpty())
             continue;
 
-        if (const int colHit = findHitSlot(columns, cursorOffset); colHit >= 0) {
+        if (const int colHit = findHitSlot(columns, localCursor); colHit >= 0) {
             const QVector<TupleSlot> &row0 = tuples.first();
             if (colHit < row0.size()) {
                 InsertColumnValueMatch match;
@@ -243,25 +270,25 @@ InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorO
                 match.columnIndex = colHit;
                 match.columnCount = columns.size();
                 match.columnName = columns[colHit].label;
-                match.colStart = columns[colHit].start16;
+                match.colStart = sliceStart + columns[colHit].start16;
                 match.colLength = columns[colHit].end16 - columns[colHit].start16;
-                match.valStart = row0[colHit].start16;
+                match.valStart = sliceStart + row0[colHit].start16;
                 match.valLength = row0[colHit].end16 - row0[colHit].start16;
                 return match;
             }
         }
 
         for (const QVector<TupleSlot> &row : tuples) {
-            if (const int valHit = findHitSlot(row, cursorOffset); valHit >= 0) {
+            if (const int valHit = findHitSlot(row, localCursor); valHit >= 0) {
                 if (valHit < columns.size()) {
                     InsertColumnValueMatch match;
                     match.valid = true;
                     match.columnIndex = valHit;
                     match.columnCount = columns.size();
                     match.columnName = columns[valHit].label;
-                    match.colStart = columns[valHit].start16;
+                    match.colStart = sliceStart + columns[valHit].start16;
                     match.colLength = columns[valHit].end16 - columns[valHit].start16;
-                    match.valStart = row[valHit].start16;
+                    match.valStart = sliceStart + row[valHit].start16;
                     match.valLength = row[valHit].end16 - row[valHit].start16;
                     return match;
                 }

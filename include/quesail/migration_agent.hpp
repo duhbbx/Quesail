@@ -5,6 +5,7 @@
 #include "pii_masking.hpp"
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -43,6 +44,10 @@ struct MigrationAiFixProposal {
     bool usedRemoteLlm = false;
     MigrationSafetyGuardResult guard;
     bool autoExecuteEligible = false;
+    QString failureCategory;   // "unconfigured" / "llm_error" / "budget_exhausted" / "parse_error" / "empty_or_comment_only" / "guard_blocked"
+    QString failureDetail;
+    bool degradedRewrite = false;
+    QStringList semanticTradeoffs;
 };
 
 struct MigrationAutoHealEvent {
@@ -110,10 +115,12 @@ QJsonArray buildMigrationAgentFixMessages(const MigrationTaskMemory &memory,
                                           QStringList *referencedMemoryIdsOut = nullptr,
                                           int tokenBudget = 4096);
 
-/** Parses AI JSON response into AiConversionSuggestion plus optional reusable L2 rewrite rule. */
+/** Parses AI JSON response into AiConversionSuggestion plus optional reusable L2 rewrite rule and degraded-rewrite metadata. */
 bool parseMigrationAgentFixResponse(const QString &rawText,
                                     AiConversionSuggestion &suggestionOut,
-                                    std::optional<MigrationVerifiedRule> *reusableRuleOut = nullptr);
+                                    std::optional<MigrationVerifiedRule> *reusableRuleOut = nullptr,
+                                    bool *degradedRewriteOut = nullptr,
+                                    QStringList *semanticTradeoffsOut = nullptr);
 
 /** Generates a single object fix proposal (preferring matching L2 rules before invoking LLM/offline rules). */
 MigrationAiFixProposal proposeMigrationObjectFix(MigrationTaskMemory &memory,
@@ -291,6 +298,240 @@ L4PlanApplicationResult applyKnowledgeBaseToMigrationPlan(MigrationTaskPlan &pla
                                                           DatabaseKind targetDriver,
                                                           const QString &taskDir = {});
 
+// ============================================================================
+// Multi-Agent Collaboration, Bounded Tool-Calling ReAct & Dependency-Aware Waves
+// ============================================================================
+
+/** Synchronous worker-thread tool-calling invoker returning assistant message JSON (content + optional tool_calls). */
+using MigrationToolLlmInvoker = std::function<bool(
+    const QJsonArray &messages, const QJsonArray &tools, QJsonObject &assistantMsgOut, QString &errorOut)>;
+
+/** Creates a blocking worker-thread tool-calling invoker around AiCompletion::send(model, messages, tools). */
+MigrationToolLlmInvoker makeBlockingRemoteToolAiInvoker(const AiModelRequest &request, int timeoutMs = 45000);
+
+struct MigrationReActToolTrace {
+    int step = 0;
+    QString toolName;
+    QString argumentsSummary;
+    QString resultSummary;
+    bool ok = true;
+};
+
+struct MigrationReActResult {
+    bool completed = false;
+    QString finalAssistantText;
+    int toolStepsExecuted = 0;
+    int llmCallsMade = 0;
+    QVector<MigrationReActToolTrace> trace;
+    QString error;
+};
+
+/** Returns MCP/AiCompletion tool definitions for bounded read-only & local-check Migration ReAct tools. */
+QJsonArray migrationAgentToolDefinitions();
+
+/** Executes a single strictly read-only or local-check Migration ReAct tool. */
+QJsonObject executeMigrationReActTool(const QString &toolName,
+                                      const QJsonObject &arguments,
+                                      const MigrationTaskMemory &memory,
+                                      const MigrationTaskPlan &plan,
+                                      DatabaseKind targetKind,
+                                      const MigrationDialectKnowledgeBase *kbOpt = nullptr,
+                                      const ConnectionProfile *sourceProfileOpt = nullptr);
+
+/** Runs a bounded Tool-Calling ReAct loop (maxToolSteps 1..10, deduped tool calls, zero direct DB writes). */
+MigrationReActResult runMigrationReActLoop(const QJsonArray &initialMessages,
+                                           const MigrationTaskMemory &memory,
+                                           const MigrationTaskPlan &plan,
+                                           DatabaseKind targetKind,
+                                           const MigrationToolLlmInvoker &toolInvoker,
+                                           const MigrationDialectKnowledgeBase *kbOpt = nullptr,
+                                           const ConnectionProfile *sourceProfileOpt = nullptr,
+                                           int maxToolSteps = 6,
+                                           const Cancellation &cancel = cancellation());
+
+struct PlSqlSubprogramUnit {
+    QString kind; // "PROCEDURE" / "FUNCTION"
+    QString name;
+    QString signature;
+    QString sourceCode;
+    int startLine = 0;
+    int endLine = 0;
+};
+
+struct PlSqlPackageDecomposition {
+    QString packageName;
+    QString specDdl;
+    QString bodyHeaderDdl;
+    QString sharedSymbolSummary;
+    QVector<PlSqlSubprogramUnit> subprograms;
+    bool isLargeOrComplex = false;
+};
+
+/** Splits large/complex PL/SQL PACKAGE / PACKAGE BODY definitions into shared symbol summary and subprogram units. */
+PlSqlPackageDecomposition decomposePlSqlPackage(const QString &sourceDdl);
+
+struct CriticIssue {
+    QString severity; // "blocker" / "warning"
+    QString category; // "syntax" / "semantic" / "dialect" / "transaction" / "exception" / "guard"
+    QString message;
+    QString requiredFix;
+};
+
+struct MigrationCriticReview {
+    bool approved = false;
+    int semanticScore = 100;
+    QVector<CriticIssue> blockerIssues;
+    QVector<CriticIssue> warningIssues;
+    bool usedRemoteCriticLlm = false;
+    QString summary;
+};
+
+struct AdversarialRefinementRound {
+    int round = 1;
+    QString candidateDdl;
+    MigrationSafetyGuardResult guard;
+    MigrationCriticReview criticReview;
+    std::optional<SingleObjectExecutionResult> targetExec;
+    QString converterFailureCategory;
+    QString converterFailureDetail;
+};
+
+struct AdversarialRefinementResult {
+    QString objectKey;
+    bool approved = false;
+    bool targetCompiled = false;
+    bool stoppedByOscillation = false;
+    int roundsExecuted = 0;
+    int llmCallsMade = 0;
+    int reactToolSteps = 0;
+    QString finalDdl;
+    AiConversionSuggestion finalSuggestion;
+    std::optional<MigrationVerifiedRule> suggestedRule;
+    PlSqlPackageDecomposition packageOutline;
+    QVector<AdversarialRefinementRound> rounds;
+    QString failureCategory;
+    QString failureDetail;
+    bool degradedRewrite = false;
+    QStringList semanticTradeoffs;
+};
+
+/** Grounded Compiler + Semantic Critic Agent review (local compiler + static guard + semantic lint + optional Critic LLM). */
+MigrationCriticReview reviewMigrationCandidateAsCritic(const QString &sourceDdl,
+                                                       const QString &candidateDdl,
+                                                       DatabaseKind sourceKind,
+                                                       DatabaseKind targetKind,
+                                                       MigrationObjectKind objectKind,
+                                                       const QString &targetName,
+                                                       ConversionDisposition disposition,
+                                                       bool allowAiSuggestion,
+                                                       const MigrationTaskMemory *memory = nullptr,
+                                                       const QString &objectKey = {},
+                                                       const SingleObjectExecutionResult *targetExecOpt = nullptr,
+                                                       const MigrationLlmInvoker &criticLlmInvoker = {});
+
+/** Dual-Agent Converter + Critic adversarial refinement loop for complex PL/SQL packages, procedures, functions, triggers. */
+AdversarialRefinementResult runAdversarialPackageOrRoutineMigration(MigrationTaskMemory &memory,
+                                                                    const MigrationTaskPlan &plan,
+                                                                    const QString &objectKey,
+                                                                    DatabaseKind sourceKind,
+                                                                    const QString &sourceVersion,
+                                                                    DatabaseKind targetKind,
+                                                                    const QString &targetVersion,
+                                                                    const MigrationErrorRecord *errorOpt = nullptr,
+                                                                    const MigrationObjectExecutor &optionalTestExecutor = {},
+                                                                    const MigrationLlmInvoker &converterLlm = {},
+                                                                    const MigrationLlmInvoker &criticLlm = {},
+                                                                    const MigrationToolLlmInvoker &toolInvoker = {},
+                                                                    const MigrationDialectKnowledgeBase *kbOpt = nullptr,
+                                                                    int maxAdversarialRounds = 2,
+                                                                    const Cancellation &cancel = cancellation());
+
+struct MultiAgentRepairOptions {
+    int maxParallelAgents = 3;           // clamped 1..6
+    int maxTotalLlmCalls = 40;           // cost/rate-limit governance
+    int maxReActToolSteps = 6;           // clamped 1..10
+    int maxAdversarialRounds = 2;        // clamped 1..3
+    bool enableDependencyReplay = true;  // heal upstream first, then zero-LLM replay MissingDependency downstream
+    bool enableAdversarialCritic = true; // use Converter+Critic for routines/packages
+    bool enableToolReAct = true;         // use tool-calling ReAct when toolInvoker is provided
+};
+
+struct MultiAgentWavePlan {
+    int waveIndex = 0;
+    QString stageLabel;
+    QVector<MigrationErrorCluster> clusters;
+};
+
+struct MultiAgentRepairSummary {
+    MigrationAutoHealSummary healSummary;
+    int wavesExecuted = 0;
+    int peakParallelWorkers = 0;
+    int dependencyReplayedCount = 0;
+    int adversarialRefinedCount = 0;
+    int reactToolStepsTotal = 0;
+    bool stoppedByLlmBudget = false;
+    QStringList replayedObjectKeys;
+    QHash<QString, QString> bestCandidateDdls;   // objKey -> best AI candidate DDL even when exec failed
+    QHash<QString, QString> aiStatusByObjectKey; // objKey -> human-readable AI intervention status
+};
+
+struct MigrationAiPreConvertSummary {
+    int totalManualFound = 0;
+    int preConvertedCount = 0;
+    int draftOnlyCount = 0;
+    int skippedCount = 0;
+    int llmCallsMade = 0;
+    QStringList convertedKeys;
+    QStringList draftKeys;
+    QHash<QString, QString> aiStatusByObjectKey;
+};
+
+/** Computes dependency-aware topological waves across unresolved errors (upstream objects before downstream dependents). */
+QVector<MultiAgentWavePlan> planDependencyAwareErrorWaves(const QVector<MigrationErrorRecord> &errors,
+                                                          const MigrationTaskPlan &plan);
+
+/**
+ * Coordinates multi-agent parallel deep repair with:
+ * - Topological wave scheduling (upstream tables/sequences before views/routines)
+ * - Automatic zero-LLM downstream replay on MissingDependency once upstream heals
+ * - Bounded parallel worker threads (8 MB stack) for LLM/ReAct/Converter+Critic reasoning
+ * - Mutex-serialized target DDL execution and thread-safe L2/L3 memory merge & atomic persistence
+ */
+MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
+                                                    const QString &taskDir,
+                                                    MigrationTaskPlan &plan,
+                                                    DatabaseKind sourceKind,
+                                                    const QString &sourceVersion,
+                                                    DatabaseKind targetKind,
+                                                    const QString &targetVersion,
+                                                    const QVector<MigrationErrorRecord> &errors,
+                                                    const MigrationObjectExecutor &executor,
+                                                    const MultiAgentRepairOptions &options = {},
+                                                    const MigrationLlmInvoker &llmInvoker = {},
+                                                    const MigrationToolLlmInvoker &toolInvoker = {},
+                                                    const MigrationDialectKnowledgeBase *kbOpt = nullptr,
+                                                    const MigrationAutoHealProgress &onEvent = {},
+                                                    const Cancellation &cancel = cancellation());
+
+/**
+ * Proactively converts un-edited ManualRequired objects with AI (Converter+Critic / ReAct + local compiler pre-check)
+ * prior to or concurrently with S4 execution, downgrading verified candidates to Warning ("AI 已等价转换") and preserving drafts on failure.
+ */
+MigrationAiPreConvertSummary preConvertManualObjectsWithAi(MigrationTaskMemory &memory,
+                                                           const QString &taskDir,
+                                                           MigrationTaskPlan &plan,
+                                                           DatabaseKind sourceKind,
+                                                           const QString &sourceVersion,
+                                                           DatabaseKind targetKind,
+                                                           const QString &targetVersion,
+                                                           const MultiAgentRepairOptions &options = {},
+                                                           const MigrationLlmInvoker &llmInvoker = {},
+                                                           const MigrationToolLlmInvoker &toolInvoker = {},
+                                                           const MigrationDialectKnowledgeBase *kbOpt = nullptr,
+                                                           const MigrationAutoHealProgress &onEvent = {},
+                                                           const Cancellation &cancel = cancellation(),
+                                                           const std::function<void(const MigrationObjectPlan &, const QString &aiStatus)> &onObjectCompleted = {});
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::MigrationAutoHealEvent)
@@ -302,3 +543,6 @@ Q_DECLARE_METATYPE(quesail::MigrationVerificationAiAnalysis)
 Q_DECLARE_METATYPE(quesail::MigrationReportAiSummary)
 Q_DECLARE_METATYPE(quesail::SanitizedSampleResult)
 Q_DECLARE_METATYPE(quesail::L4PlanApplicationResult)
+Q_DECLARE_METATYPE(quesail::MigrationCriticReview)
+Q_DECLARE_METATYPE(quesail::AdversarialRefinementResult)
+Q_DECLARE_METATYPE(quesail::MultiAgentRepairSummary)

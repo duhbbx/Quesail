@@ -1681,6 +1681,7 @@ public:
   using MariaDBParser::MariaDBParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   std::pair<std::string, int> binaryOperator() const override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;

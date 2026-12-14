@@ -2054,7 +2054,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           dialog.setWindowTitle(space?"NebulaGraph 图空间":"NebulaGraph 图结构设计");
           dialog.resize(550,375);
           auto *form=new QFormLayout(&dialog);
-          auto *mode=new QComboBox(&dialog);
+          auto *mode=new quesail::ui::Select(&dialog);
           if (space) {
             mode->addItem("新建图空间",int(SpaceAction::Create));
             if (existing) {
@@ -2084,7 +2084,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           vid->setRange(0,4096);
           vid->setSpecialValueText("INT64");
           auto *field=new QLineEdit(&dialog);
-          auto *type=new QComboBox(&dialog);
+          auto *type=new quesail::ui::Select(&dialog);
           type->setEditable(true);
           type->addItems({"STRING","INT64","BOOL","DOUBLE","TIMESTAMP","DATE","DATETIME","FIXED_STRING(32)"});
           auto *nullable=new QCheckBox("允许 NULL",&dialog);
@@ -2169,12 +2169,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         dialog.setWindowTitle("Neo4j 图结构设计");
         dialog.resize(570,350);
         auto *layout=new QFormLayout(&dialog);
-        auto *type=new QComboBox(&dialog);
+        auto *type=new quesail::ui::Select(&dialog);
         type->addItem("范围索引",int(D::RangeIndex));
         type->addItem("文本索引",int(D::TextIndex));
         type->addItem("唯一性约束",int(D::Unique));
         type->addItem("属性存在性约束",int(D::Exists));
-        auto *entity=new QComboBox(&dialog);
+        auto *entity=new quesail::ui::Select(&dialog);
         entity->addItems({"节点标签","关系类型"});
         entity->setCurrentIndex(relationship?1:0);
         entity->setEnabled(!isToken);

@@ -798,6 +798,155 @@ public:
                       "QPlainTextEdit[multiLineInput=\"true\"]:focus { border-color:#2473aa; }");
     }
 };
+enum class ThemeMode { Light, Dark };
+
+inline ThemeMode &themeModeStorage() {
+    static ThemeMode mode = ThemeMode::Light;
+    return mode;
+}
+
+inline ThemeMode currentThemeMode() { return themeModeStorage(); }
+inline void setCurrentThemeMode(ThemeMode mode) { themeModeStorage() = mode; }
+
+inline bool detectSystemDarkTheme() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (const auto *hints = QGuiApplication::styleHints()) {
+        const auto scheme = hints->colorScheme();
+        if (scheme == Qt::ColorScheme::Dark)
+            return true;
+        if (scheme == Qt::ColorScheme::Light)
+            return false;
+    }
+#endif
+    if (qApp)
+        return qApp->palette().color(QPalette::Window).lightness() < 128;
+    return false;
+}
+
+inline ThemeMode resolveThemeMode(const QString &setting,
+                                  std::optional<bool> osDarkOverride = std::nullopt) {
+    const QString lower = setting.trimmed().toLower();
+    if (lower == QLatin1String("dark"))
+        return ThemeMode::Dark;
+    if (lower == QLatin1String("light"))
+        return ThemeMode::Light;
+    if (lower == QLatin1String("system") || lower == QLatin1String("auto")) {
+        const bool isDark = osDarkOverride.has_value() ? *osDarkOverride : detectSystemDarkTheme();
+        return isDark ? ThemeMode::Dark : ThemeMode::Light;
+    }
+    return ThemeMode::Light;
+}
+
+inline void drawChevron(QPainter &painter, const QRect &bounds, const QColor &color, Qt::ArrowType arrow,
+                        qreal maxHalfMajor = 3.5, qreal maxHalfMinor = 1.8) {
+    if (!bounds.isValid() || bounds.width() < 4 || bounds.height() < 4)
+        return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const QRectF r(bounds);
+    const QPointF c = r.center();
+    QPolygonF points;
+    if (arrow == Qt::RightArrow || arrow == Qt::LeftArrow) {
+        const qreal hw = qMin(maxHalfMinor, r.width() * 0.25);
+        const qreal hh = qMin(maxHalfMajor, r.height() * 0.36);
+        const qreal dir = (arrow == Qt::RightArrow) ? 1.0 : -1.0;
+        points << QPointF(c.x() - dir * hw, c.y() - hh)
+               << QPointF(c.x() + dir * hw, c.y())
+               << QPointF(c.x() - dir * hw, c.y() + hh);
+    } else {
+        const qreal hw = qMin(maxHalfMajor, r.width() * 0.35);
+        const qreal hh = qMin(maxHalfMinor, r.height() * 0.28);
+        const qreal dir = (arrow == Qt::DownArrow) ? 1.0 : -1.0;
+        points << QPointF(c.x() - hw, c.y() - dir * hh)
+               << QPointF(c.x(), c.y() + dir * hh)
+               << QPointF(c.x() + hw, c.y() - dir * hh);
+    }
+    painter.drawPolyline(points);
+    painter.restore();
+}
+
+inline QColor indicatorStrokeColor(const QStyleOption *option, const QWidget *widget, bool isMenu) {
+    if (!option || !(option->state & QStyle::State_Enabled)) {
+        if (option) {
+            const QColor disabled = option->palette.color(QPalette::Disabled, QPalette::Text);
+            if (disabled.isValid())
+                return disabled;
+        }
+        return QColor(QStringLiteral("#99a6b4"));
+    }
+    if (isMenu && (option->state & QStyle::State_Selected)) {
+        if (widget && widget->objectName() == QLatin1String("toolbarPopup") &&
+            currentThemeMode() == ThemeMode::Light) {
+            return QColor(QStringLiteral("#194c79"));
+        }
+        return QColor(QStringLiteral("#ffffff"));
+    }
+    return QColor(currentThemeMode() == ThemeMode::Dark ? QStringLiteral("#94a3b8")
+                                                        : QStringLiteral("#52677d"));
+}
+
+inline bool drawIndicatorPrimitive(QStyle::PrimitiveElement element, const QStyleOption *option,
+                                   QPainter *painter, const QWidget *widget) {
+    if (!option || !painter)
+        return false;
+    const bool isMenu = qobject_cast<const QMenu *>(widget) != nullptr;
+    switch (element) {
+    case QStyle::PE_IndicatorArrowRight:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, isMenu), Qt::RightArrow, 4.0, 2.3);
+        return true;
+    case QStyle::PE_IndicatorArrowLeft:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, isMenu), Qt::LeftArrow, 4.0, 2.3);
+        return true;
+    case QStyle::PE_IndicatorArrowDown:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, isMenu), Qt::DownArrow, 3.5, 1.8);
+        return true;
+    case QStyle::PE_IndicatorArrowUp:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, isMenu), Qt::UpArrow, 3.5, 1.8);
+        return true;
+    case QStyle::PE_IndicatorSpinUp:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, false), Qt::UpArrow, 2.6, 1.4);
+        return true;
+    case QStyle::PE_IndicatorSpinDown:
+        drawChevron(*painter, option->rect, indicatorStrokeColor(option, widget, false), Qt::DownArrow, 2.6, 1.4);
+        return true;
+    case QStyle::PE_IndicatorMenuCheckMark: {
+        const QRectF r(option->rect);
+        if (!r.isValid() || r.width() < 6 || r.height() < 6)
+            return false;
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(indicatorStrokeColor(option, widget, isMenu), 1.6, Qt::SolidLine,
+                             Qt::RoundCap, Qt::RoundJoin));
+        const QPointF c = r.center();
+        const qreal s = qMin(1.0, qMin(r.width(), r.height()) / 12.0);
+        QPolygonF check;
+        check << QPointF(c.x() - 3.6 * s, c.y() + 0.2 * s)
+              << QPointF(c.x() - 0.9 * s, c.y() + 2.8 * s)
+              << QPointF(c.x() + 4.0 * s, c.y() - 2.6 * s);
+        painter->drawPolyline(check);
+        painter->restore();
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+class ChromeStyle : public QProxyStyle {
+public:
+    ChromeStyle() {
+        if (const auto *base = baseStyle())
+            setObjectName(base->objectName());
+    }
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                       const QWidget *widget = nullptr) const override {
+        if (drawIndicatorPrimitive(element, option, painter, widget))
+            return;
+        QProxyStyle::drawPrimitive(element, option, painter, widget);
+    }
+};
+
 class Select : public QComboBox {
 public:
     explicit Select(QWidget *parent = nullptr);
@@ -822,14 +971,16 @@ protected:
             QComboBox::paintEvent(event);
         }
         const auto rect = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
+        QStyleOption arrowOpt;
+        arrowOpt.rect = rect;
+        arrowOpt.state = isEnabled() ? QStyle::State_Enabled : QStyle::State_None;
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(
-            QPen(isEnabled() ? QColor("#52677d") : QColor("#a1adba"), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        auto c = QRectF(rect).center();
-        QPolygonF points;
-        points << QPointF(c.x() - 3.5, c.y() - 1.5) << QPointF(c.x(), c.y() + 2) << QPointF(c.x() + 3.5, c.y() - 1.5);
-        painter.drawPolyline(points);
+        drawChevron(painter, rect, isEnabled()
+                        ? QColor(currentThemeMode() == ThemeMode::Dark ? QStringLiteral("#94a3b8")
+                                                                       : QStringLiteral("#52677d"))
+                        : QColor(currentThemeMode() == ThemeMode::Dark ? QStringLiteral("#64748b")
+                                                                       : QStringLiteral("#a1adba")),
+                    Qt::DownArrow, 3.5, 1.75);
     }
 };
 class ContextSelect : public Select {
@@ -1090,6 +1241,12 @@ private:
                       QStyleHintReturn *result) const override {
             return hint == SH_Menu_Scrollable ? 0 : QProxyStyle::styleHint(hint, option, widget, result);
         }
+        void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                           const QWidget *widget = nullptr) const override {
+            if (drawIndicatorPrimitive(element, option, painter, widget))
+                return;
+            QProxyStyle::drawPrimitive(element, option, painter, widget);
+        }
     };
 };
 class ObjectTree : public QTreeWidget {
@@ -1277,8 +1434,6 @@ private:
         emit customContextMenuRequested(currentIndex().isValid() ? visualRect(currentIndex()).center() : QPoint(8, 8));
     }
 };
-enum class ThemeMode { Light, Dark };
-
 struct ThemePalette {
     QString bgCanvas, bgSurface, bgSubtle, bgHover, bgSelected;
     QString border, borderFocus;
@@ -1315,55 +1470,20 @@ inline ThemePalette themePalette(ThemeMode mode) {
     };
 }
 
-inline ThemeMode &themeModeStorage() {
-    static ThemeMode mode = ThemeMode::Light;
-    return mode;
-}
-
-inline ThemeMode currentThemeMode() { return themeModeStorage(); }
-inline void setCurrentThemeMode(ThemeMode mode) { themeModeStorage() = mode; }
-
-inline bool detectSystemDarkTheme() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    if (const auto *hints = QGuiApplication::styleHints()) {
-        const auto scheme = hints->colorScheme();
-        if (scheme == Qt::ColorScheme::Dark)
-            return true;
-        if (scheme == Qt::ColorScheme::Light)
-            return false;
-    }
-#endif
-    if (qApp)
-        return qApp->palette().color(QPalette::Window).lightness() < 128;
-    return false;
-}
-
-inline ThemeMode resolveThemeMode(const QString &setting,
-                                  std::optional<bool> osDarkOverride = std::nullopt) {
-    const QString lower = setting.trimmed().toLower();
-    if (lower == QLatin1String("dark"))
-        return ThemeMode::Dark;
-    if (lower == QLatin1String("light"))
-        return ThemeMode::Light;
-    if (lower == QLatin1String("system") || lower == QLatin1String("auto")) {
-        const bool isDark = osDarkOverride.has_value() ? *osDarkOverride : detectSystemDarkTheme();
-        return isDark ? ThemeMode::Dark : ThemeMode::Light;
-    }
-    return ThemeMode::Light;
-}
-
 inline QString menuStyleSheet(ThemeMode mode) {
     if (mode == ThemeMode::Dark) {
         const auto p = themePalette(mode);
         return QStringLiteral(
                    "QMenu { background:%1; border:1px solid %2; border-radius:%3px; padding:5px; font-size:13px; color:%4; }\n"
-                   "QMenu::item { padding:4px 24px 4px 10px; margin:1px 0px; border-radius:5px; color:%4; }\n"
+                   "QMenu::item { padding:4px 26px 4px 10px; margin:1px 0px; border-radius:5px; color:%4; }\n"
                    "QMenu::item:selected { background:%5; color:#ffffff; }\n"
                    "QMenu::item:disabled { color:%6; }\n"
                    "QMenu::item:disabled:selected { background:transparent; color:%6; }\n"
+                   "QMenu::right-arrow { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:7px; }\n"
+                   "QMenu::indicator { width:14px; height:14px; }\n"
                    "QMenu::separator { height:1px; background:%2; margin:5px 8px; }\n"
                    "QMenu#toolbarPopup { font-size:12px; }\n"
-                   "QMenu#toolbarPopup::item { color:%4; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0px; }\n"
+                   "QMenu#toolbarPopup::item { color:%4; border-radius:5px; padding:6px 24px 6px 8px; margin:1px 0px; }\n"
                    "QMenu#toolbarPopup::item:selected { background:%7; color:#eff6ff; }\n"
                    "QMenu#toolbarPopup::item:disabled { color:%6; }\n"
                    "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:%6; }")
@@ -1373,13 +1493,15 @@ inline QString menuStyleSheet(ThemeMode mode) {
     }
     return QStringLiteral(
                "QMenu { %1 padding:5px; font-size:13px; color:#253548; }\n"
-               "QMenu::item { padding:4px 24px 4px 10px; margin:1px 0px; border-radius:5px; color:#253548; }\n"
+               "QMenu::item { padding:4px 26px 4px 10px; margin:1px 0px; border-radius:5px; color:#253548; }\n"
                "QMenu::item:selected { background:#2878d8; color:#ffffff; }\n"
                "QMenu::item:disabled { color:#99a6b4; }\n"
                "QMenu::item:disabled:selected { background:transparent; color:#99a6b4; }\n"
+               "QMenu::right-arrow { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:7px; }\n"
+               "QMenu::indicator { width:14px; height:14px; }\n"
                "QMenu::separator { height:1px; background:#dce4ed; margin:5px 8px; }\n"
                "QMenu#toolbarPopup { font-size:12px; }\n"
-               "QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0px; }\n"
+               "QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 24px 6px 8px; margin:1px 0px; }\n"
                "QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }\n"
                "QMenu#toolbarPopup::item:disabled { color:#8795a5; }\n"
                "QMenu#toolbarPopup::item:disabled:selected { background:transparent; color:#8795a5; }")
@@ -1442,8 +1564,14 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QToolButton#runQuery:disabled { background:#334155; color:#94a3b8; }
             QToolButton#stopQuery { color:#f87171; }
             QToolButton#stopQuery:disabled { color:%9; }
-            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color:%12; }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:%12; }
+            QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding-right:22px; }
+            QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QDateEdit::up-button, QDateEdit::down-button, QTimeEdit::up-button, QTimeEdit::down-button, QDateTimeEdit::up-button, QDateTimeEdit::down-button { subcontrol-origin:border; width:20px; border:0; background:transparent; }
+            QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button, QTimeEdit::up-button, QDateTimeEdit::up-button { subcontrol-position:top right; }
+            QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button, QTimeEdit::down-button, QDateTimeEdit::down-button { subcontrol-position:bottom right; }
+            QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
+            QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
             QComboBox { padding-right:25px; }
             QComboBox::drop-down { border:0; width:22px; }
             QComboBox::down-arrow { image:none; width:0; height:0; }
@@ -1466,7 +1594,8 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
             QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
             QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:%13; border-color:%12; }
-            QToolButton[toolbarMenu="true"]::menu-indicator { image:url(:/action-icons/chevron-down.png); width:12px; height:12px; subcontrol-origin:padding; subcontrol-position:right center; right:6px; }
+            QToolButton::menu-indicator { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:5px; }
+            QToolButton[toolbarMenu="true"]::menu-indicator { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:6px; }
             QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
             QToolButton#queryToolbarMore { background:%4; border:1px solid %6; }
             QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%12; }
@@ -1486,7 +1615,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
             QDialog QPushButton[destructive="true"]:hover, QPushButton[destructive="true"]:hover { background:#b91c1c; border-color:#b91c1c; }
             QDialog QListWidget, QDialog QListView, QDialog QTreeWidget, QDialog QTableView { background:%3; border:1px solid %6; border-radius:6px; outline:0; }
             QDialog QTabWidget::pane { border:1px solid %6; border-radius:6px; background:%3; }
-            QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:%4; color:%9; }
+            QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QTimeEdit:disabled, QDateTimeEdit:disabled { background:%4; color:%9; }
             %1
             QTabWidget::pane { border:0; background:%3; }
             QTabBar::tab { background:%4; color:%8; padding:5px 12px; border-right:1px solid %6; min-width:65px; }
@@ -1540,8 +1669,14 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
         QToolButton#runQuery:disabled { background:#99b1cb; }
         QToolButton#stopQuery { color:#ad4d42; }
         QToolButton#stopQuery:disabled { color:#a1adba; }
-        QLineEdit, QComboBox, QSpinBox { border:1px solid #ccd7e3; border-radius:3px; background:white; padding:3px 7px; min-height:18px; }
-        QLineEdit:focus, QComboBox:focus { border-color:#628cba; }
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid #ccd7e3; border-radius:3px; background:white; padding:3px 7px; min-height:18px; }
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:#628cba; }
+        QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding-right:22px; }
+        QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QDateEdit::up-button, QDateEdit::down-button, QTimeEdit::up-button, QTimeEdit::down-button, QDateTimeEdit::up-button, QDateTimeEdit::down-button { subcontrol-origin:border; width:20px; border:0; background:transparent; }
+        QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button, QTimeEdit::up-button, QDateTimeEdit::up-button { subcontrol-position:top right; }
+        QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button, QTimeEdit::down-button, QDateTimeEdit::down-button { subcontrol-position:bottom right; }
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
         QComboBox { padding-right:25px; }
         QComboBox::drop-down { border:0; width:22px; }
         QComboBox::down-arrow { image:none; width:0; height:0; }
@@ -1563,8 +1698,12 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
         QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
         QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:#deedf9; border-color:#bdd8ed; }
+        QToolButton::menu-indicator {
+            width:10px; height:10px;
+            subcontrol-origin:padding; subcontrol-position:right center; right:5px;
+        }
         QToolButton[toolbarMenu="true"]::menu-indicator {
-            image:url(:/action-icons/chevron-down.png); width:12px; height:12px;
+            width:10px; height:10px;
             subcontrol-origin:padding; subcontrol-position:right center; right:6px;
         }
         QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
@@ -1615,7 +1754,7 @@ inline void applyTheme(QWidget *widget, ThemeMode mode) {
         QDialog QTabWidget::pane {
             border:1px solid #d5e0ec; border-radius:6px; background:#ffffff;
         }
-        QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:#edf2f7; color:#8795a5; }
+        QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QTimeEdit:disabled, QDateTimeEdit:disabled { background:#edf2f7; color:#8795a5; }
         %1
         QTabWidget::pane { border:0; background:white; }
         QTabBar::tab { background:#edf2f7; padding:5px 12px; border-right:1px solid #dce4ec; min-width:65px; }

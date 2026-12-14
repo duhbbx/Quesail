@@ -1,6 +1,7 @@
 #pragma once
 #include "workspace_pane.hpp"
 #include "table_object_model.hpp"
+#include "quesail/metadata_cache.hpp"
 #include <QMap>
 #include <QTabWidget>
 #include <QAbstractTableModel>
@@ -76,6 +77,8 @@ public:
     void setReferenceLoader(ReferenceLoader loader) { referenceLoader_ = std::move(loader); }
     void setSchemaChoices(const QStringList &);
     void setDamengVarcharUnit(const QString &unit);
+    void setBaseMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
+                                 QVector<quesail::MetadataSnapshotPtr> related = {});
     void focusName();
     void commitEditor();
     explicit TablePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -104,6 +107,9 @@ private:
     enum class Feedback { Info, Warning, Error };
     void updateDraftTriggerContext(const quesail::TableDefinition&);
     QString draftTriggerTarget_;
+    QLabel *triggerCheckStatus_ = nullptr;
+    quesail::MetadataSnapshotPtr baseTriggerMetadata_;
+    QVector<quesail::MetadataSnapshotPtr> relatedTriggerMetadata_;
     QFrame* feedbackBar_;
     QLabel* feedbackIcon_;
     void setFeedback(const QString&, Feedback = Feedback::Info);

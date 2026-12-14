@@ -90,7 +90,7 @@ std::optional<quesail::KylinApiRequest> actionDialog(QWidget* owner,const quesai
     auto* value=new QLineEdit(&dialog);
     auto* password=new QLineEdit(&dialog);
     password->setEchoMode(QLineEdit::Password);
-    auto* select=new QComboBox(&dialog);
+    auto* select=new quesail::ui::Select(&dialog);
     auto* extra=new QLineEdit(&dialog);
     auto* toggle=new QCheckBox(&dialog);
     auto* count=new QSpinBox(&dialog);

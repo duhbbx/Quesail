@@ -41,7 +41,11 @@
 #ifdef QUESAIL_HAS_MYSQL
 #include "socket_options.hpp"
 #include "mysql_server_error.hpp"
+#include "mysql_native_auth.hpp"
 #include <mysql.h>
+#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
+#include <mysql/client_plugin.h>
+#endif
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
@@ -705,6 +709,65 @@ bool mysqlBinaryResult(const MYSQL_FIELD& field) {
         return false;
     }
 }
+#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
+extern "C" int quesailMySqlNativePasswordAuthClient(MYSQL_PLUGIN_VIO* vio, MYSQL* mysql) {
+    if (!vio || !mysql)
+        return CR_ERROR;
+    unsigned char* pkt = nullptr;
+    const int pktLen = vio->read_packet(vio, &pkt);
+    if (pktLen < 0)
+        return CR_ERROR;
+
+    if (!mysql->passwd || mysql->passwd[0] == '\0') {
+        const unsigned char empty = 0;
+        return vio->write_packet(vio, &empty, 0) ? CR_ERROR : CR_OK;
+    }
+
+    if (!pkt || static_cast<std::size_t>(pktLen) < kMySqlNativePasswordScrambleLength)
+        return CR_ERROR;
+
+    std::array<unsigned char, kMySqlNativePasswordScrambleLength> scrambled{};
+    const auto pwLen = std::strlen(mysql->passwd);
+    const bool ok = computeMySqlNativePasswordScramble(
+        reinterpret_cast<const unsigned char*>(mysql->passwd),
+        pwLen,
+        pkt,
+        static_cast<std::size_t>(pktLen),
+        scrambled);
+    if (!ok) {
+        OPENSSL_cleanse(scrambled.data(), scrambled.size());
+        return CR_ERROR;
+    }
+
+    const int writeFailed = vio->write_packet(
+        vio, scrambled.data(), static_cast<int>(scrambled.size()));
+    OPENSSL_cleanse(scrambled.data(), scrambled.size());
+    return writeFailed ? CR_ERROR : CR_OK;
+}
+
+void ensureBuiltinMySqlNativePasswordPluginRegistered() noexcept {
+    static std::once_flag registered;
+    std::call_once(registered, []() noexcept {
+        static st_mysql_client_plugin_AUTHENTICATION plugin{};
+        plugin.type = MYSQL_CLIENT_AUTHENTICATION_PLUGIN;
+        plugin.interface_version = MYSQL_CLIENT_AUTHENTICATION_PLUGIN_INTERFACE_VERSION;
+        plugin.name = "mysql_native_password";
+        plugin.author = "Quesail";
+        plugin.desc = "Native MySQL authentication";
+        plugin.version[0] = 1;
+        plugin.version[1] = 0;
+        plugin.version[2] = 0;
+        plugin.license = "GPL";
+        plugin.authenticate_user = &quesailMySqlNativePasswordAuthClient;
+        if (MYSQL* probe = mysql_init(nullptr)) {
+            (void)mysql_client_register_plugin(
+                probe, reinterpret_cast<struct st_mysql_client_plugin*>(&plugin));
+            mysql_close(probe);
+        }
+    });
+}
+#endif
+
 class MySqlDatabase final : public Database {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
@@ -721,6 +784,9 @@ public:
         std::call_once(init, [] { if (mysql_library_init(0, nullptr, nullptr)) fail("MySQL 客户端初始化失败"); });
         struct ThreadRuntime {ThreadRuntime(){if(mysql_thread_init())fail("MySQL 线程初始化失败");}~ThreadRuntime(){mysql_thread_end();}};
         thread_local ThreadRuntime runtime;
+#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
+        ensureBuiltinMySqlNativePasswordPluginRegistered();
+#endif
         db_ = mysql_init(nullptr); if (!db_) fail("无法创建 MySQL 连接");
         unsigned connectTimeout=p.advanced.connectTimeout,readTimeout=p.advanced.readTimeout,writeTimeout=p.advanced.writeTimeout;
         auto option=[&](mysql_option key,const void* value){if(mysql_options(db_,key,value))fail("MySQL 客户端选项不被当前驱动支持");};

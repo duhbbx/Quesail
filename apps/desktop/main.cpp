@@ -29,6 +29,7 @@ int main(int argc, char **argv) {
     StartupTiming startup;
     QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QApplication app(argc, argv);
+    app.setStyle(new quesail::ui::ChromeStyle);
     quesail::ui::MenuPopupStyle menuPopupStyle;
     // installEventFilter 把 &menuPopupStyle 注册到应用对象上，意味着整个应用中所有被发送到 app 的事件，
     // 都会先经过 MenuPopupStyle::eventFilter() 处理一遍。

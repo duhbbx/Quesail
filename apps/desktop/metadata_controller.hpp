@@ -7,6 +7,7 @@
 
 class QTabWidget;
 class SqlEditor;
+class TablePane;
 class WorkspacePane;
 namespace quesail {
 class QueryService;
@@ -40,10 +41,12 @@ public:
 
 private:
   struct Context {
-    SqlEditor *editor = nullptr;
+    QVector<SqlEditor *> editors;
+    TablePane *tablePane = nullptr;
     const quesail::ConnectionProfile *profile = nullptr;
     QString key, database, schema;
     bool sessionLocal = false;
+    bool hasEditors() const { return !editors.isEmpty(); }
   };
   struct Request {
     QString key, profileId, database;

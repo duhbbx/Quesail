@@ -299,14 +299,20 @@ void SqlTextView::disableFolding() {
 void SqlTextView::invalidateFolds() {
     ++foldRevision_;
     foldsCurrent_ = false;
-    folds_.clear();
     if (foldCancel_)
         foldCancel_->store(true);
     foldTimer_.stop();
-    if (foldingEnabled_ && document()->characterCount() <= maxFoldBytes + 1 &&
-        blockCount() > 1 && blockCount() <= maxFoldLines && isVisible())
-        foldTimer_.start(160);
-    gutter_->update();
+    const bool eligible = foldingEnabled_ && document()->characterCount() <= maxFoldBytes + 1 &&
+                          blockCount() > 1 && blockCount() <= maxFoldLines;
+    if (!eligible) {
+        if (!folds_.isEmpty()) {
+            folds_.clear();
+            gutter_->update();
+        }
+        return;
+    }
+    if (isVisible())
+        foldTimer_.start(350);
 }
 
 void SqlTextView::computeFolds() {
@@ -514,11 +520,15 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
 
     const auto extras = extraSelections();
     const auto selection = textCursor();
-    const bool hasExtraFullWidth = std::any_of(extras.begin(), extras.end(), [](const QTextEdit::ExtraSelection &es) {
-        return es.format.boolProperty(QTextFormat::FullWidthSelection) &&
-               es.format.background().style() != Qt::NoBrush;
-    });
-    if (!hasExtraFullWidth && !selection.hasSelection())
+    std::vector<const QTextEdit::ExtraSelection *> fullWidthExtras;
+    fullWidthExtras.reserve(extras.size());
+    for (const auto &es : extras) {
+        if (es.format.boolProperty(QTextFormat::FullWidthSelection) &&
+            es.format.background().style() != Qt::NoBrush) {
+            fullWidthExtras.push_back(&es);
+        }
+    }
+    if (fullWidthExtras.empty() && !selection.hasSelection())
         return;
 
     QPainter painter(viewport());
@@ -526,7 +536,7 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
 
     // Fill the CJK extra-descent gap beneath full-width ExtraSelections (e.g. DDL diff highlights)
     // so adjacent highlighted lines form a continuous color band without white strips.
-    if (hasExtraFullWidth) {
+    if (!fullWidthExtras.empty()) {
         for (auto block = firstVisibleBlock(); block.isValid(); block = nextVisibleBlock(block)) {
             const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
             if (bounds.top() > event->rect().bottom())
@@ -541,18 +551,16 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
 
             const int blockStart = block.position();
             const int blockEnd = blockStart + block.length();
+            const int blockNum = block.blockNumber();
             QBrush gapBrush;
-            for (const auto &es : extras) {
-                if (!es.format.boolProperty(QTextFormat::FullWidthSelection) ||
-                    es.format.background().style() == Qt::NoBrush)
-                    continue;
-                const int selStart = es.cursor.selectionStart();
-                const int selEnd = es.cursor.selectionEnd();
-                const bool hitsBlock = es.cursor.hasSelection()
+            for (const QTextEdit::ExtraSelection *es : fullWidthExtras) {
+                const int selStart = es->cursor.selectionStart();
+                const int selEnd = es->cursor.selectionEnd();
+                const bool hitsBlock = es->cursor.hasSelection()
                                            ? (selStart < blockEnd && selEnd >= blockStart)
-                                           : (es.cursor.blockNumber() == block.blockNumber());
+                                           : (es->cursor.blockNumber() == blockNum);
                 if (hitsBlock)
-                    gapBrush = es.format.background();
+                    gapBrush = es->format.background();
             }
             if (gapBrush.style() != Qt::NoBrush) {
                 painter.fillRect(QRectF(0, bottom, viewport()->width(), nextTop - bottom), gapBrush);

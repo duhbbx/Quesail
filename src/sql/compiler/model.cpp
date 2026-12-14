@@ -1645,7 +1645,7 @@ public:
           (c.dialect == Dialect::SqlAnywhere && out.kind == ExprKind::Variable) ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
         const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
-        const bool damengTriggerField = c.options.extension == SqlExtension::Dameng &&
+        const bool damengTriggerField = c.dialect == Dialect::Oracle &&
             m.context.damengTrigger != DamengTriggerContext::None &&
             out.kind == ExprKind::Parameter && out.name.size() == 2;
         const bool firebirdSqlColumn = firebirdPsql && out.kind == ExprKind::Name &&
@@ -1665,8 +1665,9 @@ public:
             const std::vector<std::string> prefix(spelling.begin(), spelling.begin() + base);
             const auto *record = localBinding(prefix, true);
             if (!record) continue;
-            const auto field = findProceduralRecordField(record->recordDefinition,
-                                                          spelling.begin() + base, spelling.end());
+            const auto field = findProceduralRecordField(
+                record->recordDefinition, spelling.begin() + base, spelling.end(),
+                catalog && catalog->columnNameEquals("a", "A"));
             out.localRecord = field.owner;
             if (!field.missing) {
               out.localSymbol = record->symbol;
@@ -1686,13 +1687,27 @@ public:
             const ColumnDefinition *column = nullptr;
             if (definition && out.kind != ExprKind::Star) {
               const bool mariaDb = c.dialect == Dialect::MariaDB;
-              const auto expected = mariaDb ? asciiUpper(field) : field;
-              for (const auto &candidate : definition->columns)
-                if (mariaDb ? asciiUpper(candidate.name) == expected : candidate.name == expected) {
-                  column = &candidate;
-                  break;
-                }
-              if (column && c.dialect == Dialect::MariaDB) out.name.back() = column->name;
+              if (mariaDb) {
+                const auto expected = asciiUpper(field);
+                for (const auto &candidate : definition->columns)
+                  if (asciiUpper(candidate.name) == expected) {
+                    column = &candidate;
+                    break;
+                  }
+                if (column) out.name.back() = column->name;
+              } else if (catalog && catalog->columnNameEquals("a", "A")) {
+                for (const auto &candidate : definition->columns)
+                  if (catalog->columnNameEquals(candidate.name, field)) {
+                    column = &candidate;
+                    break;
+                  }
+              } else {
+                for (const auto &candidate : definition->columns)
+                  if (candidate.name == field) {
+                    column = &candidate;
+                    break;
+                  }
+              }
             }
             if (column || out.kind == ExprKind::Star || !definition || !definition->complete) {
               out.localSymbol = record->symbol;
@@ -2706,6 +2721,12 @@ public:
           c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
                    "table variable is not declared in this batch: " + out.name.front());
         }
+      } else if (names.sqlServerTriggerTable && out.name.size() == 1 &&
+                 (asciiUpper(out.name.front()) == "INSERTED" || asciiUpper(out.name.front()) == "DELETED")) {
+        auto pseudo = std::make_shared<TableDefinition>(*names.sqlServerTriggerTable);
+        pseudo->name = asciiUpper(out.name.front()) == "INSERTED" ? "inserted" : "deleted";
+        out.definition = std::move(pseudo);
+        chargeColumns(out.definition->columns.size());
       } else if (cte) {
         if (out.tiDbSnapshot)
           c.report(DiagnosticCode::InvalidQueryShape, out.tiDbSnapshot->origin,

@@ -280,6 +280,7 @@ private slots:
     void testSprintBKBugFixesAndRegressions();
     void testSprintBLFeatures();
     void testSprintBLBugFixesAndRegressions();
+    void testDamengLiveDiagnosticsAndInsertHelperFastPath();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -13264,6 +13265,38 @@ void WorkbenchRegressionTest::testSprintBLBugFixesAndRegressions() {
         QVERIFY(badBinThrew);
         QVERIFY(!quesail::isProxySqlAdminEndpoint(quesail::DatabaseKind::PostgreSQL, 6032));
     }
+}
+
+void WorkbenchRegressionTest::testDamengLiveDiagnosticsAndInsertHelperFastPath() {
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+
+    // 1. Valid Dameng SQL parses with no syntax errors (not bypassed to empty "由服务器校验").
+    const auto okRes = checkEditorSql(
+        QStringLiteral("SELECT 1 FROM DUAL"), quesail::DatabaseKind::Dameng, {}, {}, cancel);
+    QVERIFY2(!okRes.status.contains(QStringLiteral("由服务器校验")), qPrintable(okRes.status));
+    QVERIFY(std::none_of(okRes.diagnostics.cbegin(), okRes.diagnostics.cend(),
+                         [](const SqlEditorDiagnostic &d) { return d.error; }));
+
+    // 2. Broken Dameng SQL reports syntax diagnostics with underline range.
+    const auto errRes = checkEditorSql(
+        QStringLiteral("SELECT * FROM"), quesail::DatabaseKind::Dameng, {}, {}, cancel);
+    QVERIFY(std::any_of(errRes.diagnostics.cbegin(), errRes.diagnostics.cend(),
+                        [](const SqlEditorDiagnostic &d) { return d.error; }));
+
+    // 3. findInsertColumnValuePair fast-path skips non-INSERT SQL cleanly and slices large multi-statement scripts.
+    const auto noInsert = quesail::findInsertColumnValuePair(
+        QStringLiteral("SELECT a, b FROM users WHERE id = 1"), 10, quesail::sql::Dialect::PostgreSQL);
+    QVERIFY(!noInsert.valid);
+
+    const QString bigPrefix = QString(20000, QLatin1Char(' ')) + QStringLiteral("SELECT 1;\n");
+    const QString stmt = QStringLiteral("INSERT INTO items (code, label) VALUES ('k1', 'v1');");
+    const QString fullSql = bigPrefix + stmt;
+    const int labelPos = bigPrefix.size() + stmt.indexOf(QStringLiteral("label"));
+    const auto hit = quesail::findInsertColumnValuePair(fullSql, labelPos, quesail::sql::Dialect::PostgreSQL);
+    QVERIFY(hit.valid);
+    QCOMPARE(hit.columnName, QStringLiteral("label"));
+    QCOMPARE(hit.columnIndex, 1);
+    QCOMPARE(fullSql.mid(hit.valStart, hit.valLength), QStringLiteral("'v1'"));
 }
 
 QTEST_MAIN(WorkbenchRegressionTest)

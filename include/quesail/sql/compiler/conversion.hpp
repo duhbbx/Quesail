@@ -527,6 +527,14 @@ struct PgRoutineDirective {
   std::variant<LocalNamePolicy, PgPrintStrictParams, PgRoutineDebugDump> option;
   SourceRange origin;
 };
+struct SqlServerTrigger {
+  std::vector<std::string> relation;
+  SourceRange relationOrigin;
+  TriggerTiming timing = TriggerTiming::After;
+  std::vector<TriggerEvent> events;
+  bool notForReplication = false;
+  std::shared_ptr<const TableDefinition> subjectTable;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   SqlExtension extension = SqlExtension::None;
@@ -559,6 +567,7 @@ struct RoutineAst {
   std::optional<MySqlRoutineTrigger> mySqlTrigger;
   std::optional<FirebirdPsqlModule> firebirdModule;
   std::optional<DamengTrigger> damengTrigger;
+  std::optional<SqlServerTrigger> sqlServerTrigger;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.
@@ -574,7 +583,8 @@ struct RoutineAst {
 // The token stream contains significant tokens, in source order.
 // Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
-bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0);
+bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0,
+                    bool postgresPackages = false);
 // End offset of a HighGo package specification or body at the start of a script.
 std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view);
 struct ProceduralModelNode {

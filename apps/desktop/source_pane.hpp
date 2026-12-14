@@ -79,6 +79,7 @@ private:
     QHBoxLayout *toolbar_, *splitToolbar_;
     QWidget *splitToolRow_;
     QLabel *connectionContext_;
+    QLabel *checkStatus_ = nullptr;
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;
     QToolButton* materializedViewRevision_ = nullptr;
     QToolButton* deploymentDefinition_ = nullptr;
@@ -86,6 +87,7 @@ private:
     QToolButton* disableTrigger_ = nullptr;
     quesail::ui::Select* routineOutline_ = nullptr;
     QTimer* routineOutlineTimer_ = nullptr;
+    QTimer* diffHighlightTimer_ = nullptr;
     quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;
     bool packageBodyNameEditable_ = false;

@@ -63,6 +63,17 @@ bool containsOracleIteratorClause(std::string_view sql) {
   return std::search(sql.begin(), sql.end(), keyword.begin(), keyword.end(),
       [](char input, char word) { return input == word || input == word + ('a' - 'A'); }) != sql.end();
 }
+bool mySqlTriggerExtensionSupported(SqlExtension extension) {
+  return usesCoreSqlGrammar(extension) || extension == SqlExtension::MariaDbOracle;
+}
+bool supportsOracleCompatPackage(DialectProfile profile, bool postgresPackages) {
+  return profile.dialect == Dialect::Oracle ||
+         profile.extension == SqlExtension::EdbAdvancedServer ||
+         profile.extension == SqlExtension::HighGo ||
+         profile.extension == SqlExtension::OpenGauss ||
+         profile.extension == SqlExtension::MariaDbOracle ||
+         (profile.dialect == Dialect::PostgreSQL && postgresPackages);
+}
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
                                              std::size_t sourceBytes) {
   if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
@@ -232,7 +243,8 @@ class RoutineParser {
     if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
       return;
     if (lexed.dialect == Dialect::SQLServer &&
-        (is("END") || is("ELSE") || (out.ast.anonymousBlock && token().kind == TokenKind::End) ||
+        (is("END") || is("ELSE") ||
+         ((out.ast.anonymousBlock || out.ast.sqlServerTrigger) && token().kind == TokenKind::End) ||
          (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
       return;
     need(";");
@@ -5165,11 +5177,15 @@ class RoutineParser {
 
   void oraclePackageBody() {
     auto &package = out.ast.oraclePackageBody.emplace();
-    const bool edition = !out.ast.edbSpl || lexed.options.extension == SqlExtension::HighGo;
+    const bool edition = !edbProfile();
     if (edition && eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
     else if (edition && eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
     need("PACKAGE");
     need("BODY");
+    if (mariaOracle() && eat("IF")) {
+      need("NOT");
+      need("EXISTS");
+    }
     if (completionSite) {
       for (std::size_t i = 0; i < 2; ++i) {
         if (token(i * 2).range.begin == completionSite->offset)
@@ -5623,23 +5639,27 @@ class RoutineParser {
   }
   void damengTriggerDefinition() {
     auto &trigger = out.ast.damengTrigger.emplace();
+    const bool damengProfile = dameng();
     const auto relationName = [&] {
       const auto start = token().range.begin;
       auto parts = qualified();
       if (parts.size() > 2)
         failAt({start, tokens[at - 1].range.end},
-               "Dameng trigger names accept only a schema qualifier", DiagnosticCode::InvalidQueryShape);
+               damengProfile ? "Dameng trigger names accept only a schema qualifier"
+                             : "Oracle trigger names accept only a schema qualifier",
+               DiagnosticCode::InvalidQueryShape);
       return parts;
     };
     out.ast.name = relationName();
-    damengEncryption();
+    if (damengProfile) damengEncryption();
     completionKeywords({"BEFORE", "AFTER", "INSTEAD OF"});
     if (eat("BEFORE")) trigger.timing = TriggerTiming::Before;
     else if (eat("AFTER")) trigger.timing = TriggerTiming::After;
     else if (eat("INSTEAD")) {
       need("OF");
       trigger.timing = TriggerTiming::InsteadOf;
-    } else fail("expected BEFORE, AFTER, or INSTEAD OF in a Dameng DML trigger");
+    } else fail(damengProfile ? "expected BEFORE, AFTER, or INSTEAD OF in a Dameng DML trigger"
+                              : "expected BEFORE, AFTER, or INSTEAD OF in an Oracle DML trigger");
     do {
       completionKeywords({"INSERT", "UPDATE", "DELETE"});
       const auto origin = token().range;
@@ -5647,9 +5667,9 @@ class RoutineParser {
       if (eat("INSERT")) event = TriggerEvent::Insert;
       else if (eat("UPDATE")) event = TriggerEvent::Update;
       else if (eat("DELETE")) event = TriggerEvent::Delete;
-      else fail("expected INSERT, UPDATE, or DELETE in a Dameng trigger");
+      else fail("expected INSERT, UPDATE, or DELETE in a trigger");
       if (std::find(trigger.events.begin(), trigger.events.end(), event) != trigger.events.end())
-        failAt(origin, "duplicate Dameng trigger event", DiagnosticCode::InvalidQueryShape);
+        failAt(origin, "duplicate trigger event", DiagnosticCode::InvalidQueryShape);
       trigger.events.push_back(event);
       if (event == TriggerEvent::Update && eat("OF")) {
         if (trigger.timing == TriggerTiming::InsteadOf)
@@ -5657,17 +5677,17 @@ class RoutineParser {
         std::set<std::string> unique;
         do {
           if (trigger.updateColumns.size() >= std::min<std::size_t>(128, lexed.options.limits.columnsPerQuery))
-            fail("Dameng trigger UPDATE OF column limit exceeded", DiagnosticCode::ResourceLimit);
+            fail("trigger UPDATE OF column limit exceeded", DiagnosticCode::ResourceLimit);
           const auto field = token().range;
           auto column = name(false);
           if (!unique.insert(column).second)
-            failAt(field, "duplicate Dameng trigger column", DiagnosticCode::DuplicateAlias);
+            failAt(field, "duplicate trigger column", DiagnosticCode::DuplicateAlias);
           trigger.updateColumns.push_back({std::move(column), field});
         } while (eat(","));
       }
       completionKeywords({"OR", "ON"});
     } while (eat("OR"));
-    if (is("LOCAL"))
+    if (damengProfile && is("LOCAL"))
       fail("LOCAL triggers require Dameng MPP execution semantics", DiagnosticCode::UnsupportedSyntax);
     need("ON");
     if (atCompletionSite()) completionSite->triggerRelation = true;
@@ -5688,6 +5708,7 @@ class RoutineParser {
       } else {
         need("NEW");
         trigger.newAlias = alias();
+        if (eat("OLD")) trigger.oldAlias = alias();
       }
     }
     completionKeywords({"FOR EACH ROW", "FOR EACH STATEMENT", "DECLARE", "BEGIN"});
@@ -5700,7 +5721,7 @@ class RoutineParser {
     if (trigger.timing == TriggerTiming::InsteadOf && trigger.eachRow == false)
       fail("INSTEAD OF triggers must be row level", DiagnosticCode::InvalidQueryShape);
     if ((trigger.oldAlias || trigger.newAlias) && !trigger.rowLevel())
-      fail("REFERENCING requires a row-level Dameng trigger", DiagnosticCode::InvalidQueryShape);
+      fail("REFERENCING requires a row-level trigger", DiagnosticCode::InvalidQueryShape);
     enter();
     if (trigger.rowLevel()) {
       const auto oldName = trigger.oldAlias.value_or("OLD");
@@ -5711,13 +5732,25 @@ class RoutineParser {
       trigger.oldRow = declareImplicit(":" + oldName, "record", 0, true);
       trigger.newRow = declareImplicit(":" + newName, "record", 0, trigger.timing != TriggerTiming::Before || onlyDelete);
     }
-    if (is("FOLLOWS") || is("PRECEDES"))
+    if (!damengProfile) {
+      while (true) {
+        if (eat("ENABLE") || eat("DISABLE")) continue;
+        if (eat("FOLLOWS") || eat("PRECEDES")) {
+          do {
+            qualified();
+          } while (eat(","));
+          continue;
+        }
+        break;
+      }
+    } else if (is("FOLLOWS") || is("PRECEDES")) {
       fail("Dameng trigger ordering requires an ordering dependency model", DiagnosticCode::UnsupportedSyntax);
+    }
     if (trigger.rowLevel()) completionKeywords({"WHEN", "DECLARE", "BEGIN"});
     if (is("WHEN")) {
       const auto start = take().range.begin;
       if (!trigger.rowLevel())
-        fail("WHEN requires a row-level Dameng trigger", DiagnosticCode::InvalidQueryShape);
+        fail("WHEN requires a row-level trigger", DiagnosticCode::InvalidQueryShape);
       need("(");
       const auto conditionStart = tokens[at - 1].range.end;
       ProceduralAstNode condition;
@@ -5727,7 +5760,7 @@ class RoutineParser {
       if (completionSite && completionSite->offset >= conditionStart && completionSite->offset <= token().range.begin)
         completionSite->damengTriggerCondition = true;
       if (condition.expression.begin == condition.expression.end && !completionRecovery)
-        fail("expected a Dameng trigger WHEN condition");
+        fail("expected a trigger WHEN condition");
       need(")");
       condition.origin = {start, tokens[at - 1].range.end};
       trigger.condition = node(std::move(condition));
@@ -5736,6 +5769,91 @@ class RoutineParser {
     out.ast.body = block(false, out.ast.name.back());
     need(";");
     out.ast.origin = {0, tokens[at - 1].range.end};
+    leave();
+    out.model.syntax = out.ast;
+  }
+  void sqlServerTriggerDefinition() {
+    auto &trigger = out.ast.sqlServerTrigger.emplace();
+    const auto relationName = [&] {
+      const auto start = token().range.begin;
+      auto parts = qualified();
+      if (parts.size() > 2)
+        failAt({start, tokens[at - 1].range.end},
+               "SQL Server trigger names accept only a schema qualifier", DiagnosticCode::InvalidQueryShape);
+      return parts;
+    };
+    out.ast.name = relationName();
+    need("ON");
+    completionKeywords({"DATABASE", "ALL SERVER"});
+    if (atCompletionSite()) completionSite->triggerRelation = true;
+    trigger.relationOrigin.begin = token().range.begin;
+    if (eat("DATABASE")) {
+      trigger.relationOrigin.end = tokens[at - 1].range.end;
+    } else if (is("ALL") && is("SERVER", 1)) {
+      take();
+      need("SERVER");
+      trigger.relationOrigin.end = tokens[at - 1].range.end;
+    } else {
+      trigger.relation = relationName();
+      trigger.relationOrigin.end = tokens[at - 1].range.end;
+    }
+    if (eat("WITH")) {
+      do {
+        if (eat("ENCRYPTION") || eat("SCHEMABINDING") || eat("NATIVE_COMPILATION")) continue;
+        if (eat("EXECUTE")) {
+          need("AS");
+          if (eat("CALLER") || eat("SELF") || eat("OWNER")) continue;
+          if (token().kind == TokenKind::String) {
+            take();
+            continue;
+          }
+          name(false);
+          continue;
+        }
+        fail("expected SQL Server trigger WITH option");
+      } while (eat(","));
+    }
+    completionKeywords({"FOR", "AFTER", "INSTEAD OF"});
+    if (eat("FOR") || eat("AFTER")) trigger.timing = TriggerTiming::After;
+    else if (eat("INSTEAD")) {
+      need("OF");
+      trigger.timing = TriggerTiming::InsteadOf;
+    } else fail("expected FOR, AFTER, or INSTEAD OF in a SQL Server trigger");
+    if (trigger.relation.empty()) {
+      while (token().kind != TokenKind::End && !is("AS") && !(is("NOT") && is("FOR", 1))) {
+        take();
+        eat(",");
+      }
+    } else {
+      do {
+        completionKeywords({"INSERT", "UPDATE", "DELETE"});
+        const auto origin = token().range;
+        TriggerEvent event;
+        if (eat("INSERT")) event = TriggerEvent::Insert;
+        else if (eat("UPDATE")) event = TriggerEvent::Update;
+        else if (eat("DELETE")) event = TriggerEvent::Delete;
+        else fail("expected INSERT, UPDATE, or DELETE in a SQL Server DML trigger");
+        if (std::find(trigger.events.begin(), trigger.events.end(), event) != trigger.events.end())
+          failAt(origin, "duplicate SQL Server trigger event", DiagnosticCode::InvalidQueryShape);
+        trigger.events.push_back(event);
+      } while (eat(","));
+    }
+    if (eat("NOT")) {
+      need("FOR");
+      need("REPLICATION");
+      trigger.notForReplication = true;
+    }
+    need("AS");
+    enter();
+    ProceduralAstNode root;
+    root.kind = ProceduralKind::Block;
+    root.scope = scope;
+    root.origin.begin = token().range.begin;
+    root.children = list({});
+    root.origin.end = at ? tokens[at - 1].range.end : token().range.end;
+    out.ast.body = node(std::move(root));
+    eat(";");
+    out.ast.origin = {0, completionRecovery ? token().range.end : (at ? tokens[at - 1].range.end : 0)};
     leave();
     out.model.syntax = out.ast;
   }
@@ -5892,17 +6010,22 @@ public:
           }
         }
       }
-      if (dameng() && eat("TRIGGER")) {
+      if (lexed.dialect == Dialect::Oracle &&
+          (is("TRIGGER") || ((is("EDITIONABLE") || is("NONEDITIONABLE")) && is("TRIGGER", 1)))) {
+        if (!eat("EDITIONABLE")) eat("NONEDITIONABLE");
+        need("TRIGGER");
         damengTriggerDefinition();
         return out;
       }
-      const auto packageOffset = is("EDITIONABLE") || is("NONEDITIONABLE") ? 1u : 0u;
-      const bool edbPackage = edbProfile() && is("PACKAGE") && is("BODY", 1);
-      const bool highGoPackage = lexed.options.extension == SqlExtension::HighGo &&
-          is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1);
-      if (edbPackage || highGoPackage ||
-          (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1))) {
-        out.ast.edbSpl = edbPackage || highGoPackage;
+      if (lexed.dialect == Dialect::SQLServer && eat("TRIGGER")) {
+        sqlServerTriggerDefinition();
+        return out;
+      }
+      const auto packageOffset = !edbProfile() && (is("EDITIONABLE") || is("NONEDITIONABLE")) ? 1u : 0u;
+      if (!mysql(lexed.dialect) &&
+          supportsOracleCompatPackage({lexed.dialect, lexed.options.extension}, lexed.options.postgresPackages) &&
+          is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1)) {
+        out.ast.edbSpl = lexed.dialect == Dialect::PostgreSQL;
         oraclePackageBody();
         out.model.syntax = out.ast;
         return out;
@@ -5911,7 +6034,8 @@ public:
       if (mysql(lexed.dialect) && eat("DEFINER")) {
         need("=");
         auto &owner=out.ast.definer.emplace();
-        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") && (is("EVENT", 1) || is("TRIGGER", 1))) {
+        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") &&
+            (is("EVENT", 1) || is("TRIGGER", 1) || (mariaOracle() && is("PACKAGE", 1) && is("BODY", 2)))) {
           take();
           out.ast.definer.reset();
           definerCurrentRole = true;
@@ -5929,14 +6053,22 @@ public:
           };
           owner.user=accountPart();
           if (eat("@")) owner.host = accountPart();
-          else if (lexed.dialect != Dialect::MariaDB || (!is("EVENT") && !is("TRIGGER"))) owner.host = "%";
+          else if (lexed.dialect != Dialect::MariaDB ||
+                   (!is("EVENT") && !is("TRIGGER") && !(mariaOracle() && is("PACKAGE") && is("BODY", 1))))
+            owner.host = "%";
         }
+      }
+      if (mariaOracle() && is("PACKAGE") && is("BODY", 1)) {
+        out.ast.edbSpl = false;
+        oraclePackageBody();
+        out.model.syntax = out.ast;
+        return out;
       }
       if (mysqlEventDialect(lexed.dialect) && eat("EVENT")) {
         mysqlEventDefinition(definerCurrentRole);
         return out;
       }
-      if (mysqlEventDialect(lexed.dialect) && lexed.options.extension == SqlExtension::None && is("TRIGGER")) {
+      if (mysqlEventDialect(lexed.dialect) && mySqlTriggerExtensionSupported(lexed.options.extension) && is("TRIGGER")) {
         mySqlTriggerDefinition(definerCurrentRole);
         return out;
       }
@@ -6104,6 +6236,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       ? &*out.ast.firebirdModule->trigger : nullptr;
   const auto *damengTrigger = out.ast.damengTrigger ? &*out.ast.damengTrigger : nullptr;
   const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
+  const auto *sqlServerTrigger = out.ast.sqlServerTrigger ? &*out.ast.sqlServerTrigger : nullptr;
   const auto damengRow = [&](ProceduralSymbolId symbol) {
     return damengTrigger && symbol && (symbol == damengTrigger->oldRow || symbol == damengTrigger->newRow);
   };
@@ -6151,20 +6284,35 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (damengTrigger->timing == TriggerTiming::InsteadOf ? table->kind != ObjectKind::View
                                                              : table->kind != ObjectKind::Table)
           report({DiagnosticCode::InvalidQueryShape, damengTrigger->relationOrigin,
-                  "Dameng INSTEAD OF triggers require a view; BEFORE and AFTER triggers require a table"});
+                  dameng ? "Dameng INSTEAD OF triggers require a view; BEFORE and AFTER triggers require a table"
+                         : "Oracle INSTEAD OF triggers require a view; BEFORE and AFTER triggers require a table"});
         if (table->complete)
           for (const auto &field : damengTrigger->updateColumns)
             if (std::none_of(table->columns.begin(), table->columns.end(),
-                    [&](const auto &column) { return column.name == field.name; }))
+                    [&](const auto &column) { return catalog->columnNameEquals(column.name, field.name); }))
               report({DiagnosticCode::UnknownColumn, field.origin,
                       "trigger UPDATE OF column not found: " + field.name});
       }
       triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
     } else if (!completionAt && catalog->tableLookupComplete(names, relation)) {
       report({DiagnosticCode::UnknownTable, damengTrigger->relationOrigin,
-              "Dameng trigger relation not found: " + relation.back()});
+              std::string(dameng ? "Dameng trigger relation not found: " : "Oracle trigger relation not found: ") +
+              relation.back()});
+    }
+  } else if (catalog && sqlServerTrigger && !sqlServerTrigger->relation.empty()) {
+    const auto &relation = sqlServerTrigger->relation;
+    if (auto table = catalog->findTable(names, relation)) {
+      if (!completionAt && sqlServerTrigger->timing != TriggerTiming::InsteadOf &&
+          table->kind != ObjectKind::Table)
+        report({DiagnosticCode::InvalidQueryShape, sqlServerTrigger->relationOrigin,
+                "SQL Server AFTER and FOR triggers require a table"});
+      triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+    } else if (!completionAt && catalog->tableLookupComplete(names, relation)) {
+      report({DiagnosticCode::UnknownTable, sqlServerTrigger->relationOrigin,
+              "SQL Server trigger relation not found: " + relation.back()});
     }
   }
+  if (sqlServerTrigger) names.sqlServerTriggerTable = triggerRows;
   const auto mySqlTriggerRows = mySqlTrigger ? std::make_shared<const MySqlTriggerRows>(
       MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows,
                       mySqlTrigger->header.eventMask()}) : nullptr;
@@ -6248,7 +6396,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.schema.clear();
   }
   if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger && !mySqlTrigger &&
-      !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
+      !sqlServerTrigger && !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
     declared.schema = names.schema;
@@ -7682,6 +7830,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
       context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
       context.mySqlTriggerRows = mySqlTriggerRows;
+      context.sqlServerTriggerTable = sqlServerTrigger ? triggerRows : nullptr;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
                                                              : DamengTriggerContext::Body
                                            : DamengTriggerContext::None;
@@ -7717,8 +7866,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           context.routines.push_back(declaration);
         }
       }
-      const bool highGoPackage = out.ast.extension == SqlExtension::HighGo && out.ast.oraclePackageBody.has_value();
-      if (postgresSql || highGoPackage)
+      const bool postgresPackage = out.ast.dialect == Dialect::PostgreSQL && out.ast.oraclePackageBody.has_value();
+      if (postgresSql || postgresPackage)
         context.localPolicy = LocalNamePolicy::PreferColumns;
       else if (!scalar || postgresScalar)
         context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
@@ -7764,7 +7913,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             const bool writable = routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol);
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
-                                        highGoPackage || (cursorQuery && symbol.kind == SymbolKind::CursorParameter),
+                                        postgresPackage || (cursorQuery && symbol.kind == SymbolKind::CursorParameter),
                                         writable, collection});
             if (triggerCondition && damengRow(id) && (spelling == ":OLD" || spelling == ":NEW"))
               context.locals.push_back({{spelling.substr(1)}, id, valueType, typed, record, recordDefinition});
@@ -8968,7 +9117,8 @@ void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options
 bool isRoutineStart(Dialect dialect, const std::vector<Token> &tokens, std::size_t index) {
   return isRoutineStart(DialectProfile{dialect}, tokens, index);
 }
-bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, std::size_t index) {
+bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, std::size_t index,
+                    bool postgresPackages) {
   if (hasFeatureGrammar(profile, SqlFeature::DuckDbMacros)) return false;
   const auto dialect = profile.dialect;
   const auto keyword = [&](std::size_t i, std::string_view word) {
@@ -9021,7 +9171,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
           tokens[i].kind==TokenKind::Identifier || tokens[i].kind==TokenKind::String);
     };
     if (!symbol(++index,"=") || !accountPart(++index)) return false;
-    if (keyword(index,"CURRENT_USER")) {
+    if (keyword(index,"CURRENT_USER") || (profile.extension == SqlExtension::MariaDbOracle && keyword(index,"CURRENT_ROLE"))) {
       ++index;
       if (symbol(index,"(") && symbol(index+1,")")) index+=2;
     } else {
@@ -9032,17 +9182,23 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
       }
     }
   }
-  if (profile.extension == SqlExtension::EdbAdvancedServer && keyword(index, "PACKAGE") && keyword(index + 1, "BODY"))
-    return true;
-  if (dialect == Dialect::Oracle || profile.extension == SqlExtension::HighGo) {
-    const auto package = index + (keyword(index, "EDITIONABLE") || keyword(index, "NONEDITIONABLE") ? 1 : 0);
+  if (!mysql(dialect) && supportsOracleCompatPackage(profile, postgresPackages)) {
+    const auto package = index + (profile.extension != SqlExtension::EdbAdvancedServer &&
+                                  (keyword(index, "EDITIONABLE") || keyword(index, "NONEDITIONABLE")) ? 1 : 0);
     if (keyword(package, "PACKAGE") && keyword(package + 1, "BODY")) return true;
   }
+  if (profile.extension == SqlExtension::MariaDbOracle && keyword(index, "PACKAGE") && keyword(index + 1, "BODY"))
+    return true;
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
-  if (mysqlEventDialect(dialect) && profile.extension == SqlExtension::None && keyword(index, "TRIGGER")) return true;
+  if (dialect == Dialect::Oracle) {
+    const auto trigger = index + (keyword(index, "EDITIONABLE") || keyword(index, "NONEDITIONABLE") ? 1 : 0);
+    if (keyword(trigger, "TRIGGER")) return true;
+  }
+  if (mysqlEventDialect(dialect) && mySqlTriggerExtensionSupported(profile.extension) && keyword(index, "TRIGGER"))
+    return true;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
-         ((firebird || profile.extension == SqlExtension::Dameng) && keyword(index, "TRIGGER")) ||
+         ((firebird || tsql) && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,

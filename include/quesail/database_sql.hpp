@@ -66,7 +66,7 @@ inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseK
     if (kind == DatabaseKind::CustomMySql || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::MogDb)
-        return sql::compiler::parseDialectProfile("postgresql");
+        return sql::compiler::parseDialectProfile("opengauss");
     if (kind == DatabaseKind::H2Legacy)
         return sql::compiler::parseDialectProfile("h2");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
@@ -244,6 +244,7 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    if (kind == DatabaseKind::Kingbase) result.postgresPackages = true;
     if (kind == DatabaseKind::HighGo) {
         // The wire version is independent of the HighGo product version.
         // 9.5 is the legacy compatibility line without typed sequences or identities.

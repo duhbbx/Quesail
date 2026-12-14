@@ -636,7 +636,7 @@ class Printer {
           put(local.name);
         } else {
           if (firebird() && q.context.firebirdPsql && e.kind == ExprKind::Parameter) put(":");
-          const bool damengRow = targetExtension == SqlExtension::Dameng &&
+          const bool damengRow = q.context.dialect == Dialect::Oracle &&
               q.context.damengTrigger != DamengTriggerContext::None && local.name.front() == ':';
           if (damengRow) {
             if (!e.localRecordMember || !damengTriggerAliasToken(std::string_view(local.name).substr(1)))

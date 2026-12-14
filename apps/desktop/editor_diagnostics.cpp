@@ -113,9 +113,8 @@ public:
   quesail::QuerySafetyPolicy safety;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
-    auto result = kind == quesail::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
-        checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                       versions);
+    auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
+                                 versions);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -256,7 +255,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     options.limits.diagnostics = 32;
     options.checkEmbeddedSql = true;
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     options.shouldStop = [cancel, deadline] {
       return (cancel && cancel->load()) ||
              std::chrono::steady_clock::now() >= deadline;
@@ -414,19 +413,24 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         declarations = true;
     const auto usesScriptContext = [&] { return procedural || declarations || dynamicBatch; };
     for (std::size_t i = 0; i < words.size(); ++i)
-      if (words[i] == "CREATE") {
+      if (words[i] == "CREATE" || (dialect == Dialect::SQLServer && words[i] == "ALTER")) {
         auto j = i + 1;
-        if (j + 1 < words.size() && words[j] == "OR" &&
-            words[j + 1] == "REPLACE")
+        if (words[i] == "CREATE" && j + 1 < words.size() && words[j] == "OR" &&
+            (words[j + 1] == "REPLACE" || (dialect == Dialect::SQLServer && words[j + 1] == "ALTER")))
           j += 2;
+        if (dialect == Dialect::Oracle && j < words.size() &&
+            (words[j] == "EDITIONABLE" || words[j] == "NONEDITIONABLE"))
+          ++j;
         if (j < words.size() &&
             (words[j] == "FUNCTION" || words[j] == "PROCEDURE" ||
-             words[j] == "PROC")) {
+             words[j] == "PROC" || words[j] == "TRIGGER" ||
+             words[j] == "PACKAGE")) {
           procedural = true;
           break;
         }
       }
-    const bool usableCatalog = snapshot && snapshot->driver == kind &&
+    const bool usableCatalog = snapshot &&
+                               (snapshot->driver == kind || quesail::isGenericJdbc(snapshot->driver)) &&
                                snapshot->database == database &&
                                snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
@@ -450,12 +454,13 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         catalogMarks[i] =
             d.code == DiagnosticCode::UnknownTable ||
             d.code == DiagnosticCode::UnknownRoutine ||
+            d.code == DiagnosticCode::AmbiguousColumn ||
+            d.code == DiagnosticCode::RoutineArgumentCount ||
+            d.code == DiagnosticCode::RoutineArgumentName ||
             (d.code == DiagnosticCode::UnknownColumn &&
              d.message.find("procedural variable") == std::string::npos);
       }
-    if (!usesScriptContext() && snapshot && snapshot->driver == kind &&
-        snapshot->database == database && snapshot->schema == schema &&
-        snapshot->usable()) {
+    if (!usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
       auto spans = quesail::sql::splitStatements(source, lexicalKind);
       bool safe = spans.size() <= 128;
@@ -766,16 +771,19 @@ void SqlDiagnosticController::setContext(quesail::DatabaseKind kind,
   schema_ = schema;
   calciteExtensions_=calciteExtensions;
   serverVersions_ = versions;
+  waiting_ = false;
   invalidate();
 }
 void SqlDiagnosticController::setSuspended(bool suspended) {
   if (suspended_ == suspended)
     return;
   suspended_ = suspended;
+  waiting_ = false;
   invalidate();
 }
 void SqlDiagnosticController::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   safety_ = policy;
+  waiting_ = false;
   invalidate();
 }
 void SqlDiagnosticController::invalidate() {
@@ -784,16 +792,21 @@ void SqlDiagnosticController::invalidate() {
     cancel_->store(true);
   if (suspended_) {
     timer_.stop();
+    waiting_ = false;
     emit updated({{}, "大文件模式"});
     return;
   }
-  emit updated({{},
-                kind_ == quesail::DatabaseKind::Unknown ? "未选择检查方言"
-                                                       : "等待检查…"});
-  if (kind_ == quesail::DatabaseKind::Unknown)
+  if (kind_ == quesail::DatabaseKind::Unknown) {
     timer_.stop();
-  else
-    timer_.start(350);
+    waiting_ = false;
+    emit updated({{}, "未选择检查方言"});
+    return;
+  }
+  if (!waiting_) {
+    waiting_ = true;
+    emit updated({{}, "等待检查…"});
+  }
+  timer_.start(350);
 }
 void SqlDiagnosticController::launch() {
   if (suspended_ || running_ || kind_ == quesail::DatabaseKind::Unknown)
@@ -813,6 +826,7 @@ void SqlDiagnosticController::launch() {
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {
         running_ = false;
+        waiting_ = false;
         if (revision == revision_)
           emit updated(result);
         else if (!suspended_ && !timer_.isActive() && kind_ != quesail::DatabaseKind::Unknown)

@@ -293,6 +293,7 @@ private:
         auto* menu = new QMenu(button);
         populate(menu);
         button->setMenu(menu);
+        button->setProperty("toolbarMenu", true);
         button->setPopupMode(QToolButton::InstantPopup);
         return button;
     }

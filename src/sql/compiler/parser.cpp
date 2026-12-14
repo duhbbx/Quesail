@@ -1584,7 +1584,7 @@ ExprId Parser::primary() {
   if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql &&
       token.kind == TokenKind::Parameter)
     fail("use a named PSQL variable in the Firebird module body");
-  if (context_.options.extension == SqlExtension::Dameng &&
+  if (context_.dialect == Dialect::Oracle &&
       context_.names.damengTrigger != DamengTriggerContext::None &&
       token.kind == TokenKind::Parameter && !token.value.empty() && token.value.front() == ':') {
     take();

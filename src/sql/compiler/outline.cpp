@@ -685,7 +685,8 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   if (ast.edbSpl && ast.oraclePackageBody && ast.origin.end && !ast.name.empty() &&
       ast.origin.end <= normalized.size() - offset)
     return addEdbPackageBody(out, ast, offset);
-  const bool trigger = ast.mySqlTrigger || ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
+  const bool trigger = ast.mySqlTrigger || ast.damengTrigger || ast.sqlServerTrigger ||
+                       (ast.firebirdModule && ast.firebirdModule->trigger);
   if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
@@ -1186,7 +1187,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const auto begin = tokens[i].range.begin;
       const auto type = definitionType(tokens, i);
       const auto verb = asciiUpper(tokens[i].value);
-      const bool routine = isRoutineStart({dialect, options.extension}, tokens, i);
+      const bool routine = isRoutineStart({dialect, options.extension}, tokens, i, options.postgresPackages);
       const bool routineDefinition = verb != "DROP" &&
           !hasFeatureGrammar({dialect, options.extension}, SqlFeature::DuckDbMacros) &&
           (routine || keyword(tokens, type, "FUNCTION") ||

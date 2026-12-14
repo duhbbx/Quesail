@@ -2,6 +2,27 @@
 
 namespace quesail::sql::compiler {
 
+std::optional<Statement> MariaDbOracleParser::dialectStatement() {
+  if (!at("CREATE") && !at("DROP")) return std::nullopt;
+  if (at("DROP")) {
+    if (at("PACKAGE", 1) && !at("BODY", 2)) return compatiblePackageStatement();
+    if (at("PACKAGE", 1) && at("BODY", 2)) return compatiblePackageStatement();
+    return std::nullopt;
+  }
+  std::size_t next = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
+  if (at("DEFINER", next)) {
+    next += 2;
+    if (at("CURRENT_USER", next) && at("(", next + 1) && at(")", next + 2)) next += 3;
+    else if (at("CURRENT_USER", next) || at("CURRENT_ROLE", next)) ++next;
+    else {
+      ++next;
+      if (at("@", next)) next += 2;
+    }
+  }
+  if (at("PACKAGE", next) && !at("BODY", next + 1)) return compatiblePackageStatement();
+  return std::nullopt;
+}
+
 std::pair<std::string, int> MariaDbOracleParser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 80}; // MariaDB Oracle mode shares the additive precedence.
   return MariaDBParser::binaryOperator();

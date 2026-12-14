@@ -28,6 +28,9 @@ public:
     void setKnowledgeBase(const quesail::MigrationDialectKnowledgeBase &kb);
     const quesail::MigrationDialectKnowledgeBase &knowledgeBase() const { return knowledgeBase_; }
 
+    int parallelAgentCount() const;
+    bool adversarialCriticEnabled() const;
+
     void setCurrentStage(const QString &stageLabel, const QString &objectKey = {});
     void setBusy(bool busy);
     void setErrorSummary(int unresolvedErrorCount, int clusterCount);
@@ -37,6 +40,8 @@ public:
 signals:
     void autonomyModeChanged(quesail::MigrationAiAutonomyMode mode);
     void maxAutoRetryRoundsChanged(int rounds);
+    void parallelAgentCountChanged(int count);
+    void adversarialCriticEnabledChanged(bool enabled);
     void allowSampleInspectChanged(bool allowed);
     void memoryEdited(const quesail::MigrationTaskMemory &updatedMemory);
     void knowledgeBaseEdited(const quesail::MigrationDialectKnowledgeBase &updatedKb);
@@ -65,6 +70,8 @@ private:
     quesail::ui::Button *closeButton_ = nullptr;
     quesail::ui::Select *modeSelect_ = nullptr;
     quesail::ui::NumberInput *maxRoundsSpin_ = nullptr;
+    quesail::ui::NumberInput *parallelAgentsSpin_ = nullptr;
+    quesail::ui::CheckBox *adversarialCriticCheck_ = nullptr;
     quesail::ui::CheckBox *sampleInspectCheck_ = nullptr;
     quesail::ui::Button *memoryInspectorButton_ = nullptr;
     quesail::ui::Button *batchHealButton_ = nullptr;

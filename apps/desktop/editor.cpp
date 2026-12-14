@@ -196,6 +196,16 @@ void refreshSqlTextAppearances(QWidget &owner) {
 }
 
 namespace {
+int utf16UnitsInUtf8(const char *data, std::size_t len) {
+  int units = 0;
+  for (std::size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(data[i]);
+    if ((c & 0xC0u) != 0x80u)
+      units += (c & 0xF8u) == 0xF0u ? 2 : 1;
+  }
+  return units;
+}
+
 template <typename Apply>
 bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                        bool inComment, Apply apply) {
@@ -258,7 +268,8 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
     struct LexedTokenInfo {
       quesail::sql::TokenKind kind;
       int position = 0;
-      QString spelling;
+      int length = 0;
+      QString symbolSpelling;
       std::string upper;
       bool prevAt = false;
       bool isKeyword = false;
@@ -276,20 +287,35 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
     for (auto token : tokens.tokens) {
       if (token.begin > previousEnd)
         prevAt = false;
-      position += QString::fromUtf8(bytes.constData() + previousEnd,
-                                    token.begin - previousEnd).size();
-      const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
-                                              token.end - token.begin);
+      position += utf16UnitsInUtf8(bytes.constData() + previousEnd, token.begin - previousEnd);
+      const std::size_t tokByteLen = token.end - token.begin;
+      const int tokLen16 = utf16UnitsInUtf8(bytes.constData() + token.begin, tokByteLen);
       LexedTokenInfo info;
       info.kind = token.kind;
       info.position = position;
-      info.spelling = spelling;
+      info.length = tokLen16;
       info.prevAt = prevAt;
-      if (token.kind == quesail::sql::TokenKind::Symbol && spelling == QLatin1String("@")) {
+      if (token.kind == quesail::sql::TokenKind::Symbol && tokByteLen == 1) {
+        info.symbolSpelling = QString::fromLatin1(bytes.constData() + token.begin, 1);
+      } else if (token.kind == quesail::sql::TokenKind::Symbol && tokByteLen <= 4) {
+        info.symbolSpelling = QString::fromUtf8(bytes.constData() + token.begin, int(tokByteLen));
+      }
+      if (token.kind == quesail::sql::TokenKind::Symbol && tokByteLen == 1 && bytes[int(token.begin)] == '@') {
         prevAt = true;
       } else {
         if (token.kind == quesail::sql::TokenKind::Word) {
-          info.upper = spelling.toUpper().toStdString();
+          info.upper.resize(tokByteLen);
+          bool allAscii = true;
+          for (std::size_t k = 0; k < tokByteLen; ++k) {
+            const unsigned char c = static_cast<unsigned char>(bytes[int(token.begin + k)]);
+            if (c >= 0x80u) {
+              allAscii = false;
+              break;
+            }
+            info.upper[k] = (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : char(c);
+          }
+          if (!allAscii)
+            info.upper = QString::fromUtf8(bytes.constData() + token.begin, int(tokByteLen)).toUpper().toStdString();
           if (!info.prevAt) {
             info.isKeyword = words.count(info.upper) ||
                 (dialect == quesail::sql::Dialect::MySQL &&
@@ -306,7 +332,7 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       if (token.kind != quesail::sql::TokenKind::Comment)
         sigIndices.push_back(static_cast<int>(parsed.size()));
       parsed.push_back(std::move(info));
-      position += spelling.size();
+      position += tokLen16;
       previousEnd = token.end;
     }
 
@@ -322,13 +348,13 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
         return false;
       const auto &t = parsed[sigIndices[sigPos]];
-      return t.kind == quesail::sql::TokenKind::Symbol && t.spelling == QLatin1String(".");
+      return t.kind == quesail::sql::TokenKind::Symbol && t.symbolSpelling == QLatin1String(".");
     };
     const auto isComma = [&](int sigPos) -> bool {
       if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
         return false;
       const auto &t = parsed[sigIndices[sigPos]];
-      return t.kind == quesail::sql::TokenKind::Symbol && t.spelling == QLatin1String(",");
+      return t.kind == quesail::sql::TokenKind::Symbol && t.symbolSpelling == QLatin1String(",");
     };
     const auto isAnyIdent = [&](int sigPos) -> bool {
       if (sigPos < 0 || sigPos >= static_cast<int>(sigIndices.size()))
@@ -357,7 +383,7 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       if (isAnyIdent(s) && s + 2 < static_cast<int>(sigIndices.size()) && isDot(s + 1) &&
           (isAnyIdent(s + 2) ||
            (parsed[sigIndices[s + 2]].kind == quesail::sql::TokenKind::Symbol &&
-            parsed[sigIndices[s + 2]].spelling == QLatin1String("*")))) {
+            parsed[sigIndices[s + 2]].symbolSpelling == QLatin1String("*")))) {
         int backDots = 0;
         const int beforeChain = chainStartBefore(s, backDots);
         bool isTableChain = false;
@@ -385,7 +411,7 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
         continue;
       }
       if (tok.kind == quesail::sql::TokenKind::Symbol &&
-          (tok.spelling == QLatin1String(";") || tok.spelling == QLatin1String(")"))) {
+          (tok.symbolSpelling == QLatin1String(";") || tok.symbolSpelling == QLatin1String(")"))) {
         inFromClause = false;
         continue;
       }
@@ -400,7 +426,6 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
           tableEndSig = s - 2;
         } else if (s >= 1 && parsed[sigIndices[s - 1]].isWordIdent &&
                    (s < 2 || !isDot(s - 1))) {
-          // Wait: previous token cannot be followed by dot (since we only reach here if current isn't followed by dot)
           // Verify previous token is the tail of a table chain after FROM / JOIN / ,.
           tableEndSig = s - 1;
         }
@@ -422,7 +447,7 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
       const auto &tok = parsed[i];
       QColor color = colors[i];
       if (!color.isValid()) {
-        if (tok.kind == quesail::sql::TokenKind::Symbol && tok.spelling == QLatin1String("@"))
+        if (tok.kind == quesail::sql::TokenKind::Symbol && tok.symbolSpelling == QLatin1String("@"))
           color = QColor("#9b5823");
         else if (tok.kind == quesail::sql::TokenKind::Comment)
           color = QColor("#8997a3");
@@ -439,8 +464,8 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
             color = QColor("#0e7490");
         }
       }
-      if (color.isValid())
-        apply(tok.position, tok.spelling.size(), color);
+      if (color.isValid() && tok.length > 0)
+        apply(tok.position, tok.length, color);
     }
     return std::any_of(tokens.diagnostics.begin(), tokens.diagnostics.end(),
                        [](const auto &diagnostic) {
@@ -1496,11 +1521,8 @@ void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (!largeDocument_)
     setFoldDialect(dialect, displayDialect(dialect), extension_,
                    !quesail::isCommandDatabase(diagnosticKind_));
-  if (highlightDialect_ == dialect) {
-    if (!largeDocument_ && highlighter_->document())
-      highlighter_->rehighlight();
+  if (highlightDialect_ == dialect)
     return;
-  }
   highlightDialect_ = dialect;
   highlighter_->setDialect(dialect);
   highlightInvalidated_ = true;
@@ -1543,7 +1565,16 @@ void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
   refreshDiagnostics();
 }
 void SqlEditor::refreshDiagnostics() {
-  const bool templates = quesail::isMySqlFamily(diagnosticKind_) && !largeDocument_ && textSnapshot().contains("{{");
+  bool templates = false;
+  if (quesail::isMySqlFamily(diagnosticKind_) && !largeDocument_ &&
+      (!localDiagnostics_.isEmpty() || !liveSafetyMarks_.isEmpty())) {
+    for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+      if (b.text().contains(QLatin1String("{{"))) {
+        templates = true;
+        break;
+      }
+    }
+  }
   diagnostics_ = templates ? QVector<SqlEditorDiagnostic>{} : localDiagnostics_;
   for (const auto& mark : liveSafetyMarks_) {
     auto duplicate = std::find_if(diagnostics_.begin(), diagnostics_.end(), [&](const auto& old) {
@@ -1554,13 +1585,18 @@ void SqlEditor::refreshDiagnostics() {
   }
   const auto status = templates ? QString("查询片段与模板参数将在执行前展开并检查") : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
       diagnosticStatus_ + QString(" · %1 处影响范围较大").arg(liveSafetyMarks_.size());
-  QToolTip::hideText();
-  diagnosticCard_->hide();
+  if (diagnosticCard_->isVisible()) {
+    QToolTip::hideText();
+    diagnosticCard_->hide();
+  }
   scheduleEditorSelections();
   sqlGutter()->update();
-  setAccessibleDescription("SQL 本地检查：" + status);
   emit diagnosticsChanged();
-  emit diagnosticStatusChanged(status);
+  if (status != lastEmittedDiagnosticStatus_) {
+    lastEmittedDiagnosticStatus_ = status;
+    setAccessibleDescription("SQL 本地检查：" + status);
+    emit diagnosticStatusChanged(status);
+  }
 }
 void SqlEditor::scheduleEditorSelections() {
   if (selectionUpdatePending_)
@@ -1594,11 +1630,16 @@ void SqlEditor::updateEditorSelections() {
     diffMark.format.setBackground(color);
     selections << diffMark;
   }
+  const int maxDocPos = qMax(0, document()->characterCount() - 1);
   for (const auto &diagnostic : diagnostics_) {
+    const int b = qBound(0, diagnostic.begin, maxDocPos);
+    const int e = qBound(0, diagnostic.end, maxDocPos);
+    if (e <= b)
+      continue;
     QTextEdit::ExtraSelection mark;
     mark.cursor = QTextCursor(document());
-    mark.cursor.setPosition(diagnostic.begin);
-    mark.cursor.setPosition(diagnostic.end, QTextCursor::KeepAnchor);
+    mark.cursor.setPosition(b);
+    mark.cursor.setPosition(e, QTextCursor::KeepAnchor);
     // paintEvent owns these waves so Qt does not draw a second underline.
     if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning) {
       mark.format.setUnderlineStyle(diagnostic.safety ? QTextCharFormat::WaveUnderline
@@ -1611,25 +1652,38 @@ void SqlEditor::updateEditorSelections() {
   if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor("#fff0a8"));selections<<execution;}}
   QString insertHint;
   if (!largeDocument_ && document()->characterCount() <= 65536) {
-    const auto match = quesail::findInsertColumnValuePair(
-        textSnapshot(), textCursor().position(), displayDialect(highlightDialect_));
-    if (match.valid) {
-      const QColor pairBg("#e8f3ff");
-      const int docLen = document()->characterCount();
-      auto addPairHighlight = [&](int start, int length) {
-        if (length <= 0 || start < 0 || start + length >= docLen)
-          return;
-        QTextEdit::ExtraSelection sel;
-        sel.cursor = QTextCursor(document());
-        sel.cursor.setPosition(start);
-        sel.cursor.setPosition(start + length, QTextCursor::KeepAnchor);
-        sel.format.setBackground(pairBg);
-        selections << sel;
-      };
-      addPairHighlight(match.colStart, match.colLength);
-      addPairHighlight(match.valStart, match.valLength);
-      insertHint = QString("INSERT 第 %1/%2 列：%3")
-          .arg(match.columnIndex + 1).arg(match.columnCount).arg(match.columnName);
+    if (insertKeywordScanDirty_) {
+      bool foundInsert = false;
+      for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+        if (b.text().contains(QLatin1String("insert"), Qt::CaseInsensitive)) {
+          foundInsert = true;
+          break;
+        }
+      }
+      docHasInsertKeyword_ = foundInsert;
+      insertKeywordScanDirty_ = false;
+    }
+    if (docHasInsertKeyword_) {
+      const auto match = quesail::findInsertColumnValuePair(
+          textSnapshot(), textCursor().position(), displayDialect(highlightDialect_));
+      if (match.valid) {
+        const QColor pairBg("#e8f3ff");
+        const int docLen = document()->characterCount();
+        auto addPairHighlight = [&](int start, int length) {
+          if (length <= 0 || start < 0 || start + length >= docLen)
+            return;
+          QTextEdit::ExtraSelection sel;
+          sel.cursor = QTextCursor(document());
+          sel.cursor.setPosition(start);
+          sel.cursor.setPosition(start + length, QTextCursor::KeepAnchor);
+          sel.format.setBackground(pairBg);
+          selections << sel;
+        };
+        addPairHighlight(match.colStart, match.colLength);
+        addPairHighlight(match.valStart, match.valLength);
+        insertHint = QString("INSERT 第 %1/%2 列：%3")
+            .arg(match.columnIndex + 1).arg(match.columnCount).arg(match.columnName);
+      }
     }
   }
   setExtraSelections(selections);
@@ -1943,11 +1997,21 @@ int SqlEditor::completionTriggerDelayMs() const {
 
 void SqlEditor::setLineSpacingFactor(double factor) {
   const double clamped = std::isfinite(factor) ? qBound(1.0, factor, 2.5) : 1.0;
-  lineSpacingFactor_ = clamped;
   QTextDocument *doc = document();
   if (!doc)
     return;
   const int heightPercent = qRound(clamped * 100.0);
+  if (qFuzzyCompare(lineSpacingFactor_, clamped) && qFuzzyCompare(clamped, 1.0)) {
+    const QTextBlock firstBlock = doc->begin();
+    const QTextBlockFormat fmt = firstBlock.blockFormat();
+    if (!firstBlock.isValid() ||
+        fmt.lineHeightType() == QTextBlockFormat::SingleHeight ||
+        (fmt.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
+         qRound(fmt.lineHeight()) == heightPercent)) {
+      return;
+    }
+  }
+  lineSpacingFactor_ = clamped;
   const bool wasModified = doc->isModified();
   const QSignalBlocker docSignals(doc);
   const QSignalBlocker editSignals(this);
@@ -2062,10 +2126,12 @@ void SqlEditor::setPlainText(const QString &text) {
 
 void SqlEditor::observeDocument() {
   observeSqlDocument();
+  insertKeywordScanDirty_ = true;
   connect(document(), &QTextDocument::contentsChange, this,
           [this](int position, int removed, int added) {
             if (!removed && !added)
               return;
+            insertKeywordScanDirty_ = true;
             checkDocumentSize(position);
             if (largeDocument_) {
               highlightInvalidated_ = true;
@@ -2081,6 +2147,7 @@ void SqlEditor::observeDocument() {
 }
 
 void SqlEditor::installLargeDocument(QTextDocument *source) {
+  insertKeywordScanDirty_ = true;
   snapshotDocument_ = nullptr;
   snapshotText_.clear();
   const quesail::OperationTimer elapsed(quesail::TimedOperation::DisplaySqlFile);
@@ -2369,4 +2436,40 @@ QString computeNextLineIndentation(const QString& previousLineText,
     ++len;
   }
   return previousLineText.left(len);
+}
+
+void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool includeInsertHint) {
+  if (!editor || !statusLabel)
+    return;
+  const QString baseTooltip = QStringLiteral(
+      "本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。"
+      "琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；"
+      "过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
+  statusLabel->setToolTip(baseTooltip);
+  auto updateStatus = [editor, statusLabel, baseTooltip](const QString &status) {
+    statusLabel->setText(status);
+    if (status.contains(QLatin1String("本地错误")) || status.contains(QLatin1String("处错误")) ||
+        status.contains(QLatin1String("有错误"))) {
+      statusLabel->setStyleSheet(QStringLiteral("color:#b91c1c;font-weight:600;"));
+    } else if (status.contains(QLatin1String("提示")) || status.contains(QLatin1String("警告")) ||
+               status.contains(QLatin1String("未覆盖")) || status.contains(QLatin1String("风险")) ||
+               status.contains(QLatin1String("失败")) || status.contains(QLatin1String("待修正")) ||
+               status.contains(QLatin1String("未完成"))) {
+      statusLabel->setStyleSheet(QStringLiteral("color:#a56309;"));
+    } else {
+      statusLabel->setStyleSheet(QString());
+    }
+    const auto &diags = editor->diagnostics();
+    statusLabel->setToolTip(diags.isEmpty() ? baseTooltip
+                                            : diags.first().message + QStringLiteral("\n\n") + baseTooltip);
+  };
+  QObject::connect(editor, &SqlEditor::diagnosticStatusChanged, statusLabel, updateStatus);
+  if (includeInsertHint) {
+    QObject::connect(editor, &SqlEditor::insertPairHintChanged, statusLabel,
+                     [editor, updateStatus](const QString &hint) {
+                       updateStatus(hint.isEmpty() ? editor->diagnosticStatus() : hint);
+                     });
+  }
+  if (!editor->diagnosticStatus().isEmpty())
+    updateStatus(editor->diagnosticStatus());
 }

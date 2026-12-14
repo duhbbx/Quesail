@@ -209,7 +209,7 @@ ConnectionDialog::ConnectionDialog(const quesail::ConnectionProfile& original,bo
             subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: 0;
         }
         QDialog#connectionDialog QComboBox::down-arrow {
-            image: url(:/connection/icons/chevron-down.png); width: 13px; height: 13px;
+            image: none; width: 0; height: 0;
         }
         QDialog#connectionDialog QSpinBox::up-button, QDialog#connectionDialog QSpinBox::down-button {
             subcontrol-origin: border; width: 20px; border: 0;

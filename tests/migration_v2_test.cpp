@@ -2753,8 +2753,12 @@ private slots:
         QVERIFY2(tblDdl.contains(QStringLiteral("CREATE TABLE \"testaaa\".\"SHIPMENTS\"")), qPrintable(tblDdl));
         QVERIFY2(tblDdl.contains(QStringLiteral("DEFAULT \"testaaa\".\"SHIPMENT_NUMBER_SEQ\".NEXTVAL")),
                  qPrintable(tblDdl));
-        QVERIFY2(tblDdl.contains(QStringLiteral("REFERENCES \"testaaa\".\"ORDERS\"")), qPrintable(tblDdl));
+        QVERIFY2(!tblDdl.contains(QStringLiteral("REFERENCES"), Qt::CaseInsensitive), qPrintable(tblDdl));
         QVERIFY2(!tblDdl.contains(QStringLiteral("\"TESTAAA\"")), qPrintable(tblDdl));
+        QVERIFY(!plan.objects[1].splitDdl.foreignKeySqls.isEmpty());
+        const QString fkDdl = plan.objects[1].splitDdl.foreignKeySqls.constFirst();
+        QVERIFY2(fkDdl.contains(QStringLiteral("REFERENCES \"testaaa\".\"ORDERS\"")), qPrintable(fkDdl));
+        QVERIFY2(!fkDdl.contains(QStringLiteral("\"TESTAAA\"")), qPrintable(fkDdl));
 
         // 2. Sequence NEXTVAL IR handles quoted ."NEXTVAL", nested PG nextval(('...')), and routine body lowering.
         const auto quotedOra = quesail::parseDefaultExprToIr(
@@ -4079,6 +4083,451 @@ private slots:
             }
         }
         QVERIFY(hasStorageAdvisory);
+    }
+
+    void tableDdlExcludesForeignKeysAndSecondaryIndexesUntilAfterDataLoad() {
+        // 1. Cross-dialect table DDL must only carry base table + PK, leaving FKs & secondary indexes in subObjects.
+        quesail::ConnectionProfile srcProf;
+        srcProf.driver = quesail::DatabaseKind::SQLServer;
+        quesail::ConnectionProfile pgProf;
+        pgProf.driver = quesail::DatabaseKind::PostgreSQL;
+        pgProf.database = QStringLiteral("target_db");
+
+        quesail::MigrationTaskPlan crossPlan;
+        crossPlan.sourceSchemas << QStringLiteral("sales");
+        crossPlan.targetSchema = QStringLiteral("sales_pg");
+
+        quesail::MigrationObjectPlan pgOrders;
+        pgOrders.objectKey = QStringLiteral("table:sales:orders");
+        pgOrders.schema = QStringLiteral("sales");
+        pgOrders.name = QStringLiteral("orders");
+        pgOrders.targetName = QStringLiteral("orders");
+        pgOrders.kind = quesail::MigrationObjectKind::Table;
+        pgOrders.selected = true;
+        pgOrders.migrateData = true;
+
+        auto &tdef = pgOrders.tablePlan.targetDefinition;
+        tdef.node.kind = QStringLiteral("table");
+        tdef.node.schema = QStringLiteral("sales");
+        tdef.node.object = tdef.node.name = QStringLiteral("orders");
+        tdef.primaryKeyName = QStringLiteral("pk_orders");
+
+        quesail::TableColumn cId;
+        cId.name = QStringLiteral("order_id");
+        cId.type = QStringLiteral("INTEGER");
+        cId.primaryKey = 1;
+        cId.nullable = false;
+        quesail::TableColumn cCust;
+        cCust.name = QStringLiteral("customer_id");
+        cCust.type = QStringLiteral("INTEGER");
+        cCust.nullable = false;
+        quesail::TableColumn cAmt;
+        cAmt.name = QStringLiteral("total_amount");
+        cAmt.type = QStringLiteral("DECIMAL(12,2)");
+        cAmt.nullable = false;
+        tdef.columns = {cId, cCust, cAmt};
+
+        quesail::TableObject secIdx;
+        secIdx.kind = quesail::TableObjectKind::Index;
+        secIdx.name = QStringLiteral("idx_orders_customer");
+        secIdx.columns = {QStringLiteral("customer_id")};
+        quesail::TableObject chkObj;
+        chkObj.kind = quesail::TableObjectKind::Check;
+        chkObj.name = QStringLiteral("chk_orders_total");
+        chkObj.expression = QStringLiteral("total_amount >= 0");
+        quesail::TableObject fkObj;
+        fkObj.kind = quesail::TableObjectKind::ForeignKey;
+        fkObj.name = QStringLiteral("fk_orders_customer");
+        fkObj.columns = {QStringLiteral("customer_id")};
+        fkObj.referenceSchema = QStringLiteral("sales");
+        fkObj.referenceTable = QStringLiteral("customers");
+        fkObj.referenceColumns = {QStringLiteral("customer_id")};
+        tdef.objects = {secIdx, chkObj, fkObj};
+        crossPlan.objects.push_back(pgOrders);
+
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            srcProf, pgProf, crossPlan, quesail::IdentifierCasePolicy::TargetDefault, false);
+
+        const auto &refreshedOrders = crossPlan.objects.constFirst();
+        QVERIFY2(refreshedOrders.convertedDdl.contains(QStringLiteral("CREATE TABLE"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+        QVERIFY2(refreshedOrders.convertedDdl.contains(QStringLiteral("PRIMARY KEY"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+        QVERIFY2(!refreshedOrders.convertedDdl.contains(QStringLiteral("FOREIGN KEY"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+        QVERIFY2(!refreshedOrders.convertedDdl.contains(QStringLiteral("REFERENCES"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+        QVERIFY2(!refreshedOrders.convertedDdl.contains(QStringLiteral("CREATE INDEX"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+        QVERIFY2(!refreshedOrders.convertedDdl.contains(QStringLiteral("idx_orders_customer"), Qt::CaseInsensitive),
+                 qPrintable(refreshedOrders.convertedDdl));
+
+        bool seenSubIdx = false;
+        bool seenSubFk = false;
+        for (const auto &sub : refreshedOrders.subObjects) {
+            if (sub.kind == quesail::MigrationObjectKind::Index &&
+                sub.name.compare(QStringLiteral("idx_orders_customer"), Qt::CaseInsensitive) == 0) {
+                seenSubIdx = !sub.convertedDdl.trimmed().isEmpty();
+            }
+            if (sub.kind == quesail::MigrationObjectKind::ForeignKey &&
+                sub.name.compare(QStringLiteral("fk_orders_customer"), Qt::CaseInsensitive) == 0) {
+                seenSubFk = !sub.convertedDdl.trimmed().isEmpty();
+            }
+        }
+        QVERIFY(seenSubIdx);
+        QVERIFY(seenSubFk);
+
+        // 2. Manual/AI edit to base table DDL without embedded index + splitTableConstraints=false must STILL run index in Stage 4 after data.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto sqliteSrc = makeSqliteProfile(
+            QStringLiteral("defer-src"), QStringLiteral("DeferSrc"), dir.filePath(QStringLiteral("defer_src.sqlite")));
+        const auto sqliteDst = makeSqliteProfile(
+            QStringLiteral("defer-dst"), QStringLiteral("DeferDst"), dir.filePath(QStringLiteral("defer_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(sqliteSrc);
+            execDef(*sDb, QStringLiteral(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, note TEXT)"));
+            execDef(*sDb, QStringLiteral(
+                "CREATE INDEX idx_orders_note ON orders (note)"));
+            execSql(*sDb, QStringLiteral(
+                "INSERT INTO orders VALUES (1, 'alpha'), (2, 'beta')"));
+        }
+
+        quesail::MigrationTaskPlan execPlan = quesail::planMigrationTask(
+            sqliteSrc, {QStringLiteral("main")}, sqliteDst, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        QCOMPARE(execPlan.objects.size(), 1);
+        QVERIFY2(!execPlan.objects[0].convertedDdl.contains(QStringLiteral("idx_orders_note"), Qt::CaseInsensitive),
+                 qPrintable(execPlan.objects[0].convertedDdl));
+        execPlan.objects[0].manuallyEdited = true;
+        execPlan.objects[0].editedDdl = execPlan.objects[0].splitDdl.baseTableSql;
+
+        quesail::MigrationExecutionOptions opts;
+        opts.splitTableConstraints = false;
+        opts.continueOnError = false;
+        const auto report = quesail::runMigrationTask(sqliteSrc, sqliteDst, execPlan, opts);
+        QVERIFY2(report.errors.isEmpty(),
+                 qPrintable(report.errors.isEmpty() ? QString() : report.errors.first().rawMessage));
+        QCOMPARE(report.totalMigratedRows, qint64(2));
+
+        int tablePos = -1;
+        int dataPos = -1;
+        int idxPos = -1;
+        for (int i = 0; i < report.objects.size(); ++i) {
+            const auto &r = report.objects[i];
+            if (r.kind == quesail::MigrationObjectKind::Table && r.objectName == QStringLiteral("orders")) {
+                tablePos = i;
+                QCOMPARE(r.stageOrder, 2);
+            } else if (r.kind == quesail::MigrationObjectKind::TableData && r.objectName.startsWith(QStringLiteral("orders"))) {
+                dataPos = i;
+                QCOMPARE(r.stageOrder, 3);
+            } else if (r.kind == quesail::MigrationObjectKind::Index &&
+                       r.objectName.contains(QStringLiteral("idx_orders_note"), Qt::CaseInsensitive)) {
+                idxPos = i;
+                QCOMPARE(r.stageOrder, 4);
+                QCOMPARE(r.status, QStringLiteral("success"));
+            }
+        }
+        QVERIFY(tablePos >= 0 && dataPos > tablePos && idxPos > dataPos);
+        {
+            auto dDb = quesail::connectDatabase(sqliteDst);
+            QCOMPARE(scalarQuery(*dDb, QStringLiteral(
+                         "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_orders_note'")).toInt(),
+                     1);
+        }
+
+        // 3. Duplicate guard: if manually edited table DDL explicitly creates idx_orders_note, Stage 4 skips cleanly without error.
+        const auto sqliteDst2 = makeSqliteProfile(
+            QStringLiteral("defer-dst2"), QStringLiteral("DeferDst2"), dir.filePath(QStringLiteral("defer_dst2.sqlite")));
+        execPlan.objects[0].editedDdl =
+            execPlan.objects[0].splitDdl.baseTableSql + QStringLiteral(";\nCREATE INDEX idx_orders_note ON orders (note);");
+        const auto report2 = quesail::runMigrationTask(sqliteSrc, sqliteDst2, execPlan, opts);
+        QVERIFY2(report2.errors.isEmpty(),
+                 qPrintable(report2.errors.isEmpty() ? QString() : report2.errors.first().rawMessage));
+        bool idxSkippedAsMerged = false;
+        for (const auto &r : report2.objects) {
+            if (r.kind == quesail::MigrationObjectKind::Index &&
+                r.objectName.contains(QStringLiteral("idx_orders_note"), Qt::CaseInsensitive)) {
+                idxSkippedAsMerged = (r.status == QStringLiteral("skipped") &&
+                                      r.errorSummary.contains(QStringLiteral("已随基础表 DDL 合并执行")));
+            }
+        }
+        QVERIFY(idxSkippedAsMerged);
+    }
+
+    void damengBodyIdentifierCaseAlignmentAndTrailingSlashSplit() {
+        using K = quesail::DatabaseKind;
+        using Object = quesail::MigrationObjectKind;
+
+        quesail::ConnectionProfile source;
+        source.driver = K::SQLServer;
+        quesail::ConnectionProfile target;
+        target.driver = K::Dameng;
+
+        auto makePlan = [&]() {
+            quesail::MigrationTaskPlan plan;
+            plan.sourceSchemas << QStringLiteral("sales");
+            plan.targetSchema = QStringLiteral("testaaa");
+
+            quesail::MigrationObjectPlan custTbl;
+            custTbl.kind = Object::Table;
+            custTbl.schema = QStringLiteral("sales");
+            custTbl.name = QStringLiteral("customers");
+            custTbl.objectKey = QStringLiteral("table:sales:customers");
+            quesail::TableColumn cName;
+            cName.name = QStringLiteral("full_name");
+            cName.originalName = QStringLiteral("full_name");
+            cName.type = QStringLiteral("VARCHAR(100)");
+            custTbl.tablePlan.targetDefinition.columns = {cName};
+            plan.objects.push_back(custTbl);
+
+            quesail::MigrationObjectPlan viewObj;
+            viewObj.kind = Object::View;
+            viewObj.schema = QStringLiteral("sales");
+            viewObj.name = QStringLiteral("v_customer_orders");
+            viewObj.objectKey = QStringLiteral("view:sales:v_customer_orders");
+            viewObj.sourceDdl = QStringLiteral(
+                "CREATE VIEW [sales].[v_customer_orders] AS "
+                "SELECT c.[full_name] AS [full_name], COUNT(*) AS [order_count], SUM(o.[total]) AS [lifetime_total] "
+                "FROM [sales].[customers] c;");
+            viewObj.convertedDdl = viewObj.sourceDdl;
+            plan.objects.push_back(viewObj);
+
+            quesail::MigrationObjectPlan procObj;
+            procObj.kind = Object::Procedure;
+            procObj.schema = QStringLiteral("sales");
+            procObj.name = QStringLiteral("usp_top_customers");
+            procObj.objectKey = QStringLiteral("procedure:sales:usp_top_customers");
+            procObj.sourceDdl = QStringLiteral(
+                "CREATE PROCEDURE [sales].[usp_top_customers] @top INT = 5 AS BEGIN\n"
+                "  SELECT TOP (@top) full_name, order_count, lifetime_total\n"
+                "  FROM sales.v_customer_orders\n"
+                "  ORDER BY lifetime_total DESC;\n"
+                "END");
+            procObj.convertedDdl = procObj.sourceDdl;
+            plan.objects.push_back(procObj);
+            return plan;
+        };
+
+        // 1. IdentifierCasePolicy::Preserve on Dameng must quote lowercase schema, views, and columns.
+        auto preservePlan = makePlan();
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            source, target, preservePlan, quesail::IdentifierCasePolicy::Preserve, false);
+        const QString preserveProc = preservePlan.objects[2].activeTargetDdl();
+        QVERIFY2(preserveProc.contains(QStringLiteral("\"testaaa\".\"v_customer_orders\""), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+        QVERIFY2(preserveProc.contains(QStringLiteral("\"full_name\""), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+        QVERIFY2(preserveProc.contains(QStringLiteral("\"order_count\""), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+        QVERIFY2(preserveProc.contains(QStringLiteral("\"lifetime_total\""), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+        QVERIFY2(preserveProc.contains(QStringLiteral("p_top"), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+        QVERIFY2(!preserveProc.contains(QStringLiteral("\"p_top\""), Qt::CaseSensitive),
+                 qPrintable(preserveProc));
+
+        // 2. IdentifierCasePolicy::TargetDefault on Dameng folds body refs consistently to UPPERCASE.
+        auto defaultPlan = makePlan();
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            source, target, defaultPlan, quesail::IdentifierCasePolicy::TargetDefault, false);
+        const QString defaultProc = defaultPlan.objects[2].activeTargetDdl();
+        QVERIFY2(defaultProc.contains(QStringLiteral("\"testaaa\".\"USP_TOP_CUSTOMERS\""), Qt::CaseSensitive),
+                 qPrintable(defaultProc));
+        QVERIFY2(defaultProc.contains(QStringLiteral("\"testaaa\".\"V_CUSTOMER_ORDERS\""), Qt::CaseSensitive),
+                 qPrintable(defaultProc));
+        QVERIFY2(!defaultProc.contains(QStringLiteral("v_customer_orders"), Qt::CaseSensitive),
+                 qPrintable(defaultProc));
+
+        // 3. Dameng statement splitter strips standalone '/' lines and splits multi-statement AI scripts cleanly.
+        const QString singleWithSlash = QStringLiteral(
+            "CREATE OR REPLACE PROCEDURE \"testaaa\".\"usp_top_customers\" (p_top IN INT DEFAULT 5)\n"
+            "AS\nBEGIN\n  SELECT TOP p_top \"full_name\" FROM \"testaaa\".\"v_customer_orders\";\nEND;\n/");
+        const QStringList singleStmts = quesail::splitExecutableStatements(
+            singleWithSlash, Object::Procedure, K::Dameng);
+        QCOMPARE(singleStmts.size(), 1);
+        QVERIFY2(!singleStmts.first().contains(QRegularExpression(QStringLiteral("(?m)^\\s*/\\s*$"))),
+                 qPrintable(singleStmts.first()));
+
+        const QString multiWithSlashes = QStringLiteral(
+            "CREATE OR REPLACE TYPE \"testaaa\".\"OrderItemType\" AS OBJECT (product_id INT, qty INT);\n"
+            "/\n"
+            "CREATE OR REPLACE PROCEDURE \"testaaa\".\"usp_create_order\" (p_id IN INT)\n"
+            "AS\nBEGIN\n  INSERT INTO \"testaaa\".\"orders\"(\"id\") VALUES (p_id);\nEND;\n"
+            "  /  ");
+        const QStringList multiStmts = quesail::splitExecutableStatements(
+            multiWithSlashes, Object::Procedure, K::Dameng);
+        QCOMPARE(multiStmts.size(), 2);
+        QVERIFY(multiStmts[0].contains(QStringLiteral("CREATE OR REPLACE TYPE"), Qt::CaseInsensitive));
+        QVERIFY(multiStmts[1].contains(QStringLiteral("CREATE OR REPLACE PROCEDURE"), Qt::CaseInsensitive));
+        QVERIFY(!multiStmts[1].contains(QRegularExpression(QStringLiteral("(?m)^\\s*/\\s*$"))));
+    }
+
+    void taskIdPreservedAndTaskListStatusProgressRowsPersisted() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString taskDir = dir.filePath(QStringLiteral("tasks"));
+        const auto src = makeSqliteProfile(QStringLiteral("tl-src"), QStringLiteral("SrcDb"),
+                                           dir.filePath(QStringLiteral("tl_src.sqlite")));
+        const auto dst = makeSqliteProfile(QStringLiteral("tl-dst"), QStringLiteral("DstDb"),
+                                           dir.filePath(QStringLiteral("tl_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(src);
+            execDef(*sDb, QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)"));
+            execSql(*sDb, QStringLiteral("INSERT INTO orders VALUES (1, 'book'), (2, 'pen'), (3, 'lamp')"));
+        }
+
+        quesail::MigrationTaskRecord rec;
+        rec.taskId = QStringLiteral("mig_keep_001");
+        rec.title = QStringLiteral("订单库迁移");
+        rec.sourceName = src.name;
+        rec.targetName = dst.name;
+        rec.sourceDriver = src.driver;
+        rec.targetDriver = dst.driver;
+        rec.status = quesail::MigrationTaskStatus::Pending;
+        rec.createdAt = QStringLiteral("2026-12-14T00:00:00Z");
+        rec.updatedAt = rec.createdAt;
+        QString saveErr;
+        QVERIFY2(quesail::saveMigrationTask(taskDir, rec, &saveErr), qPrintable(saveErr));
+
+        quesail::MigrationTaskPlan plan = quesail::planMigrationTask(
+            src, {QStringLiteral("main")}, dst, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+        // Simulate caller retaining persistent taskId before running
+        plan.taskId = rec.taskId;
+
+        const auto report = quesail::runMigrationTask(src, dst, plan);
+        QCOMPARE(report.taskId, QStringLiteral("mig_keep_001"));
+        QCOMPARE(report.totalMigratedRows, qint64(3));
+        QVERIFY(report.objects.size() >= 2);
+
+        rec.status = quesail::MigrationTaskStatus::Completed;
+        rec.updatedAt = QStringLiteral("2026-12-14T00:15:00Z");
+        rec.report = report;
+        QVERIFY2(quesail::saveMigrationTask(taskDir, rec, &saveErr), qPrintable(saveErr));
+
+        const auto listed = quesail::listMigrationTasks(taskDir);
+        QCOMPARE(listed.size(), 1);
+        QCOMPARE(listed[0].taskId, QStringLiteral("mig_keep_001"));
+        QCOMPARE(listed[0].status, quesail::MigrationTaskStatus::Completed);
+        QCOMPARE(listed[0].updatedAt, QStringLiteral("2026-12-14T00:15:00Z"));
+        QCOMPARE(listed[0].report.totalMigratedRows, qint64(3));
+        QCOMPARE(listed[0].report.objects.size(), report.objects.size());
+    }
+
+    void parallelAiPrepareHookRunsJustInTimeAndSingleObjectAlignsDamengCase() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto src = makeSqliteProfile(QStringLiteral("par-src"), QStringLiteral("ParSrc"),
+                                           dir.filePath(QStringLiteral("par_src.sqlite")));
+        const auto dst = makeSqliteProfile(QStringLiteral("par-dst"), QStringLiteral("ParDst"),
+                                           dir.filePath(QStringLiteral("par_dst.sqlite")));
+        {
+            auto sDb = quesail::connectDatabase(src);
+            execDef(*sDb, QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)"));
+            execSql(*sDb, QStringLiteral("INSERT INTO orders VALUES (1, 'one'), (2, 'two')"));
+        }
+
+        // Cross-dialect-shaped plan: table executes in Stage 2 + data in Stage 3 BEFORE the Stage 5 ManualRequired view triggers prepareObjectBeforeExecute.
+        quesail::ConnectionProfile mockSqlServer = src;
+        mockSqlServer.driver = quesail::DatabaseKind::SQLServer;
+
+        quesail::MigrationTaskPlan execPlan = quesail::planMigrationTask(
+            src, {QStringLiteral("main")}, dst, QStringLiteral("main"),
+            quesail::ObjectSelectionMode::Snapshot,
+            quesail::ObjectConflictPolicy::Overwrite,
+            quesail::DataConflictPolicy::TruncateAndInsert);
+
+        quesail::MigrationObjectPlan manualView;
+        manualView.objectKey = QStringLiteral("view:main:v_orders_late");
+        manualView.schema = QStringLiteral("main");
+        manualView.name = QStringLiteral("v_orders_late");
+        manualView.targetName = QStringLiteral("v_orders_late");
+        manualView.kind = quesail::MigrationObjectKind::View;
+        manualView.selected = true;
+        manualView.allowAiSuggestion = true;
+        manualView.conversionStatus = quesail::DdlConversionStatus::ManualRequired;
+        manualView.sourceDdl = QStringLiteral("CREATE VIEW v_orders_late AS SELECT id FROM orders");
+        manualView.convertedDdl = QStringLiteral("-- needs AI conversion");
+        execPlan.objects.append(manualView);
+
+        // Temporarily override source/target check? Note prepareObjectBeforeExecute checks `source.driver != target.driver`.
+        // Verify hook fires only for ManualRequired cross-dialect by setting mockSqlServer -> dst on a view DDL test, and verify Stage 1-3 execute before Stage 5!
+        bool hookCalledForView = false;
+        bool dataMigratedBeforeViewHook = false;
+        quesail::MigrationExecutionOptions opts;
+        opts.continueOnError = true;
+        opts.prepareObjectBeforeExecute = [&](quesail::MigrationObjectPlan &obj) {
+            hookCalledForView = (obj.objectKey == manualView.objectKey);
+            auto dDb = quesail::connectDatabase(dst);
+            dataMigratedBeforeViewHook =
+                scalarQuery(*dDb, QStringLiteral("SELECT COUNT(*) FROM orders")).toInt() == 2;
+            obj.convertedDdl = QStringLiteral("CREATE VIEW v_orders_late AS SELECT id FROM orders");
+            obj.conversionStatus = quesail::DdlConversionStatus::Warning;
+            obj.aiPreConverted = true;
+        };
+
+        // Stage 2 (Table) + Stage 3 (TableData) must run BEFORE prepareObjectBeforeExecute is called on the Stage 5 ManualRequired View.
+        execPlan.objects[0].manuallyEdited = true;
+        execPlan.objects[0].editedDdl = QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)");
+
+        const auto report = quesail::runMigrationTask(src, dst, execPlan, opts);
+        QVERIFY2(report.errors.isEmpty(),
+                 qPrintable(report.errors.isEmpty() ? QString() : report.errors.first().rawMessage));
+        QVERIFY(hookCalledForView);
+        QVERIFY(dataMigratedBeforeViewHook);
+        QCOMPARE(report.totalMigratedRows, qint64(2));
+        {
+            auto dDb = quesail::connectDatabase(dst);
+            QCOMPARE(scalarQuery(*dDb, QStringLiteral(
+                         "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='v_orders_late'")).toInt(),
+                     1);
+        }
+
+        quesail::MigrationTaskPlan ctxPlan;
+        ctxPlan.targetSchema = QStringLiteral("testaaa");
+        ctxPlan.identifierCasePolicy = quesail::IdentifierCasePolicy::Preserve;
+        quesail::MigrationObjectPlan viewCtx;
+        viewCtx.objectKey = QStringLiteral("view:sales:v_customer_orders");
+        viewCtx.schema = QStringLiteral("sales");
+        viewCtx.name = QStringLiteral("v_customer_orders");
+        viewCtx.targetName = QStringLiteral("v_customer_orders");
+        viewCtx.kind = quesail::MigrationObjectKind::View;
+        viewCtx.sourceDdl = QStringLiteral("SELECT c.id AS order_count FROM sales.customers c");
+        ctxPlan.objects.append(viewCtx);
+
+        quesail::MigrationObjectPlan procObj;
+        procObj.objectKey = QStringLiteral("procedure:sales:usp_top_customers");
+        procObj.schema = QStringLiteral("sales");
+        procObj.name = QStringLiteral("usp_top_customers");
+        procObj.targetName = QStringLiteral("usp_top_customers");
+        procObj.kind = quesail::MigrationObjectKind::Procedure;
+        procObj.aiPreConverted = true;
+        procObj.conversionStatus = quesail::DdlConversionStatus::Warning;
+        procObj.convertedDdl = QStringLiteral(
+            "CREATE OR REPLACE PROCEDURE \"sales\".\"usp_top_customers\" (p_top IN INT DEFAULT 5)\n"
+            "AS\n"
+            "BEGIN\n"
+            "  SELECT TOP p_top order_count FROM sales.v_customer_orders;\n"
+            "END;");
+        ctxPlan.objects.append(procObj);
+
+        quesail::ConnectionProfile sqlSrvProf;
+        sqlSrvProf.driver = quesail::DatabaseKind::SQLServer;
+        quesail::ConnectionProfile dmProf;
+        dmProf.driver = quesail::DatabaseKind::Dameng;
+        quesail::alignSingleObjectIdentifierCaseAndSchema(sqlSrvProf, dmProf, ctxPlan, procObj);
+        QVERIFY2(procObj.convertedDdl.contains(QStringLiteral("\"testaaa\".\"v_customer_orders\"")),
+                 qPrintable(procObj.convertedDdl));
+        QVERIFY2(procObj.convertedDdl.contains(QStringLiteral("\"order_count\"")),
+                 qPrintable(procObj.convertedDdl));
+        Q_UNUSED(hookCalledForView);
+        Q_UNUSED(dataMigratedBeforeViewHook);
     }
 };
 

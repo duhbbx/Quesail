@@ -89,6 +89,7 @@ struct TableSubObjectPlan {
     QString migrationRecommendation;
     QString degradedDdl;
     bool allowAiSuggestion = true;
+    bool aiPreConverted = false;
     QStringList conversionNotes;
 
     QString activeTargetDdl() const {
@@ -126,6 +127,7 @@ struct MigrationObjectPlan {
     QString migrationRecommendation;
     QString degradedDdl;
     bool allowAiSuggestion = true;
+    bool aiPreConverted = false;
     QStringList conversionNotes;
     DataTransferTablePlan tablePlan;
     TableSplitDdl splitDdl;
@@ -181,6 +183,9 @@ struct MigrationExecutionOptions {
     bool notifyOnComplete = false;
     bool notifyOnFailure = false;
     bool notifyOnPause = false;
+
+    /** Optional hook invoked right before S4 executes a ManualRequired object, allowing background AI conversion to run concurrently with Stages 1-5 and join just-in-time. */
+    std::function<void(MigrationObjectPlan &)> prepareObjectBeforeExecute;
 };
 
 struct TableCheckpoint {
@@ -520,6 +525,12 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                                         IdentifierCasePolicy casePolicy,
                                         bool caseSensitiveMatching);
 
+/** Aligns identifiers, schema references, and casing for a single object using read-only context from contextPlan. */
+void alignSingleObjectIdentifierCaseAndSchema(const ConnectionProfile &source,
+                                              const ConnectionProfile &target,
+                                              const MigrationTaskPlan &contextPlan,
+                                              MigrationObjectPlan &obj);
+
 /** Classifies a raw DB error into a structured category and extracts SQLSTATE/vendor error code if present. */
 MigrationErrorCategory classifyMigrationError(const QString &rawError);
 QString extractMigrationErrorCode(const QString &rawError);
@@ -618,6 +629,9 @@ bool parseAiRoutineConversionResponse(const QString &rawText, AiConversionSugges
 
 /** Deterministic offline/rule-based routine conversion producing structured change items when no remote LLM is configured. */
 AiConversionSuggestion runRuleBasedRoutineConversion(const AiConversionContext &ctx);
+
+/** Splits multi-statement DDL scripts (and strips standalone Oracle/Dameng '/' lines) into executable statements. */
+QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind);
 
 /** Applies inline edited target code or accepted AI changes and tests execution against target connection. */
 SingleObjectExecutionResult executeSingleObjectDdl(const ConnectionProfile &target, const QString &targetSchema,

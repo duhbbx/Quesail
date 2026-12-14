@@ -1150,11 +1150,20 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
                 quesail::compilerServerVersions(p.driver, p.version, p.detectedVersion, p.serverVersion));
             editor->setPlaceholderText("选择触发器，在这里编辑完整 CREATE TRIGGER 定义");
             auto *outlineToggle = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
+            auto *triggerBar = new QHBoxLayout;
+            triggerBar->setContentsMargins(0, 2, 6, 2);
+            triggerBar->addWidget(outlineToggle);
+            triggerBar->addStretch();
+            triggerCheckStatus_ = new QLabel(QStringLiteral("等待检查…"));
+            triggerCheckStatus_->setObjectName(QStringLiteral("tableTriggerCheckStatus"));
+            triggerCheckStatus_->setMaximumWidth(260);
+            triggerBar->addWidget(triggerCheckStatus_);
+            bindLiveSqlDiagnosticStatus(editor, triggerCheckStatus_);
             auto *triggerArea = new QWidget;
             auto *triggerLayout = new QVBoxLayout(triggerArea);
             triggerLayout->setContentsMargins(0, 2, 0, 0);
             triggerLayout->setSpacing(0);
-            triggerLayout->addWidget(outlineToggle, 0, Qt::AlignLeft);
+            triggerLayout->addLayout(triggerBar);
             triggerLayout->addWidget(new SqlEditorArea(editor, outlineToggle, false), 1);
             auto *split = new QSplitter(Qt::Vertical);
             pageLayout->removeWidget(view);
@@ -1859,6 +1868,13 @@ void TablePane::invalidateConnection() {
     setFeedback("连接配置已修改，请重新读取表结构。", Feedback::Warning);
 }
 
+void TablePane::setBaseMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
+                                          QVector<quesail::MetadataSnapshotPtr> related) {
+    baseTriggerMetadata_ = std::move(snapshot);
+    relatedTriggerMetadata_ = std::move(related);
+    updateDraftTriggerContext(definition());
+}
+
 void TablePane::updateDraftTriggerContext(const quesail::TableDefinition& draft) {
     if (!triggerSql) return;
     const auto target = draftTriggerTarget(profile, draft.node, baseline.exists);
@@ -1875,17 +1891,22 @@ void TablePane::updateDraftTriggerContext(const quesail::TableDefinition& draft)
         draftTriggerTarget_ = target;
         if (updated) syncTriggerEditor();
     }
-    auto metadata = std::make_shared<quesail::MetadataSnapshot>();
+    auto metadata = baseTriggerMetadata_
+        ? std::make_shared<quesail::MetadataSnapshot>(*baseTriggerMetadata_)
+        : std::make_shared<quesail::MetadataSnapshot>();
+    metadata->lookup.reset();
     metadata->driver = profile.driver;
     metadata->database = quesail::metadataDatabase(profile, draft.node.database);
     metadata->schema = draft.node.schema;
-    metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    if (!metadata->refreshedMs)
+        metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
     metadata->verified = true;
     metadata->columnsComplete = true;
-    if (!metadata->schema.isEmpty()) metadata->searchPath << metadata->schema;
+    if (!metadata->schema.isEmpty() && !metadata->searchPath.contains(metadata->schema))
+        metadata->searchPath << metadata->schema;
     if (!draft.node.object.isEmpty()) {
         quesail::MetadataObject table;
-        table.kind = "table";
+        table.kind = QStringLiteral("table");
         table.database = metadata->database;
         table.schema = metadata->schema;
         table.name = draft.node.object;
@@ -1896,9 +1917,21 @@ void TablePane::updateDraftTriggerContext(const quesail::TableDefinition& draft)
             field.type = column.type;
             table.columns << field;
         }
-        metadata->objects << table;
+        bool replaced = false;
+        for (auto &existing : metadata->objects) {
+            if (existing.kind == QLatin1String("table") &&
+                (existing.key == table.key ||
+                 (existing.schema.compare(table.schema, Qt::CaseInsensitive) == 0 &&
+                  existing.name.compare(table.name, Qt::CaseInsensitive) == 0))) {
+                existing.columns = table.columns;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            metadata->objects << table;
     }
-    triggerSql->setMetadataSnapshot(metadata);
+    triggerSql->setMetadataSnapshot(metadata, relatedTriggerMetadata_);
 }
 
 void TablePane::setDamengVarcharUnit(const QString &unit) {

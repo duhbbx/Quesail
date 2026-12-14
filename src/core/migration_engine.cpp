@@ -390,6 +390,88 @@ void rewriteSplitDdlQualifiers(TableSplitDdl &split,
         s = rw(s);
 }
 
+QString composeStage2TableDdl(const TableSplitDdl &split) {
+    const QString base = split.baseTableSql.trimmed();
+    if (base.isEmpty())
+        return {};
+    const QString pk = split.primaryKeySql.trimmed();
+    if (pk.isEmpty())
+        return base;
+    QString normalizedBase = base;
+    if (!normalizedBase.endsWith(QLatin1Char(';')))
+        normalizedBase += QLatin1Char(';');
+    QString normalizedPk = pk;
+    if (!normalizedPk.endsWith(QLatin1Char(';')))
+        normalizedPk += QLatin1Char(';');
+    return normalizedBase + QLatin1Char('\n') + normalizedPk;
+}
+
+bool manualTableDdlContainsSubObject(const QString &tableDdl, const TableSubObjectPlan &sub) {
+    QString cleaned = tableDdl;
+    cleaned.remove(QRegularExpression(QStringLiteral("/\\*[\\s\\S]*?\\*/")));
+    cleaned.remove(QRegularExpression(QStringLiteral("(?m)--[^\\n]*")));
+    cleaned = cleaned.trimmed();
+    if (cleaned.isEmpty())
+        return false;
+
+    QStringList names;
+    auto addName = [&names](const QString &n) {
+        const QString t = n.trimmed();
+        if (!t.isEmpty() && !names.contains(t, Qt::CaseInsensitive))
+            names.append(t);
+    };
+    addName(sub.targetName);
+    addName(sub.name);
+
+    auto identPattern = [](const QString &name) -> QString {
+        const QString esc = QRegularExpression::escape(name);
+        return QStringLiteral("(?:[`\"\\[]%1[`\"\\]]|(?<![A-Za-z0-9_$])%1(?![A-Za-z0-9_$]))").arg(esc);
+    };
+
+    if (sub.kind == MigrationObjectKind::Index) {
+        for (const QString &nm : names) {
+            const QRegularExpression idxRx(
+                QStringLiteral("\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?"
+                               "(?:(?:[`\"\\[]?[^`\"\\[\\]\\s.]+[`\"\\]]?\\s*\\.\\s*)?)%1")
+                    .arg(identPattern(nm)),
+                QRegularExpression::CaseInsensitiveOption);
+            if (idxRx.match(cleaned).hasMatch())
+                return true;
+        }
+        return false;
+    }
+
+    if (sub.kind == MigrationObjectKind::ForeignKey) {
+        const bool hasFkKeyword = QRegularExpression(QStringLiteral("\\bFOREIGN\\s+KEY\\b"),
+                                                     QRegularExpression::CaseInsensitiveOption)
+                                      .match(cleaned)
+                                      .hasMatch();
+        if (!hasFkKeyword)
+            return false;
+        if (names.isEmpty())
+            return true;
+        for (const QString &nm : names) {
+            const QRegularExpression nameRx(identPattern(nm), QRegularExpression::CaseInsensitiveOption);
+            if (nameRx.match(cleaned).hasMatch())
+                return true;
+        }
+        return false;
+    }
+
+    if (sub.kind == MigrationObjectKind::Constraint) {
+        for (const QString &nm : names) {
+            const QRegularExpression ckRx(
+                QStringLiteral("\\bCONSTRAINT\\s+%1").arg(identPattern(nm)),
+                QRegularExpression::CaseInsensitiveOption);
+            if (ckRx.match(cleaned).hasMatch())
+                return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
 void normalizeForeignKeyReferenceTarget(TableObject &tobj,
                                         DatabaseKind targetKind,
                                         const QString &effTargetSchema,
@@ -1269,32 +1351,107 @@ bool hasExecutableSqlTokens(const QString &ddl, DatabaseKind targetKind) {
     }
 }
 
-QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind) {
+QStringList splitExecutableStatementsImpl(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind) {
     const QString trimmed = ddl.trimmed();
     if (trimmed.isEmpty() || !hasExecutableSqlTokens(trimmed, targetKind))
         return {};
-    if (kind == MigrationObjectKind::Function || kind == MigrationObjectKind::Procedure ||
-        kind == MigrationObjectKind::Trigger || kind == MigrationObjectKind::Package) {
-        return {trimmed};
-    }
-    try {
-        const sql::Dialect dialect = scriptDialect(targetKind);
-        const auto spans = sql::splitStatements(trimmed.toStdString(), dialect);
-        QStringList stmts;
-        const std::string utf8 = trimmed.toStdString();
-        for (const auto &sp : spans) {
-            const auto sv = sql::statementSource(utf8, sp, dialect);
-            QString s = QString::fromUtf8(sv.data(), static_cast<int>(sv.size())).trimmed();
-            if (s.endsWith(QLatin1Char(';')) && !sp.compound && targetKind != K::SQLServer)
-                s.chop(1);
-            s = s.trimmed();
-            if (!s.isEmpty() && hasExecutableSqlTokens(s, targetKind))
-                stmts.append(std::move(s));
+
+    // For Oracle/Dameng scripts, split on standalone SQL*Plus '/' lines (even if indented) outside strings/comments.
+    QStringList blocks;
+    if (isOracleFamily(targetKind) || targetKind == K::Dameng) {
+        QString cleaned = trimmed;
+        cleaned.remove(QRegularExpression(QStringLiteral("(?m)^[ \\t]*/[ \\t]*\\r?\\n?")));
+        if (cleaned.trimmed().isEmpty())
+            return {};
+        const QStringList rawLines = trimmed.split(QLatin1Char('\n'));
+        QString acc;
+        bool inBlockComment = false;
+        bool inSingleQuote = false;
+        for (const QString &rawLine : rawLines) {
+            if (!inBlockComment && !inSingleQuote && rawLine.trimmed() == QLatin1String("/")) {
+                if (!acc.trimmed().isEmpty())
+                    blocks.append(acc.trimmed());
+                acc.clear();
+                continue;
+            }
+            const int n = rawLine.size();
+            for (int i = 0; i < n; ++i) {
+                const QChar c = rawLine.at(i);
+                const QChar nxt = (i + 1 < n) ? rawLine.at(i + 1) : QChar();
+                if (inBlockComment) {
+                    if (c == QLatin1Char('*') && nxt == QLatin1Char('/')) {
+                        inBlockComment = false;
+                        ++i;
+                    }
+                    continue;
+                }
+                if (inSingleQuote) {
+                    if (c == QLatin1Char('\'') && nxt == QLatin1Char('\'')) {
+                        ++i;
+                    } else if (c == QLatin1Char('\'')) {
+                        inSingleQuote = false;
+                    }
+                    continue;
+                }
+                if (c == QLatin1Char('-') && nxt == QLatin1Char('-'))
+                    break;
+                if (c == QLatin1Char('/') && nxt == QLatin1Char('*')) {
+                    inBlockComment = true;
+                    ++i;
+                    continue;
+                }
+                if (c == QLatin1Char('\''))
+                    inSingleQuote = true;
+            }
+            if (!acc.isEmpty())
+                acc.append(QLatin1Char('\n'));
+            acc.append(rawLine);
         }
-        return stmts;
-    } catch (const std::exception &) {
+        if (!acc.trimmed().isEmpty())
+            blocks.append(acc.trimmed());
+    } else {
+        blocks.append(trimmed);
     }
-    return {trimmed};
+
+    const bool isRoutine = (kind == MigrationObjectKind::Function || kind == MigrationObjectKind::Procedure ||
+                            kind == MigrationObjectKind::Trigger || kind == MigrationObjectKind::Package);
+    QStringList allStmts;
+    const sql::Dialect dialect = scriptDialect(targetKind);
+    for (const QString &block : blocks) {
+        if (block.trimmed().isEmpty() || !hasExecutableSqlTokens(block, targetKind))
+            continue;
+        bool splitOk = false;
+        try {
+            const std::string utf8 = block.toStdString();
+            const auto spans = sql::splitStatements(utf8, dialect);
+            if (!spans.empty()) {
+                for (const auto &sp : spans) {
+                    const auto sv = sql::statementSource(utf8, sp, dialect);
+                    QString s = QString::fromUtf8(sv.data(), static_cast<int>(sv.size())).trimmed();
+                    const bool keepCompoundSemicolon =
+                        sp.compound || targetKind == K::SQLServer ||
+                        (isRoutine && s.endsWith(QStringLiteral("END;"), Qt::CaseInsensitive));
+                    if (s.endsWith(QLatin1Char(';')) && !keepCompoundSemicolon)
+                        s.chop(1);
+                    s = s.trimmed();
+                    if (!s.isEmpty() && hasExecutableSqlTokens(s, targetKind))
+                        allStmts.append(std::move(s));
+                }
+                splitOk = true;
+            }
+        } catch (const std::exception &) {
+        }
+        if (!splitOk) {
+            if (isRoutine) {
+                allStmts.append(block.trimmed());
+            } else {
+                allStmts.append(block.trimmed());
+            }
+        }
+    }
+    if (allStmts.isEmpty() && !isRoutine)
+        return {};
+    return allStmts.isEmpty() ? QStringList{trimmed} : allStmts;
 }
 
 MigrationPhase phaseForStatement(MigrationObjectKind kind, const QString &stmt) {
@@ -2291,12 +2448,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     const QString effTargetSchema = effectiveSchemaName(target, plan.targetSchema);
 
     auto tableStage2Ddl = [&](const MigrationObjectPlan &obj, const TableSplitDdl &split) -> QString {
-        if (options.splitTableConstraints && !obj.manuallyEdited && !split.baseTableSql.trimmed().isEmpty()) {
-            QString combined = split.baseTableSql.trimmed();
-            if (!split.primaryKeySql.trimmed().isEmpty())
-                combined += QStringLiteral(";\n") + split.primaryKeySql.trimmed() + QLatin1Char(';');
-            return combined;
-        }
+        if (!obj.manuallyEdited && !split.baseTableSql.trimmed().isEmpty())
+            return composeStage2TableDdl(split);
         return obj.activeTargetDdl();
     };
 
@@ -2722,6 +2875,22 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 }
 
+                if (options.prepareObjectBeforeExecute &&
+                    obj.conversionStatus == DdlConversionStatus::ManualRequired && !obj.manuallyEdited &&
+                    !obj.aiPreConverted && obj.disposition != ConversionDisposition::Skippable &&
+                    obj.allowAiSuggestion) {
+                    {
+                        QMutexLocker lock(&stateMutex);
+                        emitObjectStatusLocked(objRes,
+                                               QStringLiteral("等待并行 AI 等价转换完成：%1").arg(obj.name));
+                    }
+                    options.prepareObjectBeforeExecute(obj);
+                    if (isCancelled()) {
+                        report.cancelled = true;
+                        break;
+                    }
+                }
+
                 if (source.driver != target.driver &&
                     obj.conversionStatus == DdlConversionStatus::ManualRequired && !obj.manuallyEdited) {
                     const QString message = QStringLiteral("目标 DDL 需人工调整：%1")
@@ -2808,24 +2977,25 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     obj.tablePlan.targetTable = syncedDef.node;
                     try {
                         obj.tablePlan.createTableDdl = createTableSql(scopedDst, syncedDef);
-                        QString fullDdl = obj.tablePlan.createTableDdl;
-                        const QStringList extraCreates = renderPlannedTableObjects(scopedDst, syncedDef);
-                        if (!extraCreates.isEmpty())
-                            fullDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
-                        if (!fullDdl.trimmed().isEmpty())
-                            obj.convertedDdl = fullDdl.trimmed();
                     } catch (const std::exception &) {
                     }
                     obj.splitDdl = buildSplitTableDdl(scopedDst, syncedDef);
                     const QStringList objSrcQuals = collectSourceQualifiers(
                         source, plan.sourceSchemas, effectiveSchemaName(source, obj.schema));
+                    rewriteSplitDdlQualifiers(obj.splitDdl, objSrcQuals, effTargetSchema,
+                                              source.driver, target.driver, plan.caseSensitiveMatching);
                     populateTableSubObjects(source, target, obj, objSrcQuals, effTargetSchema,
                                             plan.caseSensitiveMatching, nullptr);
+                    const QString stage2Ddl = composeStage2TableDdl(obj.splitDdl);
+                    if (!stage2Ddl.isEmpty())
+                        obj.convertedDdl = stage2Ddl;
+                    else if (!obj.tablePlan.createTableDdl.trimmed().isEmpty())
+                        obj.convertedDdl = obj.tablePlan.createTableDdl.trimmed();
                 }
 
                 QStringList stmts;
                 QString executedTargetDdl;
-                if (obj.kind == MigrationObjectKind::Table && options.splitTableConstraints && !obj.manuallyEdited) {
+                if (obj.kind == MigrationObjectKind::Table && !obj.manuallyEdited) {
                     TableSplitDdl splitToRun = obj.splitDdl;
                     if ((splitToRun.baseTableSql.trimmed().isEmpty() || effectiveTargetName != obj.name) &&
                         !obj.tablePlan.targetDefinition.columns.isEmpty()) {
@@ -2844,9 +3014,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     }
                     executedTargetDdl = tableStage2Ddl(obj, splitToRun);
                     if (!splitToRun.baseTableSql.trimmed().isEmpty())
-                        stmts.append(splitExecutableStatements(splitToRun.baseTableSql, obj.kind, target.driver));
+                        stmts.append(splitExecutableStatementsImpl(splitToRun.baseTableSql, obj.kind, target.driver));
                     if (!splitToRun.primaryKeySql.trimmed().isEmpty())
-                        stmts.append(splitExecutableStatements(splitToRun.primaryKeySql, obj.kind, target.driver));
+                        stmts.append(splitExecutableStatementsImpl(splitToRun.primaryKeySql, obj.kind, target.driver));
                 }
 
                 if (stmts.isEmpty()) {
@@ -2861,20 +3031,22 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                             } else {
                                 renamedDef.node.schema = effTargetSchema;
                             }
-                            try {
-                                ddl = createTableSql(scopedDst, renamedDef);
-                                const QStringList idxSql = renderPlannedTableObjects(scopedDst, renamedDef);
-                                if (!idxSql.isEmpty())
-                                    ddl += QStringLiteral(";\n") + idxSql.join(QStringLiteral(";\n"));
-                            } catch (const std::exception &) {
-                                ddl = rewriteObjectNameInDdl(ddl, obj.kind, obj.name, effectiveTargetName, target.driver);
+                            const QString stage2Ddl = composeStage2TableDdl(buildSplitTableDdl(scopedDst, renamedDef));
+                            if (!stage2Ddl.isEmpty()) {
+                                ddl = stage2Ddl;
+                            } else {
+                                try {
+                                    ddl = createTableSql(scopedDst, renamedDef);
+                                } catch (const std::exception &) {
+                                    ddl = rewriteObjectNameInDdl(ddl, obj.kind, obj.name, effectiveTargetName, target.driver);
+                                }
                             }
                         } else {
                             ddl = rewriteObjectNameInDdl(ddl, obj.kind, obj.name, effectiveTargetName, target.driver);
                         }
                     }
                     executedTargetDdl = ddl;
-                    stmts = splitExecutableStatements(ddl, obj.kind, target.driver);
+                    stmts = splitExecutableStatementsImpl(ddl, obj.kind, target.driver);
                 }
                 objRes.targetDdl = executedTargetDdl;
 
@@ -3761,8 +3933,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     continue;
                 }
 
-                const bool extraIndex = sub.manuallyEdited && optionalIndex && !obj.manuallyEdited;
-                if (!extraIndex && slotConfigs[slot].runSchema && (!options.splitTableConstraints || obj.manuallyEdited)) {
+                const bool embeddedInManualTableDdl =
+                    obj.manuallyEdited && manualTableDdlContainsSubObject(obj.editedDdl, sub);
+                if (slotConfigs[slot].runSchema && embeddedInManualTableDdl) {
                     subRes.status = QStringLiteral("skipped");
                     subRes.schemaApplied = true;
                     subRes.errorSummary = QStringLiteral("已随基础表 DDL 合并执行");
@@ -3782,14 +3955,14 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                                                        .arg(migrationObjectKindLabel(sub.kind), subRes.objectName));
                 }
 
-                if (!extraIndex && plan.objectConflict == ObjectConflictPolicy::Overwrite && sub.kind == MigrationObjectKind::Index) {
+                if (plan.objectConflict == ObjectConflictPolicy::Overwrite && sub.kind == MigrationObjectKind::Index) {
                     const QString effIdxName = sub.targetName.trimmed().isEmpty() ? sub.name : sub.targetName.trimmed();
                     safeDropObject(MigrationObjectKind::Index, effIdxName);
                 }
 
                 const QString activeSql = sub.activeTargetDdl();
                 subRes.targetDdl = activeSql;
-                const QStringList subStmts = splitExecutableStatements(activeSql, MigrationObjectKind::Table, target.driver);
+                const QStringList subStmts = splitExecutableStatementsImpl(activeSql, MigrationObjectKind::Table, target.driver);
                 bool subFailed = false;
                 if (subStmts.isEmpty()) {
                     const QString msg = QStringLiteral("目标 SQL 为空，无法应用 %1").arg(subRes.objectName);
@@ -4106,6 +4279,10 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 }
 
 } // namespace
+
+QStringList splitExecutableStatements(const QString &ddl, MigrationObjectKind kind, DatabaseKind targetKind) {
+    return splitExecutableStatementsImpl(ddl, kind, targetKind);
+}
 
 QString migrationErrorCategoryLabel(MigrationErrorCategory category) {
     switch (category) {
@@ -4529,6 +4706,267 @@ static QString foldDamengDdlIdentifiers(const QString &ddl, const QString &schem
     return QString::fromUtf8(result);
 }
 
+static bool needsQuotingForTargetCase(const QString &ident, DatabaseKind targetKind) {
+    if (ident.isEmpty())
+        return false;
+    if (isOracleFamily(targetKind) || targetKind == K::Dameng || targetKind == K::Db2)
+        return ident != ident.toUpper();
+    if (isPostgresFamily(targetKind))
+        return ident != ident.toLower();
+    return false;
+}
+
+static bool isCommonSqlKeywordUpper(const QString &upperWord) {
+    static const QSet<QString> kw = {
+        QStringLiteral("SELECT"),     QStringLiteral("FROM"),      QStringLiteral("WHERE"),     QStringLiteral("ORDER"),
+        QStringLiteral("BY"),         QStringLiteral("GROUP"),     QStringLiteral("HAVING"),    QStringLiteral("TOP"),
+        QStringLiteral("AS"),         QStringLiteral("IS"),        QStringLiteral("IN"),        QStringLiteral("OUT"),
+        QStringLiteral("INOUT"),      QStringLiteral("DEFAULT"),   QStringLiteral("BEGIN"),     QStringLiteral("END"),
+        QStringLiteral("DECLARE"),    QStringLiteral("RETURN"),    QStringLiteral("RETURNS"),   QStringLiteral("IF"),
+        QStringLiteral("THEN"),       QStringLiteral("ELSE"),      QStringLiteral("ELSIF"),     QStringLiteral("ELSEIF"),
+        QStringLiteral("LOOP"),       QStringLiteral("FOR"),       QStringLiteral("WHILE"),     QStringLiteral("NULL"),
+        QStringLiteral("NOT"),        QStringLiteral("AND"),       QStringLiteral("OR"),        QStringLiteral("ASC"),
+        QStringLiteral("DESC"),       QStringLiteral("LIMIT"),     QStringLiteral("OFFSET"),    QStringLiteral("FETCH"),
+        QStringLiteral("FIRST"),      QStringLiteral("NEXT"),      QStringLiteral("ROW"),       QStringLiteral("ROWS"),
+        QStringLiteral("ONLY"),       QStringLiteral("INTO"),      QStringLiteral("VALUES"),    QStringLiteral("SET"),
+        QStringLiteral("INSERT"),     QStringLiteral("UPDATE"),    QStringLiteral("DELETE"),    QStringLiteral("MERGE"),
+        QStringLiteral("CREATE"),     QStringLiteral("REPLACE"),   QStringLiteral("ALTER"),     QStringLiteral("DROP"),
+        QStringLiteral("PROCEDURE"),  QStringLiteral("PROC"),      QStringLiteral("FUNCTION"),  QStringLiteral("TRIGGER"),
+        QStringLiteral("VIEW"),       QStringLiteral("MATERIALIZED"), QStringLiteral("TABLE"),  QStringLiteral("INDEX"),
+        QStringLiteral("SEQUENCE"),   QStringLiteral("TYPE"),      QStringLiteral("PACKAGE"),   QStringLiteral("BODY"),
+        QStringLiteral("OBJECT"),     QStringLiteral("RECORD"),    QStringLiteral("INT"),       QStringLiteral("INTEGER"),
+        QStringLiteral("BIGINT"),     QStringLiteral("SMALLINT"),  QStringLiteral("DECIMAL"),   QStringLiteral("NUMERIC"),
+        QStringLiteral("NUMBER"),     QStringLiteral("FLOAT"),     QStringLiteral("DOUBLE"),    QStringLiteral("VARCHAR"),
+        QStringLiteral("VARCHAR2"),   QStringLiteral("NVARCHAR"),  QStringLiteral("NVARCHAR2"), QStringLiteral("CHAR"),
+        QStringLiteral("NCHAR"),      QStringLiteral("TEXT"),      QStringLiteral("CLOB"),      QStringLiteral("NCLOB"),
+        QStringLiteral("BLOB"),       QStringLiteral("DATE"),      QStringLiteral("DATETIME"),  QStringLiteral("DATETIME2"),
+        QStringLiteral("TIMESTAMP"),  QStringLiteral("BIT"),       QStringLiteral("BOOLEAN"),   QStringLiteral("BOOL"),
+        QStringLiteral("ON"),         QStringLiteral("AFTER"),     QStringLiteral("BEFORE"),    QStringLiteral("INSTEAD"),
+        QStringLiteral("OF"),         QStringLiteral("EACH"),      QStringLiteral("STATEMENT"), QStringLiteral("PRIMARY"),
+        QStringLiteral("KEY"),        QStringLiteral("FOREIGN"),   QStringLiteral("REFERENCES"), QStringLiteral("CHECK"),
+        QStringLiteral("UNIQUE"),     QStringLiteral("CONSTRAINT"), QStringLiteral("JOIN"),     QStringLiteral("INNER"),
+        QStringLiteral("LEFT"),       QStringLiteral("RIGHT"),     QStringLiteral("FULL"),      QStringLiteral("CROSS"),
+        QStringLiteral("OUTER"),      QStringLiteral("UNION"),     QStringLiteral("ALL"),       QStringLiteral("DISTINCT"),
+        QStringLiteral("EXISTS"),     QStringLiteral("BETWEEN"),   QStringLiteral("LIKE"),      QStringLiteral("ILIKE"),
+        QStringLiteral("CASE"),       QStringLiteral("WHEN"),      QStringLiteral("CAST"),      QStringLiteral("CONVERT"),
+        QStringLiteral("COALESCE"),   QStringLiteral("NVL"),       QStringLiteral("COUNT"),     QStringLiteral("SUM"),
+        QStringLiteral("AVG"),        QStringLiteral("MIN"),       QStringLiteral("MAX"),       QStringLiteral("OVER"),
+        QStringLiteral("PARTITION"),  QStringLiteral("WITH"),      QStringLiteral("IDENTITY"),  QStringLiteral("COMMIT"),
+        QStringLiteral("ROLLBACK"),   QStringLiteral("SAVEPOINT"), QStringLiteral("EXCEPTION"), QStringLiteral("RAISE"),
+        QStringLiteral("PRAGMA"),     QStringLiteral("NOCOUNT"),   QStringLiteral("NOCACHE"),   QStringLiteral("NOCYCLE"),
+        QStringLiteral("CYCLE"),      QStringLiteral("CACHE"),     QStringLiteral("START"),     QStringLiteral("INCREMENT"),
+        QStringLiteral("MINVALUE"),   QStringLiteral("MAXVALUE"),  QStringLiteral("CURRENT_TIMESTAMP"), QStringLiteral("SYSDATE"),
+        QStringLiteral("SYSTIMESTAMP"), QStringLiteral("DUAL"),    QStringLiteral("NEW"),       QStringLiteral("OLD"),
+        QStringLiteral("NEXTVAL"),    QStringLiteral("CURRVAL"),   QStringLiteral("USING"),     QStringLiteral("OPEN"),
+        QStringLiteral("CLOSE"),      QStringLiteral("CURSOR"),    QStringLiteral("BULK"),      QStringLiteral("COLLECT"),
+        QStringLiteral("FORALL"),     QStringLiteral("EXIT"),      QStringLiteral("CONTINUE"),  QStringLiteral("GOTO"),
+        QStringLiteral("READONLY"),   QStringLiteral("OUTPUT"),    QStringLiteral("EXEC"),      QStringLiteral("EXECUTE"),
+        QStringLiteral("CALL"),       QStringLiteral("GRANT"),     QStringLiteral("TRUE"),      QStringLiteral("FALSE"),
+        QStringLiteral("ROWNUM"),     QStringLiteral("ROWID"),     QStringLiteral("LEVEL")};
+    return kw.contains(upperWord);
+}
+
+static QString unquoteSqlTokenLocal(const QString &raw) {
+    int endPos = 0;
+    SqlIdentToken tok;
+    return parseSqlIdentAt(raw.trimmed(), 0, endPos, tok) ? tok.unquoted : raw.trimmed();
+}
+
+static QString alignBodyIdentifiersToTargetCase(const QString &ddl,
+                                                DatabaseKind targetKind,
+                                                const QString &effTargetSchema,
+                                                const QHash<QString, QString> &objectTargetNameMap,
+                                                const QHash<QString, QString> &columnTargetNameMap,
+                                                IdentifierCasePolicy casePolicy) {
+    if (ddl.trimmed().isEmpty())
+        return ddl;
+    const bool upperFoldTarget = isOracleFamily(targetKind) || targetKind == K::Dameng || targetKind == K::Db2;
+    const bool lowerFoldTarget = isPostgresFamily(targetKind);
+    if (!upperFoldTarget && !lowerFoldTarget)
+        return ddl;
+
+    // Collect declared parameter and local variable identifiers so we never quote them as table columns.
+    QSet<QString> localSymbols;
+    {
+        static const QRegularExpression paramBlockRx(
+            QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(?:PROCEDURE|PROC|FUNCTION)\\s+"
+                           "(?:[^(\\s]+)\\s*\\(([\\s\\S]*?)\\)\\s*(?:RETURN\\b|\\bAS\\b|\\bIS\\b|\\bBEGIN\\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto pm = paramBlockRx.match(ddl); pm.hasMatch()) {
+            const QStringList items = pm.captured(1).split(QLatin1Char(','));
+            for (const QString &item : items) {
+                const auto m = QRegularExpression(QStringLiteral("^\\s*([`\"\\[]?[A-Za-z_][A-Za-z0-9_$#]*[`\"\\]]?)"))
+                                   .match(item);
+                if (m.hasMatch())
+                    localSymbols.insert(unquoteSqlTokenLocal(m.captured(1)).toCaseFolded());
+            }
+        }
+        static const QRegularExpression declVarRx(
+            QStringLiteral("\\bDECLARE\\b([\\s\\S]*?)\\bBEGIN\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto dm = declVarRx.match(ddl); dm.hasMatch()) {
+            const QStringList items = dm.captured(1).split(QLatin1Char(';'));
+            for (const QString &item : items) {
+                const auto m = QRegularExpression(QStringLiteral("^\\s*([`\"\\[]?[A-Za-z_][A-Za-z0-9_$#]*[`\"\\]]?)"))
+                                   .match(item);
+                if (m.hasMatch())
+                    localSymbols.insert(unquoteSqlTokenLocal(m.captured(1)).toCaseFolded());
+            }
+        }
+    }
+
+    const QByteArray bytes = ddl.toUtf8();
+    const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, scriptDialect(targetKind));
+    if (lexed.tokens.empty())
+        return ddl;
+
+    QVector<size_t> codeIndices;
+    codeIndices.reserve(lexed.tokens.size());
+    for (size_t idx = 0; idx < lexed.tokens.size(); ++idx) {
+        if (lexed.tokens[idx].kind != sql::TokenKind::Comment)
+            codeIndices.push_back(idx);
+    }
+    if (codeIndices.isEmpty())
+        return ddl;
+
+    auto tokenSlice = [&](size_t idx) -> QString {
+        const auto &tk = lexed.tokens[idx];
+        return QString::fromUtf8(bytes.constData() + tk.begin, static_cast<int>(tk.end - tk.begin));
+    };
+    auto isIdentOrWord = [&](size_t idx) -> bool {
+        const auto k = lexed.tokens[idx].kind;
+        return k == sql::TokenKind::Word || k == sql::TokenKind::Identifier;
+    };
+    auto decodeIdent = [&](size_t idx) -> QString {
+        return unquoteSqlTokenLocal(tokenSlice(idx));
+    };
+    auto isSymbolChar = [&](size_t idx, QLatin1Char ch) -> bool {
+        return lexed.tokens[idx].kind == sql::TokenKind::Symbol && tokenSlice(idx) == QString(ch);
+    };
+
+    struct ReplacementSpan {
+        qsizetype begin = 0;
+        qsizetype end = 0;
+        QString replacement;
+    };
+    QVector<ReplacementSpan> replacements;
+
+    const int nCode = codeIndices.size();
+    for (int ci = 0; ci < nCode; ++ci) {
+        const size_t tIdx = codeIndices[ci];
+        if (!isIdentOrWord(tIdx))
+            continue;
+
+        const QString ident = decodeIdent(tIdx);
+        const QString fold = ident.toCaseFolded();
+        const QString upperWord = ident.toUpper();
+        const bool wasQuoted = (lexed.tokens[tIdx].kind == sql::TokenKind::Identifier);
+
+        // 1. Check schema.object pair (or table_alias.col)
+        if (ci + 2 < nCode && isSymbolChar(codeIndices[ci + 1], QLatin1Char('.')) && isIdentOrWord(codeIndices[ci + 2])) {
+            const size_t objTIdx = codeIndices[ci + 2];
+            const QString childIdent = decodeIdent(objTIdx);
+            const QString childFold = childIdent.toCaseFolded();
+            const bool childQuoted = (lexed.tokens[objTIdx].kind == sql::TokenKind::Identifier);
+
+            if (!effTargetSchema.trimmed().isEmpty() && ident.compare(effTargetSchema.trimmed(), Qt::CaseInsensitive) == 0) {
+                // Schema qualifier + target object
+                const QString qSchema = quoteIdentifier(effTargetSchema.trimmed(), targetKind);
+                if (tokenSlice(tIdx) != qSchema) {
+                    replacements.push_back({static_cast<qsizetype>(lexed.tokens[tIdx].begin),
+                                            static_cast<qsizetype>(lexed.tokens[tIdx].end),
+                                            qSchema});
+                }
+                const QString mappedObj = objectTargetNameMap.contains(childFold)
+                                              ? objectTargetNameMap.value(childFold)
+                                              : transformIdentifierCase(childIdent, casePolicy, targetKind);
+                const QString qObj = quoteIdentifier(mappedObj, targetKind);
+                if (tokenSlice(objTIdx) != qObj) {
+                    replacements.push_back({static_cast<qsizetype>(lexed.tokens[objTIdx].begin),
+                                            static_cast<qsizetype>(lexed.tokens[objTIdx].end),
+                                            qObj});
+                }
+                ci += 2;
+                continue;
+            }
+            if (columnTargetNameMap.contains(childFold)) {
+                const QString mappedCol = columnTargetNameMap.value(childFold);
+                if (childQuoted || needsQuotingForTargetCase(mappedCol, targetKind)) {
+                    const QString qCol = quoteIdentifier(mappedCol, targetKind);
+                    if (tokenSlice(objTIdx) != qCol) {
+                        replacements.push_back({static_cast<qsizetype>(lexed.tokens[objTIdx].begin),
+                                                static_cast<qsizetype>(lexed.tokens[objTIdx].end),
+                                                qCol});
+                    }
+                }
+            }
+            ci += 2;
+            continue;
+        }
+
+        // Skip dot suffixes already handled, bind prefixes (:param), or SQL Server @params
+        if (ci > 0 && (isSymbolChar(codeIndices[ci - 1], QLatin1Char('.')) ||
+                       isSymbolChar(codeIndices[ci - 1], QLatin1Char(':')) ||
+                       isSymbolChar(codeIndices[ci - 1], QLatin1Char('@')))) {
+            continue;
+        }
+
+        // 2. Unqualified object after FROM / JOIN / INTO / UPDATE / REFERENCES / VIEW / TABLE / PROCEDURE / FUNCTION / TRIGGER
+        if (ci > 0 && !wasQuoted && isIdentOrWord(codeIndices[ci - 1])) {
+            const QString prevUpper = decodeIdent(codeIndices[ci - 1]).toUpper();
+            if ((prevUpper == QLatin1String("FROM") || prevUpper == QLatin1String("JOIN") ||
+                 prevUpper == QLatin1String("INTO") || prevUpper == QLatin1String("UPDATE") ||
+                 prevUpper == QLatin1String("REFERENCES") || prevUpper == QLatin1String("TABLE") ||
+                 prevUpper == QLatin1String("VIEW") || prevUpper == QLatin1String("PROCEDURE") ||
+                 prevUpper == QLatin1String("FUNCTION") || prevUpper == QLatin1String("TRIGGER")) &&
+                objectTargetNameMap.contains(fold)) {
+                const QString mappedObj = objectTargetNameMap.value(fold);
+                if (needsQuotingForTargetCase(mappedObj, targetKind) || casePolicy != IdentifierCasePolicy::Preserve) {
+                    const QString qObj = quoteIdentifier(mappedObj, targetKind);
+                    if (tokenSlice(tIdx) != qObj) {
+                        replacements.push_back({static_cast<qsizetype>(lexed.tokens[tIdx].begin),
+                                                static_cast<qsizetype>(lexed.tokens[tIdx].end),
+                                                qObj});
+                    }
+                }
+                continue;
+            }
+        }
+
+        // 3. Column / view projection identifier references
+        const bool nextIsCallParen = (ci + 1 < nCode && isSymbolChar(codeIndices[ci + 1], QLatin1Char('(')));
+        if (!nextIsCallParen && !localSymbols.contains(fold) &&
+            (wasQuoted || !isCommonSqlKeywordUpper(upperWord)) &&
+            columnTargetNameMap.contains(fold)) {
+            const QString mappedCol = columnTargetNameMap.value(fold);
+            if (wasQuoted || needsQuotingForTargetCase(mappedCol, targetKind)) {
+                const QString qCol = quoteIdentifier(mappedCol, targetKind);
+                if (tokenSlice(tIdx) != qCol) {
+                    replacements.push_back({static_cast<qsizetype>(lexed.tokens[tIdx].begin),
+                                            static_cast<qsizetype>(lexed.tokens[tIdx].end),
+                                            qCol});
+                }
+            }
+        }
+    }
+
+    if (replacements.isEmpty())
+        return ddl;
+
+    QByteArray out;
+    out.reserve(bytes.size() + replacements.size() * 4);
+    qsizetype cursor = 0;
+    for (const auto &rep : replacements) {
+        if (rep.begin < cursor || rep.end > bytes.size())
+            continue;
+        out.append(bytes.constData() + cursor, rep.begin - cursor);
+        out.append(rep.replacement.toUtf8());
+        cursor = rep.end;
+    }
+    out.append(bytes.constData() + cursor, bytes.size() - cursor);
+    return QString::fromUtf8(out);
+}
+
 void populateTableSubObjects(const ConnectionProfile &source,
                              const ConnectionProfile &target,
                              MigrationObjectPlan &tableObj,
@@ -4536,6 +4974,161 @@ void populateTableSubObjects(const ConnectionProfile &source,
                              const QString &targetSchema,
                              bool caseSensitive,
                              const TableDefinition *sourceDefOpt);
+
+static QString computeAlignedObjectTargetName(const MigrationObjectPlan &obj,
+                                              ObjectConflictPolicy objectConflict,
+                                              IdentifierCasePolicy casePolicy,
+                                              DatabaseKind targetDriver) {
+    QString baseTarget = obj.targetName.trimmed();
+    QString renameSuffix;
+    if (objectConflict == ObjectConflictPolicy::Rename) {
+        static const QRegularExpression migratedSuffixRx(
+            QStringLiteral("(_migrated(?:_\\d+)?)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto sm = migratedSuffixRx.match(baseTarget);
+        if (sm.hasMatch()) {
+            renameSuffix = sm.captured(1).toLower();
+            baseTarget.chop(sm.captured(1).size());
+        } else {
+            renameSuffix = QStringLiteral("_migrated");
+        }
+    }
+    if (baseTarget.isEmpty() || baseTarget.compare(obj.name, Qt::CaseInsensitive) == 0)
+        baseTarget = obj.name;
+    return transformIdentifierCase(baseTarget, casePolicy, targetDriver) + renameSuffix;
+}
+
+static void collectViewAliasesForAlignment(const MigrationObjectPlan &obj,
+                                           IdentifierCasePolicy casePolicy,
+                                           DatabaseKind targetDriver,
+                                           QHash<QString, QString> &globalColumnTargetNameMap) {
+    if (obj.kind != MigrationObjectKind::View && obj.kind != MigrationObjectKind::MaterializedView)
+        return;
+    static const QRegularExpression viewAliasRx(
+        QStringLiteral("\\bAS\\s+(?:(?:\"([^\"]+)\")|(?:\\[([^\\]]+)\\])|(?:`([^`]+)`)|([A-Za-z_][A-Za-z0-9_$#]*)\\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QString viewSrc = obj.sourceDdl.isEmpty() ? obj.convertedDdl : obj.sourceDdl;
+    auto vm = viewAliasRx.globalMatch(viewSrc);
+    while (vm.hasNext()) {
+        const auto m = vm.next();
+        QString alias;
+        for (int g = 1; g <= 4; ++g) {
+            if (!m.captured(g).isEmpty()) {
+                alias = m.captured(g);
+                break;
+            }
+        }
+        const QString upperAlias = alias.toUpper();
+        if (!alias.isEmpty() && upperAlias != QLatin1String("SELECT") &&
+            upperAlias != QLatin1String("WITH") && !isCommonSqlKeywordUpper(upperAlias)) {
+            const QString tgtAlias = transformIdentifierCase(alias, casePolicy, targetDriver);
+            globalColumnTargetNameMap.insert(alias.toCaseFolded(), tgtAlias);
+        }
+    }
+}
+
+static QStringList buildAlignmentSourceQualifiers(const ConnectionProfile &source,
+                                                const MigrationTaskPlan &plan,
+                                                const QString &objectSchema) {
+    QStringList srcQuals = collectSourceQualifiers(source, plan.sourceSchemas);
+    const QString srcDb = plan.sourceDatabase.trimmed().isEmpty() ? source.database.trimmed() : plan.sourceDatabase.trimmed();
+    if (!isSqliteFamily(source.driver) && !srcDb.isEmpty() && !srcQuals.contains(srcDb))
+        srcQuals.append(srcDb);
+    if (!objectSchema.trimmed().isEmpty() && !srcQuals.contains(objectSchema.trimmed()))
+        srcQuals.append(objectSchema.trimmed());
+    return srcQuals;
+}
+
+static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
+                                          const ConnectionProfile &target,
+                                          const QString &effTargetSchema,
+                                          const QStringList &objQuals,
+                                          IdentifierCasePolicy casePolicy,
+                                          bool caseSensitiveMatching,
+                                          const QHash<QString, QString> &objectTargetNameMap,
+                                          const QHash<QString, QString> &globalColumnTargetNameMap,
+                                          MigrationObjectPlan &obj) {
+    if (obj.manuallyEdited)
+        return;
+    if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView)
+        obj.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
+    if (!obj.aiPreConverted &&
+        (source.driver != target.driver || obj.convertedDdl.trimmed().isEmpty()) &&
+        !obj.sourceDdl.trimmed().isEmpty()) {
+        obj.convertedDdl = convertObjectDdl(obj.sourceDdl, obj.kind, source.driver, target.driver,
+                                            obj.conversionNotes, obj.conversionStatus);
+    }
+    obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
+        obj.convertedDdl, objQuals, effTargetSchema,
+        source.driver, target.driver, caseSensitiveMatching);
+    if (obj.targetName.compare(obj.name, Qt::CaseSensitive) != 0) {
+        obj.convertedDdl = rewriteObjectNameInDdl(
+            obj.convertedDdl, obj.kind, obj.name, obj.targetName, target.driver);
+    }
+    if (source.driver != target.driver) {
+        obj.convertedDdl = alignBodyIdentifiersToTargetCase(
+            obj.convertedDdl, target.driver, effTargetSchema,
+            objectTargetNameMap, globalColumnTargetNameMap, casePolicy);
+    }
+    if (target.driver == K::Dameng && source.driver != target.driver)
+        obj.convertedDdl = foldDamengDdlIdentifiers(obj.convertedDdl, effTargetSchema, casePolicy);
+}
+
+void alignSingleObjectIdentifierCaseAndSchema(const ConnectionProfile &source,
+                                              const ConnectionProfile &target,
+                                              const MigrationTaskPlan &contextPlan,
+                                              MigrationObjectPlan &obj) {
+    const IdentifierCasePolicy casePolicy = contextPlan.identifierCasePolicy;
+    const bool caseSensitiveMatching = contextPlan.caseSensitiveMatching;
+    const QString effTargetSchema = effectiveSchemaName(target, contextPlan.targetSchema);
+
+    QHash<QString, QString> objectTargetNameMap;
+    QHash<QString, QString> globalColumnTargetNameMap;
+
+    for (const auto &ctxObj : contextPlan.objects) {
+        const QString tgt = computeAlignedObjectTargetName(ctxObj, contextPlan.objectConflict, casePolicy, target.driver);
+        objectTargetNameMap.insert(ctxObj.name.toCaseFolded(), tgt);
+        objectTargetNameMap.insert(tgt.toCaseFolded(), tgt);
+        collectViewAliasesForAlignment(ctxObj, casePolicy, target.driver, globalColumnTargetNameMap);
+        if (ctxObj.kind != MigrationObjectKind::Table)
+            continue;
+        const auto &tp = ctxObj.tablePlan;
+        for (int i = 0; i < tp.targetDefinition.columns.size(); ++i) {
+            const auto &col = tp.targetDefinition.columns[i];
+            QString srcColName = col.originalName.trimmed().isEmpty() ? col.name : col.originalName.trimmed();
+            if (i < tp.columnMappings.size() && !tp.columnMappings[i].columnName.trimmed().isEmpty())
+                srcColName = tp.columnMappings[i].columnName.trimmed();
+            QString baseCol = srcColName;
+            if (i < tp.columnMappings.size() && !tp.columnMappings[i].targetColumnName.trimmed().isEmpty() &&
+                tp.columnMappings[i].targetColumnName.compare(srcColName, Qt::CaseInsensitive) != 0) {
+                baseCol = tp.columnMappings[i].targetColumnName.trimmed();
+            } else if (col.name.compare(srcColName, Qt::CaseInsensitive) != 0) {
+                baseCol = col.name;
+            }
+            const QString nextColName = transformIdentifierCase(baseCol, casePolicy, target.driver);
+            globalColumnTargetNameMap.insert(srcColName.toCaseFolded(), nextColName);
+            globalColumnTargetNameMap.insert(col.name.toCaseFolded(), nextColName);
+        }
+    }
+
+    obj.targetName = computeAlignedObjectTargetName(obj, contextPlan.objectConflict, casePolicy, target.driver);
+    objectTargetNameMap.insert(obj.name.toCaseFolded(), obj.targetName);
+    objectTargetNameMap.insert(obj.targetName.toCaseFolded(), obj.targetName);
+    collectViewAliasesForAlignment(obj, casePolicy, target.driver, globalColumnTargetNameMap);
+
+    const QStringList objQuals = buildAlignmentSourceQualifiers(source, contextPlan, obj.schema);
+    if (obj.kind != MigrationObjectKind::Table) {
+        rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
+                                        caseSensitiveMatching, objectTargetNameMap,
+                                        globalColumnTargetNameMap, obj);
+    } else if (!obj.manuallyEdited) {
+        obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
+            obj.convertedDdl, objQuals, effTargetSchema,
+            source.driver, target.driver, caseSensitiveMatching);
+        obj.convertedDdl = rewriteObjectNameInDdl(
+            obj.convertedDdl, obj.kind, obj.name, obj.targetName, target.driver);
+    }
+}
 
 void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                                         const ConnectionProfile &target,
@@ -4562,29 +5155,18 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
         srcQuals.append(plan.sourceDatabase.trimmed());
     }
 
-    // Pass 1: Update targetName and column names across all objects, collecting table/column rename maps for FKs.
+    // Pass 1: Update targetName and column names across all objects, collecting table/column rename maps for FKs and bodies.
     QHash<QString, QString> tableNameMap;
+    QHash<QString, QString> objectTargetNameMap;
+    QHash<QString, QString> globalColumnTargetNameMap;
     QHash<QString, QHash<QString, QString>> tableColMaps;
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
 
     for (auto &obj : plan.objects) {
-        QString baseTarget = obj.targetName.trimmed();
-        QString renameSuffix;
-        if (plan.objectConflict == ObjectConflictPolicy::Rename) {
-            static const QRegularExpression migratedSuffixRx(
-                QStringLiteral("(_migrated(?:_\\d+)?)$"),
-                QRegularExpression::CaseInsensitiveOption);
-            const auto sm = migratedSuffixRx.match(baseTarget);
-            if (sm.hasMatch()) {
-                renameSuffix = sm.captured(1).toLower();
-                baseTarget.chop(sm.captured(1).size());
-            } else {
-                renameSuffix = QStringLiteral("_migrated");
-            }
-        }
-        if (baseTarget.isEmpty() || baseTarget.compare(obj.name, Qt::CaseInsensitive) == 0)
-            baseTarget = obj.name;
-        obj.targetName = transformIdentifierCase(baseTarget, casePolicy, target.driver) + renameSuffix;
+        obj.targetName = computeAlignedObjectTargetName(obj, plan.objectConflict, casePolicy, target.driver);
+        objectTargetNameMap.insert(obj.name.toCaseFolded(), obj.targetName);
+        objectTargetNameMap.insert(obj.targetName.toCaseFolded(), obj.targetName);
+        collectViewAliasesForAlignment(obj, casePolicy, target.driver, globalColumnTargetNameMap);
 
         if (obj.kind != MigrationObjectKind::Table)
             continue;
@@ -4647,6 +5229,8 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QString nextColName = transformIdentifierCase(baseCol, casePolicy, target.driver);
             colMap.insert(keyFor(srcColName), nextColName);
             colMap.insert(keyFor(col.name), nextColName);
+            globalColumnTargetNameMap.insert(srcColName.toCaseFolded(), nextColName);
+            globalColumnTargetNameMap.insert(col.name.toCaseFolded(), nextColName);
             previousColumns.insert(keyFor(col.name), nextColName);
             col.name = nextColName;
             if (i < tp.columnMappings.size())
@@ -4784,16 +5368,12 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                 populateTableSubObjects(source, target, obj, objQuals, plan.targetSchema, caseSensitiveMatching, nullptr);
 
                 if (!obj.manuallyEdited) {
-                    QString fullTargetDdl = tp.createTableDdl;
-                    try {
-                        const QStringList extraCreates = renderPlannedTableObjects(scopedDst, tp.targetDefinition);
-                        if (!extraCreates.isEmpty())
-                            fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
-                    } catch (const std::exception &) {
-                    }
-                    if (!fullTargetDdl.trimmed().isEmpty()) {
+                    const QString stage2Ddl = composeStage2TableDdl(obj.splitDdl);
+                    if (!stage2Ddl.isEmpty()) {
+                        obj.convertedDdl = stage2Ddl;
+                    } else if (!tp.createTableDdl.trimmed().isEmpty()) {
                         obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
-                            fullTargetDdl.trimmed(), objQuals, effTargetSchema,
+                            tp.createTableDdl.trimmed(), objQuals, effTargetSchema,
                             source.driver, target.driver, caseSensitiveMatching);
                     } else {
                         obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
@@ -4819,22 +5399,9 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             obj.previewSelectSql = preview.first;
             obj.previewInsertSql = preview.second;
         } else if (!obj.manuallyEdited) {
-            if (obj.kind == MigrationObjectKind::View || obj.kind == MigrationObjectKind::MaterializedView)
-                obj.semanticAudit = assessViewSemantics(obj.sourceDdl, source.driver, target.driver);
-            if ((source.driver != target.driver || obj.convertedDdl.trimmed().isEmpty()) &&
-                !obj.sourceDdl.trimmed().isEmpty()) {
-                obj.convertedDdl = convertObjectDdl(obj.sourceDdl, obj.kind, source.driver, target.driver,
-                                                    obj.conversionNotes, obj.conversionStatus);
-            }
-            obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
-                obj.convertedDdl, objQuals, effTargetSchema,
-                source.driver, target.driver, caseSensitiveMatching);
-            if (obj.targetName.compare(obj.name, Qt::CaseSensitive) != 0) {
-                obj.convertedDdl = rewriteObjectNameInDdl(
-                    obj.convertedDdl, obj.kind, obj.name, obj.targetName, target.driver);
-            }
-            if (target.driver == K::Dameng && source.driver != target.driver)
-                obj.convertedDdl = foldDamengDdlIdentifiers(obj.convertedDdl, effTargetSchema, casePolicy);
+            rewriteNonTableObjectWithPolicy(source, target, effTargetSchema, objQuals, casePolicy,
+                                            caseSensitiveMatching, objectTargetNameMap,
+                                            globalColumnTargetNameMap, obj);
         }
     }
 }
@@ -5837,15 +6404,11 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
                                 plan.targetSchema, plan.caseSensitiveMatching, nullptr);
 
         if (!obj.manuallyEdited) {
-            QString fullTargetDdl = tp.createTableDdl;
-            try {
-                const QStringList extraCreates = renderPlannedTableObjects(scopedDst, defForDdl);
-                if (!extraCreates.isEmpty())
-                    fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
-            } catch (const std::exception &) {
-            }
-            if (!fullTargetDdl.trimmed().isEmpty())
-                obj.convertedDdl = fullTargetDdl.trimmed();
+            const QString stage2Ddl = composeStage2TableDdl(obj.splitDdl);
+            if (!stage2Ddl.isEmpty())
+                obj.convertedDdl = stage2Ddl;
+            else if (!tp.createTableDdl.trimmed().isEmpty())
+                obj.convertedDdl = tp.createTableDdl.trimmed();
         }
 
         const auto preview = buildTableDataSqlPreview(scopedDst, scopedDst, obj, plan.dataConflict);
@@ -6453,7 +7016,7 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 }
             }
 
-            // Target DDL (table + indexes)
+            // Target DDL (Stage 2 only: base table + primary key; secondary indexes & foreign keys run in Stage 4)
             TableDefinition targetDefForDdl = tp.targetDefinition;
             if (!targetDefForDdl.columns.isEmpty()) {
                 try {
@@ -6461,16 +7024,15 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 } catch (const std::exception &) {
                 }
             }
-            QString fullTargetDdl = tp.createTableDdl;
-            try {
-                const QStringList extraCreates = renderPlannedTableObjects(scopedDst, targetDefForDdl);
-                if (!extraCreates.isEmpty())
-                    fullTargetDdl += QStringLiteral(";\n") + extraCreates.join(QStringLiteral(";\n"));
-            } catch (const std::exception &) {
-            }
-            if (!fullTargetDdl.trimmed().isEmpty()) {
+            obj.splitDdl = buildSplitTableDdl(scopedDst, targetDefForDdl);
+            rewriteSplitDdlQualifiers(obj.splitDdl, objSrcQuals, plan.targetSchema,
+                                      source.driver, target.driver, plan.caseSensitiveMatching);
+            const QString stage2Ddl = composeStage2TableDdl(obj.splitDdl);
+            if (!stage2Ddl.isEmpty()) {
+                obj.convertedDdl = stage2Ddl;
+            } else if (!tp.createTableDdl.trimmed().isEmpty()) {
                 obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
-                    fullTargetDdl.trimmed(), objSrcQuals, plan.targetSchema,
+                    tp.createTableDdl.trimmed(), objSrcQuals, plan.targetSchema,
                     source.driver, target.driver, plan.caseSensitiveMatching);
             } else {
                 obj.convertedDdl = convertObjectDdl(obj.sourceDdl, obj.kind, source.driver, target.driver,
@@ -6495,9 +7057,6 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
             }
 
             obj.tablePlan = tp;
-            obj.splitDdl = buildSplitTableDdl(scopedDst, targetDefForDdl);
-            rewriteSplitDdlQualifiers(obj.splitDdl, objSrcQuals, plan.targetSchema,
-                                      source.driver, target.driver, plan.caseSensitiveMatching);
             populateTableSubObjects(source, target, obj, objSrcQuals, plan.targetSchema,
                                     plan.caseSensitiveMatching, srcDefPtr);
             const auto preview = buildTableDataSqlPreview(source, scopedDst, obj, dataConflict);
@@ -7485,6 +8044,23 @@ QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<Migr
                 b << QStringLiteral("--   %1").arg(el);
             if (!item.err.suggestedAction.trimmed().isEmpty())
                 b << QStringLiteral("--   建议操作: %1").arg(item.err.suggestedAction.trimmed());
+        }
+
+        QStringList aiDiagLines;
+        for (const QString &note : item.convNotes) {
+            const QString n = note.trimmed();
+            if (n.contains(QStringLiteral("AI")) ||
+                n.contains(QStringLiteral("架构降级")) ||
+                n.contains(QStringLiteral("远程 LLM")))
+                aiDiagLines << n;
+        }
+        aiDiagLines.removeDuplicates();
+        if (!aiDiagLines.isEmpty() || !item.err.suggestedAction.trimmed().isEmpty()) {
+            b << QStringLiteral("-- [AI 转换 / 精修诊断]");
+            if (!item.err.suggestedAction.trimmed().isEmpty())
+                b << QStringLiteral("--   干预状态与根因: %1").arg(item.err.suggestedAction.trimmed());
+            for (const QString &line : aiDiagLines)
+                b << QStringLiteral("--   - %1").arg(line.simplified());
         }
 
         const QString execPlanned = ensureExecutableSqlSemicolon(item.plannedTargetDdl);

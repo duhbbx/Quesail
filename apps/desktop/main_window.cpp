@@ -1637,8 +1637,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         auto title = pane->script.path.isEmpty()
                          ? pane->property("queryBaseTitle").toString()
                          : QFileInfo(pane->script.path).fileName();
-        tabs_->setTabText(index, title + (pane->dirty() ? " *" : ""));
-        if (!pane->script.path.isEmpty())
+        const QString nextTabText = title + (pane->dirty() ? " *" : "");
+        if (tabs_->tabText(index) != nextTabText)
+            tabs_->setTabText(index, nextTabText);
+        if (!pane->script.path.isEmpty() && tabs_->tabToolTip(index) != pane->script.path)
             tabs_->setTabToolTip(index, pane->script.path);
     });
     tabs_->setCurrentIndex(index);

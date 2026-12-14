@@ -40,9 +40,12 @@ QString defaultAiRisksPrompt() {
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSet>
@@ -58,6 +61,7 @@ QString defaultAiRisksPrompt() {
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <QWaitCondition>
 #include <QWidgetAction>
 
 #include <algorithm>
@@ -366,6 +370,23 @@ void syncTableSplitDdlFromSubObjects(quesail::MigrationObjectPlan &tableObj) {
         else
             tableObj.splitDdl.normalIndexSqls.append(sql);
     }
+}
+
+QString displayTargetDdlForObject(const quesail::MigrationObjectPlan &obj) {
+    if (obj.kind == quesail::MigrationObjectKind::Table && !obj.manuallyEdited &&
+        !obj.splitDdl.baseTableSql.trimmed().isEmpty()) {
+        QString ddl = obj.splitDdl.baseTableSql.trimmed();
+        const QString pk = obj.splitDdl.primaryKeySql.trimmed();
+        if (!pk.isEmpty()) {
+            if (!ddl.endsWith(QLatin1Char(';')))
+                ddl += QLatin1Char(';');
+            ddl += QLatin1Char('\n') + pk;
+            if (!ddl.endsWith(QLatin1Char(';')))
+                ddl += QLatin1Char(';');
+        }
+        return ddl;
+    }
+    return obj.activeTargetDdl();
 }
 
 const quesail::MigrationObjectResult *findReportResultByKey(const quesail::MigrationTaskReport &report,
@@ -1470,11 +1491,13 @@ private:
         if (!obj_ || !targetProfile_)
             return;
         try {
+            obj_->splitDdl = quesail::buildSplitTableDdl(*targetProfile_, obj_->tablePlan.targetDefinition);
             const QString regenerated = quesail::createTableSql(*targetProfile_, obj_->tablePlan.targetDefinition);
             obj_->tablePlan.createTableDdl = regenerated;
-            if (!obj_->manuallyEdited)
-                obj_->convertedDdl = regenerated;
-            obj_->splitDdl = quesail::buildSplitTableDdl(*targetProfile_, obj_->tablePlan.targetDefinition);
+            if (!obj_->manuallyEdited) {
+                const QString stage2Ddl = displayTargetDdlForObject(*obj_);
+                obj_->convertedDdl = stage2Ddl.isEmpty() ? regenerated : stage2Ddl;
+            }
         } catch (const std::exception &) {
         }
     }
@@ -2463,19 +2486,33 @@ public:
                 if (totalObjs <= 0)
                     return QStringLiteral("0%");
                 int done = 0;
+                int failed = 0;
                 for (const auto &o : task->report.objects) {
                     if (o.status == QLatin1String("success") || o.status == QLatin1String("skipped") ||
                         o.status == QLatin1String("warning")) {
                         ++done;
+                    } else if (o.status == QLatin1String("failed") || o.status == QLatin1String("error")) {
+                        ++failed;
                     }
                 }
                 const int pct = qBound(0, static_cast<int>((done * 100LL) / totalObjs), 100);
+                if (failed > 0)
+                    return QStringLiteral("%1% (%2/%3 · %4 失败)").arg(pct).arg(done).arg(totalObjs).arg(failed);
                 return QStringLiteral("%1% (%2/%3)").arg(pct).arg(done).arg(totalObjs);
             }
-            case 4:
+            case 4: {
+                if (task->report.objects.isEmpty() && !task->sourcePortrait.objectCounts.isEmpty()) {
+                    int assessedObjs = 0;
+                    for (const int cnt : task->sourcePortrait.objectCounts)
+                        assessedObjs += cnt;
+                    if (assessedObjs > 0) {
+                        return QStringLiteral("已评估 %1 对象 · 0 行").arg(assessedObjs);
+                    }
+                }
                 return QStringLiteral("%1 个对象 · %2 行")
                     .arg(task->report.objects.size())
                     .arg(task->report.totalMigratedRows);
+            }
             case 5: {
                 const QString ts = task->updatedAt.isEmpty() ? task->createdAt : task->updatedAt;
                 if (ts.isEmpty())
@@ -3820,6 +3857,10 @@ void DataTransferPane::buildPageSqlPreviewAi() {
                                                            quesail::ui::QuickActionIcon::Copy, toolbarCard);
     aiSuggestButton_ = new quesail::ui::Button(QStringLiteral("获取 AI 建议"), QStringLiteral("transferAiSuggest"),
                                                quesail::ui::QuickActionIcon::Repair, toolbarCard);
+    adversarialRefineButton_ = new quesail::ui::Button(QStringLiteral("AI 对抗精修"), QStringLiteral("transferAdversarialRefineBtn"),
+                                                       quesail::ui::QuickActionIcon::Repair, toolbarCard);
+    aiPreConvertButton_ = new quesail::ui::Button(QStringLiteral("AI 预转换需人工对象"), QStringLiteral("transferAiPreConvertBtn"),
+                                                  quesail::ui::QuickActionIcon::Repair, toolbarCard);
     testCompileButton_ = new quesail::ui::Button(QStringLiteral("在目标库执行测试"), QStringLiteral("transferTestCompile"),
                                                  quesail::ui::QuickActionIcon::Run, toolbarCard);
     toggleAiPanelButton_ = new quesail::ui::Button(QStringLiteral("折叠 AI 面板"), QStringLiteral("transferToggleAiPanel"),
@@ -3834,6 +3875,8 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     tbLayout->addWidget(copyDdlButton_);
     tbLayout->addWidget(copyPreviewDiagnosticButton_);
     tbLayout->addWidget(aiSuggestButton_);
+    tbLayout->addWidget(adversarialRefineButton_);
+    tbLayout->addWidget(aiPreConvertButton_);
     tbLayout->addWidget(testCompileButton_);
     tbLayout->addWidget(toggleAiPanelButton_);
     rightLayout->addWidget(toolbarCard);
@@ -4074,6 +4117,8 @@ void DataTransferPane::buildPageSqlPreviewAi() {
     connect(aiSuggestButton_, &QToolButton::clicked, this, [this] {
         requestAiSuggestion(false, {}, {}, 0);
     });
+    connect(adversarialRefineButton_, &QToolButton::clicked, this, &DataTransferPane::runAdversarialRefineForActiveObjectAsync);
+    connect(aiPreConvertButton_, &QToolButton::clicked, this, &DataTransferPane::runAiPreConvertManualObjectsAsync);
     connect(testCompileButton_, &QToolButton::clicked, this, [this] {
         testExecuteTargetObjectDdl();
     });
@@ -6287,6 +6332,8 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
 
         clearAiSuggestions();
         currentPlan_ = std::move(out->plan);
+        if (!currentTask_.taskId.trimmed().isEmpty())
+            currentPlan_.taskId = currentTask_.taskId;
         lastSourceProfile_ = src;
         lastTargetProfile_ = dst;
         const quesail::ColumnLengthPolicy policy = currentLengthPolicyFromUi();
@@ -6468,8 +6515,18 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     const auto dstDialect = dstOpt ? highlightDialectForDriver(dstOpt->driver)
                                    : quesail::sql::compiler::Dialect::PostgreSQL;
 
+    const QString effTargetSchema = !currentPlan_.targetSchema.trimmed().isEmpty()
+                                        ? currentPlan_.targetSchema.trimmed()
+                                        : (targetSchemaSelect_ ? targetSchemaSelect_->currentData().toString().trimmed()
+                                                               : QString{});
     sourceDdlEditor_->setHighlightDialect(srcDialect);
-    targetDdlEditor_->setHighlightDialect(dstDialect);
+    if (dstOpt) {
+        targetDdlEditor_->setDiagnosticContext(
+            dstOpt->driver, quesail::metadataDatabase(*dstOpt, dstOpt->database),
+            effTargetSchema, false, quesail::compilerServerVersions(*dstOpt));
+    } else {
+        targetDdlEditor_->setHighlightDialect(dstDialect);
+    }
     if (splitDdlEditor_)
         splitDdlEditor_->setHighlightDialect(dstDialect);
     previewSelectEditor_->setHighlightDialect(srcDialect);
@@ -6674,7 +6731,7 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
     }
 
     const QString srcDdl = obj->sourceDdl;
-    const QString dstDdl = obj->activeTargetDdl();
+    const QString dstDdl = displayTargetDdlForObject(*obj);
 
     sourceDdlEditor_->setPlainText(truncateBounded(srcDdl, kMaxDdlPreviewChars));
     targetDdlEditor_->setPlainText(truncateBounded(dstDdl, kMaxDdlPreviewChars));
@@ -6886,6 +6943,7 @@ void DataTransferPane::revertDdlEdit() {
         return;
     obj->editedDdl.clear();
     obj->manuallyEdited = false;
+    obj->aiPreConverted = false;
     obj->conversionStatus = obj->conversionNotes.isEmpty()
                                 ? quesail::DdlConversionStatus::AutoSuccess
                                 : quesail::DdlConversionStatus::Warning;
@@ -7524,9 +7582,14 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     quesail::MigrationTaskPlan snapshot = buildTaskSnapshotFromUi();
     if (fromCheckpoint && !currentCheckpoint_.taskId.isEmpty()) {
         snapshot.taskId = currentCheckpoint_.taskId;
+        if (currentTask_.taskId.trimmed().isEmpty())
+            currentTask_.taskId = currentCheckpoint_.taskId;
         if (snapshot.objects.isEmpty())
             snapshot.selectionMode = quesail::ObjectSelectionMode::AllLive;
     } else {
+        if (currentTask_.taskId.trimmed().isEmpty())
+            currentTask_.taskId = generateUniqueTaskId(savedTasks_);
+        snapshot.taskId = currentTask_.taskId;
         int selectedCount = 0;
         for (const auto &obj : snapshot.objects) {
             if (obj.selected)
@@ -7662,7 +7725,6 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), snapshot.taskId,
                   QStringLiteral("准备开始迁移任务 %1（线程数 %2）").arg(snapshot.taskId).arg(opts.workerThreads));
 
-    currentTask_.taskId = snapshot.taskId;
     currentTask_.status = quesail::MigrationTaskStatus::Running;
     syncCurrentTaskSnapshot();
     persistCurrentTask();
@@ -7675,16 +7737,140 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     const auto cancel = activeCancel_;
     const auto pauseFlag = activePause_;
 
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &snapshot);
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto kbCopy = knowledgeBase_;
+    quesail::MultiAgentRepairOptions maOpts;
+    maOpts.maxParallelAgents = copilotPanel_ ? copilotPanel_->parallelAgentCount() : 3;
+    maOpts.enableAdversarialCritic = !copilotPanel_ || copilotPanel_->adversarialCriticEnabled();
+    maOpts.maxAdversarialRounds = qBound(1, currentMemory_.maxAutoRetryRounds, 3);
+    const QString srcVer = !currentPortrait_.version.isEmpty() ? currentPortrait_.version : lastReport_.sourceVersion;
+    const QString dstVer = !currentTargetPortrait_.version.isEmpty() ? currentTargetPortrait_.version : lastReport_.targetVersion;
+    const QString dir = taskDirectory();
+
     auto planPtr = std::make_shared<quesail::MigrationTaskPlan>(std::move(snapshot));
     auto ckptPtr = std::make_shared<quesail::MigrationCheckpoint>(
         fromCheckpoint ? currentCheckpoint_ : quesail::MigrationCheckpoint{});
     auto reportPtr = std::make_shared<quesail::MigrationTaskReport>();
+    auto preConvPtr = std::make_shared<quesail::MigrationAiPreConvertSummary>();
     QPointer<DataTransferPane> guarded(this);
 
     auto *thread = QThread::create([this, guarded, src = *srcProfile, dst = *dstProfile,
-                                    planPtr, opts, ckptPtr, reportPtr, cancel, pauseFlag] {
+                                    planPtr, opts, ckptPtr, reportPtr, preConvPtr, memPtr, kbCopy,
+                                    maOpts, srcVer, dstVer, dir, remoteReq, cancel, pauseFlag] {
+        struct ParallelAiState {
+            QMutex mutex;
+            QWaitCondition cond;
+            QHash<QString, quesail::MigrationObjectPlan> readyObjects;
+            QSet<QString> finishedKeys;
+            QHash<QString, QString> aiStatusByObjectKey;
+            bool allDone = false;
+        };
+
+        auto execOpts = opts;
+        QThread *aiThread = nullptr;
+        std::shared_ptr<ParallelAiState> aiState;
+        std::shared_ptr<quesail::MigrationTaskPlan> aiPlanCopy;
+        std::shared_ptr<quesail::MigrationTaskMemory> aiMemCopy;
+
+        if (remoteReq && memPtr->autonomyMode != quesail::MigrationAiAutonomyMode::Advisory) {
+            int manualPending = 0;
+            for (const auto &o : planPtr->objects) {
+                if (o.selected && !o.manuallyEdited &&
+                    o.conversionStatus == quesail::DdlConversionStatus::ManualRequired &&
+                    o.disposition != quesail::ConversionDisposition::Skippable && o.allowAiSuggestion) {
+                    ++manualPending;
+                }
+            }
+            if (manualPending > 0 && !(cancel && cancel->load())) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [guarded, manualPending] {
+                        if (!guarded)
+                            return;
+                        guarded->appendTaskLog(
+                            QStringLiteral("S4"), QStringLiteral("INFO"), guarded->currentTask_.taskId,
+                            QStringLiteral("检测到 %1 个高风险对象，已启动后台并行 AI 等价转换（与表结构/数据迁移并发执行）...")
+                                .arg(manualPending));
+                        if (guarded->copilotPanel_) {
+                            guarded->copilotPanel_->appendActivityLine(
+                                QStringLiteral("S4 并行 AI 预转换：已与迁移任务同步启动，处理 %1 个高风险对象").arg(manualPending));
+                        }
+                    },
+                    Qt::QueuedConnection);
+
+                aiState = std::make_shared<ParallelAiState>();
+                aiPlanCopy = std::make_shared<quesail::MigrationTaskPlan>(*planPtr);
+                aiMemCopy = std::make_shared<quesail::MigrationTaskMemory>(*memPtr);
+
+                aiThread = QThread::create([this, guarded, src, dst, aiPlanCopy, aiMemCopy, aiState, preConvPtr,
+                                            kbCopy, maOpts, srcVer, dstVer, dir, remoteReq, cancel]() mutable {
+                    const auto finishGuard = qScopeGuard([aiState] {
+                        QMutexLocker lk(&aiState->mutex);
+                        aiState->allDone = true;
+                        aiState->cond.wakeAll();
+                    });
+                    const auto invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+                    const auto toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+                    auto preCb = [this, guarded](const quesail::MigrationAutoHealEvent &ev) {
+                        QMetaObject::invokeMethod(
+                            this,
+                            [guarded, ev] {
+                                if (guarded && guarded->copilotPanel_) {
+                                    guarded->copilotPanel_->appendActivityLine(
+                                        QStringLiteral("[%1] %2: %3").arg(ev.status, ev.objectKey, ev.detail));
+                                }
+                            },
+                            Qt::QueuedConnection);
+                    };
+                    auto onObjDone = [src, dst, aiPlanCopy, aiState](
+                                         const quesail::MigrationObjectPlan &doneObj, const QString &aiStatus) {
+                        quesail::MigrationObjectPlan aligned = doneObj;
+                        quesail::alignSingleObjectIdentifierCaseAndSchema(src, dst, *aiPlanCopy, aligned);
+                        QMutexLocker lk(&aiState->mutex);
+                        aiState->readyObjects.insert(aligned.objectKey, std::move(aligned));
+                        aiState->finishedKeys.insert(doneObj.objectKey);
+                        if (!aiStatus.isEmpty())
+                            aiState->aiStatusByObjectKey.insert(doneObj.objectKey, aiStatus);
+                        aiState->cond.wakeAll();
+                    };
+                    *preConvPtr = quesail::preConvertManualObjectsWithAi(
+                        *aiMemCopy, dir, *aiPlanCopy, src.driver, srcVer, dst.driver, dstVer,
+                        maOpts, invoker, toolInvoker, &kbCopy, preCb, cancel, onObjDone);
+                });
+                aiThread->setStackSize(quesail::sql::compiler::workerStackBytes);
+                aiThread->start();
+
+                execOpts.prepareObjectBeforeExecute = [aiState, cancel](quesail::MigrationObjectPlan &obj) {
+                    QMutexLocker lk(&aiState->mutex);
+                    while (!aiState->finishedKeys.contains(obj.objectKey) && !aiState->allDone &&
+                           !(cancel && cancel->load())) {
+                        aiState->cond.wait(&aiState->mutex, 100);
+                    }
+                    const auto it = aiState->readyObjects.constFind(obj.objectKey);
+                    if (it != aiState->readyObjects.constEnd()) {
+                        obj.convertedDdl = it->convertedDdl;
+                        obj.conversionStatus = it->conversionStatus;
+                        obj.conversionNotes = it->conversionNotes;
+                        obj.aiPreConverted = it->aiPreConverted;
+                        obj.disposition = it->disposition;
+                        obj.targetName = it->targetName;
+                    }
+                };
+            }
+        }
+
+        const auto joinAiThread = qScopeGuard([&] {
+            if (aiThread) {
+                aiThread->wait();
+                delete aiThread;
+                aiThread = nullptr;
+            }
+        });
+
         *reportPtr = quesail::runMigrationTask(
-            src, dst, *planPtr, opts, ckptPtr.get(), cancel, pauseFlag,
+            src, dst, *planPtr, execOpts, ckptPtr.get(), cancel, pauseFlag,
             [this, guarded](const quesail::MigrationProgressUpdate &u) {
                 QMetaObject::invokeMethod(
                     this,
@@ -7695,10 +7881,57 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
                     },
                     Qt::QueuedConnection);
             });
+
+        if (aiThread) {
+            aiThread->wait();
+            delete aiThread;
+            aiThread = nullptr;
+
+            if (aiPlanCopy) {
+                QHash<QString, int> planIdxByKey;
+                planIdxByKey.reserve(planPtr->objects.size());
+                for (int i = 0; i < planPtr->objects.size(); ++i)
+                    planIdxByKey.insert(planPtr->objects.at(i).objectKey, i);
+                for (const auto &aiObj : aiPlanCopy->objects) {
+                    const int idx = planIdxByKey.value(aiObj.objectKey, -1);
+                    if (idx < 0)
+                        continue;
+                    auto &dstObj = planPtr->objects[idx];
+                    if (dstObj.manuallyEdited)
+                        continue;
+                    if (aiObj.aiPreConverted && !dstObj.aiPreConverted) {
+                        quesail::MigrationObjectPlan aligned = aiObj;
+                        quesail::alignSingleObjectIdentifierCaseAndSchema(src, dst, *aiPlanCopy, aligned);
+                        dstObj.convertedDdl = aligned.convertedDdl;
+                        dstObj.conversionStatus = aligned.conversionStatus;
+                        dstObj.conversionNotes = aligned.conversionNotes;
+                        dstObj.aiPreConverted = aligned.aiPreConverted;
+                        dstObj.disposition = aligned.disposition;
+                        dstObj.targetName = aligned.targetName;
+                    }
+                }
+            }
+            if (aiMemCopy) {
+                for (auto it = aiMemCopy->l3Attempts.cbegin(); it != aiMemCopy->l3Attempts.cend(); ++it) {
+                    for (const auto &att : it.value()) {
+                        const auto &existing = memPtr->l3Attempts[it.key()];
+                        const bool dup = std::any_of(existing.cbegin(), existing.cend(),
+                                                     [&](const auto &old) {
+                                                         return old.stepId == att.stepId &&
+                                                                old.outcome == att.outcome &&
+                                                                old.triedSqlHash == att.triedSqlHash &&
+                                                                old.errorMessage == att.errorMessage;
+                                                     });
+                        if (!dup)
+                            quesail::recordMigrationAttempt(*memPtr, it.key(), att);
+                    }
+                }
+            }
+        }
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, planPtr, ckptPtr, reportPtr,
+    connect(thread, &QThread::finished, this, [this, guarded, planPtr, ckptPtr, reportPtr, preConvPtr, memPtr,
                                                src = *srcProfile, dst = *dstProfile] {
         if (!guarded)
             return;
@@ -7707,6 +7940,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         activePause_.reset();
         activeThread_.clear();
 
+        currentMemory_ = *memPtr;
         currentPlan_ = std::move(*planPtr);
         currentCheckpoint_ = std::move(*ckptPtr);
         lastSourceProfile_ = src;
@@ -7718,12 +7952,37 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
         refreshRemigrateTableSelector();
         refreshCheckpointSelector();
 
+        if (!preConvPtr->aiStatusByObjectKey.isEmpty()) {
+            for (auto &repObj : reportPtr->objects) {
+                if (repObj.status == QLatin1String("failed") &&
+                    preConvPtr->aiStatusByObjectKey.contains(repObj.objectKey)) {
+                    const QString st = preConvPtr->aiStatusByObjectKey.value(repObj.objectKey);
+                    if (!repObj.errorSummary.contains(st))
+                        repObj.errorSummary = QStringLiteral("[%1]\n%2").arg(st, repObj.errorSummary);
+                }
+            }
+            for (auto &errRec : reportPtr->errors) {
+                if (preConvPtr->aiStatusByObjectKey.contains(errRec.objectKey)) {
+                    const QString st = preConvPtr->aiStatusByObjectKey.value(errRec.objectKey);
+                    errRec.suggestedAction = QStringLiteral("[%1] %2").arg(st, errRec.suggestedAction);
+                }
+            }
+        }
+
         if (reportPtr->paused)
             currentTask_.status = quesail::MigrationTaskStatus::Paused;
         else if (reportPtr->cancelled || !reportPtr->errors.isEmpty())
             currentTask_.status = quesail::MigrationTaskStatus::CompletedWithErrors;
         else
             currentTask_.status = quesail::MigrationTaskStatus::Completed;
+
+        if (preConvPtr->totalManualFound > 0) {
+            appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), currentTask_.taskId,
+                          QStringLiteral("AI 前置预转换统计：共 %1 项高风险对象，已转警告放行 %2 项，候选草稿 %3 项")
+                              .arg(preConvPtr->totalManualFound)
+                              .arg(preConvPtr->preConvertedCount)
+                              .arg(preConvPtr->draftOnlyCount));
+        }
 
         appendTaskLog(QStringLiteral("S8"),
                       reportPtr->errors.isEmpty() ? QStringLiteral("INFO") : QStringLiteral("WARN"),
@@ -8205,12 +8464,18 @@ void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &r
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
+    const QString effTargetSchema = !currentPlan_.targetSchema.trimmed().isEmpty()
+                                        ? currentPlan_.targetSchema.trimmed()
+                                        : (targetSchemaSelect_ ? targetSchemaSelect_->currentData().toString().trimmed()
+                                                               : QString{});
     if (srcOpt && pendingSourceDdlView_)
         pendingSourceDdlView_->setHighlightDialect(highlightDialectForDriver(srcOpt->driver));
     if (dstOpt) {
         if (pendingFailedSqlView_)
             pendingFailedSqlView_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
-        pendingFixDdlEditor_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
+        pendingFixDdlEditor_->setDiagnosticContext(
+            dstOpt->driver, quesail::metadataDatabase(*dstOpt, dstOpt->database),
+            effTargetSchema, false, quesail::compilerServerVersions(*dstOpt));
     }
     onReportObjectSelected();
 
@@ -8305,12 +8570,18 @@ void DataTransferPane::onPendingErrorSelected() {
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
+    const QString effTargetSchema = !currentPlan_.targetSchema.trimmed().isEmpty()
+                                        ? currentPlan_.targetSchema.trimmed()
+                                        : (targetSchemaSelect_ ? targetSchemaSelect_->currentData().toString().trimmed()
+                                                               : QString{});
     if (srcOpt && pendingSourceDdlView_)
         pendingSourceDdlView_->setHighlightDialect(highlightDialectForDriver(srcOpt->driver));
     if (dstOpt) {
         if (pendingFailedSqlView_)
             pendingFailedSqlView_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
-        pendingFixDdlEditor_->setHighlightDialect(highlightDialectForDriver(dstOpt->driver));
+        pendingFixDdlEditor_->setDiagnosticContext(
+            dstOpt->driver, quesail::metadataDatabase(*dstOpt, dstOpt->database),
+            effTargetSchema, false, quesail::compilerServerVersions(*dstOpt));
     }
 
     const quesail::MigrationObjectPlan *subParent = nullptr;
@@ -8379,8 +8650,8 @@ void DataTransferPane::onPendingErrorSelected() {
     QString fixDdl = err->failedSql;
     if (sub && !sub->activeTargetDdl().trimmed().isEmpty())
         fixDdl = sub->activeTargetDdl();
-    else if (obj && !obj->activeTargetDdl().trimmed().isEmpty())
-        fixDdl = obj->activeTargetDdl();
+    else if (obj && !displayTargetDdlForObject(*obj).trimmed().isEmpty())
+        fixDdl = displayTargetDdlForObject(*obj);
     else if (dataTable && !dataTable->previewInsertSql.trimmed().isEmpty())
         fixDdl = dataTable->previewInsertSql;
     else if (repObj && !repObj->targetDdl.trimmed().isEmpty())
@@ -9639,6 +9910,10 @@ void DataTransferPane::updateActionStates() {
     if (copyPreviewDiagnosticButton_)
         copyPreviewDiagnosticButton_->setEnabled(hasActivePreview);
     aiSuggestButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
+    if (adversarialRefineButton_)
+        adversarialRefineButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && previewAllowsAi);
+    if (aiPreConvertButton_)
+        aiPreConvertButton_->setEnabled(editable && hasSelectedObjects);
     testCompileButton_->setEnabled(editable && hasActivePreview && !isPreviewDataRow && hasTarget);
     applyAiChangesButton_->setEnabled(editable && hasActivePreview && !currentAiSuggestion_.changes.isEmpty());
     copyAiSqlButton_->setEnabled(!currentAiSuggestion_.convertedCode.trimmed().isEmpty());
@@ -9892,7 +10167,13 @@ void DataTransferPane::syncCurrentTaskSnapshot() {
 }
 
 void DataTransferPane::persistCurrentTask() {
-    quesail::saveMigrationTask(taskDirectory(), currentTask_);
+    QString saveErr;
+    if (!quesail::saveMigrationTask(taskDirectory(), currentTask_, &saveErr)) {
+        if (saveErr.contains(QStringLiteral("已存在")) && !currentTask_.title.trimmed().isEmpty()) {
+            currentTask_.title = quesail::generateUniqueMigrationTaskTitle(taskDirectory(), currentTask_.title);
+            quesail::saveMigrationTask(taskDirectory(), currentTask_, &saveErr);
+        }
+    }
     quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
     saveCurrentTaskMemory();
     refreshTaskListTable();
@@ -10313,28 +10594,39 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
 
     auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
     auto planPtr = std::make_shared<quesail::MigrationTaskPlan>(buildTaskSnapshotFromUi());
-    auto summaryPtr = std::make_shared<quesail::MigrationAutoHealSummary>();
+    auto kbCopy = knowledgeBase_;
+    quesail::MultiAgentRepairOptions maOpts;
+    maOpts.maxParallelAgents = copilotPanel_ ? copilotPanel_->parallelAgentCount() : 3;
+    maOpts.enableAdversarialCritic = !copilotPanel_ || copilotPanel_->adversarialCriticEnabled();
+    maOpts.maxAdversarialRounds = qBound(1, currentMemory_.maxAutoRetryRounds, 3);
+    auto maSummaryPtr = std::make_shared<quesail::MultiAgentRepairSummary>();
     auto healedResultsPtr = std::make_shared<QHash<QString, QString>>();
+    auto resultsMutex = std::make_shared<QMutex>();
     QPointer<DataTransferPane> guarded(this);
 
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
 
-    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, srcKind, srcVer,
+    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, kbCopy, maOpts, srcKind, srcVer,
                                     dstProfile = *dstOpt, dstKind, dstVer, targetSchema,
-                                    conflict, unresolved, remoteReq, summaryPtr, healedResultsPtr, cancel] {
+                                    conflict, unresolved, remoteReq, maSummaryPtr, healedResultsPtr, resultsMutex, cancel] {
         quesail::MigrationLlmInvoker invoker;
-        if (remoteReq)
+        quesail::MigrationToolLlmInvoker toolInvoker;
+        if (remoteReq) {
             invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+            toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+        }
 
-        auto executor = [dstProfile, targetSchema, conflict, cancel, healedResultsPtr](
+        auto executor = [dstProfile, targetSchema, conflict, cancel, healedResultsPtr, resultsMutex](
                             const QString &objKey, const QString &ddl,
                             quesail::MigrationObjectKind kind, const QString &targetName) {
             const auto execRes = quesail::executeSingleObjectDdl(
                 dstProfile, targetSchema, ddl, kind, targetName, conflict, cancel);
-            if (execRes.ok)
+            if (execRes.ok) {
+                QMutexLocker lk(resultsMutex.get());
                 healedResultsPtr->insert(objKey, ddl);
+            }
             return execRes;
         };
 
@@ -10350,13 +10642,13 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
                 Qt::QueuedConnection);
         };
 
-        *summaryPtr = quesail::runMigrationGuardedAutoHeal(
+        *maSummaryPtr = quesail::runMultiAgentParallelRepair(
             *memPtr, dir, *planPtr, srcKind, srcVer, dstKind, dstVer,
-            unresolved, executor, invoker, progressCb, cancel);
+            unresolved, executor, maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, memPtr, planPtr, summaryPtr, healedResultsPtr] {
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, planPtr, maSummaryPtr, healedResultsPtr] {
         if (!guarded)
             return;
         setTaskBusy(false);
@@ -10365,39 +10657,77 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
 
         currentMemory_ = *memPtr;
         currentPlan_ = std::move(*planPtr);
+        const auto &healSum = maSummaryPtr->healSummary;
 
         const QSet<QString> healedKeys = QSet<QString>(
-            summaryPtr->healedObjectKeys.cbegin(), summaryPtr->healedObjectKeys.cend());
+            healSum.healedObjectKeys.cbegin(), healSum.healedObjectKeys.cend());
         for (auto &repObj : lastReport_.objects) {
             if (healedKeys.contains(repObj.objectKey)) {
                 repObj.status = QStringLiteral("success");
                 repObj.schemaApplied = true;
-                repObj.errorSummary.clear();
+                repObj.errorSummary = maSummaryPtr->aiStatusByObjectKey.value(
+                    repObj.objectKey, QStringLiteral("AI 已自动修复并编译通过"));
                 if (healedResultsPtr->contains(repObj.objectKey))
                     repObj.targetDdl = healedResultsPtr->value(repObj.objectKey);
+            } else {
+                if (maSummaryPtr->bestCandidateDdls.contains(repObj.objectKey))
+                    repObj.targetDdl = maSummaryPtr->bestCandidateDdls.value(repObj.objectKey);
+                if (maSummaryPtr->aiStatusByObjectKey.contains(repObj.objectKey)) {
+                    const QString st = maSummaryPtr->aiStatusByObjectKey.value(repObj.objectKey);
+                    if (!repObj.errorSummary.contains(st)) {
+                        repObj.errorSummary = repObj.errorSummary.trimmed().isEmpty()
+                                                  ? st
+                                                  : QStringLiteral("[%1]\n%2").arg(st, repObj.errorSummary);
+                    }
+                }
             }
         }
         QVector<quesail::MigrationErrorRecord> remaining;
         lastReport_.errorCategoryCounts.clear();
-        for (const auto &e : lastReport_.errors) {
+        for (auto e : lastReport_.errors) {
             if (healedKeys.contains(e.objectKey))
                 continue;
-            remaining.push_back(e);
-            if (!e.resolvedManually)
-                lastReport_.errorCategoryCounts[e.category] = lastReport_.errorCategoryCounts.value(e.category, 0) + 1;
+            if (maSummaryPtr->bestCandidateDdls.contains(e.objectKey)) {
+                const QString bestDdl = maSummaryPtr->bestCandidateDdls.value(e.objectKey);
+                if (!bestDdl.trimmed().isEmpty()) {
+                    e.failedSql = bestDdl;
+                    if (auto *planObj = findObjectPlanMutable(currentPlan_, e.objectKey);
+                        planObj && !planObj->manuallyEdited) {
+                        planObj->convertedDdl = bestDdl;
+                        planObj->aiPreConverted = true;
+                    } else if (auto *planSub = findSubObjectPlanMutable(currentPlan_, e.objectKey, nullptr);
+                               planSub && !planSub->manuallyEdited) {
+                        planSub->convertedDdl = bestDdl;
+                    }
+                }
+            }
+            if (maSummaryPtr->aiStatusByObjectKey.contains(e.objectKey)) {
+                const QString st = maSummaryPtr->aiStatusByObjectKey.value(e.objectKey);
+                if (!e.suggestedAction.contains(st))
+                    e.suggestedAction = QStringLiteral("[%1] %2").arg(st, e.suggestedAction);
+            }
+            remaining.push_back(std::move(e));
+            if (!remaining.back().resolvedManually) {
+                lastReport_.errorCategoryCounts[remaining.back().category] =
+                    lastReport_.errorCategoryCounts.value(remaining.back().category, 0) + 1;
+            }
         }
         lastReport_.errors = std::move(remaining);
         if (lastReport_.errors.isEmpty() && !lastReport_.paused)
             currentTask_.status = quesail::MigrationTaskStatus::Completed;
 
         appendTaskLog(QStringLiteral("S4"), QStringLiteral("INFO"), currentTask_.taskId,
-                      QStringLiteral("AI 聚类自愈完成：共 %1 簇（合规 %2 簇），成功自愈 %3 项（规则批量 %4 项），模型调用 %5 次，待人工 %6 项")
-                          .arg(summaryPtr->clustersTotal)
-                          .arg(summaryPtr->clustersEligible)
-                          .arg(summaryPtr->autoHealedCount)
-                          .arg(summaryPtr->batchRuleHealedCount)
-                          .arg(summaryPtr->llmCallsMade)
-                          .arg(summaryPtr->manualQueueCount));
+                      QStringLiteral("多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项"
+                                     "（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项")
+                          .arg(maSummaryPtr->wavesExecuted)
+                          .arg(maSummaryPtr->peakParallelWorkers)
+                          .arg(healSum.autoHealedCount)
+                          .arg(healSum.batchRuleHealedCount)
+                          .arg(maSummaryPtr->dependencyReplayedCount)
+                          .arg(maSummaryPtr->adversarialRefinedCount)
+                          .arg(maSummaryPtr->reactToolStepsTotal)
+                          .arg(healSum.llmCallsMade)
+                          .arg(healSum.manualQueueCount));
 
         populateResultViews(lastReport_, false);
         objectModel_->setPlan(&currentPlan_);
@@ -10412,16 +10742,237 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
     startSizedWorkerThread(thread);
 }
 
-void DataTransferPane::showTaskList() {
-    if (!busy_ && !currentTask_.taskId.trimmed().isEmpty() &&
-        quesail::loadMigrationTask(taskDirectory(), currentTask_.taskId, currentTask_)) {
-        // Re-sync existing persisted task snapshot before returning.
+void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
+    if (busy_ || externalBusy_ || isTaskArchived() || activePreviewObjectKey_.trimmed().isEmpty())
+        return;
+
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    if (!srcOpt || !dstOpt)
+        return;
+
+    if (!aiPanel_->isVisible()) {
+        aiPanel_->setVisible(true);
+        if (toggleAiPanelButton_)
+            toggleAiPanelButton_->setText(QStringLiteral("折叠 AI 面板"));
     }
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    const QString objKey = activePreviewObjectKey_;
+    const QString dir = taskDirectory();
+    const QString targetSchema = selectedTargetSchema();
+    const auto conflict = static_cast<quesail::ObjectConflictPolicy>(objectConflictSelect_->currentData().toInt());
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto planCopy = buildTaskSnapshotFromUi();
+    auto kbCopy = knowledgeBase_;
+    auto outPtr = std::make_shared<quesail::AdversarialRefinementResult>();
+    const int maxAdvRounds = qBound(1, currentMemory_.maxAutoRetryRounds, 3);
+    const QString srcVer = !currentPortrait_.version.isEmpty() ? currentPortrait_.version : lastReport_.sourceVersion;
+    const QString dstVer = lastReport_.targetVersion;
+    QPointer<DataTransferPane> guarded(this);
+
+    setTaskBusy(true);
+    activeCancel_ = quesail::cancellation();
+    const auto cancel = activeCancel_;
+
+    auto *thread = QThread::create([memPtr, planCopy, objKey, srcOpt = *srcOpt, srcVer,
+                                    dstOpt = *dstOpt, dstVer, targetSchema, conflict,
+                                    kbCopy, remoteReq, maxAdvRounds, outPtr, cancel] {
+        quesail::MigrationLlmInvoker convLlm;
+        quesail::MigrationLlmInvoker criticLlm;
+        quesail::MigrationToolLlmInvoker toolLlm;
+        if (remoteReq) {
+            convLlm = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+            criticLlm = convLlm;
+            toolLlm = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+        }
+        auto liveExec = [dstOpt, targetSchema, conflict, cancel](
+                            const QString &, const QString &ddl,
+                            quesail::MigrationObjectKind kind, const QString &tName) {
+            if (dstOpt.readOnly)
+                return quesail::SingleObjectExecutionResult{};
+            return quesail::executeSingleObjectDdl(dstOpt, targetSchema, ddl, kind, tName, conflict, cancel);
+        };
+        quesail::MigrationObjectExecutor optExec;
+        if (!dstOpt.readOnly)
+            optExec = liveExec;
+
+        *outPtr = quesail::runAdversarialPackageOrRoutineMigration(
+            *memPtr, planCopy, objKey, srcOpt.driver, srcVer, dstOpt.driver, dstVer,
+            nullptr, optExec, convLlm, criticLlm, toolLlm, &kbCopy, maxAdvRounds, cancel);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, dir, objKey, outPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeCancel_.reset();
+        activeThread_.clear();
+
+        currentMemory_ = *memPtr;
+        quesail::saveMigrationMemory(dir, currentMemory_);
+
+        quesail::AiConversionSuggestion sug = outPtr->finalSuggestion;
+        if (sug.convertedCode.trimmed().isEmpty())
+            sug.convertedCode = outPtr->finalDdl;
+        if (outPtr->approved)
+            sug.confidence = QStringLiteral("高");
+
+        if (!outPtr->rounds.isEmpty()) {
+            const auto &lastRound = outPtr->rounds.last();
+            sug.risks.prepend(QStringLiteral("[对抗精修 %1 轮 · Critic 评分 %2/100] %3")
+                                  .arg(outPtr->roundsExecuted)
+                                  .arg(lastRound.criticReview.semanticScore)
+                                  .arg(lastRound.criticReview.summary));
+        }
+        finishAiSuggestion(objKey, sug, false, 0);
+
+        if (copilotPanel_) {
+            copilotPanel_->setMemory(currentMemory_);
+            copilotPanel_->appendActivityLine(
+                QStringLiteral("AI 对抗精修 %1 完成（%2 轮 · %3 · ReAct 工具 %4 步）")
+                    .arg(objKey)
+                    .arg(outPtr->roundsExecuted)
+                    .arg(outPtr->approved ? QStringLiteral("Critic 审查通过") : QStringLiteral("建议人工复核"))
+                    .arg(outPtr->reactToolSteps));
+        }
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::runAiPreConvertManualObjectsAsync() {
+    if (busy_ || externalBusy_ || isTaskArchived())
+        return;
+
+    const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
+    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    if (!srcOpt || !dstOpt)
+        return;
+
+    int manualCount = 0;
+    for (const auto &obj : currentPlan_.objects) {
+        if (obj.selected && !obj.manuallyEdited &&
+            obj.conversionStatus == quesail::DdlConversionStatus::ManualRequired &&
+            obj.disposition != quesail::ConversionDisposition::Skippable && obj.allowAiSuggestion) {
+            ++manualCount;
+        }
+    }
+    if (manualCount == 0) {
+        quesail::ui::MessageDialog::information(
+            this, QStringLiteral("AI 预转换"), QStringLiteral("当前已选对象中没有待处理的高风险「必须人工处理」对象。"));
+        return;
+    }
+
+    const auto remoteReq = resolveRemoteAiRequest(dataDirectory_);
+    if (!remoteReq) {
+        quesail::ui::MessageDialog::warning(
+            this, QStringLiteral("未配置 AI 模型"), QStringLiteral("请先在设置中配置并启用远程 AI 模型，再执行批量预转换。"));
+        return;
+    }
+
+    if (copilotPanel_ && !copilotPanel_->isVisible()) {
+        copilotPanel_->show();
+        if (toggleCopilotButton_) {
+            QSignalBlocker b(toggleCopilotButton_);
+            toggleCopilotButton_->setChecked(true);
+        }
+    }
+    if (copilotPanel_) {
+        copilotPanel_->appendActivityLine(
+            QStringLiteral("正在对 %1 个高风险对象执行 AI 等价预转换（含 Converter + Critic 预检）").arg(manualCount));
+    }
+
+    quesail::syncMigrationMemoryL1(currentMemory_, currentTask_, &currentPlan_);
+    auto memPtr = std::make_shared<quesail::MigrationTaskMemory>(currentMemory_);
+    auto planPtr = std::make_shared<quesail::MigrationTaskPlan>(buildTaskSnapshotFromUi());
+    auto kbCopy = knowledgeBase_;
+    auto outPtr = std::make_shared<quesail::MigrationAiPreConvertSummary>();
+    quesail::MultiAgentRepairOptions maOpts;
+    maOpts.maxParallelAgents = copilotPanel_ ? copilotPanel_->parallelAgentCount() : 3;
+    maOpts.enableAdversarialCritic = !copilotPanel_ || copilotPanel_->adversarialCriticEnabled();
+    maOpts.maxAdversarialRounds = qBound(1, currentMemory_.maxAutoRetryRounds, 3);
+
+    const QString srcVer = !currentPortrait_.version.isEmpty() ? currentPortrait_.version : lastReport_.sourceVersion;
+    const QString dstVer = !currentTargetPortrait_.version.isEmpty() ? currentTargetPortrait_.version : lastReport_.targetVersion;
+    const QString dir = taskDirectory();
+
+    setTaskBusy(true);
+    activeCancel_ = quesail::cancellation();
+    const auto cancel = activeCancel_;
+    QPointer<DataTransferPane> guarded(this);
+
+    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, kbCopy, maOpts,
+                                    srcProfile = *srcOpt, dstProfile = *dstOpt, srcVer, dstVer,
+                                    remoteReq, outPtr, cancel] {
+        const auto invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+        const auto toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+        auto progressCb = [this, guarded](const quesail::MigrationAutoHealEvent &ev) {
+            QMetaObject::invokeMethod(
+                this,
+                [guarded, ev] {
+                    if (guarded && guarded->copilotPanel_) {
+                        guarded->copilotPanel_->appendActivityLine(
+                            QStringLiteral("[%1] %2: %3").arg(ev.status, ev.objectKey, ev.detail));
+                    }
+                },
+                Qt::QueuedConnection);
+        };
+        *outPtr = quesail::preConvertManualObjectsWithAi(
+            *memPtr, dir, *planPtr, srcProfile.driver, srcVer, dstProfile.driver, dstVer,
+            maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
+        quesail::applyIdentifierCaseAndSchemaPolicy(
+            srcProfile, dstProfile, *planPtr, planPtr->identifierCasePolicy, planPtr->caseSensitiveMatching);
+    });
+    activeThread_ = thread;
+
+    connect(thread, &QThread::finished, this, [this, guarded, memPtr, planPtr, outPtr] {
+        if (!guarded)
+            return;
+        setTaskBusy(false);
+        activeCancel_.reset();
+        activeThread_.clear();
+
+        currentMemory_ = *memPtr;
+        currentPlan_ = std::move(*planPtr);
+        objectModel_->setPlan(&currentPlan_);
+        rebuildObjectTree();
+        applyObjectFilters();
+        refreshPreviewObjectList();
+        refreshSqlAndDiffPreview();
+        saveCurrentTaskMemory();
+        if (copilotPanel_) {
+            copilotPanel_->setMemory(currentMemory_);
+            copilotPanel_->appendActivityLine(
+                QStringLiteral("AI 预转换完成：已转警告放行 %1 项，保留草稿待微调 %2 项（调用模型 %3 次）")
+                    .arg(outPtr->preConvertedCount)
+                    .arg(outPtr->draftOnlyCount)
+                    .arg(outPtr->llmCallsMade));
+        }
+        updateActionStates();
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    startSizedWorkerThread(thread);
+}
+
+void DataTransferPane::showTaskList() {
     if (!busy_ && rootStack_ && rootStack_->currentWidget() == taskDetailPage_ &&
-        !currentTask_.taskId.trimmed().isEmpty() &&
-        QFileInfo::exists(QDir(taskDirectory()).filePath(currentTask_.taskId + QStringLiteral(".json")))) {
-        syncCurrentTaskSnapshot();
-        quesail::saveMigrationTask(taskDirectory(), currentTask_);
+        !currentTask_.taskId.trimmed().isEmpty()) {
+        const bool hasTaskFile = QFileInfo::exists(QDir(taskDirectory()).filePath(currentTask_.taskId + QStringLiteral(".json")));
+        if (hasTaskFile || currentTask_.status != quesail::MigrationTaskStatus::Pending || !lastReport_.objects.isEmpty()) {
+            syncCurrentTaskSnapshot();
+            persistCurrentTask();
+        }
     }
     refreshTaskListTable();
     if (rootStack_ && taskListPage_)
@@ -11156,11 +11707,11 @@ QString DataTransferPane::checkpointDirectory() const {
 
 quesail::MigrationTaskPlan DataTransferPane::buildTaskSnapshotFromUi() const {
     quesail::MigrationTaskPlan plan = currentPlan_;
-    if (plan.taskId.isEmpty()) {
-        plan.taskId = currentTask_.taskId.isEmpty()
-                          ? QStringLiteral("mig_%1")
-                                .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss")))
-                          : currentTask_.taskId;
+    if (!currentTask_.taskId.trimmed().isEmpty()) {
+        plan.taskId = currentTask_.taskId;
+    } else if (plan.taskId.isEmpty()) {
+        plan.taskId = QStringLiteral("mig_%1")
+                          .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss")));
     }
     plan.sourceProfileId = currentProfileId(Side::Source);
     plan.targetProfileId = currentProfileId(Side::Target);

@@ -466,7 +466,8 @@ class Completer {
         continue;
       }
       const auto begin = significant[i].range.begin;
-      const bool isRoutine = isRoutineStart({dialect, preludeLanguage.extension}, significant, i);
+      const bool isRoutine = isRoutineStart({dialect, preludeLanguage.extension}, significant, i,
+                                            preludeLanguage.postgresPackages);
       if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
         scannedBatch = batch == separators.end() ? normalized.size() : *batch;
         if (!isRoutine && sqlServerControlSyntax(significant, i, scannedBatch, preludeLanguage)) {
@@ -842,10 +843,16 @@ class Completer {
         significant.push_back(t);
     const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
     routineHeader = routineBodies &&
-        (sqlServerControlBatch || isRoutineStart({dialect, options.language.extension}, significant));
-    const bool damengTrigger = routineHeader && options.language.extension == SqlExtension::Dameng &&
-        (wordAt(significant, 1, "TRIGGER") || (wordAt(significant, 1, "OR") &&
-         wordAt(significant, 2, "REPLACE") && wordAt(significant, 3, "TRIGGER")));
+        (sqlServerControlBatch ||
+         isRoutineStart({dialect, options.language.extension}, significant, 0, options.language.postgresPackages));
+    const bool damengTrigger = routineHeader && dialect == Dialect::Oracle &&
+        (wordAt(significant, 1, "TRIGGER") ||
+         ((wordAt(significant, 1, "EDITIONABLE") || wordAt(significant, 1, "NONEDITIONABLE")) &&
+          wordAt(significant, 2, "TRIGGER")) ||
+         (wordAt(significant, 1, "OR") && wordAt(significant, 2, "REPLACE") &&
+          (wordAt(significant, 3, "TRIGGER") ||
+           ((wordAt(significant, 3, "EDITIONABLE") || wordAt(significant, 3, "NONEDITIONABLE")) &&
+            wordAt(significant, 4, "TRIGGER")))));
     if (mysqlPreparedLiterals() && recoverLiteral &&
         preparedSourcePrefix(significant, significant.size())) {
       for (const auto &d : outer.diagnostics) {
@@ -919,7 +926,8 @@ class Completer {
         const auto headerEnd = std::size_t(beforeBody - significant.begin());
         auto headerStart = headerEnd;
         while (headerStart && !isSymbol(significant[headerStart - 1], ";")) --headerStart;
-        if (!isRoutineStart({dialect, options.language.extension}, significant, headerStart)) continue;
+        if (!isRoutineStart({dialect, options.language.extension}, significant, headerStart,
+                            options.language.postgresPackages)) continue;
         const auto headerSize = headerEnd - headerStart;
         const bool routineBody = headerSize && wordAt(significant, headerEnd - 1, "AS");
         const bool doBlock = wordAt(significant, headerStart, "DO") &&
@@ -1104,7 +1112,7 @@ class Completer {
     if (!before.empty() && before.back().value == ".") {
       auto i = before.size() - 1;
       while (i > 0 && (ident(before[i - 1]) ||
-          (options.language.extension == SqlExtension::Dameng &&
+          (dialect == Dialect::Oracle &&
            before[i - 1].kind == TokenKind::Parameter && !before[i - 1].value.empty() &&
            before[i - 1].value.front() == ':'))) {
         qualifier.insert(qualifier.begin(), canonical(before[i - 1]));
@@ -5465,7 +5473,18 @@ class Completer {
     for(std::size_t i=at+1;i<before.size();++i) {
       auto w=word(i);
       if(w=="ON" && create && (object=="INDEX" || object=="TRIGGER")) {
-        if(i==before.size()-1 || before.back().value=="."){expect=Expect::Relation;return true;}
+        bool inRelationSlot = (i == before.size() - 1);
+        if (!inRelationSlot && before.back().value == ".") {
+          inRelationSlot = true;
+          for (std::size_t j = i + 1, step = 0; j < before.size(); ++j, ++step) {
+            const bool expectDot = (step % 2) == 1;
+            if (expectDot ? (before[j].value != ".") : !ident(before[j])) {
+              inRelationSlot = false;
+              break;
+            }
+          }
+        }
+        if (inRelationSlot) { expect = Expect::Relation; return true; }
         return false;
       }
       if(before[i].value=="(" || before[i].value==")" || before[i].value==";" ||
@@ -10002,6 +10021,11 @@ class Completer {
           add(name, name, entry.readOnly ? "read-only table parameter" : "table variable declared earlier in this batch",
               CompletionKind::Table, 150);
         }
+      if (routineHeader && routine.ast.sqlServerTrigger && !routine.ast.sqlServerTrigger->relation.empty() &&
+          !parameterPrefix && !nameSite.sqlServerTableVariable) {
+        add("inserted", spelling("inserted", quotedPrefix), "trigger INSERTED rowset", CompletionKind::Table, 150);
+        add("deleted", spelling("deleted", quotedPrefix), "trigger DELETED rowset", CompletionKind::Table, 150);
+      }
       if (parameterPrefix || nameSite.sqlServerTableVariable) return;
     }
     const bool physicalRelation = nameSite.informixDatabase.has_value() ||

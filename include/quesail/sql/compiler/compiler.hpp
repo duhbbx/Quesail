@@ -319,6 +319,7 @@ struct ServerVersionOptions {
   // Native product releases for compatibility profiles, independent of wire versions.
   std::optional<EngineVersion> nativeProductVersion;
   std::optional<OpenGaussMode> openGaussMode;
+  bool postgresPackages = false;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
@@ -331,7 +332,7 @@ struct ServerVersionOptions {
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         nativeProductVersion == other.nativeProductVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable &&
-        queryEngine == other.queryEngine;
+        queryEngine == other.queryEngine && postgresPackages == other.postgresPackages;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
@@ -6353,6 +6354,7 @@ struct NameResolutionContext {
   std::optional<bool> fabricWarehouseCaseSensitive = {};
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
   std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
+  std::shared_ptr<const TableDefinition> sqlServerTriggerTable = {};
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
   // A null pointer means the session setting is unknown.
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};

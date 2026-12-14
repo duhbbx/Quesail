@@ -109,11 +109,34 @@ Statement Parser::compatiblePackageStatement() {
     if(eat("OR")) {expect("REPLACE");package->replace=true;}
     if(!edb && eat("EDITIONABLE"))package->edition=PackageEdition::Editionable;
     else if(!edb && eat("NONEDITIONABLE"))package->edition=PackageEdition::NonEditionable;
+    if (context_.options.extension == SqlExtension::MariaDbOracle && eat("DEFINER")) {
+      expect("=");
+      if (eat("CURRENT_USER")) {
+        if (eat("(")) expect(")");
+      } else if (!eat("CURRENT_ROLE")) {
+        const auto takeAccount = [&] {
+          if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier &&
+              current().kind != TokenKind::String)
+            fail("expected a MariaDB package definer account component");
+          take();
+        };
+        takeAccount();
+        if (eat("@")) takeAccount();
+      }
+    }
   }
   expect("PACKAGE");
   if (at("BODY") && !package->drop)
     fail("CREATE PACKAGE BODY uses the procedural compiler", DiagnosticCode::UnsupportedSyntax);
   package->bodyOnly = package->drop && eat("BODY");
+  if (context_.options.extension == SqlExtension::MariaDbOracle) {
+    if (package->drop) {
+      if (eat("IF")) expect("EXISTS");
+    } else if (eat("IF")) {
+      expect("NOT");
+      expect("EXISTS");
+    }
+  }
   package->name = package->drop ? referencedName(NameCompletionKind::Package) : qualifiedName();
   if(package->name.size()>2)fail("package names allow only a schema qualifier");
   if(!package->drop) {

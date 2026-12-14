@@ -90,22 +90,30 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   auto database = pane.database;
   if (auto *query = dynamic_cast<const QueryPane *>(&pane);
       query && query->kind == quesail::WorkspaceTabKind::Query) {
-    context.editor = query->editor;
+    if (query->editor) context.editors.push_back(query->editor);
     context.schema = query->schema;
     context.sessionLocal = query->sessionContextChanged;
+  } else if (auto *split = dynamic_cast<const PackageSplitPane *>(&pane)) {
+    if (split->spec && split->spec->editor) context.editors.push_back(split->spec->editor);
+    if (split->body && split->body->editor) context.editors.push_back(split->body->editor);
+    if (split->spec) {
+      context.schema = split->spec->node.schema;
+      if (!split->spec->node.database.isEmpty()) database = split->spec->node.database;
+    }
   } else if (auto *source = dynamic_cast<const SourcePane *>(&pane)) {
-    context.editor = source->editor;
+    if (source->editor) context.editors.push_back(source->editor);
     context.schema = source->node.schema;
   } else if (auto *table = dynamic_cast<const TablePane *>(&pane); table && table->triggerSql) {
-    context.editor = table->triggerSql;
+    context.tablePane = const_cast<TablePane *>(table);
+    context.editors.push_back(table->triggerSql);
     context.schema = table->tableNode().schema;
   } else if (auto *snippet = dynamic_cast<const QuerySnippetPane *>(&pane)) {
-    context.editor = snippet->sqlEditor();
+    if (snippet->sqlEditor()) context.editors.push_back(snippet->sqlEditor());
   } else {
     const auto editor = pane.metadataEditor();
     if (!editor.editor)
       return context;
-    context.editor = editor.editor;
+    context.editors.push_back(editor.editor);
     context.schema = editor.schema;
     context.sessionLocal = editor.sessionLocal;
     if (!editor.database.isEmpty()) database = editor.database;
@@ -182,9 +190,15 @@ void MetadataController::removeProfile(const QString &id) {
     auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i));
     if (!pane || pane->profileId != id)
       continue;
-    if (auto *editor = contextFor(*pane).editor) {
-      pane->setProperty("metadataKey", {});
-      editor->setMetadataSnapshot({});
+    const auto context = contextFor(*pane);
+    if (!context.hasEditors())
+      continue;
+    pane->setProperty("metadataKey", {});
+    if (context.tablePane)
+      context.tablePane->setBaseMetadataSnapshot({});
+    for (auto *editor : context.editors) {
+      if (!context.tablePane)
+        editor->setMetadataSnapshot({});
       editor->setMetadataSyncState({});
     }
   }
@@ -209,14 +223,16 @@ bool MetadataController::transactionOpen(const QString &id, const QString &datab
 
 void MetadataController::updateContext(WorkspacePane &pane) {
   const auto context = contextFor(pane);
-  if (!context.editor || pane.property("closingWorkspace").toBool())
+  if (!context.hasEditors() || pane.property("closingWorkspace").toBool())
     return;
   if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane) ||
       pane.metadataEditor().editor)
-    connect(context.editor, &QPlainTextEdit::textChanged, this,
-            &MetadataController::editorChanged, Qt::UniqueConnection);
+    for (auto *editor : context.editors)
+      connect(editor, &QPlainTextEdit::textChanged, this,
+              &MetadataController::editorChanged, Qt::UniqueConnection);
   if (pane.property("metadataKey").toString() != context.key)
-    context.editor->setMetadataSyncState({});
+    for (auto *editor : context.editors)
+      editor->setMetadataSyncState({});
   pane.setProperty("metadataKey", context.key);
   updateEditorSnapshots(context);
   if (context.profile && !cache_.contains(context.key))
@@ -226,10 +242,21 @@ void MetadataController::updateContext(WorkspacePane &pane) {
 void MetadataController::updateEditorSnapshots(const Context &context) {
   if (!context.profile || context.sessionLocal ||
       transactionOpen(context.profile->id, context.database)) {
-    context.editor->setMetadataSnapshot({});
+    if (context.tablePane)
+      context.tablePane->setBaseMetadataSnapshot({});
+    else
+      for (auto *editor : context.editors)
+        editor->setMetadataSnapshot({});
     return;
   }
-  context.editor->setMetadataSnapshot(snapshot(context.key), relatedSnapshots(context));
+  const auto primary = snapshot(context.key);
+  const auto related = relatedSnapshots(context);
+  if (context.tablePane) {
+    context.tablePane->setBaseMetadataSnapshot(primary, related);
+  } else {
+    for (auto *editor : context.editors)
+      editor->setMetadataSnapshot(primary, related);
+  }
 }
 
 QVector<quesail::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
@@ -335,16 +362,18 @@ void MetadataController::publish(const QString &key, const QString &profileId,
     if (!pane || pane->profileId != profileId || pane->property("closingWorkspace").toBool())
       continue;
     const auto context = contextFor(*pane);
-    if (!context.editor || !context.profile)
+    if (!context.hasEditors() || !context.profile)
       continue;
     const bool primary = context.key == key;
     if (!primary && !supportsRelatedDatabaseMetadata(context.profile->driver))
       continue;
     if (primary && refreshResult) {
-      context.editor->setProperty("metadataSyncError", refreshResult->error);
-      context.editor->setMetadataSyncState(refreshResult->error.isEmpty()
-                                               ? QString{}
-                                               : "后台校验失败，将自动重试");
+      for (auto *editor : context.editors) {
+        editor->setProperty("metadataSyncError", refreshResult->error);
+        editor->setMetadataSyncState(refreshResult->error.isEmpty()
+                                         ? QString{}
+                                         : "后台校验失败，将自动重试");
+      }
     }
     updateEditorSnapshots(context);
   }
@@ -352,7 +381,7 @@ void MetadataController::publish(const QString &key, const QString &profileId,
 
 void MetadataController::editorChanged() {
   const auto *pane = currentPane();
-  if (pane && contextFor(*pane).editor == sender())
+  if (pane && contextFor(*pane).editors.contains(qobject_cast<SqlEditor *>(sender())))
     scheduleRefresh();
 }
 
@@ -366,14 +395,18 @@ void MetadataController::refreshCurrent() {
   if (!autoRefresh_ || !pane || pane->property("closingWorkspace").toBool())
     return;
   const auto context = contextFor(*pane);
-  if (!context.editor || !context.profile)
+  if (!context.hasEditors() || !context.profile)
     return;
   if (pane->property("metadataKey").toString() != context.key) {
     updateContext(*pane);
     return;
   }
   if (context.sessionLocal || transactionOpen(context.profile->id, context.database)) {
-    context.editor->setMetadataSnapshot({});
+    if (context.tablePane)
+      context.tablePane->setBaseMetadataSnapshot({});
+    else
+      for (auto *editor : context.editors)
+        editor->setMetadataSnapshot({});
     return;
   }
   const auto entry = cache_.constFind(context.key);
@@ -382,16 +415,19 @@ void MetadataController::refreshCurrent() {
       return;
     if (entry->snapshot && entry->snapshot->usable()) {
       updateEditorSnapshots(context);
-      context.editor->setMetadataSyncState({});
+      for (auto *editor : context.editors)
+        editor->setMetadataSyncState({});
       return;
     }
   }
   if (!service_.isConnected(context.profile->id)) {
-    context.editor->setMetadataSyncState("连接后自动校验对象");
+    for (auto *editor : context.editors)
+      editor->setMetadataSyncState("连接后自动校验对象");
     return;
   }
   if (!service_.busy() && request(context, true))
-    context.editor->setMetadataSyncState("正在后台校验对象");
+    for (auto *editor : context.editors)
+      editor->setMetadataSyncState("正在后台校验对象");
 }
 
 QVector<quesail::MetadataSnapshotPtr> MetadataController::cachedSnapshots() const {
@@ -424,8 +460,12 @@ int MetadataController::clearMemoryCache() {
   snapshotOrder_.clear();
   for (int i = 0; i < tabs_.count(); ++i) {
     if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i))) {
-      if (auto *editor = contextFor(*pane).editor) {
-        editor->setMetadataSnapshot({});
+      const auto context = contextFor(*pane);
+      if (context.tablePane)
+        context.tablePane->setBaseMetadataSnapshot({});
+      for (auto *editor : context.editors) {
+        if (!context.tablePane)
+          editor->setMetadataSnapshot({});
         editor->setMetadataSyncState({});
       }
     }
